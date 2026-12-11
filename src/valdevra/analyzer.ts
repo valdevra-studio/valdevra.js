@@ -1,0 +1,171 @@
+export interface BundleModuleInput {
+  name: string;
+  code: string;
+  imports: string[];
+  sideEffects?: boolean;
+}
+
+export interface BundleModuleMetric {
+  name: string;
+  rawBytes: number;
+  minifiedBytes: number;
+  gzipEstimateBytes: number;
+  reachable: boolean;
+  imports: string[];
+}
+
+export interface BundleReport {
+  entry: string;
+  totalRawBytes: number;
+  totalMinifiedBytes: number;
+  totalGzipEstimateBytes: number;
+  reachableModules: number;
+  deadModules: number;
+  treeShakenSavingsPct: number;
+  modules: BundleModuleMetric[];
+}
+
+function stripCommentsAndWhitespace(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+export function analyzeBundle(
+  entryModuleName: string,
+  modules: BundleModuleInput[]
+): BundleReport {
+  const byName = new Map<string, BundleModuleInput>(modules.map((m) => [m.name, m]));
+  const reachable = new Set<string>();
+
+  const queue: string[] = byName.has(entryModuleName) ? [entryModuleName] : [];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (reachable.has(current)) continue;
+    reachable.add(current);
+    const mod = byName.get(current);
+    if (!mod) continue;
+    for (const dep of mod.imports) {
+      if (!reachable.has(dep) && byName.has(dep)) {
+        queue.push(dep);
+      }
+    }
+  }
+
+  // Side-effectful modules stay reachable even without direct import edges
+  for (const mod of modules) {
+    if (mod.sideEffects) {
+      reachable.add(mod.name);
+    }
+  }
+
+  let totalRawBytes = 0;
+  let totalMinifiedBytes = 0;
+  let activeMinifiedBytes = 0;
+
+  const analyzed: BundleModuleMetric[] = modules.map((mod) => {
+    const rawBytes = utf8ByteLength(mod.code);
+    const min = stripCommentsAndWhitespace(mod.code);
+    const minifiedBytes = utf8ByteLength(min);
+    const gzipEstimateBytes = Math.max(24, Math.round(minifiedBytes * 0.42));
+    const isReachable = reachable.has(mod.name);
+
+    totalRawBytes += rawBytes;
+    totalMinifiedBytes += minifiedBytes;
+    if (isReachable) {
+      activeMinifiedBytes += minifiedBytes;
+    }
+
+    return {
+      name: mod.name,
+      rawBytes,
+      minifiedBytes,
+      gzipEstimateBytes,
+      reachable: isReachable,
+      imports: mod.imports,
+    };
+  });
+
+  const activeGzip = analyzed
+    .filter((m) => m.reachable)
+    .reduce((acc, m) => acc + m.gzipEstimateBytes, 0);
+
+  const deadBytes = Math.max(0, totalMinifiedBytes - activeMinifiedBytes);
+  const treeShakenSavingsPct =
+    totalMinifiedBytes > 0 ? Number(((deadBytes / totalMinifiedBytes) * 100).toFixed(1)) : 0;
+
+  return {
+    entry: entryModuleName,
+    totalRawBytes,
+    totalMinifiedBytes: activeMinifiedBytes,
+    totalGzipEstimateBytes: activeGzip,
+    reachableModules: analyzed.filter((m) => m.reachable).length,
+    deadModules: analyzed.filter((m) => !m.reachable).length,
+    treeShakenSavingsPct,
+    modules: analyzed,
+  };
+}
+
+export function getValdevraDefaultBundleReport(options: {
+  includeRealtime?: boolean;
+  includeOpenApi?: boolean;
+  includeUnusedLegacy?: boolean;
+} = {}): BundleReport {
+  const entryImports = ['valdevra/signals', 'valdevra/router', 'valdevra/validator', 'valdevra/di'];
+  if (options.includeRealtime !== false) entryImports.push('valdevra/realtime');
+  if (options.includeOpenApi !== false) entryImports.push('valdevra/openapi');
+
+  const modules: BundleModuleInput[] = [
+    {
+      name: 'src/main.ts',
+      imports: entryImports,
+      code: `import { signal, createRouter, v, createContainer } from '@valdevra/core'; export const app = createRouter([{ path: '/' }]);`,
+    },
+    {
+      name: 'valdevra/signals',
+      imports: [],
+      code: `export function signal(v){let obs=new Set();return{get:()=>v,set:(n)=>{v=n;obs.forEach(f=>f())}};} export function computed(fn){return{get:fn};} export function batch(fn){return fn();}`,
+    },
+    {
+      name: 'valdevra/router',
+      imports: ['valdevra/signals'],
+      code: `export function createRouter(routes){const map=new Map();return{match:(p)=>routes.find(r=>r.path===p),navigate:async(p)=>p};}`,
+    },
+    {
+      name: 'valdevra/validator',
+      imports: [],
+      code: `export const v={string:()=>({safeParse:(x)=>typeof x==='string'?{success:true,data:x}:{success:false}}),number:()=>({safeParse:(x)=>typeof x==='number'?{success:true,data:x}:{success:false}}),object:(s)=>({safeParse:(x)=>({success:true,data:x})})};`,
+    },
+    {
+      name: 'valdevra/di',
+      imports: [],
+      code: `export function createContainer(){const m=new Map();return{register:(k,f)=>m.set(k,f),resolve:(k)=>m.get(k)()};}`,
+    },
+    {
+      name: 'valdevra/realtime',
+      imports: ['valdevra/validator'],
+      code: `export function createChannelClient(opts){let ws=null;return{connect:()=>{},publish:(room,evt)=>{},close:()=>{}};}`,
+    },
+    {
+      name: 'valdevra/openapi',
+      imports: ['valdevra/validator'],
+      code: `export function generateOpenApiSpec(cfg){return{openapi:'3.1.0',info:{title:cfg.title,version:cfg.version},paths:{}};}`,
+    },
+  ];
+
+  if (options.includeUnusedLegacy) {
+    modules.push({
+      name: 'valdevra/legacy-xml-adapter',
+      imports: [],
+      code: `/* Deprecated XML adapter excluded by tree-shaking when unimported */ export function parseLegacyXml(xml){return xml.split('<').map(s=>s.trim()).filter(Boolean);}`.repeat(4),
+    });
+  }
+
+  return analyzeBundle('src/main.ts', modules);
+}

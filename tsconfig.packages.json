@@ -1,0 +1,33 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["node"]
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/src/**/*.tsx",
+    "src/valdevra/runtime.ts",
+    "src/valdevra/repository.ts",
+    "src/valdevra/telemetry.ts",
+    "src/valdevra/auth.ts",
+    "src/valdevra/streaming.ts",
+    "src/valdevra/codegen.ts",
+    "src/valdevra/react.tsx",
+    "src/valdevra/signals.ts",
+    "src/valdevra/validator.ts",
+    "src/valdevra/di.ts",
+    "src/valdevra/env.ts",
+    "src/valdevra/config.ts",
+    "src/valdevra/router.ts",
+    "src/valdevra/store.ts",
+    "src/valdevra/middleware.ts",
+    "src/valdevra/ssr.ts",
+    "src/valdevra/openapi.ts",
+    "src/valdevra/edgeHttp.ts",
+    "src/valdevra/jobs.ts",
+    "src/valdevra/analyzer.ts",
+    "src/valdevra/adapters.ts",
+    "src/valdevra/realtime.ts"
+  ]
+}

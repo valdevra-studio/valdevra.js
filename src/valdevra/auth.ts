@@ -1,0 +1,438 @@
+import type { NamedMiddleware } from './middleware.ts';
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(input: string): Uint8Array | null {
+  try {
+    const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function generateRandomSecret(byteCount = 32): string {
+  const bytes = new Uint8Array(byteCount);
+  globalThis.crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(input)
+  );
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+export interface JwtClaims extends Record<string, unknown> {
+  sub: string;
+  roles?: string[];
+  scopes?: string[];
+  iat?: number;
+  exp?: number;
+  iss?: string;
+  aud?: string;
+}
+
+export interface JwtManagerOptions {
+  secret?: string;
+  issuer?: string;
+  audience?: string;
+  defaultTtlSec?: number;
+}
+
+export function createJwtManager(options: JwtManagerOptions = {}) {
+  const secret = options.secret?.trim() || generateRandomSecret(32);
+  const defaultTtlSec = options.defaultTtlSec ?? 3600;
+
+  async function importKey(): Promise<CryptoKey> {
+    return globalThis.crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+  }
+
+  async function sign<TClaims extends JwtClaims>(
+    claims: TClaims,
+    ttlSec = defaultTtlSec,
+    nowMs = Date.now()
+  ): Promise<string> {
+    const iat = Math.floor(nowMs / 1000);
+    const headerJson = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
+    const payload: Record<string, unknown> = {
+      ...claims,
+      iat,
+      exp: iat + ttlSec,
+      ...(options.issuer ? { iss: options.issuer } : {}),
+      ...(options.audience ? { aud: options.audience } : {}),
+    };
+    const encodedHeader = toBase64Url(new TextEncoder().encode(headerJson));
+    const encodedPayload = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+    const signingInput = `${encodedHeader}.${encodedPayload}`;
+
+    const key = await importKey();
+    const sigBuf = await globalThis.crypto.subtle.sign(
+      'HMAC',
+      key,
+      new TextEncoder().encode(signingInput)
+    );
+    return `${signingInput}.${toBase64Url(new Uint8Array(sigBuf))}`;
+  }
+
+  async function verify<TClaims extends JwtClaims = JwtClaims>(
+    token: string,
+    nowMs = Date.now()
+  ): Promise<
+    | { valid: true; claims: TClaims; header: { alg: string; typ: string } }
+    | { valid: false; reason: string }
+  > {
+    const parts = token.trim().split('.');
+    if (parts.length !== 3) {
+      return { valid: false, reason: 'Malformed JWT structure' };
+    }
+    const [encodedHeader, encodedPayload, encodedSig] = parts;
+    const headerBytes = fromBase64Url(encodedHeader);
+    const payloadBytes = fromBase64Url(encodedPayload);
+    const sigBytes = fromBase64Url(encodedSig);
+    if (!headerBytes || !payloadBytes || !sigBytes) {
+      return { valid: false, reason: 'Invalid Base64URL encoding' };
+    }
+
+    let header: { alg: string; typ: string };
+    let claims: TClaims;
+    try {
+      header = JSON.parse(new TextDecoder().decode(headerBytes)) as { alg: string; typ: string };
+      claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as TClaims;
+    } catch {
+      return { valid: false, reason: 'Corrupt JWT JSON payload' };
+    }
+
+    if (header.alg !== 'HS256') {
+      return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
+    }
+
+    const key = await importKey();
+    const expectedBuf = await globalThis.crypto.subtle.sign(
+      'HMAC',
+      key,
+      new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`)
+    );
+    if (!timingSafeEqualBytes(sigBytes, new Uint8Array(expectedBuf))) {
+      return { valid: false, reason: 'JWT signature mismatch' };
+    }
+
+    const nowSec = Math.floor(nowMs / 1000);
+    if (typeof claims.exp === 'number' && nowSec >= claims.exp) {
+      return { valid: false, reason: 'JWT token expired' };
+    }
+    if (options.issuer && claims.iss !== options.issuer) {
+      return { valid: false, reason: 'JWT issuer mismatch' };
+    }
+    if (options.audience && claims.aud !== options.audience) {
+      return { valid: false, reason: 'JWT audience mismatch' };
+    }
+
+    return { valid: true, claims, header };
+  }
+
+  return {
+    sign,
+    verify,
+  };
+}
+
+export interface ApiKeyPublicRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  roles: string[];
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+interface StoredApiKeyRecord extends ApiKeyPublicRecord {
+  keyHash: string;
+}
+
+export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
+  const keyPrefix = options.keyPrefix ?? 'vld_live';
+  const recordsById = new Map<string, StoredApiKeyRecord>();
+  const idByPrefix = new Map<string, string>();
+  let seq = 0;
+
+  async function issue(input: {
+    ownerId: string;
+    name: string;
+    scopes: string[];
+    roles?: string[];
+    expiresInSec?: number;
+  }): Promise<{ rawKey: string; record: ApiKeyPublicRecord }> {
+    const id = `key_${++seq}_${Date.now().toString(36)}`;
+    const shortId = generateRandomSecret(6).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || `k${seq}`;
+    const prefix = `${keyPrefix}_${shortId}`;
+    const secretPart = generateRandomSecret(24);
+    const rawKey = `${prefix}.${secretPart}`;
+    const keyHash = await sha256Hex(rawKey);
+    const now = Date.now();
+    const expiresAt =
+      input.expiresInSec !== undefined
+        ? new Date(now + input.expiresInSec * 1000).toISOString()
+        : null;
+
+    const stored: StoredApiKeyRecord = {
+      id,
+      ownerId: input.ownerId,
+      name: input.name,
+      prefix,
+      scopes: [...input.scopes],
+      roles: [...(input.roles ?? ['service'])],
+      createdAt: new Date(now).toISOString(),
+      expiresAt,
+      revokedAt: null,
+      keyHash,
+    };
+    recordsById.set(id, stored);
+    idByPrefix.set(prefix, id);
+
+    const { keyHash: _redacted, ...publicRecord } = stored;
+    return { rawKey, record: publicRecord };
+  }
+
+  async function verify(
+    rawKey: string,
+    nowMs = Date.now()
+  ): Promise<{ valid: true; record: ApiKeyPublicRecord } | { valid: false; reason: string }> {
+    const dotIdx = rawKey.indexOf('.');
+    if (dotIdx <= 0) {
+      return { valid: false, reason: 'Malformed API key' };
+    }
+    const prefix = rawKey.slice(0, dotIdx);
+    const id = idByPrefix.get(prefix);
+    if (!id) {
+      return { valid: false, reason: 'Unknown API key prefix' };
+    }
+    const stored = recordsById.get(id);
+    if (!stored) {
+      return { valid: false, reason: 'API key not found' };
+    }
+    if (stored.revokedAt) {
+      return { valid: false, reason: 'API key revoked' };
+    }
+    if (stored.expiresAt && nowMs >= Date.parse(stored.expiresAt)) {
+      return { valid: false, reason: 'API key expired' };
+    }
+
+    const candidateHash = await sha256Hex(rawKey);
+    const a = new TextEncoder().encode(candidateHash);
+    const b = new TextEncoder().encode(stored.keyHash);
+    if (!timingSafeEqualBytes(a, b)) {
+      return { valid: false, reason: 'API key digest mismatch' };
+    }
+
+    const { keyHash: _redacted, ...publicRecord } = stored;
+    return { valid: true, record: publicRecord };
+  }
+
+  function revoke(id: string): boolean {
+    const existing = recordsById.get(id);
+    if (!existing || existing.revokedAt) return false;
+    existing.revokedAt = new Date().toISOString();
+    return true;
+  }
+
+  function listKeys(): ApiKeyPublicRecord[] {
+    return Array.from(recordsById.values()).map(({ keyHash: _redacted, ...pub }) => pub);
+  }
+
+  return {
+    issue,
+    verify,
+    revoke,
+    listKeys,
+  };
+}
+
+export interface PolicySubject {
+  id: string;
+  roles: string[];
+  scopes?: string[];
+  tenantId?: string;
+}
+
+export interface PolicyRule<TResource = Record<string, unknown>> {
+  id: string;
+  role: string | '*';
+  action: string | '*';
+  resource: string | '*';
+  effect?: 'allow' | 'deny';
+  condition?: (ctx: { subject: PolicySubject; resource?: TResource }) => boolean;
+}
+
+export interface PolicyEvaluation {
+  allowed: boolean;
+  matchedRuleId: string | null;
+  reason: string;
+}
+
+export function definePolicy<TResource = Record<string, unknown>>(
+  rules: Array<PolicyRule<TResource>>
+) {
+  function can(
+    subject: PolicySubject | null | undefined,
+    action: string,
+    resourceName: string,
+    resourceInstance?: TResource
+  ): PolicyEvaluation {
+    if (!subject) {
+      return { allowed: false, matchedRuleId: null, reason: 'Unauthenticated subject' };
+    }
+
+    const matching = rules.filter((rule) => {
+      const roleMatch = rule.role === '*' || subject.roles.includes(rule.role);
+      const actionMatch = rule.action === '*' || rule.action === action;
+      const resourceMatch = rule.resource === '*' || rule.resource === resourceName;
+      if (!roleMatch || !actionMatch || !resourceMatch) return false;
+      if (rule.condition) {
+        return rule.condition({ subject, resource: resourceInstance });
+      }
+      return true;
+    });
+
+    const explicitDeny = matching.find((r) => r.effect === 'deny');
+    if (explicitDeny) {
+      return {
+        allowed: false,
+        matchedRuleId: explicitDeny.id,
+        reason: `Denied by policy rule "${explicitDeny.id}"`,
+      };
+    }
+
+    const explicitAllow = matching.find((r) => (r.effect ?? 'allow') === 'allow');
+    if (explicitAllow) {
+      return {
+        allowed: true,
+        matchedRuleId: explicitAllow.id,
+        reason: `Allowed by policy rule "${explicitAllow.id}"`,
+      };
+    }
+
+    return {
+      allowed: false,
+      matchedRuleId: null,
+      reason: `No policy grants "${action}" on "${resourceName}" for roles [${subject.roles.join(', ')}]`,
+    };
+  }
+
+  return {
+    rules,
+    can,
+  };
+}
+
+export function authenticateJwtOrApiKey(options: {
+  jwt?: ReturnType<typeof createJwtManager>;
+  apiKeys?: ReturnType<typeof createApiKeyStore>;
+}): NamedMiddleware {
+  return {
+    name: 'authenticateJwtOrApiKey',
+    handler: async (ctx, next) => {
+      const headers = ctx.req.headers ?? {};
+      const apiKeyHeader = headers['x-api-key'];
+      const authHeader = headers['authorization'] ?? '';
+
+      if (apiKeyHeader && options.apiKeys) {
+        const res = await options.apiKeys.verify(apiKeyHeader);
+        if (!res.valid) {
+          ctx.res.status = 401;
+          ctx.res.body = { error: res.reason };
+          return;
+        }
+        ctx.state.user = {
+          id: res.record.ownerId,
+          roles: res.record.roles,
+          scopes: res.record.scopes,
+          authType: 'api-key',
+        } satisfies PolicySubject & { authType: string };
+        await next();
+        return;
+      }
+
+      if (authHeader.startsWith('Bearer ') && options.jwt) {
+        const token = authHeader.slice(7).trim();
+        const res = await options.jwt.verify(token);
+        if (!res.valid) {
+          ctx.res.status = 401;
+          ctx.res.body = { error: res.reason };
+          return;
+        }
+        ctx.state.user = {
+          id: res.claims.sub,
+          roles: res.claims.roles ?? [],
+          scopes: res.claims.scopes ?? [],
+          authType: 'jwt',
+        } satisfies PolicySubject & { authType: string };
+        await next();
+        return;
+      }
+
+      ctx.res.status = 401;
+      ctx.res.body = { error: 'Missing Bearer JWT or x-api-key credential' };
+    },
+  };
+}
+
+export function requirePermission<TResource = Record<string, unknown>>(
+  policy: ReturnType<typeof definePolicy<TResource>>,
+  action: string,
+  resourceName: string,
+  resolveResource?: (ctx: { state: Record<string, unknown>; req: unknown }) => TResource | undefined
+): NamedMiddleware {
+  return {
+    name: `requirePermission(${action}:${resourceName})`,
+    handler: async (ctx, next) => {
+      const subject = ctx.state.user as PolicySubject | undefined;
+      const instance = resolveResource ? resolveResource({ state: ctx.state, req: ctx.req }) : undefined;
+      const decision = policy.can(subject, action, resourceName, instance);
+      ctx.state.policyDecision = decision;
+
+      if (!decision.allowed) {
+        ctx.res.status = subject ? 403 : 401;
+        ctx.res.body = { error: decision.reason, matchedRuleId: decision.matchedRuleId };
+        return;
+      }
+      await next();
+    },
+  };
+}

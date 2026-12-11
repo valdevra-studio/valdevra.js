@@ -1,0 +1,1511 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  adaptLogger,
+  adaptRedisLikeCache,
+  adaptSchema,
+  adaptSqlPool,
+  analyzeBundle,
+  attachGracefulShutdown,
+  authenticateJwtOrApiKey,
+  authenticateWithProvider,
+  batch,
+  bearerAuth,
+  buildPreloadLinks,
+  buildZipArchive,
+  clearSignalRegistry,
+  compileAppRoutes,
+  compileInsertSql,
+  compileSqlQuery,
+  computed,
+  cookieCsrfGuard,
+  cors,
+  createApiKeyStore,
+  createContainer,
+  createEventBus,
+  createFetchHandler,
+  createJobQueue,
+  createJwtManager,
+  createLogger,
+  createMemoryCacheAdapter,
+  createMetricsRegistry,
+  createMigrationRunner,
+  createNodeHttpRequestListener,
+  createPipeline,
+  createQueryClient,
+  createRepository,
+  createRouter,
+  createScheduler,
+  createSessionManager,
+  createStore,
+  createToken,
+  createTracer,
+  createValdevraApp,
+  defineConfig,
+  defineEndpoint,
+  defineEnv,
+  defineExtensionPoint,
+  defineIsland,
+  defineModule,
+  definePage,
+  definePlugin,
+  definePolicy,
+  defineTable,
+  effect,
+  errorBoundary,
+  escapeHtml,
+  generateOpenApiSpec,
+  generatePluginScaffold,
+  generateProjectFiles,
+  generateResourceScaffold,
+  generateTypeScriptClient,
+  getSignalSnapshots,
+  getValdevraDefaultBundleReport,
+  JoinMessageSchema,
+  LeaveMessageSchema,
+  matchesCronExpression,
+  mountEndpoints,
+  parseCookies,
+  parseTraceparent,
+  PublishMessageSchema,
+  rateLimit,
+  renderStreamingSsr,
+  requestId,
+  requirePermission,
+  responseCache,
+  runBuiltInFrameworkTests,
+  runUniversalCoreAudit,
+  runValdevraBenchmarks,
+  satisfiesSemver,
+  securityHeaders,
+  serializeCookie,
+  signal,
+  tracingMiddleware,
+  untrack,
+  v,
+  validateBody,
+  VALDEVRA_SDK_VERSION,
+  ValdevraDIError,
+  ValdevraEnvError,
+  ValdevraHttpError,
+  ValdevraRepositoryError,
+  ValdevraValidationError,
+  VwfLifecycleError,
+} from './index.ts';
+
+test('Signals: reactive dependency tracking, computed, batching, and untrack', () => {
+  clearSignalRegistry();
+  const count = signal(2, { name: 'count' });
+  const multiplier = signal(3, { name: 'multiplier' });
+  const product = computed(() => count.get() * multiplier.get(), { name: 'product' });
+
+  assert.equal(product.get(), 6);
+
+  let effectRuns = 0;
+  let lastObserved = 0;
+  const stop = effect(() => {
+    effectRuns += 1;
+    lastObserved = product.get() + untrack(() => multiplier.get());
+  });
+
+  assert.equal(effectRuns, 1);
+  assert.equal(lastObserved, 9);
+
+  // Batch updates so effect only re-runs once
+  batch(() => {
+    count.set(4);
+    multiplier.set(5);
+  });
+
+  assert.equal(product.get(), 20);
+  assert.equal(effectRuns, 2);
+  assert.equal(lastObserved, 25);
+
+  const snapshots = getSignalSnapshots();
+  assert.equal(snapshots.length, 3);
+  stop();
+});
+
+test('Validator: schema parsing, transforms, defaults, strict objects, and JSON Schema export', () => {
+  const UserSchema = v
+    .object({
+      name: v.string().trim().min(2),
+      email: v.string().email(),
+      age: v.number().int().min(18),
+      role: v.enum(['admin', 'developer']).default('developer'),
+      tags: v.array(v.string().min(1)).min(1),
+    })
+    .strict();
+
+  const valid = UserSchema.safeParse({
+    name: '  Elena Vance  ',
+    email: 'elena@valdevra.dev',
+    age: 29,
+    tags: ['runtime', 'edge'],
+  });
+
+  assert.equal(valid.success, true);
+  if (valid.success) {
+    assert.equal(valid.data.name, 'Elena Vance');
+    assert.equal(valid.data.role, 'developer');
+  }
+
+  const invalid = UserSchema.safeParse({
+    name: 'A',
+    email: 'not-an-email',
+    age: 15.5,
+    tags: [],
+    extraField: true,
+  });
+
+  assert.equal(invalid.success, false);
+  if (!invalid.success) {
+    const paths = invalid.errors.map((e) => e.path);
+    assert.ok(paths.includes('name'));
+    assert.ok(paths.includes('email'));
+    assert.ok(paths.includes('age'));
+    assert.ok(paths.includes('tags'));
+    assert.ok(paths.includes('extraField'));
+  }
+
+  assert.throws(() => UserSchema.parse({}), ValdevraValidationError);
+
+  const jsonSchema = UserSchema.toJsonSchema();
+  assert.equal(jsonSchema.type, 'object');
+  assert.ok(jsonSchema.properties?.email);
+  assert.equal(jsonSchema.properties?.email.format, 'email');
+  assert.equal(jsonSchema.properties?.age.type, 'integer');
+  assert.deepEqual(jsonSchema.properties?.role.enum, ['admin', 'developer']);
+});
+
+test('Router: specificity matching, dynamic params, wildcards, guards, loaders, and history', async () => {
+  let authed = false;
+  const router = createRouter([
+    {
+      path: '/',
+      meta: { title: 'Home' },
+      loader: () => ({ page: 'home' }),
+    },
+    {
+      path: '/users/:id',
+      loader: ({ params, query }) => ({ userId: params.id, tab: query.tab ?? 'overview' }),
+    },
+    {
+      path: '/admin',
+      guard: () => (authed ? { allow: true } : { allow: false, redirect: '/login', reason: 'Auth required' }),
+    },
+    {
+      path: '/login',
+      loader: () => ({ prompt: 'Please sign in' }),
+    },
+    {
+      path: '/docs/*slug',
+      loader: ({ params }) => ({ slug: params.slug }),
+    },
+  ]);
+
+  const userRes = await router.navigate('/users/dev_42?tab=metrics');
+  assert.equal(userRes.status, 'matched');
+  assert.deepEqual(userRes.params, { id: 'dev_42' });
+  assert.deepEqual(userRes.data, { userId: 'dev_42', tab: 'metrics' });
+
+  const redirected = await router.navigate('/admin');
+  assert.equal(redirected.path, '/login');
+
+  authed = true;
+  const adminRes = await router.navigate('/admin');
+  assert.equal(adminRes.path, '/admin');
+  assert.equal(adminRes.status, 'matched');
+
+  const docsRes = await router.navigate('/docs/guides/getting-started');
+  assert.deepEqual(docsRes.data, { slug: 'guides/getting-started' });
+
+  const backRes = await router.back();
+  assert.equal(backRes?.path, '/admin');
+
+  const missing = await router.navigate('/unknown/route');
+  assert.equal(missing.status, 'not_found');
+});
+
+test('Store & QueryClient: actions, undo/redo time-travel, persistence, and SWR caching', async () => {
+  const memMap = new Map<string, string>();
+  const memoryStorage = {
+    getItem: (k: string) => memMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      memMap.delete(k);
+    },
+  };
+
+  const store = createStore({
+    name: 'cart',
+    persistKey: 'valdevra_test_cart',
+    storage: memoryStorage,
+    initialState: { items: 0, total: 0 },
+    actions: {
+      addItem: (s, price: number) => ({ items: s.items + 1, total: s.total + price }),
+    },
+  });
+
+  store.actions.addItem(25);
+  store.actions.addItem(15);
+  assert.deepEqual(store.peek(), { items: 2, total: 40 });
+  assert.equal(memMap.get('valdevra_test_cart'), JSON.stringify({ items: 2, total: 40 }));
+
+  assert.equal(store.undo(), true);
+  assert.deepEqual(store.peek(), { items: 1, total: 25 });
+  assert.equal(store.redo(), true);
+  assert.deepEqual(store.peek(), { items: 2, total: 40 });
+
+  const qc = createQueryClient();
+  let calls = 0;
+  const fetcher = async () => {
+    calls += 1;
+    return { status: 'ok', n: calls };
+  };
+
+  const first = await qc.fetchQuery('health', fetcher, { staleTimeMs: 5000 });
+  const second = await qc.fetchQuery('health', fetcher, { staleTimeMs: 5000 });
+  assert.equal(first.source, 'network');
+  assert.equal(second.source, 'cache');
+  assert.equal(calls, 1);
+
+  qc.invalidate('health');
+  const third = await qc.fetchQuery('health', fetcher, { staleTimeMs: 5000 });
+  assert.equal(third.source, 'network');
+  assert.equal(calls, 2);
+});
+
+test('Middleware Pipeline: cors, bearerAuth, validateBody, rateLimit, and traces', async () => {
+  const PayloadSchema = v.object({ title: v.string().min(3) });
+  const pipeline = createPipeline()
+    .use(cors({ origin: 'https://valdevra.dev' }))
+    .use(rateLimit({ windowMs: 10_000, max: 2 }))
+    .use(bearerAuth({ verify: (tok) => (tok === 'secret_pro_token' ? { role: 'pro' } : null) }))
+    .use(validateBody(PayloadSchema));
+
+  // Missing auth
+  const unauth = await pipeline.handle({ method: 'POST', path: '/items', body: { title: 'Test' } });
+  assert.equal(unauth.response.status, 401);
+
+  // Invalid body with valid auth
+  const badBody = await pipeline.handle({
+    method: 'POST',
+    path: '/items',
+    headers: { Authorization: 'Bearer secret_pro_token' },
+    body: { title: 'Hi' },
+  });
+  assert.equal(badBody.response.status, 400);
+
+  // Rate limit exceeded on 3rd request from same IP
+  const limited = await pipeline.handle({
+    method: 'POST',
+    path: '/items',
+    headers: { Authorization: 'Bearer secret_pro_token' },
+    body: { title: 'Valid Item' },
+  });
+  assert.equal(limited.response.status, 429);
+
+  // Fresh IP succeeds
+  const ok = await pipeline.handle(
+    {
+      method: 'POST',
+      path: '/items',
+      ip: '10.0.0.2',
+      headers: { Authorization: 'Bearer secret_pro_token' },
+      body: { title: 'Valdevra Release' },
+    },
+    (ctx) => {
+      ctx.res.status = 201;
+      ctx.res.body = { created: ctx.state.validatedBody, user: ctx.state.user };
+    }
+  );
+
+  assert.equal(ok.response.status, 201);
+  assert.equal(ok.response.headers['access-control-allow-origin'], 'https://valdevra.dev');
+  assert.ok(ok.traces.length >= 4);
+});
+
+test('DI Container: singleton, scoped, transient lifetimes, graph inspection, and circular guard', () => {
+  const Cfg = createToken<{ region: string }>('Cfg');
+  const SingletonSvc = createToken<{ id: string; region: string }>('SingletonSvc');
+  const ScopedSvc = createToken<{ uid: string }>('ScopedSvc');
+  const TransientSvc = createToken<{ uid: string }>('TransientSvc');
+
+  let seq = 0;
+  const container = createContainer()
+    .registerValue(Cfg, { region: 'eu-west-2' })
+    .register(
+      SingletonSvc,
+      (cfg: { region: string }) => ({ id: `sg_${++seq}`, region: cfg.region }),
+      { lifetime: 'singleton', dependencies: [Cfg] }
+    )
+    .register(ScopedSvc, () => ({ uid: `sc_${++seq}` }), { lifetime: 'scoped' })
+    .register(TransientSvc, () => ({ uid: `tr_${++seq}` }), { lifetime: 'transient' });
+
+  const sA = container.resolve(SingletonSvc);
+  const sB = container.resolve(SingletonSvc);
+  assert.equal(sA, sB);
+  assert.equal(sA.region, 'eu-west-2');
+
+  const scope1 = container.createScope();
+  const scope2 = container.createScope();
+  assert.equal(scope1.resolve(ScopedSvc), scope1.resolve(ScopedSvc));
+  assert.notEqual(scope1.resolve(ScopedSvc), scope2.resolve(ScopedSvc));
+
+  assert.notEqual(container.resolve(TransientSvc), container.resolve(TransientSvc));
+
+  const graph = container.inspectGraph();
+  assert.equal(graph.length, 4);
+
+  const CycleA = createToken('CycleA');
+  const CycleB = createToken('CycleB');
+  container.register(CycleA, () => ({}), { dependencies: [CycleB] });
+  container.register(CycleB, () => ({}), { dependencies: [CycleA] });
+  assert.throws(() => container.resolve(CycleA), ValdevraDIError);
+});
+
+test('SSR Compiler & OpenAPI / SDK Generator: HTML escaping, 200/404 renders, OpenAPI 3.1, and TS client', async () => {
+  assert.equal(escapeHtml('<script>"alert"</script>'), '&lt;script&gt;&quot;alert&quot;&lt;/script&gt;');
+
+  const home = definePage({
+    path: '/',
+    title: 'Home <Pro>',
+    loader: async () => ({ region: 'us-east', payload: '</script>' }),
+    renderBody: (d) => `<main><h1>${escapeHtml(d.region)}</h1></main>`,
+  });
+
+  const createProject = defineEndpoint({
+    id: 'createProject',
+    method: 'POST',
+    path: '/api/projects/:orgId',
+    summary: 'Create deployment',
+    authRequired: true,
+    requestSchema: v.object({ name: v.string().min(2), replicas: v.number().int().min(1) }),
+    responseSchema: v.object({ id: v.string(), ok: v.boolean() }),
+  });
+
+  const app = compileAppRoutes([home], [createProject]);
+  const hit = await app.renderPage('/');
+  assert.equal(hit.status, 200);
+  assert.ok(hit.html.includes('Home &lt;Pro&gt;'));
+  assert.ok(hit.html.includes('\\u003c/script>'));
+
+  const miss = await app.renderPage('/non-existent');
+  assert.equal(miss.status, 404);
+
+  const manifest = app.getManifest();
+  assert.equal(manifest.pages.length, 1);
+  assert.equal(manifest.endpoints.length, 1);
+
+  const spec = generateOpenApiSpec({
+    title: 'Valdevra API',
+    version: '2.0.0',
+    endpoints: [createProject],
+  });
+  assert.equal(spec.openapi, '3.1.0');
+  assert.ok(spec.paths['/api/projects/{orgId}']?.post);
+  assert.ok(spec.components.securitySchemes.bearerAuth);
+
+  const sdk = generateTypeScriptClient(spec, [createProject]);
+  assert.ok(sdk.includes('export class ValdevraApiClient'));
+  assert.ok(sdk.includes('async createProject(params: { orgId: string }, body:'));
+});
+
+test('Bundle Analyzer, Built-in Test Runner, and Realtime Message Schemas', async () => {
+  const deadBundle = getValdevraDefaultBundleReport({ includeUnusedLegacy: true });
+  assert.equal(deadBundle.deadModules, 1);
+  assert.ok(deadBundle.treeShakenSavingsPct > 0);
+
+  const customBundle = analyzeBundle('entry.ts', [
+    { name: 'entry.ts', code: 'import "./a";', imports: ['./a'] },
+    { name: './a', code: 'export const x = 1;', imports: [] },
+    { name: './unused', code: 'export const y = 2;', imports: [] },
+  ]);
+  assert.equal(customBundle.reachableModules, 2);
+  assert.equal(customBundle.deadModules, 1);
+
+  const suiteReport = await runBuiltInFrameworkTests();
+  assert.equal(suiteReport.failed, 0);
+  assert.equal(suiteReport.passed, 5);
+
+  assert.equal(
+    JoinMessageSchema.safeParse({
+      type: 'channel:join',
+      room: 'deploy-feed',
+      clientId: 'cli_1',
+      displayName: 'Elena',
+    }).success,
+    true
+  );
+  assert.equal(
+    LeaveMessageSchema.safeParse({
+      type: 'channel:leave',
+      room: 'deploy-feed',
+      clientId: 'cli_1',
+    }).success,
+    true
+  );
+  assert.equal(
+    PublishMessageSchema.safeParse({
+      type: 'channel:publish',
+      id: 'evt_1',
+      room: 'deploy-feed',
+      event: 'deploy:started',
+      clientId: 'cli_1',
+      displayName: 'Elena',
+    }).success,
+    true
+  );
+  assert.equal(
+    PublishMessageSchema.safeParse({
+      type: 'channel:publish',
+      id: '',
+      room: '',
+      event: 'deploy:started',
+      clientId: 'cli_1',
+      displayName: 'Elena',
+    }).success,
+    false
+  );
+});
+
+test('Config, Project Scaffolder, ZIP Archive, and Live Benchmarks', async () => {
+  const cfg = defineConfig({
+    appName: 'My Edge App',
+    target: 'edge',
+    plugins: { auth: true, realtime: true, openapi: true, di: true },
+  });
+  assert.equal(cfg.appName, 'my-edge-app');
+  assert.equal(cfg.port, 3000);
+  assert.equal(cfg.plugins.auth, true);
+  assert.equal(cfg.plugins.realtime, true);
+
+  const files = generateProjectFiles(cfg);
+  assert.ok(files.some((f) => f.path === 'valdevra.config.ts'));
+  assert.ok(files.some((f) => f.path === 'package.json'));
+  assert.ok(files.some((f) => f.path === 'server.ts'));
+  assert.ok(files.some((f) => f.path === 'src/lib/valdevra-core.ts'));
+  assert.ok(files.some((f) => f.path === 'src/worker.ts'));
+  assert.ok(files.some((f) => f.path === '.env.example'));
+  assert.ok(files.some((f) => f.path === 'src/app.test.ts'));
+  const starterPkg = JSON.parse(files.find((f) => f.path === 'package.json')!.content) as {
+    scripts: Record<string, string>;
+    dependencies: Record<string, string>;
+  };
+  assert.equal(starterPkg.scripts.start, 'node server.ts');
+  assert.equal('@valdevra/core' in starterPkg.dependencies, false);
+
+  const zip = buildZipArchive(files);
+  // PK\x03\x04 local file header signature
+  assert.equal(zip[0], 0x50);
+  assert.equal(zip[1], 0x4b);
+  assert.equal(zip[2], 0x03);
+  assert.equal(zip[3], 0x04);
+
+  const bench = await runValdevraBenchmarks();
+  assert.equal(bench.length, 5);
+  assert.ok(bench.every((b) => b.opsPerSec > 0));
+});
+
+test('Pro Completeness: union/record/unknown schemas, redirect cycle guard, SSR param matching, mountEndpoints, defineEnv, and logger', async () => {
+  // 1. Advanced Validator types + JSON Schema + TS SDK mapping
+  const UnionOrRecord = v.object({
+    id: v.union([v.string(), v.number()]),
+    labels: v.record(v.string()),
+    meta: v.unknown().optional(),
+  });
+  assert.equal(
+    UnionOrRecord.safeParse({ id: 42, labels: { env: 'prod' }, meta: { ok: true } }).success,
+    true
+  );
+  assert.equal(UnionOrRecord.safeParse({ id: true, labels: { env: 123 } }).success, false);
+  const schemaJson = UnionOrRecord.toJsonSchema();
+  assert.ok(schemaJson.properties?.id.oneOf);
+  assert.ok(schemaJson.properties?.labels.additionalProperties);
+
+  const ep = defineEndpoint({
+    id: 'upsertItem',
+    method: 'POST',
+    path: '/api/items/:id',
+    summary: 'Upsert item',
+    authRequired: true,
+    requestSchema: UnionOrRecord,
+    responseSchema: v.object({ saved: v.boolean(), itemId: v.string() }),
+    handler: ({ params }) => ({ saved: true, itemId: params.id }),
+  });
+
+  const spec = generateOpenApiSpec({ title: 'Pro Test', version: '2.0.0', endpoints: [ep] });
+  const sdk = generateTypeScriptClient(spec, [ep]);
+  assert.ok(sdk.includes('string | number'));
+  assert.ok(sdk.includes('Record<string, string>'));
+
+  // 2. Router multi-hop redirect cycle guard
+  const cyclicRouter = createRouter([
+    { path: '/a', guard: () => ({ allow: false, redirect: '/b' }) },
+    { path: '/b', guard: () => ({ allow: false, redirect: '/a' }) },
+  ]);
+  const cycleRes = await cyclicRouter.navigate('/a');
+  assert.equal(cycleRes.status, 'error');
+  assert.ok(cycleRes.error?.includes('Redirect cycle detected'));
+
+  // 3. SSR dynamic :param + ?query matching
+  const ssrCompiler = compileAppRoutes(
+    [
+      definePage({
+        path: '/projects/:id',
+        title: 'Project Detail',
+        loader: ({ params, query }) => ({ id: params.id, tab: query.tab ?? 'overview' }),
+        renderBody: (d) => `<main><h1>${escapeHtml(d.id)}:${escapeHtml(d.tab)}</h1></main>`,
+      }),
+    ],
+    [ep]
+  );
+  const dynamicSsr = await ssrCompiler.renderPage('/projects/prj_99?tab=metrics');
+  assert.equal(dynamicSsr.status, 200);
+  assert.ok(dynamicSsr.html.includes('prj_99:metrics'));
+
+  // 4. mountEndpoints Express route binder (auth, validation, handler execution)
+  type MockReq = { headers?: Record<string, string | string[] | undefined>; params?: Record<string, string>; query?: Record<string, unknown>; body?: unknown };
+  type MockRes = { status(code: number): MockRes; json(data: unknown): unknown };
+  const handlers: Record<string, (req: MockReq, res: MockRes) => unknown> = {};
+  const mockExpress = {
+    get: (p: string, h: (req: MockReq, res: MockRes) => unknown) => { handlers[`GET ${p}`] = h; },
+    post: (p: string, h: (req: MockReq, res: MockRes) => unknown) => { handlers[`POST ${p}`] = h; },
+    put: (p: string, h: (req: MockReq, res: MockRes) => unknown) => { handlers[`PUT ${p}`] = h; },
+    patch: (p: string, h: (req: MockReq, res: MockRes) => unknown) => { handlers[`PATCH ${p}`] = h; },
+    delete: (p: string, h: (req: MockReq, res: MockRes) => unknown) => { handlers[`DELETE ${p}`] = h; },
+  };
+  const mounted = mountEndpoints(mockExpress, [ep], {
+    verifyAuth: (tok) => (tok === 'valid_tok' ? { sub: 'u1' } : null),
+  });
+  assert.equal(mounted, 1);
+
+  const makeMockRes = () => {
+    const out: { statusCode: number; payload: unknown } = { statusCode: 200, payload: null };
+    return {
+      out,
+      status(code: number) {
+        out.statusCode = code;
+        return this;
+      },
+      json(data: unknown) {
+        out.payload = data;
+        return this;
+      },
+    };
+  };
+
+  const unauthRes = makeMockRes();
+  await handlers['POST /api/items/:id']({ headers: {}, params: { id: 'i1' }, body: {} }, unauthRes);
+  assert.equal(unauthRes.out.statusCode, 401);
+
+  const badBodyRes = makeMockRes();
+  await handlers['POST /api/items/:id'](
+    { headers: { authorization: 'Bearer valid_tok' }, params: { id: 'i1' }, body: { id: false } },
+    badBodyRes
+  );
+  assert.equal(badBodyRes.out.statusCode, 400);
+
+  const okRes = makeMockRes();
+  await handlers['POST /api/items/:id'](
+    {
+      headers: { authorization: 'Bearer valid_tok' },
+      params: { id: 'i1' },
+      query: {},
+      body: { id: 'abc', labels: { tier: 'pro' } },
+    },
+    okRes
+  );
+  assert.equal(okRes.out.statusCode, 201);
+  assert.deepEqual(okRes.out.payload, { saved: true, itemId: 'i1' });
+
+  // 5. defineEnv + createLogger + requestId/securityHeaders middleware
+  const envCfg = defineEnv(
+    {
+      PORT: v.number().int().default(3000),
+      DEBUG_MODE: v.boolean().default(false),
+      API_KEY: v.string().min(4),
+    },
+    { PORT: '4500', DEBUG_MODE: 'true', API_KEY: 'valdevra_key' }
+  );
+  assert.equal(envCfg.PORT, 4500);
+  assert.equal(envCfg.DEBUG_MODE, true);
+  assert.throws(() => defineEnv({ SECRET: v.string().min(8) }, { SECRET: '123' }), ValdevraEnvError);
+
+  const capturedLogs: string[] = [];
+  const log = createLogger({
+    service: 'audit',
+    minLevel: 'warn',
+    sink: (_entry, formatted) => capturedLogs.push(formatted),
+  });
+  log.info('ignored');
+  log.child({ reqId: 'r1' }).warn('elevated latency');
+  assert.equal(capturedLogs.length, 1);
+  assert.ok(capturedLogs[0].includes('r1'));
+
+  const secPipe = createPipeline().use(requestId()).use(securityHeaders());
+  const secRes = await secPipe.handle({ method: 'GET', path: '/ping' });
+  assert.ok(secRes.response.headers['x-request-id']?.startsWith('req_'));
+  assert.equal(secRes.response.headers['x-content-type-options'], 'nosniff');
+  assert.equal(secRes.response.headers['x-frame-options'], 'DENY');
+});
+
+test('Sandbox: all Studio presets execute cleanly against @valdevra/core', async () => {
+  const { executeValdevraSnippet, STUDIO_PRESETS } = await import('./sandbox.ts');
+  assert.equal(STUDIO_PRESETS.length, 10);
+  for (const preset of STUDIO_PRESETS) {
+    const res = await executeValdevraSnippet(preset.code);
+    assert.equal(res.ok, true, `Preset ${preset.id} failed: ${res.error}`);
+    assert.ok(res.logs.length > 0, `Preset ${preset.id} should emit logs`);
+  }
+});
+
+test('Edge Fetch Adapter, Signed Cookies/Sessions, CSRF Guard, Response Cache & Graceful Shutdown', async () => {
+  // Cookies & HMAC-SHA256 Sessions
+  const rawSetCookie = serializeCookie('pref', 'dark mode', {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'None',
+    partitioned: true,
+    maxAge: 600,
+  });
+  assert.ok(rawSetCookie.includes('HttpOnly; Secure; SameSite=None; Partitioned'));
+  assert.equal(parseCookies('pref=dark%20mode; theme=slate').pref, 'dark mode');
+
+  const sessions = createSessionManager<{ userId: string }>({
+    cookieName: 'valdevra_sid',
+    ttlSec: 120,
+    crossOriginPreview: true,
+  });
+  const setCookie = await sessions.issueSetCookieHeader({ userId: 'usr_pro_1' }, 1_000_000);
+  const readBack = await sessions.readFromCookieHeader(setCookie.split(';')[0], 1_050_000);
+  assert.equal(readBack?.claims.userId, 'usr_pro_1');
+  // Expired session rejected
+  const expired = await sessions.readFromCookieHeader(setCookie.split(';')[0], 1_200_000);
+  assert.equal(expired, null);
+  // Tampered cookie rejected
+  const tampered = await sessions.readFromCookieHeader(`${setCookie.split(';')[0]}X`, 1_050_000);
+  assert.equal(tampered, null);
+
+  // Response Cache + ETag 304 + CSRF Guard inside Edge Fetch Handler
+  let originInvocations = 0;
+  const cachedEndpoint = defineEndpoint({
+    id: 'getMetrics',
+    method: 'GET',
+    path: '/api/metrics',
+    summary: 'Metrics with ETag caching',
+    handler: () => {
+      originInvocations += 1;
+      return { nodes: 8, hits: originInvocations };
+    },
+  });
+  const protectedPost = defineEndpoint({
+    id: 'createDeploy',
+    method: 'POST',
+    path: '/api/deploy/:env',
+    summary: 'Deploy endpoint',
+    authRequired: true,
+    requestSchema: v.object({ service: v.string().min(2) }),
+    handler: ({ params, body }) => ({ env: params.env, service: body.service }),
+  });
+
+  const handler = createFetchHandler({
+    pages: [
+      definePage({
+        path: '/hello/:name',
+        title: 'Hello <Edge>',
+        loader: ({ params }) => ({ name: params.name }),
+        renderBody: (d) => `<main><h1>${escapeHtml(d.name)}</h1></main>`,
+      }),
+    ],
+    endpoints: [cachedEndpoint, protectedPost],
+    middlewares: [cors(), cookieCsrfGuard(), responseCache({ ttlMs: 10_000 })],
+    verifyAuth: (tok) => (tok === 'edge_ok' ? { role: 'admin' } : null),
+  });
+
+  const ssrRes = await handler(new Request('https://edge.valdevra.dev/hello/World'));
+  assert.equal(ssrRes.status, 200);
+  assert.ok((await ssrRes.text()).includes('Hello &lt;Edge&gt;'));
+
+  const m1 = await handler(new Request('https://edge.valdevra.dev/api/metrics'));
+  const m2 = await handler(new Request('https://edge.valdevra.dev/api/metrics'));
+  assert.equal(m1.headers.get('x-valdevra-cache'), 'MISS');
+  assert.equal(m2.headers.get('x-valdevra-cache'), 'HIT');
+  assert.equal(originInvocations, 1);
+
+  const etag = m1.headers.get('etag')!;
+  const m304 = await handler(
+    new Request('https://edge.valdevra.dev/api/metrics', { headers: { 'if-none-match': etag } })
+  );
+  assert.equal(m304.status, 304);
+
+  // CSRF rejects cross-origin POST
+  const csrfBlocked = await handler(
+    new Request('https://edge.valdevra.dev/api/deploy/prod', {
+      method: 'POST',
+      headers: { origin: 'https://attacker.test', host: 'edge.valdevra.dev' },
+      body: JSON.stringify({ service: 'api' }),
+    })
+  );
+  assert.equal(csrfBlocked.status, 403);
+
+  // Authorized same-origin POST validates body and returns 201
+  const postOk = await handler(
+    new Request('https://edge.valdevra.dev/api/deploy/prod', {
+      method: 'POST',
+      headers: {
+        origin: 'https://edge.valdevra.dev',
+        host: 'edge.valdevra.dev',
+        authorization: 'Bearer edge_ok',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ service: 'gateway' }),
+    })
+  );
+  assert.equal(postOk.status, 201);
+  assert.deepEqual(await postOk.json(), { env: 'prod', service: 'gateway' });
+
+  // Graceful shutdown closes WS sockets and runs hooks in order
+  const closedEvents: string[] = [];
+  const shutdownCtrl = attachGracefulShutdown(
+    {
+      close: (cb) => {
+        closedEvents.push('http.close');
+        cb();
+      },
+    },
+    {
+      wsServer: {
+        clients: [{ close: (code) => closedEvents.push(`ws.client.${code}`) }],
+        close: (cb) => {
+          closedEvents.push('ws.close');
+          cb?.();
+        },
+      },
+      hooks: [() => void closedEvents.push('hook.stop')],
+    }
+  );
+  await shutdownCtrl.shutdown('SIGTERM');
+  shutdownCtrl.detach();
+  assert.deepEqual(closedEvents, ['ws.client.1001', 'ws.close', 'hook.stop', 'http.close']);
+});
+
+test('Background Job Queue, Cron Scheduler, Typed Event Bus & Universal Pro Audit', async () => {
+  const bus = createEventBus<{ 'build:ready': { id: string } }>();
+  const traces: string[] = [];
+  bus.on('build:ready', (d) => void traces.push(`on:${d.id}`));
+  bus.onAny((t) => void traces.push(`any:${String(t.event)}`));
+  await bus.emit('build:ready', { id: 'b_1' });
+  assert.deepEqual(traces, ['on:b_1', 'any:build:ready']);
+
+  const queue = createJobQueue({ concurrency: 2, defaultMaxRetries: 1, baseBackoffMs: 1 });
+  let flakyRuns = 0;
+  queue.register('flaky', () => {
+    flakyRuns += 1;
+    if (flakyRuns === 1) throw new Error('Transient');
+    return 'ok';
+  });
+  queue.register('broken', () => {
+    throw new Error('Fatal');
+  });
+
+  const rec1 = queue.enqueue('flaky', { n: 1 }, { priority: 10 });
+  const rec2 = queue.enqueue('broken', { n: 2 });
+  await queue.drain();
+  assert.equal(rec1.status, 'completed');
+  assert.equal(rec1.attempts, 2);
+  assert.equal(rec2.status, 'failed');
+  assert.equal(queue.getDeadLetters().length, 1);
+
+  assert.equal(queue.retryDeadLetter(rec2.id), true);
+  assert.equal(queue.getDeadLetters().length, 0);
+
+  assert.equal(matchesCronExpression('*/15 9-17 * * 1-5', new Date('2026-06-03T10:30:00Z')), true);
+  assert.equal(matchesCronExpression('*/15 9-17 * * 1-5', new Date('2026-06-03T10:31:00Z')), false);
+
+  const scheduler = createScheduler();
+  let tickHits = 0;
+  scheduler.schedule('cleanup', '0 12 * * *', () => {
+    tickHits += 1;
+  });
+  await scheduler.tick(new Date('2026-06-03T12:00:00Z'));
+  await scheduler.tick(new Date('2026-06-03T12:00:30Z')); // same minute bucket ignored
+  assert.equal(tickHits, 1);
+
+  const audit = await runUniversalCoreAudit('node');
+  assert.equal(audit.failed, 0);
+  assert.equal(audit.passed, 12);
+});
+
+test('VWF Runtime Engine: topological module init, plugin requirements, hooks & cycle guard', async () => {
+  const seq: string[] = [];
+  const app = createValdevraApp({ config: { appName: 'Vwf Core Test', target: 'node' } });
+
+  app.onHook('beforeInit', () => { seq.push('hook:beforeInit'); });
+  app.onHook('afterInit', () => { seq.push('hook:afterInit'); });
+  app.onHook('onReady', () => { seq.push('hook:onReady'); });
+  app.onHook('beforeStop', () => { seq.push('hook:beforeStop'); });
+  app.onHook('afterStop', () => { seq.push('hook:afterStop'); });
+
+  app
+    .registerModule({
+      id: 'core',
+      version: '2.0.0',
+      onInit: () => { seq.push('mod:core:init'); },
+      onReady: () => { seq.push('mod:core:ready'); },
+      onDestroy: () => { seq.push('mod:core:destroy'); },
+    })
+    .registerModule({
+      id: 'auth',
+      version: '2.0.0',
+      dependencies: ['core'],
+      onInit: () => { seq.push('mod:auth:init'); },
+      onReady: () => { seq.push('mod:auth:ready'); },
+      onDestroy: () => { seq.push('mod:auth:destroy'); },
+    })
+    .registerPlugin({
+      id: 'jwt-plugin',
+      name: 'JWT Auth',
+      version: '2.0.0',
+      requires: ['auth'],
+      setup: () => { seq.push('plugin:jwt:setup'); },
+      teardown: () => { seq.push('plugin:jwt:teardown'); },
+    });
+
+  const diag = await app.start();
+  assert.equal(diag.phase, 'ready');
+  assert.equal(diag.modules.every((m) => m.status === 'ready'), true);
+  assert.equal(diag.plugins[0]?.status, 'active');
+
+  const stopDiag = await app.stop();
+  assert.equal(stopDiag.phase, 'stopped');
+  assert.deepEqual(seq, [
+    'hook:beforeInit',
+    'mod:core:init',
+    'mod:auth:init',
+    'plugin:jwt:setup',
+    'hook:afterInit',
+    'mod:core:ready',
+    'mod:auth:ready',
+    'hook:onReady',
+    'hook:beforeStop',
+    'plugin:jwt:teardown',
+    'mod:auth:destroy',
+    'mod:core:destroy',
+    'hook:afterStop',
+  ]);
+
+  const cyclicApp = createValdevraApp();
+  cyclicApp.registerModule({ id: 'a', version: '1.0.0', dependencies: ['b'] });
+  cyclicApp.registerModule({ id: 'b', version: '1.0.0', dependencies: ['a'] });
+  await assert.rejects(() => cyclicApp.start(), VwfLifecycleError);
+});
+
+test('Typed Repository, Parameterized SQL Compiler, Rollback Transactions & Migrations', async () => {
+  type ServiceRow = { id: string; slug: string; region: 'us-east' | 'eu-west'; replicas: number };
+  const table = defineTable<ServiceRow>({
+    name: 'services',
+    primaryKey: 'id',
+    uniqueFields: ['slug'],
+    schema: v.object({
+      id: v.string().min(1),
+      slug: v.string().trim().min(2),
+      region: v.enum(['us-east', 'eu-west']),
+      replicas: v.number().int().min(1),
+    }),
+  });
+
+  const repo = createRepository<ServiceRow>(table, { dialect: 'postgres' });
+  const migrations = createMigrationRunner([
+    {
+      version: 2,
+      name: 'add_region_index',
+      sqlUp: 'CREATE INDEX idx_services_region ON services(region);',
+      sqlDown: 'DROP INDEX idx_services_region;',
+      up: () => {},
+      down: () => {},
+    },
+    {
+      version: 1,
+      name: 'create_services',
+      sqlUp: 'CREATE TABLE services (id TEXT PRIMARY KEY, slug TEXT UNIQUE, region TEXT, replicas INT);',
+      sqlDown: 'DROP TABLE services;',
+      up: () => {},
+      down: () => repo.clear(),
+    },
+  ]);
+
+  const applied = await migrations.migrateUp({});
+  assert.deepEqual(applied.map((a) => a.version), [1, 2]);
+
+  repo.insert({ id: 'svc_1', slug: 'edge-api', region: 'eu-west', replicas: 5 });
+  repo.insert({ id: 'svc_2', slug: 'auth-gw', region: 'us-east', replicas: 2 });
+
+  // Unique constraint guard + rollback
+  await assert.rejects(
+    () =>
+      repo.transaction((tx) => {
+        tx.insert({ id: 'svc_3', slug: 'billing', region: 'eu-west', replicas: 3 });
+        tx.insert({ id: 'svc_4', slug: 'edge-api', region: 'us-east', replicas: 1 });
+      }),
+    ValdevraRepositoryError
+  );
+  assert.equal(repo.count(), 2);
+
+  const qPg = compileSqlQuery<ServiceRow>({
+    table: 'services',
+    where: { region: 'eu-west', replicas: { gte: 3 } },
+    orderBy: { field: 'replicas', direction: 'desc' },
+    limit: 5,
+    dialect: 'postgres',
+  });
+  assert.equal(qPg.sql, 'SELECT * FROM services WHERE region = $1 AND replicas >= $2 ORDER BY replicas DESC LIMIT $3');
+  assert.deepEqual(qPg.params, ['eu-west', 3, 5]);
+
+  const qSqlite = repo.query().where({ slug: { contains: 'edge' } }).toSql();
+  assert.ok(qSqlite.sql.includes('LIKE $1'));
+  const ins = compileInsertSql('services', { id: 'svc_9', slug: 'worker', region: 'eu-west', replicas: 1 }, 'sqlite');
+  assert.equal(ins.sql, 'INSERT INTO services (id, slug, region, replicas) VALUES (?, ?, ?, ?)');
+  assert.throws(() => compileSqlQuery({ table: 'services; DROP TABLE users;--' }), /Invalid SQL table identifier/);
+});
+
+test('Telemetry Tracer, Latency Histograms, Production ErrorBoundary & JWT/API-Key/RBAC', async () => {
+  const tracer = createTracer({ service: 'pro-api' });
+  const metrics = createMetricsRegistry();
+  assert.equal(parseTraceparent('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01')?.traceId, '4bf92f3577b34da6a3ce929d0e0e4736');
+
+  const jwt = createJwtManager({ issuer: 'valdevra.pro', audience: 'api' });
+  const apiKeys = createApiKeyStore();
+  const token = await jwt.sign({ sub: 'dev_1', roles: ['developer'] });
+  const adminKey = await apiKeys.issue({ ownerId: 'ops_1', name: 'Ops Automation', scopes: ['cluster:write'], roles: ['admin'] });
+  assert.equal('keyHash' in adminKey.record, false);
+
+  const policy = definePolicy([
+    { id: 'deny-suspended', role: 'suspended', action: '*', resource: '*', effect: 'deny' },
+    { id: 'allow-admin-deploy', role: 'admin', action: 'deploy', resource: 'cluster' },
+  ]);
+
+  const pipe = createPipeline()
+    .use(tracingMiddleware(tracer, metrics))
+    .use(errorBoundary({ exposeDetails: false, metrics }))
+    .use(authenticateJwtOrApiKey({ jwt, apiKeys }))
+    .use(requirePermission(policy, 'deploy', 'cluster'));
+
+  // Developer JWT lacks deploy permission -> 403
+  const forbidden = await pipe.handle({
+    method: 'POST',
+    path: '/api/deploy',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(forbidden.response.status, 403);
+  assert.ok(forbidden.response.headers['x-trace-id']);
+
+  // Admin API key allowed -> 200; internal thrown error redacted by errorBoundary -> 500
+  const allowed = await pipe.handle(
+    { method: 'POST', path: '/api/deploy', headers: { 'x-api-key': adminKey.rawKey } },
+    (ctx) => {
+      ctx.res.body = { ok: true, actor: ctx.state.user };
+    }
+  );
+  assert.equal(allowed.response.status, 200);
+
+  const crash = await pipe.handle(
+    { method: 'POST', path: '/api/deploy', headers: { 'x-api-key': adminKey.rawKey } },
+    () => {
+      throw new ValdevraHttpError(500, 'postgres://admin:supersecret@db/prod', { expose: false });
+    }
+  );
+  assert.equal(crash.response.status, 500);
+  assert.equal(JSON.stringify(crash.response.body).includes('supersecret'), false);
+  assert.equal(metrics.getHistogram('POST /api/deploy').count, 3);
+});
+
+test('Streaming SSR, Safe Preload Links, Islands & CLI Resource Codegen', async () => {
+  const preload = buildPreloadLinks([
+    { href: '/assets/main.js', as: 'script' },
+    { href: 'javascript:alert(1)', as: 'script' },
+    { href: '//evil.example/x.js', as: 'script' },
+  ]);
+  assert.ok(preload.headTagsHtml.includes('/assets/main.js'));
+  assert.equal(preload.headTagsHtml.includes('javascript:'), false);
+  assert.equal(preload.headTagsHtml.includes('evil.example'), false);
+
+  const island = defineIsland('MetricsChart', { workers: 8, evil: '</script>' }, '<p>Skeleton</p>');
+  assert.ok(island.html.includes('data-island="MetricsChart"'));
+  assert.equal(island.html.includes('</script>'), false);
+
+  const stream = renderStreamingSsr({
+    title: 'Stream <Pro>',
+    preload: [{ href: '/assets/main.js', as: 'script' }],
+    shellHtml: '<main><h1>Shell</h1><!--island:kpis--></main>',
+    islands: [
+      {
+        id: 'kpis',
+        islandName: 'KpiStrip',
+        fallbackHtml: '<p>Loading...</p>',
+        resolve: async () => ({ html: '<p>99.98% Uptime</p>', props: { uptime: 99.98 } }),
+      },
+    ],
+  });
+  const html = await stream.collectText();
+  assert.equal(stream.headers['x-valdevra-streaming'], 'chunked');
+  assert.ok(html.includes('Stream &lt;Pro&gt;'));
+  assert.ok(html.includes('99.98% Uptime'));
+  assert.equal(stream.getChunkTraces().length, 3);
+
+  const scaffold = generateResourceScaffold({
+    resourceName: 'AuditLog',
+    fields: [
+      { name: 'actor', type: 'string', min: 2 },
+      { name: 'status', type: 'enum', enumValues: ['ok', 'denied'] },
+    ],
+    authRequired: true,
+  });
+  assert.equal(scaffold.length, 4);
+  assert.ok(scaffold.some((f) => f.path === 'src/schemas/auditlog.schema.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/repositories/auditlog.repo.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/routes/api/auditlog.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/tests/auditlog.test.ts'));
+});
+
+test('Ecosystem Adapters: Pino/Winston logging, Standard Schema v1 (Zod/Valibot), Redis cache, SQL pool, Auth & Node HTTP', async () => {
+  // 1. Pino & Winston logger adapters injected into Core Kernel
+  const pinoLogs: Array<{ objOrMsg: unknown; msg?: string }> = [];
+  const pinoAdapter = adaptLogger(
+    {
+      level: 'info',
+      debug: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: o, msg: m }),
+      info: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: o, msg: m }),
+      warn: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: o, msg: m }),
+      error: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: o, msg: m }),
+      child: (bindings) => ({
+        level: 'info',
+        debug: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: { bindings, o }, msg: m }),
+        info: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: { bindings, o }, msg: m }),
+        warn: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: { bindings, o }, msg: m }),
+        error: (o: Record<string, unknown> | string, m?: string) => pinoLogs.push({ objOrMsg: { bindings, o }, msg: m }),
+      }),
+    },
+    { style: 'pino' }
+  );
+
+  const winstonLogs: Array<{ level: string; message: string; meta?: Record<string, unknown> }> = [];
+  const winstonAdapter = adaptLogger({
+    log: (level, message, meta) => winstonLogs.push({ level, message, meta }),
+  });
+
+  const memCache = createMemoryCacheAdapter({ maxEntries: 50 });
+  const app = createValdevraApp({
+    config: { appName: 'adapter-app' },
+    logger: pinoAdapter,
+    cache: memCache,
+  });
+  await app.start();
+  app.context.logger.info('Booted with Pino', { port: 3000 });
+  winstonAdapter.warn('Winston warning', { code: 'W_01' });
+  await app.cache.set('session:1', { user: 'ada' }, 60);
+  assert.deepEqual(await app.cache.get('session:1'), { user: 'ada' });
+  assert.deepEqual(pinoLogs[0], { objOrMsg: { port: 3000 }, msg: 'Booted with Pino' });
+  assert.deepEqual(winstonLogs[0], { level: 'warn', message: 'Winston warning', meta: { code: 'W_01' } });
+  await app.stop();
+
+  // 2. Standard Schema v1 (Zod 3.24+ / Valibot 1.0+ contract) + Zod .safeParse() duck-type
+  const stdSchema = {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'valibot',
+      validate: (input: unknown) => {
+        if (typeof input === 'object' && input !== null && 'email' in input && typeof (input as { email: unknown }).email === 'string') {
+          return { value: { email: (input as { email: string }).email.toLowerCase() } };
+        }
+        return { issues: [{ path: ['email'], message: 'Valid email string required' }] };
+      },
+    },
+  };
+  const adaptedStd = adaptSchema<{ email: string }>(stdSchema);
+  assert.equal(adaptedStd.vendor, 'valibot');
+  const stdOk = await adaptedStd.safeParseAsync({ email: 'DEV@VALDEVRA.IO' });
+  assert.equal(stdOk.success, true);
+  if (stdOk.success) assert.equal(stdOk.data.email, 'dev@valdevra.io');
+  const stdBad = await adaptedStd.safeParseAsync({});
+  assert.equal(stdBad.success, false);
+  if (!stdBad.success) assert.equal(stdBad.errors[0].path, 'email');
+
+  const zodLike = adaptSchema({
+    safeParse: (input: unknown) =>
+      typeof input === 'number'
+        ? { success: true as const, data: input }
+        : { success: false as const, error: { issues: [{ path: ['count'], message: 'Expected number' }] } },
+  });
+  assert.equal((await zodLike.safeParseAsync('bad')).success, false);
+
+  // 3. Redis-like Cache Adapter (ioredis / node-redis modes)
+  const kv = new Map<string, string>();
+  const redisCache = adaptRedisLikeCache(
+    {
+      get: async (k) => kv.get(k) ?? null,
+      set: async (k, val) => {
+        kv.set(k, val);
+        return 'OK';
+      },
+      del: async (k) => (kv.delete(k) ? 1 : 0),
+    },
+    { prefix: 'vwf:', mode: 'node-redis' }
+  );
+  await redisCache.set('token:u1', { role: 'admin' }, 120);
+  assert.deepEqual(await redisCache.get('token:u1'), { role: 'admin' });
+  assert.equal(kv.has('vwf:token:u1'), true);
+  assert.equal(await redisCache.del('token:u1'), true);
+
+  // 4. SQL Pool Adapter with atomic rollback
+  const executedSql: string[] = [];
+  const sqlAdapter = adaptSqlPool({
+    query: async (sql) => {
+      executedSql.push(sql);
+      return { rows: [{ id: 1 } as Record<string, unknown>], rowCount: 1 };
+    },
+  });
+  await assert.rejects(() =>
+    sqlAdapter.transaction(async (tx) => {
+      await tx.execute('INSERT INTO audit VALUES ($1)', ['ok']);
+      throw new Error('Abort TX');
+    })
+  );
+  assert.deepEqual(executedSql, ['BEGIN', 'INSERT INTO audit VALUES ($1)', 'ROLLBACK']);
+
+  // 5. Auth Provider & Structural Node HTTP Fetch Bridge
+  const authPipe = createPipeline().use(
+    authenticateWithProvider({
+      name: 'oidc-demo',
+      verifyToken: async (tok) => (tok === 'good-jwt' ? { sub: 'u_99' } : null),
+    })
+  );
+  assert.equal((await authPipe.handle({ method: 'GET', path: '/me' })).response.status, 401);
+  assert.equal(
+    (await authPipe.handle({ method: 'GET', path: '/me', headers: { authorization: 'Bearer good-jwt' } }, (c) => {
+      c.res.body = c.state.user;
+    })).response.status,
+    200
+  );
+
+  const listener = createNodeHttpRequestListener(async (req) => new Response(`Echo:${new URL(req.url).pathname}`, { status: 200 }));
+  const mockRes = { statusCode: 0, headers: {} as Record<string, string>, body: '' };
+  await listener(
+    {
+      method: 'GET',
+      url: '/hello',
+      headers: { host: 'localhost:3000' },
+      async *[Symbol.asyncIterator]() {},
+    },
+    {
+      get statusCode() {
+        return mockRes.statusCode;
+      },
+      set statusCode(code: number) {
+        mockRes.statusCode = code;
+      },
+      setHeader(name, val) {
+        mockRes.headers[name] = val;
+      },
+      end(chunk) {
+        mockRes.body = chunk instanceof Uint8Array ? new TextDecoder().decode(chunk) : String(chunk ?? '');
+      },
+    }
+  );
+  assert.equal(mockRes.statusCode, 200);
+  assert.equal(mockRes.body, 'Echo:/hello');
+});
+
+test('Clean Architecture Boundaries: @valdevra/core isolates React & Node built-ins', () => {
+  const coreBarrel = fs.readFileSync(path.resolve('packages/core/src/index.ts'), 'utf8');
+  const exportMatches = [...coreBarrel.matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(exportMatches.length >= 9);
+
+  for (const relPath of exportMatches) {
+    const abs = path.resolve('packages/core/src', relPath);
+    const source = fs.readFileSync(abs, 'utf8');
+    const importHeader = source.split(/\n(?:export|function|class|const|let|var|interface|type)\s/)[0];
+    assert.equal(
+      /\bfrom\s+['"]react(?:-dom)?(?:\/[^'"]*)?['"]/.test(importHeader),
+      false,
+      `${relPath} in @valdevra/core must not import React`
+    );
+    assert.equal(
+      /\bfrom\s+['"]node:/.test(importHeader),
+      false,
+      `${relPath} in @valdevra/core runtime must not import Node-only built-ins`
+    );
+  }
+
+  // Verify packages/react separates browser bindings (.) from react-dom/server (./server)
+  const reactIndex = fs.readFileSync(path.resolve('packages/react/src/index.tsx'), 'utf8');
+  const reactRuntime = fs.readFileSync(path.resolve('src/valdevra/react.tsx'), 'utf8');
+  assert.equal(/react-dom\/server|node:/.test(reactIndex), false);
+  assert.equal(/react-dom\/server|node:/.test(reactRuntime), false);
+
+  const reactPkg = JSON.parse(fs.readFileSync(path.resolve('packages/react/package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    exports?: Record<string, unknown>;
+  };
+  assert.equal(Object.keys(reactPkg.dependencies ?? {}).length, 0);
+  assert.ok(reactPkg.peerDependencies?.react);
+  assert.ok(reactPkg.peerDependencies?.['react-dom']);
+  assert.ok(reactPkg.exports?.['./server']);
+
+  const corePkg = JSON.parse(fs.readFileSync(path.resolve('packages/core/package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    sideEffects?: boolean;
+  };
+  assert.equal(Object.keys(corePkg.dependencies ?? {}).length, 0);
+  assert.equal(corePkg.sideEffects, false);
+
+  // Verify no package uses pnpm-only workspace:* protocol (ensures npm/pnpm/Yarn portability)
+  for (const pkgName of ['types', 'core', 'react', 'server']) {
+    const rawPkg = fs.readFileSync(path.resolve(`packages/${pkgName}/package.json`), 'utf8');
+    assert.equal(rawPkg.includes('workspace:'), false, `packages/${pkgName}/package.json must not lock out npm with workspace:*`);
+  }
+});
+
+test('Security & Isolation: Plugin input schema & permission allowlist validation + workspace specifier resolution', async () => {
+  const securedApp = createValdevraApp({
+    config: { appName: 'policy-app' },
+    allowedPluginPermissions: ['telemetry:read'],
+  });
+
+  // 1. Rejects undeclared/disallowed plugin permissions
+  assert.throws(
+    () =>
+      securedApp.registerPlugin({
+        id: 'unsafe-plugin',
+        name: 'Unsafe',
+        version: '1.0.0',
+        permissions: ['fs:write'],
+        setup: () => {},
+      }),
+    (err: unknown) => err instanceof VwfLifecycleError && err.code === 'PLUGIN_PERMISSION_DENIED'
+  );
+
+  // 2. Validates plugin optionsSchema before setup
+  assert.throws(
+    () =>
+      securedApp.registerPlugin(
+        {
+          id: 'metrics-plugin',
+          name: 'Metrics',
+          version: '1.0.0',
+          permissions: ['telemetry:read'],
+          optionsSchema: v.object({ sampleRate: v.number().min(0).max(1) }),
+          setup: () => {},
+        },
+        { sampleRate: 5 }
+      ),
+    (err: unknown) => err instanceof VwfLifecycleError && err.code === 'INVALID_PLUGIN_OPTIONS'
+  );
+
+  // 3. Accepts valid schema + allowed permission and surfaces permissions in diagnostics
+  securedApp.registerPlugin(
+    {
+      id: 'metrics-plugin',
+      name: 'Metrics',
+      version: '1.0.0',
+      permissions: ['telemetry:read'],
+      optionsSchema: v.object({ sampleRate: v.number().min(0).max(1) }),
+      setup: () => {},
+    },
+    { sampleRate: 0.5 }
+  );
+  const diag = await securedApp.start();
+  assert.deepEqual(diag.plugins[0].permissions, ['telemetry:read']);
+  await securedApp.stop();
+
+  // 4. Real workspace specifier dynamic import & CJS require compatibility in Node
+  const corePkgMod = await import('@valdevra/core');
+  assert.equal(typeof corePkgMod.createValdevraApp, 'function');
+  assert.equal(typeof corePkgMod.adaptSchema, 'function');
+
+  const serverPkgMod = await import('@valdevra/server');
+  assert.equal(typeof serverPkgMod.createFetchHandler, 'function');
+  assert.equal(typeof serverPkgMod.createRepository, 'function');
+
+  // 5. No global object or native prototype mutations after importing and executing Valdevra Core
+  assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), [
+    '__defineGetter__',
+    '__defineSetter__',
+    '__lookupGetter__',
+    '__lookupSetter__',
+    '__proto__',
+    'constructor',
+    'hasOwnProperty',
+    'isPrototypeOf',
+    'propertyIsEnumerable',
+    'toLocaleString',
+    'toString',
+    'valueOf',
+  ]);
+  assert.equal(typeof globalThis.fetch, 'function');
+  assert.equal(typeof globalThis.Request, 'function');
+  assert.equal(typeof globalThis.Response, 'function');
+});
+
+test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, Startup Rollback, Island Error Boundary, Prometheus & Plugin Codegen', async () => {
+  // 1. SemVer range evaluation & SDK_VERSION_INCOMPATIBLE rejection
+  assert.equal(satisfiesSemver('^2.0.0', VALDEVRA_SDK_VERSION), true);
+  assert.equal(satisfiesSemver('~2.0.0', '2.0.4'), true);
+  assert.equal(satisfiesSemver('>=2.0.0', '2.1.0'), true);
+  assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), false);
+
+  const sdkApp = createValdevraApp({
+    config: { appName: 'pro-sdk-test' },
+    allowedPluginPermissions: ['telemetry:read', 'routes:register'],
+  });
+
+  assert.throws(
+    () =>
+      sdkApp.registerPlugin({
+        id: 'legacy-plugin',
+        name: 'Legacy Plugin',
+        version: '1.0.0',
+        sdkVersion: '^1.0.0',
+        setup: () => {},
+      }),
+    (err: unknown) => err instanceof VwfLifecycleError && err.code === 'SDK_VERSION_INCOMPATIBLE'
+  );
+
+  // 2. Typed Extension Points + scoped PluginContext capability checks
+  const RoutesPoint = defineExtensionPoint<{ method: string; path: string }>('http:routes', 'Plugin route hooks');
+  sdkApp.registerExtensionPoint(RoutesPoint);
+
+  const rollbackLog: string[] = [];
+  sdkApp.registerModule(
+    defineModule({
+      id: 'core-db',
+      version: '2.0.0',
+      sdkVersion: '^2.0.0',
+      onInit: () => { rollbackLog.push('mod:init'); },
+      onDestroy: () => { rollbackLog.push('mod:destroy'); },
+    })
+  );
+
+  sdkApp.registerPlugin(
+    definePlugin({
+      id: 'good-plugin',
+      name: 'Good Plugin',
+      version: '1.0.0',
+      sdkVersion: '^2.0.0',
+      permissions: ['routes:register'],
+      setup(ctx) {
+        assert.equal(ctx.pluginId, 'good-plugin');
+        assert.equal(ctx.hasPermission('routes:register'), true);
+        assert.equal(ctx.hasPermission('db:drop'), false);
+        ctx.assertPermission('routes:register');
+        ctx.contribute(RoutesPoint, { method: 'GET', path: '/api/plugin-health' });
+        rollbackLog.push('plugin1:setup');
+      },
+      teardown: () => { rollbackLog.push('plugin1:teardown'); },
+    })
+  );
+
+  // Register a failing second plugin to prove atomic startup rollback
+  sdkApp.registerPlugin(
+    definePlugin({
+      id: 'failing-plugin',
+      name: 'Failing Plugin',
+      version: '1.0.0',
+      sdkVersion: '^2.0.0',
+      permissions: ['telemetry:read'],
+      setup(ctx) {
+        // Attempting to assert undeclared permission throws PLUGIN_PERMISSION_DENIED
+        ctx.assertPermission('routes:register');
+      },
+    })
+  );
+
+  await assert.rejects(
+    () => sdkApp.start(),
+    (err: unknown) => err instanceof VwfLifecycleError && err.code === 'PLUGIN_PERMISSION_DENIED'
+  );
+  assert.equal(sdkApp.getPhase(), 'error');
+  assert.deepEqual(rollbackLog, ['mod:init', 'plugin1:setup', 'plugin1:teardown', 'mod:destroy']);
+
+  // Extension point still clean when testing a healthy app
+  const healthyApp = createValdevraApp({
+    config: { appName: 'healthy-sdk' },
+    allowedPluginPermissions: ['routes:register'],
+  });
+  healthyApp.registerExtensionPoint(RoutesPoint);
+  healthyApp.registerPlugin(
+    definePlugin({
+      id: 'routes-ext',
+      name: 'Routes Ext',
+      version: '1.0.0',
+      sdkVersion: '^2.0.0',
+      permissions: ['routes:register'],
+      setup(ctx) {
+        ctx.contribute(RoutesPoint, { method: 'GET', path: '/ext' });
+      },
+    })
+  );
+  const diag = await healthyApp.start();
+  assert.equal(diag.sdkVersion, VALDEVRA_SDK_VERSION);
+  assert.equal(diag.extensionPoints[0].id, 'http:routes');
+  assert.equal(diag.extensionPoints[0].contributionsCount, 1);
+  assert.deepEqual(healthyApp.getExtensions(RoutesPoint), [{ method: 'GET', path: '/ext' }]);
+  await healthyApp.stop();
+
+  // 3. Streaming SSR per-island Error Boundary recovery
+  const stream = renderStreamingSsr({
+    title: 'Resilient Stream',
+    shellHtml: '<div><!--island:ok--><!--island:broken--></div>',
+    islands: [
+      { id: 'ok', fallbackHtml: '...', resolve: async () => ({ html: '<b>Healthy</b>' }) },
+      {
+        id: 'broken',
+        fallbackHtml: '...',
+        onError: (err) => `<div data-island-error="true">${escapeHtml(err instanceof Error ? err.message : 'err')}</div>`,
+        resolve: async () => { throw new Error('Redis offline'); },
+      },
+    ],
+  });
+  const streamedHtml = await stream.collectText();
+  assert.ok(streamedHtml.includes('<b>Healthy</b>'));
+  assert.ok(streamedHtml.includes('data-island-error="true">Redis offline</div>'));
+  assert.ok(streamedHtml.includes('</html>'));
+
+  // 4. Prometheus metrics exposition
+  const metrics = createMetricsRegistry();
+  metrics.increment('http.requests', 3);
+  metrics.observeLatency('GET /health', 4.5);
+  const promText = metrics.toPrometheusText();
+  assert.ok(promText.includes('# TYPE valdevra_http_requests_total counter'));
+  assert.ok(promText.includes('valdevra_http_requests_total 3'));
+  assert.ok(promText.includes('valdevra_http_request_duration_ms{route="GET /health",quantile="0.95"}'));
+
+  // 5. Codegen coreImportPath consistency + Plugin SDK Scaffold generator
+  const resourceWithCorePkg = generateResourceScaffold({
+    resourceName: 'BillingPlan',
+    fields: [{ name: 'tier', type: 'enum', enumValues: ['free', 'pro'] }],
+    coreImportPath: '@valdevra/core',
+  });
+  const routeFile = resourceWithCorePkg.find((f) => f.path.startsWith('src/routes/'))!;
+  assert.ok(routeFile.content.includes("from '@valdevra/core'"));
+
+  const pluginFiles = generatePluginScaffold({
+    pluginId: 'rate-quota',
+    name: 'Rate Quota',
+    permissions: ['telemetry:read'],
+    extensionPointId: 'vwf:middleware',
+  });
+  assert.equal(pluginFiles.length, 3);
+  assert.ok(pluginFiles[0].content.includes('VALDEVRA_SDK_VERSION'));
+  assert.ok(pluginFiles[1].content.includes('definePlugin'));
+  assert.ok(pluginFiles[2].content.includes('createValdevraApp'));
+});
+
+

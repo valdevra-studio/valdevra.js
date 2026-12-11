@@ -1,0 +1,416 @@
+import { useEffect, useState } from 'react';
+import { Moon, Play, RotateCcw, Sun } from 'lucide-react';
+import {
+  executeValdevraSnippet,
+  STUDIO_PRESETS,
+  type SandboxExecutionResult,
+} from '../valdevra/sandbox';
+import { createStore, computed, signal } from '../valdevra';
+
+interface StudioViewProps {
+  isDark: boolean;
+  onToggleTheme: () => void;
+}
+
+type InspectorTab = 'output' | 'signals' | 'preview';
+
+export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(STUDIO_PRESETS[0].id);
+  const [code, setCode] = useState<string>(STUDIO_PRESETS[0].code);
+  const [activeTab, setActiveTab] = useState<InspectorTab>('output');
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<SandboxExecutionResult | null>(null);
+
+  // Live Interactive Preview Demo powered by real @valdevra/core store + signals
+  const [previewStore] = useState(() =>
+    createStore({
+      name: 'studio-demo-cart',
+      initialState: { licenses: 2, credit: 0 },
+      actions: {
+        addLicense: (s) => ({ licenses: s.licenses + 1 }),
+        applyPromo: (s) => ({ credit: s.credit + 15 }),
+      },
+    })
+  );
+  const [taxSignal] = useState(() => signal(8, { name: 'preview.taxPct' }));
+  const [previewState, setPreviewState] = useState(() => previewStore.peek());
+  const [taxPct, setTaxPct] = useState(() => taxSignal.peek());
+
+  useEffect(() => {
+    const unsubStore = previewStore.subscribe((next) => setPreviewState(next));
+    const unsubTax = taxSignal.subscribe((next) => setTaxPct(next));
+    return () => {
+      unsubStore();
+      unsubTax();
+    };
+  }, [previewStore, taxSignal]);
+
+  const subtotal = previewState.licenses * 49;
+  const discounted = Math.max(0, subtotal - previewState.credit);
+  const totalComputed = computed(
+    () => Number((discounted * (1 + taxPct / 100)).toFixed(2)),
+    { name: 'preview.total' }
+  ).peek();
+
+  const currentPreset = STUDIO_PRESETS.find((p) => p.id === selectedPresetId) ?? STUDIO_PRESETS[0];
+
+  const handleRun = async (sourceToRun = code) => {
+    setRunning(true);
+    const res = await executeValdevraSnippet(sourceToRun);
+    setResult(res);
+    setRunning(false);
+  };
+
+  useEffect(() => {
+    void handleRun(STUDIO_PRESETS[0].code);
+    // Run initial preset on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSelectPreset = async (presetId: string) => {
+    const found = STUDIO_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    setSelectedPresetId(found.id);
+    setCode(found.code);
+    await handleRun(found.code);
+  };
+
+  const handleResetCode = async () => {
+    setCode(currentPreset.code);
+    await handleRun(currentPreset.code);
+  };
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      {/* Studio Workspace Header & Controls */}
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 lg:flex-row lg:items-center dark:border-slate-800">
+        <div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl dark:text-slate-50">
+            Valdevra.js Pro Studio
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Edit and execute live TypeScript modules against the in-browser @valdevra/core runtime.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label htmlFor="studio-preset-select" className="sr-only">
+            Select code preset
+          </label>
+          <select
+            id="studio-preset-select"
+            value={selectedPresetId}
+            onChange={(e) => void handleSelectPreset(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          >
+            {STUDIO_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.title}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => void handleResetCode()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            <span>Reset</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
+            <span>{isDark ? 'Light' : 'Dark'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleRun()}
+            disabled={running}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+          >
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span>{running ? 'Running...' : 'Run Runtime'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Split Editor + Live Inspector */}
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Code Editor Pane */}
+        <section
+          aria-label="Framework code editor"
+          className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-950 lg:col-span-7 dark:border-slate-800"
+        >
+          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3 text-xs text-slate-400">
+            <span className="font-mono text-slate-200">{currentPreset.filename}</span>
+            <span>{currentPreset.subtitle}</span>
+          </div>
+          <label htmlFor="studio-code-editor" className="sr-only">
+            Valdevra.js TypeScript source code
+          </label>
+          <textarea
+            id="studio-code-editor"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            spellCheck={false}
+            rows={22}
+            className="h-full min-h-[460px] w-full resize-y bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none sm:text-sm"
+          />
+        </section>
+
+        {/* Runtime Inspector Pane */}
+        <section
+          aria-label="Runtime execution inspector"
+          className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          {/* Segmented Tabs */}
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
+            <div role="tablist" aria-label="Inspector views" className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'output'}
+                onClick={() => setActiveTab('output')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'output'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Output &amp; Logs
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'signals'}
+                onClick={() => setActiveTab('signals')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'signals'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Signals ({result?.signals.length ?? 0})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'preview'}
+                onClick={() => setActiveTab('preview')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'preview'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Live App
+              </button>
+            </div>
+
+            {result && (
+              <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                {result.durationMs} ms
+              </span>
+            )}
+          </div>
+
+          <div className="flex-1 overflow-auto p-4">
+            {activeTab === 'output' && (
+              <div className="space-y-4">
+                {!result ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    Click Run Runtime to execute the module.
+                  </p>
+                ) : !result.ok ? (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+                  >
+                    <p className="font-semibold">Runtime Error</p>
+                    <p className="mt-1 font-mono text-xs">{result.error}</p>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <span>Execution Status</span>
+                        <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                          Success · {result.durationMs} ms
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Console Output ({result.logs.length})
+                      </h2>
+                      {result.logs.length === 0 ? (
+                        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                          No console logs emitted.
+                        </p>
+                      ) : (
+                        <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                          {result.logs.join('\n')}
+                        </pre>
+                      )}
+                    </div>
+
+                    <div>
+                      <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Return Payload
+                      </h2>
+                      <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                        {JSON.stringify(result.returnValue, null, 2)}
+                      </pre>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'signals' && (
+              <div>
+                {!result || result.signals.length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    No signals were registered in the latest run. Use signal() or computed() in your snippet to inspect live reactive nodes.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                          <th className="py-2 pr-3 font-medium">Node</th>
+                          <th className="py-2 pr-3 font-medium">Kind</th>
+                          <th className="py-2 pr-3 font-medium">Value</th>
+                          <th className="py-2 text-right font-medium">Updates</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {result.signals.map((sig) => (
+                          <tr key={sig.id}>
+                            <td className="py-2.5 pr-3 font-mono font-medium text-slate-900 dark:text-slate-100">
+                              {sig.name}
+                            </td>
+                            <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-400">
+                              {sig.kind}
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-slate-700 dark:text-slate-300">
+                              {JSON.stringify(sig.value)}
+                            </td>
+                            <td className="py-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                              {sig.updates}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'preview' && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Live Reactive Store Preview
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                    Driven directly by createStore() with undo/redo time-travel and computed() tax calculation.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-lg border border-slate-200 bg-slate-50 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="p-3">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Licenses</p>
+                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                      {previewState.licenses}
+                    </p>
+                  </div>
+                  <div className="p-3">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Credit</p>
+                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                      ${previewState.credit}
+                    </p>
+                  </div>
+                  <div className="p-3">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Total ({taxPct}%)</p>
+                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+                      ${totalComputed}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => previewStore.actions.addLicense()}
+                    className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                  >
+                    Add License ($49)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => previewStore.actions.applyPromo()}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Apply $15 Credit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => previewStore.undo()}
+                    disabled={!previewStore.canUndo()}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => previewStore.redo()}
+                    disabled={!previewStore.canRedo()}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Redo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => previewStore.reset()}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="preview-tax-range"
+                    className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    <span>Tax Rate Signal</span>
+                    <span className="font-mono tabular-nums">{taxPct}%</span>
+                  </label>
+                  <input
+                    id="preview-tax-range"
+                    type="range"
+                    min={0}
+                    max={25}
+                    value={taxPct}
+                    onChange={(e) => taxSignal.set(Number(e.target.value))}
+                    className="mt-2 w-full accent-blue-700"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

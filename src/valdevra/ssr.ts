@@ -1,0 +1,307 @@
+import type { Schema } from './validator.ts';
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export interface EndpointDefinition<TReq = unknown, TRes = unknown> {
+  id: string;
+  method: HttpMethod;
+  path: string;
+  summary: string;
+  tags?: string[];
+  authRequired?: boolean;
+  requestSchema?: Schema<TReq>;
+  responseSchema?: Schema<TRes>;
+  handler?: (ctx: {
+    params: Record<string, string>;
+    query: Record<string, string>;
+    body: TReq;
+  }) => Promise<TRes> | TRes;
+}
+
+export interface PageDefinition<TData = unknown> {
+  path: string;
+  title: string;
+  description?: string;
+  loader?: (ctx: { params: Record<string, string>; query: Record<string, string> }) => Promise<TData> | TData;
+  renderBody: (data: TData, ctx: { path: string; params: Record<string, string> }) => string;
+}
+
+export interface SsrRenderOutput {
+  html: string;
+  title: string;
+  status: number;
+  initialData: unknown;
+  renderDurationMs: number;
+  headers: Record<string, string>;
+}
+
+export interface CompiledRouteManifest {
+  pages: Array<{ path: string; title: string; hasLoader: boolean }>;
+  endpoints: Array<{
+    id: string;
+    method: HttpMethod;
+    path: string;
+    summary: string;
+    authRequired: boolean;
+  }>;
+}
+
+export function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function defineEndpoint<TReq = unknown, TRes = unknown>(
+  def: EndpointDefinition<TReq, TRes>
+): EndpointDefinition<TReq, TRes> {
+  return def;
+}
+
+export function definePage<TData = unknown>(def: PageDefinition<TData>): PageDefinition<TData> {
+  return def;
+}
+
+export function renderSsrDocument(options: {
+  title: string;
+  description?: string;
+  bodyHtml: string;
+  state: unknown;
+}): string {
+  const safeTitle = escapeHtml(options.title);
+  const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
+  const serializedState = JSON.stringify(options.state ?? null).replace(/</g, '\\u003c');
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${safeTitle}</title>
+    <meta name="description" content="${safeDesc}" />
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
+      main { max-width: 720px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }
+      h1 { margin: 0 0 8px; font-size: 1.5rem; }
+      p { color: #475569; line-height: 1.6; }
+      code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 0.875rem; }
+    </style>
+  </head>
+  <body>
+    <div id="valdevra-ssr-root">${options.bodyHtml}</div>
+    <script id="__VALDEVRA_DATA__" type="application/json">${serializedState}</script>
+  </body>
+</html>`;
+}
+
+function matchPagePattern(
+  pattern: string,
+  rawUrl: string
+): { params: Record<string, string>; query: Record<string, string> } | null {
+  const [rawPath, rawQuery = ''] = rawUrl.split('?');
+  const normalizedPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
+  const query: Record<string, string> = {};
+  if (rawQuery) {
+    for (const pair of rawQuery.split('&')) {
+      if (!pair) continue;
+      const [k, val = ''] = pair.split('=');
+      query[decodeURIComponent(k)] = decodeURIComponent(val);
+    }
+  }
+
+  const patternParts = pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/');
+  const pathParts = normalizedPath === '/' ? [] : normalizedPath.replace(/^\/+|\/+$/g, '').split('/');
+
+  if (patternParts.length !== pathParts.length) return null;
+
+  const params: Record<string, string> = {};
+  for (let i = 0; i < patternParts.length; i++) {
+    const seg = patternParts[i];
+    if (seg.startsWith(':')) {
+      params[seg.slice(1)] = decodeURIComponent(pathParts[i]);
+    } else if (seg !== pathParts[i]) {
+      return null;
+    }
+  }
+  return { params, query };
+}
+
+export function compileAppRoutes(
+  pages: PageDefinition<any>[],
+  endpoints: EndpointDefinition<any, any>[]
+) {
+  function getManifest(): CompiledRouteManifest {
+    return {
+      pages: pages.map((p) => ({
+        path: p.path,
+        title: p.title,
+        hasLoader: Boolean(p.loader),
+      })),
+      endpoints: endpoints.map((e) => ({
+        id: e.id,
+        method: e.method,
+        path: e.path,
+        summary: e.summary,
+        authRequired: Boolean(e.authRequired),
+      })),
+    };
+  }
+
+  async function renderPage(
+    rawPath: string,
+    explicitParams: Record<string, string> = {},
+    explicitQuery: Record<string, string> = {}
+  ): Promise<SsrRenderOutput> {
+    const start = performance.now();
+    let matched: PageDefinition<any> | undefined;
+    let resolvedParams: Record<string, string> = { ...explicitParams };
+    let resolvedQuery: Record<string, string> = { ...explicitQuery };
+
+    for (const candidate of pages) {
+      const matchResult = matchPagePattern(candidate.path, rawPath);
+      if (matchResult) {
+        matched = candidate;
+        resolvedParams = { ...matchResult.params, ...explicitParams };
+        resolvedQuery = { ...matchResult.query, ...explicitQuery };
+        break;
+      }
+    }
+
+    if (!matched) {
+      const notFoundHtml = renderSsrDocument({
+        title: '404 — Route Not Found',
+        bodyHtml: `<main><h1>404 Not Found</h1><p>No SSR route matched <code>${escapeHtml(rawPath)}</code>.</p></main>`,
+        state: { status: 404, path: rawPath },
+      });
+      return {
+        html: notFoundHtml,
+        title: '404 — Route Not Found',
+        status: 404,
+        initialData: { status: 404, path: rawPath },
+        renderDurationMs: Number((performance.now() - start).toFixed(3)),
+        headers: { 'content-type': 'text/html; charset=utf-8', 'x-valdevra-ssr': 'miss' },
+      };
+    }
+
+    const data = matched.loader
+      ? await matched.loader({ params: resolvedParams, query: resolvedQuery })
+      : null;
+    const bodyHtml = matched.renderBody(data, { path: rawPath, params: resolvedParams });
+    const html = renderSsrDocument({
+      title: matched.title,
+      description: matched.description,
+      bodyHtml,
+      state: data,
+    });
+
+    return {
+      html,
+      title: matched.title,
+      status: 200,
+      initialData: data,
+      renderDurationMs: Number((performance.now() - start).toFixed(3)),
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'x-valdevra-ssr': 'hit',
+      },
+    };
+  }
+
+  return {
+    pages,
+    endpoints,
+    getManifest,
+    renderPage,
+  };
+}
+
+export interface ExpressLikeRequest {
+  headers?: Record<string, string | string[] | undefined>;
+  body?: unknown;
+  query?: Record<string, unknown>;
+  params?: Record<string, string>;
+}
+
+export interface ExpressLikeResponse {
+  status(code: number): ExpressLikeResponse;
+  json(body: unknown): unknown;
+}
+
+export interface ExpressLikeRouter {
+  get(path: string, handler: (req: ExpressLikeRequest, res: ExpressLikeResponse) => unknown): unknown;
+  post(path: string, handler: (req: ExpressLikeRequest, res: ExpressLikeResponse) => unknown): unknown;
+  put(path: string, handler: (req: ExpressLikeRequest, res: ExpressLikeResponse) => unknown): unknown;
+  patch(path: string, handler: (req: ExpressLikeRequest, res: ExpressLikeResponse) => unknown): unknown;
+  delete(path: string, handler: (req: ExpressLikeRequest, res: ExpressLikeResponse) => unknown): unknown;
+}
+
+export interface MountEndpointsOptions {
+  verifyAuth?: (token: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
+}
+
+export function mountEndpoints(
+  app: ExpressLikeRouter,
+  endpoints: EndpointDefinition<any, any>[],
+  options: MountEndpointsOptions = {}
+): number {
+  let mounted = 0;
+
+  for (const ep of endpoints) {
+    if (!ep.handler) continue;
+    const methodKey = ep.method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
+    const registrar = app[methodKey];
+    if (typeof registrar !== 'function') continue;
+
+    registrar.call(app, ep.path, async (req: ExpressLikeRequest, res: ExpressLikeResponse) => {
+      try {
+        if (ep.authRequired && options.verifyAuth) {
+          const authHeader = String(req.headers?.authorization ?? '');
+          if (!authHeader.startsWith('Bearer ')) {
+            res.status(401).json({ error: 'Missing Bearer authorization token' });
+            return;
+          }
+          const claims = await options.verifyAuth(authHeader.slice(7).trim());
+          if (!claims) {
+            res.status(403).json({ error: 'Invalid or expired token' });
+            return;
+          }
+        }
+
+        let validatedBody = req.body;
+        if (ep.requestSchema && ep.method !== 'GET' && ep.method !== 'DELETE') {
+          const parsed = ep.requestSchema.safeParse(req.body);
+          if (!parsed.success) {
+            res.status(400).json({ error: 'Validation failed', issues: parsed.errors });
+            return;
+          }
+          validatedBody = parsed.data;
+        }
+
+        const query: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.query ?? {})) {
+          if (typeof v === 'string') query[k] = v;
+        }
+
+        const result = await ep.handler!({
+          params: (req.params ?? {}) as Record<string, string>,
+          query,
+          body: validatedBody,
+        });
+
+        const statusCode = ep.method === 'POST' ? 201 : 200;
+        res.status(statusCode).json(result);
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Internal endpoint execution error',
+        });
+      }
+    });
+
+    mounted += 1;
+  }
+
+  return mounted;
+}

@@ -1,0 +1,83 @@
+export type {
+  VwfLifecyclePhase,
+  VwfHookName,
+  VwfExtensionPoint,
+  VwfRuntimeContext,
+  VwfPluginContext,
+  VwfModuleDefinition,
+  VwfPluginDefinition,
+  VwfModuleRecord,
+  VwfPluginRecord,
+  VwfExtensionPointRecord,
+  VwfDiagnosticsReport,
+  VwfApplication,
+} from '../../../src/valdevra/runtime.ts';
+
+export type {
+  SqlDialect,
+  WhereOperator,
+  WhereFilter,
+  CompiledSqlResult,
+  TableDefinition,
+  QueryExecutionResult,
+  MigrationDefinition,
+  AppliedMigrationRecord,
+} from '../../../src/valdevra/repository.ts';
+
+export type {
+  TraceSpanRecord,
+  TraceRecord,
+  LatencyHistogram,
+} from '../../../src/valdevra/telemetry.ts';
+
+export type {
+  JwtClaims,
+  JwtManagerOptions,
+  ApiKeyPublicRecord,
+  PolicySubject,
+  PolicyRule,
+  PolicyEvaluation,
+} from '../../../src/valdevra/auth.ts';
+
+export type {
+  PreloadAsset,
+  StreamingIslandSlot,
+  StreamChunkTrace,
+} from '../../../src/valdevra/streaming.ts';
+
+export type {
+  ScaffoldFieldSpec,
+  ResourceScaffoldSpec,
+  PluginScaffoldSpec,
+  GeneratedScaffoldFile,
+} from '../../../src/valdevra/codegen.ts';
+
+export type {
+  ValdevraLoggerAdapter,
+  PinoLikeLogger,
+  WinstonLikeLogger,
+  StandardSchemaIssue,
+  StandardSchemaResult,
+  StandardSchemaV1,
+  ZodLikeSchema,
+  ValidationAdapter,
+  CacheAdapter,
+  RedisLikeClient,
+  DatabaseQueryResult,
+  DatabaseDriverAdapter,
+  SqlPoolLike,
+  AuthProviderAdapter,
+  HttpServerAdapter,
+  NodeIncomingMessageLike,
+  NodeServerResponseLike,
+  AdapterTestCaseResult,
+  TestRunnerAdapter,
+} from '../../../src/valdevra/adapters.ts';
+
+export type VwfSubsystemStatus =
+  | 'PLANNED'
+  | 'IN PROGRESS'
+  | 'IMPLEMENTED'
+  | 'TESTED'
+  | 'VERIFIED'
+  | 'RELEASED';

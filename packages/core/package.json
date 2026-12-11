@@ -1,0 +1,37 @@
+{
+  "name": "@valdevra/core",
+  "version": "2.0.0-pro",
+  "description": "Lightweight, dependency-free core kernel, signals, DI, telemetry, and ecosystem adapters for Valdevra.js Pro",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "browser": "./src/index.ts",
+      "node": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "test": "node --test src/core.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/types": "^2.0.0-pro"
+  },
+  "peerDependenciesMeta": {
+    "@valdevra/types": {
+      "optional": true
+    }
+  }
+}

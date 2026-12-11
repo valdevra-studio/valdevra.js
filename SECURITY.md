@@ -1,0 +1,19 @@
+# Security Policy & Hardening Architecture
+
+## Implemented Runtime Safeguards
+
+1. **SQL Identifier & Parameterization Guards (`src/valdevra/repository.ts`)**
+   - All table, column, and `orderBy` identifiers must match `/^[a-zA-Z_][a-zA-Z0-9_]*$/`.
+   - Values are always bound via parameterized placeholders (`$1, $2...` for PostgreSQL or `?` for SQLite) — never interpolated into SQL strings.
+
+2. **Authentication & Key Storage (`src/valdevra/auth.ts`)**
+   - **JWT (`createJwtManager`)**: Signed and verified with Web Crypto HMAC-SHA256 (`HS256`) using constant-time byte comparison (`timingSafeEqualBytes`). Rejects unsupported algorithms (`none`, etc.), expired `exp` timestamps, and mismatched `iss`/`aud`.
+   - **API Keys (`createApiKeyStore`)**: Raw keys are returned once at issuance and stored exclusively as SHA-256 hex digests (`keyHash`). Public listings and verification records explicitly strip `keyHash`.
+   - **Sessions & CSRF (`src/valdevra/edgeHttp.ts`)**: Session cookies are HMAC-SHA256 signed (`HttpOnly`, `SameSite`, optional `Partitioned`), and state-changing requests validate origin against host via `cookieCsrfGuard()`.
+
+3. **Production-Safe Error Boundaries (`src/valdevra/telemetry.ts`)**
+   - `errorBoundary({ exposeDetails: false })` redacts internal `500` error messages and stack traces from HTTP responses while retaining correlation via `traceId`.
+
+4. **XSS & Preload Injection Defense (`src/valdevra/ssr.ts`, `src/valdevra/streaming.ts`)**
+   - `escapeHtml()` escapes all dynamic SSR titles, routes, island attributes, and `<script>` terminators (`\u003c`).
+   - `buildPreloadLinks()` permits only relative `/path` (excluding `//`) and `http:` / `https:` URLs, filtering out `javascript:` and `data:` schemes.

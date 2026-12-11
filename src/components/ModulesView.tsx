@@ -1,0 +1,2315 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  batch,
+  bearerAuth,
+  computed,
+  cookieCsrfGuard,
+  cors,
+  createChannelClient,
+  createContainer,
+  createEventBus,
+  createFetchHandler,
+  createJobQueue,
+  createPipeline,
+  createQueryClient,
+  createRouter,
+  createScheduler,
+  createSessionManager,
+  createStore,
+  createToken,
+  defineConfig,
+  defineEndpoint,
+  definePage,
+  defineRoute,
+  escapeHtml,
+  getValdevraDefaultBundleReport,
+  rateLimit,
+  responseCache,
+  runBuiltInFrameworkTests,
+  runUniversalCoreAudit,
+  signal,
+  v,
+  validateBody,
+  type AuditCheckResult,
+  type AuditReport,
+  type BundleReport,
+  type ChannelEventRecord,
+  type ChannelMember,
+  type ConnectionStatus,
+  type JobRecord,
+  type PipelineResult,
+  type RouterState,
+  type ScheduledTaskInfo,
+  type ServiceGraphNode,
+  type SsrRenderOutput,
+  type TestRunReport,
+} from '../valdevra';
+import {
+  AuthRbacWorkbench,
+  CodegenWorkbench,
+  RepositoryWorkbench,
+  RuntimeLifecycleWorkbench,
+  StreamingWorkbench,
+  TelemetryWorkbench,
+} from './ProWorkbenches';
+
+export type ModuleId =
+  | 'signals'
+  | 'router'
+  | 'validator'
+  | 'store'
+  | 'middleware'
+  | 'ssr'
+  | 'realtime'
+  | 'di'
+  | 'openapi'
+  | 'quality'
+  | 'config'
+  | 'edge-sessions'
+  | 'jobs-cron'
+  | 'audit'
+  | 'vwf-runtime'
+  | 'repository'
+  | 'telemetry'
+  | 'auth-rbac'
+  | 'streaming-ssr'
+  | 'codegen';
+
+interface ModulesViewProps {
+  initialModule?: ModuleId;
+}
+
+const MODULES: Array<{ id: ModuleId; name: string; summary: string }> = [
+  { id: 'signals', name: '01. Signals', summary: 'Fine-grained reactivity & batching' },
+  { id: 'router', name: '02. Router', summary: 'Parametric matching, guards & loaders' },
+  { id: 'validator', name: '03. Validator', summary: 'Zero-dependency TypeScript schemas' },
+  { id: 'store', name: '04. Store & SWR', summary: 'Time-travel persistence & query cache' },
+  { id: 'middleware', name: '05. Middleware', summary: 'Composable async edge request pipeline' },
+  { id: 'ssr', name: '06. SSR & API', summary: 'Live server-rendered HTML & API endpoints' },
+  { id: 'realtime', name: '07. WebSocket Pub-Sub', summary: 'Authoritative rooms, presence & events' },
+  { id: 'di', name: '08. DI Container', summary: 'Singleton, scoped & transient services' },
+  { id: 'openapi', name: '09. OpenAPI & SDK', summary: 'Auto-compiled OpenAPI 3.1 & TS client' },
+  { id: 'quality', name: '10. Tests & Bundle', summary: 'Built-in test runner & tree-shake analyzer' },
+  { id: 'config', name: '11. Config', summary: 'Zero-config defaults & overrides' },
+  { id: 'edge-sessions', name: '12. Edge, Sessions & Cache', summary: 'Fetch handler, HMAC cookies & ETag 304' },
+  { id: 'jobs-cron', name: '13. Jobs, Cron & Events', summary: 'Retry queue, dead letters, cron & EventBus' },
+  { id: 'audit', name: '14. Pro Audit Suite', summary: 'Live Node, Edge & Browser verification' },
+  { id: 'vwf-runtime', name: '15. VWF App Runtime', summary: 'Kernel lifecycle, module graph & plugins' },
+  { id: 'repository', name: '16. Repository & Migrations', summary: 'Typed CRUD, SQL compiler & transactions' },
+  { id: 'telemetry', name: '17. Tracing & Telemetry', summary: 'W3C traceparent, histograms & boundaries' },
+  { id: 'auth-rbac', name: '18. JWT, API Keys & RBAC', summary: 'HS256 JWT, hashed keys & policy guards' },
+  { id: 'streaming-ssr', name: '19. Streaming SSR & Islands', summary: 'ReadableStream HTML, islands & preloads' },
+  { id: 'codegen', name: '20. CLI Resource Codegen', summary: 'Generate schemas, repos, routes & tests' },
+];
+
+const DemoUserSchema = v
+  .object({
+    name: v.string().trim().min(2),
+    email: v.string().email(),
+    age: v.number().int().min(18).max(120),
+    role: v.enum(['admin', 'developer', 'viewer']).default('developer'),
+    tags: v.array(v.string().min(1)).min(1),
+  })
+  .strict();
+
+const DEFAULT_VALID_JSON = JSON.stringify(
+  {
+    name: '  Elena Vance  ',
+    email: 'elena@valdevra.dev',
+    age: 29,
+    role: 'developer',
+    tags: ['edge', 'signals'],
+  },
+  null,
+  2
+);
+
+export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
+  const [activeModule, setActiveModule] = useState<ModuleId>(initialModule);
+
+  useEffect(() => {
+    setActiveModule(initialModule);
+  }, [initialModule]);
+
+  // 1. Signals State
+  const [sigA] = useState(() => signal(12, { name: 'module.units' }));
+  const [sigB] = useState(() => signal(4, { name: 'module.workers' }));
+  const [units, setUnits] = useState(() => sigA.peek());
+  const [workers, setWorkers] = useState(() => sigB.peek());
+  const [batchesCount, setBatchesCount] = useState(0);
+
+  useEffect(() => {
+    const u1 = sigA.subscribe(setUnits);
+    const u2 = sigB.subscribe(setWorkers);
+    return () => {
+      u1();
+      u2();
+    };
+  }, [sigA, sigB]);
+
+  const capacity = computed(() => sigA.peek() * sigB.peek(), { name: 'module.capacity' }).peek();
+
+  // 2. Router Sandbox State
+  const [isAuthed, setIsAuthed] = useState(false);
+  const authRef = useRef(false);
+  authRef.current = isAuthed;
+
+  const [demoRouter] = useState(() =>
+    createRouter([
+      defineRoute({
+        path: '/',
+        meta: { title: 'Index' },
+        loader: () => ({ message: 'Welcome to Valdevra.js Pro Router' }),
+      }),
+      defineRoute({
+        path: '/users/:id',
+        meta: { title: 'User Profile' },
+        loader: ({ params, query }) => ({ userId: params.id, tab: query.tab ?? 'overview' }),
+      }),
+      defineRoute({
+        path: '/admin',
+        meta: { title: 'Admin Console' },
+        guard: () =>
+          authRef.current
+            ? { allow: true }
+            : { allow: false, redirect: '/login', reason: 'Admin session required' },
+        loader: () => ({ clearance: 'pro-admin', cluster: 'eu-west-2' }),
+      }),
+      defineRoute({
+        path: '/login',
+        meta: { title: 'Sign In' },
+        loader: () => ({ prompt: 'Enable Authenticated Session above to enter /admin' }),
+      }),
+      defineRoute({
+        path: '/docs/*slug',
+        meta: { title: 'Documentation' },
+        loader: ({ params }) => ({ docPath: params.slug }),
+      }),
+    ])
+  );
+  const [routeInput, setRouteInput] = useState('/users/dev_42?tab=metrics');
+  const [routerState, setRouterState] = useState<RouterState | null>(null);
+
+  const navigateTo = async (path: string) => {
+    setRouteInput(path);
+    const next = await demoRouter.navigate(path);
+    setRouterState(next);
+  };
+
+  useEffect(() => {
+    void navigateTo('/users/dev_42?tab=metrics');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 3. Validator Sandbox State
+  const [validatorInput, setValidatorInput] = useState(DEFAULT_VALID_JSON);
+  const [validationOutput, setValidationOutput] = useState<{
+    status: 'valid' | 'invalid' | 'syntax_error';
+    payload: unknown;
+  }>(() => ({
+    status: 'valid',
+    payload: DemoUserSchema.safeParse(JSON.parse(DEFAULT_VALID_JSON)),
+  }));
+
+  const runValidation = (raw: string) => {
+    setValidatorInput(raw);
+    try {
+      const parsedJson = JSON.parse(raw);
+      const res = DemoUserSchema.safeParse(parsedJson);
+      setValidationOutput({
+        status: res.success ? 'valid' : 'invalid',
+        payload: res,
+      });
+    } catch (err) {
+      setValidationOutput({
+        status: 'syntax_error',
+        payload: err instanceof Error ? err.message : 'Invalid JSON',
+      });
+    }
+  };
+
+  // 4. Store & SWR Query Client State
+  const [demoStore] = useState(() =>
+    createStore({
+      name: 'modules-workspace-store',
+      persistKey: 'valdevra_module_demo_store',
+      initialState: { count: 1, label: 'edge-worker' },
+      actions: {
+        increment: (s) => ({ count: s.count + 1 }),
+        rename: (s, label: string) => ({ label }),
+      },
+    })
+  );
+  const [storeSnap, setStoreSnap] = useState(() => demoStore.peek());
+  const [queryClient] = useState(() => createQueryClient());
+  const [queryResult, setQueryResult] = useState<{
+    source: string;
+    data: unknown;
+    stats: ReturnType<typeof queryClient.getStats>;
+  } | null>(null);
+  const [originCalls, setOriginCalls] = useState(0);
+
+  useEffect(() => demoStore.subscribe(setStoreSnap), [demoStore]);
+
+  const handleFetchQuery = async (force = false) => {
+    const res = await queryClient.fetchQuery(
+      'edge:cluster',
+      async () => {
+        setOriginCalls((n) => n + 1);
+        return { cluster: 'eu-west-2', nodes: 12, fetchedAt: new Date().toLocaleTimeString() };
+      },
+      { staleTimeMs: 15_000, force }
+    );
+    setQueryResult({
+      source: res.source,
+      data: res.data,
+      stats: queryClient.getStats(),
+    });
+  };
+
+  // 5. Middleware Sandbox State
+  const DeployPayloadSchema = v.object({
+    service: v.string().min(2),
+    replicas: v.number().int().min(1).max(20),
+  });
+  const [pipeline] = useState(() =>
+    createPipeline()
+      .use(cors({ origin: 'https://valdevra.dev' }))
+      .use(rateLimit({ windowMs: 10_000, max: 5 }))
+      .use(
+        bearerAuth({
+          verify: (tok) => (tok === 'pro_secret_token' ? { sub: 'dev_01', plan: 'pro' } : null),
+        })
+      )
+      .use(validateBody(DeployPayloadSchema))
+  );
+  const [mwToken, setMwToken] = useState('pro_secret_token');
+  const [mwBody, setMwBody] = useState('{"service": "edge-api", "replicas": 4}');
+  const [mwResult, setMwResult] = useState<PipelineResult | null>(null);
+
+  const runMiddlewareRequest = async () => {
+    let parsedBody: unknown = {};
+    try {
+      parsedBody = JSON.parse(mwBody);
+    } catch {
+      parsedBody = mwBody;
+    }
+    const res = await pipeline.handle(
+      {
+        method: 'POST',
+        path: '/api/deploy',
+        headers: mwToken ? { Authorization: `Bearer ${mwToken}` } : {},
+        body: parsedBody,
+      },
+      (ctx) => {
+        ctx.res.status = 201;
+        ctx.res.body = {
+          accepted: ctx.state.validatedBody,
+          actor: ctx.state.user,
+        };
+      }
+    );
+    setMwResult(res);
+  };
+
+  // 6. Full-Stack SSR & Live API State
+  const [ssrPath, setSsrPath] = useState('/');
+  const [ssrParamId, setSsrParamId] = useState('prj_core_01');
+  const [ssrOutput, setSsrOutput] = useState<SsrRenderOutput | null>(null);
+  const [ssrLoading, setSsrLoading] = useState(false);
+  const [ssrError, setSsrError] = useState<string | null>(null);
+  const [serverProjects, setServerProjects] = useState<
+    Array<{ id: string; name: string; target: string; region: string }>
+  >([]);
+  const [newProjName, setNewProjName] = useState('');
+  const [newProjTarget, setNewProjTarget] = useState<'edge' | 'node' | 'static'>('edge');
+  const [projStatus, setProjStatus] = useState<string | null>(null);
+
+  const fetchSsrRender = async (targetPath = ssrPath, param = ssrParamId) => {
+    setSsrLoading(true);
+    setSsrError(null);
+    try {
+      const res = await fetch('/api/valdevra/ssr', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: targetPath, paramId: param }),
+      });
+      const json = (await res.json()) as SsrRenderOutput;
+      setSsrOutput(json);
+    } catch (err) {
+      setSsrError(err instanceof Error ? err.message : 'SSR request failed');
+    } finally {
+      setSsrLoading(false);
+    }
+  };
+
+  const fetchProjects = async () => {
+    try {
+      const res = await fetch('/api/valdevra/projects');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          projects: Array<{ id: string; name: string; target: string; region: string }>;
+        };
+        setServerProjects(data.projects);
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  };
+
+  const handleCreateServerProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProjName.trim()) {
+      setProjStatus('Project name is required.');
+      return;
+    }
+    setProjStatus(null);
+    try {
+      const res = await fetch('/api/valdevra/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: newProjName.trim(), target: newProjTarget, region: 'eu-west' }),
+      });
+      if (!res.ok) {
+        const err = (await res.json()) as { error?: string };
+        setProjStatus(err.error ?? 'Failed to register project');
+        return;
+      }
+      setNewProjName('');
+      setProjStatus('Registered on live server');
+      await fetchProjects();
+    } catch (err) {
+      setProjStatus(err instanceof Error ? err.message : 'Network error');
+    }
+  };
+
+  useEffect(() => {
+    if (activeModule === 'ssr') {
+      void fetchSsrRender('/', ssrParamId);
+      void fetchProjects();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
+
+  // 7. Real-Time WebSocket Pub-Sub State
+  const [wsStatus, setWsStatus] = useState<ConnectionStatus>('disconnected');
+  const [wsRoom, setWsRoom] = useState('deployments');
+  const [wsDisplayName, setWsDisplayName] = useState('developer-1');
+  const [wsMembers, setWsMembers] = useState<ChannelMember[]>([]);
+  const [wsEvents, setWsEvents] = useState<ChannelEventRecord[]>([]);
+  const [wsEventName, setWsEventName] = useState('build:completed');
+  const [wsEventPayload, setWsEventPayload] = useState('{"service": "edge-api", "durationMs": 42}');
+  const [wsError, setWsError] = useState<string | null>(null);
+  const wsClientRef = useRef<ReturnType<typeof createChannelClient> | null>(null);
+
+  useEffect(() => {
+    if (activeModule !== 'realtime') {
+      wsClientRef.current?.disconnect();
+      wsClientRef.current = null;
+      return;
+    }
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/channels`;
+    const clientId = `cli_${Math.random().toString(36).slice(2, 8)}`;
+
+    const client = createChannelClient({
+      url: wsUrl,
+      room: wsRoom,
+      clientId,
+      displayName: wsDisplayName,
+      onStatusChange: setWsStatus,
+      onState: ({ members, events }) => {
+        setWsMembers(members);
+        setWsEvents(events);
+      },
+      onEvent: (rec) => {
+        setWsEvents((prev) => [...prev.slice(-29), rec]);
+      },
+      onPresence: setWsMembers,
+      onError: setWsError,
+    });
+
+    wsClientRef.current = client;
+    client.connect();
+
+    return () => {
+      client.disconnect();
+      wsClientRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
+
+  const handleWsPublish = (e: React.FormEvent) => {
+    e.preventDefault();
+    setWsError(null);
+    if (!wsEventName.trim()) {
+      setWsError('Event name is required.');
+      return;
+    }
+    let parsed: unknown = wsEventPayload;
+    try {
+      parsed = JSON.parse(wsEventPayload);
+    } catch {
+      // Allow plain string payloads too
+    }
+    wsClientRef.current?.publish(wsEventName.trim(), parsed);
+  };
+
+  // 8. DI Container Sandbox State
+  const [diReport, setDiReport] = useState<{
+    graph: ServiceGraphNode[];
+    logs: string[];
+    cycleError: string | null;
+  } | null>(null);
+
+  const runDiSimulation = (testCycle = false) => {
+    const ConfigToken = createToken<{ env: string; region: string }>('Config');
+    const MetricsToken = createToken<{ record: (m: string) => string }>('Metrics');
+    const WorkerToken = createToken<{ id: string; run: () => string }>('RequestWorker');
+
+    const c = createContainer()
+      .registerValue(ConfigToken, { env: 'production', region: 'eu-west-2' })
+      .register(
+        MetricsToken,
+        (cfg: { region: string }) => ({
+          record: (m: string) => `[${cfg.region}] metric=${m}`,
+        }),
+        { lifetime: 'singleton', dependencies: [ConfigToken] }
+      )
+      .register(
+        WorkerToken,
+        (metrics: { record: (m: string) => string }) => {
+          const id = Math.random().toString(36).slice(2, 6);
+          return { id, run: () => metrics.record(`worker_${id}`) };
+        },
+        { lifetime: 'scoped', dependencies: [MetricsToken] }
+      );
+
+    const scopeA = c.createScope();
+    const scopeB = c.createScope();
+    const wA1 = scopeA.resolve(WorkerToken);
+    const wA2 = scopeA.resolve(WorkerToken);
+    const wB1 = scopeB.resolve(WorkerToken);
+
+    const logs = [
+      `Scope A call 1: ${wA1.run()} (same instance in Scope A: ${wA1 === wA2})`,
+      `Scope B call 1: ${wB1.run()} (isolated from Scope A: ${wA1 !== wB1})`,
+    ];
+
+    let cycleError: string | null = null;
+    if (testCycle) {
+      const Alpha = createToken('Alpha');
+      const Beta = createToken('Beta');
+      c.register(Alpha, () => ({}), { dependencies: [Beta] });
+      c.register(Beta, () => ({}), { dependencies: [Alpha] });
+      try {
+        c.resolve(Alpha);
+      } catch (err) {
+        cycleError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    setDiReport({ graph: c.inspectGraph(), logs, cycleError });
+  };
+
+  useEffect(() => {
+    if (activeModule === 'di' && !diReport) {
+      runDiSimulation(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
+
+  // 9. OpenAPI 3.1 & SDK Generator State
+  const [openApiTab, setOpenApiTab] = useState<'spec' | 'sdk'>('spec');
+  const [openApiJson, setOpenApiJson] = useState<string>('');
+  const [sdkCode, setSdkCode] = useState<string>('');
+  const [openApiLoading, setOpenApiLoading] = useState(false);
+
+  const loadOpenApiArtifacts = async () => {
+    setOpenApiLoading(true);
+    try {
+      const [specRes, sdkRes] = await Promise.all([
+        fetch('/api/valdevra/openapi.json'),
+        fetch('/api/valdevra/sdk.ts'),
+      ]);
+      if (specRes.ok) {
+        setOpenApiJson(JSON.stringify(await specRes.json(), null, 2));
+      }
+      if (sdkRes.ok) {
+        setSdkCode(await sdkRes.text());
+      }
+    } finally {
+      setOpenApiLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeModule === 'openapi' && !openApiJson) {
+      void loadOpenApiArtifacts();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
+
+  // 10. Built-in Test Runner & Bundle Analyzer State
+  const [testReport, setTestReport] = useState<TestRunReport | null>(null);
+  const [bundleIncludeRealtime, setBundleIncludeRealtime] = useState(true);
+  const [bundleIncludeOpenApi, setBundleIncludeOpenApi] = useState(true);
+  const [bundleIncludeUnused, setBundleIncludeUnused] = useState(true);
+
+  const bundleReport: BundleReport = getValdevraDefaultBundleReport({
+    includeRealtime: bundleIncludeRealtime,
+    includeOpenApi: bundleIncludeOpenApi,
+    includeUnusedLegacy: bundleIncludeUnused,
+  });
+
+  const handleRunTests = async () => {
+    const rep = await runBuiltInFrameworkTests();
+    setTestReport(rep);
+  };
+
+  useEffect(() => {
+    if (activeModule === 'quality' && !testReport) {
+      void handleRunTests();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
+
+  // 11. Config Explorer State
+  const [cfgTarget, setCfgTarget] = useState<'edge' | 'node' | 'static'>('edge');
+  const [cfgPort, setCfgPort] = useState(3000);
+  const resolvedConfig = defineConfig({
+    appName: 'valdevra-pro-service',
+    target: cfgTarget,
+    port: cfgPort,
+  });
+
+  // 12. Edge Fetch, HMAC Sessions & ETag Response Cache State
+  const [edgeHandler] = useState(() => {
+    let originHits = 0;
+    const edgePage = definePage({
+      path: '/edge/:slug',
+      title: 'Edge Worker SSR',
+      loader: ({ params }) => ({ slug: params.slug, runtime: 'edge-fetch' }),
+      renderBody: (d) => `<main><h1>Edge: ${escapeHtml(d.slug)}</h1><p>Rendered via Web Fetch API</p></main>`,
+    });
+    const edgePing = defineEndpoint({
+      id: 'edgeMetrics',
+      method: 'GET',
+      path: '/api/edge/metrics',
+      summary: 'Edge cached telemetry endpoint',
+      responseSchema: v.object({ originHits: v.number(), region: v.string(), ts: v.string() }),
+      handler: () => {
+        originHits += 1;
+        return { originHits, region: 'eu-west-2', ts: new Date().toISOString() };
+      },
+    });
+    return createFetchHandler({
+      pages: [edgePage],
+      endpoints: [edgePing],
+      middlewares: [cors(), cookieCsrfGuard(), responseCache({ ttlMs: 15_000 })],
+    });
+  });
+  const [edgePath, setEdgePath] = useState('/api/edge/metrics');
+  const [edgeLastEtag, setEdgeLastEtag] = useState<string>('');
+  const [edgeUseIfNoneMatch, setEdgeUseIfNoneMatch] = useState(false);
+  const [edgeResponseOut, setEdgeResponseOut] = useState<{
+    status: number;
+    cacheHeader: string;
+    etag: string;
+    bodyPreview: string;
+  } | null>(null);
+
+  const [sessionMgr] = useState(() =>
+    createSessionManager<{ sub: string; role: string }>({
+      cookieName: 'valdevra_pro_sid',
+      ttlSec: 900,
+      crossOriginPreview: true,
+    })
+  );
+  const [sessionSub, setSessionSub] = useState('dev_elena');
+  const [signedCookieHeader, setSignedCookieHeader] = useState('');
+  const [sessionVerifyOut, setSessionVerifyOut] = useState<string | null>(null);
+
+  const dispatchEdgeFetch = async (targetPath = edgePath) => {
+    const headers: Record<string, string> = {};
+    if (edgeUseIfNoneMatch && edgeLastEtag) {
+      headers['if-none-match'] = edgeLastEtag;
+    }
+    const res = await edgeHandler(new Request(`https://edge.valdevra.dev${targetPath}`, { headers }));
+    const etag = res.headers.get('etag') ?? '';
+    if (etag) setEdgeLastEtag(etag);
+    const cacheHeader = res.headers.get('x-valdevra-cache') ?? 'NONE';
+    const text = res.status === 304 ? '(304 Not Modified — Empty Body)' : await res.text();
+    setEdgeResponseOut({ status: res.status, cacheHeader, etag, bodyPreview: text });
+  };
+
+  const handleIssueSessionCookie = async () => {
+    const sub = sessionSub.trim() || 'dev_anonymous';
+    const setCookie = await sessionMgr.issueSetCookieHeader({ sub, role: 'pro-admin' });
+    setSignedCookieHeader(setCookie);
+    const verified = await sessionMgr.readFromCookieHeader(setCookie.split(';')[0]);
+    setSessionVerifyOut(
+      verified
+        ? `Valid HMAC session for sub="${verified.claims.sub}" (exp ${new Date(verified.exp * 1000).toLocaleTimeString()})`
+        : 'Verification failed'
+    );
+  };
+
+  const handleVerifySessionCookie = async (tamper: boolean) => {
+    if (!signedCookieHeader) return;
+    const rawPair = signedCookieHeader.split(';')[0];
+    const targetCookie = tamper ? `${rawPair}x` : rawPair;
+    const verified = await sessionMgr.readFromCookieHeader(targetCookie);
+    setSessionVerifyOut(
+      verified
+        ? `Verified cleanly: ${JSON.stringify(verified.claims)}`
+        : 'Rejected: HMAC signature mismatch or tampered payload'
+    );
+  };
+
+  // 13. Background Job Queue, Cron Scheduler & Typed EventBus State
+  const [jobEventBus] = useState(() =>
+    createEventBus<{ 'job:completed': { topic: string; id: string; attempts: number } }>()
+  );
+  const [busLog, setBusLog] = useState<string[]>([]);
+  const flakyAttemptsRef = useRef<Record<string, number>>({});
+  const [jobQueue] = useState(() => {
+    const q = createJobQueue({ concurrency: 2, defaultMaxRetries: 2, baseBackoffMs: 10 });
+    q.register<{ recipient: string }>('email:send', async (p, job) => {
+      await jobEventBus.emit('job:completed', { topic: job.topic, id: job.id, attempts: job.attempts });
+      return { deliveredTo: p.recipient };
+    });
+    q.register<{ target: string }>('webhook:flaky', async (p, job) => {
+      const count = (flakyAttemptsRef.current[job.id] ?? 0) + 1;
+      flakyAttemptsRef.current[job.id] = count;
+      if (count === 1) throw new Error('Simulated 503 upstream timeout (auto-retrying)');
+      await jobEventBus.emit('job:completed', { topic: job.topic, id: job.id, attempts: job.attempts });
+      return { delivered: p.target, recoveredOnAttempt: count };
+    });
+    q.register('sync:broken', () => {
+      throw new Error('Permanent schema mismatch (routed to DLQ)');
+    });
+    return q;
+  });
+  const [selectedJobTopic, setSelectedJobTopic] = useState<'email:send' | 'webhook:flaky' | 'sync:broken'>('webhook:flaky');
+  const [jobsSnapshot, setJobsSnapshot] = useState<JobRecord[]>([]);
+  const [deadLettersSnapshot, setDeadLettersSnapshot] = useState<JobRecord[]>([]);
+
+  const [cronScheduler] = useState(() => {
+    const s = createScheduler();
+    s.schedule('edge-cache-prune', '*/5 * * * *', () => {});
+    s.schedule('daily-billing-rollup', '0 0 * * *', () => {});
+    return s;
+  });
+  const [cronSimTime, setCronSimTime] = useState('2026-06-15T12:15:00Z');
+  const [cronTasks, setCronTasks] = useState<ScheduledTaskInfo[]>(() => cronScheduler.listTasks());
+  const [cronLastTriggered, setCronLastTriggered] = useState<string>('Not ticked yet');
+
+  useEffect(() => {
+    const unsub = jobEventBus.onAny((trace) => {
+      setBusLog((prev) => [
+        `${new Date(trace.timestamp).toLocaleTimeString()} · ${String(trace.event)} -> ${JSON.stringify(trace.payload)}`,
+        ...prev.slice(0, 7),
+      ]);
+    });
+    return () => {
+      unsub();
+    };
+  }, [jobEventBus]);
+
+  const refreshJobState = () => {
+    setJobsSnapshot([...jobQueue.listJobs()].reverse());
+    setDeadLettersSnapshot(jobQueue.getDeadLetters());
+  };
+
+  const handleEnqueueAndDrain = async () => {
+    const payload =
+      selectedJobTopic === 'email:send'
+        ? { recipient: 'ops@valdevra.dev' }
+        : selectedJobTopic === 'webhook:flaky'
+        ? { target: 'https://hooks.valdevra.dev/deploy' }
+        : { partition: 'eu-west' };
+    jobQueue.enqueue(selectedJobTopic, payload);
+    await jobQueue.drain();
+    refreshJobState();
+  };
+
+  const handleStepCron = async () => {
+    const dt = new Date(cronSimTime);
+    if (Number.isNaN(dt.getTime())) {
+      setCronLastTriggered('Invalid ISO UTC timestamp');
+      return;
+    }
+    const triggered = await cronScheduler.tick(dt);
+    setCronTasks(cronScheduler.listTasks());
+    setCronLastTriggered(
+      triggered.length > 0 ? `Triggered: ${triggered.join(', ')}` : 'No tasks matched this UTC minute'
+    );
+  };
+
+  // 14. Full-Stack Pro Audit Suite State
+  const [auditRunning, setAuditRunning] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditState, setAuditState] = useState<{
+    browser: AuditReport;
+    server: AuditReport & {
+      nodeVersion: string;
+      serverRuntime: {
+        diServices: number;
+        eventBusEmissions: number;
+        wsClients: number;
+      };
+    };
+    wsProbe: AuditCheckResult;
+  } | null>(null);
+
+  const probeLiveWebSocket = (): Promise<AuditCheckResult> => {
+    const start = performance.now();
+    return new Promise((resolve) => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws/channels`;
+      let settled = false;
+      const clientId = `audit_${Math.random().toString(36).slice(2, 8)}`;
+
+      const finish = (status: 'passed' | 'failed', detail: string) => {
+        if (settled) return;
+        settled = true;
+        resolve({
+          id: 'ws-live-handshake',
+          category: 'edge',
+          target: 'node',
+          name: 'Live WebSocket /ws/channels Handshake & Broadcast',
+          status,
+          durationMs: Number((performance.now() - start).toFixed(2)),
+          detail,
+        });
+      };
+
+      const timeoutId = setTimeout(() => {
+        client.disconnect();
+        finish('failed', 'Timed out waiting for WebSocket event acknowledgement');
+      }, 3000);
+
+      const client = createChannelClient({
+        url: wsUrl,
+        room: 'pro-audit',
+        clientId,
+        displayName: 'audit-probe',
+        onState: () => {
+          client.publish('audit:ping', { ok: true, at: Date.now() });
+        },
+        onEvent: (rec) => {
+          if (rec.senderId === clientId && rec.event === 'audit:ping') {
+            clearTimeout(timeoutId);
+            client.disconnect();
+            finish('passed', `Joined #pro-audit and verified broadcast ack (${rec.id})`);
+          }
+        },
+        onError: (errMsg) => {
+          clearTimeout(timeoutId);
+          client.disconnect();
+          finish('failed', errMsg);
+        },
+      });
+      client.connect();
+    });
+  };
+
+  const runFullStackAudit = async () => {
+    setAuditRunning(true);
+    setAuditError(null);
+    try {
+      const [browserReport, serverRes, wsProbe] = await Promise.all([
+        runUniversalCoreAudit('browser'),
+        fetch('/api/valdevra/audit'),
+        probeLiveWebSocket(),
+      ]);
+      if (!serverRes.ok) {
+        throw new Error(`Server audit returned HTTP ${serverRes.status}`);
+      }
+      const serverJson = (await serverRes.json()) as AuditReport & {
+        nodeVersion: string;
+        serverRuntime: { diServices: number; eventBusEmissions: number; wsClients: number };
+      };
+      setAuditState({
+        browser: browserReport,
+        server: serverJson,
+        wsProbe,
+      });
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Full-stack audit failed');
+    } finally {
+      setAuditRunning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeModule === 'audit' && !auditState && !auditRunning) {
+      void runFullStackAudit();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModule]);
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <div className="border-b border-slate-200 pb-6 dark:border-slate-800">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl dark:text-slate-50">
+          Pro Modules &amp; Interactive APIs
+        </h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          Test every @valdevra/core client and server subsystem directly with live HTTP, WebSocket, and runtime traces.
+        </p>
+      </div>
+
+      <div className="mt-8 grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
+        {/* Module Navigation Sidebar */}
+        <aside className="lg:col-span-3 lg:sticky lg:top-20">
+          <nav
+            aria-label="Framework modules"
+            className="flex flex-row gap-2 overflow-x-auto pb-2 lg:max-h-[calc(100vh-8rem)] lg:flex-col lg:overflow-y-auto lg:pr-1 lg:pb-0"
+          >
+            {MODULES.map((mod) => {
+              const active = activeModule === mod.id;
+              return (
+                <button
+                  key={mod.id}
+                  type="button"
+                  aria-label={mod.name}
+                  aria-current={active ? 'true' : undefined}
+                  onClick={() => setActiveModule(mod.id)}
+                  className={`rounded-lg border px-4 py-3 text-left transition-colors whitespace-nowrap lg:whitespace-normal shrink-0 ${
+                    active
+                      ? 'border-blue-700 bg-blue-50/70 text-blue-900 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-100'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="block font-display text-sm font-semibold">{mod.name}</span>
+                  <span className="mt-0.5 hidden text-xs text-slate-500 lg:block dark:text-slate-400">
+                    {mod.summary}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* Active Module Interactive Workbench */}
+        <section className="self-start rounded-xl border border-slate-200 bg-white p-6 lg:col-span-9 dark:border-slate-800 dark:bg-slate-900">
+          {activeModule === 'signals' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Fine-Grained Reactive Signals
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Signals notify only affected computed nodes and effects. Use <code className="font-mono text-xs">batch()</code> to coalesce multi-signal mutations.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">signal(units)</p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                    {units}
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => sigA.set((n) => Math.max(1, n - 1))}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      -1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sigA.set((n) => n + 1)}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      +1
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">signal(workers)</p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                    {workers}
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => sigB.set((n) => Math.max(1, n - 1))}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      -1
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => sigB.set((n) => n + 1)}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      +1
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">computed(units * workers)</p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-blue-700 dark:text-blue-400">
+                    {capacity}
+                  </p>
+                  <p className="mt-3 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    Batches executed: {batchesCount}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  batch(() => {
+                    sigA.set((n) => n + 2);
+                    sigB.set((n) => n + 1);
+                  });
+                  setBatchesCount((c) => c + 1);
+                }}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+              >
+                Run batch(units + 2, workers + 1)
+              </button>
+            </div>
+          )}
+
+          {activeModule === 'router' && (
+            <div className="space-y-6">
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                    Parametric &amp; Guarded Router
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Test dynamic <code className="font-mono text-xs">:id</code> params, <code className="font-mono text-xs">*slug</code> wildcards, guards, and loaders.
+                  </p>
+                </div>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={isAuthed}
+                    onChange={(e) => setIsAuthed(e.target.checked)}
+                    className="h-4 w-4 accent-blue-700"
+                  />
+                  <span>Authenticated Session</span>
+                </label>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void navigateTo(routeInput);
+                }}
+                className="flex flex-wrap gap-2"
+              >
+                <label htmlFor="router-path-input" className="sr-only">
+                  Route URL path
+                </label>
+                <input
+                  id="router-path-input"
+                  type="text"
+                  value={routeInput}
+                  onChange={(e) => setRouteInput(e.target.value)}
+                  className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                >
+                  Navigate
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const prev = await demoRouter.back();
+                    if (prev) setRouterState(prev);
+                  }}
+                  disabled={!demoRouter.canGoBack()}
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-40 dark:border-slate-700"
+                >
+                  Back
+                </button>
+              </form>
+
+              <div className="flex flex-wrap gap-2">
+                {['/', '/users/dev_42?tab=metrics', '/admin', '/docs/guides/zero-config', '/missing-page'].map(
+                  (samplePath) => (
+                    <button
+                      key={samplePath}
+                      type="button"
+                      onClick={() => void navigateTo(samplePath)}
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {samplePath}
+                    </button>
+                  )
+                )}
+              </div>
+
+              {routerState && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      Resolved: {routerState.path}
+                    </span>
+                    <span className="font-mono text-blue-700 dark:text-blue-400">
+                      status: {routerState.status}
+                    </span>
+                  </div>
+                  <pre className="mt-3 overflow-auto font-mono text-xs text-slate-700 dark:text-slate-300">
+                    {JSON.stringify(routerState, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeModule === 'validator' && (
+            <div className="space-y-6">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                    Zero-Dependency Schema Validator
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Edit the JSON payload below to test <code className="font-mono text-xs">DemoUserSchema.safeParse()</code> in real time.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => runValidation(DEFAULT_VALID_JSON)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    Load Valid
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runValidation(
+                        JSON.stringify(
+                          { name: 'X', email: 'bad-email', age: 14, tags: [], extraKey: true },
+                          null,
+                          2
+                        )
+                      )
+                    }
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    Load Invalid
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div>
+                  <label htmlFor="validator-json-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Input JSON Payload
+                  </label>
+                  <textarea
+                    id="validator-json-input"
+                    rows={12}
+                    value={validatorInput}
+                    onChange={(e) => runValidation(e.target.value)}
+                    spellCheck={false}
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-700"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Parse Result
+                    </span>
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        validationOutput.status === 'valid'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {validationOutput.status === 'valid'
+                        ? 'Valid Payload'
+                        : validationOutput.status === 'invalid'
+                        ? 'Validation Failed'
+                        : 'JSON Syntax Error'}
+                    </span>
+                  </div>
+                  <pre className="mt-2 max-h-[268px] overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                    {JSON.stringify(validationOutput.payload, null, 2)}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'store' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Persistent Store &amp; SWR Query Cache
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Automatic localStorage persistence, undo/redo history snapshots, and stale-while-revalidate query deduplication.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <div className="space-y-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Time-Travel Store
+                  </h3>
+                  <pre className="rounded bg-slate-50 p-3 font-mono text-xs dark:bg-slate-950">
+                    {JSON.stringify(storeSnap, null, 2)}
+                  </pre>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => demoStore.actions.increment()}
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                    >
+                      Increment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        demoStore.actions.rename(
+                          storeSnap.label === 'edge-worker' ? 'node-cluster' : 'edge-worker'
+                        )
+                      }
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                    >
+                      Toggle Target
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => demoStore.undo()}
+                      disabled={!demoStore.canUndo()}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => demoStore.redo()}
+                      disabled={!demoStore.canRedo()}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                    >
+                      Redo
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                      SWR Query Client
+                    </h3>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      Origin fetches: {originCalls}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchQuery(false)}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-slate-100 dark:text-slate-900"
+                    >
+                      Fetch (Use Cache)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        queryClient.invalidate('edge:cluster');
+                        void handleFetchQuery(false);
+                      }}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                    >
+                      Invalidate &amp; Refetch
+                    </button>
+                  </div>
+                  {queryResult && (
+                    <pre className="rounded bg-slate-50 p-3 font-mono text-xs dark:bg-slate-950">
+                      {JSON.stringify(queryResult, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'middleware' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Edge Middleware Pipeline
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Dispatch simulated requests through <code className="font-mono text-xs">cors → rateLimit(5/10s) → bearerAuth → validateBody</code>. Valid token: <code className="font-mono text-xs">pro_secret_token</code>.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="mw-token" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Bearer Token
+                  </label>
+                  <input
+                    id="mw-token"
+                    type="text"
+                    value={mwToken}
+                    onChange={(e) => setMwToken(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="mw-body" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    JSON Request Body
+                  </label>
+                  <input
+                    id="mw-body"
+                    type="text"
+                    value={mwBody}
+                    onChange={(e) => setMwBody(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void runMiddlewareRequest()}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+              >
+                Dispatch POST /api/deploy
+              </button>
+
+              {mwResult && (
+                <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                    <span>HTTP Status: {mwResult.response.status}</span>
+                    <span className="tabular-nums">Total: {mwResult.totalDurationMs} ms</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+                          <th className="py-1.5 pr-3">Middleware</th>
+                          <th className="py-1.5 pr-3">Outcome</th>
+                          <th className="py-1.5 text-right">Duration</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {mwResult.traces.map((t, idx) => (
+                          <tr key={`${t.name}-${idx}`}>
+                            <td className="py-1.5 pr-3 font-mono">{t.name}</td>
+                            <td className="py-1.5 pr-3">{t.outcome}</td>
+                            <td className="py-1.5 text-right font-mono tabular-nums">{t.durationMs} ms</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <pre className="overflow-auto font-mono text-xs text-slate-700 dark:text-slate-300">
+                    {JSON.stringify(mwResult.response, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeModule === 'ssr' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Full-Stack SSR &amp; Live API Compiler
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Requests compile directly on the Node.js Express server via <code className="font-mono text-xs">/api/valdevra/ssr</code> and <code className="font-mono text-xs">/api/valdevra/projects</code>.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { label: 'SSR: /', path: '/' },
+                  { label: 'SSR: /projects/:id', path: '/projects/:id' },
+                  { label: 'SSR: /status', path: '/status' },
+                  { label: 'SSR: /missing (404)', path: '/missing' },
+                ].map((btn) => (
+                  <button
+                    key={btn.path}
+                    type="button"
+                    onClick={() => {
+                      setSsrPath(btn.path);
+                      void fetchSsrRender(btn.path, ssrParamId);
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
+                      ssrPath === btn.path
+                        ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                        : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+              </div>
+
+              {ssrError && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {ssrError}
+                </p>
+              )}
+
+              {ssrOutput && (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-mono text-slate-500 dark:text-slate-400">
+                      <span>Sandboxed SSR HTML Preview</span>
+                      <span className="tabular-nums">
+                        HTTP {ssrOutput.status} · {ssrOutput.renderDurationMs} ms
+                      </span>
+                    </div>
+                    <iframe
+                      title="Valdevra SSR HTML Preview"
+                      srcDoc={ssrOutput.html}
+                      sandbox=""
+                      className="h-52 w-full rounded-lg border border-slate-200 bg-white dark:border-slate-800"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Hydrated State Payload (__VALDEVRA_DATA__)
+                    </span>
+                    <pre className="h-52 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                      {JSON.stringify(ssrOutput.initialData, null, 2)}
+                    </pre>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Server API Persistence Test */}
+              <div className="border-t border-slate-200 pt-6 dark:border-slate-800">
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Live API Route: POST /api/valdevra/projects
+                </h3>
+                <form onSubmit={handleCreateServerProject} className="mt-3 flex flex-wrap items-center gap-2">
+                  <label htmlFor="ssr-new-proj" className="sr-only">
+                    New project name
+                  </label>
+                  <input
+                    id="ssr-new-proj"
+                    type="text"
+                    value={newProjName}
+                    onChange={(e) => setNewProjName(e.target.value)}
+                    placeholder="billing-worker"
+                    className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                  <select
+                    aria-label="Deployment target"
+                    value={newProjTarget}
+                    onChange={(e) => setNewProjTarget(e.target.value as 'edge' | 'node' | 'static')}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="edge">edge</option>
+                    <option value="node">node</option>
+                    <option value="static">static</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={ssrLoading}
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                  >
+                    Register on Server
+                  </button>
+                </form>
+                {projStatus && (
+                  <p className="mt-2 text-xs font-medium text-blue-700 dark:text-blue-400">{projStatus}</p>
+                )}
+                {serverProjects.length > 0 && (
+                  <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                          <th className="px-3 py-2">ID</th>
+                          <th className="px-3 py-2">Name</th>
+                          <th className="px-3 py-2">Target</th>
+                          <th className="px-3 py-2">Region</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {serverProjects.map((p) => (
+                          <tr key={p.id}>
+                            <td className="px-3 py-2 font-mono">{p.id}</td>
+                            <td className="px-3 py-2 font-medium">{p.name}</td>
+                            <td className="px-3 py-2 font-mono">{p.target}</td>
+                            <td className="px-3 py-2 font-mono">{p.region}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'realtime' && (
+            <div className="space-y-6">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                    Real-Time WebSocket Pub-Sub Channels
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Live WebSocket connection to <code className="font-mono text-xs">/ws/channels</code> with room isolation, presence, and event broadcasts.
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Socket: {wsStatus}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                {['deployments', 'telemetry', 'general'].map((roomName) => (
+                  <button
+                    key={roomName}
+                    type="button"
+                    onClick={() => {
+                      setWsRoom(roomName);
+                      wsClientRef.current?.switchRoom(roomName);
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium ${
+                      wsRoom === roomName
+                        ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                        : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    #{roomName}
+                  </button>
+                ))}
+                <span className="ml-auto font-mono text-xs text-slate-500 tabular-nums">
+                  Active in #{wsRoom}: {wsMembers.length}
+                </span>
+              </div>
+
+              <form onSubmit={handleWsPublish} className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-4">
+                  <label htmlFor="ws-event-name" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Event Name
+                  </label>
+                  <input
+                    id="ws-event-name"
+                    type="text"
+                    value={wsEventName}
+                    onChange={(e) => setWsEventName(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label htmlFor="ws-event-payload" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Payload (JSON or text)
+                  </label>
+                  <input
+                    id="ws-event-payload"
+                    type="text"
+                    value={wsEventPayload}
+                    onChange={(e) => setWsEventPayload(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+                <div className="flex items-end sm:col-span-3">
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                  >
+                    Publish Event
+                  </button>
+                </div>
+              </form>
+
+              {wsError && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                  {wsError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                <div className="rounded-lg border border-slate-200 p-4 lg:col-span-4 dark:border-slate-800">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Room Presence
+                  </p>
+                  <ul className="mt-3 space-y-2 text-xs font-mono">
+                    {wsMembers.length === 0 ? (
+                      <li className="text-slate-500">Connecting to channel...</li>
+                    ) : (
+                      wsMembers.map((m) => (
+                        <li key={m.clientId} className="flex items-center justify-between">
+                          <span>{m.displayName}</span>
+                          <span className="text-slate-400">{m.clientId.slice(0, 8)}</span>
+                        </li>
+                      ))
+                    )}
+                  </ul>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 lg:col-span-8 dark:border-slate-800 dark:bg-slate-950">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Live Channel Stream ({wsEvents.length})
+                  </p>
+                  <div className="mt-3 max-h-56 space-y-2 overflow-auto font-mono text-xs">
+                    {wsEvents.length === 0 ? (
+                      <p className="text-slate-500">No events published in #{wsRoom} yet. Click Publish Event to broadcast.</p>
+                    ) : (
+                      wsEvents.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900"
+                        >
+                          <div className="flex items-center justify-between text-slate-500">
+                            <span className="font-semibold text-blue-700 dark:text-blue-400">{ev.event}</span>
+                            <span className="tabular-nums">
+                              {ev.senderName} · {new Date(ev.timestamp).toLocaleTimeString()}
+                            </span>
+                          </div>
+                          <pre className="mt-1 overflow-auto text-slate-800 dark:text-slate-200">
+                            {JSON.stringify(ev.payload)}
+                          </pre>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'di' && (
+            <div className="space-y-6">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                    Dependency Injection &amp; Service Container
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Resolve typed tokens with singleton caching, per-request scopes, and automatic cycle detection.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => runDiSimulation(false)}
+                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                  >
+                    Resolve Scopes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runDiSimulation(true)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    Test Cycle Guard
+                  </button>
+                </div>
+              </div>
+
+              {diReport && (
+                <div className="space-y-4">
+                  {diReport.cycleError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-300 bg-amber-50 p-3 font-mono text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200"
+                    >
+                      {diReport.cycleError}
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                          <th className="px-4 py-2.5">Service Token</th>
+                          <th className="px-4 py-2.5">Lifetime</th>
+                          <th className="px-4 py-2.5">Dependencies</th>
+                          <th className="px-4 py-2.5 text-right">Instantiations</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {diReport.graph.map((node) => (
+                          <tr key={node.name}>
+                            <td className="px-4 py-2.5 font-mono font-semibold">{node.name}</td>
+                            <td className="px-4 py-2.5 font-mono">{node.lifetime}</td>
+                            <td className="px-4 py-2.5 font-mono text-slate-500">
+                              {node.dependencies.length > 0 ? node.dependencies.join(', ') : 'none'}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                              {node.resolvedCount}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <pre className="rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs dark:border-slate-800 dark:bg-slate-950">
+                    {diReport.logs.join('\n')}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeModule === 'openapi' && (
+            <div className="space-y-6">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                    OpenAPI 3.1 &amp; Typed Client SDK Generator
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Auto-compiled directly from the live backend endpoints at <code className="font-mono text-xs">/api/valdevra/openapi.json</code> and <code className="font-mono text-xs">/api/valdevra/sdk.ts</code>.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setOpenApiTab('spec')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                      openApiTab === 'spec'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    OpenAPI 3.1 JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOpenApiTab('sdk')}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                      openApiTab === 'sdk'
+                        ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    TypeScript SDK
+                  </button>
+                </div>
+              </div>
+
+              {openApiLoading ? (
+                <p className="text-sm text-slate-500">Compiling OpenAPI specification...</p>
+              ) : (
+                <pre className="max-h-96 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-4 font-mono text-xs text-slate-100 dark:border-slate-800">
+                  {openApiTab === 'spec' ? openApiJson : sdkCode}
+                </pre>
+              )}
+            </div>
+          )}
+
+          {activeModule === 'quality' && (
+            <div className="space-y-8">
+              {/* Built-In Test Runner */}
+              <div className="space-y-4">
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                      Built-In Framework Test Runner
+                    </h2>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                      Executes live <code className="font-mono text-xs">createTestSuite()</code> assertions across Signals, Router, Validator, Store, and DI.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunTests()}
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600"
+                  >
+                    Run Framework Self-Tests
+                  </button>
+                </div>
+
+                {testReport && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                      <span className="font-semibold">{testReport.suiteName}</span>
+                      <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {testReport.passed} passed · {testReport.failed} failed · {testReport.totalDurationMs} ms
+                      </span>
+                    </div>
+                    <ul className="divide-y divide-slate-200 text-xs dark:divide-slate-800">
+                      {testReport.cases.map((c) => (
+                        <li key={c.name} className="flex items-center justify-between gap-4 px-4 py-2.5">
+                          <span className="text-slate-800 dark:text-slate-200">{c.name}</span>
+                          <span
+                            className={`font-mono tabular-nums shrink-0 ${
+                              c.status === 'passed'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-red-700 dark:text-red-400'
+                            }`}
+                          >
+                            {c.status.toUpperCase()} · {c.durationMs} ms
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              {/* Bundle Size & Tree-Shake Analyzer */}
+              <div className="space-y-4 border-t border-slate-200 pt-6 dark:border-slate-800">
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-slate-950 dark:text-slate-50">
+                      Bundle &amp; Tree-Shaking Analyzer
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                      Toggle imports to inspect reachability pruning and estimated gzip byte budgets.
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-blue-700 tabular-nums dark:text-blue-400">
+                    Active Gzip: {bundleReport.totalGzipEstimateBytes} B · Saved {bundleReport.treeShakenSavingsPct}%
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="inline-flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bundleIncludeRealtime}
+                      onChange={(e) => setBundleIncludeRealtime(e.target.checked)}
+                      className="accent-blue-700"
+                    />
+                    <span>Import Realtime Client</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bundleIncludeOpenApi}
+                      onChange={(e) => setBundleIncludeOpenApi(e.target.checked)}
+                      className="accent-blue-700"
+                    />
+                    <span>Import OpenAPI Generator</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bundleIncludeUnused}
+                      onChange={(e) => setBundleIncludeUnused(e.target.checked)}
+                      className="accent-blue-700"
+                    />
+                    <span>Include Dead Legacy Adapter</span>
+                  </label>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                        <th className="px-4 py-2">Module</th>
+                        <th className="px-4 py-2">Graph Status</th>
+                        <th className="px-4 py-2 text-right">Raw (B)</th>
+                        <th className="px-4 py-2 text-right">Minified (B)</th>
+                        <th className="px-4 py-2 text-right">Gzip Est. (B)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {bundleReport.modules.map((m) => (
+                        <tr key={m.name} className={!m.reachable ? 'opacity-50' : ''}>
+                          <td className="px-4 py-2 font-mono">{m.name}</td>
+                          <td className="px-4 py-2 font-mono">
+                            {m.reachable ? 'included' : 'tree-shaken'}
+                          </td>
+                          <td className="px-4 py-2 text-right font-mono tabular-nums">{m.rawBytes}</td>
+                          <td className="px-4 py-2 text-right font-mono tabular-nums">{m.minifiedBytes}</td>
+                          <td className="px-4 py-2 text-right font-mono tabular-nums">{m.gzipEstimateBytes}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'config' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Zero-Config Defaults Resolver
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Minimal input expands deterministically into full build, plugin, and runtime configuration.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4">
+                <div>
+                  <label htmlFor="cfg-target" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Target Runtime
+                  </label>
+                  <select
+                    id="cfg-target"
+                    value={cfgTarget}
+                    onChange={(e) => setCfgTarget(e.target.value as 'edge' | 'node' | 'static')}
+                    className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  >
+                    <option value="edge">edge</option>
+                    <option value="node">node</option>
+                    <option value="static">static</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="cfg-port" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Port
+                  </label>
+                  <input
+                    id="cfg-port"
+                    type="number"
+                    value={cfgPort}
+                    onChange={(e) => setCfgPort(Number(e.target.value) || 3000)}
+                    className="mt-1 w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+
+              <pre className="overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-4 font-mono text-xs text-slate-100 dark:border-slate-800">
+                {JSON.stringify(resolvedConfig, null, 2)}
+              </pre>
+            </div>
+          )}
+
+          {activeModule === 'edge-sessions' && (
+            <div className="space-y-8">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Edge Fetch Adapter, Signed Sessions &amp; ETag Cache
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Dispatch portable Web <code className="font-mono text-xs">Request</code> objects through{' '}
+                  <code className="font-mono text-xs">createFetchHandler()</code> with{' '}
+                  <code className="font-mono text-xs">responseCache()</code> and Web Crypto HMAC session cookies.
+                </p>
+              </div>
+
+              {/* Portable Edge Fetch Dispatcher */}
+              <div className="space-y-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Edge Request / Response &amp; ETag Cache Probe
+                  </h3>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={edgeUseIfNoneMatch}
+                      onChange={(e) => setEdgeUseIfNoneMatch(e.target.checked)}
+                      className="accent-blue-700"
+                    />
+                    <span>Send If-None-Match (304 test)</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {['/api/edge/metrics', '/edge/pro-worker', '/api/openapi.json'].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => {
+                        setEdgePath(p);
+                        void dispatchEdgeFetch(p);
+                      }}
+                      className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium whitespace-nowrap shrink-0 ${
+                        edgePath === p
+                          ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                          : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      GET {p}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => void dispatchEdgeFetch(edgePath)}
+                    className="ml-auto rounded-lg bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 dark:bg-blue-600"
+                  >
+                    Dispatch Edge Request
+                  </button>
+                </div>
+
+                {edgeResponseOut && (
+                  <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="flex flex-wrap items-center gap-4 font-mono text-xs text-slate-600 dark:text-slate-300">
+                      <span>Status: {edgeResponseOut.status}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>x-valdevra-cache: {edgeResponseOut.cacheHeader}</span>
+                      {edgeResponseOut.etag && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>ETag: {edgeResponseOut.etag}</span>
+                        </>
+                      )}
+                    </div>
+                    <pre className="max-h-40 overflow-auto font-mono text-xs text-slate-800 dark:text-slate-200">
+                      {edgeResponseOut.bodyPreview}
+                    </pre>
+                  </div>
+                )}
+              </div>
+
+              {/* HMAC-SHA256 Signed Cookie Session Manager */}
+              <div className="space-y-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  HMAC-SHA256 Signed Cookie &amp; Session Manager
+                </h3>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="min-w-[200px] flex-1">
+                    <label
+                      htmlFor="session-sub-input"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Session Subject (sub)
+                    </label>
+                    <input
+                      id="session-sub-input"
+                      type="text"
+                      value={sessionSub}
+                      onChange={(e) => setSessionSub(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleIssueSessionCookie()}
+                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900"
+                  >
+                    Issue Signed Cookie
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifySessionCookie(false)}
+                    disabled={!signedCookieHeader}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700"
+                  >
+                    Verify Session
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifySessionCookie(true)}
+                    disabled={!signedCookieHeader}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700"
+                  >
+                    Tamper &amp; Verify
+                  </button>
+                </div>
+
+                {signedCookieHeader && (
+                  <pre className="overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                    Set-Cookie: {signedCookieHeader}
+                  </pre>
+                )}
+                {sessionVerifyOut && (
+                  <p className="font-mono text-xs font-medium text-blue-700 dark:text-blue-400">
+                    {sessionVerifyOut}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'jobs-cron' && (
+            <div className="space-y-8">
+              <div>
+                <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                  Background Job Queue, Cron Scheduler &amp; Typed Event Bus
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                  Test exponential backoff retries, dead-letter queue recovery, 5-field UTC cron evaluation, and typed EventBus notifications.
+                </p>
+              </div>
+
+              {/* Background Job Queue Controls */}
+              <div className="space-y-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <label
+                      htmlFor="job-topic-select"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Worker Topic
+                    </label>
+                    <select
+                      id="job-topic-select"
+                      value={selectedJobTopic}
+                      onChange={(e) =>
+                        setSelectedJobTopic(
+                          e.target.value as 'email:send' | 'webhook:flaky' | 'sync:broken'
+                        )
+                      }
+                      className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    >
+                      <option value="email:send">email:send (succeeds 1st attempt)</option>
+                      <option value="webhook:flaky">webhook:flaky (fails once, retries &amp; recovers)</option>
+                      <option value="sync:broken">sync:broken (exhausts retries to Dead-Letter Queue)</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleEnqueueAndDrain()}
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 dark:bg-blue-600"
+                  >
+                    Enqueue &amp; Drain Queue
+                  </button>
+                </div>
+
+                {jobsSnapshot.length > 0 && (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                          <th className="px-3 py-2 whitespace-nowrap">Job ID</th>
+                          <th className="px-3 py-2 whitespace-nowrap">Topic</th>
+                          <th className="px-3 py-2 whitespace-nowrap">Status</th>
+                          <th className="px-3 py-2 text-right whitespace-nowrap">Attempts</th>
+                          <th className="px-3 py-2">Detail / Error</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {jobsSnapshot.slice(0, 6).map((j) => (
+                          <tr key={j.id}>
+                            <td className="px-3 py-2 font-mono whitespace-nowrap">{j.id.slice(0, 12)}</td>
+                            <td className="px-3 py-2 font-mono whitespace-nowrap">{j.topic}</td>
+                            <td
+                              className={`px-3 py-2 font-mono font-semibold whitespace-nowrap ${
+                                j.status === 'completed'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-red-700 dark:text-red-400'
+                              }`}
+                            >
+                              {j.status.toUpperCase()}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">{j.attempts}</td>
+                            <td className="px-3 py-2 font-mono text-slate-600 break-all dark:text-slate-400">
+                              {j.lastError && j.status === 'failed'
+                                ? j.lastError
+                                : JSON.stringify(j.result ?? 'ok')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {deadLettersSnapshot.length > 0 && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs dark:border-amber-900/50 dark:bg-amber-950/30">
+                    <p className="font-semibold text-amber-900 dark:text-amber-200">
+                      Dead-Letter Queue ({deadLettersSnapshot.length})
+                    </p>
+                    <ul className="mt-2 space-y-1.5">
+                      {deadLettersSnapshot.map((dl) => (
+                        <li key={dl.id} className="flex items-center justify-between gap-2 font-mono">
+                          <span>
+                            {dl.topic} ({dl.id.slice(0, 10)}) — {dl.lastError}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              jobQueue.retryDeadLetter(dl.id);
+                              void jobQueue.drain().then(refreshJobState);
+                            }}
+                            className="rounded border border-amber-400 px-2 py-0.5 text-xs font-medium hover:bg-amber-100 whitespace-nowrap shrink-0 dark:border-amber-700 dark:hover:bg-amber-900/50"
+                          >
+                            Requeue
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              {/* Cron Scheduler & EventBus */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    UTC Cron Scheduler
+                  </h3>
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1">
+                      <label htmlFor="cron-time-input" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Simulated UTC Timestamp
+                      </label>
+                      <input
+                        id="cron-time-input"
+                        type="text"
+                        value={cronSimTime}
+                        onChange={(e) => setCronSimTime(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleStepCron()}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900"
+                    >
+                      Step Cron Tick
+                    </button>
+                  </div>
+                  <p className="font-mono text-xs text-blue-700 dark:text-blue-400">{cronLastTriggered}</p>
+                  <ul className="divide-y divide-slate-200 text-xs font-mono dark:divide-slate-800">
+                    {cronTasks.map((t) => (
+                      <li key={t.name} className="flex items-center justify-between py-1.5">
+                        <span>
+                          {t.name} ({t.schedule})
+                        </span>
+                        <span className="tabular-nums">runs: {t.runCount}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Typed EventBus Stream ({busLog.length})
+                  </h3>
+                  {busLog.length === 0 ? (
+                    <p className="font-mono text-xs text-slate-500">
+                      Enqueue a job above to observe typed EventBus emissions.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1.5 font-mono text-xs text-slate-700 dark:text-slate-300">
+                      {busLog.map((line, i) => (
+                        <li key={`${line}-${i}`} className="break-all leading-relaxed">
+                          {line}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeModule === 'audit' && (
+            <div className="space-y-6">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+                    Full-Stack Pro Verification Audit
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                    Runs live assertions simultaneously across the Browser runtime, Edge Fetch adapter, Node.js server, and WebSocket hub.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void runFullStackAudit()}
+                  disabled={auditRunning}
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 dark:bg-blue-600"
+                >
+                  {auditRunning ? 'Running Full Audit...' : 'Run Full-Stack Pro Audit'}
+                </button>
+              </div>
+
+              {auditError && (
+                <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {auditError}
+                </p>
+              )}
+
+              {auditState && (
+                <div className="space-y-6">
+                  {/* 4-Column Runtime Summary Strip */}
+                  <div className="grid grid-cols-2 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-slate-50 sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950">
+                    <div className="p-4">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Checks Passed</p>
+                      <p className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {auditState.browser.passed + auditState.server.passed + (auditState.wsProbe.status === 'passed' ? 1 : 0)} /{' '}
+                        {auditState.browser.checks.length + auditState.server.checks.length + 1}
+                      </p>
+                    </div>
+                    <div className="p-4">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Failed Checks</p>
+                      <p className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                        {auditState.browser.failed + auditState.server.failed + (auditState.wsProbe.status === 'failed' ? 1 : 0)}
+                      </p>
+                    </div>
+                    <div className="p-4">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Server Runtime</p>
+                      <p className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-slate-50">
+                        Node {auditState.server.nodeVersion}
+                      </p>
+                    </div>
+                    <div className="p-4">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Framework Release</p>
+                      <p className="mt-1 font-mono text-sm font-semibold text-blue-700 dark:text-blue-400">
+                        {auditState.server.release}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* High-Density Verification Matrix */}
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                          <th className="px-4 py-2.5">Subsystem Check</th>
+                          <th className="px-4 py-2.5 whitespace-nowrap">Runtime</th>
+                          <th className="px-4 py-2.5 whitespace-nowrap">Result</th>
+                          <th className="px-4 py-2.5 text-right whitespace-nowrap">Time</th>
+                          <th className="px-4 py-2.5">Verification Evidence</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {[
+                          auditState.wsProbe,
+                          ...auditState.server.checks.map((c) => ({ ...c, name: `[Server] ${c.name}` })),
+                          ...auditState.browser.checks.map((c) => ({ ...c, name: `[Browser] ${c.name}` })),
+                        ].map((chk, idx) => (
+                          <tr key={`${chk.id}-${chk.target}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                            <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">{chk.name}</td>
+                            <td className="px-4 py-2.5 font-mono text-slate-500 whitespace-nowrap">{chk.target}</td>
+                            <td
+                              className={`px-4 py-2.5 font-mono font-semibold whitespace-nowrap ${
+                                chk.status === 'passed'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-red-700 dark:text-red-400'
+                              }`}
+                            >
+                              {chk.status.toUpperCase()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap dark:text-slate-300">
+                              {chk.durationMs} ms
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">{chk.detail}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeModule === 'vwf-runtime' && <RuntimeLifecycleWorkbench />}
+          {activeModule === 'repository' && <RepositoryWorkbench />}
+          {activeModule === 'telemetry' && <TelemetryWorkbench />}
+          {activeModule === 'auth-rbac' && <AuthRbacWorkbench />}
+          {activeModule === 'streaming-ssr' && <StreamingWorkbench />}
+          {activeModule === 'codegen' && <CodegenWorkbench />}
+        </section>
+      </div>
+    </div>
+  );
+}
