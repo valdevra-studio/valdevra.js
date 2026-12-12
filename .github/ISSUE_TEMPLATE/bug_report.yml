@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a reproducible bug in Valdevra.js Pro (@valdevra/*)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected vs actual behavior.
+    validations:
+      required: true
+  - type: input
+    id: package
+    attributes:
+      label: Package & Version
+      description: e.g. @valdevra/core@1.0.0, @valdevra/server@1.0.0
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime & Node.js Version
+      description: e.g. Node v22.23.5, Cloudflare Workers, Browser (Vite 8)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Steps or minimal TypeScript snippet to reproduce the issue.
+    validations:
+      required: true

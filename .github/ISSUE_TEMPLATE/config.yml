@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Reporting
+    url: https://github.com/valdevra/valdevra.js/security/advisories/new
+    about: Please report security issues privately via GitHub Security Advisories or valdevra.com@gmail.com.

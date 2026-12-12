@@ -88,14 +88,15 @@ test('@valdevra/types pure contract compatibility & zero-runtime overhead', asyn
 
   const report: VwfDiagnosticsReport = {
     framework: 'Valdevra Web Framework Pro (VWF)',
-    release: '2.0.0-pro',
-    sdkVersion: '2.0.0',
+    release: '1.0.0',
+    sdkVersion: '1.0.0',
     appName: 'types-check',
     phase: 'ready',
     uptimeMs: 12,
     modules: [],
     plugins: [],
     extensionPoints: [],
+    capabilities: [],
     servicesCount: 0,
     registeredHooks: {
       beforeInit: 0,

@@ -268,7 +268,7 @@ const createProject = defineEndpoint({
 
 const spec = generateOpenApiSpec({
   title: 'Valdevra Cloud API',
-  version: '2.0.0',
+  version: '1.0.0',
   endpoints: [createProject],
 });
 
@@ -469,11 +469,11 @@ return {
 } from '@valdevra/core';
 
 const app = createValdevraApp({ config: { appName: 'vwf-edge-pro', target: 'edge' } });
-app.registerModule({ id: 'auth-module', version: '2.0.0' });
+app.registerModule({ id: 'auth-module', version: '1.0.0' });
 app.registerPlugin({
   id: 'rbac-plugin',
   name: 'RBAC Guard',
-  version: '2.0.0',
+  version: '1.0.0',
   requires: ['auth-module'],
   setup: () => {},
 });

@@ -19,7 +19,13 @@
     "paths": {
       "@/*": [
         "./*"
-      ]
+      ],
+      "@valdevra/types": ["./packages/types/src/index.ts"],
+      "@valdevra/core": ["./packages/core/src/index.ts"],
+      "@valdevra/react": ["./packages/react/src/index.tsx"],
+      "@valdevra/react/server": ["./packages/react/src/server.tsx"],
+      "@valdevra/server": ["./packages/server/src/index.ts"],
+      "@valdevra/cli": ["./packages/cli/src/index.ts"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true

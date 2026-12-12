@@ -73,7 +73,12 @@ function fieldToValidatorExpression(field: ScaffoldFieldSpec): string {
 }
 
 function sampleValueForField(field: ScaffoldFieldSpec): string {
-  if (field.type === 'string') return `'sample_${sanitizeIdentifier(field.name, 'field')}'`;
+  if (field.type === 'string') {
+    const base = `sample_${sanitizeIdentifier(field.name, 'field')}`;
+    const minLen = field.min !== undefined ? Math.floor(field.min) : 0;
+    const padded = base.length < minLen ? base.padEnd(minLen, 'x') : base;
+    return `'${padded}'`;
+  }
   if (field.type === 'number') return String(field.min !== undefined ? Math.max(field.min, 10) : 10);
   if (field.type === 'boolean') return 'true';
   const firstEnum = field.enumValues?.[0] ?? 'active';
@@ -259,7 +264,7 @@ export function generatePluginScaffold(spec: PluginScaffoldSpec): GeneratedScaff
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const coreImport = spec.coreImportPath ?? '@valdevra/core';
-  const sdkVersion = spec.sdkVersion ?? '^2.0.0';
+  const sdkVersion = spec.sdkVersion ?? '^1.0.0';
   const permissions = spec.permissions && spec.permissions.length > 0 ? spec.permissions : ['telemetry:read'];
   const extensionPointId = spec.extensionPointId?.trim() || 'vwf:middleware';
   const permissionsLiteral = permissions.map((p) => `'${p.replace(/'/g, '')}'`).join(', ');

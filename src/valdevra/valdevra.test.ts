@@ -86,6 +86,7 @@ import {
   untrack,
   v,
   validateBody,
+  validateQuery,
   VALDEVRA_SDK_VERSION,
   ValdevraDIError,
   ValdevraEnvError,
@@ -93,6 +94,7 @@ import {
   ValdevraRepositoryError,
   ValdevraValidationError,
   VwfLifecycleError,
+  type StandardSchemaV1,
 } from './index.ts';
 
 test('Signals: reactive dependency tracking, computed, batching, and untrack', () => {
@@ -404,7 +406,7 @@ test('SSR Compiler & OpenAPI / SDK Generator: HTML escaping, 200/404 renders, Op
 
   const spec = generateOpenApiSpec({
     title: 'Valdevra API',
-    version: '2.0.0',
+    version: '1.0.0',
     endpoints: [createProject],
   });
   assert.equal(spec.openapi, '3.1.0');
@@ -539,7 +541,7 @@ test('Pro Completeness: union/record/unknown schemas, redirect cycle guard, SSR 
     handler: ({ params }) => ({ saved: true, itemId: params.id }),
   });
 
-  const spec = generateOpenApiSpec({ title: 'Pro Test', version: '2.0.0', endpoints: [ep] });
+  const spec = generateOpenApiSpec({ title: 'Pro Test', version: '1.0.0', endpoints: [ep] });
   const sdk = generateTypeScriptClient(spec, [ep]);
   assert.ok(sdk.includes('string | number'));
   assert.ok(sdk.includes('Record<string, string>'));
@@ -855,14 +857,14 @@ test('VWF Runtime Engine: topological module init, plugin requirements, hooks & 
   app
     .registerModule({
       id: 'core',
-      version: '2.0.0',
+      version: '1.0.0',
       onInit: () => { seq.push('mod:core:init'); },
       onReady: () => { seq.push('mod:core:ready'); },
       onDestroy: () => { seq.push('mod:core:destroy'); },
     })
     .registerModule({
       id: 'auth',
-      version: '2.0.0',
+      version: '1.0.0',
       dependencies: ['core'],
       onInit: () => { seq.push('mod:auth:init'); },
       onReady: () => { seq.push('mod:auth:ready'); },
@@ -871,7 +873,7 @@ test('VWF Runtime Engine: topological module init, plugin requirements, hooks & 
     .registerPlugin({
       id: 'jwt-plugin',
       name: 'JWT Auth',
-      version: '2.0.0',
+      version: '1.0.0',
       requires: ['auth'],
       setup: () => { seq.push('plugin:jwt:setup'); },
       teardown: () => { seq.push('plugin:jwt:teardown'); },
@@ -1266,11 +1268,31 @@ test('Clean Architecture Boundaries: @valdevra/core isolates React & Node built-
   assert.equal(Object.keys(corePkg.dependencies ?? {}).length, 0);
   assert.equal(corePkg.sideEffects, false);
 
-  // Verify no package uses pnpm-only workspace:* protocol (ensures npm/pnpm/Yarn portability)
-  for (const pkgName of ['types', 'core', 'react', 'server']) {
+  // Verify no package uses pnpm-only workspace:* protocol and all 5 packages are ready for public npm publishing
+  for (const pkgName of ['types', 'core', 'react', 'server', 'cli']) {
     const rawPkg = fs.readFileSync(path.resolve(`packages/${pkgName}/package.json`), 'utf8');
     assert.equal(rawPkg.includes('workspace:'), false, `packages/${pkgName}/package.json must not lock out npm with workspace:*`);
+    const parsedPkg = JSON.parse(rawPkg) as {
+      private?: boolean;
+      license?: string;
+      main?: string;
+      types?: string;
+      files?: string[];
+      publishConfig?: { access?: string };
+      repository?: { url?: string; directory?: string };
+    };
+    assert.notEqual(parsedPkg.private, true, `packages/${pkgName} must not be private`);
+    assert.equal(parsedPkg.license, 'MIT');
+    assert.equal(parsedPkg.publishConfig?.access, 'public');
+    assert.equal(parsedPkg.main, './dist/index.js');
+    assert.equal(parsedPkg.types, './dist/index.d.ts');
+    assert.ok(parsedPkg.files?.includes('dist'));
+    assert.ok(parsedPkg.files?.includes('README.md'));
+    assert.ok(parsedPkg.files?.includes('LICENSE'));
+    assert.equal(parsedPkg.repository?.directory, `packages/${pkgName}`);
   }
+  assert.equal(fs.existsSync(path.resolve('.github/workflows/ci.yml')), true);
+  assert.equal(fs.existsSync(path.resolve('.github/workflows/publish.yml')), true);
 });
 
 test('Security & Isolation: Plugin input schema & permission allowlist validation + workspace specifier resolution', async () => {
@@ -1356,10 +1378,10 @@ test('Security & Isolation: Plugin input schema & permission allowlist validatio
 
 test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, Startup Rollback, Island Error Boundary, Prometheus & Plugin Codegen', async () => {
   // 1. SemVer range evaluation & SDK_VERSION_INCOMPATIBLE rejection
-  assert.equal(satisfiesSemver('^2.0.0', VALDEVRA_SDK_VERSION), true);
-  assert.equal(satisfiesSemver('~2.0.0', '2.0.4'), true);
-  assert.equal(satisfiesSemver('>=2.0.0', '2.1.0'), true);
-  assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), false);
+  assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
+  assert.equal(satisfiesSemver('~1.0.0', '1.0.4'), true);
+  assert.equal(satisfiesSemver('>=1.0.0', '1.1.0'), true);
+  assert.equal(satisfiesSemver('^2.0.0', VALDEVRA_SDK_VERSION), false);
 
   const sdkApp = createValdevraApp({
     config: { appName: 'pro-sdk-test' },
@@ -1371,8 +1393,8 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
       sdkApp.registerPlugin({
         id: 'legacy-plugin',
         name: 'Legacy Plugin',
-        version: '1.0.0',
-        sdkVersion: '^1.0.0',
+        version: '0.9.0',
+        sdkVersion: '^0.9.0',
         setup: () => {},
       }),
     (err: unknown) => err instanceof VwfLifecycleError && err.code === 'SDK_VERSION_INCOMPATIBLE'
@@ -1386,8 +1408,8 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
   sdkApp.registerModule(
     defineModule({
       id: 'core-db',
-      version: '2.0.0',
-      sdkVersion: '^2.0.0',
+      version: '1.0.0',
+      sdkVersion: '^1.0.0',
       onInit: () => { rollbackLog.push('mod:init'); },
       onDestroy: () => { rollbackLog.push('mod:destroy'); },
     })
@@ -1398,7 +1420,7 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
       id: 'good-plugin',
       name: 'Good Plugin',
       version: '1.0.0',
-      sdkVersion: '^2.0.0',
+      sdkVersion: '^1.0.0',
       permissions: ['routes:register'],
       setup(ctx) {
         assert.equal(ctx.pluginId, 'good-plugin');
@@ -1418,7 +1440,7 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
       id: 'failing-plugin',
       name: 'Failing Plugin',
       version: '1.0.0',
-      sdkVersion: '^2.0.0',
+      sdkVersion: '^1.0.0',
       permissions: ['telemetry:read'],
       setup(ctx) {
         // Attempting to assert undeclared permission throws PLUGIN_PERMISSION_DENIED
@@ -1440,15 +1462,18 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
     allowedPluginPermissions: ['routes:register'],
   });
   healthyApp.registerExtensionPoint(RoutesPoint);
+  const disposedOrder: string[] = [];
   healthyApp.registerPlugin(
     definePlugin({
       id: 'routes-ext',
       name: 'Routes Ext',
       version: '1.0.0',
-      sdkVersion: '^2.0.0',
+      sdkVersion: '^1.0.0',
       permissions: ['routes:register'],
       setup(ctx) {
         ctx.contribute(RoutesPoint, { method: 'GET', path: '/ext' });
+        ctx.registerResource({ id: 'res-first', dispose: () => { disposedOrder.push('first'); } });
+        ctx.registerResource({ id: 'res-second', dispose: () => { disposedOrder.push('second'); } });
       },
     })
   );
@@ -1458,6 +1483,7 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
   assert.equal(diag.extensionPoints[0].contributionsCount, 1);
   assert.deepEqual(healthyApp.getExtensions(RoutesPoint), [{ method: 'GET', path: '/ext' }]);
   await healthyApp.stop();
+  assert.deepEqual(disposedOrder, ['second', 'first']);
 
   // 3. Streaming SSR per-island Error Boundary recovery
   const stream = renderStreamingSsr({
@@ -1508,4 +1534,287 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
   assert.ok(pluginFiles[2].content.includes('createValdevraApp'));
 });
 
+test('Pro Core SDK v2: Standard Schema v1 bi-directional, Capabilities Registry, Health Probes & Request Scope Isolation', async () => {
+  // 1. Every v.* schema natively implements Standard Schema v1 (~standard)
+  const OrderSchema = v.object({
+    id: v.string().trim().min(2),
+    quantity: v.number().int().min(1),
+  });
+  assert.equal(OrderSchema['~standard'].version, 1);
+  assert.equal(OrderSchema['~standard'].vendor, 'valdevra');
+  const validStd = OrderSchema['~standard'].validate({ id: '  ord_1  ', quantity: 3 });
+  assert.equal('issues' in validStd, false);
+  if (!('issues' in validStd)) {
+    assert.deepEqual(validStd.value, { id: 'ord_1', quantity: 3 });
+  }
+  const invalidStd = OrderSchema['~standard'].validate({ id: 'x', quantity: 0 });
+  assert.equal('issues' in invalidStd, true);
+  if ('issues' in invalidStd && invalidStd.issues) {
+    assert.equal(invalidStd.issues.length, 2);
+  }
+  const bridged = adaptSchema(OrderSchema['~standard'] ? OrderSchema : OrderSchema);
+  assert.equal((await bridged.safeParseAsync({ id: 'ord_2', quantity: 2 })).success, true);
+
+  // 2. Capabilities Registry + Health Probes (healthy -> degraded -> unhealthy)
+  const app = createValdevraApp({
+    config: { appName: 'pro-v2-core' },
+    allowedPluginPermissions: ['telemetry:read'],
+  });
+  let nonCriticalHealthy = true;
+  let criticalHealthy = true;
+
+  app
+    .registerCapability('cache:in-memory', { version: '1.0.0', provider: '@valdevra/core' })
+    .registerHealthCheck('db-primary', () => ({ ok: criticalHealthy, detail: 'primary-pool' }), { critical: true })
+    .registerHealthCheck('metrics-sink', () => ({ ok: nonCriticalHealthy, detail: 'prom-sink' }), { critical: false })
+    .registerPlugin({
+      id: 'telemetry-cap',
+      name: 'Telemetry Capability',
+      version: '1.0.0',
+      permissions: ['telemetry:read'],
+      setup(ctx) {
+        ctx.registerCapability('telemetry:prometheus', { version: '1.0.0', provider: ctx.pluginId });
+      },
+    });
+
+  const diag = await app.start();
+  assert.equal(app.hasCapability('cache:in-memory'), true);
+  assert.equal(app.hasCapability('telemetry:prometheus'), true);
+  assert.equal(diag.capabilities.length, 2);
+
+  const healthyReport = await app.checkHealth();
+  assert.equal(healthyReport.healthy, true);
+  assert.equal(healthyReport.status, 'healthy');
+  assert.equal(healthyReport.checks['db-primary'].ok, true);
+
+  nonCriticalHealthy = false;
+  const degradedReport = await app.checkHealth();
+  assert.equal(degradedReport.healthy, true);
+  assert.equal(degradedReport.status, 'degraded');
+
+  criticalHealthy = false;
+  const unhealthyReport = await app.checkHealth();
+  assert.equal(unhealthyReport.healthy, false);
+  assert.equal(unhealthyReport.status, 'unhealthy');
+
+  // 3. Request Scope Isolation: isolated DI scoped services + LIFO disposal even when throwing
+  const RequestCtxToken = createToken<{ reqId: string }>('RequestCtx');
+  let scopedCreations = 0;
+  app.container.register(
+    RequestCtxToken,
+    () => {
+      scopedCreations += 1;
+      return { reqId: `instance_${scopedCreations}` };
+    },
+    { lifetime: 'scoped' }
+  );
+
+  const cleanupOrder: string[] = [];
+  await assert.rejects(
+    () =>
+      app.runInRequestScope({ requestId: 'req_fail_1', traceId: 'trace_abc' }, (scope) => {
+        const a = scope.container.resolve(RequestCtxToken);
+        const b = scope.container.resolve(RequestCtxToken);
+        assert.equal(a, b);
+        scope.registerResource({ id: 'lock-1', dispose: () => { cleanupOrder.push('lock-1'); } });
+        scope.registerResource({ id: 'conn-2', dispose: () => { cleanupOrder.push('conn-2'); } });
+        throw new Error('Handler failed midway');
+      }),
+    /Handler failed midway/
+  );
+  assert.deepEqual(cleanupOrder, ['conn-2', 'lock-1']);
+
+  const pipe = createPipeline().use(app.createRequestScopeMiddleware());
+  const pipeRes = await pipe.handle(
+    { method: 'GET', path: '/scoped', headers: { 'x-request-id': 'req_pipe_42' } },
+    (ctx) => {
+      const scope = ctx.state.vwfScope as { requestId: string; container: { resolve: typeof app.container.resolve } };
+      const instance = scope.container.resolve(RequestCtxToken);
+      ctx.res.body = { requestId: scope.requestId, instance };
+    }
+  );
+  assert.equal(pipeRes.response.headers['x-request-id'], 'req_pipe_42');
+  assert.equal(scopedCreations, 2);
+
+  await app.stop();
+});
+
+test('Pro Completeness v3: DI graph validation/dispose, topo plugins, provides enforcement, fail-closed auth & SQL adapter bridge', async () => {
+  // 1. DI static validateGraph, tryResolve, and singleton dispose()
+  const BaseTok = createToken<{ closeCount: number; dispose: () => void }>('BaseResource');
+  const MissingTok = createToken<string>('UnregisteredService');
+  const ApiTok = createToken<{ ok: boolean }>('ApiSvc');
+
+  let disposedCount = 0;
+  const di = createContainer()
+    .register(BaseTok, () => ({
+      closeCount: 1,
+      dispose: () => {
+        disposedCount += 1;
+      },
+    }))
+    .register(ApiTok, (base) => ({ ok: Boolean(base) }), { dependencies: [BaseTok] });
+
+  assert.equal(di.tryResolve(MissingTok), undefined);
+  assert.equal(di.validateGraph().length, 2);
+  assert.equal(di.resolve(ApiTok).ok, true);
+  await di.dispose();
+  assert.equal(disposedCount, 1);
+
+  const brokenDi = createContainer().register(ApiTok, () => ({ ok: false }), {
+    dependencies: [MissingTok],
+  });
+  assert.throws(() => brokenDi.validateGraph(), /unregistered service "UnregisteredService"/);
+
+  // 2. Module provides[] enforcement & rollback + Topological Plugin Sorting + PLUGIN_CYCLE
+  const PromisedTok = createToken<string>('PromisedService');
+  const brokenModuleApp = createValdevraApp();
+  brokenModuleApp.registerModule({
+    id: 'broken-mod',
+    version: '1.0.0',
+    provides: [PromisedTok],
+    onInit: () => {
+      // Intentionally forgets to register PromisedTok
+    },
+  });
+  await assert.rejects(() => brokenModuleApp.start(), (err) => err instanceof VwfLifecycleError && err.code === 'MISSING_PROVIDED_SERVICE');
+
+  const pluginSeq: string[] = [];
+  const topoApp = createValdevraApp();
+  topoApp
+    .registerPlugin({
+      id: 'plugin-child',
+      name: 'Child Plugin',
+      version: '1.0.0',
+      requires: ['plugin-parent'],
+      setup: () => { pluginSeq.push('setup:child'); },
+      teardown: () => { pluginSeq.push('stop:child'); },
+    })
+    .registerPlugin({
+      id: 'plugin-parent',
+      name: 'Parent Plugin',
+      version: '1.0.0',
+      setup: () => { pluginSeq.push('setup:parent'); },
+      teardown: () => { pluginSeq.push('stop:parent'); },
+    });
+  await topoApp.start();
+  await topoApp.stop();
+  assert.deepEqual(pluginSeq, ['setup:parent', 'setup:child', 'stop:child', 'stop:parent']);
+
+  const cyclicPluginApp = createValdevraApp();
+  cyclicPluginApp
+    .registerPlugin({ id: 'p1', name: 'P1', version: '1.0.0', requires: ['p2'], setup: () => {} })
+    .registerPlugin({ id: 'p2', name: 'P2', version: '1.0.0', requires: ['p1'], setup: () => {} });
+  await assert.rejects(() => cyclicPluginApp.start(), (err) => err instanceof VwfLifecycleError && err.code === 'PLUGIN_CYCLE');
+
+  // 3. Fail-closed authRequired on both createFetchHandler & mountEndpoints + user forwarding
+  const protectedEp = defineEndpoint({
+    id: 'whoAmI',
+    method: 'GET',
+    path: '/api/me',
+    summary: 'Protected identity route',
+    authRequired: true,
+    handler: ({ user }) => ({ user }),
+  });
+
+  const noAuthFetch = createFetchHandler({ endpoints: [protectedEp] });
+  assert.equal((await noAuthFetch(new Request('https://edge.valdevra.dev/api/me'))).status, 401);
+
+  const authedFetch = createFetchHandler({
+    endpoints: [protectedEp],
+    verifyAuth: (tok) => (tok === 'good-tok' ? { sub: 'u_99', role: 'admin' } : null),
+  });
+  const authedRes = await authedFetch(
+    new Request('https://edge.valdevra.dev/api/me', {
+      headers: { authorization: 'Bearer good-tok' },
+    })
+  );
+  assert.equal(authedRes.status, 200);
+  assert.deepEqual(await authedRes.json(), { user: { sub: 'u_99', role: 'admin' } });
+
+  // mountEndpoints fail-closed check
+  const mockRoutes = new Map<string, (req: any, res: any) => unknown>();
+  mountEndpoints(
+    {
+      get: (p, h) => mockRoutes.set(`GET ${p}`, h),
+      post: (p, h) => mockRoutes.set(`POST ${p}`, h),
+      put: (p, h) => mockRoutes.set(`PUT ${p}`, h),
+      patch: (p, h) => mockRoutes.set(`PATCH ${p}`, h),
+      delete: (p, h) => mockRoutes.set(`DELETE ${p}`, h),
+    },
+    [protectedEp]
+  );
+  let capturedStatus = 0;
+  await mockRoutes.get('GET /api/me')!(
+    { headers: {}, query: {}, params: {} },
+    {
+      status(code: number) {
+        capturedStatus = code;
+        return this;
+      },
+      json() {},
+    }
+  );
+  assert.equal(capturedStatus, 401);
+
+  // 4. validateBody + validateQuery with Standard Schema v1 & configurable securityHeaders
+  const stdInputSchema: StandardSchemaV1<unknown, { label: string }> = {
+    '~standard': {
+      version: 1,
+      vendor: 'valibot-sim',
+      validate: (input) => {
+        const obj = input as { label?: unknown };
+        if (typeof obj?.label === 'string' && obj.label.length >= 2) {
+          return { value: { label: obj.label } };
+        }
+        return { issues: [{ path: ['label'], message: 'Too short' }] };
+      },
+    },
+  };
+  const pipe = createPipeline()
+    .use(securityHeaders({ contentSecurityPolicy: "default-src 'self'", strictTransportSecurity: 'max-age=31536000' }))
+    .use(validateQuery(v.object({ env: v.enum(['prod', 'staging']) })))
+    .use(validateBody(stdInputSchema));
+  const okBody = await pipe.handle(
+    { method: 'POST', path: '/items', query: { env: 'prod' }, body: { label: 'pro' } },
+    (ctx) => {
+      ctx.res.body = {
+        body: ctx.state.validatedBody,
+        query: ctx.state.validatedQuery,
+      };
+    }
+  );
+  assert.equal(okBody.response.status, 200);
+  assert.equal(okBody.response.headers['content-security-policy'], "default-src 'self'");
+  assert.equal(okBody.response.headers['strict-transport-security'], 'max-age=31536000');
+  assert.deepEqual(okBody.response.body, { body: { label: 'pro' }, query: { env: 'prod' } });
+  const badQuery = await pipe.handle({ method: 'POST', path: '/items', query: { env: 'dev' }, body: { label: 'pro' } });
+  assert.equal(badQuery.response.status, 400);
+  const badBody = await pipe.handle({ method: 'POST', path: '/items', query: { env: 'prod' }, body: { label: 'x' } });
+  assert.equal(badBody.response.status, 400);
+
+  // 5. Repository + DatabaseDriverAdapter live SQL bridge
+  const tbl = defineTable<{ id: string; slug: string }>({
+    name: 'tenants',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string().min(1), slug: v.string().min(2) }),
+  });
+  const sqlCalls: Array<{ sql: string; params: readonly unknown[] }> = [];
+  const driver = adaptSqlPool(
+    {
+      query: async (sql, params = []) => {
+        sqlCalls.push({ sql, params });
+        return { rows: [{ id: 't_1', slug: 'acme' }], rowCount: 1 };
+      },
+    },
+    'postgres'
+  );
+  const tenantRepo = createRepository(tbl, { dialect: 'postgres' });
+  await tenantRepo.insertOn(driver, { id: 't_1', slug: 'acme' });
+  const qRes = await tenantRepo.query().where({ slug: 'acme' }).executeOn(driver);
+  assert.equal(qRes.rows[0]?.slug, 'acme');
+  assert.equal(sqlCalls.length, 2);
+  assert.ok(sqlCalls[0].sql.startsWith('INSERT INTO tenants'));
+  assert.ok(sqlCalls[1].sql.startsWith('SELECT * FROM tenants WHERE slug = $1'));
+});
 

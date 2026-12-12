@@ -1,13 +1,30 @@
 # @valdevra/react
 
-VWF React 18/19 Integration Engine (peer dependencies: `react`, `react-dom`, `@valdevra/core`):
+React 18/19 bindings, signal hooks, DI hooks, error/suspense boundaries, islands, and isolated SSR rendering helpers for **Valdevra Web Framework Pro (VWF)**.
 
-## Client & Isomorphic Entrypoint (`@valdevra/react`)
-- `<ValdevraProvider>` and `useValdevraApp()`
-- `useService(token)` DI resolution inside components
-- `useSignal()`, `useComputed()`, `useStore()` reactive bindings
-- `<VwfErrorBoundary>` & `<VwfSuspenseBoundary>` resilience wrappers
-- `<ValdevraIsland>` progressive hydration slot
+## Install
 
-## Server SSR Entrypoint (`@valdevra/react/server`)
-- `renderReactElementToSsrDocument()` (isolated with `react-dom/server` so browser bundles never pull in server SSR code)
+```bash
+npm install @valdevra/react @valdevra/core react react-dom
+```
+
+## Quick Start
+
+```tsx
+import { ValdevraProvider, useService, useSignal, VwfErrorBoundary } from '@valdevra/react';
+import { renderReactElementToSsrDocument } from '@valdevra/react/server';
+```
+
+## Entrypoints
+
+- **`@valdevra/react`** (browser-safe; zero `react-dom/server` imports):
+  - `<ValdevraProvider>` and `useValdevraApp()`
+  - `useService(token)` for type-safe DI resolution inside components
+  - `useSignal()`, `useComputed()`, `useStore()` reactive bindings
+  - `<VwfErrorBoundary>`, `<VwfSuspenseBoundary>`, `<ValdevraIsland>`
+- **`@valdevra/react/server`** (Node/SSR entrypoint isolating `react-dom/server`):
+  - `renderReactElementToSsrDocument()`
+
+## License
+
+MIT

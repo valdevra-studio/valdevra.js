@@ -2,6 +2,7 @@ import type { MiddlewareFn, NamedMiddleware, ValdevraRequest } from './middlewar
 import type { EndpointDefinition, PageDefinition } from './ssr.ts';
 import { compileAppRoutes } from './ssr.ts';
 import { generateOpenApiSpec } from './openapi.ts';
+import { adaptSchema } from './adapters.ts';
 
 export interface CookieSerializeOptions {
   domain?: string;
@@ -479,7 +480,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
         res.headers['content-type'] = 'application/json; charset=utf-8';
         res.body = generateOpenApiSpec({
           title: options.title ?? 'Valdevra.js Edge API',
-          version: options.version ?? '2.0.0',
+          version: options.version ?? '1.0.0',
           endpoints,
         });
       });
@@ -493,7 +494,13 @@ export function createFetchHandler(options: FetchHandlerOptions) {
       if (!params) continue;
 
       const resState = await runMiddlewares(rawReq, async (res) => {
-        if (ep.authRequired && options.verifyAuth) {
+        let verifiedUser: Record<string, unknown> | undefined;
+        if (ep.authRequired) {
+          if (!options.verifyAuth) {
+            res.status = 401;
+            res.body = { error: 'Authentication required (no auth verifier configured)' };
+            return;
+          }
           const auth = reqHeaders['authorization'] ?? '';
           if (!auth.startsWith('Bearer ')) {
             res.status = 401;
@@ -506,6 +513,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
             res.body = { error: 'Invalid or expired token' };
             return;
           }
+          verifiedUser = claims;
         }
 
         let body: unknown = undefined;
@@ -521,7 +529,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
         }
 
         if (ep.requestSchema && method !== 'GET' && method !== 'DELETE') {
-          const parsed = ep.requestSchema.safeParse(body);
+          const parsed = await adaptSchema(ep.requestSchema).safeParseAsync(body);
           if (!parsed.success) {
             res.status = 400;
             res.body = { error: 'Validation failed', issues: parsed.errors };
@@ -541,7 +549,12 @@ export function createFetchHandler(options: FetchHandlerOptions) {
           return;
         }
 
-        const result = await ep.handler({ params, query, body });
+        const result = await ep.handler({
+          params,
+          query,
+          body,
+          ...(verifiedUser ? { user: verifiedUser } : {}),
+        });
         res.status = method === 'POST' ? 201 : 200;
         res.headers['content-type'] = 'application/json; charset=utf-8';
         res.body = result;

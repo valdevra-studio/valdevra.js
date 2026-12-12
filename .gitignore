@@ -1,7 +1,13 @@
 node_modules/
 build/
 dist/
+packages/*/dist/
 coverage/
+.tmp-dts/
+.tmp-pack/
+.tmp-*.mjs
+.playwright-cli/
+*.tgz
 .DS_Store
 *.log
 .env*

@@ -1,11 +1,26 @@
 # @valdevra/types
 
-Shared strict TypeScript contracts and interface types for **Valdevra Web Framework Pro (VWF)** with zero runtime dependencies.
+Shared strict TypeScript architectural contracts and adapter interfaces for **Valdevra Web Framework Pro (VWF)** with zero runtime dependencies.
 
-Includes typed contracts for:
-- VWF Application Runtime & Module/Plugin Lifecycle (`VwfApplication`, `VwfDiagnosticsReport`)
-- Ecosystem Adapters (`ValdevraLoggerAdapter`, `StandardSchemaV1`, `ValidationAdapter`, `CacheAdapter`, `DatabaseDriverAdapter`, `AuthProviderAdapter`, `HttpServerAdapter`, `TestRunnerAdapter`)
-- Parameterized Repository, SQL Compilation & Migrations
-- W3C Distributed Tracing & Latency Histograms
-- JWT, API Key & RBAC Policy Definitions
-- Streaming SSR Islands & Resource Codegen Scaffolds
+## Install
+
+```bash
+npm install -D @valdevra/types
+```
+
+## Included Contracts
+
+- **Application Kernel & SDK**: `VwfApplication`, `VwfRuntimeContext`, `VwfPluginContext`, `VwfModuleDefinition`, `VwfPluginDefinition`, `VwfDiagnosticsReport`
+- **DI & Validation**: `InjectionToken`, `ServiceScope`, `ServiceGraphNode`, `AnyValidationSchema`
+- **Ecosystem Adapters**: `ValdevraLoggerAdapter`, `StandardSchemaV1`, `ValidationAdapter`, `CacheAdapter`, `DatabaseDriverAdapter`, `AuthProviderAdapter`, `HttpServerAdapter`, `TestRunnerAdapter`
+- **HTTP, Data & Observability**: `EndpointDefinition`, `PageDefinition`, `SecurityHeadersOptions`, `TableDefinition`, `MigrationDefinition`, `TraceRecord`, `PolicyRule`, `StreamingIslandSlot`
+
+## Usage
+
+```ts
+import type { VwfApplication, DatabaseDriverAdapter } from '@valdevra/types';
+```
+
+## License
+
+MIT

@@ -22,5 +22,3 @@ export * from './streaming.ts';
 export * from './codegen.ts';
 export * from './adapters.ts';
 export * from './audit.ts';
-
-export const VALDEVRA_RELEASE = '2.0.0-pro';

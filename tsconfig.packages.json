@@ -28,6 +28,7 @@
     "src/valdevra/jobs.ts",
     "src/valdevra/analyzer.ts",
     "src/valdevra/adapters.ts",
-    "src/valdevra/realtime.ts"
+    "src/valdevra/realtime.ts",
+    "src/valdevra/cli.ts"
   ]
 }

@@ -51,6 +51,17 @@ test('@valdevra/server workspace package: Edge Fetch, Repository, JWT/RBAC, Stre
   );
   assert.equal(authRes.response.status, 200);
 
+  const lockedEp = defineEndpoint({
+    id: 'secret',
+    method: 'GET',
+    path: '/api/secret',
+    summary: 'Protected route',
+    authRequired: true,
+    handler: () => ({ ok: true }),
+  });
+  const failClosedHandler = createFetchHandler({ endpoints: [lockedEp] });
+  assert.equal((await failClosedHandler(new Request('https://edge.valdevra.dev/api/secret'))).status, 401);
+
   const stream = renderStreamingSsr({
     title: 'Pkg Server Stream',
     shellHtml: '<div><!--island:badge--></div>',

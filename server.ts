@@ -17,6 +17,7 @@ import {
   createValdevraApp,
   defineEndpoint,
   defineEnv,
+  defineExtensionPoint,
   definePage,
   escapeHtml,
   generateOpenApiSpec,
@@ -25,6 +26,7 @@ import {
   renderStreamingSsr,
   runBuiltInFrameworkTests,
   runUniversalCoreAudit,
+  VALDEVRA_RELEASE,
   v,
   type ChannelEventRecord,
   type ChannelMember,
@@ -78,26 +80,54 @@ serverScheduler.start(5000);
 const serverTracer = createTracer({ service: 'valdevra-pro-server', maxTraces: 60 });
 const serverMetrics = createMetricsRegistry({ maxSamplesPerMetric: 300 });
 
+const ServerChannelsPoint = defineExtensionPoint<{ transport: string; path: string }>(
+  'vwf:channels',
+  'Real-time transport endpoints contributed by server plugins'
+);
+
 const vwfApp = createValdevraApp({
   config: { appName: 'valdevra-pro-studio', target: 'node' },
   logLevel: 'warn',
+  allowedPluginPermissions: ['ws:channels'],
 });
 vwfApp
-  .registerModule({ id: 'core-kernel', version: '2.0.0-pro' })
-  .registerModule({ id: 'telemetry-engine', version: '2.0.0-pro', dependencies: ['core-kernel'] })
+  .registerExtensionPoint(ServerChannelsPoint)
+  .registerCapability('runtime:vwf-kernel', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('observability:w3c-tracing', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('observability:prometheus', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerHealthCheck('kernel-lifecycle', () => ({
+    ok: vwfApp.getPhase() === 'ready',
+    detail: `phase=${vwfApp.getPhase()}`,
+  }))
+  .registerHealthCheck('telemetry-registry', () => ({
+    ok: true,
+    detail: `traces=${serverTracer.getTraces().length}`,
+  }))
+  .registerHealthCheck('ws-realtime-hub', () => ({
+    ok: true,
+    detail: `rooms=${rooms.size}`,
+  }), { critical: false })
+  .registerModule({ id: 'core-kernel', version: VALDEVRA_RELEASE, sdkVersion: '^1.0.0' })
+  .registerModule({ id: 'telemetry-engine', version: VALDEVRA_RELEASE, sdkVersion: '^1.0.0', dependencies: ['core-kernel'] })
   .registerPlugin({
     id: 'ws-realtime-hub',
     name: 'WebSocket Pub-Sub Hub',
-    version: '2.0.0-pro',
+    version: VALDEVRA_RELEASE,
+    sdkVersion: '^1.0.0',
     requires: ['core-kernel'],
-    setup: () => {},
+    permissions: ['ws:channels'],
+    setup: (ctx) => {
+      ctx.assertPermission('ws:channels');
+      ctx.contribute(ServerChannelsPoint, { transport: 'ws', path: '/ws/channels' });
+      ctx.registerCapability('realtime:ws-pubsub', { version: VALDEVRA_RELEASE, provider: ctx.pluginId });
+    },
   });
 await vwfApp.start();
 
 const container = createContainer()
   .registerValue(RegistryMetaToken, {
     framework: 'Valdevra.js Pro',
-    release: '2.0.0-pro',
+    release: VALDEVRA_RELEASE,
     region: env.FLY_REGION,
   })
   .register(
@@ -116,11 +146,14 @@ const container = createContainer()
 // 2. Compiled Full-Stack Endpoints & SSR Pages (Single Source of Truth)
 const HealthResponseSchema = v.object({
   ok: v.boolean(),
+  status: v.enum(['healthy', 'degraded', 'unhealthy']).optional(),
   framework: v.string(),
   uptimeSec: v.number(),
   requestsServed: v.number(),
   wsClients: v.number(),
   activeRooms: v.number(),
+  capabilities: v.array(v.string()).optional(),
+  checks: v.unknown().optional(),
 });
 
 const ProjectCreateSchema = v.object({
@@ -174,16 +207,20 @@ const endpoints = [
     summary: 'Inspect live Valdevra.js server telemetry and WebSocket status',
     tags: ['Runtime'],
     responseSchema: HealthResponseSchema,
-    handler: () => {
+    handler: async () => {
       const telemetry = container.resolve(TelemetryToken);
       const meta = container.resolve(RegistryMetaToken);
+      const health = await vwfApp.checkHealth();
       return {
-        ok: true,
+        ok: health.healthy,
+        status: health.status,
         framework: meta.framework,
         uptimeSec: telemetry.getUptimeSec(),
         requestsServed: telemetry.getRequestCount(),
         wsClients: socketMeta.size,
         activeRooms: rooms.size,
+        capabilities: vwfApp.getCapabilities().map((c) => c.id),
+        checks: health.checks,
       };
     },
   }),
@@ -495,7 +532,7 @@ async function startServer() {
     const protocol = req.protocol || 'http';
     const spec = generateOpenApiSpec({
       title: 'Valdevra.js Pro Full-Stack API',
-      version: '2.0.0',
+      version: VALDEVRA_RELEASE,
       serverUrl: `${protocol}://${host}`,
       endpoints,
     });
@@ -507,7 +544,7 @@ async function startServer() {
     const protocol = req.protocol || 'http';
     const spec = generateOpenApiSpec({
       title: 'Valdevra.js Pro Full-Stack API',
-      version: '2.0.0',
+      version: VALDEVRA_RELEASE,
       serverUrl: `${protocol}://${host}`,
       endpoints,
     });

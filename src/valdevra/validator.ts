@@ -42,6 +42,16 @@ export interface JsonSchemaNode {
 
 export interface Schema<T> {
   readonly _type: string;
+  readonly '~standard': {
+    readonly version: 1;
+    readonly vendor: 'valdevra';
+    readonly validate: (
+      value: unknown
+    ) =>
+      | { readonly value: T; readonly issues?: undefined }
+      | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<string> }> };
+    readonly types?: { readonly input: unknown; readonly output: T };
+  };
   safeParse(input: unknown, path?: string): SafeParseResult<T>;
   parse(input: unknown): T;
   optional(): Schema<T | undefined>;
@@ -55,6 +65,25 @@ abstract class BaseSchema<T> implements Schema<T> {
   abstract readonly _type: string;
   abstract _parse(input: unknown, path: string): SafeParseResult<T>;
   abstract toJsonSchema(): JsonSchemaNode;
+
+  get ['~standard'](): Schema<T>['~standard'] {
+    return {
+      version: 1,
+      vendor: 'valdevra',
+      validate: (value: unknown) => {
+        const res = this.safeParse(value, '');
+        if (res.success) {
+          return { value: res.data };
+        }
+        return {
+          issues: res.errors.map((issue) => ({
+            message: issue.message,
+            path: issue.path && issue.path !== 'root' ? issue.path.split('.') : undefined,
+          })),
+        };
+      },
+    };
+  }
 
   safeParse(input: unknown, path = ''): SafeParseResult<T> {
     return this._parse(input, path);

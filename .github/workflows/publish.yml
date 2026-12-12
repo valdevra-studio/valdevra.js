@@ -1,0 +1,57 @@
+name: Publish Packages to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run npm publish with --dry-run instead of publishing
+        type: boolean
+        default: true
+      dist_tag:
+        description: npm dist-tag ('auto' uses 'latest' for stable releases or prerelease tag e.g. 'next')
+        type: string
+        default: auto
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Verify & Publish @valdevra/*
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          registry-url: https://registry.npmjs.org
+
+      - name: Setup Bun for deterministic lockfile install
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            bun install --frozen-lockfile
+          fi
+
+      - name: Run full release verification
+        run: npm run release:dry-run
+
+      - name: Publish workspace packages in topological order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            node scripts/publish-packages.mjs --dry-run --tag "${{ inputs.dist_tag || 'auto' }}"
+          else
+            node scripts/publish-packages.mjs --tag "${{ inputs.dist_tag || 'auto' }}"
+          fi

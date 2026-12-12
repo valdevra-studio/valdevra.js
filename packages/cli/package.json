@@ -1,0 +1,59 @@
+{
+  "name": "@valdevra/cli",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI runner for scaffolding projects, resources, SDK plugins, diagnostics, and audits in Valdevra.js Pro",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/cli"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "cli",
+    "scaffolding",
+    "codegen",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "valdevra": "dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "node --test src/cli.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/core": "^1.0.0"
+  }
+}

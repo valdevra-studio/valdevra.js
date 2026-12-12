@@ -1,25 +1,50 @@
 {
   "name": "@valdevra/types",
-  "version": "2.0.0-pro",
+  "version": "1.0.0",
   "description": "Pure TypeScript architectural contracts and adapter interfaces for Valdevra.js Pro",
   "license": "MIT",
-  "private": true,
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/types"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "typescript",
+    "types",
+    "framework",
+    "contracts"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
     "node": ">=20.11.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "files": [
-    "src",
-    "README.md"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     }
   },
   "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
     "test": "node --test src/types.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
   },

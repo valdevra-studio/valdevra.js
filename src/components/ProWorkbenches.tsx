@@ -10,6 +10,7 @@ import {
   createRepository,
   createTracer,
   createValdevraApp,
+  defineExtensionPoint,
   definePolicy,
   defineTable,
   errorBoundary,
@@ -103,7 +104,7 @@ export function RuntimeLifecycleWorkbench() {
 
     app.registerModule({
       id: 'core-config',
-      version: '2.0.0',
+      version: '1.0.0',
       onInit: () => { trace.push('init:core-config'); },
       onReady: () => { trace.push('ready:core-config'); },
     });
@@ -120,9 +121,13 @@ export function RuntimeLifecycleWorkbench() {
         dependencies: ['mod-alpha'],
       });
     } else {
+      const MiddlewareExtPoint = defineExtensionPoint<{ name: string }>('vwf:middleware');
+      app.registerExtensionPoint(MiddlewareExtPoint);
+      app.registerHealthCheck('sandbox-db', () => ({ ok: true, detail: 'pool ready' }));
       app.registerModule({
         id: 'data-repository',
-        version: '2.0.0',
+        version: '1.0.0',
+        sdkVersion: '^1.0.0',
         dependencies: ['core-config'],
         onInit: () => { trace.push('init:data-repository'); },
         onReady: () => { trace.push('ready:data-repository'); },
@@ -130,14 +135,28 @@ export function RuntimeLifecycleWorkbench() {
       app.registerPlugin({
         id: 'rbac-guard',
         name: 'RBAC Policy Engine',
-        version: '2.0.0',
+        version: '1.0.0',
+        sdkVersion: '^1.0.0',
         requires: ['data-repository'],
-        setup: () => { trace.push('plugin:setup(rbac-guard)'); },
+        permissions: ['policy:enforce'],
+        setup: (ctx) => {
+          ctx.assertPermission('policy:enforce');
+          ctx.contribute(MiddlewareExtPoint, { name: 'rbacPolicyMiddleware' });
+          ctx.registerCapability('security:rbac', { version: '1.0.0', provider: ctx.pluginId });
+          trace.push('plugin:setup(rbac-guard)');
+        },
       });
     }
 
     try {
       const diag = await app.start();
+      if (!simulateCycle) {
+        const health = await app.checkHealth();
+        trace.push(`health:${health.status} (${Object.keys(health.checks).length} checks)`);
+        await app.runInRequestScope({ requestId: 'req_ui_demo' }, (scope) => {
+          trace.push(`scope:${scope.requestId} (caps=${app.getCapabilities().length})`);
+        });
+      }
       setLocalDiag(diag);
       setLifecycleLog(trace);
     } catch (err) {
@@ -180,10 +199,10 @@ export function RuntimeLifecycleWorkbench() {
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
             <span className="font-semibold text-slate-900 dark:text-slate-100">
-              Live Server Kernel: {serverDiag.appName}
+              Live Server Kernel: {serverDiag.appName} (SDK v{serverDiag.sdkVersion})
             </span>
             <span className="text-emerald-700 dark:text-emerald-400">
-              phase: {serverDiag.phase} · modules: {serverDiag.modules.length} · plugins: {serverDiag.plugins.length}
+              phase: {serverDiag.phase} · modules: {serverDiag.modules.length} · plugins: {serverDiag.plugins.length} · caps: {serverDiag.capabilities?.length ?? 0} · ext points: {serverDiag.extensionPoints.length}
             </span>
           </div>
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">

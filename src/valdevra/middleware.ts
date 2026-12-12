@@ -1,10 +1,16 @@
 import { type Schema, ValdevraValidationError } from './validator.ts';
+import {
+  adaptSchema,
+  type StandardSchemaV1,
+  type ZodLikeSchema,
+} from './adapters.ts';
 
 export interface ValdevraRequest {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
   path: string;
   headers?: Record<string, string>;
   body?: unknown;
+  query?: Record<string, string>;
   ip?: string;
 }
 
@@ -216,17 +222,49 @@ export function bearerAuth(options: {
   };
 }
 
-export function validateBody<T>(schema: Schema<T>): NamedMiddleware {
+export type AnyValidationSchema<T> =
+  | Schema<T>
+  | StandardSchemaV1<unknown, T>
+  | ZodLikeSchema<T>;
+
+export function validateBody<T>(schema: AnyValidationSchema<T>): NamedMiddleware {
+  const adapted = adaptSchema(schema);
   return {
     name: 'validateBody',
     handler: async (ctx, next) => {
-      const result = schema.safeParse(ctx.req.body);
+      const result = await adapted.safeParseAsync(ctx.req.body);
       if (!result.success) {
         ctx.res.status = 400;
         ctx.res.body = { error: 'Validation failed', issues: result.errors };
         return;
       }
       ctx.state.validatedBody = result.data;
+      await next();
+    },
+  };
+}
+
+export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddleware {
+  const adapted = adaptSchema(schema);
+  return {
+    name: 'validateQuery',
+    handler: async (ctx, next) => {
+      let queryObj: Record<string, string> = ctx.req.query ?? {};
+      if (!ctx.req.query && ctx.req.path.includes('?')) {
+        const rawQuery = ctx.req.path.slice(ctx.req.path.indexOf('?') + 1);
+        const parsedQuery: Record<string, string> = {};
+        new URLSearchParams(rawQuery).forEach((v, k) => {
+          parsedQuery[k] = v;
+        });
+        queryObj = parsedQuery;
+      }
+      const result = await adapted.safeParseAsync(queryObj);
+      if (!result.success) {
+        ctx.res.status = 400;
+        ctx.res.body = { error: 'Query validation failed', issues: result.errors };
+        return;
+      }
+      ctx.state.validatedQuery = result.data;
       await next();
     },
   };
@@ -249,13 +287,35 @@ export function requestId(headerName = 'x-request-id'): NamedMiddleware {
   };
 }
 
-export function securityHeaders(): NamedMiddleware {
+export interface SecurityHeadersOptions {
+  contentSecurityPolicy?: string | false;
+  frameOptions?: 'DENY' | 'SAMEORIGIN' | false;
+  referrerPolicy?: string | false;
+  strictTransportSecurity?: string | false;
+  permissionsPolicy?: string | false;
+}
+
+export function securityHeaders(options: SecurityHeadersOptions = {}): NamedMiddleware {
   return {
     name: 'securityHeaders',
     handler: async (ctx, next) => {
       ctx.res.headers['x-content-type-options'] = 'nosniff';
-      ctx.res.headers['x-frame-options'] = 'DENY';
-      ctx.res.headers['referrer-policy'] = 'strict-origin-when-cross-origin';
+      if (options.frameOptions !== false) {
+        ctx.res.headers['x-frame-options'] = options.frameOptions ?? 'DENY';
+      }
+      if (options.referrerPolicy !== false) {
+        ctx.res.headers['referrer-policy'] =
+          options.referrerPolicy ?? 'strict-origin-when-cross-origin';
+      }
+      if (options.contentSecurityPolicy) {
+        ctx.res.headers['content-security-policy'] = options.contentSecurityPolicy;
+      }
+      if (options.strictTransportSecurity) {
+        ctx.res.headers['strict-transport-security'] = options.strictTransportSecurity;
+      }
+      if (options.permissionsPolicy) {
+        ctx.res.headers['permissions-policy'] = options.permissionsPolicy;
+      }
       await next();
     },
   };

@@ -1,6 +1,13 @@
 import type { Schema } from './validator.ts';
+import {
+  adaptSchema,
+  type StandardSchemaV1,
+  type ZodLikeSchema,
+} from './adapters.ts';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export type EndpointSchema<T> = Schema<T> | StandardSchemaV1<unknown, T> | ZodLikeSchema<T>;
 
 export interface EndpointDefinition<TReq = unknown, TRes = unknown> {
   id: string;
@@ -9,12 +16,13 @@ export interface EndpointDefinition<TReq = unknown, TRes = unknown> {
   summary: string;
   tags?: string[];
   authRequired?: boolean;
-  requestSchema?: Schema<TReq>;
-  responseSchema?: Schema<TRes>;
+  requestSchema?: EndpointSchema<TReq>;
+  responseSchema?: EndpointSchema<TRes>;
   handler?: (ctx: {
     params: Record<string, string>;
     query: Record<string, string>;
     body: TReq;
+    user?: Record<string, unknown>;
   }) => Promise<TRes> | TRes;
 }
 
@@ -257,7 +265,12 @@ export function mountEndpoints(
 
     registrar.call(app, ep.path, async (req: ExpressLikeRequest, res: ExpressLikeResponse) => {
       try {
-        if (ep.authRequired && options.verifyAuth) {
+        let verifiedUser: Record<string, unknown> | undefined;
+        if (ep.authRequired) {
+          if (!options.verifyAuth) {
+            res.status(401).json({ error: 'Authentication required (no auth verifier configured)' });
+            return;
+          }
           const authHeader = String(req.headers?.authorization ?? '');
           if (!authHeader.startsWith('Bearer ')) {
             res.status(401).json({ error: 'Missing Bearer authorization token' });
@@ -268,11 +281,12 @@ export function mountEndpoints(
             res.status(403).json({ error: 'Invalid or expired token' });
             return;
           }
+          verifiedUser = claims;
         }
 
         let validatedBody = req.body;
         if (ep.requestSchema && ep.method !== 'GET' && ep.method !== 'DELETE') {
-          const parsed = ep.requestSchema.safeParse(req.body);
+          const parsed = await adaptSchema(ep.requestSchema).safeParseAsync(req.body);
           if (!parsed.success) {
             res.status(400).json({ error: 'Validation failed', issues: parsed.errors });
             return;
@@ -289,6 +303,7 @@ export function mountEndpoints(
           params: (req.params ?? {}) as Record<string, string>,
           query,
           body: validatedBody,
+          ...(verifiedUser ? { user: verifiedUser } : {}),
         });
 
         const statusCode = ep.method === 'POST' ? 201 : 200;

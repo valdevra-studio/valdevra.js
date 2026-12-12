@@ -17,7 +17,7 @@ import { batch, computed, signal } from './signals.ts';
 import { defineEndpoint, definePage, escapeHtml } from './ssr.ts';
 import { createQueryClient, createStore } from './store.ts';
 import { v } from './validator.ts';
-import { createValdevraApp, defineExtensionPoint, definePlugin, satisfiesSemver, VALDEVRA_SDK_VERSION } from './runtime.ts';
+import { createValdevraApp, defineExtensionPoint, definePlugin, satisfiesSemver, VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
 import { createMigrationRunner, createRepository, defineTable, ValdevraRepositoryError } from './repository.ts';
 import {
   createMetricsRegistry,
@@ -155,7 +155,7 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           requestSchema: Payload,
           responseSchema: v.object({ ok: v.boolean() }),
         });
-        const spec = generateOpenApiSpec({ title: 'Audit', version: '2.0.0', endpoints: [ep] });
+        const spec = generateOpenApiSpec({ title: 'Audit', version: '1.0.0', endpoints: [ep] });
         const sdk = generateTypeScriptClient(spec, [ep]);
         if (!sdk.includes('ValdevraApiClient')) throw new Error('SDK generation incomplete');
 
@@ -430,13 +430,13 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         app
           .registerModule({
             id: 'db',
-            version: '2.0.0',
+            version: '1.0.0',
             onInit: () => { order.push('init:db'); },
             onDestroy: () => { order.push('stop:db'); },
           })
           .registerModule({
             id: 'api',
-            version: '2.0.0',
+            version: '1.0.0',
             dependencies: ['db'],
             onInit: () => { order.push('init:api'); },
             onDestroy: () => { order.push('stop:api'); },
@@ -444,7 +444,7 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           .registerPlugin({
             id: 'telemetry-plugin',
             name: 'Telemetry',
-            version: '2.0.0',
+            version: '1.0.0',
             requires: ['api'],
             setup: () => { order.push('plugin:setup'); },
             teardown: () => { order.push('plugin:teardown'); },
@@ -608,28 +608,96 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           throw new Error('Streaming SSR, island error boundary, or safe preload URL check failed');
         }
 
-        if (!satisfiesSemver('^2.0.0', VALDEVRA_SDK_VERSION)) {
+        if (!satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION)) {
           throw new Error('Core SDK SemVer compatibility check failed');
+        }
+        const stdSchema = v.object({ slug: v.string().trim().min(2) });
+        const stdOut = stdSchema['~standard'].validate({ slug: '  vwf  ' });
+        if ('issues' in stdOut || stdOut.value.slug !== 'vwf') {
+          throw new Error('Native Standard Schema v1 validation check failed');
         }
         const extPoint = defineExtensionPoint<string>('audit:hooks');
         const sdkApp = createValdevraApp({ config: { appName: 'sdk-audit' }, allowedPluginPermissions: ['telemetry:read'] });
+        const AuditToken = createToken<{ ready: boolean }>('AuditSvc');
+        const pluginBootOrder: string[] = [];
         sdkApp.registerExtensionPoint(extPoint);
+        sdkApp.registerHealthCheck('sdk-probe', () => ({ ok: true, detail: 'nominal' }));
+        sdkApp.registerModule({
+          id: 'audit-base',
+          version: '1.0.0',
+          provides: [AuditToken],
+          onInit: (ctx) => {
+            ctx.container.registerValue(AuditToken, { ready: true });
+          },
+        });
         sdkApp.registerPlugin(
           definePlugin({
-            id: 'audit-plugin',
-            name: 'Audit Plugin',
+            id: 'audit-plugin-b',
+            name: 'Audit Plugin B',
             version: '1.0.0',
-            sdkVersion: '^2.0.0',
+            requires: ['audit-plugin-a'],
+            permissions: ['telemetry:read'],
+            setup() {
+              pluginBootOrder.push('b');
+            },
+          })
+        );
+        sdkApp.registerPlugin(
+          definePlugin({
+            id: 'audit-plugin-a',
+            name: 'Audit Plugin A',
+            version: '1.0.0',
+            sdkVersion: '^1.0.0',
             permissions: ['telemetry:read'],
             setup(ctx) {
               ctx.assertPermission('telemetry:read');
               ctx.contribute(extPoint, 'audit-ok');
+              ctx.registerCapability('audit:verified', { version: '1.0.0', provider: ctx.pluginId });
+              pluginBootOrder.push('a');
             },
           })
         );
         await sdkApp.start();
-        if (sdkApp.getExtensions(extPoint)[0] !== 'audit-ok') throw new Error('Extension point contribution failed');
+        if (
+          sdkApp.getExtensions(extPoint)[0] !== 'audit-ok' ||
+          !sdkApp.hasCapability('audit:verified') ||
+          pluginBootOrder.join(',') !== 'a,b' ||
+          !sdkApp.resolve(AuditToken).ready
+        ) {
+          throw new Error('Extension point, plugin ordering, provides, or capability registration failed');
+        }
+        const health = await sdkApp.checkHealth();
+        if (!health.healthy || health.status !== 'healthy') {
+          throw new Error('Core SDK health probe check failed');
+        }
+        let scopeCleaned = false;
+        await sdkApp.runInRequestScope({ requestId: 'req_audit' }, (scope) => {
+          scope.registerResource({
+            id: 'tmp-handle',
+            dispose: () => {
+              scopeCleaned = true;
+            },
+          });
+        });
+        if (!scopeCleaned) throw new Error('Request scope LIFO disposal failed');
         await sdkApp.stop();
+
+        const lockedFetch = createFetchHandler({
+          endpoints: [
+            defineEndpoint({
+              id: 'locked',
+              method: 'GET',
+              path: '/api/locked',
+              summary: 'Protected endpoint',
+              authRequired: true,
+              handler: () => ({ secret: true }),
+            }),
+          ],
+        });
+        const lockedRes = await lockedFetch(new Request('https://edge.valdevra.dev/api/locked'));
+        if (lockedRes.status !== 401) {
+          throw new Error('Fail-closed authRequired check failed');
+        }
 
         const scaffold = generateResourceScaffold({
           resourceName: 'AuditItem',
@@ -639,7 +707,7 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         if (scaffold.length !== 4 || pluginScaffold.length !== 3) {
           throw new Error('Expected 4 resource scaffold files and 3 plugin scaffold files');
         }
-        return 'HS256 JWT, RBAC, Streaming SSR error recovery, Pro SDK extensions & codegen passed';
+        return 'HS256 JWT, RBAC, fail-closed auth, Streaming SSR, Pro SDK (provides/topo-plugins/DI graph/health/scope) & codegen passed';
       }
     )
   );
@@ -649,7 +717,7 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
 
   return {
     runtime,
-    release: '2.0.0-pro',
+    release: VALDEVRA_RELEASE,
     passed,
     failed,
     totalDurationMs: Number((performance.now() - totalStart).toFixed(2)),

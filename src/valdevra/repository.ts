@@ -1,4 +1,5 @@
 import type { Schema } from './validator.ts';
+import type { DatabaseDriverAdapter } from './adapters.ts';
 
 const SAFE_SQL_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
@@ -335,6 +336,25 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           dialect,
         });
       },
+      executeOn: async (driver: DatabaseDriverAdapter): Promise<QueryExecutionResult<TRecord>> => {
+        const start = performance.now();
+        const compiled = compileSqlQuery({
+          table: tableDef.name,
+          where: state.where,
+          orderBy: state.orderBy,
+          limit: state.limit,
+          offset: state.offset,
+          dialect: driver.dialect === 'sqlite' ? 'sqlite' : 'postgres',
+        });
+        const res = await driver.query<TRecord>(compiled.sql, compiled.params);
+        return {
+          rows: res.rows,
+          totalCount: res.rowCount,
+          sql: compiled.sql,
+          params: compiled.params,
+          durationMs: Number((performance.now() - start).toFixed(3)),
+        };
+      },
       execute(): QueryExecutionResult<TRecord> {
         const start = performance.now();
         let matched = Array.from(rows.values()).filter((r) => matchesWhere(r, state.where));
@@ -391,10 +411,22 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     }
   }
 
+  async function insertOn(driver: DatabaseDriverAdapter, input: unknown): Promise<TRecord> {
+    const validated = validateRecord(input);
+    const compiled = compileInsertSql(
+      tableDef.name,
+      validated,
+      driver.dialect === 'sqlite' ? 'sqlite' : 'postgres'
+    );
+    await driver.execute(compiled.sql, compiled.params);
+    return { ...validated };
+  }
+
   const api = {
     table: tableDef,
     dialect,
     insert,
+    insertOn,
     findById,
     update,
     delete: remove,

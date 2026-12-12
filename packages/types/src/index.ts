@@ -2,6 +2,12 @@ export type {
   VwfLifecyclePhase,
   VwfHookName,
   VwfExtensionPoint,
+  VwfDisposableResource,
+  VwfCapabilityRecord,
+  VwfHealthCheckResult,
+  VwfHealthProbeFn,
+  VwfHealthReport,
+  VwfRequestScope,
   VwfRuntimeContext,
   VwfPluginContext,
   VwfModuleDefinition,
@@ -73,6 +79,25 @@ export type {
   AdapterTestCaseResult,
   TestRunnerAdapter,
 } from '../../../src/valdevra/adapters.ts';
+
+export type {
+  ServiceLifetime,
+  InjectionToken,
+  ServiceDescriptor,
+  ServiceGraphNode,
+  ServiceScope,
+} from '../../../src/valdevra/di.ts';
+
+export type {
+  AnyValidationSchema,
+  SecurityHeadersOptions,
+} from '../../../src/valdevra/middleware.ts';
+
+export type {
+  EndpointSchema,
+  EndpointDefinition,
+  PageDefinition,
+} from '../../../src/valdevra/ssr.ts';
 
 export type VwfSubsystemStatus =
   | 'PLANNED'

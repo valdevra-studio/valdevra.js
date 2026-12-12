@@ -2,7 +2,11 @@
   "name": "react-example",
   "private": true,
   "version": "0.0.0",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20.11.0"
+  },
   "workspaces": [
     "packages/*"
   ],
@@ -11,13 +15,20 @@
     "build": "vite build",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js packages/*/dist .tmp-dts .tmp-pack",
     "lint": "tsc --noEmit",
-    "typecheck:strict": "tsc -p packages/types/tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/react/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p tsconfig.packages.json --noEmit",
+    "build:packages": "node scripts/build-packages.mjs",
+    "pack:check": "node scripts/verify-pack.mjs",
+    "release:dry-run": "npm run build:packages && npm run test:workspaces && npm run test:compatibility && npm run pack:check",
+    "publish:dry-run": "npm run release:dry-run && node scripts/publish-packages.mjs --dry-run",
+    "version:packages": "node scripts/bump-version.mjs",
+    "typecheck:strict": "tsc -p packages/types/tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/react/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p packages/cli/tsconfig.json --noEmit && tsc -p tsconfig.packages.json --noEmit",
     "check:declarations": "tsc -p tsconfig.packages.json --noEmit false --declaration --emitDeclarationOnly --outDir .tmp-dts && rm -rf .tmp-dts",
     "test": "tsx --test src/valdevra/valdevra.test.ts",
-    "test:workspaces": "node --test packages/types/src/types.test.ts packages/core/src/core.test.ts packages/server/src/server.test.ts && tsx --test packages/react/src/react.test.tsx",
-    "test:compatibility": "npm run typecheck:strict && npm run check:declarations && esbuild packages/core/src/index.ts --bundle --platform=browser --format=esm --minify --outfile=.tmp-core.mjs && rm -f .tmp-core.mjs && esbuild packages/react/src/index.tsx --bundle --platform=browser --format=esm --external:react --outfile=.tmp-react.mjs && rm -f .tmp-react.mjs && node --test src/valdevra/valdevra.test.ts"
+    "link:workspaces": "mkdir -p node_modules/@valdevra && ln -sfn ../../packages/types node_modules/@valdevra/types && ln -sfn ../../packages/core node_modules/@valdevra/core && ln -sfn ../../packages/react node_modules/@valdevra/react && ln -sfn ../../packages/server node_modules/@valdevra/server && ln -sfn ../../packages/cli node_modules/@valdevra/cli",
+    "test:workspaces": "node --test packages/types/src/types.test.ts packages/core/src/core.test.ts packages/server/src/server.test.ts packages/cli/src/cli.test.ts && tsx --test packages/react/src/react.test.tsx",
+    "test:compatibility": "npm run build:packages && npm run link:workspaces && npm run typecheck:strict && npm run check:declarations && esbuild packages/core/src/index.ts --bundle --platform=browser --format=esm --minify --outfile=.tmp-core.mjs && rm -f .tmp-core.mjs && esbuild packages/react/src/index.tsx --bundle --platform=browser --format=esm --external:react --outfile=.tmp-react.mjs && rm -f .tmp-react.mjs && node --test src/valdevra/valdevra.test.ts",
+    "valdevra": "node packages/cli/src/bin.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

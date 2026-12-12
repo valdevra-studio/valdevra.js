@@ -1,4 +1,4 @@
-import { createContainer, type InjectionToken } from './di.ts';
+import { createContainer, type InjectionToken, type ServiceScope } from './di.ts';
 import { createEventBus } from './jobs.ts';
 import { createLogger, type LogLevel } from './env.ts';
 import { createPipeline, type NamedMiddleware } from './middleware.ts';
@@ -10,7 +10,8 @@ import {
   type ValdevraLoggerAdapter,
 } from './adapters.ts';
 
-export const VALDEVRA_SDK_VERSION = '2.0.0';
+export const VALDEVRA_SDK_VERSION = '1.0.0';
+export const VALDEVRA_RELEASE = '1.0.0';
 
 function parseSemverTuple(raw: string): [number, number, number] | null {
   const match = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);
@@ -91,6 +92,48 @@ export function defineExtensionPoint<TContribution = unknown>(
   return { id: id.trim(), ...(description ? { description } : {}) };
 }
 
+export interface VwfDisposableResource {
+  readonly id: string;
+  dispose: () => Promise<void> | void;
+}
+
+export interface VwfCapabilityRecord {
+  id: string;
+  version?: string;
+  provider?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface VwfHealthCheckResult {
+  ok: boolean;
+  critical: boolean;
+  latencyMs: number;
+  detail?: string;
+}
+
+export type VwfHealthProbeFn = () =>
+  | Promise<{ ok: boolean; detail?: string } | boolean>
+  | { ok: boolean; detail?: string }
+  | boolean;
+
+export interface VwfHealthReport {
+  healthy: boolean;
+  status: 'healthy' | 'degraded' | 'unhealthy';
+  phase: VwfLifecyclePhase;
+  timestamp: string;
+  checks: Record<string, VwfHealthCheckResult>;
+}
+
+export interface VwfRequestScope {
+  readonly requestId: string;
+  readonly traceId?: string;
+  readonly container: ServiceScope;
+  readonly logger: ValdevraLoggerAdapter;
+  readonly state: Record<string, unknown>;
+  registerResource(resource: VwfDisposableResource): void;
+  dispose(): Promise<void>;
+}
+
 export interface VwfRuntimeContext {
   readonly appName: string;
   readonly sdkVersion: string;
@@ -101,8 +144,18 @@ export interface VwfRuntimeContext {
   readonly cache: CacheAdapter;
   readonly pipeline: ReturnType<typeof createPipeline>;
   getPhase(): VwfLifecyclePhase;
+  resolve<T>(token: InjectionToken<T>): T;
+  tryResolve<T>(token: InjectionToken<T>): T | undefined;
   contribute<TContribution>(point: string | VwfExtensionPoint<TContribution>, item: TContribution): void;
   getExtensions<TContribution>(point: string | VwfExtensionPoint<TContribution>): TContribution[];
+  registerResource(resource: VwfDisposableResource): void;
+  registerCapability(
+    id: string,
+    meta?: { version?: string; provider?: string; metadata?: Record<string, unknown> }
+  ): void;
+  hasCapability(id: string): boolean;
+  getCapabilities(): VwfCapabilityRecord[];
+  registerHealthCheck(name: string, probe: VwfHealthProbeFn, options?: { critical?: boolean }): void;
 }
 
 export interface VwfPluginContext extends VwfRuntimeContext {
@@ -172,7 +225,7 @@ export interface VwfExtensionPointRecord {
 
 export interface VwfDiagnosticsReport {
   framework: 'Valdevra Web Framework Pro (VWF)';
-  release: '2.0.0-pro';
+  release: string;
   sdkVersion: string;
   appName: string;
   phase: VwfLifecyclePhase;
@@ -180,6 +233,7 @@ export interface VwfDiagnosticsReport {
   modules: VwfModuleRecord[];
   plugins: VwfPluginRecord[];
   extensionPoints: VwfExtensionPointRecord[];
+  capabilities: VwfCapabilityRecord[];
   servicesCount: number;
   registeredHooks: Record<VwfHookName, number>;
 }
@@ -231,6 +285,57 @@ function topologicalSortModules(modules: VwfModuleDefinition[]): VwfModuleDefini
   return ordered;
 }
 
+type RegisteredPluginEntry = {
+  def: VwfPluginDefinition<Record<string, unknown>>;
+  options: Record<string, unknown>;
+  status: VwfPluginRecord['status'];
+};
+
+function topologicalSortPlugins(
+  entries: RegisteredPluginEntry[],
+  registeredModuleIds: ReadonlySet<string>
+): RegisteredPluginEntry[] {
+  const byId = new Map<string, RegisteredPluginEntry>();
+  for (const entry of entries) {
+    byId.set(entry.def.id, entry);
+  }
+
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const ordered: RegisteredPluginEntry[] = [];
+
+  function visit(id: string, chain: string[]) {
+    if (visited.has(id)) return;
+    if (visiting.has(id)) {
+      throw new VwfLifecycleError(
+        'PLUGIN_CYCLE',
+        `Circular plugin dependency detected: ${[...chain, id].join(' -> ')}`
+      );
+    }
+    const entry = byId.get(id);
+    if (!entry) return;
+    visiting.add(id);
+    for (const reqId of entry.def.requires ?? []) {
+      if (byId.has(reqId)) {
+        visit(reqId, [...chain, id]);
+      } else if (!registeredModuleIds.has(reqId)) {
+        throw new VwfLifecycleError(
+          'MISSING_PLUGIN_DEPENDENCY',
+          `Plugin "${id}" requires "${reqId}" which is not registered`
+        );
+      }
+    }
+    visiting.delete(id);
+    visited.add(id);
+    ordered.push(entry);
+  }
+
+  for (const entry of entries) {
+    visit(entry.def.id, []);
+  }
+  return ordered;
+}
+
 export function createValdevraApp(options: {
   config?: ValdevraUserConfig;
   logLevel?: LogLevel;
@@ -259,12 +364,13 @@ export function createValdevraApp(options: {
   let startedAtMs: number | null = null;
 
   const modules = new Map<string, { def: VwfModuleDefinition; status: VwfModuleRecord['status'] }>();
-  const plugins = new Map<
-    string,
-    { def: VwfPluginDefinition<Record<string, unknown>>; options: Record<string, unknown>; status: VwfPluginRecord['status'] }
-  >();
+  const plugins = new Map<string, RegisteredPluginEntry>();
   const extensionPoints = new Map<string, { description?: string; items: unknown[] }>();
+  const capabilities = new Map<string, VwfCapabilityRecord>();
+  const healthChecks = new Map<string, { probe: VwfHealthProbeFn; critical: boolean }>();
+  const resources: VwfDisposableResource[] = [];
   let orderedModules: VwfModuleDefinition[] = [];
+  let orderedPlugins: RegisteredPluginEntry[] = [];
   const hookListeners = new Map<VwfHookName, Array<(ctx: VwfRuntimeContext, err?: unknown) => Promise<void> | void>>([
     ['beforeInit', []],
     ['afterInit', []],
@@ -314,6 +420,191 @@ export function createValdevraApp(options: {
     return [...(extensionPoints.get(id)?.items ?? [])] as TContribution[];
   }
 
+  function registerCapability(
+    id: string,
+    meta: { version?: string; provider?: string; metadata?: Record<string, unknown> } = {}
+  ) {
+    const normalized = id.trim();
+    if (!normalized) {
+      throw new VwfLifecycleError('INVALID_CAPABILITY', 'Capability id must be non-empty');
+    }
+    capabilities.set(normalized, {
+      id: normalized,
+      ...(meta.version ? { version: meta.version } : {}),
+      ...(meta.provider ? { provider: meta.provider } : {}),
+      ...(meta.metadata ? { metadata: meta.metadata } : {}),
+    });
+    return app;
+  }
+
+  function hasCapability(id: string): boolean {
+    return capabilities.has(id.trim());
+  }
+
+  function getCapabilities(): VwfCapabilityRecord[] {
+    return Array.from(capabilities.values()).map((c) => ({ ...c }));
+  }
+
+  function registerHealthCheck(
+    name: string,
+    probe: VwfHealthProbeFn,
+    probeOptions: { critical?: boolean } = {}
+  ) {
+    const normalized = name.trim();
+    if (!normalized) {
+      throw new VwfLifecycleError('INVALID_HEALTH_CHECK', 'Health check name must be non-empty');
+    }
+    healthChecks.set(normalized, {
+      probe,
+      critical: probeOptions.critical ?? true,
+    });
+    return app;
+  }
+
+  async function checkHealth(): Promise<VwfHealthReport> {
+    const checks: Record<string, VwfHealthCheckResult> = {};
+    let anyCriticalFailed = phase === 'error' || phase === 'stopped';
+    let anyNonCriticalFailed = false;
+
+    for (const [name, entry] of healthChecks.entries()) {
+      const start = performance.now();
+      try {
+        const raw = await entry.probe();
+        const ok = typeof raw === 'boolean' ? raw : raw.ok;
+        const detail = typeof raw === 'object' && raw !== null ? raw.detail : undefined;
+        checks[name] = {
+          ok,
+          critical: entry.critical,
+          latencyMs: Number((performance.now() - start).toFixed(3)),
+          ...(detail ? { detail } : {}),
+        };
+        if (!ok) {
+          if (entry.critical) anyCriticalFailed = true;
+          else anyNonCriticalFailed = true;
+        }
+      } catch (err) {
+        checks[name] = {
+          ok: false,
+          critical: entry.critical,
+          latencyMs: Number((performance.now() - start).toFixed(3)),
+          detail: err instanceof Error ? err.message : String(err),
+        };
+        if (entry.critical) anyCriticalFailed = true;
+        else anyNonCriticalFailed = true;
+      }
+    }
+
+    const status: VwfHealthReport['status'] = anyCriticalFailed
+      ? 'unhealthy'
+      : anyNonCriticalFailed || phase !== 'ready'
+      ? 'degraded'
+      : 'healthy';
+
+    return {
+      healthy: status !== 'unhealthy',
+      status,
+      phase,
+      timestamp: new Date().toISOString(),
+      checks,
+    };
+  }
+
+  function registerResource(resource: VwfDisposableResource) {
+    if (!resource.id.trim()) {
+      throw new VwfLifecycleError('INVALID_RESOURCE', 'Disposable resource id must be non-empty');
+    }
+    resources.push(resource);
+    return app;
+  }
+
+  async function disposeAllResources() {
+    while (resources.length > 0) {
+      const res = resources.pop();
+      if (!res) continue;
+      try {
+        await res.dispose();
+      } catch {
+        // Best-effort deterministic cleanup
+      }
+    }
+  }
+
+  function createRequestScope(meta: {
+    requestId?: string;
+    traceId?: string;
+    state?: Record<string, unknown>;
+  } = {}): VwfRequestScope {
+    const requestId =
+      meta.requestId?.trim() ||
+      `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const scopedContainer = container.createScope();
+    const scopedLogger = logger.child
+      ? logger.child({ requestId, ...(meta.traceId ? { traceId: meta.traceId } : {}) })
+      : logger;
+    const scopeResources: VwfDisposableResource[] = [];
+    const state: Record<string, unknown> = { ...(meta.state ?? {}) };
+    let disposed = false;
+
+    return {
+      requestId,
+      ...(meta.traceId ? { traceId: meta.traceId } : {}),
+      container: scopedContainer,
+      logger: scopedLogger,
+      state,
+      registerResource(resource: VwfDisposableResource) {
+        if (!resource.id.trim()) {
+          throw new VwfLifecycleError('INVALID_RESOURCE', 'Disposable resource id must be non-empty');
+        }
+        scopeResources.push(resource);
+      },
+      async dispose() {
+        if (disposed) return;
+        disposed = true;
+        while (scopeResources.length > 0) {
+          const res = scopeResources.pop();
+          if (!res) continue;
+          try {
+            await res.dispose();
+          } catch {
+            // Best-effort deterministic scope cleanup
+          }
+        }
+        scopedContainer.clear();
+      },
+    };
+  }
+
+  async function runInRequestScope<T>(
+    meta: { requestId?: string; traceId?: string; state?: Record<string, unknown> },
+    fn: (scope: VwfRequestScope) => Promise<T> | T
+  ): Promise<T> {
+    const scope = createRequestScope(meta);
+    try {
+      return await fn(scope);
+    } finally {
+      await scope.dispose();
+    }
+  }
+
+  function createRequestScopeMiddleware(): NamedMiddleware {
+    return {
+      name: 'vwfRequestScope',
+      handler: async (ctx, next) => {
+        const reqId = ctx.req.headers?.['x-request-id'];
+        const traceId = typeof ctx.state.traceId === 'string' ? ctx.state.traceId : undefined;
+        await runInRequestScope(
+          { requestId: reqId, traceId },
+          async (scope) => {
+            ctx.state.vwfScope = scope;
+            ctx.state.requestId = scope.requestId;
+            ctx.res.headers['x-request-id'] = scope.requestId;
+            await next();
+          }
+        );
+      },
+    };
+  }
+
   const context: VwfRuntimeContext = {
     appName: config.appName,
     sdkVersion,
@@ -324,8 +615,19 @@ export function createValdevraApp(options: {
     cache,
     pipeline,
     getPhase: () => phase,
+    resolve: <T>(token: InjectionToken<T>) => container.resolve(token),
+    tryResolve: <T>(token: InjectionToken<T>) => container.tryResolve(token),
     contribute: contributeExtension,
     getExtensions,
+    registerResource,
+    registerCapability: (id, meta) => {
+      registerCapability(id, meta);
+    },
+    hasCapability,
+    getCapabilities,
+    registerHealthCheck: (name, probe, opts) => {
+      registerHealthCheck(name, probe, opts);
+    },
   };
 
   async function runHook(name: VwfHookName, err?: unknown) {
@@ -474,6 +776,12 @@ export function createValdevraApp(options: {
       const entry = modules.get(m.id);
       if (entry) entry.status = 'destroyed';
     }
+    try {
+      await container.dispose();
+    } catch {
+      // Best-effort singleton disposal
+    }
+    await disposeAllResources();
   }
 
   async function start(): Promise<VwfDiagnosticsReport> {
@@ -482,42 +790,40 @@ export function createValdevraApp(options: {
     startedAtMs = Date.now();
     phase = 'initializing';
     const initializedMods: VwfModuleDefinition[] = [];
-    const activatedPlugins: Array<{
-      def: VwfPluginDefinition<Record<string, unknown>>;
-      status: VwfPluginRecord['status'];
-    }> = [];
+    const activatedPlugins: RegisteredPluginEntry[] = [];
 
     try {
       await runHook('beforeInit');
 
-      // Validate plugin dependency requirements upfront
-      for (const entry of plugins.values()) {
-        for (const reqId of entry.def.requires ?? []) {
-          if (!plugins.has(reqId) && !modules.has(reqId)) {
-            throw new VwfLifecycleError(
-              'MISSING_PLUGIN_DEPENDENCY',
-              `Plugin "${entry.def.id}" requires "${reqId}" which is not registered`
-            );
-          }
-        }
-      }
-
+      const registeredModuleIds = new Set(modules.keys());
+      orderedPlugins = topologicalSortPlugins(Array.from(plugins.values()), registeredModuleIds);
       orderedModules = topologicalSortModules(Array.from(modules.values()).map((m) => m.def));
+
       for (const mod of orderedModules) {
         if (mod.onInit) {
           await mod.onInit(context);
         }
         initializedMods.push(mod);
+        for (const token of mod.provides ?? []) {
+          if (!container.has(token)) {
+            throw new VwfLifecycleError(
+              'MISSING_PROVIDED_SERVICE',
+              `Module "${mod.id}" declared service "${token.name}" in provides[] but did not register it during onInit()`
+            );
+          }
+        }
         const entry = modules.get(mod.id);
         if (entry) entry.status = 'initialized';
       }
 
-      for (const pluginEntry of plugins.values()) {
+      for (const pluginEntry of orderedPlugins) {
         const pluginCtx = createPluginContext(pluginEntry.def);
         await pluginEntry.def.setup(pluginCtx, pluginEntry.options);
         pluginEntry.status = 'active';
         activatedPlugins.push(pluginEntry);
       }
+
+      container.validateGraph();
 
       phase = 'booted';
       await runHook('afterInit');
@@ -547,7 +853,9 @@ export function createValdevraApp(options: {
     phase = 'shutting_down';
     await runHook('beforeStop');
 
-    const pluginList = Array.from(plugins.values()).reverse();
+    const pluginList = (orderedPlugins.length > 0 ? orderedPlugins : Array.from(plugins.values()))
+      .slice()
+      .reverse();
     for (const p of pluginList) {
       if (p.status === 'active' && p.def.teardown) {
         await p.def.teardown(context);
@@ -564,6 +872,9 @@ export function createValdevraApp(options: {
       if (entry) entry.status = 'destroyed';
     }
 
+    await container.dispose();
+    await disposeAllResources();
+
     phase = 'stopped';
     await runHook('afterStop');
     return diagnose();
@@ -572,7 +883,7 @@ export function createValdevraApp(options: {
   function diagnose(): VwfDiagnosticsReport {
     return {
       framework: 'Valdevra Web Framework Pro (VWF)',
-      release: '2.0.0-pro',
+      release: VALDEVRA_RELEASE,
       sdkVersion,
       appName: config.appName,
       phase,
@@ -596,6 +907,7 @@ export function createValdevraApp(options: {
         ...(bucket.description ? { description: bucket.description } : {}),
         contributionsCount: bucket.items.length,
       })),
+      capabilities: getCapabilities(),
       servicesCount: container.inspectGraph().length,
       registeredHooks: {
         beforeInit: hookListeners.get('beforeInit')?.length ?? 0,
@@ -617,11 +929,22 @@ export function createValdevraApp(options: {
     logger,
     cache,
     pipeline,
+    resolve: <T>(token: InjectionToken<T>) => container.resolve(token),
+    tryResolve: <T>(token: InjectionToken<T>) => container.tryResolve(token),
     registerModule,
     registerPlugin,
     registerExtensionPoint,
     contributeExtension,
     getExtensions,
+    registerCapability,
+    hasCapability,
+    getCapabilities,
+    registerHealthCheck,
+    checkHealth,
+    registerResource,
+    createRequestScope,
+    runInRequestScope,
+    createRequestScopeMiddleware,
     useMiddleware,
     onHook,
     start,

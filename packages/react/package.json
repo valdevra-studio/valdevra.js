@@ -1,38 +1,65 @@
 {
   "name": "@valdevra/react",
-  "version": "2.0.0-pro",
+  "version": "1.0.0",
   "description": "React 18/19 bindings, hooks, error/suspense boundaries, islands, and SSR helpers for Valdevra.js Pro",
   "license": "MIT",
-  "private": true,
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/react"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "react",
+    "react-19",
+    "ssr",
+    "islands",
+    "signals",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
     "node": ">=20.11.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "files": [
-    "src",
-    "README.md"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "exports": {
     ".": {
-      "types": "./src/index.tsx",
-      "browser": "./src/index.tsx",
-      "node": "./src/index.tsx",
-      "default": "./src/index.tsx"
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./server": {
-      "types": "./src/server.tsx",
-      "node": "./src/server.tsx",
-      "default": "./src/server.tsx"
+      "types": "./dist/server.d.ts",
+      "node": "./dist/server.js",
+      "default": "./dist/server.js"
     }
   },
   "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
     "test": "tsx --tsconfig ../../tsconfig.packages.json --test src/react.test.tsx",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^2.0.0-pro",
+    "@valdevra/core": "^1.0.0",
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0"
   }

@@ -20,8 +20,8 @@ import {
 } from './index.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
-  assert.equal(satisfiesSemver('^2.0.0', VALDEVRA_SDK_VERSION), true);
-  assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), false);
+  assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
+  assert.equal(satisfiesSemver('^2.0.0', VALDEVRA_SDK_VERSION), false);
 
   const customLogs: string[] = [];
   const logger = adaptLogger(
@@ -48,24 +48,27 @@ test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemet
   const CfgToken = createToken<{ region: string }>('Cfg');
   app.registerModule({
     id: 'core-module',
-    version: '2.0.0',
-    sdkVersion: '^2.0.0',
+    version: '1.0.0',
+    sdkVersion: '^1.0.0',
     onInit: (ctx) => {
       ctx.container.registerValue(CfgToken, { region: 'eu-west-2' });
       ctx.logger.info('module-init', { module: 'core-module' });
     },
   });
 
+  app.registerHealthCheck('core-ready', () => ({ ok: true, detail: 'nominal' }));
+
   app.registerPlugin(
     definePlugin({
       id: 'telemetry-ext',
       name: 'Telemetry Extension',
       version: '1.0.0',
-      sdkVersion: '^2.0.0',
+      sdkVersion: '^1.0.0',
       permissions: ['telemetry:read'],
       setup(ctx) {
         ctx.assertPermission('telemetry:read');
         ctx.contribute(HooksPoint, { hook: 'trace-span' });
+        ctx.registerCapability('telemetry:hooks', { version: '1.0.0', provider: ctx.pluginId });
       },
     })
   );
@@ -74,11 +77,23 @@ test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemet
   assert.equal(diag.phase, 'ready');
   assert.equal(diag.sdkVersion, VALDEVRA_SDK_VERSION);
   assert.equal(app.getExtensions(HooksPoint).length, 1);
+  assert.equal(app.hasCapability('telemetry:hooks'), true);
+  const health = await app.checkHealth();
+  assert.equal(health.status, 'healthy');
   assert.equal(app.container.resolve(CfgToken).region, 'eu-west-2');
   assert.deepEqual(customLogs, ['module-init']);
   await app.cache.set('k1', 'v1', 30);
   assert.equal(await app.cache.get('k1'), 'v1');
 
+  let disposedScope = false;
+  await app.runInRequestScope({ requestId: 'req_core_1' }, (scope) => {
+    scope.registerResource({ id: 'res-1', dispose: () => { disposedScope = true; } });
+  });
+  assert.equal(disposedScope, true);
+
+  const schema = v.object({ name: v.string().trim().min(2) });
+  const stdVal = schema['~standard'].validate({ name: '  VWF  ' });
+  assert.equal('issues' in stdVal, false);
   const adapted = adaptSchema(v.string().trim().min(2));
   const adaptedRes = await adapted.safeParseAsync('  ok  ');
   assert.equal(adaptedRes.success, true);
@@ -92,11 +107,13 @@ test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemet
   });
   assert.equal(sum.get(), 30);
 
-  const parsed = v.object({ name: v.string().trim().min(2) }).safeParse({ name: '  VWF  ' });
+  const parsed = schema.safeParse({ name: '  VWF  ' });
   assert.equal(parsed.success, true);
 
   const di = createContainer().registerValue(CfgToken, { region: 'us-east-1' });
   assert.equal(di.resolve(CfgToken).region, 'us-east-1');
+  assert.equal(di.tryResolve(createToken<string>('OptionalMissing')), undefined);
+  assert.equal(di.validateGraph().length, 1);
 
   const tracer = createTracer({ service: 'pkg-core' });
   const metrics = createMetricsRegistry();

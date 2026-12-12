@@ -61,7 +61,10 @@ export function generateOpenApiSpec(options: {
           description: 'Successful response',
           content: {
             'application/json': {
-              schema: ep.responseSchema ? ep.responseSchema.toJsonSchema() : { type: 'object' },
+              schema:
+                ep.responseSchema && 'toJsonSchema' in ep.responseSchema && typeof ep.responseSchema.toJsonSchema === 'function'
+                  ? ep.responseSchema.toJsonSchema()
+                  : { type: 'object' },
             },
           },
         },
@@ -80,7 +83,10 @@ export function generateOpenApiSpec(options: {
         required: true,
         content: {
           'application/json': {
-            schema: ep.requestSchema.toJsonSchema(),
+            schema:
+              'toJsonSchema' in ep.requestSchema && typeof ep.requestSchema.toJsonSchema === 'function'
+                ? ep.requestSchema.toJsonSchema()
+                : { type: 'object' },
           },
         },
       };
@@ -151,13 +157,25 @@ export function generateTypeScriptClient(
       args.push(`params: { ${paramNames.map((p) => `${p}: string`).join('; ')} }`);
     }
 
-    const reqType = ep.requestSchema ? jsonSchemaToTsType(ep.requestSchema.toJsonSchema(), 2) : null;
+    const reqType = ep.requestSchema
+      ? jsonSchemaToTsType(
+          'toJsonSchema' in ep.requestSchema && typeof ep.requestSchema.toJsonSchema === 'function'
+            ? ep.requestSchema.toJsonSchema()
+            : { type: 'object' },
+          2
+        )
+      : null;
     if (reqType && ep.method !== 'GET' && ep.method !== 'DELETE') {
       args.push(`body: ${reqType}`);
     }
 
     const resType = ep.responseSchema
-      ? jsonSchemaToTsType(ep.responseSchema.toJsonSchema(), 2)
+      ? jsonSchemaToTsType(
+          'toJsonSchema' in ep.responseSchema && typeof ep.responseSchema.toJsonSchema === 'function'
+            ? ep.responseSchema.toJsonSchema()
+            : { type: 'object' },
+          2
+        )
       : 'unknown';
 
     let interpolatedPath = ep.path;

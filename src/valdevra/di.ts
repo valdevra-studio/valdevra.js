@@ -37,6 +37,7 @@ export interface ServiceGraphNode {
 
 export interface ServiceScope {
   resolve<T>(token: InjectionToken<T>): T;
+  tryResolve<T>(token: InjectionToken<T>): T | undefined;
   clear(): void;
 }
 
@@ -120,16 +121,75 @@ export function createContainer() {
     return resolveInternal(token, new Map(), []);
   }
 
+  function tryResolve<T>(token: InjectionToken<T>): T | undefined {
+    if (!registry.has(token.id)) return undefined;
+    return resolve(token);
+  }
+
   function createScope(): ServiceScope {
     const scopedInstances = new Map<symbol, unknown>();
     return {
       resolve: <T>(token: InjectionToken<T>) => resolveInternal(token, scopedInstances, []),
+      tryResolve: <T>(token: InjectionToken<T>) =>
+        registry.has(token.id) ? resolveInternal(token, scopedInstances, []) : undefined,
       clear: () => scopedInstances.clear(),
     };
   }
 
   function has<T>(token: InjectionToken<T>): boolean {
     return registry.has(token.id);
+  }
+
+  function validateGraph(): ServiceGraphNode[] {
+    const visited = new Set<symbol>();
+    const visiting = new Set<symbol>();
+
+    function visit(id: symbol, chain: string[]) {
+      if (visited.has(id)) return;
+      const descriptor = registry.get(id);
+      if (!descriptor) return;
+      if (visiting.has(id)) {
+        throw new ValdevraDIError(
+          `Circular dependency detected: ${[...chain, descriptor.token.name].join(' -> ')}`
+        );
+      }
+      visiting.add(id);
+      for (const dep of descriptor.dependencies) {
+        if (!registry.has(dep.id)) {
+          throw new ValdevraDIError(
+            `Service "${descriptor.token.name}" depends on unregistered service "${dep.name}".`
+          );
+        }
+        if (visiting.has(dep.id)) {
+          throw new ValdevraDIError(
+            `Circular dependency detected: ${[...chain, descriptor.token.name, dep.name].join(' -> ')}`
+          );
+        }
+        visit(dep.id, [...chain, descriptor.token.name]);
+      }
+      visiting.delete(id);
+      visited.add(id);
+    }
+
+    for (const id of registry.keys()) {
+      visit(id, []);
+    }
+    return inspectGraph();
+  }
+
+  async function dispose(): Promise<void> {
+    const entries = Array.from(singletons.values()).reverse();
+    for (const instance of entries) {
+      if (
+        typeof instance === 'object' &&
+        instance !== null &&
+        'dispose' in instance &&
+        typeof (instance as { dispose?: unknown }).dispose === 'function'
+      ) {
+        await (instance as { dispose: () => Promise<void> | void }).dispose();
+      }
+    }
+    singletons.clear();
   }
 
   function inspectGraph(): ServiceGraphNode[] {
@@ -145,8 +205,11 @@ export function createContainer() {
     register,
     registerValue,
     resolve,
+    tryResolve,
     createScope,
     has,
+    validateGraph,
+    dispose,
     inspectGraph,
   };
 
