@@ -220,3 +220,109 @@ export function createQueryClient() {
     peek: <T>(key: string): T | undefined => cache.get(key)?.data as T | undefined,
   };
 }
+
+export type StateScopeType = 'app' | 'user' | 'session' | 'request' | 'temp';
+
+export interface ScopedStateChangeEvent {
+  seq: number;
+  timestamp: string;
+  scope: StateScopeType;
+  scopeId: string;
+  key: string;
+  op: 'set' | 'delete' | 'clear';
+}
+
+interface ScopedStateCell {
+  value: unknown;
+  expiresAt: number | null;
+}
+
+export function createScopedStateManager(options: { maxHistory?: number } = {}) {
+  const maxHistory = Math.max(10, options.maxHistory ?? 200);
+  const entries = new Map<string, ScopedStateCell>();
+  const history: ScopedStateChangeEvent[] = [];
+  let seq = 0;
+
+  const composeKey = (scope: StateScopeType, scopeId: string, key: string) =>
+    `${scope}:${scopeId}:${key}`;
+
+  function recordEvent(scope: StateScopeType, scopeId: string, key: string, op: 'set' | 'delete' | 'clear') {
+    history.push({
+      seq: ++seq,
+      timestamp: new Date().toISOString(),
+      scope,
+      scopeId,
+      key,
+      op,
+    });
+    if (history.length > maxHistory) history.shift();
+  }
+
+  function set<T>(
+    scope: StateScopeType,
+    scopeId: string,
+    key: string,
+    value: T,
+    ttlSeconds?: number
+  ): void {
+    const expiresAt =
+      ttlSeconds !== undefined && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : null;
+    entries.set(composeKey(scope, scopeId, key), { value: structuredClone(value), expiresAt });
+    recordEvent(scope, scopeId, key, 'set');
+  }
+
+  function get<T = unknown>(scope: StateScopeType, scopeId: string, key: string): T | undefined {
+    const k = composeKey(scope, scopeId, key);
+    const cell = entries.get(k);
+    if (!cell) return undefined;
+    if (cell.expiresAt !== null && Date.now() >= cell.expiresAt) {
+      entries.delete(k);
+      return undefined;
+    }
+    return structuredClone(cell.value) as T;
+  }
+
+  function del(scope: StateScopeType, scopeId: string, key: string): boolean {
+    const removed = entries.delete(composeKey(scope, scopeId, key));
+    if (removed) recordEvent(scope, scopeId, key, 'delete');
+    return removed;
+  }
+
+  function clearScope(scope: StateScopeType, scopeId: string): number {
+    const prefix = `${scope}:${scopeId}:`;
+    let removed = 0;
+    for (const k of Array.from(entries.keys())) {
+      if (k.startsWith(prefix)) {
+        entries.delete(k);
+        removed += 1;
+      }
+    }
+    if (removed > 0) recordEvent(scope, scopeId, '*', 'clear');
+    return removed;
+  }
+
+  function snapshotScope(scope: StateScopeType, scopeId: string): Record<string, unknown> {
+    const prefix = `${scope}:${scopeId}:`;
+    const now = Date.now();
+    const out: Record<string, unknown> = {};
+    for (const [k, cell] of entries.entries()) {
+      if (!k.startsWith(prefix)) continue;
+      if (cell.expiresAt !== null && now >= cell.expiresAt) {
+        entries.delete(k);
+        continue;
+      }
+      out[k.slice(prefix.length)] = structuredClone(cell.value);
+    }
+    return out;
+  }
+
+  return {
+    set,
+    get,
+    delete: del,
+    clearScope,
+    snapshotScope,
+    getHistory: () => [...history],
+  };
+}
+

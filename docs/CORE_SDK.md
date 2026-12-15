@@ -1,0 +1,39 @@
+# Valdevra.js Core SDK Specification (`@valdevra/core` v1.0.0)
+
+`@valdevra/core` is the zero-dependency kernel of Valdevra Web Framework Pro (VWF). It defines lifecycle, DI, reactivity, schema validation, runtime abstraction, configuration, telemetry, and ecosystem adapter contracts without importing React, Node-only built-ins, or database drivers.
+
+## 1. Application Kernel & Lifecycle
+
+- **Factory**: `createValdevraApp(options?)` returns a `VwfApplication` orchestrating lifecycle phases:
+  `idle -> initializing -> booted -> ready -> shutting_down -> stopped` (or `error` with atomic rollback).
+- **Concurrency Safety**: Concurrent `start()` or `stop()` calls coalesce around in-flight promises; `start()` rejects during `shutting_down`.
+- **Hooks**: `onHook('beforeInit' | 'afterInit' | 'onReady' | 'beforeStop' | 'afterStop' | 'onError', listener)` returns an unsubscribe callback.
+- **Diagnostics & Health**: `app.diagnose()` returns module/plugin/extension/service state (`VwfDiagnosticsReport`); `registerHealthCheck`, `unregisterHealthCheck`, and `checkHealth()` report critical vs non-critical readiness (`healthy`, `degraded`, `unhealthy`).
+
+## 2. Module, Plugin & Extension Contracts
+
+- **Modules (`defineModule`)**: Declare `id`, `version`, optional `sdkVersion` SemVer constraint (`satisfiesSemver`), `dependencies[]`, `provides[]` DI tokens, `onInit`, `onReady`, and `onDestroy`. Boot order is resolved topologically with cycle and missing-dependency detection.
+- **Plugins (`definePlugin`)**: Declare `requires[]`, `permissions[]` (enforced via `allowedPluginPermissions` and `ctx.assertPermission`), `optionsSchema`, and `setup` / `teardown`.
+- **Extension Points (`defineExtensionPoint`)**: Typed plugin contribution slots (`ctx.contribute(point, item)`, `app.getExtensions(point)`).
+- **Capabilities**: Feature discovery via `registerCapability`, `hasCapability`, and `getCapabilities`.
+
+## 3. Dependency Injection & Typed Context Management
+
+- **DI Container (`createContainer`, `createToken`)**:
+  - Lifetimes: `singleton`, `scoped`, `transient`.
+  - Unique `symbol`-backed `InjectionToken<T>` resolution (`resolve`, `tryResolve`, `unregister`, `validateGraph`, `inspectGraph`).
+  - `createScope()` supports deterministic LIFO disposal of `.dispose()`, `[Symbol.asyncDispose]`, and `[Symbol.dispose]` instances via `scope.dispose()`.
+- **Request Scopes (`createRequestScope`, `runInRequestScope`)**:
+  - Isolates per-request DI container scope, child logger, disposable LIFO resources (`registerResource`), and strongly typed context keys (`createContextKey<T>`, `scope.set(key, val)`, `scope.get(key)`).
+
+## 4. Runtime Abstraction, Config & Env
+
+- **Runtime Detection**: `detectRuntimeEnvironment()` detects `'node' | 'deno' | 'bun' | 'edge-worker' | 'browser'` without importing platform globals.
+- **Config & Env**: `defineConfig()` normalizes defaults; `defineEnv()` parses environment variables with typed coercion and explicit `ValdevraEnvError` diagnostics.
+
+## 5. Reactivity, State, Validation & Telemetry
+
+- **Signals (`signals.ts`)**: `signal()`, `computed()`, `effect()`, `batch()`, and `untrack()`.
+- **Store & SWR (`store.ts`)**: Action stores with undo/redo time-travel and stale-while-revalidate query caching.
+- **Validator (`validator.ts`)**: Fluent schemas (`v.string`, `v.number`, `v.boolean`, `v.date`, `v.enum`, `v.array`, `v.object` with `.pick`/`.omit`/`.extend`/`.refine`, and `v.coerce.*`), JSON Schema emission, and native `~standard` v1 compliance.
+- **Telemetry (`telemetry.ts`)**: W3C `traceparent` parser (`createTracer`), bounded latency histograms + Prometheus export (`createMetricsRegistry`), `ValdevraHttpError`, and `errorBoundary`.

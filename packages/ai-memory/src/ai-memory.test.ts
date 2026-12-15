@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createAiEvent,
+  createMockModel,
+  createTextMessage,
+} from '../../ai-core/src/index.ts';
+import {
+  createLlmAgent,
+  createMemorySessionService,
+  createRunner,
+} from '../../ai-agents/src/index.ts';
+import { createArtifactStore } from '../../../src/valdevra/artifacts.ts';
+import {
+  chunkDocument,
+  createArtifactAccessor,
+  createArtifactToolset,
+  createHybridRetriever,
+  createInMemoryVectorStore,
+  createLoadMemoryTool,
+  createMemoryArtifactAccessor,
+  createMemoryService,
+  createRetrievalTool,
+  createSaveMemoryTool,
+} from './index.ts';
+
+test('@valdevra/ai-memory: Hybrid BM25 + vector MemoryService, TTL expiry & session ingestion', async () => {
+  // Deterministic toy embedding provider separating semantic topics cleanly
+  const mockEmbedder = {
+    dimensions: 3,
+    embed(texts: string[]) {
+      return texts.map((t) => {
+        const lower = t.toLowerCase();
+        if (lower.includes('database') || lower.includes('postgres')) return [1, 0, 0];
+        if (lower.includes('theme') || lower.includes('dark')) return [0, 1, 0];
+        return [0, 0, 1];
+      });
+    },
+  };
+
+  const memory = createMemoryService({ embeddingProvider: mockEmbedder });
+  await memory.addEntry({
+    appName: 'vwf-studio',
+    userId: 'u_1',
+    namespace: 'prefs',
+    content: 'User prefers dark mode theme and compact tables.',
+    tags: ['ui'],
+  });
+  await memory.addEntry({
+    appName: 'vwf-studio',
+    userId: 'u_1',
+    namespace: 'infra',
+    content: 'Primary database runs on PostgreSQL 16 with read replicas.',
+    tags: ['db'],
+  });
+  await memory.addEntry({
+    appName: 'vwf-studio',
+    userId: 'u_1',
+    namespace: 'ephemeral',
+    content: 'Temporary database lock note.',
+    ttlSeconds: 0.01,
+  });
+  await memory.addEntry({
+    appName: 'vwf-studio',
+    userId: 'u_2',
+    namespace: 'infra',
+    content: 'Other user database secret note.',
+  });
+
+  await new Promise((r) => setTimeout(r, 25));
+
+  const hits = await memory.search('postgres database', {
+    appName: 'vwf-studio',
+    userId: 'u_1',
+    limit: 5,
+  });
+  assert.equal(hits.length >= 1, true);
+  assert.ok(hits[0].content.includes('PostgreSQL 16'));
+  // User u_2 and expired TTL entry must never leak
+  assert.equal(hits.some((h) => h.content.includes('Other user') || h.content.includes('Temporary')), false);
+
+  // Session ingestion indexes conversation turns
+  const sessions = createMemorySessionService();
+  const sess = await sessions.createSession({ appName: 'vwf-studio', userId: 'u_1', sessionId: 's_mem' });
+  await sessions.appendEvent({
+    appName: 'vwf-studio',
+    userId: 'u_1',
+    sessionId: 's_mem',
+    event: createAiEvent({
+      invocationId: 'i1',
+      sessionId: 's_mem',
+      author: 'u_1',
+      kind: 'user_message',
+      content: createTextMessage('user', 'Remember that deploys freeze on Fridays.'),
+    }),
+  });
+  const latestSess = (await sessions.getSession({ appName: 'vwf-studio', userId: 'u_1', sessionId: 's_mem' }))!;
+  const indexed = await memory.addSession(latestSess);
+  assert.equal(indexed, 1);
+
+  const scoped = memory.asAccessor({ appName: 'vwf-studio', userId: 'u_1' });
+  const freezeHits = await scoped.search('Friday freeze');
+  assert.equal(freezeHits.length >= 1, true);
+  assert.ok(freezeHits[0].content.includes('deploys freeze on Fridays'));
+});
+
+test('@valdevra/ai-memory: RAG chunking, vector store, RRF HybridRetriever & ArtifactStore bridge', async () => {
+  const chunks = chunkDocument(
+    {
+      id: 'handbook',
+      title: 'Deployment Handbook',
+      source: 'docs/deploy.md',
+      content: [
+        'Paragraph one covers canary rollouts and progressive traffic shifting across regions.',
+        'Paragraph two explains instant rollback procedures using immutable release tags.',
+        'Paragraph three details database migration safety and zero-downtime schema changes.',
+      ].join('\n\n'),
+      metadata: { team: 'platform' },
+    },
+    { maxChars: 130, overlapChars: 20 }
+  );
+  assert.equal(chunks.length >= 2, true);
+
+  const storeA = createInMemoryVectorStore({ id: 'vec-a' });
+  const storeB = createInMemoryVectorStore({ id: 'vec-b' });
+  await storeA.upsertChunks(chunks);
+  await storeB.upsertDocuments([
+    {
+      id: 'runbook',
+      title: 'Incident Runbook',
+      source: 'docs/runbook.md',
+      content: 'Use rollback tags immediately if canary error rate exceeds 1 percent.',
+      metadata: { team: 'platform' },
+    },
+  ]);
+
+  const hybrid = createHybridRetriever({
+    retrievers: [storeA, storeB],
+    weights: [1, 1.2],
+  });
+  const ragHits = await hybrid.retrieve('canary rollback', {
+    topK: 3,
+    filter: { team: 'platform' },
+  });
+  assert.equal(ragHits.length >= 2, true);
+  assert.ok(ragHits.every((h) => h.score > 0));
+
+  // ArtifactStore bridge + owner isolation
+  const rawArtifactStore = createArtifactStore();
+  const aliceArtifacts = createArtifactAccessor({ store: rawArtifactStore, ownerId: 'alice' });
+  const bobArtifacts = createArtifactAccessor({ store: rawArtifactStore, ownerId: 'bob' });
+
+  const v1 = await aliceArtifacts.save({ key: 'report.txt', data: 'v1 body', contentType: 'text/plain' });
+  const v2 = await aliceArtifacts.save({ key: 'report.txt', data: 'v2 body', contentType: 'text/plain' });
+  assert.equal(v1.version, 1);
+  assert.equal(v2.version, 2);
+  assert.deepEqual(await aliceArtifacts.listVersions('report.txt'), [1, 2]);
+  assert.deepEqual(await bobArtifacts.listVersions('report.txt'), []);
+
+  const loadedV1 = await aliceArtifacts.load('report.txt', 1);
+  assert.equal(new TextDecoder().decode(loadedV1!.data), 'v1 body');
+  await assert.rejects(() => bobArtifacts.load('report.txt'));
+});
+
+test('@valdevra/ai-memory: Runner + LlmAgent integration with memory, artifact, and RAG tools', async () => {
+  const memoryService = createMemoryService();
+  await memoryService.addEntry({
+    appName: 'kb-app',
+    userId: 'u_9',
+    namespace: 'facts',
+    content: 'Production region is eu-west-2.',
+  });
+  const artifacts = createMemoryArtifactAccessor({ ownerId: 'u_9' });
+  const kb = createInMemoryVectorStore();
+  await kb.upsertDocuments([
+    { id: 'sla', title: 'SLA Policy', source: 'sla.md', content: 'Enterprise SLA guarantees 99.99% uptime.' },
+  ]);
+
+  const model = createMockModel({
+    id: 'rag-mock',
+    responses: [
+      {
+        model: 'rag-mock',
+        provider: 'mock',
+        finishReason: 'tool_calls',
+        usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+        message: {
+          role: 'assistant',
+          parts: [
+            { type: 'toolCall', callId: 'm1', name: 'load_memory', args: { query: 'region' } },
+            { type: 'toolCall', callId: 'r1', name: 'retrieve_knowledge', args: { query: 'Enterprise SLA' } },
+            {
+              type: 'toolCall',
+              callId: 'a1',
+              name: 'save_artifact',
+              args: { key: 'brief.md', content: 'eu-west-2 / 99.99%' },
+            },
+          ],
+        },
+      },
+      (req) => {
+        const lastToolMsg = req.messages[req.messages.length - 1];
+        assert.equal(lastToolMsg.role, 'tool');
+        assert.equal(lastToolMsg.parts.length, 3);
+        return {
+          model: 'rag-mock',
+          provider: 'mock',
+          finishReason: 'stop',
+          usage: { inputTokens: 18, outputTokens: 12, totalTokens: 30 },
+          message: createTextMessage('assistant', 'Saved brief.md for eu-west-2 with 99.99% SLA.'),
+        };
+      },
+    ],
+  });
+
+  const agent = createLlmAgent({
+    name: 'kb_agent',
+    model,
+    tools: [
+      createLoadMemoryTool(),
+      createSaveMemoryTool({ memoryService }),
+      createRetrievalTool({ retriever: kb }),
+      createArtifactToolset(),
+    ],
+  });
+
+  const runner = createRunner({
+    appName: 'kb-app',
+    agent,
+    memory: memoryService.asAccessor({ appName: 'kb-app', userId: 'u_9' }),
+    artifacts,
+  });
+
+  const res = await runner.run({
+    userId: 'u_9',
+    message: 'Generate brief artifact from memory and SLA.',
+  });
+  assert.equal(res.finalText, 'Saved brief.md for eu-west-2 with 99.99% SLA.');
+
+  const stored = await artifacts.load('brief.md');
+  assert.equal(new TextDecoder().decode(stored!.data), 'eu-west-2 / 99.99%');
+});

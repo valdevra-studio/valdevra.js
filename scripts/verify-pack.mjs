@@ -8,7 +8,7 @@ const rootDir = process.cwd();
 const packRoot = path.join(rootDir, '.tmp-pack');
 const tarballsDir = path.join(packRoot, 'tarballs');
 const consumerDir = path.join(packRoot, 'consumer');
-const pkgNames = ['types', 'core', 'react', 'server', 'cli'];
+const pkgNames = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
 
 async function main() {
   fs.rmSync(packRoot, { recursive: true, force: true });
@@ -52,6 +52,46 @@ async function main() {
       `@valdevra/${name} tarball must exclude test files`
     );
 
+    if (name === 'core' || name === 'server') {
+      assert.ok(files.includes('dist/adapters.js'), `@valdevra/${name} tarball missing dist/adapters.js`);
+      assert.ok(files.includes('dist/adapters.d.ts'), `@valdevra/${name} tarball missing dist/adapters.d.ts`);
+    }
+    if (name === 'ai-core') {
+      assert.ok(files.includes('dist/contracts.js'), '@valdevra/ai-core tarball missing dist/contracts.js');
+      assert.ok(files.includes('dist/contracts.d.ts'), '@valdevra/ai-core tarball missing dist/contracts.d.ts');
+      assert.ok(files.includes('dist/tools.js'), '@valdevra/ai-core tarball missing dist/tools.js');
+      assert.ok(files.includes('dist/tools.d.ts'), '@valdevra/ai-core tarball missing dist/tools.d.ts');
+    }
+    if (name === 'ai-models') {
+      for (const sub of ['openai', 'anthropic', 'gemini', 'ollama', 'router']) {
+        assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/ai-models tarball missing dist/${sub}.js`);
+        assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/ai-models tarball missing dist/${sub}.d.ts`);
+      }
+    }
+    if (name === 'ai-agents') {
+      for (const sub of ['session', 'planner', 'runner', 'orchestration']) {
+        assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/ai-agents tarball missing dist/${sub}.js`);
+        assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/ai-agents tarball missing dist/${sub}.d.ts`);
+      }
+    }
+    if (name === 'ai-memory') {
+      for (const sub of ['rag', 'artifacts', 'tools']) {
+        assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/ai-memory tarball missing dist/${sub}.js`);
+        assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/ai-memory tarball missing dist/${sub}.d.ts`);
+      }
+    }
+    if (name === 'ai-protocols') {
+      for (const sub of ['mcp', 'openapi', 'a2a']) {
+        assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/ai-protocols tarball missing dist/${sub}.js`);
+        assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/ai-protocols tarball missing dist/${sub}.d.ts`);
+      }
+    }
+    if (name === 'ai-evals') {
+      for (const sub of ['observability', 'guardrails', 'replay', 'eval']) {
+        assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/ai-evals tarball missing dist/${sub}.js`);
+        assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/ai-evals tarball missing dist/${sub}.d.ts`);
+      }
+    }
     if (name === 'react') {
       assert.ok(files.includes('dist/server.js'), '@valdevra/react tarball missing dist/server.js');
       assert.ok(files.includes('dist/server.d.ts'), '@valdevra/react tarball missing dist/server.d.ts');
@@ -108,8 +148,30 @@ async function main() {
   fs.writeFileSync(
     path.join(consumerDir, 'smoke.ts'),
     `import type { VwfApplication } from '@valdevra/types';
-import { createValdevraApp, createToken, v, ValdevraValidationError } from '@valdevra/core';
+import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog } from '@valdevra/core';
+import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/core/adapters';
 import { createFetchHandler, defineEndpoint, validateBody } from '@valdevra/server';
+import { createMemoryArtifactBackend } from '@valdevra/server/adapters';
+import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
+import { createAgentTool, createApprovalManager, createApprovalTool, createToolExecutor } from '@valdevra/ai-core/tools';
+import type { AiModelAdapter } from '@valdevra/ai-core/contracts';
+import { generateStructuredObject, createModelRouter } from '@valdevra/ai-models';
+import { createOpenAiCompatibleModel } from '@valdevra/ai-models/openai';
+import { createLlmAgent, createRunner } from '@valdevra/ai-agents';
+import { createMemorySessionService } from '@valdevra/ai-agents/session';
+import { createPlanReActPlanner } from '@valdevra/ai-agents/planner';
+import { createSequentialAgent } from '@valdevra/ai-agents/orchestration';
+import { createMemoryService } from '@valdevra/ai-memory';
+import { createInMemoryVectorStore } from '@valdevra/ai-memory/rag';
+import { createMemoryArtifactAccessor } from '@valdevra/ai-memory/artifacts';
+import { createLoadMemoryTool } from '@valdevra/ai-memory/tools';
+import { createMcpServer, createMcpClient, createInMemoryMcpTransport } from '@valdevra/ai-protocols/mcp';
+import { createOpenApiToolset } from '@valdevra/ai-protocols/openapi';
+import { createA2aServer, createRemoteA2aAgent } from '@valdevra/ai-protocols/a2a';
+import { createAiObservabilityPlugin } from '@valdevra/ai-evals/observability';
+import { createPromptInjectionGuardrail } from '@valdevra/ai-evals/guardrails';
+import { createRecordingPlugin } from '@valdevra/ai-evals/replay';
+import { defineEvalDataset, runAgentEvaluation } from '@valdevra/ai-evals/eval';
 import { runValdevraCli } from '@valdevra/cli';
 
 const Token = createToken<string>('greeting');
@@ -117,6 +179,99 @@ const app: VwfApplication = createValdevraApp({ config: { appName: 'pack-smoke' 
 app.container.registerValue(Token, 'hello-npm');
 await app.start();
 if (app.resolve(Token) !== 'hello-npm') throw new Error('DI failed');
+
+const audit = createAuditLog();
+const caps = createCapabilityRegistry({ auditLog: audit });
+caps.register(defineCapability({ id: 'smoke:ping', execute: () => ({ pong: true }) }));
+const capRes = await caps.invoke('smoke:ping', {});
+if (!(capRes.output as { pong: boolean }).pong) throw new Error('Capability failed');
+const memCache = createMemoryCacheAdapter();
+await memCache.set('k', 'v');
+const secProv = createMemorySecretProvider({ TOKEN: 'sec' });
+if (secProv.getSecret('TOKEN') !== 'sec') throw new Error('Secret provider failed');
+const artBackend = createMemoryArtifactBackend();
+if (typeof artBackend.put !== 'function') throw new Error('Server adapter failed');
+
+const mockModel: AiModelAdapter = createMockModel({ id: 'pack-mock', responses: ['{"ok":true}'] });
+const aiModels = createModelRegistry().register(mockModel);
+const structuredRes = await generateStructuredObject({
+  model: mockModel,
+  schema: v.object({ ok: v.boolean() }),
+  request: { messages: [{ role: 'user', parts: [{ type: 'text', text: 'check' }] }] },
+});
+if (!structuredRes.data.ok) throw new Error('AI Models structured smoke failed');
+const routedModel = createModelRouter({ models: [mockModel, createOpenAiCompatibleModel({ model: 'gpt-4o-mini', apiKey: 'k' })] });
+if (routedModel.provider !== 'router') throw new Error('AI Models router failed');
+const aiTool = defineTool({
+  name: 'echo_tool',
+  description: 'Echo label',
+  parameters: v.object({ label: v.string() }),
+  execute: ({ label }) => ({ echoed: label }),
+});
+const workerAgent = createSimpleTextAgent({ name: 'pack_worker', handler: () => 'worker-ok' });
+const agentToolInst = createAgentTool({ agent: workerAgent });
+const approvalMgr = createApprovalManager({ auditLog: audit });
+const hitlTool = createApprovalTool({
+  name: 'danger_op',
+  description: 'Requires human sign-off',
+  execute: () => ({ applied: true }),
+});
+const aiCtx = createInvocationContext({ agentName: 'pack_agent', models: aiModels, auditLog: audit });
+const toolExec = createToolExecutor({ tools: [aiTool, agentToolInst, hitlTool], approvalManager: approvalMgr });
+const aiExecOut = await toolExec.execute({ name: 'echo_tool', args: { label: 'vwf' }, invocation: aiCtx });
+if ((aiExecOut.output as { echoed: string }).echoed !== 'vwf') throw new Error('AI Core ToolExecutor failed');
+const agentExecOut = await toolExec.execute({ name: 'pack_worker', args: { request: 'run' }, invocation: aiCtx });
+if ((agentExecOut.output as { text: string }).text !== 'worker-ok') throw new Error('AI Core AgentTool failed');
+const aiSessions = createMemorySessionService();
+const packLlm = createLlmAgent({ name: 'pack_llm', model: mockModel, planner: createPlanReActPlanner() });
+const packSeq = createSequentialAgent({ name: 'pack_seq', subAgents: [workerAgent, packLlm] });
+const packRunner = createRunner({ appName: 'pack', agent: packSeq, sessionService: aiSessions });
+const runnerOut = await packRunner.run({ userId: 'u_pack', message: 'hi' });
+if (!runnerOut.finalText.includes('true')) throw new Error('AI Agents Orchestration Runner failed');
+const packMem = createMemoryService();
+await packMem.addEntry({ appName: 'pack', userId: 'u_pack', content: 'Valdevra hybrid memory check' });
+const packMemHits = await packMem.search('hybrid memory');
+if (packMemHits.length !== 1) throw new Error('AI Memory search failed');
+const packVec = createInMemoryVectorStore();
+await packVec.upsertDocuments([{ id: 'd1', content: 'RAG check content' }]);
+const packArt = createMemoryArtifactAccessor({ ownerId: 'u_pack' });
+await packArt.save({ key: 'k.txt', data: 'ok' });
+if (createLoadMemoryTool().name !== 'load_memory') throw new Error('AI Memory tool failed');
+
+const mcpSrv = createMcpServer({ name: 'pack-mcp', tools: [aiTool] });
+const mcpCli = createMcpClient({ transport: createInMemoryMcpTransport(mcpSrv) });
+const mcpTools = await mcpCli.listTools();
+if (mcpTools[0]?.name !== 'echo_tool') throw new Error('AI Protocols MCP failed');
+const oapiTs = createOpenApiToolset({
+  spec: {
+    openapi: '3.1.0',
+    servers: [{ url: 'https://api.example.test' }],
+    paths: { '/ping': { get: { operationId: 'pingOp', summary: 'Ping' } } },
+  },
+});
+if (oapiTs.listOperations().length !== 1) throw new Error('AI Protocols OpenAPI failed');
+const a2aSrv = createA2aServer({ agent: workerAgent, url: 'https://agent.example.test/a2a' });
+const remoteWorker = createRemoteA2aAgent({ name: 'remote_worker', inMemoryServer: a2aSrv, url: 'https://agent.example.test/a2a' });
+const a2aRunner = createRunner({ appName: 'a2a-pack', agent: remoteWorker, sessionService: aiSessions });
+const a2aRes = await a2aRunner.run({ userId: 'u_pack', message: 'hi' });
+if (a2aRes.finalText !== 'worker-ok') throw new Error('AI Protocols A2A failed');
+
+const obsPlugin = createAiObservabilityPlugin();
+const recSession = createRecordingPlugin();
+const evalGuard = createPromptInjectionGuardrail();
+if (!evalGuard.id) throw new Error('AI Evals guardrail failed');
+const evalDataset = defineEvalDataset({
+  id: 'ds-pack',
+  name: 'Pack Eval',
+  cases: [{ id: 'c1', turns: ['hello'], expectedContains: ['worker-ok'] }],
+});
+const evalReport = await runAgentEvaluation({
+  dataset: evalDataset,
+  runner: createRunner({ appName: 'eval-pack', agent: workerAgent, plugins: [obsPlugin.plugin, recSession.plugin] }),
+});
+if (evalReport.passedCases !== 1 || obsPlugin.getTraces().length < 1 || recSession.getRecording().events.length === 0) {
+  throw new Error('AI Evals smoke failed');
+}
 
 const schema = v.object({ name: v.string().min(2) });
 const ep = defineEndpoint({
@@ -234,6 +389,102 @@ console.log('REACT_PACK_SMOKE_OK');
   });
   assert.equal(/react-dom\/server|node:/.test(reactBrowserOut.outputFiles[0].text), false);
 
+  const aiCoreBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-core', 'dist', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiCoreBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiCoreBrowserOut.outputFiles[0].text), false);
+
+  const aiCoreToolsBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-core', 'dist', 'tools.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiCoreToolsBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiCoreToolsBrowserOut.outputFiles[0].text), false);
+
+  const aiModelsBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-models', 'dist', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core', '@valdevra/ai-core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiModelsBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiModelsBrowserOut.outputFiles[0].text), false);
+
+  const aiAgentsBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-agents', 'dist', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core', '@valdevra/ai-core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiAgentsBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiAgentsBrowserOut.outputFiles[0].text), false);
+
+  const aiAgentsOrchBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-agents', 'dist', 'orchestration.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core', '@valdevra/ai-core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiAgentsOrchBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiAgentsOrchBrowserOut.outputFiles[0].text), false);
+
+  const aiMemoryBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-memory', 'dist', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core', '@valdevra/ai-core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiMemoryBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiMemoryBrowserOut.outputFiles[0].text), false);
+
+  const aiProtocolsBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-protocols', 'dist', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core', '@valdevra/ai-core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiProtocolsBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiProtocolsBrowserOut.outputFiles[0].text), false);
+
+  const aiEvalsBrowserOut = await esbuild.build({
+    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-evals', 'dist', 'index.js')],
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@valdevra/core', '@valdevra/ai-core'],
+    write: false,
+    logLevel: 'silent',
+  });
+  assert.ok(aiEvalsBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(/node:|react-dom/.test(aiEvalsBrowserOut.outputFiles[0].text), false);
+
   // 5. Verify CommonJS require() interop on Node 22+
   const [majorNode] = process.versions.node.split('.').map(Number);
   if (majorNode >= 22) {
@@ -241,7 +492,7 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); if (typeof core.createValdevraApp !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );

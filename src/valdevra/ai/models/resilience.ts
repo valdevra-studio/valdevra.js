@@ -1,0 +1,274 @@
+import { adaptSchema } from '../../adapters.ts';
+import type { Schema } from '../../validator.ts';
+import {
+  extractToolJsonSchema,
+  type AiToolSchemaInput,
+} from '../tools.ts';
+import type {
+  AiModelAdapter,
+  AiModelRequest,
+  AiModelResponse,
+  AiModelStreamChunk,
+} from '../models.ts';
+import {
+  ValdevraAiError,
+  extractTextFromParts,
+  type AiUsage,
+} from '../types.ts';
+
+export type FetchLike = (
+  input: string | URL | Request,
+  init?: RequestInit
+) => Promise<Response>;
+
+export type ApiKeySource =
+  | string
+  | (() => string | Promise<string | null | undefined> | null | undefined);
+
+export async function resolveApiKey(
+  source: ApiKeySource | undefined,
+  providerName: string,
+  required = true
+): Promise<string> {
+  const raw = typeof source === 'function' ? await source() : source;
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (required && !trimmed) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Missing API key for AI model provider "${providerName}"`
+    );
+  }
+  return trimmed;
+}
+
+export function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
+}
+
+export async function readHttpErrorDetail(res: Response): Promise<string> {
+  try {
+    const text = await res.text();
+    return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  } catch {
+    return res.statusText || `HTTP ${res.status}`;
+  }
+}
+
+export interface RetryPolicyOptions {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  jitter?: boolean;
+  onRetry?: (info: { attempt: number; delayMs: number; error: unknown }) => void;
+  onUsage?: (usage: AiUsage, response: AiModelResponse) => void;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function isRetryableAiError(err: unknown): boolean {
+  if (err instanceof ValdevraAiError) {
+    return err.retryable;
+  }
+  if (err instanceof TypeError) {
+    // Network fetch failure
+    return true;
+  }
+  return false;
+}
+
+export function wrapResilientModel(
+  adapter: AiModelAdapter,
+  options: RetryPolicyOptions = {}
+): AiModelAdapter {
+  const maxRetries = Math.max(0, options.maxRetries ?? 2);
+  const baseDelayMs = Math.max(1, options.baseDelayMs ?? 150);
+  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 5_000);
+  const useJitter = options.jitter ?? false;
+
+  async function executeWithRetry<T>(
+    fn: () => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (signal?.aborted) {
+        throw new ValdevraAiError('CANCELLED', `Request aborted for model "${adapter.id}"`);
+      }
+      try {
+        return await fn();
+      } catch (err) {
+        lastError = err;
+        if (attempt >= maxRetries || !isRetryableAiError(err)) {
+          throw err;
+        }
+        const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+        const delayMs = useJitter ? Math.round(exp * (0.5 + Math.random() * 0.5)) : exp;
+        options.onRetry?.({ attempt: attempt + 1, delayMs, error: err });
+        await sleep(delayMs, signal);
+      }
+    }
+    throw lastError;
+  }
+
+  return {
+    id: adapter.id,
+    provider: adapter.provider,
+    capabilities: { ...adapter.capabilities },
+    pricing: adapter.pricing ? { ...adapter.pricing } : undefined,
+
+    async generate(request: AiModelRequest): Promise<AiModelResponse> {
+      const response = await executeWithRetry(
+        () => adapter.generate(request),
+        request.signal
+      );
+      options.onUsage?.(response.usage, response);
+      return response;
+    },
+
+    generateStream: adapter.generateStream
+      ? async function* (request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
+          let emittedAny = false;
+          let lastError: unknown;
+          for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            if (request.signal?.aborted) {
+              throw new ValdevraAiError('CANCELLED', `Stream aborted for model "${adapter.id}"`);
+            }
+            try {
+              for await (const chunk of adapter.generateStream!(request)) {
+                emittedAny = true;
+                if (chunk.finalResponse) {
+                  options.onUsage?.(chunk.finalResponse.usage, chunk.finalResponse);
+                }
+                yield chunk;
+              }
+              return;
+            } catch (err) {
+              lastError = err;
+              // Never silently retry a stream once chunks were already emitted to the consumer
+              if (emittedAny || attempt >= maxRetries || !isRetryableAiError(err)) {
+                throw err;
+              }
+              const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+              const delayMs = useJitter ? Math.round(exp * (0.5 + Math.random() * 0.5)) : exp;
+              options.onRetry?.({ attempt: attempt + 1, delayMs, error: err });
+              await sleep(delayMs, request.signal);
+            }
+          }
+          throw lastError;
+        }
+      : undefined,
+  };
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
+
+export async function generateStructuredObject<T>(options: {
+  model: AiModelAdapter;
+  request: Omit<AiModelRequest, 'model'> & { model?: string };
+  schema: AiToolSchemaInput<T>;
+  schemaName?: string;
+  strict?: boolean;
+  maxRepairAttempts?: number;
+}): Promise<{ data: T; response: AiModelResponse }> {
+  const jsonSchema = extractToolJsonSchema(options.schema as AiToolSchemaInput<unknown>);
+  const validator = adaptSchema(options.schema as Schema<T>);
+  const maxRepairAttempts = Math.max(0, options.maxRepairAttempts ?? 1);
+  const schemaName = options.schemaName ?? 'structured_output';
+
+  let messages = [...options.request.messages];
+  let lastErrorMsg = '';
+
+  for (let attempt = 0; attempt <= maxRepairAttempts; attempt++) {
+    const req: AiModelRequest = {
+      ...options.request,
+      model: options.request.model ?? options.model.id,
+      messages,
+      config: {
+        ...options.request.config,
+        responseFormat: options.model.capabilities.structuredOutput
+          ? {
+              type: 'json_schema',
+              name: schemaName,
+              schema: jsonSchema,
+              strict: options.strict ?? true,
+            }
+          : { type: 'json_object' },
+      },
+    };
+
+    const response = await options.model.generate(req);
+    const rawText = stripJsonCodeFences(extractTextFromParts(response.message.parts));
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch (err) {
+      lastErrorMsg = `Invalid JSON returned by model: ${err instanceof Error ? err.message : String(err)}`;
+      if (attempt < maxRepairAttempts) {
+        messages = [
+          ...messages,
+          response.message,
+          {
+            role: 'user',
+            parts: [
+              {
+                type: 'text',
+                text: `Your previous response was not valid JSON (${lastErrorMsg}). Return ONLY valid JSON matching the schema.`,
+              },
+            ],
+          },
+        ];
+        continue;
+      }
+      throw new ValdevraAiError('MODEL_ERROR', lastErrorMsg, { cause: err });
+    }
+
+    const validation = await validator.safeParseAsync(parsedJson);
+    if (validation.success) {
+      return { data: validation.data, response };
+    }
+
+    lastErrorMsg = validation.errors.map((e) => `${e.path || 'root'}: ${e.message}`).join('; ');
+    if (attempt < maxRepairAttempts) {
+      messages = [
+        ...messages,
+        response.message,
+        {
+          role: 'user',
+          parts: [
+            {
+              type: 'text',
+              text: `The JSON failed schema validation (${lastErrorMsg}). Return corrected JSON only.`,
+            },
+          ],
+        },
+      ];
+    }
+  }
+
+  throw new ValdevraAiError(
+    'MODEL_ERROR',
+    `Structured output validation failed after retries: ${lastErrorMsg}`
+  );
+}

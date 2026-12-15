@@ -3,8 +3,13 @@ import { Check, Copy, Download, FileCode2 } from 'lucide-react';
 import {
   buildZipArchive,
   defineConfig,
+  generateAgentScaffold,
+  generateAiToolScaffold,
+  generateDeployBundle,
+  generateEvalScaffold,
   generateProjectFiles,
   generateResourceScaffold,
+  type DeployPlatform,
   type GeneratedProjectFile,
   type RoutingMode,
   type RuntimeTarget,
@@ -30,6 +35,9 @@ export function CliView() {
 
   const [includeResourceScaffold, setIncludeResourceScaffold] = useState(true);
   const [scaffoldResource, setScaffoldResource] = useState('Deployment');
+  const [includeAiScaffold, setIncludeAiScaffold] = useState(true);
+  const [aiAgentName, setAiAgentName] = useState('ops-coordinator');
+  const [deployPlatform, setDeployPlatform] = useState<DeployPlatform | 'none'>('cloudflare-workers');
 
   const resolved = defineConfig({
     appName: appName.trim() || 'valdevra-app',
@@ -39,7 +47,7 @@ export function CliView() {
     plugins,
   });
 
-  const extraScaffoldFiles: GeneratedProjectFile[] = includeResourceScaffold
+  const resourceFiles: GeneratedProjectFile[] = includeResourceScaffold
     ? generateResourceScaffold({
         resourceName: scaffoldResource.trim() || 'Deployment',
         authRequired: plugins.auth,
@@ -55,7 +63,40 @@ export function CliView() {
       }))
     : [];
 
-  const files = generateProjectFiles(resolved, extraScaffoldFiles);
+  const aiScaffoldFiles: GeneratedProjectFile[] = includeAiScaffold
+    ? [
+        ...generateAgentScaffold({
+          agentName: aiAgentName.trim() || 'ops-coordinator',
+          model: 'openai:gpt-4o-mini',
+        }),
+        ...generateAiToolScaffold({
+          toolName: 'approve-rollout',
+          requireApproval: true,
+          fields: [
+            { name: 'project', type: 'string', min: 2 },
+            { name: 'region', type: 'string', min: 2 },
+          ],
+        }),
+        ...generateEvalScaffold({
+          evalName: `${aiAgentName.trim() || 'ops-coordinator'}-suite`,
+        }),
+      ].map((f) => ({
+        path: f.path,
+        content: f.content,
+        language: 'typescript' as const,
+      }))
+    : [];
+
+  const deployFiles: GeneratedProjectFile[] =
+    deployPlatform === 'none'
+      ? []
+      : generateDeployBundle({ platform: deployPlatform, config: resolved }).map((f) => ({
+          path: f.path,
+          content: f.content,
+          language: f.language === 'json' ? 'json' : f.language === 'typescript' ? 'typescript' : 'markdown',
+        }));
+
+  const files = generateProjectFiles(resolved, [...resourceFiles, ...aiScaffoldFiles, ...deployFiles]);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string>('valdevra.config.ts');
   const [copiedFile, setCopiedFile] = useState(false);
@@ -262,6 +303,51 @@ export function CliView() {
                 />
               </div>
             )}
+          </div>
+
+          <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <span>Include AI Agent &amp; Eval Scaffold</span>
+              <input
+                type="checkbox"
+                checked={includeAiScaffold}
+                onChange={(e) => setIncludeAiScaffold(e.target.checked)}
+                className="h-4 w-4 accent-blue-700"
+              />
+            </label>
+            {includeAiScaffold && (
+              <div className="mt-2">
+                <label htmlFor="cli-ai-agent-name" className="block text-xs text-slate-500 dark:text-slate-400">
+                  AI Agent Name
+                </label>
+                <input
+                  id="cli-ai-agent-name"
+                  type="text"
+                  value={aiAgentName}
+                  onChange={(e) => setAiAgentName(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+            <label htmlFor="cli-deploy-platform" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Edge / Cloud Deployer Manifest
+            </label>
+            <select
+              id="cli-deploy-platform"
+              value={deployPlatform}
+              onChange={(e) => setDeployPlatform(e.target.value as DeployPlatform | 'none')}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
+            >
+              <option value="cloudflare-workers">Cloudflare Workers (wrangler.toml)</option>
+              <option value="vercel-edge">Vercel Edge (vercel.json)</option>
+              <option value="deno-deploy">Deno Deploy (deno.json)</option>
+              <option value="fly-io">Fly.io (fly.toml + Dockerfile)</option>
+              <option value="docker-node">Docker Node.js (Dockerfile)</option>
+              <option value="none">None</option>
+            </select>
           </div>
         </section>
 

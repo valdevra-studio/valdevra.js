@@ -1,0 +1,674 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { v } from '../../core/src/index.ts';
+import {
+  createAiEvent,
+  createApprovalManager,
+  createApprovalTool,
+  createMockModel,
+  createModelRegistry,
+  createSimpleTextAgent,
+  createTextMessage,
+  defineAiPlugin,
+  defineTool,
+  ValdevraAiError,
+} from '../../ai-core/src/index.ts';
+import {
+  compactSessionMessages,
+  createBranchAgent,
+  createBuiltInPlanner,
+  createGraphAgent,
+  createLlmAgent,
+  createLoopAgent,
+  createMemorySessionService,
+  createParallelAgent,
+  createPlanReActPlanner,
+  createRunner,
+  createSequentialAgent,
+} from './index.ts';
+
+test('@valdevra/ai-agents: SessionService scoped state & context compaction preserve tool pairs', async () => {
+  const sessions = createMemorySessionService({ maxEventsPerSession: 50 });
+
+  const s1 = await sessions.createSession({
+    appName: 'support-app',
+    userId: 'u_1',
+    sessionId: 's_1',
+    initialState: { 'app:org': 'Valdevra', 'user:tier': 'pro', topic: 'billing' },
+  });
+  assert.equal(s1.state['app:org'], 'Valdevra');
+  assert.equal(s1.state['user:tier'], 'pro');
+  assert.equal(s1.state.topic, 'billing');
+
+  // Append user + assistant toolCall + toolResult + final answer + ephemeral temp state
+  await sessions.appendEvent({
+    appName: 'support-app',
+    userId: 'u_1',
+    sessionId: 's_1',
+    event: createAiEvent({
+      invocationId: 'inv_1',
+      sessionId: 's_1',
+      author: 'u_1',
+      kind: 'user_message',
+      content: createTextMessage('user', 'Check invoice 42'),
+      actions: { stateDelta: { 'temp:scratch': 'ignored', lastInvoice: 42 } },
+    }),
+  });
+  await sessions.appendEvent({
+    appName: 'support-app',
+    userId: 'u_1',
+    sessionId: 's_1',
+    event: createAiEvent({
+      invocationId: 'inv_1',
+      sessionId: 's_1',
+      author: 'agent',
+      kind: 'model_response',
+      content: {
+        role: 'assistant',
+        parts: [{ type: 'toolCall', callId: 'c1', name: 'get_invoice', args: { id: 42 } }],
+      },
+    }),
+  });
+  await sessions.appendEvent({
+    appName: 'support-app',
+    userId: 'u_1',
+    sessionId: 's_1',
+    event: createAiEvent({
+      invocationId: 'inv_1',
+      sessionId: 's_1',
+      author: 'agent',
+      kind: 'tool_result',
+      content: {
+        role: 'tool',
+        parts: [{ type: 'toolResult', callId: 'c1', name: 'get_invoice', output: { total: 99 } }],
+      },
+    }),
+  });
+  await sessions.appendEvent({
+    appName: 'support-app',
+    userId: 'u_1',
+    sessionId: 's_1',
+    event: createAiEvent({
+      invocationId: 'inv_1',
+      sessionId: 's_1',
+      author: 'agent',
+      kind: 'model_response',
+      turnComplete: true,
+      content: createTextMessage('assistant', 'Invoice 42 is $99.'),
+    }),
+  });
+
+  // Partial delta should be ignored by session history & compaction
+  await sessions.appendEvent({
+    appName: 'support-app',
+    userId: 'u_1',
+    sessionId: 's_1',
+    event: createAiEvent({
+      invocationId: 'inv_1',
+      sessionId: 's_1',
+      author: 'agent',
+      kind: 'model_delta',
+      partial: true,
+      deltaText: 'streaming...',
+    }),
+  });
+
+  const fetched = await sessions.getSession({ appName: 'support-app', userId: 'u_1', sessionId: 's_1' });
+  assert.ok(fetched);
+  assert.equal(fetched.state['temp:scratch'], undefined);
+  assert.equal(fetched.state.lastInvoice, 42);
+  assert.equal(fetched.events.length, 4);
+
+  // Another user gets app:org but NOT user_1's user:tier or session state
+  const s2 = await sessions.createSession({ appName: 'support-app', userId: 'u_2', sessionId: 's_2' });
+  assert.equal(s2.state['app:org'], 'Valdevra');
+  assert.equal(s2.state['user:tier'], undefined);
+  assert.equal(s2.state.lastInvoice, undefined);
+
+  // Trimming to last 2 messages skips orphaned tool result at index 2 and summarizes dropped turns
+  const compacted = await compactSessionMessages({
+    events: fetched.events,
+    maxHistoryMessages: 2,
+    summarizer: (dropped) => `Dropped ${dropped.length} earlier messages`,
+  });
+  assert.equal(compacted.summaryApplied, true);
+  assert.equal(compacted.messages[0].role, 'developer');
+  assert.equal(compacted.messages.some((m) => m.role === 'tool'), false);
+  assert.equal(compacted.messages[1].role, 'assistant');
+
+  const listed = await sessions.listSessions({ appName: 'support-app', userId: 'u_1' });
+  assert.equal(listed.length, 1);
+  assert.equal(await sessions.deleteSession({ appName: 'support-app', userId: 'u_1', sessionId: 's_1' }), true);
+});
+
+test('@valdevra/ai-agents: Planners + LlmAgent streaming, instruction interpolation, outputSchema & subAgent transfer', async () => {
+  const specialist = createSimpleTextAgent({
+    name: 'billing_specialist',
+    description: 'Handles billing refunds and adjustments',
+    handler(_ctx, input) {
+      const txt = input?.parts[0]?.type === 'text' ? input.parts[0].text : '';
+      return `Billing handled: ${txt}`;
+    },
+  });
+
+  const planModel = createMockModel({
+    id: 'planner-mock',
+    pricing: { inputPerMillionUsd: 1, outputPerMillionUsd: 2 },
+    streamChunkSize: 8,
+    responses: [
+      (req) => {
+        assert.ok(req.systemInstruction?.includes('Org=Valdevra'));
+        assert.ok(req.systemInstruction?.includes('[FINAL_ANSWER]'));
+        return {
+          model: 'planner-mock',
+          provider: 'mock',
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+          message: {
+            role: 'assistant',
+            parts: [{ type: 'toolCall', callId: 'tc_1', name: 'lookup_rate', args: { tier: 'pro' } }],
+          },
+        };
+      },
+      {
+        model: 'planner-mock',
+        provider: 'mock',
+        finishReason: 'stop',
+        usage: { inputTokens: 30, outputTokens: 20, totalTokens: 50 },
+        message: {
+          role: 'assistant',
+          parts: [
+            {
+              type: 'text',
+              text: '[PLAN]Combine tier rate into JSON.[/PLAN]\n[FINAL_ANSWER]{"tier":"pro","rate":49}',
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  const lookupTool = defineTool({
+    name: 'lookup_rate',
+    description: 'Lookup monthly rate by tier',
+    parameters: v.object({ tier: v.string() }),
+    execute: ({ tier }) => ({ tier, rate: tier === 'pro' ? 49 : 0 }),
+  });
+
+  const agent = createLlmAgent({
+    name: 'pricing_agent',
+    model: 'planner-mock',
+    instruction: 'Org={app:org}, Optional={missing_opt?}',
+    tools: [lookupTool],
+    planner: createPlanReActPlanner(),
+    outputSchema: v.object({ tier: v.string(), rate: v.number() }),
+    outputKey: 'pricing_result',
+    streaming: true,
+    guardrails: [
+      {
+        id: 'block-secret-prompt',
+        evaluateInput(msg) {
+          const text = msg.parts[0]?.type === 'text' ? msg.parts[0].text : '';
+          if (text.includes('FORBIDDEN')) {
+            return { allowed: false, reason: 'Blocked prompt' };
+          }
+          return { allowed: true };
+        },
+      },
+    ],
+  });
+
+  const models = createModelRegistry().register(planModel);
+  const runner = createRunner({ appName: 'app1', agent, models });
+
+  await assert.rejects(
+    () => runner.run({ userId: 'u1', message: 'FORBIDDEN request' }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'GUARDRAIL_BLOCKED'
+  );
+
+  const events: string[] = [];
+  let sawDelta = false;
+  let sawReasoning = false;
+  const stream = runner.runAsync({
+    userId: 'u1',
+    sessionId: 'sess_plan',
+    initialState: { 'app:org': 'Valdevra' },
+    message: 'Quote pro plan',
+  });
+  for await (const ev of stream) {
+    events.push(ev.kind);
+    if (ev.kind === 'model_delta') sawDelta = true;
+    if (ev.kind === 'model_response' && ev.content?.parts.some((p) => p.type === 'reasoning')) {
+      sawReasoning = true;
+    }
+  }
+  assert.equal(sawDelta, true);
+  assert.equal(sawReasoning, true);
+  assert.ok(events.includes('run_completed'));
+
+  const sess = await runner.sessionService.getSession({
+    appName: 'app1',
+    userId: 'u1',
+    sessionId: 'sess_plan',
+  });
+  assert.deepEqual(sess?.state.pricing_result, { tier: 'pro', rate: 49 });
+
+  // Transfer test with BuiltInPlanner
+  const routerModel = createMockModel({
+    id: 'router-mock',
+    responses: [
+      (req) => {
+        assert.equal(req.config?.reasoningEffort, 'low');
+        return {
+          model: 'router-mock',
+          provider: 'mock',
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+          message: {
+            role: 'assistant',
+            parts: [
+              {
+                type: 'toolCall',
+                callId: 'tr_1',
+                name: 'transfer_to_agent',
+                args: { agentName: 'billing_specialist', reason: 'Billing issue' },
+              },
+            ],
+          },
+        };
+      },
+    ],
+  });
+
+  const triageAgent = createLlmAgent({
+    name: 'triage',
+    model: routerModel,
+    planner: createBuiltInPlanner({ reasoningEffort: 'low' }),
+    subAgents: [specialist],
+  });
+  const transferRunner = createRunner({ appName: 'triage-app', agent: triageAgent });
+  const transferRes = await transferRunner.run({
+    userId: 'u2',
+    message: 'Refund double charge',
+  });
+  assert.equal(transferRes.finalText, 'Billing handled: Refund double charge');
+  assert.ok(transferRes.events.some((e) => e.kind === 'transfer' && e.actions.transferToAgent === 'billing_specialist'));
+});
+
+test('@valdevra/ai-agents: Runner multi-turn session history and durable HITL approve & reject resume', async () => {
+  const lifecycleLog: string[] = [];
+  let prodDeployCount = 0;
+
+  const model = createMockModel({
+    id: 'hitl-model',
+    responses: [
+      // Run 1 Turn 1 -> calls approval tool
+      {
+        model: 'hitl-model',
+        provider: 'mock',
+        finishReason: 'tool_calls',
+        usage: { inputTokens: 15, outputTokens: 10, totalTokens: 25 },
+        message: {
+          role: 'assistant',
+          parts: [{ type: 'toolCall', callId: 'c_dep_1', name: 'prod_deploy', args: { tag: 'v3.0.0' } }],
+        },
+      },
+      // Run 1 Resumed Turn 2 -> sees toolResult and summarizes
+      (req) => {
+        const lastMsg = req.messages[req.messages.length - 1];
+        assert.equal(lastMsg.role, 'tool');
+        return {
+          model: 'hitl-model',
+          provider: 'mock',
+          finishReason: 'stop',
+          usage: { inputTokens: 20, outputTokens: 12, totalTokens: 32 },
+          message: createTextMessage('assistant', 'Release v3.0.0 deployed cleanly.'),
+        };
+      },
+      // Run 2 Turn 1 (same session) -> requests another deploy
+      (req) => {
+        assert.ok(req.messages.some((m) => m.parts.some((p) => p.type === 'text' && p.text.includes('v3.0.0 deployed cleanly'))));
+        return {
+          model: 'hitl-model',
+          provider: 'mock',
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 25, outputTokens: 10, totalTokens: 35 },
+          message: {
+            role: 'assistant',
+            parts: [{ type: 'toolCall', callId: 'c_dep_2', name: 'prod_deploy', args: { tag: 'v3.0.1' } }],
+          },
+        };
+      },
+      // Run 2 Rejected Resume Turn 2 -> model acknowledges rejection
+      (req) => {
+        const lastMsg = req.messages[req.messages.length - 1];
+        assert.equal(lastMsg.role, 'tool');
+        assert.equal(lastMsg.parts[0]?.type === 'toolResult' ? lastMsg.parts[0].isError : false, true);
+        return {
+          model: 'hitl-model',
+          provider: 'mock',
+          finishReason: 'stop',
+          usage: { inputTokens: 28, outputTokens: 10, totalTokens: 38 },
+          message: createTextMessage('assistant', 'Deployment v3.0.1 cancelled per reviewer.'),
+        };
+      },
+    ],
+  });
+
+  const deployTool = createApprovalTool({
+    name: 'prod_deploy',
+    description: 'Deploy tagged build to production',
+    parameters: v.object({ tag: v.string() }),
+    requiredPermissions: ['deploy:prod'],
+    approvalReason: ({ tag }) => `Confirm deploy ${tag}`,
+    execute: ({ tag }) => {
+      prodDeployCount += 1;
+      return { deployed: tag, count: prodDeployCount };
+    },
+  });
+
+  const approvals = createApprovalManager();
+  const agent = createLlmAgent({
+    name: 'release_agent',
+    model,
+    tools: [deployTool],
+  });
+
+  const runner = createRunner({
+    appName: 'ops',
+    agent,
+    approvalManager: approvals,
+    plugins: [
+      defineAiPlugin({
+        id: 'run-tracker',
+        onRunStart() {
+          lifecycleLog.push('start');
+        },
+        onRunEnd() {
+          lifecycleLog.push('end');
+        },
+      }),
+    ],
+  });
+
+  // 1. Pauses cleanly with pending approval ticket
+  const paused1 = await runner.run({
+    userId: 'alice',
+    sessionId: 'rel_1',
+    message: 'Deploy v3.0.0',
+    grantedPermissions: ['deploy:prod'],
+  });
+  assert.equal(paused1.pendingApprovals.length, 1);
+  assert.equal(paused1.pendingApprovals[0].reason, 'Confirm deploy v3.0.0');
+  assert.equal(prodDeployCount, 0);
+
+  // 2. Resume with approval -> executes tool once and finishes turn
+  const resumed1 = await runner.resume({
+    userId: 'alice',
+    sessionId: 'rel_1',
+    ticketId: paused1.pendingApprovals[0].ticketId,
+    reviewerId: 'cto',
+    approved: true,
+    grantedPermissions: ['deploy:prod'],
+  });
+  assert.equal(prodDeployCount, 1);
+  assert.equal(resumed1.finalText, 'Release v3.0.0 deployed cleanly.');
+  assert.equal(resumed1.pendingApprovals.length, 0);
+
+  // 3. Second turn in same session remembers prior turn, pauses again, and handles rejection cleanly
+  const paused2 = await runner.run({
+    userId: 'alice',
+    sessionId: 'rel_1',
+    message: 'Now deploy v3.0.1',
+    grantedPermissions: ['deploy:prod'],
+  });
+  assert.equal(paused2.pendingApprovals.length, 1);
+
+  const rejected2 = await runner.resume({
+    userId: 'alice',
+    sessionId: 'rel_1',
+    ticketId: paused2.pendingApprovals[0].ticketId,
+    reviewerId: 'cto',
+    approved: false,
+    note: 'Freeze window active',
+    grantedPermissions: ['deploy:prod'],
+  });
+  assert.equal(prodDeployCount, 1);
+  assert.equal(rejected2.finalText, 'Deployment v3.0.1 cancelled per reviewer.');
+  assert.deepEqual(lifecycleLog, ['start', 'end', 'start', 'end', 'start', 'end', 'start', 'end']);
+});
+
+test('@valdevra/ai-agents Phase 5: SequentialAgent, ParallelAgent, LoopAgent, BranchAgent, and DAG GraphAgent', async () => {
+  // 1. SequentialAgent passes prior output & shares state
+  const step1 = createSimpleTextAgent({
+    name: 'seq_draft',
+    handler(ctx, input) {
+      const topic = input?.parts[0]?.type === 'text' ? input.parts[0].text : '';
+      ctx.state.set('drafted', true);
+      return `draft(${topic})`;
+    },
+  });
+  const step2 = createSimpleTextAgent({
+    name: 'seq_polish',
+    handler(ctx, input) {
+      const prev = input?.parts[0]?.type === 'text' ? input.parts[0].text : '';
+      assert.equal(ctx.state.get('drafted'), true);
+      return `polished:${prev}`;
+    },
+  });
+  const seq = createSequentialAgent({ name: 'seq_pipeline', subAgents: [step1, step2] });
+  const seqRes = await createRunner({ appName: 'orch', agent: seq }).run({
+    userId: 'u1',
+    message: 'release',
+  });
+  assert.equal(seqRes.finalText, 'polished:draft(release)');
+  assert.equal(seqRes.state.drafted, true);
+
+  // 2. ParallelAgent bounded concurrency, branch isolation, and failFast cancellation
+  let activePeak = 0;
+  let currentActive = 0;
+  const mkWorker = (name: string, delayMs: number, output: string) =>
+    createSimpleTextAgent({
+      name,
+      async handler(ctx) {
+        currentActive += 1;
+        activePeak = Math.max(activePeak, currentActive);
+        await new Promise((r) => setTimeout(r, delayMs));
+        currentActive -= 1;
+        ctx.state.set(`done_${name}`, output);
+        return output;
+      },
+    });
+
+  const par = createParallelAgent({
+    name: 'par_fanout',
+    concurrency: 2,
+    outputKey: 'parallel_summary',
+    subAgents: [
+      mkWorker('w1', 25, 'res1'),
+      mkWorker('w2', 20, 'res2'),
+      mkWorker('w3', 10, 'res3'),
+    ],
+  });
+  const parRes = await createRunner({ appName: 'orch', agent: par }).run({
+    userId: 'u1',
+    message: 'go',
+  });
+  assert.ok(activePeak <= 2, `Expected concurrency <= 2, saw ${activePeak}`);
+  assert.deepEqual(parRes.state.parallel_summary, { w1: 'res1', w2: 'res2', w3: 'res3' });
+
+  // failFast aborts slower siblings cleanly
+  let siblingAborted = false;
+  const fastFail = createSimpleTextAgent({
+    name: 'fast_fail',
+    handler() {
+      throw new ValdevraAiError('AGENT_ERROR', 'Boom');
+    },
+  });
+  const slowSibling = createSimpleTextAgent({
+    name: 'slow_sib',
+    async handler(ctx) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 200);
+        ctx.signal.addEventListener(
+          'abort',
+          () => {
+            siblingAborted = true;
+            clearTimeout(t);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+      return 'done';
+    },
+  });
+  await assert.rejects(
+    () =>
+      createRunner({
+        appName: 'orch',
+        agent: createParallelAgent({ name: 'par_fail', subAgents: [fastFail, slowSibling], failFast: true }),
+      }).run({ userId: 'u1', message: 'fail' }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'AGENT_ERROR'
+  );
+  assert.equal(siblingAborted, true);
+
+  // 3. LoopAgent exits via escalate signal before maxIterations
+  let loopRuns = 0;
+  const improver = createSimpleTextAgent({
+    name: 'improver',
+    handler(ctx) {
+      loopRuns += 1;
+      const iter = ctx.state.get<number>('temp:loopIteration');
+      return `v${iter}`;
+    },
+  });
+  const reviewer = {
+    ...createSimpleTextAgent({
+      name: 'reviewer',
+      handler: () => 'checking',
+    }),
+    async *runAsync(ctx: Parameters<typeof improver.runAsync>[0]) {
+      const iter = ctx.state.get<number>('temp:loopIteration') ?? 0;
+      const approved = iter >= 1;
+      yield createAiEvent({
+        invocationId: ctx.invocationId,
+        sessionId: ctx.sessionId,
+        author: 'reviewer',
+        kind: 'model_response',
+        turnComplete: true,
+        content: createTextMessage('assistant', approved ? 'LGTM' : 'Needs pass 2'),
+        actions: approved ? { escalate: true } : {},
+      });
+    },
+  };
+  const loopRes = await createRunner({
+    appName: 'orch',
+    agent: createLoopAgent({ name: 'refine_loop', subAgents: [improver, reviewer], maxIterations: 5 }),
+  }).run({ userId: 'u1', message: 'polish' });
+  assert.equal(loopRuns, 2);
+  assert.equal(loopRes.finalText, 'LGTM');
+
+  // 4. BranchAgent conditional routing + fallback + error on unmatched
+  const brancher = createBranchAgent({
+    name: 'router_branch',
+    branches: [
+      {
+        when: (_ctx, input) => (input?.parts[0]?.type === 'text' ? input.parts[0].text.includes('urgent') : false),
+        agent: createSimpleTextAgent({ name: 'urgent_desk', handler: () => 'p0-handled' }),
+      },
+    ],
+    fallback: createSimpleTextAgent({ name: 'standard_desk', handler: () => 'std-handled' }),
+  });
+  const branchUrgent = await createRunner({ appName: 'orch', agent: brancher }).run({
+    userId: 'u1',
+    message: 'urgent outage',
+  });
+  assert.equal(branchUrgent.finalText, 'p0-handled');
+  const branchStd = await createRunner({ appName: 'orch', agent: brancher }).run({
+    userId: 'u1',
+    message: 'question',
+  });
+  assert.equal(branchStd.finalText, 'std-handled');
+
+  // 5. GraphAgent topological waves, cycle guard, and conditional node skip
+  const a1 = createSimpleTextAgent({ name: 'n_a', handler: () => 'A' });
+  const b1 = createSimpleTextAgent({ name: 'n_b', handler: () => 'B' });
+  assert.throws(
+    () =>
+      createGraphAgent({
+        name: 'cyclic_graph',
+        nodes: [
+          { id: 'a', agent: a1, dependsOn: ['b'] },
+          { id: 'b', agent: b1, dependsOn: ['a'] },
+        ],
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+
+  const trace: string[] = [];
+  const graph = createGraphAgent({
+    name: 'dag_pipeline',
+    nodes: [
+      {
+        id: 'fetch_users',
+        agent: createSimpleTextAgent({
+          name: 'g_users',
+          handler: (ctx) => {
+            trace.push('fetch_users');
+            ctx.state.set('users', 2);
+            return 'users=2';
+          },
+        }),
+      },
+      {
+        id: 'fetch_orders',
+        agent: createSimpleTextAgent({
+          name: 'g_orders',
+          handler: (ctx) => {
+            trace.push('fetch_orders');
+            ctx.state.set('orders', 5);
+            return 'orders=5';
+          },
+        }),
+      },
+      {
+        id: 'skipped_audit',
+        dependsOn: ['fetch_users'],
+        when: () => false,
+        agent: createSimpleTextAgent({
+          name: 'g_skip',
+          handler: () => {
+            trace.push('skipped_audit');
+            return 'never';
+          },
+        }),
+      },
+      {
+        id: 'synthesize',
+        dependsOn: ['fetch_users', 'fetch_orders'],
+        agent: createSimpleTextAgent({
+          name: 'g_synth',
+          handler: (ctx) => {
+            trace.push('synthesize');
+            return `summary:${ctx.state.get('users')}/${ctx.state.get('orders')}`;
+          },
+        }),
+      },
+    ],
+  });
+
+  assert.deepEqual(graph.getExecutionWaves(), [
+    ['fetch_users', 'fetch_orders'],
+    ['skipped_audit', 'synthesize'],
+  ]);
+  const graphRes = await createRunner({ appName: 'orch', agent: graph }).run({
+    userId: 'u1',
+    message: 'run dag',
+  });
+  assert.equal(graphRes.finalText, 'summary:2/5');
+  assert.equal(trace.includes('skipped_audit'), false);
+  assert.equal(trace[trace.length - 1], 'synthesize');
+  assert.ok(graph.findAgent('g_synth'));
+});
+

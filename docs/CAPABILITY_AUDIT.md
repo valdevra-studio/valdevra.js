@@ -1,0 +1,140 @@
+# Valdevra Web Framework Pro (VWF) — Capability Audit & Architecture Matrix
+
+This document audits **Valdevra.js (`1.0.0`)** across **16 architectural groups** covering the core Web Framework Pro kernel, Edge/Node server primitives, React 18/19 bindings, CLI tooling, and the opt-in 6-package **Valdevra AI Platform** (`@valdevra/ai-*`). Every row tracks verified workspace implementation, automated `node:test` coverage, and `npm pack` / `NodeNext` `.d.ts` verification.
+
+## Status Definitions
+
+| Tier | Meaning |
+| --- | --- |
+| `NOT IMPLEMENTED` | Neither contracts nor implementation exist yet in VWF. |
+| `PLANNED` | Scoped for a future VWF release; documented on the roadmap. |
+| `PARTIALLY IMPLEMENTED` | Core contracts or adapters exist, with documented gaps remaining. |
+| `IMPLEMENTED` | Complete strict TypeScript source exists across workspace exports. |
+| `TESTED` | Covered by automated `node --test` / `tsx --test` assertions in workspace test suites. |
+| `PRODUCTION VERIFIED` | Verified across `typecheck:strict`, `.d.ts` emit, browser bundle isolation, packed npm tarballs, and live server/UI checks. |
+
+---
+
+## 1. Opt-In Modular AI Boundary Guarantee
+
+Per VWF architectural boundaries:
+- `@valdevra/core`, `@valdevra/react`, and `@valdevra/server` maintain **zero coupling** to LLM providers; web-only applications never bundle AI runtime code.
+- Applications opting into AI capabilities compose any subset of the 6 zero-dependency `@valdevra/ai-*` packages (`ai-core`, `ai-models`, `ai-agents`, `ai-memory`, `ai-protocols`, `ai-evals`), all verified against `esbuild --platform=browser`, Node ESM, CommonJS `createRequire`, and `skipLibCheck: false` `.d.ts` builds.
+
+---
+
+## 2. Capability Audit Across 16 Architectural Groups
+
+### Group 1 — Application Architecture
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Central App Kernel & Factory | Central `App` & lifecycle | `createValdevraApp()`, `AppConfig`, `init`/`start`/`ready`/`stopping`/`stopped` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Runtime Detection & Context | Runtime env & invocation context | `detectRuntimeEnvironment()`, `VwfContextKey<T>`, `runInRequestScope()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Topological Modules & Resource Cleanup | Dependency lifecycle & disposal | `registerModule()` DAG sort + cycle guard, `registerResource()`, `Symbol.asyncDispose` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Runtime Discovery & Diagnostics | Service / capability introspection | `diagnose()`, `getCapabilities()`, `registerHealthCheck()`, `checkHealth()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+
+### Group 2 — Execution & Orchestration
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Sequential / Parallel / Loop / Branch | Deterministic step orchestration | `runSequential()`, `runParallel()`, `runLoop()`, `runBranch()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Dependency-Aware Task DAG & Resume | Resumable graph workflows | `createWorkflowEngine()` cycle/dep validation, waves, `resume(runId)` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Background Jobs & Cron | Async worker queue | `createJobQueue()` priority queue, backoff retries, DLQ, `createCronScheduler()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+
+### Group 3 — Typed Capabilities & Tooling Contracts
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Schema-Validated Input & Output | Schema validation + JSON Schema | `defineEndpoint()`, `defineCapability()`, `v.*` / `StandardSchemaV1` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Typed Capability Registry & Quotas | Progress, permissions & concurrency | `createCapabilityRegistry()`, `reportProgress()`, `requiredPermissions`, `maxConcurrent` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Adapter-Based External Providers | Tree-shakeable adapter subpaths | `@valdevra/core/adapters` & `@valdevra/server/adapters` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
+
+### Group 4 — State, Sessions & Persistence
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Multi-Scope State Isolation | Isolated session/app state scopes | `createScopedStateManager()` (`app`/`user`/`session`/`request`/`temp` + TTL) | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Event History & Time-Travel Store | Undo/redo state snapshots | `ScopedStateChangeEvent` log, `createStore()` undo/redo, SWR query cache | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Typed SQL Persistence & Migrations | Parameterized SQL CRUD | `defineTable()`, `createRepository()`, `compileSqlQuery()`, `migrateUpOn()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Multi-Tenancy Isolation & Quotas | Tenant resolution & row scoping | `createTenantRegistry()`, `resolveTenantFromRequest()`, `tenantMiddleware()`, `scopeWhereByTenant()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Pluggable Cache Adapter | Memory + Redis contract | `createMemoryCacheAdapter()`, `adaptRedisLikeCache()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+
+### Group 5 — Events, Callbacks & Plugins
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Deterministic Plugin Priorities | Ordered dependency plugins | `definePlugin({ priority })` priority-aware topological sort | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Prioritized Lifecycle Hooks | Before/After callbacks | `onHook(phase, handler, { priority })` + `registerExtensionPoint()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Permission Boundaries & EventBus | Sandbox guards & pub-sub | `allowedPluginPermissions`, `ctx.assertPermission()`, `createEventBus()` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
+
+### Group 6 — Streaming & Resumability
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| HTTP Streaming & Chunked SSR | Incremental HTML & React SSR | `renderStreamingSsr()` `ReadableStream`, async `<template>` islands, `@valdevra/react/server` | `@valdevra/server` / `@valdevra/react` | `PRODUCTION VERIFIED` |
+| React Server Components (Flight Wire) | Chunked server/client wire trees | `renderRscFlightStream()`, `defineClientReference()`, `ValdevraRscOutlet`, `callRscAction()` | `@valdevra/server` / `@valdevra/react` | `PRODUCTION VERIFIED` |
+| GraphQL API Engine & DataLoader | Zero-dep GraphQL parser & batching | `defineGraphqlSchema()`, `executeGraphql()`, `createGraphqlHandler()`, `createDataLoader()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| WebSocket Real-Time Channels | Multi-room pub-sub hub | `createRealtimeHub()` + live `/ws/channels` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Checkpointed Workflow & SSE | Durable resume & SSE frames | `WorkflowCheckpointStore.resume()`, `createSseStream()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+
+### Group 7 — Artifact & File Infrastructure
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Versioned Artifact Store | Versioning + SHA-256 + quotas | `createArtifactStore()`, `openReadStream()`, `purgeExpired()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Signed Artifact Access URLs | Scoped download tokens | `createSignedAccessUrl()`, `loadWithToken()` (HMAC-SHA256) | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| S3 / R2 & GCS Cloud Object Backends | Zero-dep cloud storage adapters | `createS3ArtifactBackend()`, `signAwsV4Request()`, `createGcsArtifactBackend()` | `@valdevra/server` (`./adapters`) | `PRODUCTION VERIFIED` |
+
+### Group 8 — Security Architecture
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Authentication & Authorization | JWT, API keys & RBAC/ABAC | Web Crypto HS256 JWT (`rotatedSecrets`), SHA-256 API keys, `definePolicy()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Secret Providers & Redaction | Credential isolation | `createSecretManager()`, `SecretEnvelope` (`[REDACTED]`), `redactText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Tamper-Evident Security Audit Log | Hash-chained audit events | `createAuditLog()`, FNV-1a chain `verifyIntegrity()`, `query()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+
+### Group 9 — Context & Execution Planning
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Typed Scoped Contexts | Scoped propagation & lifetimes | `createContextKey<T>()`, `runInRequestScope()`, `createInvocationContext()` | `@valdevra/core` / `@valdevra/ai-core` | `PRODUCTION VERIFIED` |
+| DAG Execution Planning | Dependency wave compilation | Topological waves in `createWorkflowEngine()` & `createGraphAgent()` | `@valdevra/server` / `@valdevra/ai-agents` | `PRODUCTION VERIFIED` |
+
+### Group 10 — Retrieval & Isolated Execution
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Request & State Sandbox Isolation | Deep-cloned state & DI scope | `createScopedStateManager()`, isolated DI scopes | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Permission & Quota Gates | Controlled capability invocation | `createCapabilityRegistry()` quotas, timeouts & deterministic cleanup | `@valdevra/core` | `PRODUCTION VERIFIED` |
+
+### Group 11 — Testing & Observability
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Distributed Tracing & Metrics | W3C Traceparent & Prometheus | `createTracer()`, `createMetricsRegistry()`, p50/p95/p99, `toPrometheusText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Conformance & Packaging Harness | Multi-target test verification | 11 workspace `.test.ts/.tsx` suites + `test:compatibility` + `pack:check` | Root / All | `PRODUCTION VERIFIED` |
+
+### Group 12 — CLI & Developer Experience
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Zero-Dep CLI & AI Inspection | Project CLI & static AI scanner | `valdevra create\|dev\|start\|build\|inspect [all\|ai]\|deploy\|generate\|migrate\|doctor\|audit` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
+| Edge & Cloud Platform Deployers | Multi-target deploy compiler | `generateDeployBundle()`, `createDeploymentPlan()` (Cloudflare, Vercel, Deno, Fly, Docker) | `@valdevra/cli` / `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Studio Runtime & AI Inspector UI | Live Studio workbenches | `RuntimeInspectorPanel`, `AiAgentInspectorPanel`, `MultiTenancyCloudWorkbench`, `GraphqlRscWorkbench` | App / `@valdevra/react` | `PRODUCTION VERIFIED` |
+| Full-Stack & AI Generators | Typed module/test codegen | Scaffolds for `resource`, `route`, `component`, `api`, `schema`, `middleware`, `plugin`, `graphql`, `rsc`, `agent`, `tool`, `workflow`, `eval`, `mcp-server` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
+
+### Group 13 — Ecosystem Interoperability
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Standard Schema & Adapter Subpaths | Bi-directional validator/adapter bridges | `StandardSchemaV1` (`~standard`) + `@valdevra/core/adapters` & `@valdevra/server/adapters` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
+| 11 Zero-Dep Workspace Packages | Strict ESM/CJS/.d.ts distribution | All 11 `@valdevra/*` packages (`1.0.0`), `0` external runtime deps, OIDC provenance pipeline | All | `PRODUCTION VERIFIED` |
+
+### Group 14 — AI Models, Tools & Stateful Agents
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Model Registry & Provider Adapters | Multi-provider Web `fetch` adapters | `createModelRegistry()`, `createMockModel()`, OpenAI, Anthropic, Gemini, Ollama, `createModelRouter()` | `@valdevra/ai-core` / `@valdevra/ai-models` | `PRODUCTION VERIFIED` |
+| Typed Tools, HITL & Executor | Schema-validated tools & approval gates | `defineTool()`, `createAgentTool()`, `createApprovalManager()`, `createToolExecutor()` | `@valdevra/ai-core` | `PRODUCTION VERIFIED` |
+| Stateful Agents & Orchestration | Multi-turn loop, planners & workflows | `createLlmAgent()`, `createRunner()` checkpoint `resume()`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` | `@valdevra/ai-agents` | `PRODUCTION VERIFIED` |
+
+### Group 15 — AI Memory, RAG & Interoperability Protocols
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| Hybrid Memory & Vector RAG | BM25 + cosine memory + artifact bridge | `createMemoryService()`, `createInMemoryVectorStore()`, `createMemoryArtifactAccessor()`, memory tools | `@valdevra/ai-memory` | `PRODUCTION VERIFIED` |
+| MCP, OpenAPI & A2A Protocols | JSON-RPC tool servers & agent cards | `createMcpServer()`/`Client`, `createOpenApiToolset()`, `createA2aServer()`/`createRemoteA2aAgent()` | `@valdevra/ai-protocols` | `PRODUCTION VERIFIED` |
+| Live Server AI, MCP & A2A Endpoints | Node.js server coordinator & discovery | `createServerAiPlatform()`, `/api/valdevra/ai/run\|approve\|status\|mcp`, `/.well-known/agent.json`, `/api/valdevra/a2a` | `server.ts` / `aiServerRuntime.ts` | `PRODUCTION VERIFIED` |
+
+### Group 16 — AI Observability, Safety Guardrails & Evaluations
+| Capability | Pattern | VWF Implementation | Package | Status |
+| --- | --- | --- | --- | --- |
+| W3C AI Spans & Event Inspector | Agent & tool call span tracing | `createAiObservabilityPlugin()`, `inspectAgentEvents()` | `@valdevra/ai-evals` | `PRODUCTION VERIFIED` |
+| Composable Safety Guardrails | Input/output policy enforcement | `composeGuardrails()`, `createPromptInjectionGuardrail()`, `createPiiRedactionGuardrail()` | `@valdevra/ai-evals` | `PRODUCTION VERIFIED` |
+| Trace Replay & Regression Evals | Deterministic offline replay & scoring | `createRecordingPlugin()`, `createReplayModelAdapter()`, `defineEvalDataset()`, `runAgentEvaluation()` | `@valdevra/ai-evals` | `PRODUCTION VERIFIED` |

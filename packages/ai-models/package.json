@@ -1,0 +1,92 @@
+{
+  "name": "@valdevra/ai-models",
+  "version": "1.0.0",
+  "description": "Portable HTTP/SSE model provider adapters (OpenAI, Anthropic, Gemini, Ollama), resilience wrapper, structured JSON output, and fallback router for Valdevra.js Pro",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/ai-models"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "ai",
+    "llm",
+    "openai",
+    "anthropic",
+    "gemini",
+    "ollama",
+    "streaming",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./openai": {
+      "types": "./dist/openai.d.ts",
+      "browser": "./dist/openai.js",
+      "node": "./dist/openai.js",
+      "default": "./dist/openai.js"
+    },
+    "./anthropic": {
+      "types": "./dist/anthropic.d.ts",
+      "browser": "./dist/anthropic.js",
+      "node": "./dist/anthropic.js",
+      "default": "./dist/anthropic.js"
+    },
+    "./gemini": {
+      "types": "./dist/gemini.d.ts",
+      "browser": "./dist/gemini.js",
+      "node": "./dist/gemini.js",
+      "default": "./dist/gemini.js"
+    },
+    "./ollama": {
+      "types": "./dist/ollama.d.ts",
+      "browser": "./dist/ollama.js",
+      "node": "./dist/ollama.js",
+      "default": "./dist/ollama.js"
+    },
+    "./router": {
+      "types": "./dist/router.d.ts",
+      "browser": "./dist/router.js",
+      "node": "./dist/router.js",
+      "default": "./dist/router.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "node --test src/ai-models.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/core": "^1.0.0",
+    "@valdevra/ai-core": "^1.0.0"
+  }
+}

@@ -128,6 +128,18 @@ export function createPipeline() {
       if (err instanceof ValdevraValidationError) {
         ctx.res.status = 400;
         ctx.res.body = { error: 'Validation failed', issues: err.issues };
+      } else if (
+        err instanceof Error &&
+        typeof (err as { statusCode?: unknown }).statusCode === 'number'
+      ) {
+        const httpErr = err as Error & { statusCode: number; code?: string; expose?: boolean; details?: unknown };
+        const canExpose = httpErr.expose ?? httpErr.statusCode < 500;
+        ctx.res.status = httpErr.statusCode;
+        ctx.res.body = {
+          error: canExpose ? httpErr.message : 'Internal Server Error',
+          ...(httpErr.code ? { code: httpErr.code } : {}),
+          ...(canExpose && httpErr.details !== undefined ? { details: httpErr.details } : {}),
+        };
       } else {
         ctx.res.status = 500;
         ctx.res.body = { error: err instanceof Error ? err.message : 'Internal Server Error' };
@@ -146,14 +158,48 @@ export function createPipeline() {
   return api;
 }
 
-export function cors(options: { origin?: string; methods?: string[] } = {}): NamedMiddleware {
-  const allowOrigin = options.origin ?? '*';
+export interface CorsOptions {
+  origin?: string | string[] | ((origin: string) => boolean);
+  methods?: string[];
+  allowedHeaders?: string[];
+  credentials?: boolean;
+  maxAge?: number;
+}
+
+export function cors(options: CorsOptions = {}): NamedMiddleware {
   const allowMethods = (options.methods ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ');
+  const allowHeaders = (
+    options.allowedHeaders ?? ['content-type', 'authorization', 'x-api-key', 'x-requested-with']
+  ).join(', ');
+
   return {
     name: 'cors',
     handler: async (ctx, next) => {
-      ctx.res.headers['access-control-allow-origin'] = allowOrigin;
+      const reqOrigin = ctx.req.headers?.['origin'];
+
+      if (typeof options.origin === 'string' || options.origin === undefined) {
+        ctx.res.headers['access-control-allow-origin'] = options.origin ?? '*';
+      } else if (Array.isArray(options.origin)) {
+        ctx.res.headers['vary'] = 'Origin';
+        if (reqOrigin && options.origin.includes(reqOrigin)) {
+          ctx.res.headers['access-control-allow-origin'] = reqOrigin;
+        }
+      } else if (typeof options.origin === 'function') {
+        ctx.res.headers['vary'] = 'Origin';
+        if (reqOrigin && options.origin(reqOrigin)) {
+          ctx.res.headers['access-control-allow-origin'] = reqOrigin;
+        }
+      }
+
       ctx.res.headers['access-control-allow-methods'] = allowMethods;
+      ctx.res.headers['access-control-allow-headers'] = allowHeaders;
+      if (options.credentials) {
+        ctx.res.headers['access-control-allow-credentials'] = 'true';
+      }
+      if (options.maxAge !== undefined) {
+        ctx.res.headers['access-control-max-age'] = String(Math.max(0, Math.floor(options.maxAge)));
+      }
+
       if (ctx.req.method === 'OPTIONS') {
         ctx.res.status = 204;
         return;
@@ -163,35 +209,55 @@ export function cors(options: { origin?: string; methods?: string[] } = {}): Nam
   };
 }
 
-export function rateLimit(options: { windowMs: number; max: number }): NamedMiddleware {
+export interface RateLimitOptions {
+  windowMs: number;
+  max: number;
+  maxEntries?: number;
+  keyGenerator?: (ctx: MiddlewareContext) => string;
+}
+
+export function rateLimit(options: RateLimitOptions): NamedMiddleware {
   const buckets = new Map<string, { count: number; resetAt: number }>();
+  const maxEntries = options.maxEntries ?? 10_000;
 
   return {
     name: 'rateLimit',
     handler: async (ctx, next) => {
-      const key = ctx.req.ip ?? '127.0.0.1';
+      const key = options.keyGenerator ? options.keyGenerator(ctx) : (ctx.req.ip ?? '127.0.0.1');
       const now = Date.now();
       const existing = buckets.get(key);
+      ctx.res.headers['x-ratelimit-limit'] = String(options.max);
 
       if (!existing || now >= existing.resetAt) {
+        if (!existing && buckets.size >= maxEntries) {
+          for (const [k, entry] of buckets.entries()) {
+            if (now >= entry.resetAt) buckets.delete(k);
+          }
+          if (buckets.size >= maxEntries) {
+            const oldest = buckets.keys().next().value;
+            if (oldest !== undefined) buckets.delete(oldest);
+          }
+        }
         buckets.set(key, { count: 1, resetAt: now + options.windowMs });
-        ctx.res.headers['x-ratelimit-remaining'] = String(options.max - 1);
+        ctx.res.headers['x-ratelimit-remaining'] = String(Math.max(0, options.max - 1));
         await next();
         return;
       }
 
       if (existing.count >= options.max) {
+        const retryAfterMs = Math.max(0, existing.resetAt - now);
         ctx.res.status = 429;
         ctx.res.headers['x-ratelimit-remaining'] = '0';
+        ctx.res.headers['retry-after'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)));
         ctx.res.body = {
           error: 'Too many requests',
-          retryAfterMs: Math.max(0, existing.resetAt - now),
+          retryAfterMs,
         };
         return;
       }
 
       existing.count += 1;
-      ctx.res.headers['x-ratelimit-remaining'] = String(options.max - existing.count);
+      ctx.res.headers['x-ratelimit-remaining'] = String(Math.max(0, options.max - existing.count));
       await next();
     },
   };

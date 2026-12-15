@@ -11,6 +11,7 @@ interface OverviewViewProps {
 const CAPABILITIES: Array<{
   num: string;
   moduleId: ModuleId;
+  targetSection?: AppSection;
   title: string;
   summary: string;
   detail: string;
@@ -160,6 +161,57 @@ const CAPABILITIES: Array<{
     detail: 'Generates ready-to-run TypeScript CRUD modules wired directly into the offline starter archive.',
     span: 'lg:col-span-1',
   },
+  {
+    num: '19',
+    moduleId: 'vwf-runtime',
+    targetSection: 'studio',
+    title: 'AI Agents, Workflows & HITL Gates',
+    summary: 'Zero-dep LLM agents, tool schemas, multi-agent pipelines, and approvals.',
+    detail: 'Orchestrates OpenAI, Anthropic, Gemini, and Ollama models with human-in-the-loop pause/resume checkpoints.',
+    span: 'lg:col-span-2',
+  },
+  {
+    num: '20',
+    moduleId: 'vwf-runtime',
+    targetSection: 'studio',
+    title: 'AI Memory, MCP/A2A & Evaluations',
+    summary: 'Hybrid RAG memory, MCP JSON-RPC, Agent-to-Agent cards, and replay evals.',
+    detail: 'Protects agent turns with PII/injection guardrails, W3C spans, offline trace replay, and trajectory scoring.',
+    span: 'lg:col-span-1',
+  },
+  {
+    num: '21',
+    moduleId: 'tenancy-cloud',
+    title: 'Multi-Tenancy & S3/GCS Cloud Artifacts',
+    summary: 'Header/subdomain/path tenant isolation, quotas, and AWS SigV4 / GCS adapters.',
+    detail: 'Scopes SQL queries, caches, and object keys per tenant while signing AWS S3, R2, and GCS requests via Web Crypto.',
+    span: 'lg:col-span-2',
+  },
+  {
+    num: '22',
+    moduleId: 'codegen',
+    targetSection: 'cli',
+    title: 'Edge & Cloud Platform CLI Deployers',
+    summary: 'Compiles Cloudflare Workers, Vercel Edge, Deno Deploy, Fly.io & Docker bundles.',
+    detail: 'Emits ready-to-deploy wrangler.toml, vercel.json, deno.json, fly.toml, and non-root Alpine Dockerfiles.',
+    span: 'lg:col-span-1',
+  },
+  {
+    num: '23',
+    moduleId: 'graphql-rsc',
+    title: 'GraphQL API Engine & DataLoader',
+    summary: 'Zero-dep GraphQL lexer/parser, SDL compiler, depth guards & N+1 batching.',
+    detail: 'Executes GraphQL queries, mutations, fragments, and __schema introspection with Web Fetch portability.',
+    span: 'lg:col-span-2',
+  },
+  {
+    num: '24',
+    moduleId: 'graphql-rsc',
+    title: 'React Server Components (Flight Wire)',
+    summary: 'Chunked text/x-component streaming, Suspense boundaries & Server Actions.',
+    detail: 'Streams async Server Components and Client Module References via ReadableStream to <ValdevraRscOutlet />.',
+    span: 'lg:col-span-1',
+  },
 ];
 
 export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
@@ -274,21 +326,21 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
         className="mt-12 grid grid-cols-1 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900"
       >
         <div className="p-6">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Core Subsystems</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Workspace Packages</p>
           <p className="mt-2 font-display text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-            20 Pro Modules
+            11 Packages
           </p>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-            Unified Node.js, Edge &amp; Browser core
+            0 external runtime dependencies
           </p>
         </div>
         <div className="p-6">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Live Infrastructure</p>
           <p className="mt-2 font-display text-2xl font-semibold text-slate-900 tabular-nums dark:text-slate-50">
-            SSR + WS
+            SSR + WS + AI
           </p>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-            Real Express &amp; WebSocket pub-sub
+            Express, Pub-Sub, MCP &amp; A2A
           </p>
         </div>
         <div className="p-6">
@@ -306,7 +358,7 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
             OpenAPI + ZIP
           </p>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-            Auto-generated SDK &amp; full-stack kit
+            Typed SDK &amp; AI starter kit
           </p>
         </div>
       </section>
@@ -334,9 +386,11 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
         <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
           {CAPABILITIES.map((cap) => (
             <button
-              key={cap.moduleId}
+              key={cap.num}
               type="button"
-              onClick={() => onOpenModule(cap.moduleId)}
+              onClick={() =>
+                cap.targetSection ? onNavigate(cap.targetSection) : onOpenModule(cap.moduleId)
+              }
               className={`group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 text-left transition-colors duration-150 hover:border-blue-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-blue-500 ${cap.span}`}
             >
               <div>

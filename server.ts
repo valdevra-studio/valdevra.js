@@ -6,35 +6,61 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import {
   attachGracefulShutdown,
   compileAppRoutes,
+  createAuditLog,
+  createCapabilityRegistry,
   createContainer,
+  createDataLoader,
+  createDeploymentPlan,
+  createEnvSecretProvider,
   createEventBus,
   createJobQueue,
   createLogger,
   createMetricsRegistry,
   createScheduler,
+  createSecretManager,
+  createTenantRegistry,
   createToken,
   createTracer,
   createValdevraApp,
+  defineCapability,
+  defineClientReference,
+  defineConfig,
   defineEndpoint,
   defineEnv,
   defineExtensionPoint,
+  defineGraphqlSchema,
   definePage,
+  defineServerAction,
   escapeHtml,
+  executeGraphql,
   generateOpenApiSpec,
   generateTypeScriptClient,
+  graphqlMutation,
+  graphqlQuery,
   mountEndpoints,
+  renderRscFlightStream,
   renderStreamingSsr,
+  resolveTenantFromRequest,
+  rscElement,
+  rscSuspense,
   runBuiltInFrameworkTests,
   runUniversalCoreAudit,
+  ValdevraCapabilityError,
+  ValdevraHttpError,
+  ValdevraTenantError,
   VALDEVRA_RELEASE,
   v,
   type ChannelEventRecord,
   type ChannelMember,
+  type DataLoader,
+  type DeployPlatform,
   type OutboundWsMessage,
+  type TenantRecord,
   JoinMessageSchema,
   LeaveMessageSchema,
   PublishMessageSchema,
 } from './src/valdevra/index.ts';
+import { createServerAiPlatform } from './src/valdevra/aiServerRuntime.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
@@ -95,6 +121,15 @@ vwfApp
   .registerCapability('runtime:vwf-kernel', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerCapability('observability:w3c-tracing', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerCapability('observability:prometheus', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('ai:agents-runtime', { version: VALDEVRA_RELEASE, provider: '@valdevra/ai-agents' })
+  .registerCapability('ai:mcp-server', { version: VALDEVRA_RELEASE, provider: '@valdevra/ai-protocols' })
+  .registerCapability('ai:a2a-protocol', { version: VALDEVRA_RELEASE, provider: '@valdevra/ai-protocols' })
+  .registerCapability('ai:guardrails-evals', { version: VALDEVRA_RELEASE, provider: '@valdevra/ai-evals' })
+  .registerCapability('tenancy:multi-tenant-engine', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
+  .registerCapability('artifacts:cloud-s3-gcs', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
+  .registerCapability('deploy:edge-platforms', { version: VALDEVRA_RELEASE, provider: '@valdevra/cli' })
+  .registerCapability('graphql:api-engine', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
+  .registerCapability('react:rsc-flight', { version: VALDEVRA_RELEASE, provider: '@valdevra/react' })
   .registerHealthCheck('kernel-lifecycle', () => ({
     ok: vwfApp.getPhase() === 'ready',
     detail: `phase=${vwfApp.getPhase()}`,
@@ -123,6 +158,136 @@ vwfApp
     },
   });
 await vwfApp.start();
+
+const serverAuditLog = createAuditLog({ maxEvents: 120 });
+const serverSecrets = createSecretManager({
+  providers: [createEnvSecretProvider()],
+  auditLog: serverAuditLog,
+});
+const serverCapabilities = createCapabilityRegistry({
+  auditLog: serverAuditLog,
+  maxConcurrentTotal: 32,
+});
+
+const serverTenants = createTenantRegistry([
+  {
+    id: 'tnt_acme_cloud',
+    slug: 'acme-cloud',
+    name: 'Acme Cloud Systems',
+    plan: 'enterprise',
+    isolationMode: 'shared-row',
+    allowedRegions: ['eu-west', 'us-east'],
+    quotas: { maxRequestsPerMinute: 1200, maxStorageBytes: 100 * 1024 * 1024, maxMembers: 100 },
+  },
+  {
+    id: 'tnt_northstar_edge',
+    slug: 'northstar-edge',
+    name: 'Northstar Edge Labs',
+    plan: 'pro',
+    isolationMode: 'schema-prefix',
+    allowedRegions: ['eu-west'],
+    quotas: { maxRequestsPerMinute: 600, maxStorageBytes: 50 * 1024 * 1024, maxMembers: 25 },
+  },
+]);
+
+serverAuditLog.record({
+  category: 'runtime',
+  action: 'kernel:boot',
+  outcome: 'allowed',
+  actorId: 'system',
+  resource: vwfApp.config.appName,
+  detail: `Valdevra.js Pro v${VALDEVRA_RELEASE} kernel ready`,
+});
+
+serverCapabilities.register(
+  defineCapability({
+    id: 'runtime:health-check',
+    namespace: 'runtime',
+    version: VALDEVRA_RELEASE,
+    description: 'Evaluate live Valdevra kernel and subsystem health checks',
+    requiredPermissions: ['runtime:read'],
+    inputSchema: v.object({ includeChecks: v.boolean().default(true) }),
+    outputSchema: v.object({
+      healthy: v.boolean(),
+      status: v.string(),
+      phase: v.string(),
+      checkedAt: v.string(),
+      checksCount: v.number(),
+    }),
+    timeoutMs: 3000,
+    execute: async (input, ctx) => {
+      ctx.reportProgress(35, 'Probing kernel health checks');
+      const health = await vwfApp.checkHealth();
+      ctx.reportProgress(100, `Health ${health.status}`);
+      return {
+        healthy: health.healthy,
+        status: health.status,
+        phase: health.phase,
+        checkedAt: health.timestamp,
+        checksCount: input.includeChecks ? Object.keys(health.checks).length : 0,
+      };
+    },
+  })
+);
+
+serverCapabilities.register(
+  defineCapability({
+    id: 'runtime:audit-snapshot',
+    namespace: 'runtime',
+    version: VALDEVRA_RELEASE,
+    description: 'Verify tamper-evident audit hash chain and summarize recent events',
+    requiredPermissions: ['audit:read'],
+    inputSchema: v.object({ limit: v.number().int().min(1).max(100).default(20) }),
+    outputSchema: v.object({
+      valid: v.boolean(),
+      checkedCount: v.number(),
+      recentCount: v.number(),
+    }),
+    timeoutMs: 2000,
+    execute: async (input, ctx) => {
+      ctx.reportProgress(50, 'Verifying audit chain integrity');
+      const integrity = serverAuditLog.verifyIntegrity();
+      const recent = serverAuditLog.query({ limit: input.limit });
+      ctx.reportProgress(100, 'Audit snapshot verified');
+      return {
+        valid: integrity.valid,
+        checkedCount: integrity.checkedCount,
+        recentCount: recent.length,
+      };
+    },
+  })
+);
+
+serverCapabilities.register(
+  defineCapability({
+    id: 'openapi:build-summary',
+    namespace: 'openapi',
+    version: VALDEVRA_RELEASE,
+    description: 'Compile OpenAPI 3.1 route inventory and schema count',
+    requiredPermissions: ['runtime:read'],
+    inputSchema: v.object({ title: v.string().default('Valdevra.js Pro Full-Stack API') }),
+    outputSchema: v.object({
+      title: v.string(),
+      endpointsCount: v.number(),
+      pathsCount: v.number(),
+    }),
+    timeoutMs: 2000,
+    execute: async (input, ctx) => {
+      ctx.reportProgress(50, 'Compiling OpenAPI route inventory');
+      const spec = generateOpenApiSpec({
+        title: input.title,
+        version: VALDEVRA_RELEASE,
+        endpoints,
+      });
+      ctx.reportProgress(100, 'OpenAPI summary ready');
+      return {
+        title: input.title,
+        endpointsCount: endpoints.length,
+        pathsCount: Object.keys(spec.paths).length,
+      };
+    },
+  })
+);
 
 const container = createContainer()
   .registerValue(RegistryMetaToken, {
@@ -199,6 +364,25 @@ interface RoomState {
 const rooms = new Map<string, RoomState>();
 const socketMeta = new Map<WebSocket, { clientId: string; room: string }>();
 
+const serverAi = createServerAiPlatform({
+  release: VALDEVRA_RELEASE,
+  auditLog: serverAuditLog,
+  capabilities: serverCapabilities,
+  getProjects: () => provisionedProjects,
+  getHealthSummary: async () => {
+    const telemetry = container.resolve(TelemetryToken);
+    const health = await vwfApp.checkHealth();
+    return {
+      ok: health.healthy,
+      status: health.status,
+      uptimeSec: telemetry.getUptimeSec(),
+      requestsServed: telemetry.getRequestCount(),
+      wsClients: socketMeta.size,
+    };
+  },
+});
+await serverAi.seed();
+
 const endpoints = [
   defineEndpoint({
     id: 'getHealth',
@@ -254,6 +438,13 @@ const endpoints = [
       };
       provisionedProjects.unshift(created);
       if (provisionedProjects.length > 25) provisionedProjects.pop();
+      serverAuditLog.record({
+        category: 'runtime',
+        action: 'project:register',
+        outcome: 'allowed',
+        resource: created.id,
+        detail: `${created.name} (${created.target}/${created.region})`,
+      });
       serverJobQueue.enqueue('warm-edge-cache', { id: created.id, name: created.name });
       void serverEventBus.emit('project:registered', {
         id: created.id,
@@ -303,6 +494,13 @@ const endpoints = [
     }),
     handler: async () => {
       const report = await runUniversalCoreAudit('node');
+      serverAuditLog.record({
+        category: 'runtime',
+        action: 'audit:universal',
+        outcome: report.failed === 0 ? 'allowed' : 'error',
+        resource: 'universal-pro-audit',
+        metadata: { passed: report.passed, failed: report.failed },
+      });
       return {
         ...report,
         nodeVersion: process.version,
@@ -316,6 +514,253 @@ const endpoints = [
           metrics: serverMetrics.snapshot(),
         },
       };
+    },
+  }),
+  defineEndpoint({
+    id: 'invokeCapability',
+    method: 'POST',
+    path: '/api/valdevra/capabilities/invoke',
+    summary: 'Invoke a registered typed capability with schema validation and permission boundaries',
+    tags: ['Runtime'],
+    requestSchema: v.object({
+      id: v.string().trim().min(1),
+      input: v.unknown().optional(),
+      permissions: v.array(v.string()).optional(),
+    }),
+    responseSchema: v.object({
+      invocationId: v.string(),
+      capabilityId: v.string(),
+      durationMs: v.number(),
+      output: v.unknown(),
+      progressEvents: v.array(v.unknown()),
+    }),
+    handler: async ({ body }) => {
+      try {
+        return await serverCapabilities.invoke(body.id, body.input ?? {}, {
+          actorId: 'studio-inspector',
+          grantedPermissions: body.permissions ?? ['runtime:read', 'audit:read'],
+        });
+      } catch (err) {
+        if (err instanceof ValdevraCapabilityError) {
+          const status =
+            err.code === 'CAPABILITY_NOT_FOUND'
+              ? 404
+              : err.code === 'PERMISSION_DENIED'
+              ? 403
+              : err.code === 'QUOTA_EXCEEDED'
+              ? 429
+              : err.code === 'INVALID_INPUT' || err.code === 'INVALID_OUTPUT'
+              ? 400
+              : 500;
+          throw new ValdevraHttpError(status, err.message, { code: err.code, expose: true });
+        }
+        throw err;
+      }
+    },
+  }),
+  defineEndpoint({
+    id: 'getAiStatus',
+    method: 'GET',
+    path: '/api/valdevra/ai/status',
+    summary: 'Inspect server AI coordinator agents, MCP tools, A2A agent card, memory, and traces',
+    tags: ['AI Platform'],
+    responseSchema: v.object({
+      release: v.string(),
+      agents: v.array(v.unknown()),
+      tools: v.array(v.string()),
+      mcpTools: v.array(v.unknown()),
+      a2aAgentCard: v.unknown(),
+      memoryEntries: v.number(),
+      tracesRecorded: v.number(),
+      guardrails: v.array(v.string()),
+    }),
+    handler: async () => serverAi.getStatus(),
+  }),
+  defineEndpoint({
+    id: 'runServerAiTurn',
+    method: 'POST',
+    path: '/api/valdevra/ai/run',
+    summary: 'Execute a live AI agent turn with guardrails, tool execution, memory, and HITL gating',
+    tags: ['AI Platform'],
+    requestSchema: v.object({
+      message: v.string().trim().min(1).max(2000),
+      userId: v.string().trim().min(1).max(80).optional(),
+      sessionId: v.string().trim().min(1).max(120).optional(),
+    }),
+    responseSchema: v.object({
+      appName: v.string(),
+      userId: v.string(),
+      sessionId: v.string(),
+      invocationId: v.string(),
+      events: v.array(v.unknown()),
+      finalText: v.string(),
+      pendingApprovals: v.array(v.unknown()),
+      usage: v.unknown(),
+      state: v.record(v.unknown()),
+    }),
+    handler: async ({ body }) =>
+      serverAi.runTurn({
+        message: body.message,
+        userId: body.userId,
+        sessionId: body.sessionId,
+      }),
+  }),
+  defineEndpoint({
+    id: 'approveServerAiTool',
+    method: 'POST',
+    path: '/api/valdevra/ai/approve',
+    summary: 'Resume a pending server AI Human-in-the-Loop approval gate',
+    tags: ['AI Platform'],
+    requestSchema: v.object({
+      sessionId: v.string().trim().min(1),
+      ticketId: v.string().trim().min(1),
+      approved: v.boolean(),
+      userId: v.string().trim().min(1).optional(),
+      reviewerId: v.string().trim().min(1).optional(),
+      note: v.string().max(400).optional(),
+    }),
+    responseSchema: v.object({
+      appName: v.string(),
+      userId: v.string(),
+      sessionId: v.string(),
+      invocationId: v.string(),
+      events: v.array(v.unknown()),
+      finalText: v.string(),
+      pendingApprovals: v.array(v.unknown()),
+      usage: v.unknown(),
+      state: v.record(v.unknown()),
+    }),
+    handler: async ({ body }) =>
+      serverAi.approveTurn({
+        sessionId: body.sessionId,
+        ticketId: body.ticketId,
+        approved: body.approved,
+        userId: body.userId,
+        reviewerId: body.reviewerId,
+        note: body.note,
+      }),
+  }),
+  defineEndpoint({
+    id: 'listTenants',
+    method: 'GET',
+    path: '/api/valdevra/tenants',
+    summary: 'List registered multi-tenant workspaces and quota utilization',
+    tags: ['Multi-Tenancy'],
+    responseSchema: v.object({
+      tenants: v.array(v.unknown()),
+      total: v.number(),
+    }),
+    handler: () => {
+      const list = serverTenants.listTenants().map((t) => ({
+        ...t,
+        usage: serverTenants.getUsage(t.id),
+      }));
+      return { tenants: list, total: list.length };
+    },
+  }),
+  defineEndpoint({
+    id: 'registerOrResolveTenant',
+    method: 'POST',
+    path: '/api/valdevra/tenants',
+    summary: 'Register a tenant workspace, toggle isolation status, or test request resolution',
+    tags: ['Multi-Tenancy'],
+    requestSchema: v.object({
+      action: v.enum(['register', 'resolve', 'suspend', 'activate']).default('register'),
+      slug: v.string().trim().min(2).max(64).optional(),
+      name: v.string().trim().min(2).max(80).optional(),
+      plan: v.enum(['free', 'pro', 'enterprise']).optional(),
+      isolationMode: v.enum(['shared-row', 'schema-prefix', 'isolated-store']).optional(),
+      headerTenant: v.string().optional(),
+      requestPath: v.string().optional(),
+      host: v.string().optional(),
+    }),
+    responseSchema: v.object({
+      ok: v.boolean(),
+      tenant: v.unknown().optional(),
+      resolution: v.unknown().optional(),
+      tenants: v.array(v.unknown()).optional(),
+    }),
+    handler: ({ body }) => {
+      try {
+        if (body.action === 'suspend' && body.slug) {
+          const tenant = serverTenants.suspendTenant(body.slug);
+          return { ok: true, tenant, resolution: undefined, tenants: serverTenants.listTenants() };
+        }
+        if (body.action === 'activate' && body.slug) {
+          const tenant = serverTenants.activateTenant(body.slug);
+          return { ok: true, tenant, resolution: undefined, tenants: serverTenants.listTenants() };
+        }
+        if (body.action === 'resolve') {
+          const resolution = resolveTenantFromRequest(
+            {
+              path: body.requestPath ?? '/',
+              headers: {
+                ...(body.headerTenant ? { 'x-tenant-id': body.headerTenant } : {}),
+                ...(body.host ? { host: body.host } : {}),
+              },
+            },
+            { registry: serverTenants, baseDomain: 'valdevra.dev' }
+          );
+          if (!resolution) {
+            throw new ValdevraTenantError('TENANT_REQUIRED', 'No tenant matched header, subdomain, or path', 400);
+          }
+          return { ok: true, tenant: undefined, resolution, tenants: undefined };
+        }
+        const slug = body.slug || 'demo-tenant';
+        const tenant = serverTenants.registerTenant({
+          slug,
+          name: body.name || slug,
+          plan: body.plan ?? 'pro',
+          isolationMode: body.isolationMode ?? 'shared-row',
+        });
+        serverAuditLog.record({
+          category: 'permission',
+          action: 'tenant:register',
+          outcome: 'allowed',
+          resource: tenant.id,
+          metadata: { slug: tenant.slug, isolationMode: tenant.isolationMode },
+        });
+        return { ok: true, tenant, resolution: undefined, tenants: serverTenants.listTenants() };
+      } catch (err) {
+        if (err instanceof ValdevraTenantError) {
+          throw new ValdevraHttpError(err.statusCode, err.message, { code: err.code, expose: true });
+        }
+        throw err;
+      }
+    },
+  }),
+  defineEndpoint({
+    id: 'previewDeployBundle',
+    method: 'POST',
+    path: '/api/valdevra/deploy/preview',
+    summary: 'Compile production Edge or Node deployment manifests (Cloudflare, Vercel, Deno, Fly, Docker)',
+    tags: ['Deployment'],
+    requestSchema: v.object({
+      platform: v.enum(['cloudflare-workers', 'vercel-edge', 'deno-deploy', 'fly-io', 'docker-node']),
+      appName: v.string().trim().min(2).max(60).default('valdevra-edge-app'),
+      target: v.enum(['edge', 'node', 'static']).default('edge'),
+      port: v.number().int().min(1024).max(65535).default(3000),
+      region: v.string().trim().min(2).max(24).default('iad'),
+    }),
+    responseSchema: v.object({
+      platform: v.string(),
+      appName: v.string(),
+      targetRuntime: v.string(),
+      deployCommand: v.string(),
+      compatibilityChecks: v.array(v.unknown()),
+      files: v.array(v.unknown()),
+    }),
+    handler: ({ body }) => {
+      const cfg = defineConfig({
+        appName: body.appName,
+        target: body.target,
+        port: body.port,
+      });
+      return createDeploymentPlan({
+        platform: body.platform as DeployPlatform,
+        config: cfg,
+        region: body.region,
+      });
     },
   }),
 ];
@@ -467,7 +912,15 @@ async function startServer() {
   });
 
   app.get('/api/valdevra/runtime', (_req, res) => {
-    res.json(vwfApp.diagnose());
+    res.json({
+      ...vwfApp.diagnose(),
+      routes: appCompiler.getManifest(),
+      typedCapabilities: serverCapabilities.list(),
+      auditEvents: serverAuditLog.query({ limit: 40 }).reverse(),
+      auditIntegrity: serverAuditLog.verifyIntegrity(),
+      secretProviders: serverSecrets.listProviders(),
+      diServices: container.inspectGraph(),
+    });
   });
 
   app.get('/api/valdevra/stream-demo', async (_req, res) => {
@@ -499,6 +952,290 @@ async function startServer() {
       res.write(value);
     }
     res.end();
+  });
+
+  // 4b. GraphQL API Engine & DataLoader Endpoint + SDL
+  interface ServerGqlContext {
+    tenantLoader: DataLoader<string, TenantRecord | null>;
+  }
+
+  const serverGraphqlSchema = defineGraphqlSchema<ServerGqlContext>({
+    types: {
+      Tenant: {
+        name: 'Tenant',
+        fields: {
+          id: { type: 'ID!' },
+          slug: { type: 'String!' },
+          name: { type: 'String!' },
+          plan: { type: 'String!' },
+          status: { type: 'String!' },
+        },
+      },
+      Project: {
+        name: 'Project',
+        fields: {
+          id: { type: 'ID!' },
+          name: { type: 'String!' },
+          target: { type: 'String!' },
+          region: { type: 'String!' },
+          createdAt: { type: 'String!' },
+          ownerTenant: {
+            type: 'Tenant',
+            resolve: (project: ProvisionedProject, _args, ctx) => {
+              const slug = project.region === 'us-east' ? 'northstar-edge' : 'acme-cloud';
+              return ctx.tenantLoader.load(slug);
+            },
+          },
+        },
+      },
+      RuntimeStats: {
+        name: 'RuntimeStats',
+        fields: {
+          release: { type: 'String!' },
+          phase: { type: 'String!' },
+          projectsCount: { type: 'Int!' },
+          tenantsCount: { type: 'Int!' },
+        },
+      },
+    },
+    query: {
+      projects: graphqlQuery({
+        type: '[Project!]!',
+        args: { limit: { type: 'Int', defaultValue: 10 } },
+        resolve: (_src, args) => provisionedProjects.slice(0, Number(args.limit ?? 10)),
+      }),
+      project: graphqlQuery({
+        type: 'Project',
+        args: { id: { type: 'ID!' } },
+        resolve: (_src, args) => provisionedProjects.find((p) => p.id === args.id) ?? null,
+      }),
+      tenants: graphqlQuery({
+        type: '[Tenant!]!',
+        resolve: () => serverTenants.listTenants(),
+      }),
+      runtimeStats: graphqlQuery({
+        type: 'RuntimeStats!',
+        resolve: () => ({
+          release: VALDEVRA_RELEASE,
+          phase: vwfApp.getPhase(),
+          projectsCount: provisionedProjects.length,
+          tenantsCount: serverTenants.listTenants().length,
+        }),
+      }),
+    },
+    mutation: {
+      registerProject: graphqlMutation({
+        type: 'Project!',
+        args: {
+          name: { type: 'String!' },
+          target: { type: 'String!' },
+          region: { type: 'String', defaultValue: 'eu-west' },
+        },
+        resolve: (_src, args) => {
+          const project: ProvisionedProject = {
+            id: `prj_${Date.now().toString(36)}`,
+            name: String(args.name),
+            target:
+              args.target === 'node' || args.target === 'static' ? args.target : 'edge',
+            region:
+              args.region === 'us-east' || args.region === 'ap-south' ? args.region : 'eu-west',
+            createdAt: new Date().toISOString(),
+          };
+          provisionedProjects.unshift(project);
+          return project;
+        },
+      }),
+    },
+  });
+
+  app.get('/api/graphql/sdl', (_req, res) => {
+    res.type('text/plain; charset=utf-8').send(serverGraphqlSchema.printSdl());
+  });
+
+  const handleServerGraphql = async (
+    query: string,
+    variableValues?: Record<string, unknown>,
+    operationName?: string
+  ) => {
+    const tenantLoader = createDataLoader<string, TenantRecord | null>(async (slugs) =>
+      slugs.map((slug) => serverTenants.getTenant(slug) ?? null)
+    );
+    const result = await executeGraphql({
+      schema: serverGraphqlSchema,
+      source: query,
+      variableValues,
+      operationName,
+      contextValue: { tenantLoader },
+    });
+    return {
+      ...result,
+      extensions: {
+        ...result.extensions,
+        dataLoader: tenantLoader.getStats(),
+      },
+    };
+  };
+
+  app.get('/api/graphql', async (req, res) => {
+    const query = typeof req.query.query === 'string' ? req.query.query : '';
+    if (!query.trim()) {
+      res.status(400).json({ errors: [{ message: 'Missing GraphQL query parameter' }] });
+      return;
+    }
+    let variables: Record<string, unknown> | undefined;
+    if (typeof req.query.variables === 'string' && req.query.variables.trim()) {
+      try {
+        variables = JSON.parse(req.query.variables) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ errors: [{ message: 'Invalid JSON in variables parameter' }] });
+        return;
+      }
+    }
+    const opName = typeof req.query.operationName === 'string' ? req.query.operationName : undefined;
+    const out = await handleServerGraphql(query, variables, opName);
+    res.status(200).json(out);
+  });
+
+  app.post('/api/graphql', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      query?: unknown;
+      variables?: Record<string, unknown>;
+      operationName?: string;
+    };
+    const query = typeof body.query === 'string' ? body.query : '';
+    if (!query.trim()) {
+      res.status(400).json({ errors: [{ message: 'Missing GraphQL query string' }] });
+      return;
+    }
+    const out = await handleServerGraphql(query, body.variables, body.operationName);
+    res.status(200).json(out);
+  });
+
+  // 4c. React Server Components (Flight Wire Protocol) & Server Actions
+  const ServerMetricBadgeRef = defineClientReference<{ label: string; count: number; status: string }>({
+    id: 'valdevra.client.MetricBadge',
+    name: 'MetricBadge',
+    chunks: ['/assets/rsc-metric-badge.js'],
+  });
+
+  const serverRscActions = new Map([
+    [
+      'acknowledgeCluster',
+      defineServerAction({
+        id: 'acknowledgeCluster',
+        inputSchema: v.object({
+          operator: v.string().trim().min(1).max(60).default('studio-admin'),
+          note: v.string().trim().min(1).max(200),
+        }),
+        handler: (input) => {
+          serverAuditLog.record({
+            category: 'runtime',
+            action: 'rsc:server-action',
+            outcome: 'allowed',
+            actorId: input.operator,
+            detail: input.note,
+          });
+          return {
+            acknowledgedAt: new Date().toISOString(),
+            operator: input.operator,
+            note: input.note,
+            phase: vwfApp.getPhase(),
+          };
+        },
+      }),
+    ],
+  ]);
+
+  app.get('/api/valdevra/rsc/flight', async (_req, res) => {
+    const telemetry = container.resolve(TelemetryToken);
+    const flight = renderRscFlightStream({
+      root: () =>
+        rscElement(
+          'div',
+          { className: 'space-y-3' },
+          rscElement(
+            'div',
+            { className: 'flex items-center justify-between border-b border-slate-200 pb-2' },
+            rscElement('strong', { className: 'text-sm text-slate-900' }, 'RSC Flight Root Shell'),
+            rscElement(
+              'span',
+              { className: 'font-mono text-xs text-slate-500' },
+              `Release ${VALDEVRA_RELEASE}`
+            )
+          ),
+          rscSuspense({
+            fallback: rscElement('p', { className: 'text-xs text-slate-500' }, 'Loading async telemetry island...'),
+            children: rscElement(
+              async () => {
+                await new Promise((r) => setTimeout(r, 8));
+                return rscElement(ServerMetricBadgeRef, {
+                  label: 'Active Edge Runtime',
+                  count: provisionedProjects.length + telemetry.getRequestCount(),
+                  status: vwfApp.getPhase(),
+                });
+              },
+              null
+            ),
+          })
+        ),
+    });
+
+    res.status(200);
+    for (const [k, v] of Object.entries(flight.headers)) {
+      res.setHeader(k, v);
+    }
+    const reader = flight.stream.getReader();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      res.write(value);
+    }
+    res.end();
+  });
+
+  app.post('/api/valdevra/rsc/action', async (req, res) => {
+    const headerAction = req.get('x-valdevra-action');
+    const body = (req.body ?? {}) as { actionId?: string; args?: unknown };
+    const actionId = headerAction || body.actionId || '';
+    const action = serverRscActions.get(actionId);
+    if (!action) {
+      res.status(404).json({ ok: false, error: `Unknown RSC action "${actionId}"` });
+      return;
+    }
+    const parsed = action.inputSchema?.safeParse(body.args ?? {});
+    if (parsed && !parsed.success) {
+      res.status(400).json({ ok: false, error: 'Validation failed', issues: parsed.errors });
+      return;
+    }
+    const result = await action.handler(parsed ? parsed.data : (body.args as never), {});
+    res.status(200).json({ ok: true, actionId, result });
+  });
+
+  app.post('/api/valdevra/ai/mcp', async (req, res) => {
+    const rpcRes = await serverAi.mcpServer.handleJsonRpc(req.body, {
+      actorId: 'studio-mcp-client',
+      grantedPermissions: ['runtime:read'],
+    });
+    if (rpcRes === null) {
+      res.status(204).end();
+      return;
+    }
+    res.json(rpcRes);
+  });
+
+  app.get('/.well-known/agent.json', (req, res) => {
+    const host = req.get('host') || `localhost:${PORT}`;
+    const protocol = req.protocol || 'http';
+    res.json(serverAi.a2aServer.getAgentCard(`${protocol}://${host}`));
+  });
+
+  app.post('/api/valdevra/a2a', async (req, res) => {
+    const rpcRes = await serverAi.a2aServer.handleJsonRpc(req.body, {
+      userId: 'a2a-client',
+      actorId: 'a2a-client',
+      grantedPermissions: ['runtime:read'],
+    });
+    res.json(rpcRes);
   });
 
   app.get('/api/valdevra/manifest', (_req, res) => {

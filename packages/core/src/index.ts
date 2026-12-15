@@ -7,3 +7,4 @@ export * from '../../../src/valdevra/env.ts';
 export * from '../../../src/valdevra/telemetry.ts';
 export * from '../../../src/valdevra/store.ts';
 export * from '../../../src/valdevra/adapters.ts';
+export * from '../../../src/valdevra/governance.ts';

@@ -3,35 +3,77 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createToken } from '../../../src/valdevra/di.ts';
 import { createValdevraApp } from '../../../src/valdevra/runtime.ts';
-import { signal } from '../../../src/valdevra/signals.ts';
+import { computed, signal } from '../../../src/valdevra/signals.ts';
+import { createStore } from '../../../src/valdevra/store.ts';
 import {
+  AiExecutionInspector,
+  consumeRscFlightStream,
+  decodeRscFlightText,
+  readValdevraSsrData,
+  useAiAgentRun,
+  useComputed,
+  useOptionalService,
   useService,
   useSignal,
+  useStore,
   useValdevraApp,
+  useValdevraPhase,
   ValdevraIsland,
   ValdevraProvider,
+  ValdevraRscOutlet,
   VwfErrorBoundary,
   VwfSuspenseBoundary,
 } from './index.tsx';
-import { renderReactElementToSsrDocument } from './server.tsx';
+import {
+  defineClientReference,
+  renderReactElementToSsrDocument,
+  renderRscFlightStream,
+  rscElement,
+  rscSuspense,
+} from './server.tsx';
+import { StudioView } from '../../../src/components/StudioView.tsx';
+import { RuntimeInspectorPanel } from '../../../src/components/RuntimeInspectorPanel.tsx';
+import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorPanel.tsx';
+import { OverviewView } from '../../../src/components/OverviewView.tsx';
+import { CliView } from '../../../src/components/CliView.tsx';
+import {
+  GraphqlRscWorkbench,
+  MultiTenancyCloudWorkbench,
+} from '../../../src/components/ProWorkbenches.tsx';
 
-test('@valdevra/react: Provider, DI service hooks, signal hooks, ErrorBoundary, Island & React SSR', async () => {
+test('@valdevra/react: Provider, DI service hooks, concurrent signal/store hooks, ErrorBoundary, Island & React SSR', async () => {
   const EnvToken = createToken<{ region: string }>('Region');
+  const MissingToken = createToken<string>('Missing');
   const app = createValdevraApp({ config: { appName: 'react-smoke' } });
   app.container.registerValue(EnvToken, { region: 'eu-west-2' });
   await app.start();
 
   const counter = signal(42);
+  const doubled = computed(() => counter.get() * 2);
+  const uiStore = createStore({
+    initialState: { mode: 'pro' },
+    actions: { setMode: (_s, mode: string) => ({ mode }) },
+  });
 
   function DemoPanel() {
     const runtime = useValdevraApp();
+    const phase = useValdevraPhase();
     const env = useService(EnvToken);
+    const missing = useOptionalService(MissingToken);
     const [count] = useSignal(counter);
+    const doubleVal = useComputed(doubled);
+    const storeState = useStore(uiStore);
+    const aiHook = useAiAgentRun(null);
+    assert.equal(aiHook.status, 'idle');
     return (
-      <ValdevraIsland name="StatusCard" props={{ count, region: env.region }}>
+      <ValdevraIsland name="StatusCard" props={{ count, doubleVal, region: env.region }}>
         <span>{runtime.config.appName}</span>
+        <span>{phase}</span>
         <strong>{env.region}</strong>
+        <span>{missing ?? 'none'}</span>
         <em>{count}</em>
+        <b>{doubleVal}</b>
+        <u>{storeState.mode}</u>
       </ValdevraIsland>
     );
   }
@@ -48,8 +90,13 @@ test('@valdevra/react: Provider, DI service hooks, signal hooks, ErrorBoundary, 
 
   assert.ok(markup.includes('data-valdevra-island="StatusCard"'));
   assert.ok(markup.includes('react-smoke'));
+  assert.ok(markup.includes('ready'));
   assert.ok(markup.includes('eu-west-2'));
+  assert.ok(markup.includes('none'));
   assert.ok(markup.includes('42'));
+  assert.ok(markup.includes('84'));
+  assert.ok(markup.includes('pro'));
+  assert.equal(readValdevraSsrData(), null);
 
   const ssrHtml = renderReactElementToSsrDocument({
     element: (
@@ -65,3 +112,140 @@ test('@valdevra/react: Provider, DI service hooks, signal hooks, ErrorBoundary, 
 
   await app.stop();
 });
+
+test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution inspector cleanly', () => {
+  const studioHtml = renderToStaticMarkup(
+    <StudioView isDark={false} onToggleTheme={() => {}} />
+  );
+  assert.ok(studioHtml.includes('role="tablist"'));
+  assert.ok(studioHtml.includes('Output &amp; Logs'));
+  assert.ok(studioHtml.includes('Live App'));
+  assert.ok(studioHtml.includes('>Runtime<'));
+  assert.ok(studioHtml.includes('>AI Agents<'));
+
+  const panelHtml = renderToStaticMarkup(<RuntimeInspectorPanel />);
+  assert.ok(panelHtml.includes('Filter runtime registry items'));
+  assert.ok(panelHtml.includes('Run Probe'));
+  assert.ok(panelHtml.includes('Modules &amp; Plugins'));
+  assert.ok(panelHtml.includes('Loading runtime snapshot'));
+
+  const aiPanelHtml = renderToStaticMarkup(<AiAgentInspectorPanel />);
+  assert.ok(aiPanelHtml.includes('Tool + HITL Gate'));
+  assert.ok(aiPanelHtml.includes('Multi-Agent Pipeline'));
+  assert.ok(aiPanelHtml.includes('Local Sandbox'));
+  assert.ok(aiPanelHtml.includes('Live Node Server'));
+  assert.ok(aiPanelHtml.includes('Run Agent Turn'));
+  assert.ok(aiPanelHtml.includes('valdevra generate tool'));
+
+  const overviewHtml = renderToStaticMarkup(
+    <OverviewView onNavigate={() => {}} onOpenModule={() => {}} />
+  );
+  assert.ok(overviewHtml.includes('11 Packages'));
+  assert.ok(overviewHtml.includes('AI Agents, Workflows &amp; HITL Gates'));
+  assert.ok(overviewHtml.includes('Multi-Tenancy &amp; S3/GCS Cloud Artifacts'));
+  assert.ok(overviewHtml.includes('Edge &amp; Cloud Platform CLI Deployers'));
+  assert.ok(overviewHtml.includes('GraphQL API Engine &amp; DataLoader'));
+  assert.ok(overviewHtml.includes('React Server Components (Flight Wire)'));
+
+  const cliHtml = renderToStaticMarkup(<CliView />);
+  assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
+  assert.ok(cliHtml.includes('ops-coordinator.agent.ts'));
+  assert.ok(cliHtml.includes('wrangler.toml'));
+
+  const tenancyHtml = renderToStaticMarkup(<MultiTenancyCloudWorkbench />);
+  assert.ok(tenancyHtml.includes('Multi-Tenancy, Cloud Storage (S3 / GCS) &amp; Edge Deployers'));
+  assert.ok(tenancyHtml.includes('Run Isolation Probe'));
+  assert.ok(tenancyHtml.includes('wrangler.toml'));
+
+  const gqlRscHtml = renderToStaticMarkup(<GraphqlRscWorkbench />);
+  assert.ok(gqlRscHtml.includes('GraphQL API Engine'));
+  assert.ok(gqlRscHtml.includes('RSC Flight Wire'));
+  assert.ok(gqlRscHtml.includes('Execute GraphQL'));
+
+  const inspectorHtml = renderToStaticMarkup(
+    <AiExecutionInspector
+      status="approval_required"
+      events={[
+        {
+          id: 'ev_1',
+          timestamp: '2026-01-01T00:00:00Z',
+          author: 'billing-triage',
+          kind: 'approval_required',
+        },
+      ]}
+      pendingApproval={{
+        ticketId: 't_1',
+        toolName: 'issue_refund',
+        args: { invoiceId: 'INV-409', amount: 49 },
+      }}
+      usage={{ inputTokens: 120, outputTokens: 28, totalTokens: 148, estimatedCostUsd: 0.00018 }}
+      onApprove={() => {}}
+    />
+  );
+  assert.ok(inspectorHtml.includes('data-valdevra-ai-inspector="true"'));
+  assert.ok(inspectorHtml.includes('Approve Tool'));
+  assert.ok(inspectorHtml.includes('issue_refund'));
+  assert.ok(inspectorHtml.includes('148 tokens'));
+});
+
+test('@valdevra/react Phase 12: RSC Flight Wire decoder, ReadableStream consumer & <ValdevraRscOutlet />', async () => {
+  const MetricBadgeRef = defineClientReference<{ label: string; region: string }>({
+    id: 'valdevra.client.MetricBadge',
+    name: 'MetricBadge',
+  });
+
+  function MetricBadge({ label, region }: { label: string; region: string }) {
+    return (
+      <div data-client-badge="true">
+        <strong>{label}</strong>
+        <span>{region}</span>
+      </div>
+    );
+  }
+
+  const flight = renderRscFlightStream({
+    root: rscElement(
+      'main',
+      { className: 'rsc-main' },
+      rscElement('h2', null, 'Edge Overview'),
+      rscSuspense({
+        fallback: rscElement('p', null, 'Pending...'),
+        children: rscElement(
+          async () => {
+            await new Promise((r) => setTimeout(r, 8));
+            return rscElement(MetricBadgeRef, { label: 'Active Cluster', region: 'eu-west-2' });
+          },
+          null
+        ),
+      }),
+      rscElement(
+        () => {
+          throw new Error('hidden error');
+        },
+        null
+      )
+    ),
+  });
+
+  const decodedStream = await consumeRscFlightStream(flight.stream);
+  assert.ok(decodedStream.frames.length >= 4);
+
+  const reconstructedHtml = renderToStaticMarkup(
+    <ValdevraRscOutlet
+      payload={decodedStream}
+      clientRegistry={{ 'valdevra.client.MetricBadge': MetricBadge }}
+    />
+  );
+  assert.ok(reconstructedHtml.includes('Edge Overview'));
+  assert.ok(reconstructedHtml.includes('data-client-badge="true"'));
+  assert.ok(reconstructedHtml.includes('Active Cluster'));
+  assert.ok(reconstructedHtml.includes('eu-west-2'));
+  assert.ok(reconstructedHtml.includes('data-rsc-error="true"'));
+  assert.ok(reconstructedHtml.includes('Server component render error'));
+
+  const textPayload = decodeRscFlightText(
+    decodedStream.frames.map((f) => f.raw).join('\n')
+  );
+  assert.equal(textPayload.frames.length, decodedStream.frames.length);
+});
+

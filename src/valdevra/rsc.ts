@@ -1,0 +1,427 @@
+import type { Schema } from './validator.ts';
+
+// ---------------------------------------------------------------------------
+// Valdevra React Server Components (Flight Wire Protocol v1 — Zero-Dep Edge)
+// ---------------------------------------------------------------------------
+
+export const VALDEVRA_RSC_CLIENT_REF = 'valdevra.client.reference';
+export const VALDEVRA_RSC_SUSPENSE = 'valdevra.suspense';
+
+export interface ClientComponentReference<TProps = Record<string, unknown>> {
+  $$typeof: typeof VALDEVRA_RSC_CLIENT_REF;
+  id: string;
+  name: string;
+  chunks: string[];
+  /** Optional phantom type marker */
+  readonly _props?: TProps;
+}
+
+export type ServerComponentFn<TProps = Record<string, unknown>, TContext = Record<string, unknown>> = (
+  props: TProps,
+  context: TContext
+) => RscNode | Promise<RscNode>;
+
+export interface RscElementNode {
+  $$typeof: 'valdevra.rsc.element';
+  type: string | ClientComponentReference<any> | ServerComponentFn<any, any>;
+  key?: string | null;
+  props: Record<string, unknown>;
+}
+
+export type RscPrimitive = string | number | boolean | null | undefined;
+export type RscNode =
+  | RscPrimitive
+  | RscElementNode
+  | Promise<RscNode>
+  | RscNode[];
+
+export interface FlightFrameTrace {
+  chunkId: number;
+  tag: 'M' | 'S' | 'J' | 'E';
+  bytes: number;
+  elapsedMs: number;
+  line: string;
+}
+
+export interface RscRenderStreamResult {
+  stream: ReadableStream<Uint8Array>;
+  headers: Record<string, string>;
+  getFrameTraces(): FlightFrameTrace[];
+  collectText(): Promise<string>;
+}
+
+export function defineClientReference<TProps = Record<string, unknown>>(options: {
+  id: string;
+  name: string;
+  chunks?: string[];
+}): ClientComponentReference<TProps> {
+  return {
+    $$typeof: VALDEVRA_RSC_CLIENT_REF,
+    id: options.id,
+    name: options.name,
+    chunks: options.chunks ?? [`client/${options.id}.js`],
+  };
+}
+
+export function rscElement<TProps extends Record<string, unknown> = Record<string, unknown>>(
+  type: string | ClientComponentReference<TProps> | ServerComponentFn<TProps, any>,
+  props?: (TProps & { key?: string | null }) | null,
+  ...children: RscNode[]
+): RscElementNode {
+  const { key = null, ...rest } = (props ?? {}) as Record<string, unknown> & { key?: string | null };
+  const mergedProps: Record<string, unknown> = { ...rest };
+  if (children.length === 1) {
+    mergedProps.children = children[0];
+  } else if (children.length > 1) {
+    mergedProps.children = children;
+  }
+  return {
+    $$typeof: 'valdevra.rsc.element',
+    type,
+    key: key ?? null,
+    props: mergedProps,
+  };
+}
+
+export function rscSuspense(options: {
+  fallback: RscNode;
+  children: RscNode;
+  key?: string | null;
+}): RscElementNode {
+  return rscElement(
+    VALDEVRA_RSC_SUSPENSE,
+    { key: options.key ?? null, fallback: options.fallback },
+    options.children
+  );
+}
+
+function isPromiseLike(value: unknown): value is Promise<unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function isRscElement(value: unknown): value is RscElementNode {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { $$typeof?: unknown }).$$typeof === 'valdevra.rsc.element'
+  );
+}
+
+function isClientRef(value: unknown): value is ClientComponentReference {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { $$typeof?: unknown }).$$typeof === VALDEVRA_RSC_CLIENT_REF
+  );
+}
+
+function digestErrorMessage(message: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < message.length; i++) {
+    hash ^= message.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `VWF-RSC-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+}
+
+export function renderRscFlightStream<TContext = Record<string, unknown>>(options: {
+  root: RscNode | (() => RscNode | Promise<RscNode>);
+  context?: TContext;
+  exposeErrors?: boolean;
+}): RscRenderStreamResult {
+  const encoder = new TextEncoder();
+  const traces: FlightFrameTrace[] = [];
+  const startMs = performance.now();
+  const exposeErrors = options.exposeErrors ?? false;
+  const ctx = (options.context ?? {}) as TContext;
+
+  let nextChunkId = 1;
+  const emittedModuleIds = new Map<string, number>();
+  let suspenseSymbolChunkId: number | null = null;
+  const pendingPromises: Array<Promise<void>> = [];
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const emitFrame = (chunkId: number, tag: 'M' | 'S' | 'J' | 'E', payload: unknown) => {
+        const line = `${chunkId}:${tag === 'J' ? '' : tag}${JSON.stringify(payload)}\n`;
+        const bytes = encoder.encode(line);
+        traces.push({
+          chunkId,
+          tag,
+          bytes: bytes.byteLength,
+          elapsedMs: Number((performance.now() - startMs).toFixed(2)),
+          line: line.trimEnd(),
+        });
+        controller.enqueue(bytes);
+      };
+
+      const ensureModuleRef = (ref: ClientComponentReference): string => {
+        let modChunk = emittedModuleIds.get(ref.id);
+        if (modChunk === undefined) {
+          modChunk = nextChunkId++;
+          emittedModuleIds.set(ref.id, modChunk);
+          emitFrame(modChunk, 'M', {
+            id: ref.id,
+            name: ref.name,
+            chunks: ref.chunks,
+          });
+        }
+        return `$L${modChunk}`;
+      };
+
+      const ensureSuspenseSymbol = (): string => {
+        if (suspenseSymbolChunkId === null) {
+          suspenseSymbolChunkId = nextChunkId++;
+          emitFrame(suspenseSymbolChunkId, 'S', 'react.suspense');
+        }
+        return `$${suspenseSymbolChunkId}`;
+      };
+
+      const enqueueAsyncChunk = (promise: Promise<unknown>): string => {
+        const asyncChunkId = nextChunkId++;
+        const task = promise
+          .then(async (resolved) => {
+            const serialized = await serializeValue(resolved);
+            emitFrame(asyncChunkId, 'J', serialized);
+          })
+          .catch((err) => {
+            const rawMsg = err instanceof Error ? err.message : 'Server component failed';
+            emitFrame(asyncChunkId, 'E', {
+              message: exposeErrors ? rawMsg : 'Server component render error',
+              digest: digestErrorMessage(rawMsg),
+            });
+          });
+        pendingPromises.push(task);
+        return `$@${asyncChunkId}`;
+      };
+
+      const serializeProps = async (
+        props: Record<string, unknown>
+      ): Promise<Record<string, unknown>> => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(props)) {
+          if (k === 'key' || typeof v === 'function') continue;
+          out[k] = await serializeValue(v);
+        }
+        return out;
+      };
+
+      const serializeValue = async (value: unknown): Promise<unknown> => {
+        if (value === null || value === undefined) return null;
+        if (typeof value === 'string') {
+          return value.startsWith('$') ? `$${value}` : value;
+        }
+        if (typeof value === 'number' || typeof value === 'boolean') {
+          return value;
+        }
+        if (isPromiseLike(value)) {
+          return enqueueAsyncChunk(value);
+        }
+        if (Array.isArray(value)) {
+          return Promise.all(value.map((item) => serializeValue(item)));
+        }
+        if (isRscElement(value)) {
+          if (typeof value.type === 'function') {
+            try {
+              const maybePromise = value.type(value.props, ctx);
+              if (isPromiseLike(maybePromise)) {
+                return enqueueAsyncChunk(maybePromise);
+              }
+              return serializeValue(maybePromise);
+            } catch (err) {
+              const errId = nextChunkId++;
+              const rawMsg = err instanceof Error ? err.message : 'Server component failed';
+              emitFrame(errId, 'E', {
+                message: exposeErrors ? rawMsg : 'Server component render error',
+                digest: digestErrorMessage(rawMsg),
+              });
+              return `$@${errId}`;
+            }
+          }
+
+          let serializedType: string;
+          if (value.type === VALDEVRA_RSC_SUSPENSE) {
+            serializedType = ensureSuspenseSymbol();
+          } else if (isClientRef(value.type)) {
+            serializedType = ensureModuleRef(value.type);
+          } else {
+            serializedType = String(value.type);
+          }
+
+          const serializedProps = await serializeProps(value.props);
+          return ['$', serializedType, value.key ?? null, serializedProps];
+        }
+        if (typeof value === 'object') {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+            out[k] = await serializeValue(v);
+          }
+          return out;
+        }
+        return null;
+      };
+
+      try {
+        const rawRoot: unknown =
+          typeof options.root === 'function' ? options.root() : options.root;
+        const rootValue: unknown = isPromiseLike(rawRoot) ? await rawRoot : rawRoot;
+        const serializedRoot = await serializeValue(rootValue);
+        emitFrame(0, 'J', serializedRoot);
+
+        // Drain all async/streaming chunks (including nested async chunks spawned inside them)
+        while (pendingPromises.length > 0) {
+          const batch = pendingPromises.splice(0, pendingPromises.length);
+          await Promise.all(batch);
+        }
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : 'Root RSC stream failed';
+        emitFrame(0, 'E', {
+          message: exposeErrors ? rawMsg : 'RSC stream render error',
+          digest: digestErrorMessage(rawMsg),
+        });
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return {
+    stream,
+    headers: {
+      'content-type': 'text/x-component; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-valdevra-protocol': 'flight-v1',
+    },
+    getFrameTraces() {
+      return [...traces];
+    },
+    async collectText() {
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      let out = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out += decoder.decode(value, { stream: true });
+      }
+      out += decoder.decode();
+      return out;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// RSC Server Actions & Portable Web Fetch Handler
+// ---------------------------------------------------------------------------
+
+export interface RscServerActionDefinition<TInput = any, TOutput = any, TContext = any> {
+  id: string;
+  inputSchema?: Schema<TInput>;
+  handler: (input: TInput, context: TContext) => TOutput | Promise<TOutput>;
+}
+
+export function defineServerAction<TInput = any, TOutput = any, TContext = any>(
+  def: RscServerActionDefinition<TInput, TOutput, TContext>
+): RscServerActionDefinition<TInput, TOutput, TContext> {
+  return def;
+}
+
+export interface CreateRscHandlerOptions<TContext = Record<string, unknown>> {
+  resolveRoot: (request: Request, context: TContext) => RscNode | Promise<RscNode>;
+  actions?: Array<RscServerActionDefinition<any, any, TContext>>;
+  createContext?: (request: Request) => TContext | Promise<TContext>;
+  exposeErrors?: boolean;
+}
+
+export function createRscHandler<TContext = Record<string, unknown>>(
+  options: CreateRscHandlerOptions<TContext>
+): (request: Request) => Promise<Response> {
+  const actionMap = new Map<string, RscServerActionDefinition<any, any, TContext>>();
+  for (const action of options.actions ?? []) {
+    actionMap.set(action.id, action);
+  }
+
+  return async (request: Request): Promise<Response> => {
+    const context = options.createContext
+      ? await options.createContext(request)
+      : ({} as TContext);
+
+    if (request.method.toUpperCase() === 'POST') {
+      let actionId = request.headers.get('x-valdevra-action') ?? '';
+      let payload: unknown = {};
+      try {
+        const raw = await request.text();
+        if (raw) {
+          const parsed = JSON.parse(raw) as { actionId?: unknown; args?: unknown };
+          if (!actionId && typeof parsed.actionId === 'string') {
+            actionId = parsed.actionId;
+          }
+          payload = 'args' in parsed ? parsed.args : parsed;
+        }
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: 'Invalid RSC action JSON' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      const action = actionMap.get(actionId);
+      if (!action) {
+        return new Response(
+          JSON.stringify({ ok: false, error: `Unknown server action "${actionId}"` }),
+          { status: 404, headers: { 'content-type': 'application/json; charset=utf-8' } }
+        );
+      }
+
+      if (action.inputSchema) {
+        const parsed = action.inputSchema.safeParse(payload);
+        if (!parsed.success) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error: 'Server action validation failed',
+              issues: parsed.errors,
+            }),
+            { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } }
+          );
+        }
+        payload = parsed.data;
+      }
+
+      try {
+        const result = await action.handler(payload, context);
+        return new Response(
+          JSON.stringify({ ok: true, actionId, result }),
+          { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } }
+        );
+      } catch (err) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            actionId,
+            error:
+              options.exposeErrors && err instanceof Error
+                ? err.message
+                : 'Server action execution failed',
+          }),
+          { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } }
+        );
+      }
+    }
+
+    const flight = renderRscFlightStream({
+      root: () => options.resolveRoot(request, context),
+      context,
+      exposeErrors: options.exposeErrors,
+    });
+
+    return new Response(flight.stream, {
+      status: 200,
+      headers: flight.headers,
+    });
+  };
+}

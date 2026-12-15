@@ -6,13 +6,15 @@ import {
   type SandboxExecutionResult,
 } from '../valdevra/sandbox';
 import { createStore, computed, signal } from '../valdevra';
+import { RuntimeInspectorPanel } from './RuntimeInspectorPanel';
+import { AiAgentInspectorPanel } from './AiAgentInspectorPanel';
 
 interface StudioViewProps {
   isDark: boolean;
   onToggleTheme: () => void;
 }
 
-type InspectorTab = 'output' | 'signals' | 'preview';
+type InspectorTab = 'output' | 'signals' | 'preview' | 'runtime' | 'ai';
 
 export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(STUDIO_PRESETS[0].id);
@@ -101,7 +103,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             id="studio-preset-select"
             value={selectedPresetId}
             onChange={(e) => void handleSelectPreset(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
           >
             {STUDIO_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
@@ -146,11 +148,11 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
         {/* Code Editor Pane */}
         <section
           aria-label="Framework code editor"
-          className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-950 lg:col-span-7 dark:border-slate-800"
+          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-950 lg:col-span-7 dark:border-slate-800"
         >
-          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3 text-xs text-slate-400">
-            <span className="font-mono text-slate-200">{currentPreset.filename}</span>
-            <span>{currentPreset.subtitle}</span>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3 text-xs text-slate-400">
+            <span className="truncate font-mono text-slate-200">{currentPreset.filename}</span>
+            <span className="truncate">{currentPreset.subtitle}</span>
           </div>
           <label htmlFor="studio-code-editor" className="sr-only">
             Valdevra.js TypeScript source code
@@ -168,17 +170,17 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
         {/* Runtime Inspector Pane */}
         <section
           aria-label="Runtime execution inspector"
-          className="flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
         >
           {/* Segmented Tabs */}
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
-            <div role="tablist" aria-label="Inspector views" className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+            <div role="tablist" aria-label="Inspector views" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
               <button
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'output'}
                 onClick={() => setActiveTab('output')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'output'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -191,7 +193,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 role="tab"
                 aria-selected={activeTab === 'signals'}
                 onClick={() => setActiveTab('signals')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'signals'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -204,7 +206,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 role="tab"
                 aria-selected={activeTab === 'preview'}
                 onClick={() => setActiveTab('preview')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'preview'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -212,10 +214,36 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
               >
                 Live App
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'runtime'}
+                onClick={() => setActiveTab('runtime')}
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'runtime'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Runtime
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'ai'}
+                onClick={() => setActiveTab('ai')}
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'ai'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                AI Agents
+              </button>
             </div>
 
             {result && (
-              <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+              <span className="shrink-0 whitespace-nowrap font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
                 {result.durationMs} ms
               </span>
             )}
@@ -408,6 +436,10 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 </div>
               </div>
             )}
+
+            {activeTab === 'runtime' && <RuntimeInspectorPanel />}
+
+            {activeTab === 'ai' && <AiAgentInspectorPanel />}
           </div>
         </section>
       </div>

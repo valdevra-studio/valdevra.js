@@ -47,6 +47,8 @@ import {
 import {
   AuthRbacWorkbench,
   CodegenWorkbench,
+  GraphqlRscWorkbench,
+  MultiTenancyCloudWorkbench,
   RepositoryWorkbench,
   RuntimeLifecycleWorkbench,
   StreamingWorkbench,
@@ -73,7 +75,9 @@ export type ModuleId =
   | 'telemetry'
   | 'auth-rbac'
   | 'streaming-ssr'
-  | 'codegen';
+  | 'codegen'
+  | 'tenancy-cloud'
+  | 'graphql-rsc';
 
 interface ModulesViewProps {
   initialModule?: ModuleId;
@@ -100,6 +104,8 @@ const MODULES: Array<{ id: ModuleId; name: string; summary: string }> = [
   { id: 'auth-rbac', name: '18. JWT, API Keys & RBAC', summary: 'HS256 JWT, hashed keys & policy guards' },
   { id: 'streaming-ssr', name: '19. Streaming SSR & Islands', summary: 'ReadableStream HTML, islands & preloads' },
   { id: 'codegen', name: '20. CLI Resource Codegen', summary: 'Generate schemas, repos, routes & tests' },
+  { id: 'tenancy-cloud', name: '21. Multi-Tenancy, S3/GCS & Deploy', summary: 'Tenant isolation, cloud storage & edge manifests' },
+  { id: 'graphql-rsc', name: '22. GraphQL & RSC Flight', summary: 'Schema/DataLoader queries & RSC Flight wire' },
 ];
 
 const DemoUserSchema = v
@@ -2308,6 +2314,8 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
           {activeModule === 'auth-rbac' && <AuthRbacWorkbench />}
           {activeModule === 'streaming-ssr' && <StreamingWorkbench />}
           {activeModule === 'codegen' && <CodegenWorkbench />}
+          {activeModule === 'tenancy-cloud' && <MultiTenancyCloudWorkbench />}
+          {activeModule === 'graphql-rsc' && <GraphqlRscWorkbench />}
         </section>
       </div>
     </div>

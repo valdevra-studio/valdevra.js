@@ -1,0 +1,956 @@
+import type { JsonSchemaNode } from '../../validator.ts';
+import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
+import { parseSseStream } from '../models/sse.ts';
+import {
+  defineTool,
+  type AiTool,
+  type AiToolContext,
+  type AiToolset,
+} from '../tools.ts';
+import { ValdevraAiError } from '../types.ts';
+import {
+  combineAbortSignals,
+  readBoundedText,
+  sanitizeJsonValue,
+  sanitizeProtocolHeaders,
+  validateProtocolUrl,
+  type ProtocolUrlValidationOptions,
+} from './security.ts';
+
+export const MCP_PROTOCOL_VERSION = '2025-03-26';
+
+export type JsonRpcId = string | number | null;
+
+export interface McpJsonRpcRequest {
+  jsonrpc: '2.0';
+  id?: string | number;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+export interface McpJsonRpcErrorObject {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+export interface McpJsonRpcResponse {
+  jsonrpc: '2.0';
+  id: JsonRpcId;
+  result?: unknown;
+  error?: McpJsonRpcErrorObject;
+}
+
+export interface McpContentPart {
+  type: 'text' | 'image' | 'resource';
+  text?: string;
+  data?: string;
+  mimeType?: string;
+  resource?: { uri: string; mimeType?: string; text?: string; blob?: string };
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description?: string;
+  inputSchema: JsonSchemaNode;
+}
+
+export interface McpToolCallResult {
+  content: McpContentPart[];
+  structuredContent?: unknown;
+  isError?: boolean;
+}
+
+export interface McpResourceDefinition {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+}
+
+export interface McpPromptDefinition {
+  name: string;
+  description?: string;
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>;
+}
+
+export interface McpPromptMessage {
+  role: 'user' | 'assistant';
+  content: McpContentPart;
+}
+
+export interface McpServerInfo {
+  name: string;
+  version: string;
+}
+
+export interface McpServerCapabilities {
+  tools?: { listChanged?: boolean };
+  resources?: { subscribe?: boolean; listChanged?: boolean };
+  prompts?: { listChanged?: boolean };
+}
+
+export interface McpInitializeResult {
+  protocolVersion: string;
+  capabilities: McpServerCapabilities;
+  serverInfo: McpServerInfo;
+}
+
+export interface McpAuthContext {
+  actorId?: string;
+  grantedPermissions?: Iterable<string>;
+  claims?: Record<string, unknown>;
+}
+
+export interface McpClientTransport {
+  readonly sessionId?: string;
+  send(
+    request: McpJsonRpcRequest,
+    options?: { signal?: AbortSignal }
+  ): Promise<McpJsonRpcResponse | void>;
+  close?(): Promise<void> | void;
+}
+
+export interface McpServerResourceEntry {
+  definition: McpResourceDefinition;
+  read(uri: string, auth?: McpAuthContext): Promise<McpResourceContent> | McpResourceContent;
+}
+
+export interface McpServerPromptEntry {
+  definition: McpPromptDefinition;
+  get(
+    args: Record<string, string>,
+    auth?: McpAuthContext
+  ): Promise<{ description?: string; messages: McpPromptMessage[] }> | {
+    description?: string;
+    messages: McpPromptMessage[];
+  };
+}
+
+export interface McpServerConfig {
+  name: string;
+  version?: string;
+  tools?: Array<AiTool<any, any> | AiToolset>;
+  resources?: McpServerResourceEntry[];
+  prompts?: McpServerPromptEntry[];
+  secrets?: AiSecretManagerRef;
+  defaultGrantedPermissions?: Iterable<string>;
+}
+
+export interface McpServerFetchOptions {
+  path?: string;
+  maxBodyBytes?: number;
+  exposeErrors?: boolean;
+  verifyAuth?: (request: Request) => Promise<McpAuthContext | null> | McpAuthContext | null;
+}
+
+export interface McpServer {
+  readonly serverInfo: McpServerInfo;
+  readonly capabilities: McpServerCapabilities;
+  handleJsonRpc(
+    rawRequest: unknown,
+    auth?: McpAuthContext
+  ): Promise<McpJsonRpcResponse | null>;
+  createFetchHandler(options?: McpServerFetchOptions): (request: Request) => Promise<Response>;
+  close(): Promise<void>;
+}
+
+function makeRpcError(
+  id: JsonRpcId,
+  code: number,
+  message: string,
+  data?: unknown
+): McpJsonRpcResponse {
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code, message, ...(data !== undefined ? { data } : {}) },
+  };
+}
+
+function makeRpcSuccess(id: JsonRpcId, result: unknown): McpJsonRpcResponse {
+  return {
+    jsonrpc: '2.0',
+    id,
+    result,
+  };
+}
+
+function serializeToolOutputToMcpParts(output: unknown): {
+  content: McpContentPart[];
+  structuredContent?: unknown;
+} {
+  if (typeof output === 'string') {
+    return { content: [{ type: 'text', text: output }] };
+  }
+  const text = JSON.stringify(output ?? null);
+  return {
+    content: [{ type: 'text', text }],
+    ...(output !== null && typeof output === 'object' ? { structuredContent: output } : {}),
+  };
+}
+
+export function createMcpServer(config: McpServerConfig): McpServer {
+  if (!config.name.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'MCP server name must be non-empty');
+  }
+
+  const serverInfo: McpServerInfo = {
+    name: config.name,
+    version: config.version ?? '1.0.0',
+  };
+
+  const entries = config.tools ?? [];
+  const staticTools = new Map<string, AiTool<any, any>>();
+  const toolsets: AiToolset[] = [];
+
+  for (const item of entries) {
+    if ('toDeclaration' in item && typeof item.toDeclaration === 'function') {
+      staticTools.set(item.name, item);
+    } else if ('getTools' in item && typeof item.getTools === 'function') {
+      toolsets.push(item);
+    }
+  }
+
+  const resources = new Map<string, McpServerResourceEntry>();
+  for (const res of config.resources ?? []) {
+    resources.set(res.definition.uri, res);
+  }
+
+  const prompts = new Map<string, McpServerPromptEntry>();
+  for (const prompt of config.prompts ?? []) {
+    prompts.set(prompt.definition.name, prompt);
+  }
+
+  const capabilities: McpServerCapabilities = {
+    tools: { listChanged: false },
+    ...(resources.size > 0 ? { resources: { listChanged: false } } : {}),
+    ...(prompts.size > 0 ? { prompts: { listChanged: false } } : {}),
+  };
+
+  async function resolveTools(auth?: McpAuthContext): Promise<Map<string, AiTool<any, any>>> {
+    const merged = new Map<string, AiTool<any, any>>(staticTools);
+    const partialCtx: Partial<AiToolContext> | undefined = auth
+      ? {
+          actorId: auth.actorId,
+          grantedPermissions: auth.grantedPermissions ? new Set(auth.grantedPermissions) : new Set(),
+        }
+      : undefined;
+    for (const ts of toolsets) {
+      const list = await ts.getTools(partialCtx);
+      for (const tool of list) {
+        merged.set(tool.name, tool);
+      }
+    }
+    return merged;
+  }
+
+  async function handleJsonRpc(
+    rawRequest: unknown,
+    auth?: McpAuthContext
+  ): Promise<McpJsonRpcResponse | null> {
+    if (typeof rawRequest !== 'object' || rawRequest === null || Array.isArray(rawRequest)) {
+      return makeRpcError(null, -32600, 'Invalid JSON-RPC request object');
+    }
+
+    const req = sanitizeJsonValue(rawRequest as Record<string, unknown>);
+    const hasId = req.id !== undefined && req.id !== null;
+    const id: JsonRpcId =
+      typeof req.id === 'string' || typeof req.id === 'number' ? req.id : null;
+
+    if (req.jsonrpc !== '2.0' || typeof req.method !== 'string' || req.method.length === 0) {
+      return makeRpcError(id, -32600, 'Invalid JSON-RPC 2.0 request envelope');
+    }
+
+    const method = req.method;
+    const params =
+      req.params !== undefined && typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
+        ? (req.params as Record<string, unknown>)
+        : {};
+
+    // Notifications (no id) require no response
+    if (!hasId && method.startsWith('notifications/')) {
+      return null;
+    }
+
+    try {
+      switch (method) {
+        case 'initialize': {
+          const requestedVersion =
+            typeof params.protocolVersion === 'string' ? params.protocolVersion : MCP_PROTOCOL_VERSION;
+          const negotiated =
+            requestedVersion === '2024-11-05' || requestedVersion === MCP_PROTOCOL_VERSION
+              ? requestedVersion
+              : MCP_PROTOCOL_VERSION;
+          return makeRpcSuccess(id, {
+            protocolVersion: negotiated,
+            capabilities,
+            serverInfo,
+          } satisfies McpInitializeResult);
+        }
+
+        case 'ping':
+          return makeRpcSuccess(id, {});
+
+        case 'tools/list': {
+          const map = await resolveTools(auth);
+          const list: McpToolDefinition[] = [...map.values()].map((tool) => {
+            const decl = tool.toDeclaration();
+            return {
+              name: decl.name,
+              description: decl.description,
+              inputSchema: decl.parametersJsonSchema,
+            };
+          });
+          return makeRpcSuccess(id, { tools: list });
+        }
+
+        case 'tools/call': {
+          const name = typeof params.name === 'string' ? params.name : '';
+          if (!name) {
+            return makeRpcError(id, -32602, 'tools/call requires string "name" parameter');
+          }
+          const map = await resolveTools(auth);
+          const tool = map.get(name);
+          if (!tool) {
+            return makeRpcError(id, -32602, `Tool "${name}" not found`);
+          }
+
+          const rawArgs =
+            params.arguments !== undefined && typeof params.arguments === 'object' && params.arguments !== null
+              ? params.arguments
+              : {};
+
+          const perms = new Set<string>([
+            ...(config.defaultGrantedPermissions ?? []),
+            ...(auth?.grantedPermissions ?? []),
+          ]);
+
+          const invocation = createInvocationContext({
+            appName: serverInfo.name,
+            agentName: `mcp:${serverInfo.name}`,
+            actorId: auth?.actorId,
+            grantedPermissions: perms,
+            secrets: config.secrets,
+          });
+
+          const toolCtx: AiToolContext = {
+            invocationId: invocation.invocationId,
+            callId: typeof id === 'string' ? id : `mcp_${Date.now().toString(36)}`,
+            agentName: `mcp:${serverInfo.name}`,
+            signal: invocation.signal,
+            actorId: invocation.actorId,
+            grantedPermissions: invocation.grantedPermissions,
+            invocation,
+            assertPermission(permission) {
+              if (!invocation.grantedPermissions.has(permission)) {
+                throw new ValdevraAiError(
+                  'TOOL_PERMISSION_DENIED',
+                  `Missing permission "${permission}" for MCP tool "${name}"`
+                );
+              }
+            },
+            getState: <T = unknown>(key: string) => invocation.state.get<T>(key),
+            setState: (key, value) => invocation.state.set(key, value),
+            reportProgress: () => {},
+            requestApproval: (reason) => {
+              throw new ValdevraAiError(
+                'APPROVAL_REQUIRED',
+                reason ?? `Tool "${name}" requires interactive approval`
+              );
+            },
+          };
+
+          try {
+            const validatedInput = await tool.validateInput(rawArgs);
+            const rawResult = await tool.run(validatedInput, toolCtx);
+            const validatedResult = await tool.validateOutput(rawResult);
+            const formatted = serializeToolOutputToMcpParts(validatedResult);
+            return makeRpcSuccess(id, {
+              ...formatted,
+              isError: false,
+            } satisfies McpToolCallResult);
+          } catch (err) {
+            const message = invocation.redactText(
+              err instanceof Error ? err.message : String(err)
+            );
+            return makeRpcSuccess(id, {
+              content: [{ type: 'text', text: message }],
+              isError: true,
+            } satisfies McpToolCallResult);
+          }
+        }
+
+        case 'resources/list': {
+          return makeRpcSuccess(id, {
+            resources: [...resources.values()].map((entry) => entry.definition),
+          });
+        }
+
+        case 'resources/read': {
+          const uri = typeof params.uri === 'string' ? params.uri : '';
+          if (!uri) {
+            return makeRpcError(id, -32602, 'resources/read requires string "uri" parameter');
+          }
+          const entry = resources.get(uri);
+          if (!entry) {
+            return makeRpcError(id, -32602, `Resource "${uri}" not found`);
+          }
+          const content = await entry.read(uri, auth);
+          return makeRpcSuccess(id, { contents: [content] });
+        }
+
+        case 'prompts/list': {
+          return makeRpcSuccess(id, {
+            prompts: [...prompts.values()].map((entry) => entry.definition),
+          });
+        }
+
+        case 'prompts/get': {
+          const name = typeof params.name === 'string' ? params.name : '';
+          if (!name) {
+            return makeRpcError(id, -32602, 'prompts/get requires string "name" parameter');
+          }
+          const entry = prompts.get(name);
+          if (!entry) {
+            return makeRpcError(id, -32602, `Prompt "${name}" not found`);
+          }
+          const rawArgs =
+            params.arguments && typeof params.arguments === 'object'
+              ? (params.arguments as Record<string, unknown>)
+              : {};
+          const stringArgs: Record<string, string> = {};
+          for (const [k, v] of Object.entries(rawArgs)) {
+            stringArgs[k] = String(v ?? '');
+          }
+          const result = await entry.get(stringArgs, auth);
+          return makeRpcSuccess(id, result);
+        }
+
+        default:
+          return makeRpcError(id, -32601, `Method "${method}" not found`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return makeRpcError(id, -32603, msg);
+    }
+  }
+
+  function createFetchHandler(options: McpServerFetchOptions = {}) {
+    const targetPath = options.path ?? '/mcp';
+    const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
+    const activeSessions = new Set<string>();
+    const maxSessions = 1_000;
+
+    return async function handleMcpRequest(request: Request): Promise<Response> {
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname !== targetPath) {
+        return new Response(JSON.stringify({ error: 'Not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      let auth: McpAuthContext | undefined;
+      if (options.verifyAuth) {
+        const verified = await options.verifyAuth(request);
+        if (!verified) {
+          return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
+        auth = verified;
+      }
+
+      const method = request.method.toUpperCase();
+      if (method === 'DELETE') {
+        const sid = request.headers.get('mcp-session-id');
+        if (sid) activeSessions.delete(sid);
+        return new Response(null, { status: 204 });
+      }
+
+      if (method !== 'POST') {
+        return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+          status: 405,
+          headers: {
+            allow: 'POST, DELETE',
+            'content-type': 'application/json; charset=utf-8',
+          },
+        });
+      }
+
+      const declaredLen = Number(request.headers.get('content-length'));
+      if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
+        return new Response(JSON.stringify(makeRpcError(null, -32600, 'Payload too large')), {
+          status: 413,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      let bodyText = '';
+      try {
+        bodyText = await request.text();
+      } catch {
+        return new Response(JSON.stringify(makeRpcError(null, -32700, 'Failed to read request body')), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      if (new TextEncoder().encode(bodyText).length > maxBodyBytes) {
+        return new Response(JSON.stringify(makeRpcError(null, -32600, 'Payload too large')), {
+          status: 413,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(bodyText);
+      } catch {
+        return new Response(JSON.stringify(makeRpcError(null, -32700, 'Parse error')), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      let sessionId = request.headers.get('mcp-session-id') ?? undefined;
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        (parsed as { method?: unknown }).method === 'initialize' &&
+        !sessionId
+      ) {
+        if (activeSessions.size >= maxSessions) {
+          const oldest = activeSessions.values().next().value;
+          if (oldest) activeSessions.delete(oldest);
+        }
+        sessionId = globalThis.crypto.randomUUID();
+        activeSessions.add(sessionId);
+      }
+
+      const responseObj = await handleJsonRpc(parsed, auth);
+      if (responseObj === null) {
+        return new Response(null, {
+          status: 202,
+          headers: sessionId ? { 'mcp-session-id': sessionId } : {},
+        });
+      }
+
+      if (responseObj.error && !options.exposeErrors && responseObj.error.code === -32603) {
+        responseObj.error = {
+          code: -32603,
+          message: 'Internal MCP server error',
+        };
+      }
+
+      return new Response(JSON.stringify(responseObj), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+        },
+      });
+    };
+  }
+
+  async function close(): Promise<void> {
+    for (const ts of toolsets) {
+      if (ts.close) {
+        await ts.close();
+      }
+    }
+  }
+
+  return {
+    serverInfo,
+    capabilities,
+    handleJsonRpc,
+    createFetchHandler,
+    close,
+  };
+}
+
+export function createInMemoryMcpTransport(
+  server: McpServer,
+  auth?: McpAuthContext
+): McpClientTransport {
+  let closed = false;
+  return {
+    sessionId: 'in-memory',
+    async send(request) {
+      if (closed) {
+        throw new ValdevraAiError('CANCELLED', 'MCP transport is closed');
+      }
+      const res = await server.handleJsonRpc(request, auth);
+      return res ?? undefined;
+    },
+    async close() {
+      closed = true;
+      await server.close();
+    },
+  };
+}
+
+export interface StreamableHttpMcpTransportOptions extends ProtocolUrlValidationOptions {
+  url: string;
+  headers?: Record<string, string>;
+  getHeaders?: () => Promise<Record<string, string>> | Record<string, string>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+export function createStreamableHttpMcpTransport(
+  options: StreamableHttpMcpTransportOptions
+): McpClientTransport {
+  const validatedUrl = validateProtocolUrl(options.url, options).toString();
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Global fetch is unavailable for MCP HTTP transport');
+  }
+
+  let sessionId: string | undefined;
+  let closed = false;
+
+  return {
+    get sessionId() {
+      return sessionId;
+    },
+
+    async send(request, callOpts) {
+      if (closed) {
+        throw new ValdevraAiError('CANCELLED', 'MCP HTTP transport is closed');
+      }
+
+      const dynamicHeaders = options.getHeaders ? await options.getHeaders() : {};
+      const headers = sanitizeProtocolHeaders({
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+        ...options.headers,
+        ...dynamicHeaders,
+        ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+      });
+
+      const { signal, dispose } = combineAbortSignals(
+        callOpts?.signal,
+        options.timeoutMs ?? 30_000
+      );
+
+      try {
+        const res = await fetchFn(validatedUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(request),
+          signal,
+        });
+
+        const returnedSid = res.headers.get('mcp-session-id');
+        if (returnedSid) {
+          sessionId = returnedSid;
+        }
+
+        if (res.status === 202 || res.status === 204) {
+          return undefined;
+        }
+
+        if (!res.ok) {
+          const text = await readBoundedText(res, options.maxResponseBytes).catch(() => '');
+          throw new ValdevraAiError(
+            'TOOL_EXECUTION_ERROR',
+            `MCP HTTP error ${res.status}: ${text || res.statusText}`,
+            { retryable: res.status >= 500 || res.status === 429 }
+          );
+        }
+
+        const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+        if (contentType.includes('text/event-stream')) {
+          let lastMatching: McpJsonRpcResponse | undefined;
+          for await (const frame of parseSseStream(res.body, { signal })) {
+            if (!frame.data.trim()) continue;
+            const parsed = JSON.parse(frame.data) as McpJsonRpcResponse;
+            if (request.id !== undefined && parsed.id === request.id) {
+              return parsed;
+            }
+            lastMatching = parsed;
+          }
+          return lastMatching;
+        }
+
+        const text = await readBoundedText(res, options.maxResponseBytes);
+        if (!text.trim()) return undefined;
+        return JSON.parse(text) as McpJsonRpcResponse;
+      } finally {
+        dispose();
+      }
+    },
+
+    async close() {
+      if (closed) return;
+      closed = true;
+      if (sessionId) {
+        try {
+          const dynamicHeaders = options.getHeaders ? await options.getHeaders() : {};
+          await fetchFn(validatedUrl, {
+            method: 'DELETE',
+            headers: sanitizeProtocolHeaders({
+              ...options.headers,
+              ...dynamicHeaders,
+              'mcp-session-id': sessionId,
+            }),
+          });
+        } catch {
+          // Best-effort session termination
+        }
+      }
+    },
+  };
+}
+
+export interface McpClientConfig {
+  transport: McpClientTransport;
+  clientInfo?: { name: string; version: string };
+}
+
+export interface McpToolsetOptions {
+  id?: string;
+  prefix?: string;
+  filter?: (tool: McpToolDefinition) => boolean;
+  requiredPermissions?: string[];
+  timeoutMs?: number;
+}
+
+export interface McpClient {
+  readonly initialized: boolean;
+  readonly serverInfo?: McpServerInfo;
+  readonly capabilities?: McpServerCapabilities;
+  initialize(options?: { signal?: AbortSignal }): Promise<McpInitializeResult>;
+  listTools(options?: { signal?: AbortSignal }): Promise<McpToolDefinition[]>;
+  callTool(
+    name: string,
+    args?: Record<string, unknown>,
+    options?: { signal?: AbortSignal }
+  ): Promise<McpToolCallResult>;
+  listResources(options?: { signal?: AbortSignal }): Promise<McpResourceDefinition[]>;
+  readResource(uri: string, options?: { signal?: AbortSignal }): Promise<McpResourceContent[]>;
+  listPrompts(options?: { signal?: AbortSignal }): Promise<McpPromptDefinition[]>;
+  getPrompt(
+    name: string,
+    args?: Record<string, string>,
+    options?: { signal?: AbortSignal }
+  ): Promise<{ description?: string; messages: McpPromptMessage[] }>;
+  toToolset(options?: McpToolsetOptions): AiToolset;
+  close(): Promise<void>;
+}
+
+function normalizeMcpResultOutput(result: McpToolCallResult): unknown {
+  if (result.isError) {
+    const errText = result.content
+      .map((part) => part.text ?? part.resource?.text ?? '')
+      .filter(Boolean)
+      .join('\n');
+    throw new ValdevraAiError(
+      'TOOL_EXECUTION_ERROR',
+      errText || 'MCP tool returned an error result'
+    );
+  }
+  if (result.structuredContent !== undefined) {
+    return result.structuredContent;
+  }
+  if (result.content.length === 1 && result.content[0].type === 'text') {
+    const text = result.content[0].text ?? '';
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return text;
+    }
+  }
+  return result.content;
+}
+
+export function createMcpClient(config: McpClientConfig): McpClient {
+  let nextId = 1;
+  let initialized = false;
+  let serverInfo: McpServerInfo | undefined;
+  let capabilities: McpServerCapabilities | undefined;
+
+  async function request<T>(
+    method: string,
+    params?: Record<string, unknown>,
+    options?: { signal?: AbortSignal }
+  ): Promise<T> {
+    const id = nextId++;
+    const response = await config.transport.send(
+      {
+        jsonrpc: '2.0',
+        id,
+        method,
+        ...(params ? { params } : {}),
+      },
+      options
+    );
+    if (!response) {
+      throw new ValdevraAiError('TOOL_EXECUTION_ERROR', `MCP method "${method}" received empty response`);
+    }
+    if (response.error) {
+      throw new ValdevraAiError(
+        'TOOL_EXECUTION_ERROR',
+        `MCP error (${response.error.code}): ${response.error.message}`,
+        { cause: response.error.data }
+      );
+    }
+    return response.result as T;
+  }
+
+  async function notify(method: string, params?: Record<string, unknown>): Promise<void> {
+    await config.transport.send({
+      jsonrpc: '2.0',
+      method,
+      ...(params ? { params } : {}),
+    });
+  }
+
+  async function ensureInitialized(options?: { signal?: AbortSignal }): Promise<void> {
+    if (!initialized) {
+      await client.initialize(options);
+    }
+  }
+
+  const client: McpClient = {
+    get initialized() {
+      return initialized;
+    },
+    get serverInfo() {
+      return serverInfo;
+    },
+    get capabilities() {
+      return capabilities;
+    },
+
+    async initialize(options) {
+      const result = await request<McpInitializeResult>(
+        'initialize',
+        {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: config.clientInfo ?? { name: 'valdevra-mcp-client', version: '1.0.0' },
+        },
+        options
+      );
+      serverInfo = result.serverInfo;
+      capabilities = result.capabilities;
+      initialized = true;
+      await notify('notifications/initialized');
+      return result;
+    },
+
+    async listTools(options) {
+      await ensureInitialized(options);
+      const res = await request<{ tools: McpToolDefinition[] }>('tools/list', {}, options);
+      return res.tools ?? [];
+    },
+
+    async callTool(name, args = {}, options) {
+      await ensureInitialized(options);
+      return request<McpToolCallResult>(
+        'tools/call',
+        { name, arguments: sanitizeJsonValue(args) },
+        options
+      );
+    },
+
+    async listResources(options) {
+      await ensureInitialized(options);
+      const res = await request<{ resources: McpResourceDefinition[] }>('resources/list', {}, options);
+      return res.resources ?? [];
+    },
+
+    async readResource(uri, options) {
+      await ensureInitialized(options);
+      const res = await request<{ contents: McpResourceContent[] }>(
+        'resources/read',
+        { uri },
+        options
+      );
+      return res.contents ?? [];
+    },
+
+    async listPrompts(options) {
+      await ensureInitialized(options);
+      const res = await request<{ prompts: McpPromptDefinition[] }>('prompts/list', {}, options);
+      return res.prompts ?? [];
+    },
+
+    async getPrompt(name, args = {}, options) {
+      await ensureInitialized(options);
+      return request<{ description?: string; messages: McpPromptMessage[] }>(
+        'prompts/get',
+        { name, arguments: args },
+        options
+      );
+    },
+
+    toToolset(options = {}) {
+      const prefix = options.prefix ?? '';
+      return {
+        id: options.id ?? `mcp:${serverInfo?.name ?? 'remote'}`,
+        async getTools() {
+          const defs = await client.listTools();
+          const out: AiTool[] = [];
+          for (const def of defs) {
+            if (options.filter && !options.filter(def)) continue;
+            out.push(
+              defineTool({
+                name: `${prefix}${def.name}`,
+                description: def.description?.trim() || `MCP tool ${def.name}`,
+                parametersJsonSchema: def.inputSchema ?? { type: 'object', properties: {} },
+                requiredPermissions: options.requiredPermissions,
+                timeoutMs: options.timeoutMs,
+                async execute(input, toolCtx) {
+                  const res = await client.callTool(def.name, input, { signal: toolCtx.signal });
+                  return normalizeMcpResultOutput(res);
+                },
+              })
+            );
+          }
+          return out;
+        },
+        async close() {
+          await client.close();
+        },
+      };
+    },
+
+    async close() {
+      initialized = false;
+      if (config.transport.close) {
+        await config.transport.close();
+      }
+    },
+  };
+
+  return client;
+}
+
+export function createMcpToolset(
+  options: McpClientConfig & McpToolsetOptions
+): AiToolset {
+  const client = createMcpClient({
+    transport: options.transport,
+    clientInfo: options.clientInfo,
+  });
+  return client.toToolset({
+    id: options.id,
+    prefix: options.prefix,
+    filter: options.filter,
+    requiredPermissions: options.requiredPermissions,
+    timeoutMs: options.timeoutMs,
+  });
+}

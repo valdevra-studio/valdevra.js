@@ -1,30 +1,33 @@
 # VWF Roadmap & Implementation Matrix
 
-Every capability in this repository is tracked with strict honesty against actual compiled code and executed tests:
+Every capability in this repository is tracked honestly against compiled code, automated tests, and verified builds:
 
+- **PLANNED**: Specified in the VWF architecture directive, not yet implemented.
+- **IN PROGRESS**: Active architecture or adapter design underway.
 - **IMPLEMENTED**: Source code exists in the repository with strict TypeScript types.
 - **TESTED**: Verified via automated `node --test` / `tsx --test` assertions.
-- **VERIFIED**: Exercised end-to-end against the live server / browser Studio runtime.
-- **PLANNED**: Specified in the VWF architecture directive, not yet implemented.
+- **VERIFIED**: Exercised end-to-end against strict TypeScript, packed npm tarballs, and live server/browser checks.
+- **RELEASED**: Included in the `@valdevra/*` `1.0.0` (`latest`) package set.
 
 | Engine / Subsystem | Status | Location | Notes |
 | --- | --- | --- | --- |
-| Core Application Runtime & Pro SDK (`createValdevraApp`, `definePlugin`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/runtime.ts`, `packages/core` | Topological module & plugin resolution (`requires`/`provides`), SemVer SDK guard, extension points, capability registry, `checkHealth` probes, isolated `runInRequestScope`, LIFO `registerResource`, atomic rollback (`/api/valdevra/runtime`) |
-| Signals, Store & SWR Cache | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/signals.ts`, `store.ts` | DAG reactivity, undo/redo snapshots, stale-while-revalidate deduplication |
-| Zero-Dep Validator & Env Loader | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/validator.ts`, `env.ts` | Runtime type parsing, transforms, JSON Schema emission, bi-directional Standard Schema v1 (`~standard`) & Zod adapter |
-| DI Container | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/di.ts` | Singleton, scoped, transient lifetimes, `tryResolve`, `validateGraph()` cycle/dependency check & `dispose()` |
-| React 19 Engine (`@valdevra/react` + `@valdevra/react/server`) | `IMPLEMENTED` / `TESTED` | `src/valdevra/react.tsx`, `packages/react` | Browser-safe hooks/boundaries/islands separated from `react-dom/server` SSR helper |
-| Router, Middleware & Edge Fetch Adapter | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/router.ts`, `middleware.ts`, `edgeHttp.ts` | Web `Request -> Response`, fail-closed `authRequired`, `validateBody`/`validateQuery`, configurable `securityHeaders`, HMAC cookies, CSRF, ETag `304` cache |
-| Streaming SSR, Islands & Preload Links | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/streaming.ts` | `ReadableStream` chunked SSR + per-island error recovery + `/api/valdevra/stream-demo` |
-| Typed Repository, SQL Compiler & Migrations | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/repository.ts` | In-memory + `postgres`/`sqlite` parameterized SQL compiler, transactions & `insertOn`/`executeOn` SQL pool bridge |
-| Auth (HS256 JWT, API Keys) & RBAC/ABAC Policy Guards | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/auth.ts` | Web Crypto HMAC JWT, SHA-256 hashed API keys, `definePolicy` |
-| Observability (W3C Traceparent, Prometheus Metrics, Error Boundary) | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/telemetry.ts` | Server `/api/valdevra/telemetry` + `/api/valdevra/metrics` + p50/p95/p99 histograms |
-| Background Jobs, Cron Scheduler & EventBus | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/jobs.ts` | Exponential backoff retries, DLQ, 5-field UTC cron |
-| Runnable Valdevra CLI, Starter Exporter & Codegen | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/cli.ts`, `codegen.ts`, `packages/cli` | `valdevra create/generate/test/typecheck/lint/build/info/doctor/audit` + ZIP starter + Resource CRUD & Plugin SDK scaffolder |
-| Real-Time WebSocket Pub-Sub Hub | `IMPLEMENTED` / `TESTED` / `VERIFIED` | `src/valdevra/realtime.ts`, `server.ts` | Multi-room presence & idempotent broadcasts (`/ws/channels`) |
-| React Server Components (Flight Wire Protocol) | `PLANNED` | — | Distinct from Streaming SSR; scheduled for VWF Phase 2 |
-| GraphQL API Engine | `PLANNED` | — | REST + OpenAPI 3.1 currently implemented |
-| OAuth 2.0 / OIDC / MFA Providers | `PLANNED` | — | HS256 JWT + API Key + RBAC currently implemented |
-| Redis / Distributed Cache Adapter & Multi-Tenancy Engine | `PLANNED` | — | In-memory response & query caches currently implemented |
-| Live PostgreSQL / SQLite Wire Driver Execution | `PLANNED` | — | Query compiler & in-memory transactional repository implemented |
-| Docker / CI/CD & Edge Platform CLI Deployers | `PLANNED` | — | ZIP starter & Web Fetch worker adapter currently implemented |
+| Core Application Runtime & Pro SDK (`createValdevraApp`, `definePlugin`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/runtime.ts`, `packages/core` | Topological module & priority-ordered plugin resolution, prioritized `onHook`, SemVer guard, typed context keys (`createContextKey`), health checks, `runInRequestScope` |
+| Governance: Typed Capabilities, Secret Providers & Audit Log | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/governance.ts`, `packages/core` | `defineCapability()`, `createCapabilityRegistry()`, `createSecretManager()`, `createAuditLog()` hash chain |
+| Subpath Ecosystem Adapters (`@valdevra/core/adapters`, `@valdevra/server/adapters`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `packages/core/src/adapters.ts`, `packages/server/src/adapters.ts` | Loggers, Standard Schema v1, Redis cache, SQL pools, secret providers, Fetch/Node HTTP, Artifact/Workflow backends |
+| Signals, Store, Scoped State & SWR Cache | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/signals.ts`, `store.ts` | DAG reactivity, undo/redo snapshots, `createScopedStateManager`, SWR deduplication |
+| Zero-Dep Validator & Env Loader | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/validator.ts`, `env.ts` | Runtime schema builder, `v.date()`, `v.coerce.*`, JSON Schema export, Standard Schema v1 (`~standard`) |
+| DI Container | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/di.ts` | Symbol-token identity, singleton/scoped/transient lifetimes, cycle detection, `.dispose()` |
+| React 18/19 Engine (`@valdevra/react` + `@valdevra/react/server`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/react.tsx`, `packages/react` | `useSignal`, `useComputed`, `useStore`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, SSR helper |
+| Router, Middleware, Edge Fetch, Streaming SSR & SSE | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/router.ts`, `edgeHttp.ts`, `streaming.ts` | Web `Request -> Response`, CORS allowlists, CSRF, ETag `304`, `ReadableStream` SSR + islands + SSE |
+| Workflow & DAG Orchestration Engine | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/workflow.ts`, `packages/server` | `runSequential`, `runParallel`, `runLoop`, `runBranch`, `createWorkflowEngine()` checkpoint `resume()` |
+| Versioned Artifact Storage, SQL Repositories & Auth/RBAC | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/artifacts.ts`, `repository.ts`, `auth.ts` | SHA-256 artifacts + signed URLs, parameterized `postgres`/`sqlite` SQL + migrations, HS256 JWT + API keys + RBAC |
+| Observability, Background Jobs, Cron, EventBus & WebSockets | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/telemetry.ts`, `jobs.ts`, `realtime.ts` | W3C `traceparent`, Prometheus export, priority retry/DLQ queue, 5-field cron, `/ws/channels` |
+| AI Core, Tooling & Multi-Provider Models (`@valdevra/ai-core`, `@valdevra/ai-models`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/ai/`, `packages/ai-core`, `packages/ai-models` | Typed tools, HITL approval gates, `OpenAI`/`Anthropic`/`Gemini`/`Ollama` adapters, structured output, fallback/cost router |
+| AI Agents, Stateful Sessions & Workflows (`@valdevra/ai-agents`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/ai/agents/`, `packages/ai-agents` | `LlmAgent`, `AiRunner` pause/resume, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` sub-agents |
+| AI Memory, RAG, MCP, OpenAPI Toolsets & A2A (`@valdevra/ai-memory`, `@valdevra/ai-protocols`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/ai/memory/`, `protocols/`, `packages/ai-*` | Hybrid BM25+vector memory, RAG vector store, artifact bridge, MCP JSON-RPC 2.0, A2A server/client |
+| AI Observability, Guardrails, Replay & Evals (`@valdevra/ai-evals`, `aiServerRuntime`) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/ai/evals/`, `aiServerRuntime.ts`, `packages/ai-evals` | W3C AI spans, PII/injection guardrails, deterministic offline replay, dataset evals, live `/api/valdevra/ai/*` + MCP + A2A server routes |
+| Valdevra CLI, AI Generators, Inspector & Studio Workbenches | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/cli.ts`, `codegen.ts`, `packages/cli` | Full-stack & AI scaffolds (`agent`, `tool`, `workflow`, `eval`, `mcp-server`), `inspect [all\|ai]`, `doctor`, Studio UI |
+| React Server Components (Flight Wire Protocol) | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/rsc.ts`, `rscClient.tsx`, `packages/react` | Chunked `text/x-component` Flight frames (`M`/`S`/`J`/`E`), async Suspense streaming, `<ValdevraRscOutlet />`, and Server Actions |
+| GraphQL API Engine | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/graphql.ts`, `packages/server` | Zero-dep lexer/parser, SDL compiler, `__schema` introspection, depth/complexity limits, `createDataLoader()`, and Web Fetch handler |
+| External S3 / GCS Cloud Artifact Storage Adapters | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/cloudArtifacts.ts`, `packages/server/src/adapters.ts` | Web Crypto AWS SigV4 (S3/R2/MinIO) + Google GCS REST adapters with presigned URLs and `ArtifactStorageBackend` parity |
+| Multi-Tenancy Engine & Edge Platform CLI Deployers | `IMPLEMENTED` / `TESTED` / `VERIFIED` / `RELEASED` | `src/valdevra/tenancy.ts`, `deployers.ts`, `cli.ts` | Fail-closed tenant resolution (`header`/`subdomain`/`path`/`query`), sliding-window quotas, SQL/cache/artifact isolation, `valdevra deploy` for 5 platforms |

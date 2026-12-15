@@ -151,6 +151,47 @@ export function compileInsertSql(
   };
 }
 
+export function compileUpdateSql(
+  table: string,
+  patch: Record<string, unknown>,
+  primaryKey: string,
+  id: unknown,
+  dialect: SqlDialect = 'postgres'
+): CompiledSqlResult {
+  const tableName = assertSafeIdentifier(table, 'table');
+  const pkCol = assertSafeIdentifier(primaryKey, 'primaryKey');
+  const keys = Object.keys(patch)
+    .filter((k) => k !== primaryKey && patch[k] !== undefined)
+    .map((k) => assertSafeIdentifier(k, 'column'));
+  if (keys.length === 0) {
+    throw new Error(`Cannot compile UPDATE for "${tableName}" with empty patch`);
+  }
+  const params: unknown[] = [];
+  const assignments = keys.map((k) => {
+    params.push(patch[k]);
+    return `${k} = ${placeholderFor(dialect, params.length)}`;
+  });
+  params.push(id);
+  return {
+    sql: `UPDATE ${tableName} SET ${assignments.join(', ')} WHERE ${pkCol} = ${placeholderFor(dialect, params.length)}`,
+    params,
+  };
+}
+
+export function compileDeleteSql(
+  table: string,
+  primaryKey: string,
+  id: unknown,
+  dialect: SqlDialect = 'postgres'
+): CompiledSqlResult {
+  const tableName = assertSafeIdentifier(table, 'table');
+  const pkCol = assertSafeIdentifier(primaryKey, 'primaryKey');
+  return {
+    sql: `DELETE FROM ${tableName} WHERE ${pkCol} = ${placeholderFor(dialect, 1)}`,
+    params: [id],
+  };
+}
+
 export interface TableDefinition<TRecord extends Record<string, unknown>> {
   name: string;
   primaryKey: keyof TRecord & string;
@@ -422,20 +463,68 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     return { ...validated };
   }
 
+  async function findByIdOn(driver: DatabaseDriverAdapter, id: string): Promise<TRecord | null> {
+    const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
+    const compiled = compileSqlQuery<TRecord>({
+      table: tableDef.name,
+      where: { [tableDef.primaryKey]: id } as WhereFilter<TRecord>,
+      limit: 1,
+      dialect: d,
+    });
+    const res = await driver.query<TRecord>(compiled.sql, compiled.params);
+    return res.rows[0] ? { ...res.rows[0] } : null;
+  }
+
+  async function updateOn(
+    driver: DatabaseDriverAdapter,
+    id: string,
+    patch: Partial<TRecord>
+  ): Promise<TRecord> {
+    const existing = await findByIdOn(driver, id);
+    if (!existing) {
+      throw new ValdevraRepositoryError('NOT_FOUND', `Record "${id}" not found in "${tableDef.name}"`);
+    }
+    const merged = { ...existing, ...patch, [tableDef.primaryKey]: existing[tableDef.primaryKey] };
+    const validated = validateRecord(merged);
+    const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
+    const compiled = compileUpdateSql(
+      tableDef.name,
+      validated,
+      tableDef.primaryKey,
+      existing[tableDef.primaryKey],
+      d
+    );
+    await driver.execute(compiled.sql, compiled.params);
+    return { ...validated };
+  }
+
+  async function deleteOn(driver: DatabaseDriverAdapter, id: string): Promise<boolean> {
+    const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
+    const compiled = compileDeleteSql(tableDef.name, tableDef.primaryKey, id, d);
+    const res = await driver.execute(compiled.sql, compiled.params);
+    return res.affectedRows > 0;
+  }
+
   const api = {
     table: tableDef,
     dialect,
     insert,
     insertOn,
     findById,
+    findByIdOn,
     update,
+    updateOn,
     delete: remove,
+    deleteOn,
     count: () => rows.size,
     all: () => Array.from(rows.values()).map((r) => ({ ...r })),
     query,
     transaction,
     clear: () => rows.clear(),
     compileInsert: (record: TRecord) => compileInsertSql(tableDef.name, record, dialect),
+    compileUpdate: (id: string, patch: Partial<TRecord>) =>
+      compileUpdateSql(tableDef.name, patch, tableDef.primaryKey, id, dialect),
+    compileDelete: (id: string) => compileDeleteSql(tableDef.name, tableDef.primaryKey, id, dialect),
   };
 
   return api;
@@ -481,6 +570,42 @@ export function createMigrationRunner<TContext = unknown>(
     return newlyApplied;
   }
 
+  async function migrateUpOn(
+    driver: DatabaseDriverAdapter,
+    tableName = '_valdevra_migrations'
+  ): Promise<AppliedMigrationRecord[]> {
+    const safeTable = assertSafeIdentifier(tableName, 'migration table');
+    const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
+    await driver.execute(
+      `CREATE TABLE IF NOT EXISTS ${safeTable} (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`
+    );
+    const existingRes = await driver.query<{ version: number; name: string; applied_at: string }>(
+      `SELECT version, name, applied_at FROM ${safeTable} ORDER BY version ASC`
+    );
+    const existingSet = new Set(existingRes.rows.map((r) => Number(r.version)));
+    const newlyApplied: AppliedMigrationRecord[] = [];
+
+    for (const mig of ordered) {
+      if (existingSet.has(mig.version)) continue;
+      const start = performance.now();
+      const appliedAt = new Date().toISOString();
+      await driver.transaction(async (tx) => {
+        await tx.execute(mig.sqlUp);
+        const ins = compileInsertSql(safeTable, { version: mig.version, name: mig.name, applied_at: appliedAt }, d);
+        await tx.execute(ins.sql, ins.params);
+      });
+      const rec: AppliedMigrationRecord = {
+        version: mig.version,
+        name: mig.name,
+        appliedAt,
+        durationMs: Number((performance.now() - start).toFixed(3)),
+      };
+      applied.set(mig.version, rec);
+      newlyApplied.push(rec);
+    }
+    return newlyApplied;
+  }
+
   async function rollback(steps = 1, ctx?: TContext): Promise<AppliedMigrationRecord[]> {
     const rolledBack: AppliedMigrationRecord[] = [];
     const descendingApplied = [...ordered]
@@ -513,6 +638,7 @@ export function createMigrationRunner<TContext = unknown>(
 
   return {
     migrateUp,
+    migrateUpOn,
     rollback,
     status,
   };

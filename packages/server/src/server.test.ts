@@ -1,20 +1,74 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { v } from '../../../src/valdevra/validator.ts';
+import { adaptSqlPool } from '../../../src/valdevra/adapters.ts';
+import { ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
 import {
   authenticateJwtOrApiKey,
+  compileAppRoutes,
+  cors,
   createApiKeyStore,
+  createArtifactStore,
+  createDataLoader,
+  createDeploymentPlan,
   createFetchHandler,
+  createGcsArtifactBackend,
+  createGraphqlHandler,
   createJwtManager,
+  createMemoryCheckpointStore,
+  createMigrationRunner,
   createPipeline,
   createRepository,
+  createRscHandler,
+  createS3ArtifactBackend,
+  createSseStream,
+  createTenantRegistry,
+  createWorkflowEngine,
+  defineClientReference,
   defineEndpoint,
+  defineGraphqlSchema,
+  definePage,
   definePolicy,
+  defineServerAction,
   defineTable,
+  defineWorkflowStep,
+  formatSseFrame,
   generateResourceScaffold,
+  graphqlMutation,
+  graphqlQuery,
+  rateLimit,
+  renderRscFlightStream,
   renderStreamingSsr,
   requirePermission,
+  requireScopes,
+  resolveTenantFromRequest,
+  rscElement,
+  rscSuspense,
+  runBranch,
+  runLoop,
+  runParallel,
+  runSequential,
+  schemaToGraphqlFields,
+  scopeArtifactKeyForTenant,
+  scopeWhereByTenant,
+  signAwsV4Request,
+  tenantMiddleware,
+  ValdevraArtifactError,
+  ValdevraTenantError,
+  ValdevraWorkflowError,
 } from './index.ts';
+import {
+  createDataLoader as createAdapterDataLoader,
+  createFetchHandler as createAdapterFetchHandler,
+  createGcsArtifactBackend as createAdapterGcsBackend,
+  createGraphqlHandler as createAdapterGraphqlHandler,
+  createMemoryArtifactBackend as createAdapterArtifactBackend,
+  createMemoryCacheAdapter as createAdapterCache,
+  createRscHandler as createAdapterRscHandler,
+  createS3ArtifactBackend as createAdapterS3Backend,
+  renderRscFlightStream as renderAdapterRscFlightStream,
+} from './adapters.ts';
+import { defineConfig } from '../../../src/valdevra/config.ts';
 
 test('@valdevra/server workspace package: Edge Fetch, Repository, JWT/RBAC, Streaming SSR & Codegen', async () => {
   const table = defineTable<{ id: string; name: string }>({
@@ -40,11 +94,12 @@ test('@valdevra/server workspace package: Edge Fetch, Repository, JWT/RBAC, Stre
 
   const jwt = createJwtManager({ issuer: 'server-pkg' });
   const apiKeys = createApiKeyStore();
-  const tok = await jwt.sign({ sub: 'u1', roles: ['admin'] });
+  const tok = await jwt.sign({ sub: 'u1', roles: ['admin'], scopes: ['logs:read'] });
   const policy = definePolicy([{ id: 'allow-admin', role: 'admin', action: 'read', resource: 'logs' }]);
   const pipe = createPipeline()
     .use(authenticateJwtOrApiKey({ jwt, apiKeys }))
-    .use(requirePermission(policy, 'read', 'logs'));
+    .use(requirePermission(policy, 'read', 'logs'))
+    .use(requireScopes(['logs:read']));
   const authRes = await pipe.handle(
     { method: 'GET', path: '/logs', headers: { authorization: `Bearer ${tok}` } },
     (ctx) => { ctx.res.body = { ok: true }; }
@@ -75,3 +130,925 @@ test('@valdevra/server workspace package: Edge Fetch, Repository, JWT/RBAC, Stre
   });
   assert.equal(scaffold.length, 4);
 });
+
+test('@valdevra/server hardening: CORS allowlist, 413 body cap, SSR ranking/error recovery, key rotation, scopes & SQL CRUD', async () => {
+  // 1. CORS allowlist & rateLimit bounded bucket
+  const secPipe = createPipeline()
+    .use(cors({ origin: ['https://app.valdevra.dev'], credentials: true, maxAge: 600 }))
+    .use(rateLimit({ windowMs: 60_000, max: 1, maxEntries: 2 }));
+
+  const allowedCors = await secPipe.handle({
+    method: 'GET',
+    path: '/ok',
+    ip: '1.1.1.1',
+    headers: { origin: 'https://app.valdevra.dev' },
+  });
+  assert.equal(allowedCors.response.headers['access-control-allow-origin'], 'https://app.valdevra.dev');
+  assert.equal(allowedCors.response.headers['access-control-allow-credentials'], 'true');
+  assert.equal(allowedCors.response.headers['vary'], 'Origin');
+
+  const blockedCors = await secPipe.handle({
+    method: 'GET',
+    path: '/ok',
+    ip: '2.2.2.2',
+    headers: { origin: 'https://evil.example' },
+  });
+  assert.equal(blockedCors.response.headers['access-control-allow-origin'], undefined);
+
+  const rateLimited = await secPipe.handle({ method: 'GET', path: '/ok', ip: '1.1.1.1' });
+  assert.equal(rateLimited.response.status, 429);
+  assert.ok(rateLimited.response.headers['retry-after']);
+
+  // 2. Edge 413 payload limit + malformed URI protection + SSR ranking & loader error boundary
+  const echoEp = defineEndpoint({
+    id: 'echo',
+    method: 'POST',
+    path: '/api/echo',
+    summary: 'Echo',
+    requestSchema: v.object({ msg: v.string() }),
+    handler: ({ body }) => body,
+  });
+  const ssrPages = [
+    definePage({ path: '/docs/*slug', title: 'Wildcard', renderBody: (_d, c) => `<main>${c.path}</main>` }),
+    definePage({ path: '/docs/intro', title: 'Static Intro', renderBody: () => '<main>Intro</main>' }),
+    definePage<unknown>({
+      path: '/boom',
+      title: 'Boom',
+      loader: () => { throw new Error('DB down'); },
+      renderBody: () => '<main>never</main>',
+    }),
+  ];
+  const edge = createFetchHandler({
+    pages: ssrPages,
+    endpoints: [echoEp],
+    maxBodyBytes: 32,
+  });
+
+  const tooBig = await edge(
+    new Request('https://edge.valdevra.dev/api/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ msg: 'x'.repeat(80) }),
+    })
+  );
+  assert.equal(tooBig.status, 413);
+
+  const staticWins = await edge(new Request('https://edge.valdevra.dev/docs/intro'));
+  assert.ok((await staticWins.text()).includes('Static Intro'));
+
+  const ssrBoom = await edge(new Request('https://edge.valdevra.dev/boom'));
+  assert.equal(ssrBoom.status, 500);
+  assert.equal(ssrBoom.headers.get('x-valdevra-ssr'), 'error');
+
+  const compiler = compileAppRoutes(ssrPages, []);
+  const badPct = await compiler.renderPage('/docs/%E0%A4%A');
+  assert.equal(badPct.status, 404);
+
+  // 3. JWT key rotation + nbf + requireScopes
+  const oldJwt = createJwtManager({ secret: 'old_secret_12345' });
+  const newJwt = createJwtManager({ secret: 'new_secret_67890', rotatedSecrets: ['old_secret_12345'], clockToleranceSec: 5 });
+  const rotatedTok = await oldJwt.sign({ sub: 'u_rot', scopes: ['read:metrics'] });
+  const verifiedRotated = await newJwt.verify(rotatedTok);
+  assert.equal(verifiedRotated.valid, true);
+
+  const futureTok = await newJwt.sign({ sub: 'u_fut', nbf: Math.floor(Date.now() / 1000) + 120 });
+  const earlyCheck = await newJwt.verify(futureTok);
+  assert.equal(earlyCheck.valid, false);
+
+  const scopePipe = createPipeline()
+    .use(authenticateJwtOrApiKey({ jwt: newJwt }))
+    .use(requireScopes(['admin:write']));
+  const scopeDeny = await scopePipe.handle({
+    method: 'POST',
+    path: '/admin',
+    headers: { authorization: `Bearer ${rotatedTok}` },
+  });
+  assert.equal(scopeDeny.response.status, 403);
+
+  // 4. Repository SQL CRUD (findByIdOn, updateOn, deleteOn) & migrateUpOn
+  const tbl = defineTable<{ id: string; title: string }>({
+    name: 'tasks',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), title: v.string().min(2) }),
+  });
+  const sqlLog: string[] = [];
+  const driver = adaptSqlPool(
+    {
+      query: async (sql) => {
+        sqlLog.push(sql);
+        if (sql.includes('_valdevra_migrations')) return { rows: [], rowCount: 0 };
+        if (sql.startsWith('SELECT * FROM tasks')) return { rows: [{ id: 't1', title: 'Old' }], rowCount: 1 };
+        return { rows: [], rowCount: 1 };
+      },
+    },
+    'postgres'
+  );
+  const taskRepo = createRepository(tbl, { dialect: 'postgres' });
+  const updated = await taskRepo.updateOn(driver, 't1', { title: 'Updated' });
+  assert.equal(updated.title, 'Updated');
+  assert.equal(await taskRepo.deleteOn(driver, 't1'), true);
+  const runner = createMigrationRunner([
+    { version: 1, name: 'init_tasks', sqlUp: 'CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)', sqlDown: 'DROP TABLE tasks', up: () => {}, down: () => {} },
+  ]);
+  const applied = await runner.migrateUpOn(driver);
+  assert.equal(applied.length, 1);
+  assert.ok(sqlLog.some((s) => s.startsWith('UPDATE tasks SET title = $1 WHERE id = $2')));
+  assert.ok(sqlLog.some((s) => s.startsWith('DELETE FROM tasks WHERE id = $1')));
+
+  // 5. Pipeline ValdevraHttpError handling & 5xx redaction
+  const errPipe = createPipeline();
+  const notFoundRes = await errPipe.handle({ method: 'GET', path: '/missing' }, () => {
+    throw new ValdevraHttpError(404, 'Item missing', { code: 'ITEM_NOT_FOUND' });
+  });
+  assert.equal(notFoundRes.response.status, 404);
+  assert.equal((notFoundRes.response.body as { code: string }).code, 'ITEM_NOT_FOUND');
+
+  const internalRes = await errPipe.handle({ method: 'GET', path: '/secret-err' }, () => {
+    throw new ValdevraHttpError(503, 'Internal DB password leaked');
+  });
+  assert.equal(internalRes.response.status, 503);
+  assert.equal((internalRes.response.body as { error: string }).error, 'Internal Server Error');
+});
+
+test('@valdevra/server workflow engine: sequential stop, parallel concurrency, loop, branch, DAG cycle/resume & cancel', async () => {
+  // 1. Sequential with retry + early stop
+  let retryAttempt = 0;
+  const seqRes = await runSequential<{ log: string[]; sum: number }>(
+    [
+      defineWorkflowStep({
+        id: 'flaky-add',
+        retries: 1,
+        retryDelayMs: 5,
+        run: (ctx) => {
+          retryAttempt += 1;
+          if (retryAttempt === 1) throw new Error('transient');
+          ctx.state.log.push('first');
+          return { sum: ctx.state.sum + 10 };
+        },
+      }),
+      defineWorkflowStep({
+        id: 'early-stop',
+        run: (ctx) => {
+          ctx.state.log.push('second');
+          ctx.stop('done early');
+          return { sum: ctx.state.sum + 5 };
+        },
+      }),
+      defineWorkflowStep({
+        id: 'skipped-after-stop',
+        run: (ctx) => {
+          ctx.state.log.push('third');
+        },
+      }),
+    ],
+    { log: [], sum: 0 }
+  );
+  assert.equal(seqRes.status, 'completed');
+  assert.deepEqual(seqRes.state.log, ['first', 'second']);
+  assert.equal(seqRes.state.sum, 15);
+  assert.ok(seqRes.events.some((e) => e.type === 'step:retry'));
+
+  // 2. Parallel with bounded concurrency
+  let active = 0;
+  let maxObserved = 0;
+  const parRes = await runParallel<{ completed: string[] }>(
+    ['a', 'b', 'c', 'd'].map((id) =>
+      defineWorkflowStep({
+        id,
+        run: async (ctx) => {
+          active += 1;
+          maxObserved = Math.max(maxObserved, active);
+          await new Promise((r) => setTimeout(r, 10));
+          ctx.state.completed.push(id);
+          active -= 1;
+        },
+      })
+    ),
+    { completed: [] },
+    { concurrency: 2 }
+  );
+  assert.equal(parRes.status, 'completed');
+  assert.equal(maxObserved, 2);
+  assert.equal(parRes.state.completed.length, 4);
+
+  // 3. Loop & Branch
+  const loopRes = await runLoop(
+    {
+      name: 'counter-loop',
+      maxIterations: 10,
+      until: (s) => s.count >= 3,
+      step: defineWorkflowStep<{ count: number }>({
+        id: 'inc',
+        run: (ctx) => ({ count: ctx.state.count + 1 }),
+      }),
+    },
+    { count: 0 }
+  );
+  assert.equal(loopRes.status, 'completed');
+  assert.equal(loopRes.iterations, 3);
+  assert.equal(loopRes.state.count, 3);
+
+  const branchRes = await runBranch<{ tier: string; discount: number }>(
+    [
+      {
+        when: (s) => s.tier === 'enterprise',
+        step: defineWorkflowStep({ id: 'ent', run: () => ({ discount: 25 }) }),
+      },
+    ],
+    { tier: 'starter', discount: 0 },
+    {
+      fallback: defineWorkflowStep({ id: 'std', run: () => ({ discount: 5 }) }),
+    }
+  );
+  assert.equal(branchRes.state.discount, 5);
+
+  // 4. DAG cycle detection
+  assert.throws(
+    () =>
+      createWorkflowEngine({
+        name: 'cyclic',
+        steps: [
+          { id: 'a', dependsOn: ['b'], run: () => {} },
+          { id: 'b', dependsOn: ['a'], run: () => {} },
+        ],
+      }),
+    (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CYCLE'
+  );
+
+  // 5. DAG checkpointed execution + resume
+  let failFinalize = true;
+  let setupCalls = 0;
+  const store = createMemoryCheckpointStore<{ steps: string[] }>();
+  const dag = createWorkflowEngine<{ steps: string[] }>({
+    name: 'deploy-pipeline',
+    checkpointStore: store,
+    steps: [
+      {
+        id: 'build',
+        run: (ctx) => {
+          setupCalls += 1;
+          ctx.state.steps.push('build');
+        },
+      },
+      {
+        id: 'skip-lint',
+        dependsOn: ['build'],
+        when: () => false,
+        run: (ctx) => {
+          ctx.state.steps.push('skip-lint');
+        },
+      },
+      {
+        id: 'publish',
+        dependsOn: ['build', 'skip-lint'],
+        run: (ctx) => {
+          if (failFinalize) throw new Error('registry unavailable');
+          ctx.state.steps.push('publish');
+        },
+      },
+    ],
+  });
+
+  const firstRun = await dag.run({ steps: [] }, { runId: 'run_resume_1' });
+  assert.equal(firstRun.status, 'failed');
+  assert.deepEqual(firstRun.completedStepIds, ['build']);
+  assert.deepEqual(firstRun.skippedStepIds, ['skip-lint']);
+
+  failFinalize = false;
+  const resumed = await dag.resume('run_resume_1');
+  assert.equal(resumed.status, 'completed');
+  assert.equal(setupCalls, 1); // build was not re-executed
+  assert.deepEqual(resumed.state.steps, ['build', 'publish']);
+
+  // 6. AbortSignal cancellation
+  const ac = new AbortController();
+  ac.abort();
+  const cancelledRun = await dag.run({ steps: [] }, { signal: ac.signal });
+  assert.equal(cancelledRun.status, 'cancelled');
+  assert.ok(cancelledRun.events.some((e) => e.type === 'workflow:cancelled'));
+});
+
+test('@valdevra/server artifact store: versioning, SHA-256 digest, streaming, owner isolation, quotas & TTL', async () => {
+  const artifacts = createArtifactStore({
+    maxBytesPerArtifact: 64,
+    maxTotalBytes: 80,
+  });
+
+  const v1 = await artifacts.save({
+    key: 'reports/build.txt',
+    ownerId: 'user_alice',
+    contentType: 'text/plain',
+    data: 'build v1 payload',
+    metadata: { env: 'staging' },
+  });
+  assert.equal(v1.version, 1);
+  assert.equal(v1.digestSha256.length, 64);
+
+  const v2 = await artifacts.save({
+    key: 'reports/build.txt',
+    ownerId: 'user_alice',
+    contentType: 'text/plain',
+    data: 'build v2 payload!!',
+  });
+  assert.equal(v2.version, 2);
+  assert.equal((await artifacts.listVersions('reports/build.txt')).length, 2);
+
+  // Owner isolation check
+  await assert.rejects(
+    () => artifacts.load('reports/build.txt', { actorId: 'user_bob' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'FORBIDDEN'
+  );
+
+  // Streaming read check
+  const stream = await artifacts.openReadStream('reports/build.txt', {
+    version: 1,
+    actorId: 'user_alice',
+    chunkSize: 4,
+  });
+  assert.ok(stream);
+  const decoded = await new Response(stream).text();
+  assert.equal(decoded, 'build v1 payload');
+
+  // Quota enforcement
+  await assert.rejects(
+    () =>
+      artifacts.save({
+        key: 'reports/huge.bin',
+        ownerId: 'user_alice',
+        data: new Uint8Array(65),
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'ARTIFACT_TOO_LARGE'
+  );
+  await assert.rejects(
+    () =>
+      artifacts.save({
+        key: 'reports/exceed-total.bin',
+        ownerId: 'user_alice',
+        data: new Uint8Array(60),
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'STORAGE_QUOTA_EXCEEDED'
+  );
+
+  // TTL expiry & purge
+  await artifacts.save({
+    key: 'temp/ephemeral.txt',
+    ownerId: 'user_alice',
+    data: 'bye',
+    ttlSeconds: 0.01,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await artifacts.load('temp/ephemeral.txt', { actorId: 'user_alice' }), null);
+  assert.equal((await artifacts.listByOwner('user_alice')).length, 2);
+  assert.equal(await artifacts.purgeExpired(), 0); // load already cleaned up expired version
+
+  // Signed artifact access URLs & tamper verification
+  const signedStore = createArtifactStore({ signingSecret: 'artifact-signing-secret-v1' });
+  await signedStore.save({
+    key: 'bundles/app.json',
+    ownerId: 'user_alice',
+    contentType: 'application/json',
+    data: '{"ok":true}',
+  });
+  const signedUrl = await signedStore.createSignedAccessUrl({
+    baseUrl: 'https://cdn.valdevra.dev/download',
+    key: 'bundles/app.json',
+    actorId: 'user_alice',
+    version: 1,
+    ttlSeconds: 60,
+  });
+  const parsedUrl = new URL(signedUrl);
+  const tok = parsedUrl.searchParams.get('token')!;
+  assert.ok(tok);
+  const loadedFromToken = await signedStore.loadWithToken(tok);
+  assert.equal(new TextDecoder().decode(loadedFromToken?.data), '{"ok":true}');
+
+  // Tampered token must fail closed
+  await assert.rejects(
+    () => signedStore.loadWithToken(`${tok}tamper`),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_TOKEN'
+  );
+});
+
+test('@valdevra/server SSE stream helper: RFC frames, newline injection safety, Response & AbortSignal close', async () => {
+  const frame = formatSseFrame({
+    id: 'evt-1\r\nevil: header',
+    event: 'progress\nfake',
+    retry: 1500,
+    data: { pct: 50, msg: 'line1\nline2' },
+  });
+  assert.ok(frame.startsWith('id: evt-1evil: header\nevent: progressfake\nretry: 1500\ndata: '));
+
+  const ac = new AbortController();
+  const sse = createSseStream({ signal: ac.signal, retryMs: 2000 });
+  sse.comment('connected');
+  sse.send({ id: '1', event: 'tick', data: { count: 1 } });
+  sse.send({ id: '2', event: 'done', data: 'finished\ncleanly' });
+  sse.close();
+  assert.equal(sse.isClosed(), true);
+
+  const res = sse.toResponse();
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  const body = await res.text();
+  assert.ok(body.includes('retry: 2000\n\n'));
+  assert.ok(body.includes(': connected\n\n'));
+  assert.ok(body.includes('event: tick\ndata: {"count":1}\n\n'));
+  assert.ok(body.includes('data: finished\ndata: cleanly\n\n'));
+});
+
+test('@valdevra/server/adapters subpath export smoke check', async () => {
+  const cache = createAdapterCache();
+  await cache.set('adapter-k', { ok: true }, 30);
+  assert.deepEqual(await cache.get('adapter-k'), { ok: true });
+  const backend = createAdapterArtifactBackend();
+  assert.equal(typeof backend.put, 'function');
+  const ep = defineEndpoint({
+    id: 'adapter-ep',
+    method: 'GET',
+    path: '/api/adapter-ping',
+    summary: 'Adapter subpath ping',
+    handler: () => ({ adapter: true }),
+  });
+  const handler = createAdapterFetchHandler({ endpoints: [ep] });
+  const res = await handler(new Request('https://edge.valdevra.dev/api/adapter-ping'));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { adapter: true });
+  assert.equal(typeof createAdapterS3Backend, 'function');
+  assert.equal(typeof createAdapterGcsBackend, 'function');
+});
+
+test('@valdevra/server Phase 11: Multi-Tenancy Engine, S3 SigV4 / GCS Cloud Artifacts & Edge Deployers', async () => {
+  // 1. Multi-Tenancy Registry, Header/Subdomain/Path Resolution & Fail-Closed Isolation
+  const registry = createTenantRegistry([
+    {
+      id: 'tnt_acme',
+      slug: 'acme-cloud',
+      name: 'Acme Cloud',
+      plan: 'enterprise',
+      isolationMode: 'shared-row',
+      quotas: { maxRequestsPerMinute: 2, maxStorageBytes: 100 },
+    },
+    {
+      id: 'tnt_frozen',
+      slug: 'frozen-org',
+      name: 'Frozen Org',
+      status: 'suspended',
+      quotas: { maxRequestsPerMinute: 10 },
+    },
+  ]);
+
+  const bySubdomain = resolveTenantFromRequest(
+    new Request('https://acme-cloud.valdevra.dev/api/projects'),
+    { registry, baseDomain: 'valdevra.dev' }
+  );
+  assert.equal(bySubdomain?.tenant.id, 'tnt_acme');
+  assert.equal(bySubdomain?.strategy, 'subdomain');
+
+  const byPath = resolveTenantFromRequest(
+    { path: '/t/acme-cloud/billing/invoices', headers: {} },
+    { registry }
+  );
+  assert.equal(byPath?.tenant.slug, 'acme-cloud');
+  assert.equal(byPath?.strippedPath, '/billing/invoices');
+
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/api/data', headers: { 'x-tenant-id': 'frozen-org' } },
+        { registry }
+      ),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'TENANT_SUSPENDED'
+  );
+
+  const pipe = createPipeline().use(tenantMiddleware({ registry, enforceRateLimit: true }));
+  const r1 = await pipe.handle(
+    { method: 'GET', path: '/items', headers: { 'x-tenant-id': 'acme-cloud' } },
+    (ctx) => {
+      ctx.res.body = { tenantId: ctx.state.tenantId };
+    }
+  );
+  assert.equal(r1.response.status, 200);
+  assert.equal(r1.response.headers['x-valdevra-tenant'], 'tnt_acme');
+  await pipe.handle({ method: 'GET', path: '/items', headers: { 'x-tenant-id': 'acme-cloud' } });
+  const r3Limited = await pipe.handle({ method: 'GET', path: '/items', headers: { 'x-tenant-id': 'acme-cloud' } });
+  assert.equal(r3Limited.response.status, 429);
+
+  const scopedWhere = scopeWhereByTenant<{ id: string; tenantId: string; amount: number }>(
+    'tnt_acme',
+    { amount: { gt: 10 } }
+  );
+  assert.equal(scopedWhere.tenantId, 'tnt_acme');
+  assert.equal(scopeArtifactKeyForTenant('tnt_acme', 'exports/q1.csv'), 'tenants/tnt_acme/exports/q1.csv');
+
+  // 2. AWS S3 SigV4 Artifact Backend & Presigned URL over In-Memory Web Fetch Transport
+  const sig = await signAwsV4Request({
+    method: 'PUT',
+    url: 'https://my-bucket.s3.eu-west-2.amazonaws.com/test.txt',
+    region: 'eu-west-2',
+    credentials: { accessKeyId: 'AKIATEST', secretAccessKey: 'SECRETTEST' },
+    body: 'hello-s3',
+    now: new Date('2026-01-15T12:00:00Z'),
+  });
+  assert.ok(sig.headers['authorization'].startsWith('AWS4-HMAC-SHA256 Credential=AKIATEST/20260115/eu-west-2/s3/aws4_request'));
+  assert.ok(sig.headers['x-amz-content-sha256']);
+
+  const s3StoreMap = new Map<string, { body: Uint8Array; headers: Record<string, string> }>();
+  const mockS3Fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const auth = (init?.headers as Record<string, string> | undefined)?.authorization ?? '';
+    assert.ok(auth.includes('AWS4-HMAC-SHA256'));
+
+    const objKey = url.pathname.replace(/^\/+/, '');
+    if (method === 'GET' && url.searchParams.get('list-type') === '2') {
+      const pfx = url.searchParams.get('prefix') ?? '';
+      const contents = Array.from(s3StoreMap.entries())
+        .filter(([k]) => !pfx || k.startsWith(pfx))
+        .map(([k, v]) => `<Contents><Key>${k}</Key><Size>${v.body.byteLength}</Size><LastModified>2026-01-15T12:00:00Z</LastModified></Contents>`)
+        .join('');
+      return new Response(`<ListBucketResult>${contents}</ListBucketResult>`, { status: 200 });
+    }
+    if (method === 'PUT') {
+      const raw = init?.body instanceof Uint8Array ? init.body : new TextEncoder().encode(String(init?.body ?? ''));
+      const hdrs: Record<string, string> = {};
+      for (const [k, val] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
+        if (k.startsWith('x-amz-meta-') || k === 'content-type') hdrs[k] = val;
+      }
+      s3StoreMap.set(objKey, { body: raw, headers: hdrs });
+      return new Response('', { status: 200 });
+    }
+    if (method === 'HEAD') {
+      const entry = s3StoreMap.get(objKey);
+      return entry ? new Response(null, { status: 200, headers: entry.headers }) : new Response(null, { status: 404 });
+    }
+    if (method === 'GET') {
+      const entry = s3StoreMap.get(objKey);
+      return entry ? new Response(new Uint8Array(entry.body), { status: 200, headers: entry.headers }) : new Response('', { status: 404 });
+    }
+    if (method === 'DELETE') {
+      s3StoreMap.delete(objKey);
+      return new Response('', { status: 204 });
+    }
+    return new Response('Unsupported', { status: 400 });
+  };
+
+  const s3Backend = createS3ArtifactBackend({
+    bucket: 'valdevra-prod-artifacts',
+    region: 'eu-west-2',
+    accessKeyId: 'AKIATESTKEY1234',
+    secretAccessKey: 'super-secret-signing-key',
+    prefix: 'prod',
+    fetch: mockS3Fetch,
+  });
+  const s3Artifacts = createArtifactStore({ backend: s3Backend });
+  const savedS3 = await s3Artifacts.save({
+    key: 'tenants/tnt_acme/report.json',
+    ownerId: 'tnt_acme',
+    contentType: 'application/json',
+    data: '{"revenue":4200}',
+  });
+  assert.equal(savedS3.version, 1);
+  const loadedS3 = await s3Artifacts.load('tenants/tnt_acme/report.json', { actorId: 'tnt_acme' });
+  assert.equal(new TextDecoder().decode(loadedS3?.data), '{"revenue":4200}');
+  const presignedUrl = await s3Backend.presignGetUrl('tenants/tnt_acme/report.json', { version: 1, expiresSeconds: 300 });
+  assert.ok(presignedUrl.includes('X-Amz-Algorithm=AWS4-HMAC-SHA256'));
+  assert.ok(presignedUrl.includes('X-Amz-Signature='));
+
+  // 3. Google Cloud Storage (GCS) Backend over Mock Web Fetch
+  const gcsMap = new Map<string, { body: Uint8Array; contentType: string; metadata: Record<string, string> }>();
+  const mockGcsFetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const auth = (init?.headers as Record<string, string> | undefined)?.authorization ?? '';
+    assert.equal(auth, 'Bearer ya29.test-gcs-token');
+
+    if (method === 'POST' && url.pathname.includes('/upload/storage/v1/')) {
+      const name = url.searchParams.get('name') ?? '';
+      const raw = init?.body instanceof Uint8Array ? init.body : new TextEncoder().encode(String(init?.body ?? ''));
+      gcsMap.set(name, { body: raw, contentType: 'text/plain', metadata: {} });
+      return new Response(JSON.stringify({ name }), { status: 200 });
+    }
+    if (url.pathname.endsWith('/o') && method === 'GET') {
+      const pfx = url.searchParams.get('prefix') ?? '';
+      const items = Array.from(gcsMap.entries())
+        .filter(([k]) => !pfx || k.startsWith(pfx))
+        .map(([name, entry]) => ({
+          name,
+          size: String(entry.body.byteLength),
+          contentType: entry.contentType,
+          metadata: entry.metadata,
+        }));
+      return new Response(JSON.stringify({ items }), { status: 200 });
+    }
+    const objName = decodeURIComponent(url.pathname.split('/o/')[1] ?? '');
+    if (method === 'PATCH') {
+      const patch = JSON.parse(String(init?.body ?? '{}')) as { contentType?: string; metadata?: Record<string, string> };
+      const existing = gcsMap.get(objName);
+      if (existing) {
+        if (patch.contentType) existing.contentType = patch.contentType;
+        if (patch.metadata) existing.metadata = { ...existing.metadata, ...patch.metadata };
+      }
+      return new Response(JSON.stringify({ name: objName }), { status: 200 });
+    }
+    if (method === 'GET') {
+      const existing = gcsMap.get(objName);
+      if (!existing) return new Response('{}', { status: 404 });
+      if (url.searchParams.get('alt') === 'media') {
+        return new Response(new Uint8Array(existing.body), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          name: objName,
+          size: String(existing.body.byteLength),
+          contentType: existing.contentType,
+          metadata: existing.metadata,
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const gcsBackend = createGcsArtifactBackend({
+    bucket: 'valdevra-gcs-bucket',
+    getAccessToken: async () => 'ya29.test-gcs-token',
+    fetch: mockGcsFetch,
+  });
+  const gcsArtifacts = createArtifactStore({ backend: gcsBackend });
+  await gcsArtifacts.save({
+    key: 'logs/build.log',
+    ownerId: 'tnt_acme',
+    contentType: 'text/plain',
+    data: 'GCS artifact verified!',
+  });
+  const loadedGcs = await gcsArtifacts.load('logs/build.log', { actorId: 'tnt_acme' });
+  assert.equal(new TextDecoder().decode(loadedGcs?.data), 'GCS artifact verified!');
+
+  // 4. Edge Platform CLI Deployers
+  const edgeCfg = defineConfig({ appName: 'edge-tenant-api', target: 'edge', port: 3000 });
+  const cfPlan = createDeploymentPlan({ platform: 'cloudflare-workers', config: edgeCfg });
+  assert.equal(cfPlan.targetRuntime, 'edge-worker');
+  assert.ok(cfPlan.files.some((f) => f.path === 'wrangler.toml' && f.content.includes('edge-tenant-api')));
+  const flyPlan = createDeploymentPlan({ platform: 'fly-io', config: defineConfig({ appName: 'node-api', target: 'node' }), region: 'lhr' });
+  assert.equal(flyPlan.targetRuntime, 'node-container');
+  assert.ok(flyPlan.files.some((f) => f.path === 'fly.toml' && f.content.includes('primary_region = "lhr"')));
+  assert.ok(flyPlan.files.some((f) => f.path === 'Dockerfile' && f.content.includes('USER valdevra')));
+});
+
+test('@valdevra/server Phase 12: GraphQL API Engine, DataLoader & React Server Components Flight Wire', async () => {
+  // 1. Subpath adapter re-exports
+  assert.equal(typeof createAdapterGraphqlHandler, 'function');
+  assert.equal(typeof createAdapterDataLoader, 'function');
+  assert.equal(typeof createAdapterRscHandler, 'function');
+  assert.equal(typeof renderAdapterRscFlightStream, 'function');
+
+  // 2. DataLoader microtask batching & cache hit tracking
+  const dispatchedBatches: string[][] = [];
+  const standaloneLoader = createDataLoader<string, { id: string; slug: string }>(async (keys) => {
+    dispatchedBatches.push([...keys]);
+    return keys.map((id) => ({ id, slug: `slug-${id}` }));
+  });
+  const [a, b, aCached] = await Promise.all([
+    standaloneLoader.load('t1'),
+    standaloneLoader.load('t2'),
+    standaloneLoader.load('t1'),
+  ]);
+  assert.equal(a.slug, 'slug-t1');
+  assert.equal(b.slug, 'slug-t2');
+  assert.equal(aCached.id, 't1');
+  assert.equal(dispatchedBatches.length, 1);
+  assert.deepEqual(dispatchedBatches[0], ['t1', 't2']);
+  assert.equal(standaloneLoader.getStats().batchCount, 1);
+  assert.equal(standaloneLoader.getStats().cacheHits, 1);
+
+  // 3. Schema compilation, SDL & GraphQL Web Fetch handler
+  const itemSchema = v.object({
+    id: v.string(),
+    name: v.string(),
+    tenantId: v.string(),
+    priority: v.number().int(),
+  });
+  const records = [
+    { id: 'p1', name: 'Edge Router', tenantId: 't1', priority: 1 },
+    { id: 'p2', name: 'Flight Worker', tenantId: 't2', priority: 2 },
+  ];
+  const mutOrder: string[] = [];
+
+  const gqlSchema = defineGraphqlSchema<{
+    tenantLoader: ReturnType<typeof createDataLoader<string, { id: string; slug: string }>>;
+  }>({
+    types: {
+      Tenant: {
+        name: 'Tenant',
+        fields: {
+          id: { type: 'ID!' },
+          slug: { type: 'String!' },
+        },
+      },
+      Project: {
+        name: 'Project',
+        fields: {
+          ...schemaToGraphqlFields(itemSchema),
+          ownerTenant: {
+            type: 'Tenant',
+            resolve: (src: { tenantId: string }, _args, ctx) => ctx.tenantLoader.load(src.tenantId),
+          },
+        },
+      },
+    },
+    query: {
+      projects: graphqlQuery({
+        type: '[Project!]!',
+        args: { limit: { type: 'Int', defaultValue: 10 } },
+        resolve: (_src, args) => records.slice(0, Number(args.limit ?? 10)),
+      }),
+    },
+    mutation: {
+      bump: graphqlMutation({
+        type: 'String!',
+        args: { label: { type: 'String!' } },
+        resolve: (_src, args) => {
+          mutOrder.push(String(args.label));
+          return `ok:${String(args.label)}`;
+        },
+      }),
+    },
+  });
+
+  const sdl = gqlSchema.printSdl();
+  assert.ok(sdl.includes('type Project'));
+  assert.ok(sdl.includes('priority: Int!'));
+  assert.ok(sdl.includes('type Tenant'));
+
+  let activeRequestLoader: ReturnType<typeof createDataLoader<string, { id: string; slug: string }>> | null = null;
+  const gqlHandler = createGraphqlHandler({
+    schema: gqlSchema,
+    maxDepth: 5,
+    maxComplexity: 25,
+    createContext: () => {
+      activeRequestLoader = createDataLoader<string, { id: string; slug: string }>(async (keys) =>
+        keys.map((k) => ({ id: k, slug: `tenant-${k}` }))
+      );
+      return { tenantLoader: activeRequestLoader };
+    },
+  });
+
+  // Query with variables, alias, fragment, @include directive & DataLoader N+1 batching
+  const queryRes = await gqlHandler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: `
+          fragment ProjectCore on Project {
+            id
+            projectName: name
+            priority @include(if: $withPriority)
+          }
+          query LoadProjects($lim: Int = 2, $withPriority: Boolean!) {
+            items: projects(limit: $lim) {
+              ...ProjectCore
+              ownerTenant {
+                slug
+              }
+            }
+          }
+        `,
+        variables: { withPriority: false },
+      }),
+    })
+  );
+  assert.equal(queryRes.status, 200);
+  const queryJson = (await queryRes.json()) as {
+    data: { items: Array<{ id: string; projectName: string; priority?: number; ownerTenant: { slug: string } }> };
+    errors?: unknown[];
+  };
+  assert.equal(queryJson.errors, undefined);
+  assert.equal(queryJson.data.items.length, 2);
+  assert.equal(queryJson.data.items[0].projectName, 'Edge Router');
+  assert.equal(queryJson.data.items[0].priority, undefined);
+  assert.equal(queryJson.data.items[1].ownerTenant.slug, 'tenant-t2');
+  assert.equal(activeRequestLoader!.getStats().batchCount, 1);
+
+  // Serial mutations
+  const mutRes = await gqlHandler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: 'mutation { first: bump(label: "alpha") second: bump(label: "beta") }',
+      }),
+    })
+  );
+  const mutJson = (await mutRes.json()) as { data: { first: string; second: string } };
+  assert.deepEqual(mutOrder, ['alpha', 'beta']);
+  assert.equal(mutJson.data.second, 'ok:beta');
+
+  // Introspection (__schema & __type)
+  const introRes = await gqlHandler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ __schema { queryType { name } types { name } } }' }),
+    })
+  );
+  const introJson = (await introRes.json()) as {
+    data: { __schema: { queryType: { name: string }; types: Array<{ name: string }> } };
+  };
+  assert.equal(introJson.data.__schema.queryType.name, 'Query');
+  assert.ok(introJson.data.__schema.types.some((t) => t.name === 'Project'));
+
+  // Complexity / Depth limit guard
+  const deepRes = await gqlHandler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query:
+          '{ a: projects { id } b: projects { id } c: projects { id } d: projects { id } e: projects { id } f: projects { id } g: projects { id } h: projects { id } i: projects { id } j: projects { id } k: projects { id } l: projects { id } m: projects { id } n: projects { id } }',
+      }),
+    })
+  );
+  const deepJson = (await deepRes.json()) as { data: unknown; errors: Array<{ extensions?: { code?: string } }> };
+  assert.equal(deepJson.data, null);
+  assert.ok(deepJson.errors.some((e) => e.extensions?.code === 'MAX_COMPLEXITY_EXCEEDED'));
+
+  // 4. React Server Components Flight Wire v1 & Server Actions
+  const MetricBadgeRef = defineClientReference<{ title: string; count: number }>({
+    id: 'valdevra.client.MetricBadge',
+    name: 'MetricBadge',
+  });
+
+  const flight = renderRscFlightStream({
+    exposeErrors: false,
+    root: rscElement(
+      'section',
+      { className: 'flight-root' },
+      rscElement('h1', null, 'Server Shell'),
+      rscSuspense({
+        fallback: rscElement('p', null, 'Loading metrics...'),
+        children: rscElement(
+          async () => {
+            await new Promise((r) => setTimeout(r, 10));
+            return rscElement(MetricBadgeRef, { title: 'Active Nodes', count: 12 });
+          },
+          null
+        ),
+      }),
+      rscElement(
+        () => {
+          throw new Error('secret database password should never leak');
+        },
+        null
+      )
+    ),
+  });
+
+  const flightText = await flight.collectText();
+  assert.equal(flight.headers['content-type'], 'text/x-component; charset=utf-8');
+  assert.ok(flightText.includes(':M{"id":"valdevra.client.MetricBadge"'));
+  assert.ok(flightText.includes(':S"react.suspense"'));
+  assert.ok(flightText.includes(':E{"message":"Server component render error","digest":"VWF-RSC-'));
+  assert.equal(flightText.includes('secret database password'), false);
+
+  const ackAction = defineServerAction({
+    id: 'ackCluster',
+    inputSchema: v.object({ operator: v.string().min(2) }),
+    handler: ({ operator }) => ({ acknowledgedBy: operator, status: 'ready' }),
+  });
+
+  const rscHandler = createRscHandler({
+    actions: [ackAction],
+    resolveRoot: () => rscElement('div', null, rscElement(MetricBadgeRef, { title: 'Edge', count: 3 })),
+  });
+
+  const rscGet = await rscHandler(new Request('https://edge.valdevra.dev/api/valdevra/rsc/flight'));
+  assert.equal(rscGet.status, 200);
+  assert.equal(rscGet.headers.get('content-type'), 'text/x-component; charset=utf-8');
+  assert.ok((await rscGet.text()).includes('MetricBadge'));
+
+  const badActionRes = await rscHandler(
+    new Request('https://edge.valdevra.dev/api/valdevra/rsc/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'ackCluster', args: { operator: 'x' } }),
+    })
+  );
+  assert.equal(badActionRes.status, 400);
+
+  const okActionRes = await rscHandler(
+    new Request('https://edge.valdevra.dev/api/valdevra/rsc/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'ackCluster', args: { operator: 'ops-lead' } }),
+    })
+  );
+  assert.equal(okActionRes.status, 200);
+  const okActionJson = (await okActionRes.json()) as {
+    ok: boolean;
+    result: { acknowledgedBy: string; status: string };
+  };
+  assert.equal(okActionJson.ok, true);
+  assert.equal(okActionJson.result.acknowledgedBy, 'ops-lead');
+});
+

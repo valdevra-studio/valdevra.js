@@ -1,0 +1,79 @@
+{
+  "name": "@valdevra/ai-protocols",
+  "version": "1.0.0",
+  "description": "Portable Model Context Protocol (MCP) client/server, OpenAPI 3.0/3.1 toolset generator, and Agent-to-Agent (A2A) protocol runtime for Valdevra.js Pro",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/ai-protocols"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "ai",
+    "mcp",
+    "a2a",
+    "openapi",
+    "agents",
+    "json-rpc",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "browser": "./dist/mcp.js",
+      "node": "./dist/mcp.js",
+      "default": "./dist/mcp.js"
+    },
+    "./openapi": {
+      "types": "./dist/openapi.d.ts",
+      "browser": "./dist/openapi.js",
+      "node": "./dist/openapi.js",
+      "default": "./dist/openapi.js"
+    },
+    "./a2a": {
+      "types": "./dist/a2a.d.ts",
+      "browser": "./dist/a2a.js",
+      "node": "./dist/a2a.js",
+      "default": "./dist/a2a.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "node --test src/ai-protocols.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/core": "^1.0.0",
+    "@valdevra/ai-core": "^1.0.0"
+  }
+}

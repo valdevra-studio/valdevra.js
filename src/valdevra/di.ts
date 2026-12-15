@@ -38,7 +38,33 @@ export interface ServiceGraphNode {
 export interface ServiceScope {
   resolve<T>(token: InjectionToken<T>): T;
   tryResolve<T>(token: InjectionToken<T>): T | undefined;
+  dispose(): Promise<void>;
   clear(): void;
+}
+
+async function disposeInstance(instance: unknown): Promise<void> {
+  if (typeof instance !== 'object' || instance === null) return;
+  const symbolObj = Symbol as unknown as {
+    asyncDispose?: symbol;
+    dispose?: symbol;
+  };
+  const asyncDisposeSym = symbolObj.asyncDispose;
+  const disposeSym = symbolObj.dispose;
+  const candidate = instance as {
+    dispose?: unknown;
+    [key: symbol]: unknown;
+  };
+  if (typeof candidate.dispose === 'function') {
+    await (candidate.dispose as () => Promise<void> | void).call(instance);
+    return;
+  }
+  if (typeof asyncDisposeSym === 'symbol' && typeof candidate[asyncDisposeSym] === 'function') {
+    await (candidate[asyncDisposeSym] as () => Promise<void>).call(instance);
+    return;
+  }
+  if (typeof disposeSym === 'symbol' && typeof candidate[disposeSym] === 'function') {
+    (candidate[disposeSym] as () => void).call(instance);
+  }
 }
 
 export function createContainer() {
@@ -76,14 +102,20 @@ export function createContainer() {
     return container;
   }
 
+  function unregister<T>(token: InjectionToken<T>): boolean {
+    singletons.delete(token.id);
+    return registry.delete(token.id);
+  }
+
   function resolveInternal<T>(
     token: InjectionToken<T>,
     scopedInstances: Map<symbol, unknown>,
-    stack: string[]
+    idStack: symbol[],
+    nameStack: string[]
   ): T {
-    if (stack.includes(token.name)) {
+    if (idStack.includes(token.id)) {
       throw new ValdevraDIError(
-        `Circular dependency detected: ${[...stack, token.name].join(' -> ')}`
+        `Circular dependency detected: ${[...nameStack, token.name].join(' -> ')}`
       );
     }
 
@@ -100,9 +132,10 @@ export function createContainer() {
       return scopedInstances.get(token.id) as T;
     }
 
-    const nextStack = [...stack, token.name];
+    const nextIds = [...idStack, token.id];
+    const nextNames = [...nameStack, token.name];
     const resolvedDeps = descriptor.dependencies.map((dep) =>
-      resolveInternal(dep, scopedInstances, nextStack)
+      resolveInternal(dep, scopedInstances, nextIds, nextNames)
     );
 
     const instance = descriptor.factory(...resolvedDeps) as T;
@@ -118,7 +151,7 @@ export function createContainer() {
   }
 
   function resolve<T>(token: InjectionToken<T>): T {
-    return resolveInternal(token, new Map(), []);
+    return resolveInternal(token, new Map(), [], []);
   }
 
   function tryResolve<T>(token: InjectionToken<T>): T | undefined {
@@ -129,9 +162,16 @@ export function createContainer() {
   function createScope(): ServiceScope {
     const scopedInstances = new Map<symbol, unknown>();
     return {
-      resolve: <T>(token: InjectionToken<T>) => resolveInternal(token, scopedInstances, []),
+      resolve: <T>(token: InjectionToken<T>) => resolveInternal(token, scopedInstances, [], []),
       tryResolve: <T>(token: InjectionToken<T>) =>
-        registry.has(token.id) ? resolveInternal(token, scopedInstances, []) : undefined,
+        registry.has(token.id) ? resolveInternal(token, scopedInstances, [], []) : undefined,
+      async dispose() {
+        const entries = Array.from(scopedInstances.values()).reverse();
+        scopedInstances.clear();
+        for (const instance of entries) {
+          await disposeInstance(instance);
+        }
+      },
       clear: () => scopedInstances.clear(),
     };
   }
@@ -179,17 +219,10 @@ export function createContainer() {
 
   async function dispose(): Promise<void> {
     const entries = Array.from(singletons.values()).reverse();
-    for (const instance of entries) {
-      if (
-        typeof instance === 'object' &&
-        instance !== null &&
-        'dispose' in instance &&
-        typeof (instance as { dispose?: unknown }).dispose === 'function'
-      ) {
-        await (instance as { dispose: () => Promise<void> | void }).dispose();
-      }
-    }
     singletons.clear();
+    for (const instance of entries) {
+      await disposeInstance(instance);
+    }
   }
 
   function inspectGraph(): ServiceGraphNode[] {
@@ -204,6 +237,7 @@ export function createContainer() {
   const container = {
     register,
     registerValue,
+    unregister,
     resolve,
     tryResolve,
     createScope,

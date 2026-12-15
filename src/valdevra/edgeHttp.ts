@@ -3,6 +3,8 @@ import type { EndpointDefinition, PageDefinition } from './ssr.ts';
 import { compileAppRoutes } from './ssr.ts';
 import { generateOpenApiSpec } from './openapi.ts';
 import { adaptSchema } from './adapters.ts';
+import { ValdevraHttpError } from './telemetry.ts';
+import { ValdevraValidationError } from './validator.ts';
 
 export interface CookieSerializeOptions {
   domain?: string;
@@ -399,13 +401,28 @@ function matchPathPattern(
   const pSegs = normPattern === '/' ? [] : normPattern.slice(1).split('/');
   const uSegs = normPath === '/' ? [] : normPath.slice(1).split('/');
 
-  if (pSegs.length !== uSegs.length) return null;
+  const hasWildcard = pSegs.length > 0 && pSegs[pSegs.length - 1].startsWith('*');
+  if (!hasWildcard && pSegs.length !== uSegs.length) return null;
+  if (hasWildcard && uSegs.length < pSegs.length - 1) return null;
 
   const params: Record<string, string> = {};
   for (let i = 0; i < pSegs.length; i++) {
     const seg = pSegs[i];
+    if (seg.startsWith('*')) {
+      const restName = seg.slice(1) || 'wildcard';
+      try {
+        params[restName] = uSegs.slice(i).map((s) => decodeURIComponent(s)).join('/');
+      } catch {
+        return null;
+      }
+      return params;
+    }
     if (seg.startsWith(':')) {
-      params[seg.slice(1)] = decodeURIComponent(uSegs[i]);
+      try {
+        params[seg.slice(1)] = decodeURIComponent(uSegs[i]);
+      } catch {
+        return null;
+      }
     } else if (seg !== uSegs[i]) {
       return null;
     }
@@ -420,6 +437,8 @@ export interface FetchHandlerOptions {
   endpoints?: EndpointDefinition<any, any>[];
   middlewares?: Array<NamedMiddleware | MiddlewareFn>;
   openApiPath?: string | false;
+  maxBodyBytes?: number;
+  exposeErrors?: boolean;
   verifyAuth?: (token: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
 }
 
@@ -427,6 +446,8 @@ export function createFetchHandler(options: FetchHandlerOptions) {
   const pages = options.pages ?? [];
   const endpoints = options.endpoints ?? [];
   const openApiPath = options.openApiPath === undefined ? '/api/openapi.json' : options.openApiPath;
+  const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
+  const exposeErrors = options.exposeErrors ?? false;
   const compiler = compileAppRoutes(pages, endpoints);
 
   return async function handleFetch(request: Request): Promise<Response> {
@@ -464,7 +485,28 @@ export function createFetchHandler(options: FetchHandlerOptions) {
         await fn(ctx, () => dispatch(idx + 1));
       };
 
-      await dispatch(0);
+      try {
+        await dispatch(0);
+      } catch (err) {
+        if (err instanceof ValdevraValidationError) {
+          ctx.res.status = 400;
+          ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
+          ctx.res.body = { error: 'Validation failed', issues: err.issues };
+        } else if (err instanceof ValdevraHttpError) {
+          ctx.res.status = err.statusCode;
+          ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
+          ctx.res.body = {
+            error: err.expose || exposeErrors ? err.message : 'Internal Server Error',
+            code: err.code,
+          };
+        } else {
+          ctx.res.status = 500;
+          ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
+          ctx.res.body = {
+            error: exposeErrors && err instanceof Error ? err.message : 'Internal Server Error',
+          };
+        }
+      }
       return ctx.res;
     };
 
@@ -518,8 +560,19 @@ export function createFetchHandler(options: FetchHandlerOptions) {
 
         let body: unknown = undefined;
         if (method !== 'GET' && method !== 'DELETE' && request.body !== null) {
+          const declaredLen = Number(reqHeaders['content-length']);
+          if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
+            res.status = 413;
+            res.body = { error: 'Payload Too Large', maxBodyBytes };
+            return;
+          }
           try {
             const text = await request.text();
+            if (new TextEncoder().encode(text).length > maxBodyBytes) {
+              res.status = 413;
+              res.body = { error: 'Payload Too Large', maxBodyBytes };
+              return;
+            }
             body = text ? JSON.parse(text) : undefined;
           } catch {
             res.status = 400;
@@ -625,6 +678,14 @@ export function attachGracefulShutdown(
   let shuttingDown = false;
   const timeoutMs = options.timeoutMs ?? 5000;
 
+  const nodeProcess = (globalThis as {
+    process?: {
+      on?: (event: string, listener: () => void) => void;
+      off?: (event: string, listener: () => void) => void;
+      exit?: (code?: number) => void;
+    };
+  }).process;
+
   async function shutdown(signalName: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -662,22 +723,22 @@ export function attachGracefulShutdown(
     });
 
     options.onLog?.('Graceful shutdown completed');
-    if (options.exitProcess && typeof process !== 'undefined') {
-      process.exit(0);
+    if (options.exitProcess && typeof nodeProcess?.exit === 'function') {
+      nodeProcess.exit(0);
     }
   }
 
-  if (typeof process !== 'undefined' && typeof process.on === 'function') {
+  if (typeof nodeProcess?.on === 'function') {
     const onSigTerm = () => void shutdown('SIGTERM');
     const onSigInt = () => void shutdown('SIGINT');
-    process.on('SIGTERM', onSigTerm);
-    process.on('SIGINT', onSigInt);
+    nodeProcess.on('SIGTERM', onSigTerm);
+    nodeProcess.on('SIGINT', onSigInt);
 
     return {
       shutdown,
       detach: () => {
-        process.off('SIGTERM', onSigTerm);
-        process.off('SIGINT', onSigInt);
+        nodeProcess.off?.('SIGTERM', onSigTerm);
+        nodeProcess.off?.('SIGINT', onSigInt);
       },
       isShuttingDown: () => shuttingDown,
     };

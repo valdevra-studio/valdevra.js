@@ -1,0 +1,22 @@
+# @valdevra/ai-models
+
+Zero-dependency, browser/Edge/Node-portable AI model provider adapters, streaming parsers, structured JSON generation, and capability-aware fallback routing for **Valdevra Web Framework Pro (VWF)**.
+
+## Install
+
+```bash
+npm install @valdevra/core @valdevra/ai-core @valdevra/ai-models
+```
+
+## Subpath Exports
+
+- `@valdevra/ai-models` — All providers, SSE/NDJSON parsers, `wrapResilientModel`, `generateStructuredObject`, `createModelRouter`
+- `@valdevra/ai-models/openai` — `createOpenAiCompatibleModel` (OpenAI, Groq, Together, OpenRouter, vLLM, Azure-compatible)
+- `@valdevra/ai-models/anthropic` — `createAnthropicModel` (Anthropic Messages API + thinking/tool SSE streaming)
+- `@valdevra/ai-models/gemini` — `createGeminiModel` (Gemini `generateContent` + `:streamGenerateContent?alt=sse`)
+- `@valdevra/ai-models/ollama` — `createOllamaModel` (Local Ollama `/api/chat` NDJSON streaming)
+- `@valdevra/ai-models/router` — `createModelRouter` (capability-aware rules + fallback chain)
+
+## License
+
+MIT

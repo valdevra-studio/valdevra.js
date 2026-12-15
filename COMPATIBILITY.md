@@ -6,42 +6,47 @@ Every environment, package boundary, and adapter contract listed below records o
 
 | Target | Status | Tested Version / Evidence |
 | --- | --- | --- |
-| **Node.js (Native ESM + Strip Types)** | `TESTED` | `Node v22.23.5` (`node --test src/valdevra/valdevra.test.ts` with zero build step) |
-| **CommonJS Interoperability (CJS -> ESM)** | `TESTED` | `Node v22.23.5` (`require('./packages/core/src/index.ts')` & dynamic `import()` verified) |
-| **TypeScript (Strict Mode & `.d.ts` Emit)** | `TESTED` | `TypeScript 7.0.2` (`strict: true`, `strictNullChecks: true`, `noImplicitAny: true`, `npm run check:declarations`) |
-| **Browser Bundle Isolation (Vite / esbuild)** | `TESTED` | `Vite 8.3.0` & `esbuild 0.25.0 --platform=browser` (`@valdevra/core` ~52.3 KB minified, 0 Node built-ins) |
-| **Edge Web Fetch Standard** | `TESTED` | `Request -> Response` Web Standard API (`createFetchHandler` audited across Node & Browser) |
-| **Node.js 20 LTS (`>=20.11.0`)** | `TARGETED` | Declared in `engines.node`; requires `tsx` or compiled JS (native strip-types requires Node `22.6+`) |
+| **Node.js (Native ESM + Strip Types)** | `TESTED` | `Node v22.24.0` (`node --test src/valdevra/valdevra.test.ts` & workspace `.test.ts` suites with zero build step) |
+| **CommonJS Interoperability (CJS -> ESM)** | `TESTED` | `Node v22.24.0` (`createRequire()` verified across `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models`, `@valdevra/ai-agents`, `@valdevra/ai-memory`, `@valdevra/ai-protocols`, `@valdevra/ai-evals`) |
+| **TypeScript (Strict Mode & `.d.ts` Emit)** | `TESTED` | `TypeScript 7.0.2` (`strict: true`, `strictNullChecks: true`, `noImplicitAny: true`, `skipLibCheck: false` NodeNext consumer smoke) |
+| **Browser Bundle Isolation (Vite / esbuild)** | `TESTED` | `Vite 8.3.0` & `esbuild 0.25.0 --platform=browser` across `@valdevra/core`, `@valdevra/react`, and all 6 `@valdevra/ai-*` packages (0 `node:*` / `react-dom/server` leaks) |
+| **Edge Web Fetch Standard** | `TESTED` | `Request -> Response` Web Standard API (`createFetchHandler`, MCP Fetch handler, A2A Fetch handler) |
+| **Node.js 20 LTS (`>=20.11.0`)** | `TARGETED` | Declared in `engines.node`; verified via CI matrix (`[20.x, 22.x]`) |
 | **pnpm / npm / Yarn Workspaces** | `SUPPORTED` | `package.json` `"workspaces": ["packages/*"]`, `pnpm-workspace.yaml`, universal semver peer ranges (`^1.0.0`, no `workspace:*`) |
 
-## 2. Package Boundary Guarantees
+## 2. Package Boundary Guarantees (All 11 Packages)
 
 | Package | Runtime Dependencies | Peer Dependencies | Boundary Rule |
 | --- | --- | --- | --- |
 | `@valdevra/types` | None (`0`) | None (`0`) | Pure TypeScript declarations only |
-| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Verified zero `react`, `react-dom`, and `node:*` runtime imports |
-| `@valdevra/react` | None (`0`) | `@valdevra/core`, `react` (`^18 \|\| ^19`), `react-dom` (`^18 \|\| ^19`) | Root `.` is browser-safe (`react` only); `react-dom/server` isolated in `@valdevra/react/server` |
-| `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL, auth, jobs, streaming SSR, OpenAPI, and codegen |
-| `@valdevra/cli` | None (`0`) | `@valdevra/core` | Zero-dependency Node CLI (`create`, `generate resource`, `generate plugin`, `test`, `typecheck`, `lint`, `build`, `doctor`, `audit`, `info`) |
+| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports |
+| `@valdevra/ai-core` | None (`0`) | `@valdevra/core`, `@valdevra/types` (optional) | Portable contracts, tool registry, HITL approvals, `./contracts` & `./tools` |
+| `@valdevra/ai-models` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core` | Web `fetch` provider adapters (`./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router`) |
+| `@valdevra/ai-agents` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models` (optional) | Stateful runner, sessions, planners & workflow sub-agents (`./session`, `./planner`, `./runner`, `./orchestration`) |
+| `@valdevra/ai-memory` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core` | Hybrid memory, vector store, artifacts bridge & tools (`./rag`, `./artifacts`, `./tools`) |
+| `@valdevra/ai-protocols` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | Browser/Edge-safe MCP, OpenAPI toolsets & A2A (`./mcp`, `./openapi`, `./a2a`) |
+| `@valdevra/ai-evals` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | W3C spans, PII/injection guardrails, replay & evals (`./observability`, `./guardrails`, `./replay`, `./eval`) |
+| `@valdevra/react` | None (`0`) | `@valdevra/core`, `react` (`^18 \|\| ^19`), `react-dom` (`^18 \|\| ^19`) | Browser-safe hooks (`useSignal`, `useAiAgentRun`, `AiExecutionInspector`); SSR isolated in `./server` |
+| `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL, auth, jobs, workflows, artifacts, streaming SSR, OpenAPI & codegen |
+| `@valdevra/cli` | None (`0`) | `@valdevra/core` | Zero-dependency Node CLI (`create`, `generate`, `inspect`, `doctor`, `audit`, `build`, `test`) |
 
 ## 3. Ecosystem Adapter Contracts (`src/valdevra/adapters.ts`)
 
 | Adapter | Contract Interface | Integrated Ecosystem Targets | Verification Status |
 | --- | --- | --- | --- |
-| **Logging** | `ValdevraLoggerAdapter` | Built-in `createLogger`, Pino (`pino`), Winston (`winston`), `console` | `TESTED` (structural Pino & Winston mocks + `createValdevraApp({ logger })`) |
-| **Validation** | `ValidationAdapter<T>` | Built-in `v.*` (also implements native `~standard` v1), Standard Schema v1 (`~standard.validate`: Zod 3.24+/4, Valibot 1+, ArkType), Zod `.safeParse()` | `TESTED` (bi-directional Standard Schema v1 & Zod-shaped assertions) |
-| **Cache** | `CacheAdapter` | Built-in TTL memory cache (`createMemoryCacheAdapter`), Redis (`ioredis`, `node-redis` via `adaptRedisLikeCache`) | `TESTED` (TTL expiry + `node-redis` / `ioredis` contract bridge) |
-| **Database** | `DatabaseDriverAdapter` | Built-in `createRepository` (`insertOn`/`executeOn`) + `adaptSqlPool` for parameterized `pg` / `sqlite` / Drizzle / Prisma raw pools | `TESTED` (`BEGIN`/`COMMIT`/`ROLLBACK` & `$1`/`?` query assertions) |
-| **Authentication** | `AuthProviderAdapter` | Built-in HS256 JWT + API keys, or external OIDC/OAuth/session verifiers via `authenticateWithProvider` | `TESTED` (401/403/200 pipeline verification) |
-| **HTTP Server** | `HttpServerAdapter` | Portable `Request -> Response` (`createFetchHandler`), `createNodeHttpRequestListener`, optional Express `mountEndpoints` | `TESTED` (Live Express + `createNodeHttpRequestListener` test) |
-| **Testing** | `TestRunnerAdapter` | Built-in `createTestSuite`, `node:test`; Vitest/Jest adapter contract | `TESTED` (`node:test` execution; Vitest/Jest contract defined) |
+| **Logging** | `ValdevraLoggerAdapter` | Built-in `createLogger`, Pino (`pino`), Winston (`winston`), `console` | `TESTED` |
+| **Validation** | `ValidationAdapter<T>` | Built-in `v.*` (`~standard` v1), Standard Schema v1 (Zod 3.24+/4, Valibot 1+, ArkType), Zod `.safeParse()` | `TESTED` |
+| **Cache** | `CacheAdapter` | Built-in TTL memory cache (`createMemoryCacheAdapter`), Redis (`ioredis`, `node-redis` via `adaptRedisLikeCache`) | `TESTED` |
+| **Database** | `DatabaseDriverAdapter` | Built-in `createRepository` (`insertOn`/`executeOn`) + `adaptSqlPool` for parameterized `pg` / SQLite pools | `TESTED` |
+| **Authentication** | `AuthProviderAdapter` | Built-in HS256 JWT + API keys, or external OIDC/OAuth/session verifiers via `authenticateWithProvider` | `TESTED` |
+| **HTTP Server** | `HttpServerAdapter` | Portable `Request -> Response` (`createFetchHandler`), `createNodeHttpRequestListener`, optional Express `mountEndpoints` | `TESTED` |
+| **Testing** | `TestRunnerAdapter` | Built-in `createTestSuite`, `node:test`; Vitest/Jest adapter contract | `TESTED` |
 
 ## 4. Automated Verification Commands
 
-- `npm run typecheck:strict` — Strict TypeScript check (`strict`, `strictNullChecks`, `noImplicitAny`) across core, adapters, React, server, CLI, and workspace packages.
+- `npm run typecheck:strict` — Strict TypeScript check (`strict`, `strictNullChecks`, `noImplicitAny`) across all 11 packages.
 - `npm run check:declarations` — Emits `.d.ts` declaration files across all workspace modules.
-- `npm run test:workspaces` — Executes independent tests for `@valdevra/types`, `@valdevra/core`, `@valdevra/server`, `@valdevra/cli`, and `@valdevra/react`.
-- `npm run test:compatibility` — Runs strict typecheck, `.d.ts` declaration emit, browser bundle isolation checks (`esbuild --platform=browser`), and the full 23-suite Node test suite (`src/valdevra/valdevra.test.ts`).
-- `npm run valdevra -- doctor` — Runs Node.js runtime compatibility and 12-check Universal Pro Audit via `@valdevra/cli`.
-
-
+- `npm run test:workspaces` — Executes independent suites for all 11 `@valdevra/*` workspace packages.
+- `npm run test:compatibility` — Runs strict typecheck, `.d.ts` emit, browser bundle isolation checks across core, react, and all 6 AI packages (`esbuild --platform=browser`), plus `src/valdevra/valdevra.test.ts`.
+- `npm run pack:check` — Packs all 11 npm tarballs, verifies `tsconfig` (`NodeNext`, `skipLibCheck: false`), runs smoke scripts in Node & `tsx`, and tests CJS `createRequire` interop.
+- `npm run valdevra -- doctor` — Runs Node.js compatibility, AI platform package checks, AI static scan, and 12-check Universal Pro Audit.

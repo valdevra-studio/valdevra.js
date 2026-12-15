@@ -18,24 +18,39 @@ const CORE_FILES = new Set([
   'telemetry.ts',
   'store.ts',
   'adapters.ts',
+  'governance.ts',
 ]);
 
-const CORE_BASENAMES = new Set([...CORE_FILES].map((f) => f.replace(/\.ts$/, '')));
+const AI_CORE_FILES = new Set([
+  'ai/types.ts',
+  'ai/events.ts',
+  'ai/models.ts',
+  'ai/tools.ts',
+  'ai/hitl.ts',
+  'ai/toolExecutor.ts',
+  'ai/context.ts',
+  'ai/agents.ts',
+  'ai/index.ts',
+]);
 
 function cleanDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
 }
 
-function coreExternalPlugin() {
+function externalizePkgPlugin(options = { core: true, aiCore: false }) {
   return {
-    name: 'valdevra-externalize-core',
+    name: 'valdevra-externalize-packages',
     setup(build) {
       build.onResolve({ filter: /^\.\.?\/.*(\.ts)?$/ }, (args) => {
         const resolved = path.resolve(args.resolveDir, args.path);
         const rel = path.relative(path.join(rootDir, 'src', 'valdevra'), resolved).replace(/\\/g, '/');
-        if (CORE_FILES.has(rel) || CORE_FILES.has(`${rel}.ts`)) {
+        const withTs = rel.endsWith('.ts') ? rel : `${rel}.ts`;
+        if (options.core && (CORE_FILES.has(rel) || CORE_FILES.has(withTs))) {
           return { path: '@valdevra/core', external: true };
+        }
+        if (options.aiCore && (AI_CORE_FILES.has(rel) || AI_CORE_FILES.has(withTs))) {
+          return { path: '@valdevra/ai-core', external: true };
         }
         return null;
       });
@@ -43,44 +58,50 @@ function coreExternalPlugin() {
   };
 }
 
-function rewriteDtsImports(content, rewriteCoreToPkg) {
-  let out = content;
-  if (rewriteCoreToPkg) {
-    out = out.replace(
-      /(from\s+['"]|import\s*\(\s*['"])(\.\.?\/(?:[^'"]*\/)?)([a-zA-Z0-9_-]+)\.(?:ts|tsx|js)(['"])/g,
-      (match, prefix, dirPart, base, quote) => {
-        if (CORE_BASENAMES.has(base)) {
-          return `${prefix}@valdevra/core${quote}`;
-        }
-        return `${prefix}${dirPart}${base}.js${quote}`;
-      }
-    );
-  } else {
-    out = out.replace(
-      /(from\s+['"]|import\s*\(\s*['"])(\.\.?\/[^'"]+?)\.(?:ts|tsx)(['"])/g,
-      '$1$2.js$3'
-    );
-  }
-  return out;
+function coreExternalPlugin() {
+  return externalizePkgPlugin({ core: true, aiCore: false });
 }
 
-function copyDtsTree(srcDir, destDir, rewriteCoreToPkg, filterFn = () => true) {
+function rewriteDtsImports(content, srcDtsFilePath, options = { core: false, aiCore: false }) {
+  const valdevraDtsRoot = path.join(tmpDtsDir, 'src', 'valdevra');
+  return content.replace(
+    /(from\s+['"]|import\s*\(\s*['"])(\.\.?\/[^'"]+?)\.(?:ts|tsx|js)(['"])/g,
+    (match, prefix, importNoExt, quote) => {
+      const resolvedNoExt = path.resolve(path.dirname(srcDtsFilePath), importNoExt);
+      const rel = path.relative(valdevraDtsRoot, resolvedNoExt).replace(/\\/g, '/');
+      const withTs = `${rel}.ts`;
+      if (options.core && CORE_FILES.has(withTs)) {
+        return `${prefix}@valdevra/core${quote}`;
+      }
+      if (options.aiCore && AI_CORE_FILES.has(withTs)) {
+        return `${prefix}@valdevra/ai-core${quote}`;
+      }
+      return `${prefix}${importNoExt}.js${quote}`;
+    }
+  );
+}
+
+function copyDtsTree(srcDir, destDir, rewriteOptsOrBool, filterFn = () => true) {
   if (!fs.existsSync(srcDir)) return;
+  const rewriteOpts =
+    typeof rewriteOptsOrBool === 'boolean'
+      ? { core: rewriteOptsOrBool, aiCore: false }
+      : rewriteOptsOrBool;
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
-      copyDtsTree(srcPath, destPath, rewriteCoreToPkg, filterFn);
+      copyDtsTree(srcPath, destPath, rewriteOpts, filterFn);
     } else if (entry.name.endsWith('.d.ts') && !entry.name.endsWith('.test.d.ts') && filterFn(srcPath)) {
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
       const raw = fs.readFileSync(srcPath, 'utf8');
-      fs.writeFileSync(destPath, rewriteDtsImports(raw, rewriteCoreToPkg), 'utf8');
+      fs.writeFileSync(destPath, rewriteDtsImports(raw, srcPath, rewriteOpts), 'utf8');
     }
   }
 }
 
 async function main() {
-  const pkgNames = ['types', 'core', 'react', 'server', 'cli'];
+  const pkgNames = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
 
   for (const name of pkgNames) {
     cleanDir(path.join(packagesDir, name, 'dist'));
@@ -108,7 +129,7 @@ async function main() {
       dtsValdevraSrc,
       path.join(distDir, 'src', 'valdevra'),
       false,
-      (p) => !p.endsWith('react.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts')
+      (p) => !p.endsWith('react.d.ts') && !p.endsWith('rscClient.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts')
     );
     fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/types/src/index.js';\n", 'utf8');
     fs.writeFileSync(path.join(distDir, 'index.js'), 'export {};\n', 'utf8');
@@ -128,14 +149,26 @@ async function main() {
       sourcemap: true,
       logLevel: 'silent',
     });
+    await esbuild.build({
+      entryPoints: [path.join(packagesDir, 'core', 'src', 'adapters.ts')],
+      outfile: path.join(distDir, 'adapters.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      target: 'es2022',
+      sourcemap: true,
+      logLevel: 'silent',
+    });
     copyDtsTree(path.join(tmpDtsDir, 'packages', 'core', 'src'), path.join(distDir, 'packages', 'core', 'src'), false);
     copyDtsTree(
       dtsValdevraSrc,
       path.join(distDir, 'src', 'valdevra'),
       false,
-      (p) => !p.endsWith('react.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts')
+      (p) => !p.endsWith('react.d.ts') && !p.endsWith('rscClient.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts') && !p.includes(`${path.sep}ai${path.sep}`)
     );
     fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/core/src/index.js';\n", 'utf8');
+    fs.writeFileSync(path.join(distDir, 'adapters.d.ts'), "export * from './packages/core/src/adapters.js';\n", 'utf8');
   }
 
   // 3. @valdevra/react (root '.' browser-safe; './server' isolates react-dom/server)
@@ -174,7 +207,7 @@ async function main() {
       dtsValdevraSrc,
       path.join(distDir, 'src', 'valdevra'),
       true,
-      (p) => p.endsWith('react.d.ts') || p.endsWith('ssr.d.ts')
+      (p) => p.endsWith('react.d.ts') || p.endsWith('ssr.d.ts') || p.endsWith('rscClient.d.ts') || p.endsWith('rsc.d.ts')
     );
     fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/react/src/index.js';\n", 'utf8');
     fs.writeFileSync(path.join(distDir, 'server.d.ts'), "export * from './packages/react/src/server.js';\n", 'utf8');
@@ -195,14 +228,27 @@ async function main() {
       plugins: [coreExternalPlugin()],
       logLevel: 'silent',
     });
+    await esbuild.build({
+      entryPoints: [path.join(packagesDir, 'server', 'src', 'adapters.ts')],
+      outfile: path.join(distDir, 'adapters.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: 'node20',
+      sourcemap: true,
+      external: ['@valdevra/core', 'express', 'ws', 'node:*'],
+      plugins: [coreExternalPlugin()],
+      logLevel: 'silent',
+    });
     copyDtsTree(path.join(tmpDtsDir, 'packages', 'server', 'src'), path.join(distDir, 'packages', 'server', 'src'), true);
     copyDtsTree(
       dtsValdevraSrc,
       path.join(distDir, 'src', 'valdevra'),
       true,
-      (p) => !p.endsWith('react.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts')
+      (p) => !p.endsWith('react.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts') && !p.includes(`${path.sep}ai${path.sep}`)
     );
     fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/server/src/index.js';\n", 'utf8');
+    fs.writeFileSync(path.join(distDir, 'adapters.d.ts'), "export * from './packages/server/src/adapters.js';\n", 'utf8');
   }
 
   // 5. @valdevra/cli
@@ -243,8 +289,203 @@ async function main() {
     fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/cli/src/index.js';\n", 'utf8');
   }
 
+  // 6. @valdevra/ai-core (zero runtime deps, externalizes @valdevra/core, browser/edge/node portable)
+  {
+    const distDir = path.join(packagesDir, 'ai-core', 'dist');
+    await esbuild.build({
+      entryPoints: [path.join(packagesDir, 'ai-core', 'src', 'index.ts')],
+      outfile: path.join(distDir, 'index.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      target: 'es2022',
+      sourcemap: true,
+      external: ['@valdevra/core'],
+      plugins: [coreExternalPlugin()],
+      logLevel: 'silent',
+    });
+    await esbuild.build({
+      entryPoints: [path.join(packagesDir, 'ai-core', 'src', 'contracts.ts')],
+      outfile: path.join(distDir, 'contracts.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      target: 'es2022',
+      sourcemap: true,
+      external: ['@valdevra/core'],
+      plugins: [coreExternalPlugin()],
+      logLevel: 'silent',
+    });
+    await esbuild.build({
+      entryPoints: [path.join(packagesDir, 'ai-core', 'src', 'tools.ts')],
+      outfile: path.join(distDir, 'tools.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      target: 'es2022',
+      sourcemap: true,
+      external: ['@valdevra/core'],
+      plugins: [coreExternalPlugin()],
+      logLevel: 'silent',
+    });
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'ai-core', 'src'), path.join(distDir, 'packages', 'ai-core', 'src'), true);
+    copyDtsTree(
+      path.join(dtsValdevraSrc, 'ai'),
+      path.join(distDir, 'src', 'valdevra', 'ai'),
+      true,
+      (p) =>
+        !p.includes(`${path.sep}ai${path.sep}models${path.sep}`) &&
+        !p.includes(`${path.sep}ai${path.sep}agents${path.sep}`) &&
+        !p.includes(`${path.sep}ai${path.sep}memory${path.sep}`) &&
+        !p.includes(`${path.sep}ai${path.sep}protocols${path.sep}`) &&
+        !p.includes(`${path.sep}ai${path.sep}evals${path.sep}`)
+    );
+    fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/ai-core/src/index.js';\n", 'utf8');
+    fs.writeFileSync(path.join(distDir, 'contracts.d.ts'), "export * from './packages/ai-core/src/contracts.js';\n", 'utf8');
+    fs.writeFileSync(path.join(distDir, 'tools.d.ts'), "export * from './packages/ai-core/src/tools.js';\n", 'utf8');
+  }
+
+  // 7. @valdevra/ai-models (zero runtime deps, externalizes @valdevra/core & @valdevra/ai-core, browser/edge/node portable)
+  {
+    const distDir = path.join(packagesDir, 'ai-models', 'dist');
+    const subpaths = ['index', 'openai', 'anthropic', 'gemini', 'ollama', 'router'];
+    for (const sub of subpaths) {
+      await esbuild.build({
+        entryPoints: [path.join(packagesDir, 'ai-models', 'src', `${sub}.ts`)],
+        outfile: path.join(distDir, `${sub}.js`),
+        bundle: true,
+        format: 'esm',
+        platform: 'neutral',
+        mainFields: ['module', 'main'],
+        target: 'es2022',
+        sourcemap: true,
+        external: ['@valdevra/core', '@valdevra/ai-core'],
+        plugins: [externalizePkgPlugin({ core: true, aiCore: true })],
+        logLevel: 'silent',
+      });
+    }
+    const rewriteBoth = { core: true, aiCore: true };
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'ai-models', 'src'), path.join(distDir, 'packages', 'ai-models', 'src'), rewriteBoth);
+    copyDtsTree(path.join(dtsValdevraSrc, 'ai', 'models'), path.join(distDir, 'src', 'valdevra', 'ai', 'models'), rewriteBoth);
+    for (const sub of subpaths) {
+      fs.writeFileSync(path.join(distDir, `${sub}.d.ts`), `export * from './packages/ai-models/src/${sub}.js';\n`, 'utf8');
+    }
+  }
+
+  // 8. @valdevra/ai-agents (zero runtime deps, externalizes @valdevra/core & @valdevra/ai-core, browser/edge/node portable)
+  {
+    const distDir = path.join(packagesDir, 'ai-agents', 'dist');
+    const subpaths = ['index', 'session', 'planner', 'runner', 'orchestration'];
+    for (const sub of subpaths) {
+      await esbuild.build({
+        entryPoints: [path.join(packagesDir, 'ai-agents', 'src', `${sub}.ts`)],
+        outfile: path.join(distDir, `${sub}.js`),
+        bundle: true,
+        format: 'esm',
+        platform: 'neutral',
+        mainFields: ['module', 'main'],
+        target: 'es2022',
+        sourcemap: true,
+        external: ['@valdevra/core', '@valdevra/ai-core'],
+        plugins: [externalizePkgPlugin({ core: true, aiCore: true })],
+        logLevel: 'silent',
+      });
+    }
+    const rewriteBoth = { core: true, aiCore: true };
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'ai-agents', 'src'), path.join(distDir, 'packages', 'ai-agents', 'src'), rewriteBoth);
+    copyDtsTree(path.join(dtsValdevraSrc, 'ai', 'agents'), path.join(distDir, 'src', 'valdevra', 'ai', 'agents'), rewriteBoth);
+    for (const sub of subpaths) {
+      fs.writeFileSync(path.join(distDir, `${sub}.d.ts`), `export * from './packages/ai-agents/src/${sub}.js';\n`, 'utf8');
+    }
+  }
+
+  // 9. @valdevra/ai-memory (zero runtime deps, externalizes @valdevra/core & @valdevra/ai-core, browser/edge/node portable)
+  {
+    const distDir = path.join(packagesDir, 'ai-memory', 'dist');
+    const subpaths = ['index', 'rag', 'artifacts', 'tools'];
+    for (const sub of subpaths) {
+      await esbuild.build({
+        entryPoints: [path.join(packagesDir, 'ai-memory', 'src', `${sub}.ts`)],
+        outfile: path.join(distDir, `${sub}.js`),
+        bundle: true,
+        format: 'esm',
+        platform: 'neutral',
+        mainFields: ['module', 'main'],
+        target: 'es2022',
+        sourcemap: true,
+        external: ['@valdevra/core', '@valdevra/ai-core'],
+        plugins: [externalizePkgPlugin({ core: true, aiCore: true })],
+        logLevel: 'silent',
+      });
+    }
+    const rewriteBoth = { core: true, aiCore: true };
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'ai-memory', 'src'), path.join(distDir, 'packages', 'ai-memory', 'src'), rewriteBoth);
+    copyDtsTree(path.join(dtsValdevraSrc, 'ai', 'memory'), path.join(distDir, 'src', 'valdevra', 'ai', 'memory'), rewriteBoth);
+    copyDtsTree(dtsValdevraSrc, path.join(distDir, 'src', 'valdevra'), rewriteBoth, (p) => p.endsWith('artifacts.d.ts'));
+    for (const sub of subpaths) {
+      fs.writeFileSync(path.join(distDir, `${sub}.d.ts`), `export * from './packages/ai-memory/src/${sub}.js';\n`, 'utf8');
+    }
+  }
+
+  // 10. @valdevra/ai-protocols (zero runtime deps, externalizes @valdevra/core & @valdevra/ai-core, browser/edge/node portable)
+  {
+    const distDir = path.join(packagesDir, 'ai-protocols', 'dist');
+    const subpaths = ['index', 'mcp', 'openapi', 'a2a'];
+    for (const sub of subpaths) {
+      await esbuild.build({
+        entryPoints: [path.join(packagesDir, 'ai-protocols', 'src', `${sub}.ts`)],
+        outfile: path.join(distDir, `${sub}.js`),
+        bundle: true,
+        format: 'esm',
+        platform: 'neutral',
+        mainFields: ['module', 'main'],
+        target: 'es2022',
+        sourcemap: true,
+        external: ['@valdevra/core', '@valdevra/ai-core'],
+        plugins: [externalizePkgPlugin({ core: true, aiCore: true })],
+        logLevel: 'silent',
+      });
+    }
+    const rewriteBoth = { core: true, aiCore: true };
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'ai-protocols', 'src'), path.join(distDir, 'packages', 'ai-protocols', 'src'), rewriteBoth);
+    copyDtsTree(path.join(dtsValdevraSrc, 'ai', 'protocols'), path.join(distDir, 'src', 'valdevra', 'ai', 'protocols'), rewriteBoth);
+    for (const sub of subpaths) {
+      fs.writeFileSync(path.join(distDir, `${sub}.d.ts`), `export * from './packages/ai-protocols/src/${sub}.js';\n`, 'utf8');
+    }
+  }
+
+  // 11. @valdevra/ai-evals (zero runtime deps, externalizes @valdevra/core & @valdevra/ai-core, browser/edge/node portable)
+  {
+    const distDir = path.join(packagesDir, 'ai-evals', 'dist');
+    const subpaths = ['index', 'observability', 'guardrails', 'replay', 'eval'];
+    for (const sub of subpaths) {
+      await esbuild.build({
+        entryPoints: [path.join(packagesDir, 'ai-evals', 'src', `${sub}.ts`)],
+        outfile: path.join(distDir, `${sub}.js`),
+        bundle: true,
+        format: 'esm',
+        platform: 'neutral',
+        mainFields: ['module', 'main'],
+        target: 'es2022',
+        sourcemap: true,
+        external: ['@valdevra/core', '@valdevra/ai-core'],
+        plugins: [externalizePkgPlugin({ core: true, aiCore: true })],
+        logLevel: 'silent',
+      });
+    }
+    const rewriteBoth = { core: true, aiCore: true };
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'ai-evals', 'src'), path.join(distDir, 'packages', 'ai-evals', 'src'), rewriteBoth);
+    copyDtsTree(path.join(dtsValdevraSrc, 'ai', 'evals'), path.join(distDir, 'src', 'valdevra', 'ai', 'evals'), rewriteBoth);
+    for (const sub of subpaths) {
+      fs.writeFileSync(path.join(distDir, `${sub}.d.ts`), `export * from './packages/ai-evals/src/${sub}.js';\n`, 'utf8');
+    }
+  }
+
   fs.rmSync(tmpDtsDir, { recursive: true, force: true });
-  console.log('Built all 5 Valdevra.js Pro npm packages into packages/*/dist');
+  console.log(`Built all ${pkgNames.length} Valdevra.js Pro npm packages into packages/*/dist`);
 }
 
 main().catch((err) => {

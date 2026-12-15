@@ -45,6 +45,12 @@
       "browser": "./dist/index.js",
       "node": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "browser": "./dist/adapters.js",
+      "node": "./dist/adapters.js",
+      "default": "./dist/adapters.js"
     }
   },
   "scripts": {

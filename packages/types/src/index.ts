@@ -17,6 +17,8 @@ export type {
   VwfExtensionPointRecord,
   VwfDiagnosticsReport,
   VwfApplication,
+  VwfRuntimeEnvironment,
+  VwfContextKey,
 } from '../../../src/valdevra/runtime.ts';
 
 export type {
@@ -49,12 +51,18 @@ export type {
   PreloadAsset,
   StreamingIslandSlot,
   StreamChunkTrace,
+  SseEventPayload,
 } from '../../../src/valdevra/streaming.ts';
 
 export type {
   ScaffoldFieldSpec,
   ResourceScaffoldSpec,
   PluginScaffoldSpec,
+  RouteScaffoldSpec,
+  ComponentScaffoldSpec,
+  ApiScaffoldSpec,
+  SchemaScaffoldSpec,
+  MiddlewareScaffoldSpec,
   GeneratedScaffoldFile,
 } from '../../../src/valdevra/codegen.ts';
 
@@ -90,8 +98,14 @@ export type {
 
 export type {
   AnyValidationSchema,
+  CorsOptions,
+  RateLimitOptions,
   SecurityHeadersOptions,
 } from '../../../src/valdevra/middleware.ts';
+
+export type {
+  FetchHandlerOptions,
+} from '../../../src/valdevra/edgeHttp.ts';
 
 export type {
   EndpointSchema,
@@ -106,3 +120,141 @@ export type VwfSubsystemStatus =
   | 'TESTED'
   | 'VERIFIED'
   | 'RELEASED';
+
+export type {
+  WorkflowStatus,
+  WorkflowEventRecord,
+  WorkflowStepContext,
+  WorkflowStepDefinition,
+  WorkflowCheckpoint,
+  WorkflowCheckpointStore,
+} from '../../../src/valdevra/workflow.ts';
+
+export type {
+  ArtifactRecordMetadata,
+  StoredArtifact,
+  ArtifactStorageBackend,
+  ArtifactStoreOptions,
+  SignedArtifactClaims,
+} from '../../../src/valdevra/artifacts.ts';
+
+export type {
+  AwsSigV4Credentials,
+  SignAwsV4Options,
+  S3ArtifactBackendConfig,
+  S3ArtifactBackend,
+  GcsArtifactBackendConfig,
+  GcsArtifactBackend,
+} from '../../../src/valdevra/cloudArtifacts.ts';
+
+export type {
+  TenantStatus,
+  TenantPlan,
+  TenantIsolationMode,
+  TenantResolutionStrategy,
+  TenantQuotaConfig,
+  TenantRecord,
+  TenantResolution,
+  RegisterTenantInput,
+  ResolveTenantOptions,
+  TenantMiddlewareOptions,
+} from '../../../src/valdevra/tenancy.ts';
+
+export type {
+  DeployPlatform,
+  DeployManifestFile,
+  DeploymentPlan,
+  GenerateDeployBundleOptions,
+} from '../../../src/valdevra/deployers.ts';
+
+export type {
+  GraphqlScalarName,
+  GraphqlArgumentSpec,
+  GraphqlResolveInfo,
+  GraphqlFieldDefinition,
+  GraphqlObjectType,
+  GraphqlEnumType,
+  GraphqlInputType,
+  GraphqlSchemaDefinition,
+  GraphqlFormattedError,
+  GraphqlExecutionResult,
+  DataLoaderStats,
+  DataLoader,
+  CompiledGraphqlSchema,
+  CreateGraphqlHandlerOptions,
+} from '../../../src/valdevra/graphql.ts';
+
+export type {
+  ClientComponentReference,
+  ServerComponentFn,
+  RscElementNode,
+  RscNode,
+  FlightFrameTrace,
+  RscRenderStreamResult,
+  RscServerActionDefinition,
+  CreateRscHandlerOptions,
+} from '../../../src/valdevra/rsc.ts';
+
+export type {
+  AuditCategory,
+  AuditOutcome,
+  AuditEventInput,
+  AuditEventRecord,
+  AuditLog,
+  SecretProvider,
+  SecretEnvelope,
+  CapabilityProgressEvent,
+  CapabilityExecutionContext,
+  CapabilityDefinition,
+  CapabilitySummary,
+  CapabilityInvokeResult,
+} from '../../../src/valdevra/governance.ts';
+
+export type {
+  AiMessageRole,
+  AiPart,
+  AiMessage,
+  AiUsage,
+  AiFinishReason,
+  AiErrorCode,
+  AiEventKind,
+  AiApprovalRequest,
+  AiEventActions,
+  AiEvent,
+  AiModelToolDeclaration,
+  AiModelPricing,
+  AiModelCapabilities,
+  AiModelGenerationConfig,
+  AiModelRequest,
+  AiModelResponse,
+  AiModelStreamChunk,
+  AiModelAdapter,
+  AiModelRegistry,
+  AiToolContext,
+  AiToolDefinition,
+  AiTool,
+  AiToolset,
+  AiToolRegistry,
+  AiArtifactAccessor,
+  AiMemoryHit,
+  AiMemoryAccessor,
+  AiStateAccessor,
+  AiInvocationBudget,
+  AiInvocationContext,
+  AiCallbackContext,
+  AiAgentRunConfig,
+  AiGuardrailVerdict,
+  AiGuardrail,
+  AiPluginHooks,
+  AiAgentPlugin,
+  AiAgentDefinition,
+  AiAgent,
+  AiAgentRegistry,
+  AiLlmAgentConfig,
+  AiApprovalStatus,
+  AiApprovalTicket,
+  AiApprovalManager,
+  AgentToolResult,
+  ExecuteToolCallInput,
+  ExecuteToolCallResult,
+} from '../../../src/valdevra/ai/index.ts';

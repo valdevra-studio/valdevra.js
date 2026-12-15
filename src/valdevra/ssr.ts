@@ -105,36 +105,70 @@ export function renderSsrDocument(options: {
 </html>`;
 }
 
+function safeDecodeSegment(seg: string): string | null {
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return null;
+  }
+}
+
 function matchPagePattern(
   pattern: string,
   rawUrl: string
-): { params: Record<string, string>; query: Record<string, string> } | null {
+): { params: Record<string, string>; query: Record<string, string>; score: number } | null {
   const [rawPath, rawQuery = ''] = rawUrl.split('?');
   const normalizedPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
   const query: Record<string, string> = {};
   if (rawQuery) {
     for (const pair of rawQuery.split('&')) {
       if (!pair) continue;
-      const [k, val = ''] = pair.split('=');
-      query[decodeURIComponent(k)] = decodeURIComponent(val);
+      const eqIdx = pair.indexOf('=');
+      const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+      const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : '';
+      const k = safeDecodeSegment(rawKey);
+      const v = safeDecodeSegment(rawVal);
+      if (k !== null && v !== null) {
+        query[k] = v;
+      }
     }
   }
 
   const patternParts = pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/');
   const pathParts = normalizedPath === '/' ? [] : normalizedPath.replace(/^\/+|\/+$/g, '').split('/');
 
-  if (patternParts.length !== pathParts.length) return null;
+  const hasWildcard = patternParts.length > 0 && patternParts[patternParts.length - 1].startsWith('*');
+  if (!hasWildcard && patternParts.length !== pathParts.length) return null;
+  if (hasWildcard && pathParts.length < patternParts.length - 1) return null;
 
   const params: Record<string, string> = {};
+  let score = patternParts.length === 0 ? 10 : 0;
+
   for (let i = 0; i < patternParts.length; i++) {
     const seg = patternParts[i];
+    if (seg.startsWith('*')) {
+      const decodedTail: string[] = [];
+      for (let j = i; j < pathParts.length; j++) {
+        const dec = safeDecodeSegment(pathParts[j]);
+        if (dec === null) return null;
+        decodedTail.push(dec);
+      }
+      params[seg.slice(1) || 'wildcard'] = decodedTail.join('/');
+      score += 1;
+      return { params, query, score };
+    }
     if (seg.startsWith(':')) {
-      params[seg.slice(1)] = decodeURIComponent(pathParts[i]);
-    } else if (seg !== pathParts[i]) {
+      const dec = safeDecodeSegment(pathParts[i]);
+      if (dec === null) return null;
+      params[seg.slice(1)] = dec;
+      score += 2;
+    } else if (seg === pathParts[i]) {
+      score += 3;
+    } else {
       return null;
     }
   }
-  return { params, query };
+  return { params, query, score };
 }
 
 export function compileAppRoutes(
@@ -165,16 +199,17 @@ export function compileAppRoutes(
   ): Promise<SsrRenderOutput> {
     const start = performance.now();
     let matched: PageDefinition<any> | undefined;
+    let bestScore = -1;
     let resolvedParams: Record<string, string> = { ...explicitParams };
     let resolvedQuery: Record<string, string> = { ...explicitQuery };
 
     for (const candidate of pages) {
       const matchResult = matchPagePattern(candidate.path, rawPath);
-      if (matchResult) {
+      if (matchResult && matchResult.score > bestScore) {
+        bestScore = matchResult.score;
         matched = candidate;
         resolvedParams = { ...matchResult.params, ...explicitParams };
         resolvedQuery = { ...matchResult.query, ...explicitQuery };
-        break;
       }
     }
 
@@ -194,28 +229,47 @@ export function compileAppRoutes(
       };
     }
 
-    const data = matched.loader
-      ? await matched.loader({ params: resolvedParams, query: resolvedQuery })
-      : null;
-    const bodyHtml = matched.renderBody(data, { path: rawPath, params: resolvedParams });
-    const html = renderSsrDocument({
-      title: matched.title,
-      description: matched.description,
-      bodyHtml,
-      state: data,
-    });
+    try {
+      const data = matched.loader
+        ? await matched.loader({ params: resolvedParams, query: resolvedQuery })
+        : null;
+      const bodyHtml = matched.renderBody(data, { path: rawPath, params: resolvedParams });
+      const html = renderSsrDocument({
+        title: matched.title,
+        description: matched.description,
+        bodyHtml,
+        state: data,
+      });
 
-    return {
-      html,
-      title: matched.title,
-      status: 200,
-      initialData: data,
-      renderDurationMs: Number((performance.now() - start).toFixed(3)),
-      headers: {
-        'content-type': 'text/html; charset=utf-8',
-        'x-valdevra-ssr': 'hit',
-      },
-    };
+      return {
+        html,
+        title: matched.title,
+        status: 200,
+        initialData: data,
+        renderDurationMs: Number((performance.now() - start).toFixed(3)),
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'x-valdevra-ssr': 'hit',
+        },
+      };
+    } catch {
+      const errorHtml = renderSsrDocument({
+        title: '500 — Server Render Error',
+        bodyHtml: `<main><h1>500 Server Render Error</h1><p>Failed to render route <code>${escapeHtml(rawPath)}</code>.</p></main>`,
+        state: { status: 500, path: rawPath },
+      });
+      return {
+        html: errorHtml,
+        title: '500 — Server Render Error',
+        status: 500,
+        initialData: { status: 500, path: rawPath },
+        renderDurationMs: Number((performance.now() - start).toFixed(3)),
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'x-valdevra-ssr': 'error',
+        },
+      };
+    }
   }
 
   return {

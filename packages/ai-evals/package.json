@@ -1,0 +1,85 @@
+{
+  "name": "@valdevra/ai-evals",
+  "version": "1.0.0",
+  "description": "W3C observability & Prometheus telemetry, PII/prompt-injection guardrails, deterministic trace replay, and multi-turn evaluation datasets for Valdevra.js Pro",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/ai-evals"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "ai",
+    "evals",
+    "observability",
+    "guardrails",
+    "replay",
+    "telemetry",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./observability": {
+      "types": "./dist/observability.d.ts",
+      "browser": "./dist/observability.js",
+      "node": "./dist/observability.js",
+      "default": "./dist/observability.js"
+    },
+    "./guardrails": {
+      "types": "./dist/guardrails.d.ts",
+      "browser": "./dist/guardrails.js",
+      "node": "./dist/guardrails.js",
+      "default": "./dist/guardrails.js"
+    },
+    "./replay": {
+      "types": "./dist/replay.d.ts",
+      "browser": "./dist/replay.js",
+      "node": "./dist/replay.js",
+      "default": "./dist/replay.js"
+    },
+    "./eval": {
+      "types": "./dist/eval.d.ts",
+      "browser": "./dist/eval.js",
+      "node": "./dist/eval.js",
+      "default": "./dist/eval.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "node --test src/ai-evals.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/core": "^1.0.0",
+    "@valdevra/ai-core": "^1.0.0"
+  }
+}

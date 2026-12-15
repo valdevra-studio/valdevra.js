@@ -1,24 +1,33 @@
 # Valdevra Web Framework Pro (VWF)
 
-**Valdevra.js (`1.0.0`)** is a modular, TypeScript-first full-stack web framework built around React 18/19 and Node.js 20.11+ / 22+, with unified compatibility across Node.js, portable Web Fetch / Edge Workers, and Browser runtimes.
+**Valdevra.js (`1.0.0`)** is a modular, TypeScript-first full-stack web & AI agent framework built around React 18/19 and Node.js 20.11+ / 22+, with unified compatibility across Node.js, portable Web Fetch / Edge Workers, and Browser runtimes.
 
 Repository: [`https://github.com/valdevra/valdevra.js`](https://github.com/valdevra/valdevra.js)
 
-## npm Packages
+## npm Packages (`11` Modular Workspaces · `0` External Runtime Dependencies)
 
 | Package | Purpose | Runtime Deps |
 | --- | --- | --- |
-| [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen) | `0` |
-| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Signals, Standard Schema v1 Validator, DI, Config, Env, Telemetry, Store, Adapters | `0` |
-| [`@valdevra/react`](./packages/react) | React 18/19 integration (`ValdevraProvider`, `useSignal`, `useService`, `VwfErrorBoundary`, `ValdevraIsland`, `./server` SSR helper) | `0` (`react` peer) |
-| [`@valdevra/server`](./packages/server) | Router, Middleware, Edge Fetch Adapter, Jobs/Cron, Repository/Migrations, JWT/RBAC, Streaming SSR, OpenAPI, Codegen | `0` (`express`/`ws` optional) |
-| [`@valdevra/cli`](./packages/cli) | Zero-dep CLI (`create`, `generate resource`, `generate plugin`, `test`, `typecheck`, `lint`, `build`, `doctor`, `audit`) | `0` |
+| [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
+| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Governance (`createCapabilityRegistry`, `createSecretManager`, `createAuditLog`), Signals, Validator, DI, Telemetry, `./adapters` | `0` |
+| [`@valdevra/ai-core`](./packages/ai-core) | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
+| [`@valdevra/ai-models`](./packages/ai-models) | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
+| [`@valdevra/ai-agents`](./packages/ai-agents) | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
+| [`@valdevra/ai-memory`](./packages/ai-memory) | Hybrid keyword + vector `createMemoryService()`, `createInMemoryVectorStore()` RAG, versioned artifact bridge, and agent memory tools | `0` |
+| [`@valdevra/ai-protocols`](./packages/ai-protocols) | Model Context Protocol (`createMcpServer`, `createMcpClient`), OpenAPI toolsets (`createOpenApiToolset`), and A2A (`createA2aServer`, `createRemoteA2aAgent`) | `0` |
+| [`@valdevra/ai-evals`](./packages/ai-evals) | W3C AI observability (`createAiObservabilityPlugin`), PII/injection guardrails (`composeGuardrails`), offline trace replay, and trajectory evaluation | `0` |
+| [`@valdevra/react`](./packages/react) | React 18/19 bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`, `./server`) | `0` (`react` peer) |
+| [`@valdevra/server`](./packages/server) | Router, Middleware, GraphQL + DataLoader, RSC Flight Wire, Multi-Tenancy, Edge Fetch, Workflows, Artifacts (S3/R2 & GCS), Edge Deployers, SQL, JWT/RBAC, SSR, `./adapters` | `0` (`express`/`ws` optional) |
+| [`@valdevra/cli`](./packages/cli) | Zero-dep CLI (`create`, `dev`, `build`, `start`, `deploy`, `inspect [all\|routes\|ai]`, `generate`, `migrate`, `doctor`, `audit`) | `0` |
 
 ## Quick Install
 
 ```bash
 # Core + Server + React bindings (published under npm `latest`)
 npm install @valdevra/core @valdevra/server @valdevra/react
+
+# Optional AI Platform packages (zero external runtime dependencies)
+npm install @valdevra/ai-core @valdevra/ai-models @valdevra/ai-agents @valdevra/ai-memory @valdevra/ai-protocols @valdevra/ai-evals
 
 # Scaffold a new project with the CLI
 npx @valdevra/cli create my-pro-app --target node
@@ -27,34 +36,38 @@ npx @valdevra/cli create my-pro-app --target node
 ## Verification & Release Checks
 
 ```bash
-# Build self-contained ESM dist bundles & .d.ts declarations for all 5 npm packages
+# Build self-contained ESM dist bundles & .d.ts declarations for all 11 npm packages
 npm run build:packages
 
-# Strict TypeScript verification across all workspace packages and VWF core engines
+# Strict TypeScript verification across all 11 workspace packages and VWF engines
 npm run typecheck:strict && npm run lint
 
-# Run workspace package test suites & full 23-suite compatibility + browser isolation matrix
+# Run workspace package test suites & full compatibility + browser isolation matrix
 npm run test:workspaces
 npm run test:compatibility
 
-# Pack all 5 npm tarballs and verify isolated NodeNext TypeScript + Node runtime install
+# Pack all 11 npm tarballs and verify isolated NodeNext TypeScript + Node + CJS consumer install
 npm run pack:check
 
-# Full release gate (builds packages, runs all suites, and validates npm tarballs)
+# Full release gate (builds all 11 packages, runs all suites, and validates npm tarballs)
 npm run release:dry-run
 
-# Synchronize a SemVer release bump (PATCH / MINOR / MAJOR) across all packages & SDK constants
+# Synchronize a SemVer release bump (PATCH / MINOR / MAJOR) across all 11 packages & SDK constants
 npm run version:packages -- 1.0.1
 
-# Publish all 5 packages in topological order (auto-targets `latest` for stable SemVer)
+# Publish all 11 packages in topological order (auto-targets `latest` for stable SemVer)
 node scripts/publish-packages.mjs --dry-run
 ```
 
 ## Architecture & Documentation
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, and package dependency graph
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, and 11-package dependency graph
+- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.0.0 SDK contract specification
+- [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Workflows, Artifacts, Security, AI Agents, MCP/A2A & Evals)
+- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-007)
+- [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
-- [ROADMAP.md](./ROADMAP.md) — Subsystem status matrix (`IMPLEMENTED` vs `PLANNED` VWF engines)
+- [ROADMAP.md](./ROADMAP.md) — Subsystem status matrix (`PLANNED` through `RELEASED`)
 - [SECURITY.md](./SECURITY.md) — Cryptographic guarantees, SQL parameterization, redaction, and vulnerability reporting
 - [CHANGELOG.md](./CHANGELOG.md) — Release notes for `1.0.0` (`latest`) and SemVer release history
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Strict TypeScript, package isolation, and PR standards

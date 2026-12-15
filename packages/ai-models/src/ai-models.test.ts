@@ -1,0 +1,345 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { v } from '../../core/src/index.ts';
+import { createMockModel, createTextMessage, ValdevraAiError } from '../../ai-core/src/index.ts';
+import {
+  createAnthropicModel,
+  createGeminiModel,
+  createModelRouter,
+  createOllamaModel,
+  createOpenAiCompatibleModel,
+  generateStructuredObject,
+  wrapResilientModel,
+} from './index.ts';
+import { createOpenAiCompatibleModel as createOpenAiFromSubpath } from './openai.ts';
+import { createAnthropicModel as createAnthropicFromSubpath } from './anthropic.ts';
+import { createGeminiModel as createGeminiFromSubpath } from './gemini.ts';
+import { createOllamaModel as createOllamaFromSubpath } from './ollama.ts';
+import { createModelRouter as createRouterFromSubpath } from './router.ts';
+
+function sseResponse(frames: string[], status = 200): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const frame of frames) {
+        controller.enqueue(encoder.encode(frame));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+test('@valdevra/ai-models: OpenAI-compatible generate, SSE tool call streaming & subpath export', async () => {
+  assert.equal(createOpenAiFromSubpath, createOpenAiCompatibleModel);
+
+  const seenBodies: Array<Record<string, unknown>> = [];
+  const model = createOpenAiCompatibleModel({
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test-openai',
+    pricing: { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 },
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seenBodies.push(body);
+      if (body.stream) {
+        return sseResponse([
+          'data: {"model":"gpt-4o-mini","choices":[{"delta":{"content":"Hello "}}]}\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\\"q\\":"}}]}}]}\n\n',
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"vwf\\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}\n\n',
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'gpt-4o-mini',
+          choices: [{ finish_reason: 'stop', message: { content: 'Sync reply' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+
+  const syncRes = await model.generate({
+    model: model.id,
+    systemInstruction: 'Be concise',
+    messages: [createTextMessage('user', 'Hi')],
+  });
+  assert.equal(syncRes.finishReason, 'stop');
+  assert.equal(syncRes.usage.totalTokens, 15);
+  assert.equal(seenBodies[0].stream, false);
+
+  let streamedText = '';
+  let finalRes;
+  for await (const chunk of model.generateStream!({
+    model: model.id,
+    messages: [createTextMessage('user', 'Search vwf')],
+    tools: [
+      {
+        name: 'lookup',
+        description: 'Search docs',
+        parametersJsonSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+      },
+    ],
+  })) {
+    if (chunk.deltaText) streamedText += chunk.deltaText;
+    if (chunk.finalResponse) finalRes = chunk.finalResponse;
+  }
+
+  assert.equal(streamedText, 'Hello ');
+  assert.equal(finalRes?.finishReason, 'tool_calls');
+  assert.equal(finalRes?.usage.totalTokens, 30);
+  const tc = finalRes?.message.parts.find((p) => p.type === 'toolCall');
+  assert.equal(tc?.type, 'toolCall');
+  if (tc?.type === 'toolCall') {
+    assert.equal(tc.name, 'lookup');
+    assert.deepEqual(tc.args, { q: 'vwf' });
+  }
+});
+
+test('@valdevra/ai-models: Anthropic Messages & SSE thinking/tool streaming', async () => {
+  assert.equal(createAnthropicFromSubpath, createAnthropicModel);
+
+  const model = createAnthropicModel({
+    model: 'claude-sonnet-4-5',
+    apiKey: () => 'ant-key',
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (body.stream) {
+        return sseResponse([
+          'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":18}}}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Plan..."}}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          stop_reason: 'tool_use',
+          content: [
+            { type: 'tool_use', id: 'toolu_1', name: 'ping', input: { target: 'edge' } },
+          ],
+          usage: { input_tokens: 12, output_tokens: 8 },
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  const toolRes = await model.generate({
+    model: model.id,
+    messages: [createTextMessage('user', 'Ping edge')],
+  });
+  assert.equal(toolRes.finishReason, 'tool_calls');
+
+  let reasoning = '';
+  let text = '';
+  let finalRes;
+  for await (const c of model.generateStream!({
+    model: model.id,
+    messages: [createTextMessage('user', 'Think and answer')],
+  })) {
+    if (c.deltaReasoning) reasoning += c.deltaReasoning;
+    if (c.deltaText) text += c.deltaText;
+    if (c.finalResponse) finalRes = c.finalResponse;
+  }
+  assert.equal(reasoning, 'Plan...');
+  assert.equal(text, 'Done.');
+  assert.equal(finalRes?.usage.totalTokens, 25);
+});
+
+test('@valdevra/ai-models: Gemini REST/SSE & Ollama NDJSON adapters', async () => {
+  assert.equal(createGeminiFromSubpath, createGeminiModel);
+  assert.equal(createOllamaFromSubpath, createOllamaModel);
+
+  const gemini = createGeminiModel({
+    model: 'gemini-2.5-flash',
+    apiKey: 'gem-key',
+    async fetch(url) {
+      if (String(url).includes(':streamGenerateContent')) {
+        return sseResponse([
+          'data: {"modelVersion":"gemini-2.5-flash","candidates":[{"content":{"parts":[{"text":"Stream ","thought":false}]}}]}\n\n',
+          'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"OK"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":4,"thoughtsTokenCount":2,"totalTokenCount":15}}\n\n',
+        ]);
+      }
+      return new Response(
+        JSON.stringify({
+          modelVersion: 'gemini-2.5-flash',
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [{ functionCall: { name: 'sum', args: { a: 2, b: 3 } } }],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 6, totalTokenCount: 16 },
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  const gemSync = await gemini.generate({
+    model: gemini.id,
+    messages: [createTextMessage('user', 'Add 2+3')],
+  });
+  assert.equal(gemSync.finishReason, 'tool_calls');
+
+  let gemStreamText = '';
+  let gemFinal;
+  for await (const c of gemini.generateStream!({
+    model: gemini.id,
+    messages: [createTextMessage('user', 'Say stream OK')],
+  })) {
+    if (c.deltaText) gemStreamText += c.deltaText;
+    if (c.finalResponse) gemFinal = c.finalResponse;
+  }
+  assert.equal(gemStreamText, 'Stream OK');
+  assert.equal(gemFinal?.usage.reasoningTokens, 2);
+
+  const ollama = createOllamaModel({
+    model: 'llama3.2',
+    async fetch(_url, init) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (body.stream) {
+        return sseResponse([
+          '{"model":"llama3.2","message":{"content":"Local "},"done":false}\n',
+          '{"model":"llama3.2","message":{"content":"model"},"done":true,"prompt_eval_count":11,"eval_count":5}\n',
+        ]);
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'llama3.2',
+          message: { content: 'Local sync' },
+          prompt_eval_count: 5,
+          eval_count: 3,
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  let ollamaText = '';
+  let ollamaFinal;
+  for await (const c of ollama.generateStream!({
+    model: ollama.id,
+    messages: [createTextMessage('user', 'Hi local')],
+  })) {
+    if (c.deltaText) ollamaText += c.deltaText;
+    if (c.finalResponse) ollamaFinal = c.finalResponse;
+  }
+  assert.equal(ollamaText, 'Local model');
+  assert.equal(ollamaFinal?.usage.totalTokens, 16);
+});
+
+test('@valdevra/ai-models: Resilience retry, structured output repair, and capability-aware ModelRouter', async () => {
+  assert.equal(createRouterFromSubpath, createModelRouter);
+
+  let httpAttempts = 0;
+  const flakyOpenAi = createOpenAiCompatibleModel({
+    model: 'gpt-4.1-mini',
+    apiKey: 'sk-flaky',
+    async fetch() {
+      httpAttempts += 1;
+      if (httpAttempts === 1) {
+        return new Response('rate limited', { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: 'Recovered!' } }],
+          usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+        }),
+        { status: 200 }
+      );
+    },
+  });
+
+  let retries = 0;
+  let observedTokens = 0;
+  const resilient = wrapResilientModel(flakyOpenAi, {
+    maxRetries: 2,
+    baseDelayMs: 5,
+    onRetry: () => {
+      retries += 1;
+    },
+    onUsage: (u) => {
+      observedTokens += u.totalTokens;
+    },
+  });
+
+  const recovered = await resilient.generate({
+    model: resilient.id,
+    messages: [createTextMessage('user', 'Retry me')],
+  });
+  assert.equal(retries, 1);
+  assert.equal(observedTokens, 6);
+  assert.equal(recovered.message.parts[0]?.type === 'text' ? recovered.message.parts[0].text : '', 'Recovered!');
+
+  // Structured object output with schema validation + repair attempt
+  const jsonModel = createMockModel({
+    id: 'json-repair-mock',
+    responses: [
+      'not-valid-json',
+      '```json\n{"title":"Valdevra Pro","score":99}\n```',
+    ],
+  });
+  const StructuredSchema = v.object({
+    title: v.string().min(2),
+    score: v.number().int().min(0).max(100),
+  });
+  const structured = await generateStructuredObject({
+    model: jsonModel,
+    schema: StructuredSchema,
+    maxRepairAttempts: 1,
+    request: {
+      messages: [createTextMessage('user', 'Rate Valdevra')],
+    },
+  });
+  assert.deepEqual(structured.data, { title: 'Valdevra Pro', score: 99 });
+
+  // Router capability filtering & error fallback
+  const noToolsModel = createMockModel({
+    id: 'text-only',
+    capabilities: { toolCalling: false, structuredOutput: false },
+    responses: ['No tools'],
+  });
+  const brokenToolModel = {
+    ...createMockModel({ id: 'tool-primary', capabilities: { toolCalling: true } }),
+    async generate(): Promise<never> {
+      throw new ValdevraAiError('MODEL_ERROR', 'Primary overloaded', { retryable: true });
+    },
+  };
+  const backupToolModel = createMockModel({
+    id: 'tool-backup',
+    capabilities: { toolCalling: true },
+    responses: ['Backup tool model answered'],
+  });
+
+  const fallbacks: string[] = [];
+  const router = createModelRouter({
+    models: [noToolsModel, brokenToolModel, backupToolModel],
+    onFallback: (f) => fallbacks.push(`${f.fromModel}->${f.toModel}`),
+  });
+
+  const routed = await router.generate({
+    model: router.id,
+    messages: [createTextMessage('user', 'Use tool')],
+    tools: [
+      {
+        name: 't1',
+        description: 'Test tool',
+        parametersJsonSchema: { type: 'object', properties: {} },
+      },
+    ],
+  });
+  assert.equal(routed.model, 'tool-backup');
+  assert.deepEqual(fallbacks, ['tool-primary->tool-backup']);
+});

@@ -29,6 +29,15 @@
     "src/valdevra/analyzer.ts",
     "src/valdevra/adapters.ts",
     "src/valdevra/realtime.ts",
-    "src/valdevra/cli.ts"
+    "src/valdevra/workflow.ts",
+    "src/valdevra/artifacts.ts",
+    "src/valdevra/governance.ts",
+    "src/valdevra/cli.ts",
+    "src/valdevra/ai/*.ts",
+    "src/valdevra/ai/models/*.ts",
+    "src/valdevra/ai/agents/*.ts",
+    "src/valdevra/ai/memory/*.ts",
+    "src/valdevra/ai/protocols/*.ts",
+    "src/valdevra/ai/evals/*.ts"
   ]
 }

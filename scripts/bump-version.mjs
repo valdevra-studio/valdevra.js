@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PACKAGES = ['types', 'core', 'react', 'server', 'cli'];
+const PACKAGES = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-.]+)?(?:\+[0-9A-Za-z-.]+)?$/;
 
 function main() {
@@ -26,6 +26,9 @@ function main() {
     }
     if (pkg.peerDependencies?.['@valdevra/core']) {
       pkg.peerDependencies['@valdevra/core'] = `^${nextVersion}`;
+    }
+    if (pkg.peerDependencies?.['@valdevra/ai-core']) {
+      pkg.peerDependencies['@valdevra/ai-core'] = `^${nextVersion}`;
     }
     fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
     console.log(`Updated ${pkg.name} -> ${nextVersion}`);

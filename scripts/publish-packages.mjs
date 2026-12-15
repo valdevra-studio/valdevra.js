@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PUBLISH_ORDER = ['types', 'core', 'react', 'server', 'cli'];
+const PUBLISH_ORDER = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
 
 function inferDistTag(version) {
   const dashIdx = version.indexOf('-');

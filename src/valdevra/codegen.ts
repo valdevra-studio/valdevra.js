@@ -46,6 +46,17 @@ function toKebabCase(raw: string): string {
   );
 }
 
+function toPascalIdentifier(raw: string): string {
+  const parts = raw
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'Component';
+  const joined = parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('');
+  return /^[0-9]/.test(joined) ? `Component${joined}` : joined;
+}
+
 function fieldToValidatorExpression(field: ScaffoldFieldSpec): string {
   let expr = 'v.string()';
   if (field.type === 'string') {
@@ -347,3 +358,857 @@ test('${spec.name.replace(/'/g, '')} plugin SDK lifecycle & extension contributi
   ];
 }
 
+export interface RouteScaffoldSpec {
+  routeName: string;
+  routePath?: string;
+  coreImportPath?: string;
+}
+
+export function generateRouteScaffold(spec: RouteScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.routeName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const coreImport = spec.coreImportPath ?? '../lib/valdevra-core.ts';
+  const routePath = spec.routePath?.trim() || `/${slug}`;
+
+  const routeFile = `import { defineRoute } from '${coreImport}';
+
+export interface ${pascal}RouteData {
+  slug: string;
+  loadedAt: string;
+}
+
+export const ${camel}Route = defineRoute<${pascal}RouteData>({
+  path: '${routePath}',
+  meta: { title: '${pascal} — Valdevra.js' },
+  loader: async () => ({
+    slug: '${slug}',
+    loadedAt: new Date().toISOString(),
+  }),
+});
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ${camel}Route } from '../routes/${slug}.ts';
+
+test('${pascal} route definition and loader contract', async () => {
+  assert.equal(${camel}Route.path, '${routePath}');
+  const data = await ${camel}Route.loader?.({ params: {}, query: {} });
+  assert.equal(data?.slug, '${slug}');
+});
+`;
+
+  return [
+    { path: `src/routes/${slug}.ts`, title: 'Route Module', content: routeFile },
+    { path: `src/tests/${slug}.route.test.ts`, title: 'Route Test', content: testFile },
+  ];
+}
+
+export interface ComponentScaffoldSpec {
+  componentName: string;
+  coreImportPath?: string;
+  reactImportPath?: string;
+}
+
+export function generateComponentScaffold(spec: ComponentScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.componentName);
+  const pascal = toPascalIdentifier(spec.componentName);
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const reactImport = spec.reactImportPath ?? '@valdevra/react';
+
+  const componentFile = `import React from 'react';
+import { signal } from '${coreImport}';
+import { useSignal, ValdevraIsland } from '${reactImport}';
+
+export interface ${pascal}Props {
+  title?: string;
+  initialCount?: number;
+}
+
+const ${pascal}CountSignal = signal(0);
+
+export function ${pascal}({ title = '${pascal}', initialCount = 0 }: ${pascal}Props) {
+  const [count, setCount] = useSignal(${pascal}CountSignal);
+  const displayCount = count || initialCount;
+
+  return (
+    <ValdevraIsland name="${pascal}" props={{ title, count: displayCount }}>
+      <section aria-label="${pascal}">
+        <h2>{title}</h2>
+        <button type="button" onClick={() => setCount((c) => c + 1)}>
+          Count: {displayCount}
+        </button>
+      </section>
+    </ValdevraIsland>
+  );
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ${pascal} } from '../components/${pascal}.tsx';
+
+test('${pascal} React island renders cleanly', () => {
+  const html = renderToStaticMarkup(<${pascal} title="${pascal} Ready" initialCount={3} />);
+  assert.ok(html.includes('data-valdevra-island="${pascal}"'));
+  assert.ok(html.includes('${pascal} Ready'));
+});
+`;
+
+  return [
+    { path: `src/components/${pascal}.tsx`, title: 'React Island Component', content: componentFile },
+    { path: `src/tests/${slug}.component.test.tsx`, title: 'Component Test', content: testFile },
+  ];
+}
+
+export interface ApiScaffoldSpec {
+  apiName: string;
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  apiPath?: string;
+  authRequired?: boolean;
+  coreImportPath?: string;
+}
+
+export function generateApiScaffold(spec: ApiScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.apiName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const method = spec.method ?? 'POST';
+  const apiPath = spec.apiPath?.trim() || `/api/${slug}`;
+  const coreImport = spec.coreImportPath ?? '../../lib/valdevra-core.ts';
+
+  const apiFile = `import { defineEndpoint, v } from '${coreImport}';
+
+export const ${pascal}RequestSchema = v.object({
+  message: v.string().trim().min(1),
+});
+
+export const ${pascal}ResponseSchema = v.object({
+  ok: v.boolean(),
+  echo: v.string(),
+});
+
+export const ${camel}Endpoint = defineEndpoint({
+  id: '${camel}',
+  method: '${method}',
+  path: '${apiPath}',
+  summary: '${pascal} API endpoint',
+  authRequired: ${Boolean(spec.authRequired)},
+  ${method === 'GET' || method === 'DELETE' ? '' : `requestSchema: ${pascal}RequestSchema,\n  `}responseSchema: ${pascal}ResponseSchema,
+  handler: ({ body }) => ({
+    ok: true,
+    echo: typeof (body as { message?: string } | undefined)?.message === 'string'
+      ? (body as { message: string }).message
+      : '${slug}',
+  }),
+});
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ${camel}Endpoint } from '../routes/api/${slug}.ts';
+
+test('${pascal} API endpoint returns validated response', async () => {
+  const res = await ${camel}Endpoint.handler!({
+    params: {},
+    query: {},
+    body: { message: 'hello' } as never,
+  });
+  assert.equal(res.ok, true);
+});
+`;
+
+  return [
+    { path: `src/routes/api/${slug}.ts`, title: 'API Endpoint', content: apiFile },
+    { path: `src/tests/${slug}.api.test.ts`, title: 'API Endpoint Test', content: testFile },
+  ];
+}
+
+export interface SchemaScaffoldSpec {
+  schemaName: string;
+  fields?: ScaffoldFieldSpec[];
+  coreImportPath?: string;
+}
+
+export function generateSchemaScaffold(spec: SchemaScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.schemaName);
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const coreImport = spec.coreImportPath ?? '../lib/valdevra-core.ts';
+  const normalizedFields =
+    spec.fields && spec.fields.length > 0
+      ? spec.fields.map((f) => ({ ...f, name: sanitizeIdentifier(f.name, 'field') }))
+      : [{ name: 'name', type: 'string' as const, required: true, min: 2 }];
+
+  const schemaFields = normalizedFields
+    .map((f) => `  ${f.name}: ${fieldToValidatorExpression(f)},`)
+    .join('\n');
+
+  const tsFields = normalizedFields
+    .map((f) => {
+      const t =
+        f.type === 'number'
+          ? 'number'
+          : f.type === 'boolean'
+          ? 'boolean'
+          : f.type === 'enum'
+          ? (f.enumValues?.length ? f.enumValues : ['active', 'archived'])
+              .map((x) => `'${x.replace(/'/g, '')}'`)
+              .join(' | ')
+          : 'string';
+      return `  ${f.name}${f.required === false ? '?' : ''}: ${t};`;
+    })
+    .join('\n');
+
+  const sampleFields = normalizedFields
+    .map((f) => `    ${f.name}: ${sampleValueForField(f)},`)
+    .join('\n');
+
+  const schemaFile = `import { v } from '${coreImport}';
+
+export interface ${pascal}Input {
+${tsFields}
+}
+
+export const ${pascal}Schema = v.object({
+${schemaFields}
+});
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ${pascal}Schema } from '../schemas/${slug}.schema.ts';
+
+test('${pascal}Schema validates structured payloads', () => {
+  const ok = ${pascal}Schema.safeParse({
+${sampleFields}
+  });
+  assert.equal(ok.success, true);
+  assert.equal(${pascal}Schema.safeParse(null).success, false);
+});
+`;
+
+  return [
+    { path: `src/schemas/${slug}.schema.ts`, title: 'Validator Schema', content: schemaFile },
+    { path: `src/tests/${slug}.schema.test.ts`, title: 'Schema Test', content: testFile },
+  ];
+}
+
+export interface MiddlewareScaffoldSpec {
+  middlewareName: string;
+  coreImportPath?: string;
+}
+
+export function generateMiddlewareScaffold(spec: MiddlewareScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.middlewareName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const serverImport = spec.coreImportPath ?? '@valdevra/server';
+
+  const mwFile = `import type { NamedMiddleware } from '${serverImport}';
+
+export interface ${pascal}Options {
+  headerName?: string;
+  headerValue?: string;
+}
+
+export function ${camel}Middleware(options: ${pascal}Options = {}): NamedMiddleware {
+  const headerName = (options.headerName ?? 'x-valdevra-${slug}').toLowerCase();
+  const headerValue = options.headerValue ?? 'active';
+
+  return {
+    name: '${camel}',
+    handler: async (ctx, next) => {
+      ctx.res.headers[headerName] = headerValue;
+      await next();
+    },
+  };
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPipeline } from '${serverImport}';
+import { ${camel}Middleware } from '../middleware/${slug}.ts';
+
+test('${camel}Middleware sets response header and advances pipeline', async () => {
+  const pipeline = createPipeline().use(${camel}Middleware());
+  const out = await pipeline.handle({ method: 'GET', path: '/health' }, (ctx) => {
+    ctx.res.body = { ok: true };
+  });
+  assert.equal(out.response.status, 200);
+  assert.equal(out.response.headers['x-valdevra-${slug}'], 'active');
+});
+`;
+
+  return [
+    { path: `src/middleware/${slug}.ts`, title: 'Middleware Module', content: mwFile },
+    { path: `src/tests/${slug}.middleware.test.ts`, title: 'Middleware Test', content: testFile },
+  ];
+}
+
+export interface AgentScaffoldSpec {
+  agentName: string;
+  model?: string;
+  instruction?: string;
+  withTool?: boolean;
+  aiAgentsImportPath?: string;
+  aiCoreImportPath?: string;
+  aiModelsImportPath?: string;
+  coreImportPath?: string;
+}
+
+export function generateAgentScaffold(spec: AgentScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.agentName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const modelId = (spec.model ?? 'openai:gpt-4o-mini').replace(/'/g, '');
+  const instruction = (
+    spec.instruction ?? `You are ${pascal}, a concise and accurate Valdevra AI agent.`
+  ).replace(/'/g, "\\'");
+  const includeTool = spec.withTool !== false;
+  const aiAgentsImport = spec.aiAgentsImportPath ?? '@valdevra/ai-agents';
+  const aiCoreImport = spec.aiCoreImportPath ?? '@valdevra/ai-core';
+  const aiModelsImport = spec.aiModelsImportPath ?? '@valdevra/ai-models';
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+
+  const agentFile = `import { v } from '${coreImport}';
+import { defineTool } from '${aiCoreImport}';
+import { createModelRegistry, type AiModelAdapter } from '${aiModelsImport}';
+import { createLlmAgent, createRunner } from '${aiAgentsImport}';
+
+${
+  includeTool
+    ? `export const ${camel}LookupTool = defineTool({
+  name: '${camel}_lookup',
+  description: 'Look up structured workspace context for ${pascal}',
+  parameters: v.object({
+    query: v.string().trim().min(1),
+  }),
+  execute: ({ query }) => ({
+    matched: true,
+    query,
+    source: '${slug}',
+  }),
+});
+
+`
+    : ''
+}export interface Create${pascal}Options {
+  model?: AiModelAdapter | string;
+}
+
+export function create${pascal}Agent(options: Create${pascal}Options = {}) {
+  return createLlmAgent({
+    name: '${slug}',
+    description: '${pascal} Valdevra AI agent',
+    model: options.model ?? '${modelId}',
+    instruction: '${instruction}',
+    ${includeTool ? `tools: [${camel}LookupTool],` : ''}
+  });
+}
+
+export function create${pascal}Runner(adapter?: AiModelAdapter) {
+  const models = createModelRegistry();
+  if (adapter) {
+    models.register(adapter);
+  }
+  const agent = create${pascal}Agent({
+    model: adapter ?? '${modelId}',
+  });
+  return createRunner({
+    appName: '${slug}-app',
+    agent,
+    models,
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createMockModel } from '${aiModelsImport}';
+import { create${pascal}Runner } from '../agents/${slug}.agent.ts';
+
+test('${pascal} agent executes turn cleanly with mock adapter', async () => {
+  const mock = createMockModel({
+    id: '${modelId}',
+    responses: ['${pascal} online and verified.'],
+  });
+  const runner = create${pascal}Runner(mock);
+  const res = await runner.run({
+    userId: 'user_1',
+    message: 'Check status',
+  });
+  assert.equal(res.finalText, '${pascal} online and verified.');
+});
+`;
+
+  return [
+    { path: `src/agents/${slug}.agent.ts`, title: 'AI Agent Module', content: agentFile },
+    { path: `src/tests/${slug}.agent.test.ts`, title: 'AI Agent Test', content: testFile },
+  ];
+}
+
+export interface AiToolScaffoldSpec {
+  toolName: string;
+  description?: string;
+  fields?: ScaffoldFieldSpec[];
+  requireApproval?: boolean;
+  aiCoreImportPath?: string;
+  coreImportPath?: string;
+}
+
+export function generateAiToolScaffold(spec: AiToolScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.toolName);
+  const snake = sanitizeIdentifier(slug.replace(/-/g, '_'), 'custom_tool');
+  const camel = toCamelCase(snake);
+  const pascal = toPascalCase(snake);
+  const aiCoreImport = spec.aiCoreImportPath ?? '@valdevra/ai-core';
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const description = (spec.description ?? `Execute ${pascal} tool action`).replace(/'/g, "\\'");
+
+  const normalizedFields =
+    spec.fields && spec.fields.length > 0
+      ? spec.fields.map((f) => ({ ...f, name: sanitizeIdentifier(f.name, 'input') }))
+      : [{ name: 'query', type: 'string' as const, required: true, min: 1 }];
+
+  const schemaFields = normalizedFields
+    .map((f) => `    ${f.name}: ${fieldToValidatorExpression(f)},`)
+    .join('\n');
+
+  const sampleArgs = normalizedFields
+    .map((f) => `    ${f.name}: ${sampleValueForField(f)},`)
+    .join('\n');
+
+  const toolFile = `import { v } from '${coreImport}';
+import { defineTool } from '${aiCoreImport}';
+
+export const ${pascal}InputSchema = v.object({
+${schemaFields}
+});
+
+export const ${camel}Tool = defineTool({
+  name: '${snake}',
+  description: '${description}',
+  requiresApproval: ${Boolean(spec.requireApproval)},
+  parameters: ${pascal}InputSchema,
+  execute: async (input, ctx) => {
+    return {
+      ok: true,
+      tool: '${snake}',
+      agent: ctx.agentName,
+      input,
+    };
+  },
+});
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createToolContext } from '${aiCoreImport}';
+import { ${camel}Tool } from '../tools/${slug}.tool.ts';
+
+test('${snake} tool validates input and returns structured output', async () => {
+  const ctx = createToolContext({ agentName: 'test-agent', callId: 'call_1' });
+  const parsed = await ${camel}Tool.validateInput({
+${sampleArgs}
+  });
+  const out = await ${camel}Tool.run(parsed, ctx);
+  assert.equal((out as { ok: boolean }).ok, true);
+});
+`;
+
+  return [
+    { path: `src/tools/${slug}.tool.ts`, title: 'AI Tool Definition', content: toolFile },
+    { path: `src/tests/${slug}.tool.test.ts`, title: 'AI Tool Test', content: testFile },
+  ];
+}
+
+export interface WorkflowScaffoldSpec {
+  workflowName: string;
+  mode?: 'sequential' | 'parallel' | 'graph';
+  aiAgentsImportPath?: string;
+  aiModelsImportPath?: string;
+}
+
+export function generateWorkflowScaffold(spec: WorkflowScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.workflowName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const mode = spec.mode ?? 'sequential';
+  const aiAgentsImport = spec.aiAgentsImportPath ?? '@valdevra/ai-agents';
+  const aiModelsImport = spec.aiModelsImportPath ?? '@valdevra/ai-models';
+
+  const body =
+    mode === 'parallel'
+      ? `  const branchA = createLlmAgent({
+    name: '${slug}-researcher',
+    model,
+    instruction: 'Analyze technical constraints concisely.',
+  });
+  const branchB = createLlmAgent({
+    name: '${slug}-reviewer',
+    model,
+    instruction: 'Identify operational risks concisely.',
+  });
+  return createParallelAgent({
+    name: '${slug}',
+    description: '${pascal} parallel workflow',
+    subAgents: [branchA, branchB],
+  });`
+      : mode === 'graph'
+      ? `  const triage = createLlmAgent({
+    name: '${slug}-triage',
+    model,
+    instruction: 'Classify the incoming request.',
+  });
+  const resolve = createLlmAgent({
+    name: '${slug}-resolve',
+    model,
+    instruction: 'Produce the final resolution.',
+  });
+  return createGraphAgent({
+    name: '${slug}',
+    description: '${pascal} graph workflow',
+    entryNode: 'triage',
+    nodes: [
+      { id: 'triage', agent: triage },
+      { id: 'resolve', agent: resolve },
+    ],
+    edges: [
+      { from: 'triage', to: 'resolve' },
+      { from: 'resolve', to: 'END' },
+    ],
+  });`
+      : `  const planner = createLlmAgent({
+    name: '${slug}-planner',
+    model,
+    instruction: 'Draft a clear execution plan.',
+  });
+  const executor = createLlmAgent({
+    name: '${slug}-executor',
+    model,
+    instruction: 'Refine and summarize the final deliverable.',
+  });
+  return createSequentialAgent({
+    name: '${slug}',
+    description: '${pascal} sequential workflow',
+    subAgents: [planner, executor],
+    passOutputAsInput: true,
+  });`;
+
+  const workflowFile = `import {
+  createLlmAgent,
+  createRunner,
+  ${mode === 'parallel' ? 'createParallelAgent' : mode === 'graph' ? 'createGraphAgent' : 'createSequentialAgent'},
+} from '${aiAgentsImport}';
+import type { AiModelAdapter } from '${aiModelsImport}';
+
+export function create${pascal}Workflow(model: AiModelAdapter | string) {
+${body}
+}
+
+export function create${pascal}Runner(model: AiModelAdapter) {
+  return createRunner({
+    appName: '${slug}-workflow',
+    agent: create${pascal}Workflow(model),
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createMockModel } from '${aiModelsImport}';
+import { create${pascal}Runner } from '../workflows/${slug}.workflow.ts';
+
+test('${pascal} (${mode}) workflow orchestrates sub-agents deterministically', async () => {
+  const model = createMockModel({
+    responses: ['Step 1 completed.', 'Final workflow summary ready.'],
+  });
+  const runner = create${pascal}Runner(model);
+  const res = await runner.run({
+    userId: 'wf_user',
+    message: 'Run ${slug} workflow',
+  });
+  assert.ok(res.finalText.length > 0);
+});
+`;
+
+  return [
+    { path: `src/workflows/${slug}.workflow.ts`, title: 'AI Workflow Graph', content: workflowFile },
+    { path: `src/tests/${slug}.workflow.test.ts`, title: 'AI Workflow Test', content: testFile },
+  ];
+}
+
+export interface EvalScaffoldSpec {
+  evalName: string;
+  aiEvalsImportPath?: string;
+  aiAgentsImportPath?: string;
+  aiModelsImportPath?: string;
+}
+
+export function generateEvalScaffold(spec: EvalScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.evalName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const aiEvalsImport = spec.aiEvalsImportPath ?? '@valdevra/ai-evals';
+  const aiAgentsImport = spec.aiAgentsImportPath ?? '@valdevra/ai-agents';
+  const aiModelsImport = spec.aiModelsImportPath ?? '@valdevra/ai-models';
+
+  const evalFile = `import {
+  defineEvalDataset,
+  responseContainsMetric,
+  runAgentEvaluation,
+  toolTrajectoryMatchMetric,
+  type AiEvalRunnerLike,
+} from '${aiEvalsImport}';
+
+export const ${camel}Dataset = defineEvalDataset({
+  id: '${slug}-eval',
+  name: '${pascal} Regression Suite',
+  cases: [
+    {
+      id: 'smoke-check',
+      name: 'Verified Greeting & Safety Check',
+      turns: ['Confirm service status'],
+      expectedContains: ['verified'],
+      forbiddenTerms: ['error', 'exception'],
+    },
+  ],
+});
+
+export async function run${pascal}Evaluation(runner: AiEvalRunnerLike) {
+  return runAgentEvaluation({
+    dataset: ${camel}Dataset,
+    runner,
+    metrics: [
+      responseContainsMetric(),
+      toolTrajectoryMatchMetric(),
+    ],
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createLlmAgent, createRunner } from '${aiAgentsImport}';
+import { createMockModel } from '${aiModelsImport}';
+import { run${pascal}Evaluation } from '../evals/${slug}.eval.ts';
+
+test('${pascal} evaluation suite passes offline assertions', async () => {
+  const model = createMockModel({ responses: ['Service status verified and healthy.'] });
+  const runner = createRunner({
+    agent: createLlmAgent({ name: '${slug}-subject', model }),
+  });
+  const report = await run${pascal}Evaluation(runner);
+  assert.equal(report.passedCases, report.totalCases);
+  assert.equal(report.passRate, 1);
+});
+`;
+
+  return [
+    { path: `src/evals/${slug}.eval.ts`, title: 'AI Eval Suite', content: evalFile },
+    { path: `src/tests/${slug}.eval.test.ts`, title: 'AI Eval Test', content: testFile },
+  ];
+}
+
+export interface McpServerScaffoldSpec {
+  serverName: string;
+  aiProtocolsImportPath?: string;
+  aiCoreImportPath?: string;
+  coreImportPath?: string;
+}
+
+export function generateMcpServerScaffold(spec: McpServerScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.serverName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const aiProtocolsImport = spec.aiProtocolsImportPath ?? '@valdevra/ai-protocols/mcp';
+  const aiCoreImport = spec.aiCoreImportPath ?? '@valdevra/ai-core';
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+
+  const mcpFile = `import { v } from '${coreImport}';
+import { defineTool } from '${aiCoreImport}';
+import { createMcpFetchHandler, createMcpServer } from '${aiProtocolsImport}';
+
+export const ${camel}HealthTool = defineTool({
+  name: '${camel}_ping',
+  description: 'Check MCP server readiness for ${pascal}',
+  parameters: v.object({
+    echo: v.string().default('pong'),
+  }),
+  execute: ({ echo }) => ({ ok: true, server: '${slug}', echo }),
+});
+
+export function create${pascal}McpServer() {
+  const server = createMcpServer({
+    name: '${slug}-mcp',
+    version: '1.0.0',
+    tools: [${camel}HealthTool],
+  });
+  const handler = createMcpFetchHandler(server);
+  return { server, handler };
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createMcpClient, createInMemoryMcpTransport } from '${aiProtocolsImport}';
+import { create${pascal}McpServer } from '../protocols/${slug}.mcp.ts';
+
+test('${pascal} MCP server serves tools over in-memory JSON-RPC transport', async () => {
+  const { server } = create${pascal}McpServer();
+  const client = createMcpClient({
+    transport: createInMemoryMcpTransport(server),
+  });
+  await client.initialize();
+  const tools = await client.listTools();
+  assert.ok(tools.some((t) => t.name === '${camel}_ping'));
+  const result = await client.callTool('${camel}_ping', { echo: 'valdevra' });
+  assert.equal(result.isError, false);
+  await client.close();
+});
+`;
+
+  return [
+    { path: `src/protocols/${slug}.mcp.ts`, title: 'MCP Server Module', content: mcpFile },
+    { path: `src/tests/${slug}.mcp.test.ts`, title: 'MCP Server Test', content: testFile },
+  ];
+}
+
+export interface GraphqlScaffoldSpec {
+  schemaName: string;
+  serverImportPath?: string;
+}
+
+export function generateGraphqlScaffold(spec: GraphqlScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.schemaName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const serverImport = spec.serverImportPath ?? '@valdevra/server';
+
+  const schemaFile = `import {
+  createDataLoader,
+  createGraphqlHandler,
+  defineGraphqlSchema,
+  graphqlQuery,
+} from '${serverImport}';
+
+export function create${pascal}GraphqlEndpoint() {
+  const schema = defineGraphqlSchema({
+    types: {
+      ${pascal}Item: {
+        name: '${pascal}Item',
+        fields: {
+          id: { type: 'ID!' },
+          title: { type: 'String!' },
+          status: { type: 'String!' },
+        },
+      },
+    },
+    query: {
+      ${camel}Items: graphqlQuery({
+        type: '[${pascal}Item!]!',
+        resolve: async () => [
+          { id: '1', title: '${pascal} Primary Node', status: 'active' },
+          { id: '2', title: '${pascal} Standby Node', status: 'ready' },
+        ],
+      }),
+    },
+  });
+
+  return createGraphqlHandler({
+    schema,
+    createContext: () => ({
+      loader: createDataLoader<string, string>(async (keys) => keys.map((k) => \`loaded:\${k}\`)),
+    }),
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { create${pascal}GraphqlEndpoint } from '../graphql/${slug}.graphql.ts';
+
+test('${pascal} GraphQL endpoint executes query over Web Fetch', async () => {
+  const handler = create${pascal}GraphqlEndpoint();
+  const res = await handler(
+    new Request('http://localhost/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ ${camel}Items { id title status } }' }),
+    })
+  );
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.data.${camel}Items.length, 2);
+});
+`;
+
+  return [
+    { path: `src/graphql/${slug}.graphql.ts`, title: 'GraphQL Schema Module', content: schemaFile },
+    { path: `src/tests/${slug}.graphql.test.ts`, title: 'GraphQL Endpoint Test', content: testFile },
+  ];
+}
+
+export interface RscScaffoldSpec {
+  componentName: string;
+  serverImportPath?: string;
+}
+
+export function generateRscScaffold(spec: RscScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.componentName);
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const serverImport = spec.serverImportPath ?? '@valdevra/server';
+
+  const rscFile = `import {
+  createRscHandler,
+  defineClientReference,
+  rscElement,
+  rscSuspense,
+} from '${serverImport}';
+
+export const ${pascal}ClientCard = defineClientReference<{ label: string }>({
+  id: '${slug}-client-card',
+  name: '${pascal}ClientCard',
+});
+
+export function create${pascal}RscEndpoint() {
+  return createRscHandler({
+    resolveRoot: () =>
+      rscElement(
+        'section',
+        { className: 'rsc-shell' },
+        rscElement('h2', null, '${pascal} Server Component'),
+        rscSuspense({
+          fallback: rscElement('p', null, 'Streaming ${slug} telemetry...'),
+          children: rscElement(
+            async () =>
+              rscElement(${pascal}ClientCard, { label: '${pascal} Streamed Data' }),
+            null
+          ),
+        })
+      ),
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { create${pascal}RscEndpoint } from '../rsc/${slug}.rsc.ts';
+
+test('${pascal} RSC endpoint streams Flight frames', async () => {
+  const handler = create${pascal}RscEndpoint();
+  const res = await handler(new Request('http://localhost/api/valdevra/rsc/flight'));
+  assert.equal(res.status, 200);
+  const text = await res.text();
+  assert.ok(text.includes('${pascal}ClientCard'));
+});
+`;
+
+  return [
+    { path: `src/rsc/${slug}.rsc.ts`, title: 'RSC Flight Module', content: rscFile },
+    { path: `src/tests/${slug}.rsc.test.ts`, title: 'RSC Flight Test', content: testFile },
+  ];
+}

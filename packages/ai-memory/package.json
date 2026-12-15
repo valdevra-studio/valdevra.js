@@ -1,0 +1,79 @@
+{
+  "name": "@valdevra/ai-memory",
+  "version": "1.0.0",
+  "description": "Hybrid BM25 + vector MemoryService, RAG chunking & RRF retrievers, versioned ArtifactStore bridge, and pre-built memory/artifact/RAG tools for Valdevra.js Pro",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/ai-memory"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "ai",
+    "memory",
+    "rag",
+    "bm25",
+    "vector-store",
+    "artifacts",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./rag": {
+      "types": "./dist/rag.d.ts",
+      "browser": "./dist/rag.js",
+      "node": "./dist/rag.js",
+      "default": "./dist/rag.js"
+    },
+    "./artifacts": {
+      "types": "./dist/artifacts.d.ts",
+      "browser": "./dist/artifacts.js",
+      "node": "./dist/artifacts.js",
+      "default": "./dist/artifacts.js"
+    },
+    "./tools": {
+      "types": "./dist/tools.d.ts",
+      "browser": "./dist/tools.js",
+      "node": "./dist/tools.js",
+      "default": "./dist/tools.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "node --test src/ai-memory.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/core": "^1.0.0",
+    "@valdevra/ai-core": "^1.0.0"
+  }
+}

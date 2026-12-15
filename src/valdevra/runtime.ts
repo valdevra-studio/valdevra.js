@@ -124,12 +124,67 @@ export interface VwfHealthReport {
   checks: Record<string, VwfHealthCheckResult>;
 }
 
+export type VwfRuntimeEnvironment = 'node' | 'deno' | 'bun' | 'edge-worker' | 'browser';
+
+export function detectRuntimeEnvironment(): VwfRuntimeEnvironment {
+  const g = globalThis as {
+    Deno?: { version?: { deno?: string } };
+    Bun?: { version?: string };
+    process?: { versions?: { node?: string } };
+    window?: unknown;
+    document?: unknown;
+  };
+  if (typeof g.Deno?.version?.deno === 'string') return 'deno';
+  if (typeof g.Bun?.version === 'string') return 'bun';
+  if (typeof g.process?.versions?.node === 'string') return 'node';
+  if (typeof g.window !== 'undefined' && typeof g.document !== 'undefined') return 'browser';
+  return 'edge-worker';
+}
+
+export interface VwfContextKey<T> {
+  readonly id: symbol;
+  readonly name: string;
+  readonly defaultValue?: T;
+  readonly _phantom?: T;
+}
+
+export function createContextKey<T>(name: string, defaultValue?: T): VwfContextKey<T> {
+  if (!name.trim()) {
+    throw new VwfLifecycleError('INVALID_CONTEXT_KEY', 'Context key name must be non-empty');
+  }
+  return {
+    id: Symbol(name.trim()),
+    name: name.trim(),
+    ...(defaultValue !== undefined ? { defaultValue } : {}),
+  };
+}
+
+export function setContextValue<T>(
+  state: Record<string | symbol, unknown>,
+  key: VwfContextKey<T>,
+  value: T
+): void {
+  state[key.id] = value;
+}
+
+export function getContextValue<T>(
+  state: Record<string | symbol, unknown>,
+  key: VwfContextKey<T>
+): T | undefined {
+  if (key.id in state) {
+    return state[key.id] as T;
+  }
+  return key.defaultValue;
+}
+
 export interface VwfRequestScope {
   readonly requestId: string;
   readonly traceId?: string;
   readonly container: ServiceScope;
   readonly logger: ValdevraLoggerAdapter;
-  readonly state: Record<string, unknown>;
+  readonly state: Record<string | symbol, unknown>;
+  get<T>(key: VwfContextKey<T>): T | undefined;
+  set<T>(key: VwfContextKey<T>, value: T): void;
   registerResource(resource: VwfDisposableResource): void;
   dispose(): Promise<void>;
 }
@@ -137,6 +192,7 @@ export interface VwfRequestScope {
 export interface VwfRuntimeContext {
   readonly appName: string;
   readonly sdkVersion: string;
+  readonly runtime: VwfRuntimeEnvironment;
   readonly config: ResolvedValdevraConfig;
   readonly container: ReturnType<typeof createContainer>;
   readonly events: ReturnType<typeof createEventBus>;
@@ -183,6 +239,7 @@ export interface VwfPluginDefinition<TOptions = Record<string, unknown>> {
   sdkVersion?: string;
   author?: string;
   description?: string;
+  priority?: number;
   requires?: string[];
   permissions?: string[];
   optionsSchema?: Schema<TOptions>;
@@ -296,15 +353,16 @@ function topologicalSortPlugins(
   registeredModuleIds: ReadonlySet<string>
 ): RegisteredPluginEntry[] {
   const byId = new Map<string, RegisteredPluginEntry>();
-  for (const entry of entries) {
+  const indexById = new Map<string, number>();
+  entries.forEach((entry, idx) => {
     byId.set(entry.def.id, entry);
-  }
+    indexById.set(entry.def.id, idx);
+  });
 
+  // 1. Validate missing dependencies and cycles
   const visited = new Set<string>();
   const visiting = new Set<string>();
-  const ordered: RegisteredPluginEntry[] = [];
-
-  function visit(id: string, chain: string[]) {
+  function validateCycle(id: string, chain: string[]) {
     if (visited.has(id)) return;
     if (visiting.has(id)) {
       throw new VwfLifecycleError(
@@ -317,7 +375,7 @@ function topologicalSortPlugins(
     visiting.add(id);
     for (const reqId of entry.def.requires ?? []) {
       if (byId.has(reqId)) {
-        visit(reqId, [...chain, id]);
+        validateCycle(reqId, [...chain, id]);
       } else if (!registeredModuleIds.has(reqId)) {
         throw new VwfLifecycleError(
           'MISSING_PLUGIN_DEPENDENCY',
@@ -327,12 +385,52 @@ function topologicalSortPlugins(
     }
     visiting.delete(id);
     visited.add(id);
-    ordered.push(entry);
+  }
+  for (const entry of entries) {
+    validateCycle(entry.def.id, []);
   }
 
+  // 2. Priority-aware Kahn sort: always execute the highest-priority ready plugin first
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
   for (const entry of entries) {
-    visit(entry.def.id, []);
+    const pluginDeps = (entry.def.requires ?? []).filter((reqId) => byId.has(reqId));
+    const uniqueDeps = Array.from(new Set(pluginDeps));
+    inDegree.set(entry.def.id, uniqueDeps.length);
+    for (const depId of uniqueDeps) {
+      const list = dependents.get(depId) ?? [];
+      list.push(entry.def.id);
+      dependents.set(depId, list);
+    }
   }
+
+  const ready: RegisteredPluginEntry[] = entries.filter(
+    (entry) => (inDegree.get(entry.def.id) ?? 0) === 0
+  );
+  const sortReady = () => {
+    ready.sort((a, b) => {
+      const diff = (b.def.priority ?? 0) - (a.def.priority ?? 0);
+      if (diff !== 0) return diff;
+      return (indexById.get(a.def.id) ?? 0) - (indexById.get(b.def.id) ?? 0);
+    });
+  };
+  sortReady();
+
+  const ordered: RegisteredPluginEntry[] = [];
+  while (ready.length > 0) {
+    const current = ready.shift()!;
+    ordered.push(current);
+    for (const depId of dependents.get(current.def.id) ?? []) {
+      const nextDeg = (inDegree.get(depId) ?? 0) - 1;
+      inDegree.set(depId, nextDeg);
+      if (nextDeg === 0) {
+        const depEntry = byId.get(depId);
+        if (depEntry) ready.push(depEntry);
+      }
+    }
+    sortReady();
+  }
+
   return ordered;
 }
 
@@ -362,6 +460,8 @@ export function createValdevraApp(options: {
 
   let phase: VwfLifecyclePhase = 'idle';
   let startedAtMs: number | null = null;
+  let inFlightStart: Promise<VwfDiagnosticsReport> | null = null;
+  let inFlightStop: Promise<VwfDiagnosticsReport> | null = null;
 
   const modules = new Map<string, { def: VwfModuleDefinition; status: VwfModuleRecord['status'] }>();
   const plugins = new Map<string, RegisteredPluginEntry>();
@@ -371,7 +471,10 @@ export function createValdevraApp(options: {
   const resources: VwfDisposableResource[] = [];
   let orderedModules: VwfModuleDefinition[] = [];
   let orderedPlugins: RegisteredPluginEntry[] = [];
-  const hookListeners = new Map<VwfHookName, Array<(ctx: VwfRuntimeContext, err?: unknown) => Promise<void> | void>>([
+  const hookListeners = new Map<
+    VwfHookName,
+    Array<{ priority: number; fn: (ctx: VwfRuntimeContext, err?: unknown) => Promise<void> | void }>
+  >([
     ['beforeInit', []],
     ['afterInit', []],
     ['onReady', []],
@@ -461,6 +564,10 @@ export function createValdevraApp(options: {
     return app;
   }
 
+  function unregisterHealthCheck(name: string): boolean {
+    return healthChecks.delete(name.trim());
+  }
+
   async function checkHealth(): Promise<VwfHealthReport> {
     const checks: Record<string, VwfHealthCheckResult> = {};
     let anyCriticalFailed = phase === 'error' || phase === 'stopped';
@@ -542,7 +649,7 @@ export function createValdevraApp(options: {
       ? logger.child({ requestId, ...(meta.traceId ? { traceId: meta.traceId } : {}) })
       : logger;
     const scopeResources: VwfDisposableResource[] = [];
-    const state: Record<string, unknown> = { ...(meta.state ?? {}) };
+    const state: Record<string | symbol, unknown> = { ...(meta.state ?? {}) };
     let disposed = false;
 
     return {
@@ -551,6 +658,12 @@ export function createValdevraApp(options: {
       container: scopedContainer,
       logger: scopedLogger,
       state,
+      get<T>(key: VwfContextKey<T>): T | undefined {
+        return getContextValue(state, key);
+      },
+      set<T>(key: VwfContextKey<T>, value: T): void {
+        setContextValue(state, key, value);
+      },
       registerResource(resource: VwfDisposableResource) {
         if (!resource.id.trim()) {
           throw new VwfLifecycleError('INVALID_RESOURCE', 'Disposable resource id must be non-empty');
@@ -569,7 +682,11 @@ export function createValdevraApp(options: {
             // Best-effort deterministic scope cleanup
           }
         }
-        scopedContainer.clear();
+        try {
+          await scopedContainer.dispose();
+        } catch {
+          // Best-effort scoped container cleanup
+        }
       },
     };
   }
@@ -605,9 +722,12 @@ export function createValdevraApp(options: {
     };
   }
 
+  const runtimeEnv = detectRuntimeEnvironment();
+
   const context: VwfRuntimeContext = {
     appName: config.appName,
     sdkVersion,
+    runtime: runtimeEnv,
     config,
     container,
     events,
@@ -631,9 +751,9 @@ export function createValdevraApp(options: {
   };
 
   async function runHook(name: VwfHookName, err?: unknown) {
-    const fns = hookListeners.get(name) ?? [];
-    for (const fn of fns) {
-      await fn(context, err);
+    const entries = [...(hookListeners.get(name) ?? [])].sort((a, b) => b.priority - a.priority);
+    for (const entry of entries) {
+      await entry.fn(context, err);
     }
   }
 
@@ -744,13 +864,15 @@ export function createValdevraApp(options: {
 
   function onHook(
     name: VwfHookName,
-    listener: (ctx: VwfRuntimeContext, err?: unknown) => Promise<void> | void
+    listener: (ctx: VwfRuntimeContext, err?: unknown) => Promise<void> | void,
+    hookOptions: { priority?: number } = {}
   ) {
-    hookListeners.get(name)?.push(listener);
+    const entry = { priority: hookOptions.priority ?? 0, fn: listener };
+    hookListeners.get(name)?.push(entry);
     return () => {
       const list = hookListeners.get(name);
       if (!list) return;
-      const idx = list.indexOf(listener);
+      const idx = list.indexOf(entry);
       if (idx >= 0) list.splice(idx, 1);
     };
   }
@@ -786,98 +908,125 @@ export function createValdevraApp(options: {
 
   async function start(): Promise<VwfDiagnosticsReport> {
     if (phase === 'ready') return diagnose();
-
-    startedAtMs = Date.now();
-    phase = 'initializing';
-    const initializedMods: VwfModuleDefinition[] = [];
-    const activatedPlugins: RegisteredPluginEntry[] = [];
-
-    try {
-      await runHook('beforeInit');
-
-      const registeredModuleIds = new Set(modules.keys());
-      orderedPlugins = topologicalSortPlugins(Array.from(plugins.values()), registeredModuleIds);
-      orderedModules = topologicalSortModules(Array.from(modules.values()).map((m) => m.def));
-
-      for (const mod of orderedModules) {
-        if (mod.onInit) {
-          await mod.onInit(context);
-        }
-        initializedMods.push(mod);
-        for (const token of mod.provides ?? []) {
-          if (!container.has(token)) {
-            throw new VwfLifecycleError(
-              'MISSING_PROVIDED_SERVICE',
-              `Module "${mod.id}" declared service "${token.name}" in provides[] but did not register it during onInit()`
-            );
-          }
-        }
-        const entry = modules.get(mod.id);
-        if (entry) entry.status = 'initialized';
-      }
-
-      for (const pluginEntry of orderedPlugins) {
-        const pluginCtx = createPluginContext(pluginEntry.def);
-        await pluginEntry.def.setup(pluginCtx, pluginEntry.options);
-        pluginEntry.status = 'active';
-        activatedPlugins.push(pluginEntry);
-      }
-
-      container.validateGraph();
-
-      phase = 'booted';
-      await runHook('afterInit');
-
-      for (const mod of orderedModules) {
-        if (mod.onReady) {
-          await mod.onReady(context);
-        }
-        const entry = modules.get(mod.id);
-        if (entry) entry.status = 'ready';
-      }
-
-      phase = 'ready';
-      await runHook('onReady');
-      await events.emit('vwf:ready', { appName: config.appName, phase });
-      return diagnose();
-    } catch (err) {
-      await rollbackPartialStartup(initializedMods, activatedPlugins);
-      phase = 'error';
-      await runHook('onError', err);
-      throw err;
+    if (inFlightStart) return inFlightStart;
+    if (phase === 'shutting_down') {
+      throw new VwfLifecycleError('INVALID_PHASE', 'Cannot start application while shutting down');
     }
+
+    inFlightStart = (async () => {
+      startedAtMs = Date.now();
+      phase = 'initializing';
+      const initializedMods: VwfModuleDefinition[] = [];
+      const activatedPlugins: RegisteredPluginEntry[] = [];
+
+      try {
+        await runHook('beforeInit');
+
+        const registeredModuleIds = new Set(modules.keys());
+        orderedPlugins = topologicalSortPlugins(Array.from(plugins.values()), registeredModuleIds);
+        orderedModules = topologicalSortModules(Array.from(modules.values()).map((m) => m.def));
+
+        for (const mod of orderedModules) {
+          if (mod.onInit) {
+            await mod.onInit(context);
+          }
+          initializedMods.push(mod);
+          for (const token of mod.provides ?? []) {
+            if (!container.has(token)) {
+              throw new VwfLifecycleError(
+                'MISSING_PROVIDED_SERVICE',
+                `Module "${mod.id}" declared service "${token.name}" in provides[] but did not register it during onInit()`
+              );
+            }
+          }
+          const entry = modules.get(mod.id);
+          if (entry) entry.status = 'initialized';
+        }
+
+        for (const pluginEntry of orderedPlugins) {
+          const pluginCtx = createPluginContext(pluginEntry.def);
+          await pluginEntry.def.setup(pluginCtx, pluginEntry.options);
+          pluginEntry.status = 'active';
+          activatedPlugins.push(pluginEntry);
+        }
+
+        container.validateGraph();
+
+        phase = 'booted';
+        await runHook('afterInit');
+
+        for (const mod of orderedModules) {
+          if (mod.onReady) {
+            await mod.onReady(context);
+          }
+          const entry = modules.get(mod.id);
+          if (entry) entry.status = 'ready';
+        }
+
+        phase = 'ready';
+        await runHook('onReady');
+        await events.emit('vwf:ready', { appName: config.appName, phase });
+        return diagnose();
+      } catch (err) {
+        await rollbackPartialStartup(initializedMods, activatedPlugins);
+        phase = 'error';
+        await runHook('onError', err);
+        throw err;
+      } finally {
+        inFlightStart = null;
+      }
+    })();
+
+    return inFlightStart;
   }
 
   async function stop(): Promise<VwfDiagnosticsReport> {
     if (phase === 'stopped' || phase === 'idle') return diagnose();
-    phase = 'shutting_down';
-    await runHook('beforeStop');
+    if (inFlightStop) return inFlightStop;
 
-    const pluginList = (orderedPlugins.length > 0 ? orderedPlugins : Array.from(plugins.values()))
-      .slice()
-      .reverse();
-    for (const p of pluginList) {
-      if (p.status === 'active' && p.def.teardown) {
-        await p.def.teardown(context);
+    inFlightStop = (async () => {
+      try {
+        if (inFlightStart) {
+          try {
+            await inFlightStart;
+          } catch {
+            // Startup failed; still continue deterministic teardown
+          }
+        }
+        phase = 'shutting_down';
+        await runHook('beforeStop');
+
+        const pluginList = (orderedPlugins.length > 0 ? orderedPlugins : Array.from(plugins.values()))
+          .slice()
+          .reverse();
+        for (const p of pluginList) {
+          if (p.status === 'active' && p.def.teardown) {
+            await p.def.teardown(context);
+          }
+          p.status = 'stopped';
+        }
+
+        const reverseModules = [...orderedModules].reverse();
+        for (const mod of reverseModules) {
+          if (mod.onDestroy) {
+            await mod.onDestroy(context);
+          }
+          const entry = modules.get(mod.id);
+          if (entry) entry.status = 'destroyed';
+        }
+
+        await container.dispose();
+        await disposeAllResources();
+
+        phase = 'stopped';
+        await runHook('afterStop');
+        return diagnose();
+      } finally {
+        inFlightStop = null;
       }
-      p.status = 'stopped';
-    }
+    })();
 
-    const reverseModules = [...orderedModules].reverse();
-    for (const mod of reverseModules) {
-      if (mod.onDestroy) {
-        await mod.onDestroy(context);
-      }
-      const entry = modules.get(mod.id);
-      if (entry) entry.status = 'destroyed';
-    }
-
-    await container.dispose();
-    await disposeAllResources();
-
-    phase = 'stopped';
-    await runHook('afterStop');
-    return diagnose();
+    return inFlightStop;
   }
 
   function diagnose(): VwfDiagnosticsReport {
@@ -940,6 +1089,7 @@ export function createValdevraApp(options: {
     hasCapability,
     getCapabilities,
     registerHealthCheck,
+    unregisterHealthCheck,
     checkHealth,
     registerResource,
     createRequestScope,

@@ -2,33 +2,59 @@ import { useEffect, useState } from 'react';
 import {
   authenticateJwtOrApiKey,
   buildPreloadLinks,
+  compileSqlQuery,
   createApiKeyStore,
+  createAwsV4PresignedUrl,
+  createDataLoader,
+  createDeploymentPlan,
   createJwtManager,
   createMetricsRegistry,
   createMigrationRunner,
   createPipeline,
   createRepository,
+  createTenantRegistry,
   createTracer,
   createValdevraApp,
+  defineConfig,
   defineExtensionPoint,
+  defineGraphqlSchema,
   definePolicy,
   defineTable,
   errorBoundary,
+  executeGraphql,
   generatePluginScaffold,
   generateResourceScaffold,
+  graphqlQuery,
+  renderRscFlightStream,
   renderStreamingSsr,
   requirePermission,
+  rscElement,
+  rscSuspense,
+  defineClientReference,
+  scopeArtifactKeyForTenant,
+  scopeWhereByTenant,
+  tenantMiddleware,
   tracingMiddleware,
   v,
   ValdevraHttpError,
   type ApiKeyPublicRecord,
+  type DeployPlatform,
+  type DeploymentPlan,
   type GeneratedScaffoldFile,
   type LatencyHistogram,
   type SqlDialect,
   type StreamChunkTrace,
+  type TenantRecord,
   type TraceRecord,
   type VwfDiagnosticsReport,
 } from '../valdevra';
+import {
+  callRscAction,
+  consumeRscFlightStream,
+  decodeRscFlightText,
+  ValdevraRscOutlet,
+  type DecodedRscPayload,
+} from '../valdevra/react';
 
 type ServiceRecord = {
   id: string;
@@ -1180,3 +1206,688 @@ export function CodegenWorkbench() {
     </div>
   );
 }
+
+export function MultiTenancyCloudWorkbench() {
+  const [registry] = useState(() =>
+    createTenantRegistry([
+      {
+        id: 'tnt_acme',
+        slug: 'acme-cloud',
+        name: 'Acme Cloud Corp',
+        plan: 'enterprise',
+        isolationMode: 'shared-row',
+        quotas: { maxRequestsPerMinute: 1200, maxStorageBytes: 100 * 1024 * 1024 },
+      },
+      {
+        id: 'tnt_suspended_co',
+        slug: 'suspended-co',
+        name: 'Suspended Trial Org',
+        status: 'suspended',
+        plan: 'free',
+        isolationMode: 'schema-prefix',
+        quotas: { maxRequestsPerMinute: 60, maxStorageBytes: 1024 * 1024 },
+      },
+    ])
+  );
+  const [tenants, setTenants] = useState<TenantRecord[]>(() => registry.listTenants());
+  const [probeTenant, setProbeTenant] = useState('acme-cloud');
+  const [probeResult, setProbeResult] = useState<{
+    status: number;
+    sql: string;
+    sqlParams: unknown[];
+    s3PresignedUrl: string;
+    scopedArtifactKey: string;
+    body: unknown;
+  } | null>(null);
+  const [cloudProvider, setCloudProvider] = useState<'s3' | 'gcs'>('s3');
+  const [deployPlatform, setDeployPlatform] = useState<DeployPlatform>('cloudflare-workers');
+  const [deployPlan, setDeployPlan] = useState<DeploymentPlan>(() =>
+    createDeploymentPlan({
+      platform: 'cloudflare-workers',
+      config: defineConfig({ appName: 'valdevra-tenant-edge', target: 'edge', port: 3000 }),
+      region: 'iad',
+    })
+  );
+
+  const runTenantIsolationProbe = async (targetSlug = probeTenant) => {
+    const pipe = createPipeline().use(
+      tenantMiddleware({
+        registry,
+        strategies: ['header', 'subdomain', 'path'],
+        baseDomain: 'valdevra.dev',
+      })
+    );
+    const res = await pipe.handle(
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        headers: { 'x-tenant-id': targetSlug },
+      },
+      (ctx) => {
+        ctx.res.body = {
+          isolated: true,
+          tenantId: ctx.state.tenantId,
+          strategy: (ctx.state.tenantResolution as { strategy?: string } | undefined)?.strategy,
+        };
+      }
+    );
+
+    const activeId = (res.state.tenantId as string | undefined) ?? `tnt_${targetSlug.replace(/-/g, '_')}`;
+    const compiled = compileSqlQuery<{ id: string; tenantId: string; total: number }>({
+      table: 'invoices',
+      where: scopeWhereByTenant(activeId, { total: { gte: 100 } }),
+      dialect: 'postgres',
+    });
+
+    const artifactKey = scopeArtifactKeyForTenant(activeId, 'exports/monthly.json');
+    const url =
+      cloudProvider === 's3'
+        ? await createAwsV4PresignedUrl({
+            url: `https://valdevra-artifacts.s3.eu-west-2.amazonaws.com/${artifactKey}.v1`,
+            region: 'eu-west-2',
+            credentials: {
+              accessKeyId: 'AKIAEXAMPLE123456',
+              secretAccessKey: 'demo-signing-key-only',
+            },
+            expiresSeconds: 900,
+          })
+        : `https://storage.googleapis.com/storage/v1/b/valdevra-gcs-artifacts/o/${encodeURIComponent(
+            `${artifactKey}.v1`
+          )}?alt=media`;
+
+    setTenants(registry.listTenants());
+    setProbeResult({
+      status: res.response.status,
+      sql: compiled.sql,
+      sqlParams: compiled.params,
+      s3PresignedUrl: url,
+      scopedArtifactKey: artifactKey,
+      body: res.response.body,
+    });
+  };
+
+  useEffect(() => {
+    void runTenantIsolationProbe('acme-cloud');
+  }, [cloudProvider]);
+
+  const handlePlatformChange = (nextPlatform: DeployPlatform) => {
+    setDeployPlatform(nextPlatform);
+    const isNode = nextPlatform === 'fly-io' || nextPlatform === 'docker-node';
+    setDeployPlan(
+      createDeploymentPlan({
+        platform: nextPlatform,
+        config: defineConfig({
+          appName: 'valdevra-tenant-edge',
+          target: isNode ? 'node' : 'edge',
+          port: 3000,
+        }),
+        region: 'iad',
+      })
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+            Multi-Tenancy, Cloud Storage (S3 / GCS) &amp; Edge Deployers
+          </h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Resolve isolated tenant contexts, sign Web Crypto AWS SigV4 / GCS object URLs, and compile target-ready deployment manifests.
+          </p>
+        </div>
+        <div className="inline-flex shrink-0 self-start rounded-lg border border-slate-200 p-1 dark:border-slate-800">
+          {(['s3', 'gcs'] as const).map((provider) => (
+            <button
+              key={provider}
+              type="button"
+              onClick={() => setCloudProvider(provider)}
+              className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold uppercase ${
+                cloudProvider === provider
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+              }`}
+            >
+              {provider === 's3' ? 'AWS S3 / R2' : 'Google GCS'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Tenant Isolation Probe */}
+      <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {tenants.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setProbeTenant(t.slug);
+                  void runTenantIsolationProbe(t.slug);
+                }}
+                className={`rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                  probeTenant === t.slug
+                    ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                {t.slug} ({t.status})
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => void runTenantIsolationProbe(probeTenant)}
+            className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600"
+          >
+            Run Isolation Probe
+          </button>
+        </div>
+
+        {probeResult && (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-100">
+              <p className="text-slate-400">Middleware Status: HTTP {probeResult.status}</p>
+              <p className="mt-1 text-emerald-400 break-all">{probeResult.sql}</p>
+              <p className="mt-1 text-slate-400">Params: {JSON.stringify(probeResult.sqlParams)}</p>
+              <pre className="mt-2 overflow-auto text-slate-200">{JSON.stringify(probeResult.body, null, 2)}</pre>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs dark:border-slate-800 dark:bg-slate-950">
+              <p className="font-semibold text-slate-700 dark:text-slate-300">
+                Scoped Artifact Key: {probeResult.scopedArtifactKey}
+              </p>
+              <p className="mt-2 text-slate-500 dark:text-slate-400">
+                {cloudProvider === 's3' ? 'Web Crypto AWS SigV4 Presigned URL:' : 'Google Cloud Storage Object Endpoint:'}
+              </p>
+              <p className="mt-1 break-all text-blue-700 dark:text-blue-400">
+                {probeResult.s3PresignedUrl}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Edge Platform Deployer Preview */}
+      <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Edge &amp; Cloud Platform CLI Deployer
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              CLI:{' '}<code className="font-mono">npx valdevra deploy {deployPlatform} --write</code>
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                'cloudflare-workers',
+                'vercel-edge',
+                'deno-deploy',
+                'fly-io',
+                'docker-node',
+              ] as DeployPlatform[]
+            ).map((plat) => (
+              <button
+                key={plat}
+                type="button"
+                onClick={() => handlePlatformChange(plat)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                  deployPlatform === plat
+                    ? 'bg-slate-900 text-white dark:bg-blue-600'
+                    : 'border border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                {plat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {deployPlan.files.map((file) => (
+            <div key={file.path} className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
+              <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                {file.path}
+              </div>
+              <pre className="max-h-52 overflow-auto bg-slate-950 p-3 font-mono text-xs text-slate-200">
+                <code>{file.content}</code>
+              </pre>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const GQL_PRESETS: Record<string, { label: string; query: string }> = {
+  projects: {
+    label: 'Projects + DataLoader',
+    query: `query WorkspaceTopology {
+  runtimeStats {
+    release
+    phase
+    projectsCount
+    tenantsCount
+  }
+  projects(limit: 4) {
+    id
+    name
+    target
+    region
+    ownerTenant {
+      slug
+      plan
+    }
+  }
+}`,
+  },
+  introspection: {
+    label: 'Introspection (__schema)',
+    query: `query SchemaTypes {
+  __schema {
+    queryType {
+      name
+    }
+    types {
+      name
+      kind
+    }
+  }
+}`,
+  },
+  mutation: {
+    label: 'Register Project (Mutation)',
+    query: `mutation CreateEdgeGateway {
+  registerProject(name: "valdevra-gql-mesh", target: "edge", region: "eu-west") {
+    id
+    name
+    target
+    region
+  }
+}`,
+  },
+};
+
+function ClientMetricBadge({
+  label,
+  count,
+  status,
+}: {
+  label: string;
+  count: number;
+  status: string;
+}) {
+  const [bumps, setBumps] = useState(0);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 dark:border-blue-900/60 dark:bg-blue-950/30">
+      <div>
+        <p className="text-xs font-semibold text-blue-950 dark:text-blue-100">{label}</p>
+        <p className="font-mono text-xs text-blue-800 dark:text-blue-300">
+          status={status} · events={count + bumps}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => setBumps((b) => b + 1)}
+        className="whitespace-nowrap rounded-md bg-blue-700 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-800"
+      >
+        Client Hydrate (+1)
+      </button>
+    </div>
+  );
+}
+
+export function GraphqlRscWorkbench() {
+  const [activeTab, setActiveTab] = useState<'graphql' | 'rsc'>('graphql');
+  const [presetKey, setPresetKey] = useState<string>('projects');
+  const [queryText, setQueryText] = useState<string>(GQL_PRESETS.projects.query);
+  const [gqlOutput, setGqlOutput] = useState<string>('');
+  const [gqlSdl, setGqlSdl] = useState<string>('');
+  const [showSdl, setShowSdl] = useState<boolean>(false);
+  const [runningGql, setRunningGql] = useState<boolean>(false);
+
+  const [flightText, setFlightText] = useState<string>('');
+  const [decodedRsc, setDecodedRsc] = useState<DecodedRscPayload | null>(null);
+  const [actionResult, setActionResult] = useState<string>('');
+  const [streamingRsc, setStreamingRsc] = useState<boolean>(false);
+
+  const runGraphqlQuery = async (overrideQuery?: string) => {
+    const src = overrideQuery ?? queryText;
+    setRunningGql(true);
+    try {
+      const res = await fetch('/api/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: src }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setGqlOutput(JSON.stringify(json, null, 2));
+        setRunningGql(false);
+        return;
+      }
+    } catch {
+      // Fallback to zero-dep client-side GraphQL executor if server is offline
+    }
+
+    const fallbackLoader = createDataLoader(async (keys: readonly string[]) =>
+      keys.map((slug) => ({ id: `tnt_${slug}`, slug, name: slug, plan: 'pro', status: 'active' }))
+    );
+    const localSchema = defineGraphqlSchema({
+      types: {
+        Tenant: {
+          name: 'Tenant',
+          fields: {
+            id: { type: 'ID!' },
+            slug: { type: 'String!' },
+            plan: { type: 'String!' },
+          },
+        },
+        Project: {
+          name: 'Project',
+          fields: {
+            id: { type: 'ID!' },
+            name: { type: 'String!' },
+            target: { type: 'String!' },
+            region: { type: 'String!' },
+            ownerTenant: {
+              type: 'Tenant',
+              resolve: (p: { region: string }) =>
+                fallbackLoader.load(p.region === 'us-east' ? 'northstar-edge' : 'acme-cloud'),
+            },
+          },
+        },
+        RuntimeStats: {
+          name: 'RuntimeStats',
+          fields: {
+            release: { type: 'String!' },
+            phase: { type: 'String!' },
+            projectsCount: { type: 'Int!' },
+            tenantsCount: { type: 'Int!' },
+          },
+        },
+      },
+      query: {
+        runtimeStats: graphqlQuery({
+          type: 'RuntimeStats!',
+          resolve: () => ({ release: '1.0.0', phase: 'ready', projectsCount: 1, tenantsCount: 2 }),
+        }),
+        projects: graphqlQuery({
+          type: '[Project!]!',
+          resolve: () => [
+            { id: 'prj_core_01', name: 'valdevra-edge-gateway', target: 'edge', region: 'eu-west' },
+          ],
+        }),
+      },
+    });
+    const out = await executeGraphql({ schema: localSchema, source: src });
+    setGqlSdl(localSchema.printSdl());
+    setGqlOutput(JSON.stringify({ ...out, extensions: { ...out.extensions, dataLoader: fallbackLoader.getStats() } }, null, 2));
+    setRunningGql(false);
+  };
+
+  const loadSdl = async () => {
+    try {
+      const res = await fetch('/api/graphql/sdl');
+      if (res.ok) {
+        setGqlSdl(await res.text());
+        return;
+      }
+    } catch {
+      // Keep default SDL when offline
+    }
+  };
+
+  const runFlightStream = async () => {
+    setStreamingRsc(true);
+    try {
+      const res = await fetch('/api/valdevra/rsc/flight');
+      if (res.ok && res.body) {
+        const cloned = res.clone();
+        const [decoded, raw] = await Promise.all([
+          consumeRscFlightStream(res.body),
+          cloned.text(),
+        ]);
+        setFlightText(raw.trim());
+        setDecodedRsc(decoded);
+        setStreamingRsc(false);
+        return;
+      }
+    } catch {
+      // Fallback to local Flight stream generator in browser/SSR environments
+    }
+
+    const BadgeRef = defineClientReference<{ label: string; count: number; status: string }>({
+      id: 'valdevra.client.MetricBadge',
+      name: 'MetricBadge',
+    });
+    const localFlight = renderRscFlightStream({
+      root: () =>
+        rscElement(
+          'div',
+          { className: 'space-y-3' },
+          rscElement('strong', { className: 'text-sm text-slate-900' }, 'RSC Flight Root Shell'),
+          rscSuspense({
+            fallback: rscElement('p', null, 'Streaming...'),
+            children: rscElement(
+              async () =>
+                rscElement(BadgeRef, {
+                  label: 'Active Edge Runtime',
+                  count: 3,
+                  status: 'ready',
+                }),
+              null
+            ),
+          })
+        ),
+    });
+    const text = await localFlight.collectText();
+    setFlightText(text.trim());
+    setDecodedRsc(decodeRscFlightText(text));
+    setStreamingRsc(false);
+  };
+
+  const triggerRscServerAction = async () => {
+    try {
+      const res = await callRscAction({
+        endpoint: '/api/valdevra/rsc/action',
+        actionId: 'acknowledgeCluster',
+        args: {
+          operator: 'studio-operator',
+          note: 'Verified Flight wire & Server Action roundtrip',
+        },
+      });
+      setActionResult(JSON.stringify(res, null, 2));
+    } catch (err) {
+      setActionResult(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Action failed' }, null, 2));
+    }
+  };
+
+  useEffect(() => {
+    void runGraphqlQuery(GQL_PRESETS.projects.query);
+    void loadSdl();
+    void runFlightStream();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="font-display text-xl font-bold text-slate-950 dark:text-slate-50">
+            GraphQL API Engine &amp; React Server Components (Flight Wire)
+          </h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Execute schema-compiled GraphQL queries with DataLoader N+1 batching or stream chunked Flight wire frames with live Server Actions.
+          </p>
+        </div>
+        <div className="inline-flex shrink-0 self-start rounded-lg border border-slate-200 p-1 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveTab('graphql')}
+            className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold ${
+              activeTab === 'graphql'
+                ? 'bg-blue-700 text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+            }`}
+          >
+            GraphQL Engine
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('rsc')}
+            className={`whitespace-nowrap rounded-md px-3 py-1 text-xs font-semibold ${
+              activeTab === 'rsc'
+                ? 'bg-blue-700 text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+            }`}
+          >
+            RSC Flight Wire
+          </button>
+        </div>
+      </div>
+
+      {activeTab === 'graphql' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              {Object.entries(GQL_PRESETS).map(([key, preset]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setPresetKey(key);
+                    setQueryText(preset.query);
+                    void runGraphqlQuery(preset.query);
+                  }}
+                  className={`whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium ${
+                    presetKey === key
+                      ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300'
+                      : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSdl((s) => !s)}
+                className="whitespace-nowrap rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+              >
+                {showSdl ? 'Hide SDL' : 'Inspect SDL'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void runGraphqlQuery()}
+                disabled={runningGql}
+                className="whitespace-nowrap rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                {runningGql ? 'Executing...' : 'Execute GraphQL'}
+              </button>
+            </div>
+          </div>
+
+          {showSdl && gqlSdl && (
+            <pre className="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+              <code>{gqlSdl}</code>
+            </pre>
+          )}
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="valdevra-gql-editor"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+              >
+                GraphQL Operation (POST /api/graphql)
+              </label>
+              <textarea
+                id="valdevra-gql-editor"
+                value={queryText}
+                onChange={(e) => setQueryText(e.target.value)}
+                rows={12}
+                spellCheck={false}
+                className="w-full rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Execution Response &amp; DataLoader Telemetry
+              </span>
+              <pre className="h-[268px] overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-emerald-300 dark:border-slate-800">
+                <code>{gqlOutput || 'Execute a GraphQL query to inspect response JSON.'}</code>
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'rsc' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+              Endpoint: GET /api/valdevra/rsc/flight (text/x-component)
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void runFlightStream()}
+                disabled={streamingRsc}
+                className="whitespace-nowrap rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                {streamingRsc ? 'Streaming...' : 'Stream Flight Payload'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void triggerRscServerAction()}
+                className="whitespace-nowrap rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+              >
+                Invoke Server Action
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Raw Flight Wire Frames (M / S / J Chunks)
+              </span>
+              <pre className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-800">
+                <code>{flightText || 'Streaming Flight wire frames...'}</code>
+              </pre>
+            </div>
+            <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Reconstructed Client RSC Outlet (&lt;ValdevraRscOutlet /&gt;)
+              </span>
+              {decodedRsc ? (
+                <ValdevraRscOutlet
+                  payload={decodedRsc}
+                  clientRegistry={{
+                    'valdevra.client.MetricBadge': ClientMetricBadge,
+                    MetricBadge: ClientMetricBadge,
+                  }}
+                />
+              ) : (
+                <p className="text-xs text-slate-500">Decoding Flight stream...</p>
+              )}
+
+              {actionResult && (
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                  <code>{actionResult}</code>
+                </pre>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

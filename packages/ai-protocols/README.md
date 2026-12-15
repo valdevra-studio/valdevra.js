@@ -1,0 +1,22 @@
+# @valdevra/ai-protocols
+
+Portable **MCP (Model Context Protocol)**, **OpenAPI Toolset**, and **A2A (Agent-to-Agent)** interoperability SDK for **Valdevra Web Framework Pro (VWF)**.
+
+Built with zero third-party runtime dependencies, zero `node:*` imports, built-in SSRF/header guards, and full portability across Browser, Edge Workers, and Node.js.
+
+## Install
+
+```bash
+npm install @valdevra/core @valdevra/ai-core @valdevra/ai-protocols
+```
+
+## Subpath Exports
+
+- `@valdevra/ai-protocols` — Full MCP, OpenAPI, A2A, and protocol security exports
+- `@valdevra/ai-protocols/mcp` — `createMcpServer`, `createMcpClient`, `createMcpToolset`, `createStreamableHttpMcpTransport`, `createInMemoryMcpTransport`
+- `@valdevra/ai-protocols/openapi` — `createOpenApiToolset` (converts OpenAPI 3.0/3.1 specs into typed Valdevra `AiTool`s)
+- `@valdevra/ai-protocols/a2a` — `createA2aServer`, `createRemoteA2aAgent`, `fetchA2aAgentCard`, message converters
+
+## License
+
+MIT

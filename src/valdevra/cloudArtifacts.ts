@@ -1,0 +1,766 @@
+import type {
+  ArtifactRecordMetadata,
+  ArtifactStorageBackend,
+  StoredArtifact,
+} from './artifacts.ts';
+import { ValdevraArtifactError } from './artifacts.ts';
+
+function toHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+async function sha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buf);
+  return toHex(new Uint8Array(digest));
+}
+
+async function hmacSha256Raw(key: Uint8Array | string, data: string): Promise<Uint8Array> {
+  const rawKey = typeof key === 'string' ? new TextEncoder().encode(key) : key;
+  const keyBuf = rawKey.buffer.slice(rawKey.byteOffset, rawKey.byteOffset + rawKey.byteLength) as ArrayBuffer;
+  const cryptoKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    keyBuf,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(data));
+  return new Uint8Array(sig);
+}
+
+function encodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function formatAmzDate(now: Date): { amzDate: string; shortDate: string } {
+  const iso = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  return {
+    amzDate: iso,
+    shortDate: iso.slice(0, 8),
+  };
+}
+
+function encodeObjectKeyPath(objectKey: string): string {
+  return objectKey
+    .split('/')
+    .filter((s) => s.length > 0)
+    .map((s) => encodeRfc3986(s))
+    .join('/');
+}
+
+function toBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function fromBase64Utf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+export interface AwsSigV4Credentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+}
+
+export interface SignAwsV4Options {
+  method: string;
+  url: string | URL;
+  region: string;
+  service?: string;
+  credentials: AwsSigV4Credentials;
+  headers?: Record<string, string>;
+  body?: Uint8Array | string;
+  now?: Date;
+}
+
+export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
+  url: string;
+  headers: Record<string, string>;
+  amzDate: string;
+  credentialScope: string;
+  signature: string;
+}> {
+  const targetUrl = typeof options.url === 'string' ? new URL(options.url) : new URL(options.url.toString());
+  const method = options.method.toUpperCase();
+  const service = options.service ?? 's3';
+  const region = options.region;
+  const now = options.now ?? new Date();
+  const { amzDate, shortDate } = formatAmzDate(now);
+  const payloadHash = await sha256Hex(options.body ?? new Uint8Array(0));
+
+  const mergedHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(options.headers ?? {})) {
+    mergedHeaders[k.toLowerCase()] = v.trim();
+  }
+  mergedHeaders['host'] = targetUrl.host;
+  mergedHeaders['x-amz-date'] = amzDate;
+  mergedHeaders['x-amz-content-sha256'] = payloadHash;
+  if (options.credentials.sessionToken) {
+    mergedHeaders['x-amz-security-token'] = options.credentials.sessionToken;
+  }
+
+  const sortedHeaderKeys = Object.keys(mergedHeaders).sort();
+  const canonicalHeaders = sortedHeaderKeys.map((k) => `${k}:${mergedHeaders[k]}\n`).join('');
+  const signedHeaders = sortedHeaderKeys.join(';');
+
+  const queryEntries = Array.from(targetUrl.searchParams.entries()).sort(([a, av], [b, bv]) =>
+    a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1
+  );
+  const canonicalQuery = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join('&');
+
+  const canonicalPath = targetUrl.pathname || '/';
+  const canonicalRequest = [
+    method,
+    canonicalPath,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join('\n');
+
+  const credentialScope = `${shortDate}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const kDate = await hmacSha256Raw(`AWS4${options.credentials.secretAccessKey}`, shortDate);
+  const kRegion = await hmacSha256Raw(kDate, region);
+  const kService = await hmacSha256Raw(kRegion, service);
+  const kSigning = await hmacSha256Raw(kService, 'aws4_request');
+  const signature = toHex(await hmacSha256Raw(kSigning, stringToSign));
+
+  mergedHeaders['authorization'] =
+    `AWS4-HMAC-SHA256 Credential=${options.credentials.accessKeyId}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  return {
+    url: targetUrl.toString(),
+    headers: mergedHeaders,
+    amzDate,
+    credentialScope,
+    signature,
+  };
+}
+
+export async function createAwsV4PresignedUrl(options: {
+  url: string | URL;
+  method?: string;
+  region: string;
+  service?: string;
+  credentials: AwsSigV4Credentials;
+  expiresSeconds?: number;
+  now?: Date;
+}): Promise<string> {
+  const targetUrl = typeof options.url === 'string' ? new URL(options.url) : new URL(options.url.toString());
+  const method = (options.method ?? 'GET').toUpperCase();
+  const service = options.service ?? 's3';
+  const region = options.region;
+  const now = options.now ?? new Date();
+  const { amzDate, shortDate } = formatAmzDate(now);
+  const expiresSeconds = Math.max(1, Math.min(604800, Math.floor(options.expiresSeconds ?? 900)));
+  const credentialScope = `${shortDate}/${region}/${service}/aws4_request`;
+
+  targetUrl.searchParams.set('X-Amz-Algorithm', 'AWS4-HMAC-SHA256');
+  targetUrl.searchParams.set('X-Amz-Credential', `${options.credentials.accessKeyId}/${credentialScope}`);
+  targetUrl.searchParams.set('X-Amz-Date', amzDate);
+  targetUrl.searchParams.set('X-Amz-Expires', String(expiresSeconds));
+  targetUrl.searchParams.set('X-Amz-SignedHeaders', 'host');
+  if (options.credentials.sessionToken) {
+    targetUrl.searchParams.set('X-Amz-Security-Token', options.credentials.sessionToken);
+  }
+
+  const queryEntries = Array.from(targetUrl.searchParams.entries()).sort(([a, av], [b, bv]) =>
+    a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1
+  );
+  const canonicalQuery = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join('&');
+
+  const canonicalRequest = [
+    method,
+    targetUrl.pathname || '/',
+    canonicalQuery,
+    `host:${targetUrl.host}\n`,
+    'host',
+    'UNSIGNED-PAYLOAD',
+  ].join('\n');
+
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join('\n');
+
+  const kDate = await hmacSha256Raw(`AWS4${options.credentials.secretAccessKey}`, shortDate);
+  const kRegion = await hmacSha256Raw(kDate, region);
+  const kService = await hmacSha256Raw(kRegion, service);
+  const kSigning = await hmacSha256Raw(kService, 'aws4_request');
+  const signature = toHex(await hmacSha256Raw(kSigning, stringToSign));
+
+  targetUrl.searchParams.set('X-Amz-Signature', signature);
+  return targetUrl.toString();
+}
+
+export interface S3ArtifactBackendConfig {
+  bucket: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  endpoint?: string;
+  prefix?: string;
+  forcePathStyle?: boolean;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface S3ArtifactBackend extends ArtifactStorageBackend {
+  readonly provider: 's3';
+  readonly bucket: string;
+  readonly region: string;
+  presignGetUrl(key: string, options?: { version?: number; expiresSeconds?: number }): Promise<string>;
+}
+
+const META_HEADER_B64 = 'valdevra-meta';
+
+function buildVersionedObjectKey(prefix: string, logicalKey: string, version: number): string {
+  const cleanPrefix = prefix.replace(/^\/+|\/+$/g, '');
+  const cleanKey = logicalKey.replace(/^\/+/, '');
+  const base = cleanPrefix ? `${cleanPrefix}/${cleanKey}` : cleanKey;
+  return `${base}.v${version}`;
+}
+
+function parseVersionedObjectKey(
+  prefix: string,
+  fullObjectKey: string
+): { logicalKey: string; version: number } | null {
+  const cleanPrefix = prefix.replace(/^\/+|\/+$/g, '');
+  let trimmed = fullObjectKey.replace(/^\/+/, '');
+  if (cleanPrefix) {
+    const expected = `${cleanPrefix}/`;
+    if (!trimmed.startsWith(expected)) return null;
+    trimmed = trimmed.slice(expected.length);
+  }
+  const match = trimmed.match(/^(.*)\.v(\d+)$/);
+  if (!match) return null;
+  return { logicalKey: match[1], version: Number(match[2]) };
+}
+
+function extractXmlTags(xml: string, tag: string): string[] {
+  const out: string[] = [];
+  const regex = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(xml)) !== null) {
+    out.push(m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+  }
+  return out;
+}
+
+export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3ArtifactBackend {
+  const bucket = config.bucket.trim();
+  if (!bucket) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'S3 bucket name must be non-empty');
+  }
+  const region = config.region.trim() || 'us-east-1';
+  const prefix = config.prefix ?? '';
+  const fetchFn = config.fetch ?? globalThis.fetch;
+  const forcePathStyle = config.forcePathStyle ?? Boolean(config.endpoint);
+  const credentials: AwsSigV4Credentials = {
+    accessKeyId: config.accessKeyId,
+    secretAccessKey: config.secretAccessKey,
+    ...(config.sessionToken ? { sessionToken: config.sessionToken } : {}),
+  };
+
+  function buildObjectUrl(objectKey?: string, query?: Record<string, string>): URL {
+    const baseRaw = config.endpoint?.trim()
+      ? config.endpoint.trim().replace(/\/+$/, '')
+      : `https://${bucket}.s3.${region}.amazonaws.com`;
+    const base = new URL(baseRaw);
+
+    if (forcePathStyle) {
+      const keySegment = objectKey ? `/${encodeObjectKeyPath(objectKey)}` : '';
+      base.pathname = `${base.pathname.replace(/\/+$/, '')}/${encodeRfc3986(bucket)}${keySegment}`;
+    } else if (config.endpoint?.trim()) {
+      const subUrl = new URL(base.toString());
+      subUrl.hostname = `${bucket}.${subUrl.hostname}`;
+      subUrl.pathname = objectKey ? `/${encodeObjectKeyPath(objectKey)}` : '/';
+      if (query) {
+        for (const [k, v] of Object.entries(query)) subUrl.searchParams.set(k, v);
+      }
+      return subUrl;
+    } else {
+      base.pathname = objectKey ? `/${encodeObjectKeyPath(objectKey)}` : '/';
+    }
+
+    if (query) {
+      for (const [k, v] of Object.entries(query)) base.searchParams.set(k, v);
+    }
+    return base;
+  }
+
+  async function s3Fetch(
+    method: string,
+    url: URL,
+    options: { headers?: Record<string, string>; body?: Uint8Array | string } = {}
+  ): Promise<Response> {
+    const signed = await signAwsV4Request({
+      method,
+      url,
+      region,
+      service: 's3',
+      credentials,
+      headers: options.headers,
+      body: options.body,
+    });
+    return fetchFn(signed.url, {
+      method,
+      headers: signed.headers,
+      ...(options.body !== undefined ? { body: options.body as BodyInit } : {}),
+    });
+  }
+
+  function decodeMetaHeader(headers: Headers): ArtifactRecordMetadata | null {
+    const raw = headers.get(`x-amz-meta-${META_HEADER_B64}`);
+    if (!raw) return null;
+    try {
+      return JSON.parse(fromBase64Utf8(raw)) as ArtifactRecordMetadata;
+    } catch {
+      return null;
+    }
+  }
+
+  async function listObjectKeys(subPrefix: string): Promise<Array<{ objectKey: string; sizeBytes: number; lastModified: string }>> {
+    const cleanPfx = prefix.replace(/^\/+|\/+$/g, '');
+    const cleanSub = subPrefix.replace(/^\/+/, '');
+    const fullPrefix = cleanPfx ? (cleanSub ? `${cleanPfx}/${cleanSub}` : `${cleanPfx}/`) : cleanSub;
+
+    const url = buildObjectUrl(undefined, {
+      'list-type': '2',
+      ...(fullPrefix ? { prefix: fullPrefix } : {}),
+    });
+    const res = await s3Fetch('GET', url);
+    if (!res.ok) {
+      throw new ValdevraArtifactError('S3_LIST_FAILED', `S3 ListObjectsV2 failed with HTTP ${res.status}`);
+    }
+    const xml = await res.text();
+    const contentsBlocks = extractXmlTags(xml, 'Contents');
+    return contentsBlocks
+      .map((block) => {
+        const objectKey = extractXmlTags(block, 'Key')[0] ?? '';
+        const sizeBytes = Number(extractXmlTags(block, 'Size')[0] ?? '0');
+        const lastModified = extractXmlTags(block, 'LastModified')[0] ?? new Date().toISOString();
+        return { objectKey, sizeBytes, lastModified };
+      })
+      .filter((item) => Boolean(item.objectKey));
+  }
+
+  async function headMetadata(objectKey: string, fallbackSize: number, fallbackDate: string): Promise<ArtifactRecordMetadata | null> {
+    const parsed = parseVersionedObjectKey(prefix, objectKey);
+    if (!parsed) return null;
+    const res = await s3Fetch('HEAD', buildObjectUrl(objectKey));
+    if (res.ok) {
+      const meta = decodeMetaHeader(res.headers);
+      if (meta) return meta;
+    }
+    return {
+      key: parsed.logicalKey,
+      version: parsed.version,
+      ownerId: res.headers.get('x-amz-meta-owner-id') ?? 'unknown',
+      contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+      sizeBytes: fallbackSize,
+      digestSha256: res.headers.get('x-amz-meta-digest-sha256') ?? '',
+      metadata: {},
+      createdAt: fallbackDate,
+      expiresAt: null,
+    };
+  }
+
+  async function put(record: StoredArtifact): Promise<void> {
+    const { data, ...metaOnly } = record;
+    const objectKey = buildVersionedObjectKey(prefix, record.key, record.version);
+    const res = await s3Fetch('PUT', buildObjectUrl(objectKey), {
+      headers: {
+        'content-type': record.contentType,
+        [`x-amz-meta-${META_HEADER_B64}`]: toBase64Utf8(JSON.stringify(metaOnly)),
+        'x-amz-meta-owner-id': record.ownerId,
+        'x-amz-meta-digest-sha256': record.digestSha256,
+      },
+      body: data,
+    });
+    if (!res.ok) {
+      throw new ValdevraArtifactError('S3_PUT_FAILED', `S3 PutObject failed for "${record.key}" (HTTP ${res.status})`);
+    }
+  }
+
+  async function listVersions(key: string): Promise<ArtifactRecordMetadata[]> {
+    const entries = await listObjectKeys(`${key.replace(/^\/+/, '')}.v`);
+    const resolved: ArtifactRecordMetadata[] = [];
+    for (const entry of entries) {
+      const parsed = parseVersionedObjectKey(prefix, entry.objectKey);
+      if (!parsed || parsed.logicalKey !== key.replace(/^\/+/, '')) continue;
+      const meta = await headMetadata(entry.objectKey, entry.sizeBytes, entry.lastModified);
+      if (meta) resolved.push(meta);
+    }
+    return resolved.sort((a, b) => a.version - b.version);
+  }
+
+  async function listAll(): Promise<ArtifactRecordMetadata[]> {
+    const entries = await listObjectKeys('');
+    const resolved: ArtifactRecordMetadata[] = [];
+    for (const entry of entries) {
+      const meta = await headMetadata(entry.objectKey, entry.sizeBytes, entry.lastModified);
+      if (meta) resolved.push(meta);
+    }
+    return resolved.sort((a, b) => a.key.localeCompare(b.key) || a.version - b.version);
+  }
+
+  async function get(key: string, version?: number): Promise<StoredArtifact | null> {
+    let targetVersion = version;
+    if (targetVersion === undefined) {
+      const versions = await listVersions(key);
+      if (versions.length === 0) return null;
+      targetVersion = versions[versions.length - 1].version;
+    }
+
+    const objectKey = buildVersionedObjectKey(prefix, key, targetVersion);
+    const res = await s3Fetch('GET', buildObjectUrl(objectKey));
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new ValdevraArtifactError('S3_GET_FAILED', `S3 GetObject failed for "${key}" v${targetVersion} (HTTP ${res.status})`);
+    }
+
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const meta = decodeMetaHeader(res.headers);
+    if (meta) {
+      return { ...meta, data: buf };
+    }
+    return {
+      key,
+      version: targetVersion,
+      ownerId: res.headers.get('x-amz-meta-owner-id') ?? 'unknown',
+      contentType: res.headers.get('content-type') ?? 'application/octet-stream',
+      sizeBytes: buf.byteLength,
+      digestSha256: res.headers.get('x-amz-meta-digest-sha256') ?? (await sha256Hex(buf)),
+      metadata: {},
+      createdAt: new Date().toISOString(),
+      expiresAt: null,
+      data: buf,
+    };
+  }
+
+  async function remove(key: string, version?: number): Promise<number> {
+    const versionsToDelete =
+      version !== undefined
+        ? [version]
+        : (await listVersions(key)).map((v) => v.version);
+
+    let removed = 0;
+    for (const vNum of versionsToDelete) {
+      const objectKey = buildVersionedObjectKey(prefix, key, vNum);
+      const res = await s3Fetch('DELETE', buildObjectUrl(objectKey));
+      if (res.ok || res.status === 204) {
+        removed += 1;
+      } else if (res.status !== 404) {
+        throw new ValdevraArtifactError('S3_DELETE_FAILED', `S3 DeleteObject failed for "${key}" v${vNum} (HTTP ${res.status})`);
+      }
+    }
+    return removed;
+  }
+
+  async function presignGetUrl(
+    key: string,
+    options: { version?: number; expiresSeconds?: number } = {}
+  ): Promise<string> {
+    const vNum = options.version ?? 1;
+    const objectKey = buildVersionedObjectKey(prefix, key, vNum);
+    return createAwsV4PresignedUrl({
+      url: buildObjectUrl(objectKey),
+      method: 'GET',
+      region,
+      service: 's3',
+      credentials,
+      expiresSeconds: options.expiresSeconds ?? 900,
+    });
+  }
+
+  return {
+    provider: 's3',
+    bucket,
+    region,
+    put,
+    get,
+    listVersions,
+    listAll,
+    delete: remove,
+    presignGetUrl,
+  };
+}
+
+export interface GcsArtifactBackendConfig {
+  bucket: string;
+  accessToken?: string;
+  getAccessToken?: () => Promise<string> | string;
+  endpoint?: string;
+  prefix?: string;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface GcsArtifactBackend extends ArtifactStorageBackend {
+  readonly provider: 'gcs';
+  readonly bucket: string;
+  getObjectApiUrl(key: string, version?: number): string;
+}
+
+export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsArtifactBackend {
+  const bucket = config.bucket.trim();
+  if (!bucket) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'GCS bucket name must be non-empty');
+  }
+  const baseEndpoint = (config.endpoint?.trim() || 'https://storage.googleapis.com').replace(/\/+$/, '');
+  const prefix = config.prefix ?? '';
+  const fetchFn = config.fetch ?? globalThis.fetch;
+
+  async function resolveToken(): Promise<string> {
+    const tok = config.getAccessToken ? await config.getAccessToken() : config.accessToken ?? '';
+    if (!tok.trim()) {
+      throw new ValdevraArtifactError('GCS_AUTH_REQUIRED', 'GCS backend requires accessToken or getAccessToken()');
+    }
+    return tok.trim();
+  }
+
+  function objectApiUrl(objectName: string, query?: Record<string, string>): string {
+    const u = new URL(`${baseEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(objectName)}`);
+    if (query) {
+      for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+    }
+    return u.toString();
+  }
+
+  function uploadApiUrl(objectName: string): string {
+    const u = new URL(`${baseEndpoint}/upload/storage/v1/b/${encodeURIComponent(bucket)}/o`);
+    u.searchParams.set('uploadType', 'media');
+    u.searchParams.set('name', objectName);
+    return u.toString();
+  }
+
+  async function gcsListObjects(subPrefix: string): Promise<Array<{
+    name: string;
+    size?: string;
+    contentType?: string;
+    timeCreated?: string;
+    metadata?: Record<string, string>;
+  }>> {
+    const tok = await resolveToken();
+    const cleanPfx = prefix.replace(/^\/+|\/+$/g, '');
+    const cleanSub = subPrefix.replace(/^\/+/, '');
+    const fullPrefix = cleanPfx ? (cleanSub ? `${cleanPfx}/${cleanSub}` : `${cleanPfx}/`) : cleanSub;
+
+    const u = new URL(`${baseEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o`);
+    if (fullPrefix) u.searchParams.set('prefix', fullPrefix);
+
+    const res = await fetchFn(u.toString(), {
+      method: 'GET',
+      headers: { authorization: `Bearer ${tok}` },
+    });
+    if (!res.ok) {
+      throw new ValdevraArtifactError('GCS_LIST_FAILED', `GCS object list failed with HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as {
+      items?: Array<{
+        name: string;
+        size?: string;
+        contentType?: string;
+        timeCreated?: string;
+        metadata?: Record<string, string>;
+      }>;
+    };
+    return json.items ?? [];
+  }
+
+  function itemToMeta(item: {
+    name: string;
+    size?: string;
+    contentType?: string;
+    timeCreated?: string;
+    metadata?: Record<string, string>;
+  }): ArtifactRecordMetadata | null {
+    const parsed = parseVersionedObjectKey(prefix, item.name);
+    if (!parsed) return null;
+    if (item.metadata?.[META_HEADER_B64]) {
+      try {
+        return JSON.parse(fromBase64Utf8(item.metadata[META_HEADER_B64])) as ArtifactRecordMetadata;
+      } catch {
+        // Fallback to fields below
+      }
+    }
+    return {
+      key: parsed.logicalKey,
+      version: parsed.version,
+      ownerId: item.metadata?.['owner-id'] ?? 'unknown',
+      contentType: item.contentType ?? 'application/octet-stream',
+      sizeBytes: Number(item.size ?? '0'),
+      digestSha256: item.metadata?.['digest-sha256'] ?? '',
+      metadata: {},
+      createdAt: item.timeCreated ?? new Date().toISOString(),
+      expiresAt: null,
+    };
+  }
+
+  async function put(record: StoredArtifact): Promise<void> {
+    const tok = await resolveToken();
+    const { data, ...metaOnly } = record;
+    const objectName = buildVersionedObjectKey(prefix, record.key, record.version);
+
+    const uploadRes = await fetchFn(uploadApiUrl(objectName), {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${tok}`,
+        'content-type': record.contentType,
+      },
+      body: data as BodyInit,
+    });
+    if (!uploadRes.ok) {
+      throw new ValdevraArtifactError('GCS_PUT_FAILED', `GCS media upload failed for "${record.key}" (HTTP ${uploadRes.status})`);
+    }
+
+    const patchRes = await fetchFn(objectApiUrl(objectName), {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${tok}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        contentType: record.contentType,
+        metadata: {
+          [META_HEADER_B64]: toBase64Utf8(JSON.stringify(metaOnly)),
+          'owner-id': record.ownerId,
+          'digest-sha256': record.digestSha256,
+        },
+      }),
+    });
+    if (!patchRes.ok) {
+      throw new ValdevraArtifactError('GCS_METADATA_FAILED', `GCS metadata patch failed for "${record.key}" (HTTP ${patchRes.status})`);
+    }
+  }
+
+  async function listVersions(key: string): Promise<ArtifactRecordMetadata[]> {
+    const items = await gcsListObjects(`${key.replace(/^\/+/, '')}.v`);
+    const cleanKey = key.replace(/^\/+/, '');
+    return items
+      .map(itemToMeta)
+      .filter((m): m is ArtifactRecordMetadata => Boolean(m && m.key === cleanKey))
+      .sort((a, b) => a.version - b.version);
+  }
+
+  async function listAll(): Promise<ArtifactRecordMetadata[]> {
+    const items = await gcsListObjects('');
+    return items
+      .map(itemToMeta)
+      .filter((m): m is ArtifactRecordMetadata => Boolean(m))
+      .sort((a, b) => a.key.localeCompare(b.key) || a.version - b.version);
+  }
+
+  async function get(key: string, version?: number): Promise<StoredArtifact | null> {
+    const tok = await resolveToken();
+    let targetVersion = version;
+    if (targetVersion === undefined) {
+      const versions = await listVersions(key);
+      if (versions.length === 0) return null;
+      targetVersion = versions[versions.length - 1].version;
+    }
+
+    const objectName = buildVersionedObjectKey(prefix, key, targetVersion);
+    const metaRes = await fetchFn(objectApiUrl(objectName), {
+      method: 'GET',
+      headers: { authorization: `Bearer ${tok}` },
+    });
+    if (metaRes.status === 404) return null;
+    if (!metaRes.ok) {
+      throw new ValdevraArtifactError('GCS_GET_FAILED', `GCS metadata read failed for "${key}" (HTTP ${metaRes.status})`);
+    }
+    const itemJson = (await metaRes.json()) as {
+      name: string;
+      size?: string;
+      contentType?: string;
+      timeCreated?: string;
+      metadata?: Record<string, string>;
+    };
+
+    const mediaRes = await fetchFn(objectApiUrl(objectName, { alt: 'media' }), {
+      method: 'GET',
+      headers: { authorization: `Bearer ${tok}` },
+    });
+    if (mediaRes.status === 404) return null;
+    if (!mediaRes.ok) {
+      throw new ValdevraArtifactError('GCS_GET_FAILED', `GCS media download failed for "${key}" (HTTP ${mediaRes.status})`);
+    }
+    const bytes = new Uint8Array(await mediaRes.arrayBuffer());
+    const meta = itemToMeta(itemJson);
+    if (meta) return { ...meta, data: bytes };
+
+    return {
+      key,
+      version: targetVersion,
+      ownerId: 'unknown',
+      contentType: itemJson.contentType ?? 'application/octet-stream',
+      sizeBytes: bytes.byteLength,
+      digestSha256: await sha256Hex(bytes),
+      metadata: {},
+      createdAt: new Date().toISOString(),
+      expiresAt: null,
+      data: bytes,
+    };
+  }
+
+  async function remove(key: string, version?: number): Promise<number> {
+    const tok = await resolveToken();
+    const versions =
+      version !== undefined
+        ? [version]
+        : (await listVersions(key)).map((v) => v.version);
+
+    let removed = 0;
+    for (const vNum of versions) {
+      const objectName = buildVersionedObjectKey(prefix, key, vNum);
+      const res = await fetchFn(objectApiUrl(objectName), {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${tok}` },
+      });
+      if (res.ok || res.status === 204) {
+        removed += 1;
+      } else if (res.status !== 404) {
+        throw new ValdevraArtifactError('GCS_DELETE_FAILED', `GCS delete failed for "${key}" v${vNum} (HTTP ${res.status})`);
+      }
+    }
+    return removed;
+  }
+
+  return {
+    provider: 'gcs',
+    bucket,
+    put,
+    get,
+    listVersions,
+    listAll,
+    delete: remove,
+    getObjectApiUrl: (key, version = 1) =>
+      objectApiUrl(buildVersionedObjectKey(prefix, key, version), { alt: 'media' }),
+  };
+}

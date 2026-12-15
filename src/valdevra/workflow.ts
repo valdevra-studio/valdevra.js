@@ -1,0 +1,637 @@
+export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+
+export interface WorkflowEventRecord {
+  seq: number;
+  timestamp: string;
+  runId: string;
+  type:
+    | 'workflow:start'
+    | 'workflow:checkpoint'
+    | 'workflow:complete'
+    | 'workflow:cancelled'
+    | 'workflow:error'
+    | 'step:start'
+    | 'step:skip'
+    | 'step:retry'
+    | 'step:complete'
+    | 'step:error';
+  stepId?: string;
+  attempt?: number;
+  durationMs?: number;
+  detail?: string;
+}
+
+export interface WorkflowStepContext<TState extends Record<string, unknown>> {
+  readonly runId: string;
+  readonly state: TState;
+  readonly signal: AbortSignal;
+  readonly events: readonly WorkflowEventRecord[];
+  stop(reason?: string): void;
+  recordEvent(type: WorkflowEventRecord['type'], detail?: string): void;
+}
+
+export interface WorkflowStepDefinition<TState extends Record<string, unknown> = Record<string, unknown>> {
+  id: string;
+  name?: string;
+  dependsOn?: string[];
+  timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
+  when?: (ctx: WorkflowStepContext<TState>) => boolean | Promise<boolean>;
+  run: (ctx: WorkflowStepContext<TState>) => Promise<Partial<TState> | void> | Partial<TState> | void;
+}
+
+export interface WorkflowCheckpoint<TState extends Record<string, unknown> = Record<string, unknown>> {
+  runId: string;
+  workflowName: string;
+  status: WorkflowStatus;
+  completedStepIds: string[];
+  skippedStepIds: string[];
+  state: TState;
+  events: WorkflowEventRecord[];
+  updatedAt: string;
+  error?: string;
+}
+
+export interface WorkflowCheckpointStore<TState extends Record<string, unknown> = Record<string, unknown>> {
+  get(runId: string): Promise<WorkflowCheckpoint<TState> | null> | WorkflowCheckpoint<TState> | null;
+  save(checkpoint: WorkflowCheckpoint<TState>): Promise<void> | void;
+  delete?(runId: string): Promise<boolean> | boolean;
+}
+
+export class ValdevraWorkflowError extends Error {
+  readonly code: string;
+  readonly stepId?: string;
+
+  constructor(code: string, message: string, stepId?: string) {
+    super(message);
+    this.name = 'ValdevraWorkflowError';
+    this.code = code;
+    this.stepId = stepId;
+  }
+}
+
+export function defineWorkflowStep<TState extends Record<string, unknown> = Record<string, unknown>>(
+  step: WorkflowStepDefinition<TState>
+): WorkflowStepDefinition<TState> {
+  if (!step.id.trim()) {
+    throw new ValdevraWorkflowError('INVALID_STEP', 'Workflow step id must be non-empty');
+  }
+  return step;
+}
+
+export function createMemoryCheckpointStore<
+  TState extends Record<string, unknown> = Record<string, unknown>
+>(): WorkflowCheckpointStore<TState> {
+  const store = new Map<string, WorkflowCheckpoint<TState>>();
+  return {
+    get: (runId) => {
+      const hit = store.get(runId);
+      return hit ? structuredClone(hit) : null;
+    },
+    save: (checkpoint) => {
+      store.set(checkpoint.runId, structuredClone(checkpoint));
+    },
+    delete: (runId) => store.delete(runId),
+  };
+}
+
+async function runWithTimeoutAndAbort<T>(
+  fn: () => Promise<T>,
+  timeoutMs: number | undefined,
+  signal: AbortSignal,
+  stepId: string
+): Promise<T> {
+  if (signal.aborted) {
+    throw new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Workflow cancelled before step "${stepId}"`, stepId);
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Step "${stepId}" aborted`, stepId));
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new ValdevraWorkflowError('STEP_TIMEOUT', `Step "${stepId}" timed out after ${timeoutMs}ms`, stepId));
+      }, timeoutMs);
+    }
+
+    fn().then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+}
+
+async function executeStepWithRetry<TState extends Record<string, unknown>>(
+  step: WorkflowStepDefinition<TState>,
+  ctx: WorkflowStepContext<TState>,
+  emit: (type: WorkflowEventRecord['type'], extra?: Partial<WorkflowEventRecord>) => void
+): Promise<'completed' | 'skipped'> {
+  if (step.when) {
+    const shouldRun = await step.when(ctx);
+    if (!shouldRun) {
+      emit('step:skip', { stepId: step.id, detail: 'Condition returned false' });
+      return 'skipped';
+    }
+  }
+
+  const maxAttempts = Math.max(1, (step.retries ?? 0) + 1);
+  const baseDelayMs = Math.max(1, step.retryDelayMs ?? 10);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (ctx.signal.aborted) {
+      throw new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Workflow cancelled during "${step.id}"`, step.id);
+    }
+
+    const startPerf = performance.now();
+    emit('step:start', { stepId: step.id, attempt });
+    try {
+      const patch = await runWithTimeoutAndAbort(
+        () => Promise.resolve(step.run(ctx)),
+        step.timeoutMs,
+        ctx.signal,
+        step.id
+      );
+      if (patch && typeof patch === 'object') {
+        Object.assign(ctx.state, patch);
+      }
+      emit('step:complete', {
+        stepId: step.id,
+        attempt,
+        durationMs: Number((performance.now() - startPerf).toFixed(3)),
+      });
+      return 'completed';
+    } catch (err) {
+      if (err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED') {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        emit('step:retry', {
+          stepId: step.id,
+          attempt,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        await new Promise((r) => setTimeout(r, baseDelayMs * Math.pow(2, attempt - 1)));
+      } else {
+        emit('step:error', {
+          stepId: step.id,
+          attempt,
+          durationMs: Number((performance.now() - startPerf).toFixed(3)),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    }
+  }
+  return 'completed';
+}
+
+function makeInternalContext<TState extends Record<string, unknown>>(
+  runId: string,
+  state: TState,
+  controller: AbortController,
+  events: WorkflowEventRecord[]
+) {
+  let seq = events.length;
+  let stoppedReason: string | null = null;
+
+  const emit = (type: WorkflowEventRecord['type'], extra: Partial<WorkflowEventRecord> = {}) => {
+    events.push({
+      seq: ++seq,
+      timestamp: new Date().toISOString(),
+      runId,
+      type,
+      ...extra,
+    });
+  };
+
+  const ctx: WorkflowStepContext<TState> = {
+    runId,
+    state,
+    signal: controller.signal,
+    events,
+    stop: (reason = 'Stopped early') => {
+      stoppedReason = reason;
+    },
+    recordEvent: (type, detail) => {
+      emit(type, { detail });
+    },
+  };
+
+  return {
+    ctx,
+    emit,
+    isStopped: () => stoppedReason !== null,
+    getStopReason: () => stoppedReason,
+  };
+}
+
+export async function runSequential<TState extends Record<string, unknown>>(
+  steps: Array<WorkflowStepDefinition<TState>>,
+  initialState: TState,
+  options: { runId?: string; signal?: AbortSignal } = {}
+): Promise<WorkflowCheckpoint<TState>> {
+  const runId = options.runId ?? `wf_seq_${Date.now().toString(36)}`;
+  const state = structuredClone(initialState);
+  const events: WorkflowEventRecord[] = [];
+  const controller = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+
+  const { ctx, emit, isStopped } = makeInternalContext(runId, state, controller, events);
+  const completedStepIds: string[] = [];
+  const skippedStepIds: string[] = [];
+  emit('workflow:start');
+
+  try {
+    for (const step of steps) {
+      if (isStopped()) break;
+      const outcome = await executeStepWithRetry(step, ctx, emit);
+      if (outcome === 'skipped') skippedStepIds.push(step.id);
+      else completedStepIds.push(step.id);
+    }
+    emit('workflow:complete');
+    return {
+      runId,
+      workflowName: 'sequential',
+      status: 'completed',
+      completedStepIds,
+      skippedStepIds,
+      state,
+      events,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    const cancelled = err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED';
+    emit(cancelled ? 'workflow:cancelled' : 'workflow:error', {
+      detail: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      runId,
+      workflowName: 'sequential',
+      status: cancelled ? 'cancelled' : 'failed',
+      completedStepIds,
+      skippedStepIds,
+      state,
+      events,
+      updatedAt: new Date().toISOString(),
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function runParallel<TState extends Record<string, unknown>>(
+  steps: Array<WorkflowStepDefinition<TState>>,
+  initialState: TState,
+  options: { runId?: string; concurrency?: number; failFast?: boolean; signal?: AbortSignal } = {}
+): Promise<WorkflowCheckpoint<TState>> {
+  const runId = options.runId ?? `wf_par_${Date.now().toString(36)}`;
+  const concurrency = Math.max(1, options.concurrency ?? steps.length);
+  const failFast = options.failFast ?? true;
+  const state = structuredClone(initialState);
+  const events: WorkflowEventRecord[] = [];
+  const controller = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+
+  const { ctx, emit } = makeInternalContext(runId, state, controller, events);
+  const completedStepIds: string[] = [];
+  const skippedStepIds: string[] = [];
+  let firstError: unknown = null;
+  emit('workflow:start');
+
+  let cursor = 0;
+  async function worker() {
+    while (cursor < steps.length) {
+      if (failFast && firstError) return;
+      if (controller.signal.aborted) return;
+      const idx = cursor++;
+      const step = steps[idx];
+      if (!step) return;
+      try {
+        const outcome = await executeStepWithRetry(step, ctx, emit);
+        if (outcome === 'skipped') skippedStepIds.push(step.id);
+        else completedStepIds.push(step.id);
+      } catch (err) {
+        if (!firstError) firstError = err;
+        if (failFast) controller.abort();
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, steps.length)) }, () => worker()));
+
+  if (firstError) {
+    const cancelled =
+      firstError instanceof ValdevraWorkflowError && firstError.code === 'WORKFLOW_CANCELLED';
+    emit(cancelled ? 'workflow:cancelled' : 'workflow:error', {
+      detail: firstError instanceof Error ? firstError.message : String(firstError),
+    });
+    return {
+      runId,
+      workflowName: 'parallel',
+      status: cancelled ? 'cancelled' : 'failed',
+      completedStepIds,
+      skippedStepIds,
+      state,
+      events,
+      updatedAt: new Date().toISOString(),
+      error: firstError instanceof Error ? firstError.message : String(firstError),
+    };
+  }
+
+  emit('workflow:complete');
+  return {
+    runId,
+    workflowName: 'parallel',
+    status: 'completed',
+    completedStepIds,
+    skippedStepIds,
+    state,
+    events,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export async function runLoop<TState extends Record<string, unknown>>(
+  options: {
+    name: string;
+    step: WorkflowStepDefinition<TState>;
+    until: (state: TState, iteration: number) => boolean | Promise<boolean>;
+    maxIterations?: number;
+    runId?: string;
+    signal?: AbortSignal;
+  },
+  initialState: TState
+): Promise<WorkflowCheckpoint<TState> & { iterations: number }> {
+  const maxIterations = Math.max(1, options.maxIterations ?? 10);
+  const runId = options.runId ?? `wf_loop_${Date.now().toString(36)}`;
+  const state = structuredClone(initialState);
+  const events: WorkflowEventRecord[] = [];
+  const controller = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+
+  const { ctx, emit, isStopped } = makeInternalContext(runId, state, controller, events);
+  const completedStepIds: string[] = [];
+  const skippedStepIds: string[] = [];
+  let iterations = 0;
+  emit('workflow:start');
+
+  try {
+    for (let i = 1; i <= maxIterations; i++) {
+      if (isStopped()) break;
+      iterations = i;
+      const outcome = await executeStepWithRetry(options.step, ctx, emit);
+      if (outcome === 'skipped') skippedStepIds.push(`${options.step.id}#${i}`);
+      else completedStepIds.push(`${options.step.id}#${i}`);
+      if (await options.until(state, i)) break;
+    }
+    emit('workflow:complete');
+    return {
+      runId,
+      workflowName: options.name,
+      status: 'completed',
+      completedStepIds,
+      skippedStepIds,
+      state,
+      events,
+      updatedAt: new Date().toISOString(),
+      iterations,
+    };
+  } catch (err) {
+    emit('workflow:error', { detail: err instanceof Error ? err.message : String(err) });
+    return {
+      runId,
+      workflowName: options.name,
+      status: 'failed',
+      completedStepIds,
+      skippedStepIds,
+      state,
+      events,
+      updatedAt: new Date().toISOString(),
+      error: err instanceof Error ? err.message : String(err),
+      iterations,
+    };
+  }
+}
+
+export async function runBranch<TState extends Record<string, unknown>>(
+  branches: Array<{
+    when: (state: TState) => boolean | Promise<boolean>;
+    step: WorkflowStepDefinition<TState>;
+  }>,
+  initialState: TState,
+  options: { fallback?: WorkflowStepDefinition<TState>; runId?: string; signal?: AbortSignal } = {}
+): Promise<WorkflowCheckpoint<TState>> {
+  for (const branch of branches) {
+    if (await branch.when(initialState)) {
+      return runSequential([branch.step], initialState, options);
+    }
+  }
+  if (options.fallback) {
+    return runSequential([options.fallback], initialState, options);
+  }
+  return runSequential([], initialState, options);
+}
+
+export function createWorkflowEngine<TState extends Record<string, unknown>>(options: {
+  name: string;
+  steps: Array<WorkflowStepDefinition<TState>>;
+  concurrency?: number;
+  checkpointStore?: WorkflowCheckpointStore<TState>;
+}) {
+  const stepMap = new Map<string, WorkflowStepDefinition<TState>>();
+  for (const step of options.steps) {
+    if (stepMap.has(step.id)) {
+      throw new ValdevraWorkflowError('DUPLICATE_STEP', `Duplicate workflow step id "${step.id}"`, step.id);
+    }
+    stepMap.set(step.id, step);
+  }
+
+  // Validate DAG (detect missing dependencies and cycles)
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  function validateDag(id: string, stack: string[]) {
+    if (visited.has(id)) return;
+    if (visiting.has(id)) {
+      throw new ValdevraWorkflowError(
+        'WORKFLOW_CYCLE',
+        `Circular workflow dependency: ${[...stack, id].join(' -> ')}`,
+        id
+      );
+    }
+    const step = stepMap.get(id);
+    if (!step) {
+      throw new ValdevraWorkflowError('MISSING_DEPENDENCY', `Missing workflow dependency "${id}"`, id);
+    }
+    visiting.add(id);
+    for (const dep of step.dependsOn ?? []) {
+      validateDag(dep, [...stack, id]);
+    }
+    visiting.delete(id);
+    visited.add(id);
+  }
+  for (const id of stepMap.keys()) {
+    validateDag(id, []);
+  }
+
+  const checkpointStore = options.checkpointStore ?? createMemoryCheckpointStore<TState>();
+  const concurrency = Math.max(1, options.concurrency ?? 4);
+
+  async function executeGraph(
+    runId: string,
+    state: TState,
+    alreadyDone: Set<string>,
+    completedStepIds: string[],
+    skippedStepIds: string[],
+    events: WorkflowEventRecord[],
+    signal?: AbortSignal
+  ): Promise<WorkflowCheckpoint<TState>> {
+    const controller = new AbortController();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+    const { ctx, emit } = makeInternalContext(runId, state, controller, events);
+    emit('workflow:start');
+
+    const remaining = new Set(Array.from(stepMap.keys()).filter((id) => !alreadyDone.has(id)));
+    let failedErr: unknown = null;
+
+    while (remaining.size > 0 && !failedErr && !controller.signal.aborted) {
+      const ready = Array.from(remaining)
+        .map((id) => stepMap.get(id)!)
+        .filter((s) => (s.dependsOn ?? []).every((d) => alreadyDone.has(d)));
+
+      if (ready.length === 0) break;
+
+      const batch = ready.slice(0, concurrency);
+      await Promise.all(
+        batch.map(async (step) => {
+          remaining.delete(step.id);
+          try {
+            const outcome = await executeStepWithRetry(step, ctx, emit);
+            alreadyDone.add(step.id);
+            if (outcome === 'skipped') skippedStepIds.push(step.id);
+            else completedStepIds.push(step.id);
+          } catch (err) {
+            if (!failedErr) failedErr = err;
+            controller.abort();
+          }
+        })
+      );
+
+      emit('workflow:checkpoint', { detail: `completed=${completedStepIds.length}` });
+      await checkpointStore.save({
+        runId,
+        workflowName: options.name,
+        status: failedErr ? 'failed' : 'paused',
+        completedStepIds: [...completedStepIds],
+        skippedStepIds: [...skippedStepIds],
+        state: structuredClone(state),
+        events: [...events],
+        updatedAt: new Date().toISOString(),
+        ...(failedErr ? { error: failedErr instanceof Error ? failedErr.message : String(failedErr) } : {}),
+      });
+    }
+
+    if (!failedErr && controller.signal.aborted) {
+      failedErr = new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow execution cancelled');
+    }
+
+    const cancelled =
+      failedErr instanceof ValdevraWorkflowError && failedErr.code === 'WORKFLOW_CANCELLED';
+    const finalStatus: WorkflowStatus = failedErr
+      ? cancelled
+        ? 'cancelled'
+        : 'failed'
+      : 'completed';
+    emit(failedErr ? (cancelled ? 'workflow:cancelled' : 'workflow:error') : 'workflow:complete', {
+      ...(failedErr ? { detail: failedErr instanceof Error ? failedErr.message : String(failedErr) } : {}),
+    });
+
+    const finalSnapshot: WorkflowCheckpoint<TState> = {
+      runId,
+      workflowName: options.name,
+      status: finalStatus,
+      completedStepIds,
+      skippedStepIds,
+      state,
+      events,
+      updatedAt: new Date().toISOString(),
+      ...(failedErr ? { error: failedErr instanceof Error ? failedErr.message : String(failedErr) } : {}),
+    };
+    await checkpointStore.save(finalSnapshot);
+    return finalSnapshot;
+  }
+
+  return {
+    name: options.name,
+    run: (initialState: TState, runOpts: { runId?: string; signal?: AbortSignal } = {}) => {
+      const runId = runOpts.runId ?? `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      return executeGraph(
+        runId,
+        structuredClone(initialState),
+        new Set<string>(),
+        [],
+        [],
+        [],
+        runOpts.signal
+      );
+    },
+    resume: async (runId: string, resumeOpts: { patchState?: Partial<TState>; signal?: AbortSignal } = {}) => {
+      const cp = await checkpointStore.get(runId);
+      if (!cp) {
+        throw new ValdevraWorkflowError('CHECKPOINT_NOT_FOUND', `No workflow checkpoint for runId "${runId}"`);
+      }
+      if (cp.status === 'completed') return cp;
+      const mergedState = { ...cp.state, ...(resumeOpts.patchState ?? {}) } as TState;
+      const alreadyDone = new Set([...cp.completedStepIds, ...cp.skippedStepIds]);
+      return executeGraph(
+        runId,
+        mergedState,
+        alreadyDone,
+        [...cp.completedStepIds],
+        [...cp.skippedStepIds],
+        [...cp.events],
+        resumeOpts.signal
+      );
+    },
+    getCheckpoint: (runId: string) => checkpointStore.get(runId),
+  };
+}

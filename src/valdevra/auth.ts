@@ -55,6 +55,7 @@ export interface JwtClaims extends Record<string, unknown> {
   roles?: string[];
   scopes?: string[];
   iat?: number;
+  nbf?: number;
   exp?: number;
   iss?: string;
   aud?: string;
@@ -62,19 +63,26 @@ export interface JwtClaims extends Record<string, unknown> {
 
 export interface JwtManagerOptions {
   secret?: string;
+  rotatedSecrets?: string[];
   issuer?: string;
   audience?: string;
   defaultTtlSec?: number;
+  clockToleranceSec?: number;
 }
 
 export function createJwtManager(options: JwtManagerOptions = {}) {
   const secret = options.secret?.trim() || generateRandomSecret(32);
+  const verifySecrets = [
+    secret,
+    ...(options.rotatedSecrets ?? []).map((s) => s.trim()).filter(Boolean),
+  ];
   const defaultTtlSec = options.defaultTtlSec ?? 3600;
+  const clockToleranceSec = Math.max(0, options.clockToleranceSec ?? 0);
 
-  async function importKey(): Promise<CryptoKey> {
+  async function importKey(rawSecret = secret): Promise<CryptoKey> {
     return globalThis.crypto.subtle.importKey(
       'raw',
-      new TextEncoder().encode(secret),
+      new TextEncoder().encode(rawSecret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign']
@@ -140,18 +148,25 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
     }
 
-    const key = await importKey();
-    const expectedBuf = await globalThis.crypto.subtle.sign(
-      'HMAC',
-      key,
-      new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`)
-    );
-    if (!timingSafeEqualBytes(sigBytes, new Uint8Array(expectedBuf))) {
+    const signingBytes = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+    let sigValid = false;
+    for (const candidateSecret of verifySecrets) {
+      const key = await importKey(candidateSecret);
+      const expectedBuf = await globalThis.crypto.subtle.sign('HMAC', key, signingBytes);
+      if (timingSafeEqualBytes(sigBytes, new Uint8Array(expectedBuf))) {
+        sigValid = true;
+        break;
+      }
+    }
+    if (!sigValid) {
       return { valid: false, reason: 'JWT signature mismatch' };
     }
 
     const nowSec = Math.floor(nowMs / 1000);
-    if (typeof claims.exp === 'number' && nowSec >= claims.exp) {
+    if (typeof claims.nbf === 'number' && nowSec + clockToleranceSec < claims.nbf) {
+      return { valid: false, reason: 'JWT token not yet active' };
+    }
+    if (typeof claims.exp === 'number' && nowSec - clockToleranceSec >= claims.exp) {
       return { valid: false, reason: 'JWT token expired' };
     }
     if (options.issuer && claims.iss !== options.issuer) {
@@ -430,6 +445,43 @@ export function requirePermission<TResource = Record<string, unknown>>(
       if (!decision.allowed) {
         ctx.res.status = subject ? 403 : 401;
         ctx.res.body = { error: decision.reason, matchedRuleId: decision.matchedRuleId };
+        return;
+      }
+      await next();
+    },
+  };
+}
+
+export function requireScopes(
+  requiredScopes: string | string[],
+  mode: 'all' | 'any' = 'all'
+): NamedMiddleware {
+  const required = (Array.isArray(requiredScopes) ? requiredScopes : [requiredScopes])
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return {
+    name: `requireScopes(${required.join(',')})`,
+    handler: async (ctx, next) => {
+      const subject = ctx.state.user as PolicySubject | undefined;
+      if (!subject) {
+        ctx.res.status = 401;
+        ctx.res.body = { error: 'Unauthenticated subject' };
+        return;
+      }
+      const held = new Set(subject.scopes ?? []);
+      const ok =
+        required.length === 0 ||
+        (mode === 'any'
+          ? required.some((scope) => held.has(scope))
+          : required.every((scope) => held.has(scope)));
+
+      if (!ok) {
+        ctx.res.status = 403;
+        ctx.res.body = {
+          error: `Insufficient scopes: requires ${mode} of [${required.join(', ')}]`,
+          requiredScopes: required,
+        };
         return;
       }
       await next();

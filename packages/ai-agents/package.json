@@ -1,0 +1,85 @@
+{
+  "name": "@valdevra/ai-agents",
+  "version": "1.0.0",
+  "description": "Stateful LlmAgent, Runner, SessionService, context compaction, planners, sub-agent transfers, and durable HITL resume for Valdevra.js Pro",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/ai-agents"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "ai",
+    "agents",
+    "llm-agent",
+    "runner",
+    "sessions",
+    "planners",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./session": {
+      "types": "./dist/session.d.ts",
+      "browser": "./dist/session.js",
+      "node": "./dist/session.js",
+      "default": "./dist/session.js"
+    },
+    "./planner": {
+      "types": "./dist/planner.d.ts",
+      "browser": "./dist/planner.js",
+      "node": "./dist/planner.js",
+      "default": "./dist/planner.js"
+    },
+    "./runner": {
+      "types": "./dist/runner.d.ts",
+      "browser": "./dist/runner.js",
+      "node": "./dist/runner.js",
+      "default": "./dist/runner.js"
+    },
+    "./orchestration": {
+      "types": "./dist/orchestration.d.ts",
+      "browser": "./dist/orchestration.js",
+      "node": "./dist/orchestration.js",
+      "default": "./dist/orchestration.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "node --test src/ai-agents.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@valdevra/core": "^1.0.0",
+    "@valdevra/ai-core": "^1.0.0"
+  }
+}

@@ -192,3 +192,145 @@ export function renderStreamingSsr(options: {
     getChunkTraces: () => [...chunkTraces],
   };
 }
+
+export interface SseEventPayload {
+  id?: string;
+  event?: string;
+  data: unknown;
+  retry?: number;
+}
+
+function sanitizeSseField(value: string): string {
+  return value.replace(/[\r\n]/g, '');
+}
+
+export function formatSseFrame(payload: SseEventPayload): string {
+  const lines: string[] = [];
+  if (payload.id !== undefined) lines.push(`id: ${sanitizeSseField(payload.id)}`);
+  if (payload.event !== undefined) lines.push(`event: ${sanitizeSseField(payload.event)}`);
+  if (payload.retry !== undefined && Number.isFinite(payload.retry) && payload.retry >= 0) {
+    lines.push(`retry: ${Math.floor(payload.retry)}`);
+  }
+  const serialized =
+    typeof payload.data === 'string' ? payload.data : JSON.stringify(payload.data);
+  const dataLines = serialized.split(/\r?\n/);
+  for (const line of dataLines) {
+    lines.push(`data: ${line}`);
+  }
+  return `${lines.join('\n')}\n\n`;
+}
+
+export function createSseStream(options: {
+  signal?: AbortSignal;
+  heartbeatMs?: number;
+  retryMs?: number;
+} = {}) {
+  const encoder = new TextEncoder();
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let closed = false;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  const queue: Uint8Array[] = [];
+
+  const cleanup = () => {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (options.signal) {
+      options.signal.removeEventListener('abort', close);
+    }
+  };
+
+  const enqueueBytes = (bytes: Uint8Array) => {
+    if (closed) return false;
+    if (controllerRef) {
+      try {
+        controllerRef.enqueue(bytes);
+        return true;
+      } catch {
+        closed = true;
+        cleanup();
+        return false;
+      }
+    }
+    queue.push(bytes);
+    return true;
+  };
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    cleanup();
+    if (controllerRef) {
+      try {
+        controllerRef.close();
+      } catch {
+        // Stream already closed by consumer
+      }
+    }
+  };
+
+  if (options.signal) {
+    if (options.signal.aborted) {
+      closed = true;
+    } else {
+      options.signal.addEventListener('abort', close, { once: true });
+    }
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controllerRef = controller;
+      if (options.retryMs !== undefined && options.retryMs >= 0) {
+        controller.enqueue(encoder.encode(`retry: ${Math.floor(options.retryMs)}\n\n`));
+      }
+      while (queue.length > 0 && !closed) {
+        const chunk = queue.shift();
+        if (chunk) controller.enqueue(chunk);
+      }
+      if (closed) {
+        try {
+          controller.close();
+        } catch {
+          // Ignore double close
+        }
+        return;
+      }
+      if (options.heartbeatMs !== undefined && options.heartbeatMs > 0) {
+        heartbeatTimer = setInterval(() => {
+          enqueueBytes(encoder.encode(': heartbeat\n\n'));
+        }, options.heartbeatMs);
+      }
+    },
+    cancel() {
+      close();
+    },
+  });
+
+  const headers: Record<string, string> = {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-valdevra-streaming': 'sse',
+  };
+
+  return {
+    stream,
+    headers,
+    isClosed: () => closed,
+    send(payload: SseEventPayload): boolean {
+      return enqueueBytes(encoder.encode(formatSseFrame(payload)));
+    },
+    comment(text: string): boolean {
+      return enqueueBytes(encoder.encode(`: ${sanitizeSseField(text)}\n\n`));
+    },
+    close,
+    toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {
+      return new Response(stream, {
+        status: init.status ?? 200,
+        headers: { ...headers, ...(init.headers ?? {}) },
+      });
+    },
+  };
+}
+

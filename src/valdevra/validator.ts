@@ -58,6 +58,7 @@ export interface Schema<T> {
   nullable(): Schema<T | null>;
   default(fallback: T | (() => T)): Schema<T>;
   transform<U>(fn: (val: T) => U): Schema<U>;
+  refine(predicate: (val: T) => boolean, message?: string, code?: string): Schema<T>;
   toJsonSchema(): JsonSchemaNode;
 }
 
@@ -111,6 +112,10 @@ abstract class BaseSchema<T> implements Schema<T> {
 
   transform<U>(fn: (val: T) => U): Schema<U> {
     return new TransformSchema(this, fn);
+  }
+
+  refine(predicate: (val: T) => boolean, message?: string, code?: string): Schema<T> {
+    return new RefineSchema(this, predicate, message, code);
   }
 }
 
@@ -200,6 +205,35 @@ class TransformSchema<T, U> extends BaseSchema<U> {
   }
 }
 
+class RefineSchema<T> extends BaseSchema<T> {
+  readonly _type = 'refine';
+  private inner: Schema<T>;
+  private predicate: (val: T) => boolean;
+  private message: string;
+  private code: string;
+  constructor(inner: Schema<T>, predicate: (val: T) => boolean, message = 'Custom validation failed', code = 'custom') {
+    super();
+    this.inner = inner;
+    this.predicate = predicate;
+    this.message = message;
+    this.code = code;
+  }
+  toJsonSchema(): JsonSchemaNode {
+    return this.inner.toJsonSchema();
+  }
+  _parse(input: unknown, path: string): SafeParseResult<T> {
+    const res = this.inner.safeParse(input, path);
+    if (!res.success) return res;
+    if (!this.predicate(res.data)) {
+      return {
+        success: false,
+        errors: [{ path: path || 'root', message: this.message, code: this.code }],
+      };
+    }
+    return res;
+  }
+}
+
 type StringCheck = (val: string) => ValidationIssue | null;
 
 export class StringSchema extends BaseSchema<string> {
@@ -208,8 +242,9 @@ export class StringSchema extends BaseSchema<string> {
   private checks: StringCheck[] = [];
   private meta: Partial<JsonSchemaNode> = {};
 
-  private clone(): StringSchema {
-    const next = new StringSchema();
+  private clone(): this {
+    const Ctor = this.constructor as new () => this;
+    const next = new Ctor();
     next.shouldTrim = this.shouldTrim;
     next.checks = [...this.checks];
     next.meta = { ...this.meta };
@@ -313,8 +348,9 @@ export class NumberSchema extends BaseSchema<number> {
   private minVal?: number;
   private maxVal?: number;
 
-  private clone(): NumberSchema {
-    const next = new NumberSchema();
+  private clone(): this {
+    const Ctor = this.constructor as new () => this;
+    const next = new Ctor();
     next.checks = [...this.checks];
     next.isInt = this.isInt;
     next.minVal = this.minVal;
@@ -400,6 +436,124 @@ export class BooleanSchema extends BaseSchema<boolean> {
       };
     }
     return { success: true, data: input };
+  }
+}
+
+export class CoercedStringSchema extends StringSchema {
+  override _parse(input: unknown, path: string): SafeParseResult<string> {
+    if (typeof input === 'number' || typeof input === 'boolean' || typeof input === 'bigint') {
+      return super._parse(String(input), path);
+    }
+    return super._parse(input, path);
+  }
+}
+
+export class CoercedNumberSchema extends NumberSchema {
+  override _parse(input: unknown, path: string): SafeParseResult<number> {
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (trimmed.length === 0) {
+        return {
+          success: false,
+          errors: [{ path: path || 'root', message: 'Expected valid number', code: 'invalid_type' }],
+        };
+      }
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) {
+        return {
+          success: false,
+          errors: [{ path: path || 'root', message: 'Expected valid finite number', code: 'invalid_type' }],
+        };
+      }
+      return super._parse(parsed, path);
+    }
+    if (typeof input === 'number' && !Number.isFinite(input)) {
+      return {
+        success: false,
+        errors: [{ path: path || 'root', message: 'Expected valid finite number', code: 'invalid_type' }],
+      };
+    }
+    return super._parse(input, path);
+  }
+}
+
+export class CoercedBooleanSchema extends BooleanSchema {
+  override _parse(input: unknown, path: string): SafeParseResult<boolean> {
+    if (typeof input === 'boolean') return super._parse(input, path);
+    if (input === 1) return { success: true, data: true };
+    if (input === 0) return { success: true, data: false };
+    if (typeof input === 'string') {
+      const norm = input.trim().toLowerCase();
+      if (norm === 'true' || norm === '1' || norm === 'yes' || norm === 'on') {
+        return { success: true, data: true };
+      }
+      if (norm === 'false' || norm === '0' || norm === 'no' || norm === 'off') {
+        return { success: true, data: false };
+      }
+    }
+    return {
+      success: false,
+      errors: [{ path: path || 'root', message: 'Expected boolean-like value', code: 'invalid_type' }],
+    };
+  }
+}
+
+export class DateSchema extends BaseSchema<Date> {
+  readonly _type = 'date';
+  private minDate?: Date;
+  private maxDate?: Date;
+
+  private clone(): DateSchema {
+    const next = new DateSchema();
+    next.minDate = this.minDate;
+    next.maxDate = this.maxDate;
+    return next;
+  }
+
+  min(date: Date, _message?: string): DateSchema {
+    const next = this.clone();
+    next.minDate = date;
+    return next;
+  }
+
+  max(date: Date, _message?: string): DateSchema {
+    const next = this.clone();
+    next.maxDate = date;
+    return next;
+  }
+
+  toJsonSchema(): JsonSchemaNode {
+    return { type: 'string', format: 'date-time' };
+  }
+
+  _parse(input: unknown, path: string): SafeParseResult<Date> {
+    let candidate: Date | null = null;
+    if (input instanceof Date) {
+      candidate = new Date(input.getTime());
+    } else if (typeof input === 'string' && input.trim().length > 0) {
+      candidate = new Date(input);
+    } else if (typeof input === 'number' && Number.isFinite(input)) {
+      candidate = new Date(input);
+    }
+    if (!candidate || Number.isNaN(candidate.getTime())) {
+      return {
+        success: false,
+        errors: [{ path: path || 'root', message: 'Expected valid Date or date-time string', code: 'invalid_date' }],
+      };
+    }
+    if (this.minDate && candidate.getTime() < this.minDate.getTime()) {
+      return {
+        success: false,
+        errors: [{ path: path || 'root', message: `Date must be >= ${this.minDate.toISOString()}`, code: 'too_small' }],
+      };
+    }
+    if (this.maxDate && candidate.getTime() > this.maxDate.getTime()) {
+      return {
+        success: false,
+        errors: [{ path: path || 'root', message: `Date must be <= ${this.maxDate.toISOString()}`, code: 'too_big' }],
+      };
+    }
+    return { success: true, data: candidate };
   }
 }
 
@@ -576,6 +730,37 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
     return new ObjectSchema(partialShape);
   }
 
+  pick<K extends keyof S>(keys: readonly K[]): ObjectSchema<Pick<S, K>> {
+    const picked = {} as Pick<S, K>;
+    for (const key of keys) {
+      if (key in this.shape) {
+        picked[key] = this.shape[key];
+      }
+    }
+    const next = new ObjectSchema(picked);
+    if (this.isStrict) next.isStrict = true;
+    return next;
+  }
+
+  omit<K extends keyof S>(keys: readonly K[]): ObjectSchema<Omit<S, K>> {
+    const excluded = new Set<keyof S>(keys);
+    const remaining = {} as Record<string, Schema<unknown>>;
+    for (const key of Object.keys(this.shape) as Array<keyof S & string>) {
+      if (!excluded.has(key)) {
+        remaining[key] = this.shape[key];
+      }
+    }
+    const next = new ObjectSchema(remaining as Omit<S, K>);
+    if (this.isStrict) next.isStrict = true;
+    return next;
+  }
+
+  extend<E extends Record<string, Schema<unknown>>>(extra: E): ObjectSchema<Omit<S, keyof E> & E> {
+    const next = new ObjectSchema({ ...this.shape, ...extra } as Omit<S, keyof E> & E);
+    if (this.isStrict) next.isStrict = true;
+    return next;
+  }
+
   _parse(input: unknown, path: string): SafeParseResult<ShapeOutput<S>> {
     if (typeof input !== 'object' || input === null || Array.isArray(input)) {
       return {
@@ -702,6 +887,7 @@ export const v = {
   string: () => new StringSchema(),
   number: () => new NumberSchema(),
   boolean: () => new BooleanSchema(),
+  date: () => new DateSchema(),
   unknown: () => new UnknownSchema(),
   literal: <T extends string | number | boolean>(val: T) => new LiteralSchema(val),
   enum: <const T extends readonly [string, ...string[]]>(values: T) => new EnumSchema(values),
@@ -709,6 +895,11 @@ export const v = {
   object: <S extends Record<string, Schema<unknown>>>(shape: S) => new ObjectSchema(shape),
   union: <const T extends readonly Schema<any>[]>(options: T) => new UnionSchema(options),
   record: <V>(valueSchema: Schema<V>) => new RecordSchema(valueSchema),
+  coerce: {
+    string: () => new CoercedStringSchema(),
+    number: () => new CoercedNumberSchema(),
+    boolean: () => new CoercedBooleanSchema(),
+  },
 };
 
 export type Infer<S extends Schema<unknown>> = S extends Schema<infer T> ? T : never;

@@ -1,28 +1,28 @@
 # Valdevra Web Framework Pro (VWF) Architecture
 
-VWF separates framework responsibilities across four modular layers so Node.js servers, portable Edge Workers (`Request -> Response`), and React 19 UI trees share contracts without coupling server-only internals to client bundles.
+VWF separates framework and AI agent responsibilities across five clean layers so Node.js servers, portable Edge Workers (`Request -> Response`), and React 18/19 UI trees share strict TypeScript contracts without coupling server internals or Node built-ins into client bundles.
 
-## 1. Layer Breakdown
+## 1. Layer Breakdown (11 Modular Zero-Dep Packages)
 
 1. **Contract Layer (`@valdevra/types`)**
-   - Pure TypeScript interfaces and status contracts (`VwfRuntimeContext`, `TableDefinition`, `TraceRecord`, `PolicyRule`, `StreamingIslandSlot`, `GeneratedScaffoldFile`).
+   - Pure TypeScript interfaces and status contracts (`VwfRuntimeContext`, `TableDefinition`, `TraceRecord`, `PolicyRule`, `StreamingIslandSlot`, `GeneratedScaffoldFile`, `AiModelAdapter`, `AiEvent`, `AiTool`, `AiAgent`).
    - Zero runtime footprint.
 
 2. **Core Kernel (`@valdevra/core`)**
-   - **Lifecycle & Module Kernel (`runtime.ts`)**: `createValdevraApp()` coordinates `idle -> initializing -> booted -> ready -> shutting_down -> stopped`, resolves module dependency graphs topologically (rejecting cycles and missing dependencies), validates plugin `requires[]`, fires lifecycle hooks (`beforeInit`, `afterInit`, `onReady`, `beforeStop`, `afterStop`, `onError`), and reports `diagnose()`.
-   - **Reactivity (`signals.ts`)**: Fine-grained `signal()`, `computed()`, `effect()`, `batch()`, and `untrack()` DAG.
-   - **Validation (`validator.ts`)**: Zero-dependency schema builder (`v.*`) with JSON Schema export.
-   - **Dependency Injection (`di.ts`)**: Singleton, scoped, and transient service container with circular graph detection.
-   - **Telemetry (`telemetry.ts`)**: W3C `traceparent` parser/propagator (`createTracer`), bounded p50/p95/p99 latency histogram registry (`createMetricsRegistry`), `ValdevraHttpError`, and production-safe `errorBoundary`.
-   - **Adapters (`adapters.ts`)**: Zero-dependency bridges for Pino/Winston loggers (`adaptLogger`), Standard Schema v1 / Zod / Valibot validators (`adaptSchema`), Redis/memory caches (`adaptRedisLikeCache`), SQL pools (`adaptSqlPool`), external auth providers (`authenticateWithProvider`), and Node HTTP streams (`createNodeHttpRequestListener`).
+   - **Lifecycle & Governance (`runtime.ts`, `governance.ts`)**: `createValdevraApp()` coordinates `idle -> initializing -> booted -> ready -> shutting_down -> stopped`, topological module & plugin resolution, capability registries (`defineCapability()`), secret providers (`createSecretManager()`), and tamper-evident hash-chained audit logs (`createAuditLog()`).
+   - **Reactivity, Validation, DI & Telemetry (`signals.ts`, `validator.ts`, `di.ts`, `telemetry.ts`, `adapters.ts`)**: Fine-grained `signal`/`computed`/`batch`, zero-dep `v.*` validator (`~standard` v1), cyclic-safe DI scopes, W3C `traceparent` + p50/p95/p99 histograms, and ecosystem bridges (`@valdevra/core/adapters`).
 
-3. **React Integration Layer (`@valdevra/react`)**
-   - Strictly isolated `.tsx` entrypoints (`src/valdevra/react.tsx` and `packages/react/src/index.tsx`) with `react` and `react-dom` declared as `peerDependencies` so Node.js strip-types test runners and `server.ts` execute without JSX loader overhead or duplicate React instances.
-   - Provides `<ValdevraProvider>`, `useValdevraApp()`, `useService()`, `useSignal()`, `useComputed()`, `useStore()`, `<VwfErrorBoundary>`, `<VwfSuspenseBoundary>`, `<ValdevraIsland>`, and `renderReactElementToSsrDocument()`.
+3. **Modular AI Platform (`@valdevra/ai-core`, `@valdevra/ai-models`, `@valdevra/ai-agents`, `@valdevra/ai-memory`, `@valdevra/ai-protocols`, `@valdevra/ai-evals`)**
+   - **Contracts & Tooling (`@valdevra/ai-core`)**: Model registry, mock model adapter, typed `defineTool()`, sub-agent wrapping (`createAgentTool()`), HITL approvals (`createApprovalManager()`), and budget/permission-aware `createToolExecutor()`.
+   - **Multi-Provider Models (`@valdevra/ai-models`)**: Zero-dep Web `fetch` adapters (`./openai`, `./anthropic`, `./gemini`, `./ollama`), structured object extraction (`generateStructuredObject()`), and fallback/cost-aware routing (`createModelRouter()`).
+   - **Stateful Agents & Workflows (`@valdevra/ai-agents`)**: `createLlmAgent()` (delegation, tool loops, planners), `createRunner()` (durable HITL pause/resume), `createMemorySessionService()`, and `Sequential` / `Parallel` / `Loop` / `Graph` orchestrators.
+   - **Hybrid Memory & Protocols (`@valdevra/ai-memory`, `@valdevra/ai-protocols`)**: Hybrid keyword + cosine vector search (`createMemoryService()`), RAG vector store, versioned artifact bridge, MCP JSON-RPC 2.0 server/client (`./mcp`), OpenAPI toolsets (`./openapi`), and Agent-to-Agent discovery/RPC (`./a2a`).
+   - **Observability, Guardrails & Evals (`@valdevra/ai-evals`)**: W3C AI span instrumentation (`createAiObservabilityPlugin()`), `composeGuardrails()` (prompt-injection & PII redaction), offline trace recording/replay, and multi-turn trajectory evaluation (`runAgentEvaluation()`).
 
-4. **Server & Edge Layer (`@valdevra/server`)**
-   - **Routing & HTTP (`router.ts`, `middleware.ts`, `edgeHttp.ts`, `ssr.ts`)**: Parametric routing with cycle guards, async onion middleware, portable Web Fetch handler, optional Express endpoint mounting, HMAC-SHA256 cookies/sessions, origin CSRF protection, and ETag `304` response cache.
-   - **Data & Migrations (`repository.ts`)**: Schema-validated typed repositories, parameterized SQL compilers (`postgres` `$1` / `sqlite` `?`), unique constraints, atomic `.transaction()` rollback, and ordered `createMigrationRunner()`.
-   - **Auth & Policy (`auth.ts`)**: Web Crypto HS256 JWT (`createJwtManager`), SHA-256 hashed API keys (`createApiKeyStore`), and declarative RBAC/ABAC `definePolicy()` + `authenticateJwtOrApiKey()` / `requirePermission()`.
-   - **Streaming SSR (`streaming.ts`)**: `ReadableStream<Uint8Array>` chunked shell-first HTML streaming with inline async `<template>` island swaps and safe RFC 8288 preload links.
-   - **Async & Tooling (`jobs.ts`, `openapi.ts`, `codegen.ts`, `analyzer.ts`)**: Priority job queue with backoff/DLQ, 5-field UTC cron scheduler, typed `EventBus`, OpenAPI 3.1 + TS SDK generator, and 4-file resource scaffolder.
+4. **React Integration Layer (`@valdevra/react`)**
+   - Strictly isolated `.tsx` entrypoints (`@valdevra/react` browser-safe; `@valdevra/react/server` isolates `react-dom/server` and RSC Flight compiler helpers).
+   - Provides `<ValdevraProvider>`, `useSignal`, `useComputed`, `useStore`, `useService`, `useAiAgentRun`, `<AiExecutionInspector>`, `<ValdevraRscOutlet>`, `callRscAction()`, `<VwfErrorBoundary>`, `<VwfSuspenseBoundary>`, and `<ValdevraIsland>`.
+
+5. **Server, Edge & CLI Layer (`@valdevra/server`, `@valdevra/cli`)**
+   - **Routing, Multi-Tenancy, Data, GraphQL & RSC (`@valdevra/server`)**: Web Fetch (`Request -> Response`), optional Express/WS, multi-tenant resolution & row/key isolation (`tenancy.ts`), zero-dep GraphQL API Engine + N+1 `DataLoader` (`graphql.ts`), RSC Flight Wire streaming (`rsc.ts`), parameterized SQL repositories (`postgres`/`sqlite`), HS256 JWT/API keys/RBAC, workflow DAGs, versioned artifact storage + AWS S3/R2 SigV4 & GCS cloud backends (`cloudArtifacts.ts`), streaming SSR (`ReadableStream`), OpenAPI 3.1 + TS SDK compiler, and `@valdevra/server/adapters`.
+   - **Tooling & Edge Deployers (`@valdevra/cli`)**: Zero-dependency CLI supporting `create`, `dev`, `start`, `build`, `inspect [all|routes|ai]`, `deploy [cloudflare-workers|vercel-edge|deno-deploy|fly-io|docker-node]`, `generate [resource|route|component|api|schema|middleware|plugin|graphql|rsc|agent|tool|workflow|eval|mcp-server]`, `migrate`, `test`, `lint`, `typecheck`, `doctor`, and `audit`.

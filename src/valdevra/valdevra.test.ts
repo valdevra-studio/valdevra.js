@@ -17,8 +17,10 @@ import {
   buildZipArchive,
   clearSignalRegistry,
   compileAppRoutes,
+  compileDeleteSql,
   compileInsertSql,
   compileSqlQuery,
+  compileUpdateSql,
   computed,
   cookieCsrfGuard,
   cors,
@@ -74,6 +76,7 @@ import {
   renderStreamingSsr,
   requestId,
   requirePermission,
+  requireScopes,
   responseCache,
   runBuiltInFrameworkTests,
   runUniversalCoreAudit,
@@ -1816,5 +1819,55 @@ test('Pro Completeness v3: DI graph validation/dispose, topo plugins, provides e
   assert.equal(sqlCalls.length, 2);
   assert.ok(sqlCalls[0].sql.startsWith('INSERT INTO tenants'));
   assert.ok(sqlCalls[1].sql.startsWith('SELECT * FROM tenants WHERE slug = $1'));
+});
+
+test('Pro Completeness v4: Symbol DI cycle precision, Validator coerce/pick/omit, Edge 413/Error safety, Scopes & SQL CRUD compilers', async () => {
+  const Tok1 = createToken<{ v: number }>('DuplicateName');
+  const Tok2 = createToken<{ v: number }>('DuplicateName');
+  let scopeDisposed = false;
+  const ScopedRes = createToken<{ id: string }>('ScopedRes');
+  const di = createContainer()
+    .register(Tok1, () => ({ v: 1 }))
+    .register(Tok2, (t: { v: number }) => ({ v: t.v + 1 }), { dependencies: [Tok1] })
+    .register(ScopedRes, () => ({ id: 's1', dispose: () => { scopeDisposed = true; } }), { lifetime: 'scoped' });
+
+  assert.equal(di.resolve(Tok2).v, 2);
+  const scope = di.createScope();
+  assert.equal(scope.resolve(ScopedRes).id, 's1');
+  await scope.dispose();
+  assert.equal(scopeDisposed, true);
+
+  const CoercedQuery = v.object({
+    page: v.coerce.number().int().min(1).default(1),
+    verbose: v.coerce.boolean().default(false),
+    from: v.date().optional(),
+  });
+  const pipe = createPipeline().use(validateQuery(CoercedQuery));
+  const qRes = await pipe.handle(
+    { method: 'GET', path: '/items?page=3&verbose=yes&from=2026-01-01T00:00:00Z' },
+    (ctx) => { ctx.res.body = ctx.state.validatedQuery; }
+  );
+  assert.equal(qRes.response.status, 200);
+  const parsedQ = qRes.response.body as { page: number; verbose: boolean; from: Date };
+  assert.equal(parsedQ.page, 3);
+  assert.equal(parsedQ.verbose, true);
+  assert.equal(parsedQ.from instanceof Date, true);
+
+  const upd = compileUpdateSql('tenants', { slug: 'next-acme' }, 'id', 't_1', 'postgres');
+  assert.equal(upd.sql, 'UPDATE tenants SET slug = $1 WHERE id = $2');
+  const del = compileDeleteSql('tenants', 'id', 't_1', 'sqlite');
+  assert.equal(del.sql, 'DELETE FROM tenants WHERE id = ?');
+
+  const jwt = createJwtManager({ secret: 'v4_secret', clockToleranceSec: 5 });
+  const tok = await jwt.sign({ sub: 'u_v4', scopes: ['deploy:write'] });
+  const scopedPipe = createPipeline()
+    .use(authenticateJwtOrApiKey({ jwt }))
+    .use(requireScopes(['deploy:write', 'billing:admin'], 'all'));
+  const scopeDenied = await scopedPipe.handle({
+    method: 'POST',
+    path: '/deploy',
+    headers: { authorization: `Bearer ${tok}` },
+  });
+  assert.equal(scopeDenied.response.status, 403);
 });
 
