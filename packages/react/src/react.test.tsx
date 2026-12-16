@@ -37,8 +37,11 @@ import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorP
 import { OverviewView } from '../../../src/components/OverviewView.tsx';
 import { CliView } from '../../../src/components/CliView.tsx';
 import {
+  FormsCompilerWorkbench,
   GraphqlRscWorkbench,
+  LayoutsSsgWorkbench,
   MultiTenancyCloudWorkbench,
+  NativeViewWorkbench,
 } from '../../../src/components/ProWorkbenches.tsx';
 
 test('@valdevra/react: Provider, DI service hooks, concurrent signal/store hooks, ErrorBoundary, Island & React SSR', async () => {
@@ -146,6 +149,9 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(overviewHtml.includes('Edge &amp; Cloud Platform CLI Deployers'));
   assert.ok(overviewHtml.includes('GraphQL API Engine &amp; DataLoader'));
   assert.ok(overviewHtml.includes('React Server Components (Flight Wire)'));
+  assert.ok(overviewHtml.includes('Independent Component &amp; Rendering Engine'));
+  assert.ok(overviewHtml.includes('Nested Layouts, Route Groups &amp; SSG/ISR'));
+  assert.ok(overviewHtml.includes('Reactive Form Engine &amp; Standalone Compiler'));
 
   const cliHtml = renderToStaticMarkup(<CliView />);
   assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
@@ -161,6 +167,23 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(gqlRscHtml.includes('GraphQL API Engine'));
   assert.ok(gqlRscHtml.includes('RSC Flight Wire'));
   assert.ok(gqlRscHtml.includes('Execute GraphQL'));
+
+  const nativeViewHtml = renderToStaticMarkup(<NativeViewWorkbench />);
+  assert.ok(nativeViewHtml.includes('Valdevra Native Component &amp; Independent Rendering Engine'));
+  assert.ok(nativeViewHtml.includes('Live Native DOM Mount (mountView)'));
+  assert.ok(nativeViewHtml.includes('Fetch Server SSR'));
+  assert.ok(nativeViewHtml.includes('Counter Island (O(1))'));
+
+  const layoutsSsgHtml = renderToStaticMarkup(<LayoutsSsgWorkbench />);
+  assert.ok(layoutsSsgHtml.includes('Nested Layouts, Route Groups, Actions &amp; SSG/ISR Engine'));
+  assert.ok(layoutsSsgHtml.includes('Compile File Routes'));
+  assert.ok(layoutsSsgHtml.includes('SSG Build &amp; Live ISR Cache'));
+
+  const formsCompilerHtml = renderToStaticMarkup(<FormsCompilerWorkbench />);
+  assert.ok(formsCompilerHtml.includes('Reactive Form Engine &amp; Standalone Compiler'));
+  assert.ok(formsCompilerHtml.includes('Reactive Forms Engine'));
+  assert.ok(formsCompilerHtml.includes('Compiler &amp; Bundle Pipeline'));
+  assert.ok(formsCompilerHtml.includes('Submit to Node Server'));
 
   const inspectorHtml = renderToStaticMarkup(
     <AiExecutionInspector

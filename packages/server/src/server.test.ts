@@ -5,7 +5,10 @@ import { adaptSqlPool } from '../../../src/valdevra/adapters.ts';
 import { ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
 import {
   authenticateJwtOrApiKey,
+  buildHref,
+  buildStaticSite,
   compileAppRoutes,
+  compileFileRoutes,
   cors,
   createApiKeyStore,
   createArtifactStore,
@@ -14,31 +17,45 @@ import {
   createFetchHandler,
   createGcsArtifactBackend,
   createGraphqlHandler,
+  createIsrEngine,
   createJwtManager,
   createMemoryCheckpointStore,
   createMigrationRunner,
   createPipeline,
   createRepository,
+  createRouter,
   createRscHandler,
   createS3ArtifactBackend,
   createSseStream,
   createTenantRegistry,
   createWorkflowEngine,
   defineClientReference,
+  defineComponent,
   defineEndpoint,
   defineGraphqlSchema,
   definePage,
   definePolicy,
+  defineRoute,
   defineServerAction,
+  defineStaticRoute,
   defineTable,
   defineWorkflowStep,
+  Dynamic,
+  ErrorBoundary,
+  For,
   formatSseFrame,
+  Fragment,
   generateResourceScaffold,
   graphqlMutation,
   graphqlQuery,
+  h,
+  lazyComponent,
   rateLimit,
   renderRscFlightStream,
   renderStreamingSsr,
+  renderValdevraPage,
+  renderViewToStream,
+  renderViewToString,
   requirePermission,
   requireScopes,
   resolveTenantFromRequest,
@@ -51,7 +68,9 @@ import {
   schemaToGraphqlFields,
   scopeArtifactKeyForTenant,
   scopeWhereByTenant,
+  Show,
   signAwsV4Request,
+  Suspense,
   tenantMiddleware,
   ValdevraArtifactError,
   ValdevraTenantError,
@@ -1051,4 +1070,304 @@ test('@valdevra/server Phase 12: GraphQL API Engine, DataLoader & React Server C
   assert.equal(okActionJson.ok, true);
   assert.equal(okActionJson.result.acknowledgedBy, 'ops-lead');
 });
+
+test('@valdevra/server Phase 13: Native View SSR, Streaming Suspense & Page Document Exports', async () => {
+  const StatusView = defineComponent<{ region: string; healthy: boolean }>(
+    (props) =>
+      h(
+        Fragment,
+        null,
+        h(
+          'section',
+          { className: 'srv-status' },
+          h(Show, {
+            when: props.healthy,
+            fallback: h('p', null, 'Degraded'),
+            children: h('p', null, `Cluster nominal in ${props.region}`),
+          }),
+          h(For<string>, {
+            each: ['api', 'ws'],
+            keyFn: (k) => k,
+            children: (svc) => h('li', null, svc),
+          }),
+          h(Dynamic, { component: 'small', children: 'v1' })
+        )
+      ),
+    { name: 'StatusView', island: true }
+  );
+
+  const ssr = renderViewToString(h(StatusView, { region: 'eu-west-2', healthy: true }));
+  assert.ok(ssr.html.includes('Cluster nominal in eu-west-2'));
+  assert.ok(ssr.html.includes('data-vwf-island="StatusView"'));
+  assert.equal(ssr.islands.length, 1);
+
+  const fullDoc = renderValdevraPage({
+    title: 'Server Native View',
+    body: h(StatusView, { region: 'us-east-1', healthy: true }),
+    state: { region: 'us-east-1' },
+  });
+  assert.ok(fullDoc.includes('<!doctype html>'));
+  assert.ok(fullDoc.includes('data-vwf-ssr="native"'));
+
+  const LazyWidget = lazyComponent(async () =>
+    defineComponent(() => h('div', { className: 'ready' }, 'Loaded async'))
+  );
+  const stream = renderViewToStream(
+    h(
+      ErrorBoundary,
+      { fallback: h('p', null, 'Failed') },
+      h(Suspense, {
+        fallback: h('p', null, 'Warming...'),
+        children: h(LazyWidget, null),
+      })
+    )
+  );
+  const htmlStream = await new Response(stream).text();
+  assert.ok(htmlStream.includes('Warming...'));
+  assert.ok(htmlStream.includes('Loaded async'));
+});
+
+test('@valdevra/server Phase 14: Nested Layouts, Route Groups, Optional Params, Actions, Prefetch, SSG & ISR', async () => {
+  // 1. File-based route compiler with (group), [id], [[optional]], [...catchAll], _layout, _error, _404
+  const compiled = compileFileRoutes([
+    'src/routes/(marketing)/_layout.ts',
+    'src/routes/(marketing)/index.ts',
+    'src/routes/(marketing)/releases/[[version]].ts',
+    'src/routes/(auth)/settings/[section].ts',
+    'src/routes/docs/[...slug].ts',
+    'src/routes/_error.ts',
+    'src/routes/_404.ts',
+  ]);
+  const indexEntry = compiled.find((e) => e.file.endsWith('index.ts'));
+  assert.equal(indexEntry?.publicPattern, '/');
+  assert.deepEqual(indexEntry?.groups, ['marketing']);
+  const optEntry = compiled.find((e) => e.file.includes('[[version]]'));
+  assert.equal(optEntry?.publicPattern, '/releases/:version?');
+  assert.deepEqual(optEntry?.optionalParams, ['version']);
+  assert.equal(compiled.find((e) => e.isErrorBoundary)?.publicPattern, '/');
+  assert.equal(compiled.find((e) => e.isNotFound)?.isNotFound, true);
+
+  assert.equal(
+    buildHref('/(marketing)/releases/:version?', { version: '2.4.0' }, { tab: 'changelog' }),
+    '/releases/2.4.0?tab=changelog'
+  );
+  assert.equal(buildHref('/(marketing)/releases/:version?', {}), '/releases');
+
+  // 2. Nested layouts, route groups, parallel loaders, schema validation, error boundary, actions, prefetch & cancellation
+  let stars = 5;
+  let blockAuth = false;
+  let loaderOrder: string[] = [];
+
+  const router = createRouter([
+    defineRoute({
+      path: '/(marketing)',
+      name: 'marketing-root',
+      layout: true,
+      meta: { section: 'marketing', cacheControl: 'public, max-age=60' },
+      loader: async () => {
+        loaderOrder.push('layout-start');
+        await new Promise((r) => setTimeout(r, 10));
+        loaderOrder.push('layout-end');
+        return { brand: 'Valdevra', stars };
+      },
+      renderLayout: ({ data, childrenHtml }) =>
+        `<div data-layout="marketing" data-stars="${(data as { stars: number }).stars}">${childrenHtml}</div>`,
+      errorBoundary: ({ error }) => ({ caught: error.message }),
+      children: [
+        defineRoute({
+          path: '/releases/:version?',
+          name: 'releases',
+          meta: { title: 'Releases' },
+          actionSchema: v.object({ delta: v.number().int().min(1) }),
+          loader: async ({ params }) => {
+            loaderOrder.push('leaf-start');
+            await new Promise((r) => setTimeout(r, 10));
+            loaderOrder.push('leaf-end');
+            return { version: params.version ?? 'latest', stars };
+          },
+          action: async ({ payload }) => {
+            stars += payload.delta;
+            return { stars };
+          },
+          renderPage: ({ data }) => {
+            const d = data as { version: string; stars: number };
+            return `<main>Release ${d.version} (${d.stars})</main>`;
+          },
+        }),
+        defineRoute({
+          path: '/boom',
+          name: 'boom',
+          loader: async () => {
+            throw new Error('Loader exploded');
+          },
+        }),
+      ],
+    }),
+    defineRoute({
+      path: '/(auth)',
+      name: 'auth-group',
+      layout: true,
+      guard: () => (blockAuth ? { allow: false, redirect: '/releases', reason: 'Auth required' } : { allow: true }),
+      children: [
+        defineRoute({
+          path: '/account/:tab',
+          name: 'account-tab',
+          paramsSchema: v.object({ tab: v.enum(['profile', 'keys']) }),
+          loader: async ({ params }) => ({ tab: params.tab }),
+        }),
+      ],
+    }),
+    defineRoute({
+      path: '/slow/:id',
+      name: 'slow-route',
+      loader: async ({ params, signal: abortSig }) => {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return { id: params.id, aborted: abortSig?.aborted ?? false };
+      },
+    }),
+  ]);
+
+  // Optional param omitted + parallel layout/leaf execution
+  const omittedRes = await router.navigate('/releases');
+  assert.equal(omittedRes.status, 'matched');
+  assert.deepEqual(omittedRes.groups, ['marketing']);
+  assert.equal(omittedRes.meta?.section, 'marketing');
+  assert.equal(omittedRes.meta?.title, 'Releases');
+  assert.equal(omittedRes.layouts?.length, 1);
+  assert.equal((omittedRes.data as { version: string }).version, 'latest');
+  assert.equal(omittedRes.renderedHtml, '<div data-layout="marketing" data-stars="5"><main>Release latest (5)</main></div>');
+  assert.ok(loaderOrder.indexOf('leaf-start') < loaderOrder.indexOf('layout-end'));
+
+  // Optional param provided + prefetch cache hit
+  await router.prefetch('/releases/2.4.0');
+  const prefetchedRes = await router.navigate('/releases/2.4.0');
+  assert.equal(prefetchedRes.fromPrefetch, true);
+  assert.equal((prefetchedRes.data as { version: string }).version, '2.4.0');
+  assert.equal(router.getPrefetchStats().hits, 1);
+
+  // Route action validation + mutation + active route revalidation
+  const badAct = await router.submitAction('/releases/2.4.0', { delta: 0 });
+  assert.equal(badAct.ok, false);
+  const okAct = await router.submitAction<{ stars: number }>('/releases/2.4.0', { delta: 3 });
+  assert.equal(okAct.ok, true);
+  assert.equal(okAct.data?.stars, 8);
+  assert.equal((okAct.revalidated?.data as { stars: number }).stars, 8);
+  assert.ok(okAct.revalidated?.renderedHtml?.includes('Release 2.4.0 (8)'));
+
+  // Params schema failure + nearest ancestor errorBoundary recovery
+  const invalidParam = await router.navigate('/account/invalid');
+  assert.equal(invalidParam.status, 'error');
+  const boomRes = await router.navigate('/boom');
+  assert.equal(boomRes.status, 'error');
+  assert.deepEqual(boomRes.errorBoundaryResult, { caught: 'Loader exploded' });
+
+  // Group guard redirect
+  blockAuth = true;
+  const blockedRes = await router.navigate('/account/keys');
+  assert.equal(blockedRes.path, '/releases');
+  assert.equal(blockedRes.status, 'matched');
+
+  // Navigation cancellation via superseded navigation
+  const firstNav = router.navigate('/slow/one');
+  const secondNav = router.navigate('/slow/two');
+  const [rSlow1, rSlow2] = await Promise.all([firstNav, secondNav]);
+  assert.equal(rSlow1.status, 'cancelled');
+  assert.equal(rSlow2.status, 'matched');
+  assert.equal((rSlow2.data as { id: string }).id, 'two');
+
+  // 3. Static Site Generation (buildStaticSite) + ISR Engine + Edge HTTP integration
+  let nowMs = 1_700_000_000_000;
+  let buildRev = 0;
+
+  const staticRoutes = [
+    defineStaticRoute({
+      path: '/(marketing)/about',
+      mode: 'ssg',
+      title: 'About Valdevra',
+      render: () => h('section', null, h('h1', null, 'About VWF')),
+    }),
+    defineStaticRoute({
+      path: '/posts/:slug?',
+      mode: 'isr',
+      revalidateSeconds: 10,
+      staleWhileRevalidateSeconds: 20,
+      tags: (_d, params) => ['posts', `post:${params.slug ?? 'index'}`],
+      fallback: 'blocking',
+      getStaticPaths: () => [{ slug: 'hello' }],
+      title: (_d, ctx) => `Post: ${ctx.params.slug ?? 'index'}`,
+      loader: async ({ params }) => {
+        buildRev += 1;
+        return { slug: params.slug ?? 'index', rev: buildRev };
+      },
+      render: (data) => `<article><h1>${data.slug}</h1><p>rev:${data.rev}</p></article>`,
+    }),
+    defineStaticRoute({
+      path: '/locked/:id',
+      mode: 'ssg',
+      fallback: false,
+      getStaticPaths: () => [{ id: '1' }],
+      title: (_d, ctx) => `Locked ${ctx.params.id}`,
+      render: (_d, ctx) => `<p>Locked ${ctx.params.id}</p>`,
+    }),
+  ];
+
+  const ssg = await buildStaticSite({ routes: staticRoutes, now: () => nowMs });
+  assert.equal(ssg.manifest.totalPages, 3);
+  assert.ok(ssg.artifactsByPath.has('/about'));
+  assert.ok(ssg.artifactsByPath.has('/posts/hello'));
+  assert.ok(ssg.artifactsByPath.get('/about')?.html.includes('<h1>About VWF</h1>'));
+
+  const isr = createIsrEngine({
+    routes: staticRoutes,
+    initialArtifacts: ssg.artifacts,
+    now: () => nowMs,
+  });
+
+  // Fresh HIT + ETag 304
+  const hit1 = await isr.resolve('/posts/hello');
+  assert.equal(hit1.cacheStatus, 'HIT');
+  assert.equal(hit1.generationCount, 1);
+  assert.ok(hit1.etag);
+  const notMod = await isr.resolve('/posts/hello', { headers: { 'if-none-match': hit1.etag! } });
+  assert.equal(notMod.status, 304);
+
+  // Security bypass when Authorization/Cookie present
+  const bypass = await isr.resolve('/posts/hello', { headers: { authorization: 'Bearer secret' } });
+  assert.equal(bypass.cacheStatus, 'BYPASS');
+
+  // Stale-While-Revalidate + single-flight deduplication
+  nowMs += 15_000; // age 15s (between 10s revalidate and 10+20=30s SWR window)
+  const [swrA, swrB] = await Promise.all([isr.resolve('/posts/hello'), isr.resolve('/posts/hello')]);
+  assert.equal(swrA.cacheStatus, 'STALE');
+  assert.equal(swrA.generationCount, 1);
+  assert.equal(swrA.revalidationScheduled || swrB.revalidationScheduled, true);
+  assert.equal(swrA.revalidationScheduled && swrB.revalidationScheduled, false); // coalesced single-flight
+  await isr.waitForPendingRevalidations();
+
+  const afterSwr = await isr.resolve('/posts/hello');
+  assert.equal(afterSwr.cacheStatus, 'HIT');
+  assert.equal(afterSwr.generationCount, 2);
+
+  // On-demand tag revalidation + blocking fallback + fallback: false 404
+  const tagReval = await isr.revalidateTag('posts', { immediate: false });
+  assert.deepEqual(tagReval.invalidatedPaths, ['/posts/hello']);
+  const missAfterInvalidation = await isr.resolve('/posts/hello');
+  assert.equal(missAfterInvalidation.cacheStatus, 'MISS');
+
+  const blockingMiss = await isr.resolve('/posts/new-post');
+  assert.equal(blockingMiss.cacheStatus, 'MISS');
+  assert.ok(blockingMiss.html.includes('new-post'));
+
+  const strict404 = await isr.resolve('/locked/999');
+  assert.equal(strict404.status, 404);
+  assert.equal(strict404.cacheStatus, 'NOT_FOUND');
+
+  // Edge Fetch Handler integration with ISR
+  const edgeFetch = createFetchHandler({ isr });
+  const edgeRes = await edgeFetch(new Request('https://edge.valdevra.dev/posts/new-post'));
+  assert.equal(edgeRes.status, 200);
+  assert.equal(edgeRes.headers.get('x-valdevra-cache'), 'HIT');
+});
+
+
 

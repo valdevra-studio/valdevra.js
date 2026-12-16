@@ -32,6 +32,8 @@ Per VWF architectural boundaries:
 | Runtime Detection & Context | Runtime env & invocation context | `detectRuntimeEnvironment()`, `VwfContextKey<T>`, `runInRequestScope()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Topological Modules & Resource Cleanup | Dependency lifecycle & disposal | `registerModule()` DAG sort + cycle guard, `registerResource()`, `Symbol.asyncDispose` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Runtime Discovery & Diagnostics | Service / capability introspection | `diagnose()`, `getCapabilities()`, `registerHealthCheck()`, `checkHealth()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Independent Component System | Zero-React UI primitives & validation | `defineComponent()`, `h()`, `Show`, `For`, `Dynamic`, `ErrorBoundary`, `provideContext()`, `onMount()`/`onCleanup()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Reactive Form Engine | Signals, async AbortController, arrays, files & ARIA | `createForm()`, `register()`, `fieldArray()`, `validateFormFiles()`, `getA11yProps()`, `formProps` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 
 ### Group 2 — Execution & Orchestration
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -71,6 +73,9 @@ Per VWF architectural boundaries:
 | GraphQL API Engine & DataLoader | Zero-dep GraphQL parser & batching | `defineGraphqlSchema()`, `executeGraphql()`, `createGraphqlHandler()`, `createDataLoader()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | WebSocket Real-Time Channels | Multi-room pub-sub hub | `createRealtimeHub()` + live `/ws/channels` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Checkpointed Workflow & SSE | Durable resume & SSE frames | `WorkflowCheckpointStore.resume()`, `createSseStream()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Native DOM Engine & View SSR Streaming | Fine-grained O(1) DOM & streaming SSR | `mountView()`, `hydrateIslands()`, `renderViewToString()`, `renderViewToStream()`, `renderValdevraPage()` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Nested Layouts, Route Groups & SSG/ISR | File-route compiler, actions, prefetch & ISR | `compileFileRoutes()`, `createRouter()`, `buildStaticSite()`, `createIsrEngine()`, `revalidateTag()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Standalone Compiler & Chunk Pipeline | `<vwf-template>` lowering, server strip, VLQ maps & DCE | `compileValdevraSource()`, `compileValdevraProject()`, `buildSourceMapV3()`, `createCompilerCache()` | `@valdevra/core` / `@valdevra/cli` | `PRODUCTION VERIFIED` |
 
 ### Group 7 — Artifact & File Infrastructure
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -109,8 +114,8 @@ Per VWF architectural boundaries:
 | --- | --- | --- | --- | --- |
 | Zero-Dep CLI & AI Inspection | Project CLI & static AI scanner | `valdevra create\|dev\|start\|build\|inspect [all\|ai]\|deploy\|generate\|migrate\|doctor\|audit` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
 | Edge & Cloud Platform Deployers | Multi-target deploy compiler | `generateDeployBundle()`, `createDeploymentPlan()` (Cloudflare, Vercel, Deno, Fly, Docker) | `@valdevra/cli` / `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Studio Runtime & AI Inspector UI | Live Studio workbenches | `RuntimeInspectorPanel`, `AiAgentInspectorPanel`, `MultiTenancyCloudWorkbench`, `GraphqlRscWorkbench` | App / `@valdevra/react` | `PRODUCTION VERIFIED` |
-| Full-Stack & AI Generators | Typed module/test codegen | Scaffolds for `resource`, `route`, `component`, `api`, `schema`, `middleware`, `plugin`, `graphql`, `rsc`, `agent`, `tool`, `workflow`, `eval`, `mcp-server` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
+| Studio Runtime & AI Inspector UI | Live Studio workbenches | `RuntimeInspectorPanel`, `AiAgentInspectorPanel`, `MultiTenancyCloudWorkbench`, `GraphqlRscWorkbench`, `NativeViewWorkbench`, `LayoutsSsgWorkbench`, `FormsCompilerWorkbench` | App / `@valdevra/react` | `PRODUCTION VERIFIED` |
+| Full-Stack & AI Generators | Typed module/test codegen | Scaffolds for `form`, `view`, `resource`, `route` (`--layout`/`--action`/`--isr`/`--group`), `component`, `api`, `schema`, `middleware`, `plugin`, `graphql`, `rsc`, `agent`, `tool`, `workflow`, `eval`, `mcp-server` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
 
 ### Group 13 — Ecosystem Interoperability
 | Capability | Pattern | VWF Implementation | Package | Status |

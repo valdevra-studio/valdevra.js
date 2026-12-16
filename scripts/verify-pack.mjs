@@ -148,9 +148,9 @@ async function main() {
   fs.writeFileSync(
     path.join(consumerDir, 'smoke.ts'),
     `import type { VwfApplication } from '@valdevra/types';
-import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog } from '@valdevra/core';
+import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog, defineComponent, h, renderViewToString, createForm, compileValdevraSource, compileValdevraProject } from '@valdevra/core';
 import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/core/adapters';
-import { createFetchHandler, defineEndpoint, validateBody } from '@valdevra/server';
+import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine } from '@valdevra/server';
 import { createMemoryArtifactBackend } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
 import { createAgentTool, createApprovalManager, createApprovalTool, createToolExecutor } from '@valdevra/ai-core/tools';
@@ -185,6 +185,14 @@ const caps = createCapabilityRegistry({ auditLog: audit });
 caps.register(defineCapability({ id: 'smoke:ping', execute: () => ({ pong: true }) }));
 const capRes = await caps.invoke('smoke:ping', {});
 if (!(capRes.output as { pong: boolean }).pong) throw new Error('Capability failed');
+const SmokeIsland = defineComponent<{ label: string }>(
+  (props) => h('span', { className: 'pack-badge' }, props.label),
+  { name: 'SmokeIsland', island: true }
+);
+const nativeViewRes = renderViewToString(h(SmokeIsland, { label: 'ZeroReact' }));
+if (!nativeViewRes.html.includes('data-vwf-island="SmokeIsland"') || !nativeViewRes.html.includes('ZeroReact')) {
+  throw new Error('Native view SSR failed');
+}
 const memCache = createMemoryCacheAdapter();
 await memCache.set('k', 'v');
 const secProv = createMemorySecretProvider({ TOKEN: 'sec' });
@@ -295,6 +303,43 @@ const mw = validateBody(schema);
 if (typeof mw.name !== 'string') throw new Error('Middleware missing');
 if (typeof ValdevraValidationError !== 'function') throw new Error('Error class missing');
 if (typeof runValdevraCli !== 'function') throw new Error('CLI missing');
+
+const compiledFileEntries = compileFileRoutes(['src/routes/(marketing)/releases/[[version]].ts']);
+if (compiledFileEntries[0]?.publicPattern !== '/releases/:version?') throw new Error('compileFileRoutes pack smoke failed');
+if (buildHref('/releases/:version?', { version: '1.0.0' }) !== '/releases/1.0.0') throw new Error('buildHref pack smoke failed');
+const packSsg = await buildStaticSite({
+  routes: [defineStaticRoute({ path: '/hello', mode: 'isr', revalidateSeconds: 30, title: 'Hello', render: () => '<p>Hello</p>' })],
+});
+const packIsr = createIsrEngine({ routes: [defineStaticRoute({ path: '/hello', mode: 'isr', revalidateSeconds: 30, title: 'Hello', render: () => '<p>Hello</p>' })], initialArtifacts: packSsg.artifacts });
+const packIsrHit = await packIsr.resolve('/hello');
+if (packIsrHit.cacheStatus !== 'HIT') throw new Error('createIsrEngine pack smoke failed');
+
+const packForm = createForm<{ slug: string; tags: Array<{ label: string }> }>({
+  id: 'pack-form',
+  schema: v.object({ slug: v.string().min(3) }),
+  initialValues: { slug: 'ok-app', tags: [{ label: 'v1' }] },
+});
+packForm.fieldArray<{ label: string }>('tags').append({ label: 'v2' });
+const packFormRes = await packForm.validateAll();
+if (!packFormRes.valid || packForm.values.get().tags.length !== 2) {
+  throw new Error('createForm pack smoke failed');
+}
+packForm.destroy();
+
+const packCompiled = compileValdevraSource({
+  file: 'PackView.tsx',
+  source: \`export function PackView() { return <vwf-template><div><span>Hi</span></div></vwf-template>; }\`,
+  target: 'client',
+});
+if (packCompiled.transforms.templatesCompiled !== 1 || !packCompiled.sourceMap?.mappings) {
+  throw new Error('compileValdevraSource pack smoke failed');
+}
+const packBundle = compileValdevraProject({
+  entry: 'src/main.ts',
+  modules: [{ file: 'src/main.ts', source: 'export const ok = 1 + 2;' }],
+});
+if (packBundle.manifest.chunks.length !== 1) throw new Error('compileValdevraProject pack smoke failed');
+
 await app.stop();
 console.log('PACK_SMOKE_OK');
 `,

@@ -430,10 +430,23 @@ function matchPathPattern(
   return params;
 }
 
+export interface IsrEngineAdapter {
+  resolve(
+    request: Request,
+    options?: { method?: string; headers?: Record<string, string> }
+  ): Promise<{
+    status: number;
+    cacheStatus: string;
+    html: string;
+    headers: Record<string, string>;
+  }>;
+}
+
 export interface FetchHandlerOptions {
   title?: string;
   version?: string;
   pages?: PageDefinition<any>[];
+  isr?: IsrEngineAdapter;
   endpoints?: EndpointDefinition<any, any>[];
   middlewares?: Array<NamedMiddleware | MiddlewareFn>;
   openApiPath?: string | false;
@@ -452,7 +465,8 @@ export function createFetchHandler(options: FetchHandlerOptions) {
 
   return async function handleFetch(request: Request): Promise<Response> {
     const url = new URL(request.url, 'http://localhost');
-    const method = request.method.toUpperCase() as ValdevraRequest['method'];
+    const upperMethod = request.method.toUpperCase();
+    const method = (upperMethod === 'HEAD' ? 'GET' : upperMethod) as ValdevraRequest['method'];
 
     const reqHeaders: Record<string, string> = {};
     request.headers.forEach((value, key) => {
@@ -614,6 +628,19 @@ export function createFetchHandler(options: FetchHandlerOptions) {
       });
 
       return toWebResponse(resState);
+    }
+
+    // Check SSG / ISR engine before SSR pages for GET / HEAD
+    if ((upperMethod === 'GET' || upperMethod === 'HEAD') && options.isr) {
+      const isrOut = await options.isr.resolve(request);
+      if (isrOut.status !== 404) {
+        const resState = await runMiddlewares(rawReq, async (res) => {
+          res.status = isrOut.status;
+          res.headers = { ...res.headers, ...isrOut.headers };
+          res.body = upperMethod === 'HEAD' ? '' : isrOut.html;
+        });
+        return toWebResponse(resState);
+      }
     }
 
     // Match SSR pages for GET

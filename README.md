@@ -9,25 +9,25 @@ Repository: [`https://github.com/valdevra/valdevra.js`](https://github.com/valde
 | Package | Purpose | Runtime Deps |
 | --- | --- | --- |
 | [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
-| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Governance (`createCapabilityRegistry`, `createSecretManager`, `createAuditLog`), Signals, Validator, DI, Telemetry, `./adapters` | `0` |
+| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native Component & DOM View Engine (`defineComponent`, `mountView`, `hydrateIslands`, `renderViewToString`), Governance (`createCapabilityRegistry`, `createSecretManager`, `createAuditLog`), Signals, Validator, DI, Telemetry, `./adapters` | `0` |
 | [`@valdevra/ai-core`](./packages/ai-core) | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
 | [`@valdevra/ai-models`](./packages/ai-models) | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
 | [`@valdevra/ai-agents`](./packages/ai-agents) | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
 | [`@valdevra/ai-memory`](./packages/ai-memory) | Hybrid keyword + vector `createMemoryService()`, `createInMemoryVectorStore()` RAG, versioned artifact bridge, and agent memory tools | `0` |
 | [`@valdevra/ai-protocols`](./packages/ai-protocols) | Model Context Protocol (`createMcpServer`, `createMcpClient`), OpenAPI toolsets (`createOpenApiToolset`), and A2A (`createA2aServer`, `createRemoteA2aAgent`) | `0` |
 | [`@valdevra/ai-evals`](./packages/ai-evals) | W3C AI observability (`createAiObservabilityPlugin`), PII/injection guardrails (`composeGuardrails`), offline trace replay, and trajectory evaluation | `0` |
-| [`@valdevra/react`](./packages/react) | React 18/19 bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`, `./server`) | `0` (`react` peer) |
-| [`@valdevra/server`](./packages/server) | Router, Middleware, GraphQL + DataLoader, RSC Flight Wire, Multi-Tenancy, Edge Fetch, Workflows, Artifacts (S3/R2 & GCS), Edge Deployers, SQL, JWT/RBAC, SSR, `./adapters` | `0` (`express`/`ws` optional) |
-| [`@valdevra/cli`](./packages/cli) | Zero-dep CLI (`create`, `dev`, `build`, `start`, `deploy`, `inspect [all\|routes\|ai]`, `generate`, `migrate`, `doctor`, `audit`) | `0` |
+| [`@valdevra/react`](./packages/react) | Optional React 18/19 integration bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`, `./server`) | `0` (`react` peer) |
+| [`@valdevra/server`](./packages/server) | Router, Middleware, GraphQL + DataLoader, RSC Flight Wire, Native View SSR (`renderViewToString`, `renderViewToStream`, `renderValdevraPage`), Multi-Tenancy, Edge Fetch, Workflows, Artifacts (S3/R2 & GCS), Edge Deployers, SQL, JWT/RBAC, SSR, `./adapters` | `0` (`express`/`ws` optional) |
+| [`@valdevra/cli`](./packages/cli) | Zero-dep CLI (`create`, `dev`, `build`, `start`, `deploy`, `inspect [all\|routes\|ai]`, `generate [view\|graphql\|rsc\|...]`, `migrate`, `doctor`, `audit`) | `0` |
 
 ## Quick Install
 
 ```bash
-# Core + Server + React bindings (published under npm `latest`)
-npm install @valdevra/core @valdevra/server @valdevra/react
+# Independent Full-Stack Core + Server (zero React requirement)
+npm install @valdevra/core @valdevra/server
 
-# Optional AI Platform packages (zero external runtime dependencies)
-npm install @valdevra/ai-core @valdevra/ai-models @valdevra/ai-agents @valdevra/ai-memory @valdevra/ai-protocols @valdevra/ai-evals
+# Optional React 18/19 adapter + AI Platform packages (zero external runtime dependencies)
+npm install @valdevra/react @valdevra/ai-core @valdevra/ai-models @valdevra/ai-agents @valdevra/ai-memory @valdevra/ai-protocols @valdevra/ai-evals
 
 # Scaffold a new project with the CLI
 npx @valdevra/cli create my-pro-app --target node
@@ -61,13 +61,13 @@ node scripts/publish-packages.mjs --dry-run
 
 ## Architecture & Documentation
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, and 11-package dependency graph
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
 - [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.0.0 SDK contract specification
-- [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Workflows, Artifacts, Security, AI Agents, MCP/A2A & Evals)
-- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-007)
+- [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Workflows, Artifacts, Security, AI Agents, MCP/A2A & Evals)
+- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-008)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
-- [ROADMAP.md](./ROADMAP.md) — Subsystem status matrix (`PLANNED` through `RELEASED`)
+- [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)
 - [SECURITY.md](./SECURITY.md) — Cryptographic guarantees, SQL parameterization, redaction, and vulnerability reporting
 - [CHANGELOG.md](./CHANGELOG.md) — Release notes for `1.0.0` (`latest`) and SemVer release history
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Strict TypeScript, package isolation, and PR standards

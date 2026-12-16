@@ -113,6 +113,37 @@ export type {
   PageDefinition,
 } from '../../../src/valdevra/ssr.ts';
 
+export type {
+  RouteMeta,
+  RouteContext,
+  RouteActionContext,
+  RouteGuardResult,
+  RouteLayoutRenderProps,
+  RouteErrorRenderProps,
+  RouteDefinition,
+  MatchedLayoutEntry,
+  RouteMatch,
+  NavigationTrace,
+  RouterState,
+  RouteActionResult,
+  BeforeNavigateDecision,
+  FileRouteEntry,
+} from '../../../src/valdevra/router.ts';
+
+export type {
+  StaticRenderMode,
+  StaticRouteContext,
+  StaticRouteDefinition,
+  StaticPageArtifact,
+  StaticBuildManifestRoute,
+  StaticBuildManifest,
+  StaticSiteBuildResult,
+  IsrCacheStatus,
+  IsrResolveResult,
+  IsrStats,
+  CreateIsrEngineOptions,
+} from '../../../src/valdevra/staticRender.ts';
+
 export type VwfSubsystemStatus =
   | 'PLANNED'
   | 'IN PROGRESS'
@@ -194,6 +225,63 @@ export type {
   RscServerActionDefinition,
   CreateRscHandlerOptions,
 } from '../../../src/valdevra/rsc.ts';
+
+export type {
+  ViewPrimitive,
+  ViewAccessor,
+  ViewChild,
+  ComponentRef,
+  ComponentType,
+  ValdevraElement,
+  DefineComponentOptions,
+  ComponentContextToken,
+  ForProps,
+  LazyComponentState,
+  ErrorBoundaryProps,
+  SuspenseProps,
+  SerializedIslandMeta,
+  SsrViewRenderResult,
+  DomTextLike,
+  DomElementLike,
+  DomDocumentAdapter,
+  MountStats,
+  MountedViewHandle,
+} from '../../../src/valdevra/view.ts';
+
+export type {
+  FormFileInputLike,
+  FormFileMeta,
+  FormFileValidationRule,
+  FormA11yProps,
+  FormFieldState,
+  FormAsyncValidator,
+  FormRegisterOptions,
+  RegisteredFormField,
+  FieldArrayEntry,
+  FormFieldArray,
+  FormCrossValidatorResult,
+  FormValidateResult,
+  FormSubmissionResult,
+  FormSnapshot,
+  CreateFormOptions,
+  ValdevraForm,
+} from '../../../src/valdevra/form.ts';
+
+export type {
+  CompilerTarget,
+  CompilerDiagnostic,
+  SourceMapV3,
+  SourceImportInfo,
+  SourceExportInfo,
+  SourceAnalysis,
+  CompileSourceOptions,
+  CompileSourceResult,
+  ProjectModuleInput,
+  CompiledChunkAsset,
+  ChunkManifest,
+  CompileProjectResult,
+  CompilerCache,
+} from '../../../src/valdevra/compiler.ts';
 
 export type {
   AuditCategory,

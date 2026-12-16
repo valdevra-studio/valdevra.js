@@ -30,3 +30,8 @@ export * from './graphql.ts';
 export * from './rsc.ts';
 export * from './governance.ts';
 export * from './audit.ts';
+export * from './view.ts';
+export * from './staticRender.ts';
+export * from './form.ts';
+export * from './compiler.ts';
+

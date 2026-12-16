@@ -1,17 +1,24 @@
-import { useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
   authenticateJwtOrApiKey,
+  buildHref,
   buildPreloadLinks,
+  buildStaticSite,
+  compileFileRoutes,
   compileSqlQuery,
+  compileValdevraProject,
+  compileValdevraSource,
   createApiKeyStore,
   createAwsV4PresignedUrl,
   createDataLoader,
   createDeploymentPlan,
+  createForm,
   createJwtManager,
   createMetricsRegistry,
   createMigrationRunner,
   createPipeline,
   createRepository,
+  createRouter,
   createTenantRegistry,
   createTracer,
   createValdevraApp,
@@ -19,8 +26,11 @@ import {
   defineExtensionPoint,
   defineGraphqlSchema,
   definePolicy,
+  defineRoute,
+  defineStaticRoute,
   defineTable,
   errorBoundary,
+  escapeHtml,
   executeGraphql,
   generatePluginScaffold,
   generateResourceScaffold,
@@ -31,21 +41,41 @@ import {
   rscElement,
   rscSuspense,
   defineClientReference,
+  defineComponent,
+  ErrorBoundary,
+  For,
+  h,
+  mountView,
+  provideContext,
+  renderViewToString,
   scopeArtifactKeyForTenant,
   scopeWhereByTenant,
+  Show,
+  signal,
   tenantMiddleware,
   tracingMiddleware,
+  useComponentContext,
+  createComponentContext,
   v,
   ValdevraHttpError,
   type ApiKeyPublicRecord,
+  type CompilerTarget,
+  type CompileProjectResult,
+  type CompileSourceResult,
   type DeployPlatform,
   type DeploymentPlan,
+  type FileRouteEntry,
+  type FormSnapshot,
   type GeneratedScaffoldFile,
   type LatencyHistogram,
+  type ProjectModuleInput,
+  type RouterState,
   type SqlDialect,
+  type StaticBuildManifest,
   type StreamChunkTrace,
   type TenantRecord,
   type TraceRecord,
+  type ValdevraForm,
   type VwfDiagnosticsReport,
 } from '../valdevra';
 import {
@@ -1890,4 +1920,1681 @@ export function GraphqlRscWorkbench() {
     </div>
   );
 }
+
+type NativePresetId = 'counter' | 'list' | 'boundary' | 'context';
+
+const ThemeCtx = createComponentContext<{ badge: string }>({ badge: 'emerald' }, 'ThemeCtx');
+
+const NativeBadgeCard = defineComponent<{ label: string }>(
+  (props) => {
+    const theme = useComponentContext(ThemeCtx);
+    return h(
+      'div',
+      {
+        className:
+          'rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200',
+      },
+      `${props.label} · context=${theme.badge}`
+    );
+  },
+  { name: 'NativeBadgeCard' }
+);
+
+export function NativeViewWorkbench() {
+  const [preset, setPreset] = useState<NativePresetId>('counter');
+  const [domStats, setDomStats] = useState({ nodesCreated: 0, reactiveUpdates: 0, activeDisposers: 0 });
+  const [ssrPreview, setSsrPreview] = useState('');
+  const [serverSnapshot, setServerSnapshot] = useState('');
+  const sandboxRef = useRef<HTMLDivElement | null>(null);
+
+  const loadServerNativeView = async () => {
+    try {
+      const res = await fetch('/api/valdevra/native-view?format=json', {
+        headers: { accept: 'application/json' },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setServerSnapshot(JSON.stringify(json, null, 2));
+        return;
+      }
+    } catch {
+      // Fallback below during unit SSR
+    }
+    const local = renderViewToString(
+      h('section', { 'data-engine': 'valdevra-native-view' }, h('h2', null, 'Native SSR Snapshot'))
+    );
+    setServerSnapshot(JSON.stringify({ framework: 'valdevra-native-view', reactDependency: false, ...local }, null, 2));
+  };
+
+  useEffect(() => {
+    void loadServerNativeView();
+  }, []);
+
+  useEffect(() => {
+    const host = sandboxRef.current;
+    if (!host) return;
+
+    const count = signal(1);
+    const items = signal<string[]>(['edge-router', 'signal-dom']);
+    const shouldFail = signal(false);
+
+    const buildTree = () => {
+      if (preset === 'counter') {
+        const IslandCounter = defineComponent<{ initial: number }>(
+          (props) =>
+            h(
+              'div',
+              { className: 'space-y-3' },
+              h('p', { className: 'text-sm font-semibold text-slate-900 dark:text-slate-100' }, () => `Signal Counter: ${count.get()} (O(1) TextNode mutation)`),
+              h(
+                'div',
+                { className: 'flex flex-wrap gap-2' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
+                    onClick: () => count.set((n) => n + 1),
+                  },
+                  'Increment Signal (+1)'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200',
+                    onClick: () => count.set(props.initial),
+                  },
+                  'Reset'
+                )
+              )
+            ),
+          { name: 'IslandCounter', island: true }
+        );
+        return h(IslandCounter, { initial: 1 });
+      }
+
+      if (preset === 'list') {
+        return h(
+          'div',
+          { className: 'space-y-3' },
+          h(
+            'div',
+            { className: 'flex items-center justify-between gap-2' },
+            h('span', { className: 'text-xs font-semibold text-slate-800 dark:text-slate-200' }, () => `Active Nodes: ${items.get().length}`),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
+                onClick: () => items.set((arr) => [...arr, `worker-0${arr.length + 1}`]),
+              },
+              'Add Keyed Node'
+            )
+          ),
+          h(
+            'ul',
+            { className: 'space-y-1.5 text-xs font-mono text-slate-700 dark:text-slate-300' },
+            h(For<string>, {
+              each: () => items.get(),
+              keyFn: (item) => item,
+              children: (item, idx) =>
+                h('li', { className: 'rounded border border-slate-200 px-2.5 py-1.5 dark:border-slate-800' }, `#${idx + 1} ${item}`),
+            })
+          )
+        );
+      }
+
+      if (preset === 'boundary') {
+        const RiskyWidget = defineComponent(
+          () => {
+            if (shouldFail.get()) {
+              throw new Error('Simulated native component fault');
+            }
+            return h('p', { className: 'text-xs text-emerald-700 dark:text-emerald-400' }, 'Healthy native subtree rendering normally.');
+          },
+          { name: 'RiskyWidget' }
+        );
+        return h(
+          'div',
+          { className: 'space-y-3' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200',
+              onClick: () => shouldFail.set((f) => !f),
+            },
+            'Toggle Render Error'
+          ),
+          () => {
+            shouldFail.get();
+            return h(ErrorBoundary, {
+              fallback: (err) =>
+                h(
+                  'div',
+                  { className: 'rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800' },
+                  `ErrorBoundary recovered: ${err.message}`
+                ),
+              children: h(RiskyWidget, null),
+            });
+          }
+        );
+      }
+
+      const ContextProviderDemo = defineComponent(
+        () => {
+          provideContext(ThemeCtx, { badge: 'native-edge-pro' });
+          return h(
+            'div',
+            { className: 'space-y-2' },
+            h(Show, {
+              when: true,
+              children: h(NativeBadgeCard, { label: 'Scoped Context & Show' }),
+            })
+          );
+        },
+        { name: 'ContextProviderDemo' }
+      );
+      return h(ContextProviderDemo, null);
+    };
+
+    const tree = buildTree();
+    const ssr = renderViewToString(tree);
+    setSsrPreview(ssr.html);
+
+    const handle = mountView(host as any, tree);
+    setDomStats(handle.getStats());
+
+    const timer = window.setInterval(() => {
+      setDomStats(handle.getStats());
+    }, 120);
+
+    return () => {
+      window.clearInterval(timer);
+      handle.unmount();
+    };
+  }, [preset]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div>
+          <h3 className="font-display text-lg font-bold text-slate-950 dark:text-slate-50">
+            Valdevra Native Component &amp; Independent Rendering Engine
+          </h3>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Mounts signal-driven components directly onto DOM nodes with zero React VDOM overhead, plus independent SSR HTML generation.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadServerNativeView()}
+          className="whitespace-nowrap rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+        >
+          Fetch Server SSR
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ['counter', 'Counter Island (O(1))'],
+            ['list', 'Keyed List (<For>)'],
+            ['boundary', 'ErrorBoundary Recovery'],
+            ['context', 'Context & Show'],
+          ] as Array<[NativePresetId, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setPreset(id)}
+            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${
+              preset === id
+                ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Live Native DOM Mount (mountView)
+            </span>
+            <span className="font-mono text-xs tabular-nums text-slate-500">
+              nodes={domStats.nodesCreated} · updates={domStats.reactiveUpdates}
+            </span>
+          </div>
+          <div
+            ref={sandboxRef}
+            data-native-sandbox="true"
+            className="min-h-[112px] rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950"
+          />
+          <div className="space-y-1">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Client SSR Snapshot (renderViewToString)
+            </span>
+            <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-950 p-2.5 font-mono text-xs text-emerald-300 dark:border-slate-800">
+              <code>{ssrPreview || 'Rendering...'}</code>
+            </pre>
+          </div>
+        </div>
+
+        <div className="min-w-0 space-y-1.5">
+          <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+            Live Node Server SSR (GET /api/valdevra/native-view)
+          </span>
+          <pre className="h-[268px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-800">
+            <code>{serverSnapshot || 'Fetching /api/valdevra/native-view...'}</code>
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const DEFAULT_FILE_ROUTES = [
+  'src/routes/(marketing)/_layout.ts',
+  'src/routes/(marketing)/overview.ts',
+  'src/routes/(marketing)/releases/[[version]].ts',
+  'src/routes/(auth)/_layout.ts',
+  'src/routes/(auth)/settings/[section].ts',
+  'src/routes/docs/[...slug].ts',
+  'src/routes/_error.ts',
+  'src/routes/_404.ts',
+].join('\n');
+
+interface LiveIsrResponsePayload {
+  cacheStatus: string;
+  path: string;
+  ageSeconds: number;
+  generationCount: number;
+  etag: string | null;
+  tags: string[];
+  revalidationScheduled: boolean;
+  stats: {
+    cachedPages: number;
+    hits: number;
+    staleHits: number;
+    misses: number;
+    bypasses: number;
+    revalidationsCompleted: number;
+    inFlightRevalidations: number;
+    onDemandInvalidations: number;
+  };
+  manifest: StaticBuildManifest;
+  cachedEntries: Array<{
+    path: string;
+    mode: string;
+    etag: string;
+    tags: string[];
+    generatedAt: string;
+    generationCount: number;
+    ageSeconds: number;
+    revalidateSeconds: number | null;
+    staleWhileRevalidateSeconds: number;
+    byteSize: number;
+  }>;
+  htmlPreview: string;
+}
+
+export function LayoutsSsgWorkbench() {
+  const [activeTab, setActiveTab] = useState<'routing' | 'isr'>('routing');
+  const [fileInput, setFileInput] = useState(DEFAULT_FILE_ROUTES);
+  const [compiledRoutes, setCompiledRoutes] = useState<FileRouteEntry[]>(() =>
+    compileFileRoutes(DEFAULT_FILE_ROUTES.split('\n'))
+  );
+  const [compileSource, setCompileSource] = useState<'local' | 'server'>('local');
+
+  const releaseStarsRef = useRef(12);
+  const routerRef = useRef<ReturnType<typeof createRouter> | null>(null);
+  if (!routerRef.current) {
+    routerRef.current = createRouter([
+      defineRoute({
+        path: '/(marketing)',
+        name: 'marketing-layout',
+        layout: true,
+        meta: { section: 'marketing', cacheControl: 'public, s-maxage=60' },
+        loader: async () => ({ navBrand: 'Valdevra Cloud', stars: releaseStarsRef.current }),
+        renderLayout: ({ data, childrenHtml }) =>
+          `<div data-layout="marketing" data-stars="${escapeHtml(String((data as { stars: number }).stars))}">${childrenHtml}</div>`,
+        children: [
+          defineRoute({
+            path: '/overview',
+            name: 'marketing-overview',
+            meta: { title: 'Framework Overview' },
+            loader: async () => ({ headline: 'Zero-config edge & Node runtime' }),
+            renderPage: ({ data }) =>
+              `<main><h1>${escapeHtml((data as { headline: string }).headline)}</h1></main>`,
+          }),
+          defineRoute({
+            path: '/releases/:version?',
+            name: 'marketing-releases',
+            meta: { title: 'Release Notes' },
+            actionSchema: v.object({ delta: v.number().int().min(1).max(10) }),
+            loader: async ({ params }) => ({
+              version: params.version ?? 'latest',
+              stars: releaseStarsRef.current,
+            }),
+            action: async ({ payload }) => {
+              releaseStarsRef.current += payload.delta;
+              return { updatedStars: releaseStarsRef.current };
+            },
+            renderPage: ({ data }) => {
+              const d = data as { version: string; stars: number };
+              return `<article><h1>Release ${escapeHtml(d.version)}</h1><p>Stars: ${d.stars}</p></article>`;
+            },
+          }),
+        ],
+      }),
+      defineRoute({
+        path: '/(auth)',
+        name: 'auth-layout',
+        layout: true,
+        guard: () => ({ allow: true }),
+        loader: async () => ({ workspace: 'Acme Platform' }),
+        renderLayout: ({ data, childrenHtml }) =>
+          `<section data-layout="auth" data-workspace="${escapeHtml((data as { workspace: string }).workspace)}">${childrenHtml}</section>`,
+        children: [
+          defineRoute({
+            path: '/settings/:section',
+            name: 'auth-settings',
+            meta: { title: 'Workspace Settings', auth: true },
+            paramsSchema: v.object({ section: v.string().min(2) }),
+            loader: async ({ params }) => ({ section: params.section }),
+            renderPage: ({ data }) =>
+              `<main><h1>Settings: ${escapeHtml((data as { section: string }).section)}</h1></main>`,
+          }),
+        ],
+      }),
+      defineRoute({
+        path: '/docs/*slug',
+        name: 'docs-catchall',
+        meta: { title: 'Documentation' },
+        loader: async ({ params }) => ({ slug: params.slug || 'index' }),
+        renderPage: ({ data }) =>
+          `<article><h1>Docs/${escapeHtml((data as { slug: string }).slug)}</h1></article>`,
+      }),
+      defineRoute({
+        path: '*',
+        name: 'global-404',
+        isNotFound: true,
+        meta: { title: '404 Not Found' },
+        renderPage: ({ path }) => `<main><h1>404: ${escapeHtml(path)}</h1></main>`,
+      }),
+    ]);
+  }
+
+  const [routerState, setRouterState] = useState<RouterState>(() => routerRef.current!.current.peek());
+  const [prefetchStats, setPrefetchStats] = useState(() => routerRef.current!.getPrefetchStats());
+  const [lastActionMsg, setLastActionMsg] = useState<string>('No route action submitted yet');
+
+  const [isrTargetPath, setIsrTargetPath] = useState<string>('/releases/2.4.0');
+  const [isrPayload, setIsrPayload] = useState<LiveIsrResponsePayload | null>(null);
+  const [isrBusy, setIsrBusy] = useState<boolean>(false);
+  const [isrStatusMsg, setIsrStatusMsg] = useState<string>('');
+  const [localBuildManifest, setLocalBuildManifest] = useState<StaticBuildManifest | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void routerRef.current!.navigate('/releases/2.4.0').then((state) => {
+      if (active) {
+        setRouterState(state);
+        setPrefetchStats(routerRef.current!.getPrefetchStats());
+      }
+    });
+
+    const sampleStatic = [
+      defineStaticRoute({
+        path: '/(marketing)/overview',
+        mode: 'ssg',
+        title: 'Valdevra Static Overview',
+        render: () => h('section', null, h('h1', null, 'Valdevra SSG Overview')),
+      }),
+      defineStaticRoute({
+        path: '/releases/:version?',
+        mode: 'isr',
+        revalidateSeconds: 15,
+        tags: ['releases'],
+        getStaticPaths: () => [{ version: '2.4.0' }, {}],
+        title: (_d, ctx) => `Release ${ctx.params.version ?? 'latest'}`,
+        render: (_d, ctx) => h('article', null, h('h1', null, `Release ${ctx.params.version ?? 'latest'}`)),
+      }),
+    ];
+    void buildStaticSite({ routes: sampleStatic }).then((res) => {
+      if (active) setLocalBuildManifest(res.manifest);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleCompileFiles() {
+    const files = fileInput
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (files.length === 0) return;
+    try {
+      const res = await fetch('/api/valdevra/routing/compile', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ files, rootPrefix: 'src/routes' }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { routes: FileRouteEntry[] };
+        setCompiledRoutes(json.routes);
+        setCompileSource('server');
+        return;
+      }
+    } catch {
+      // Fallback cleanly when running outside live Node dev server (e.g. SSR unit tests)
+    }
+    setCompiledRoutes(compileFileRoutes(files, 'src/routes'));
+    setCompileSource('local');
+  }
+
+  async function handleNavigate(target: string) {
+    const state = await routerRef.current!.navigate(target);
+    setRouterState(state);
+    setPrefetchStats(routerRef.current!.getPrefetchStats());
+  }
+
+  async function handlePrefetch(target: string) {
+    await routerRef.current!.prefetch(target, { ttlMs: 15000 });
+    setPrefetchStats(routerRef.current!.getPrefetchStats());
+    setLastActionMsg(`Prefetched ${target} into router loader cache`);
+  }
+
+  async function handleSubmitAction() {
+    const res = await routerRef.current!.submitAction<{ updatedStars: number }>(
+      '/releases/2.4.0',
+      { delta: 1 }
+    );
+    if (res.ok && res.revalidated) {
+      setRouterState(res.revalidated);
+      setPrefetchStats(routerRef.current!.getPrefetchStats());
+      setLastActionMsg(`Action succeeded (updatedStars=${res.data?.updatedStars}); active route revalidated`);
+    } else {
+      setLastActionMsg(res.error ?? 'Action failed');
+    }
+  }
+
+  async function fetchLiveIsr(pathToFetch: string) {
+    setIsrBusy(true);
+    setIsrStatusMsg('');
+    try {
+      const res = await fetch(`/api/valdevra/isr-demo?path=${encodeURIComponent(pathToFetch)}&format=json`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as LiveIsrResponsePayload;
+      setIsrPayload(json);
+      setIsrStatusMsg(`GET ${json.path} -> ${json.cacheStatus} (gen #${json.generationCount})`);
+    } catch (err) {
+      setIsrStatusMsg(err instanceof Error ? err.message : 'ISR request failed');
+    } finally {
+      setIsrBusy(false);
+    }
+  }
+
+  async function triggerRevalidate(immediate: boolean) {
+    setIsrBusy(true);
+    setIsrStatusMsg('');
+    try {
+      const body = isrTargetPath.startsWith('/releases')
+        ? { tag: 'releases', immediate }
+        : { path: isrTargetPath, immediate };
+      const res = await fetch('/api/valdevra/isr/revalidate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await fetchLiveIsr(isrTargetPath);
+      setIsrStatusMsg(
+        immediate
+          ? `Revalidated and rebuilt ${isrTargetPath} immediately`
+          : `Invalidated cache for ${isrTargetPath} (next request regenerates on demand)`
+      );
+    } catch (err) {
+      setIsrStatusMsg(err instanceof Error ? err.message : 'Revalidation failed');
+      setIsrBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab === 'isr' && !isrPayload && typeof window !== 'undefined') {
+      void fetchLiveIsr(isrTargetPath);
+    }
+  }, [activeTab]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div>
+          <h3 className="font-display text-lg font-bold text-slate-950 dark:text-slate-50">
+            Nested Layouts, Route Groups, Actions &amp; SSG/ISR Engine
+          </h3>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Compile file-based route conventions with transparent (group) segments, execute route mutations with loader revalidation, and inspect live Node.js SSG/ISR caching.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('routing')}
+            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold ${
+              activeTab === 'routing'
+                ? 'bg-blue-700 text-white'
+                : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+            }`}
+          >
+            Layouts, Groups &amp; Actions
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('isr')}
+            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold ${
+              activeTab === 'isr'
+                ? 'bg-blue-700 text-white'
+                : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+            }`}
+          >
+            SSG Build &amp; Live ISR Cache
+          </button>
+        </div>
+      </div>
+
+      {activeTab === 'routing' ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="vwf-file-routes" className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  File-Based Routes Source ({compileSource === 'server' ? 'Node Compiled' : 'Local Compiler'})
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleCompileFiles()}
+                  className="whitespace-nowrap rounded-md bg-blue-700 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  Compile File Routes
+                </button>
+              </div>
+              <textarea
+                id="vwf-file-routes"
+                value={fileInput}
+                onChange={(e) => setFileInput(e.target.value)}
+                rows={8}
+                className="w-full rounded-md border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-blue-600 focus:outline-none dark:border-slate-800"
+              />
+
+              <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                      <th className="px-3 py-2 whitespace-nowrap">Public Path</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Groups</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Kind</th>
+                      <th className="px-3 py-2 text-right whitespace-nowrap">Score</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {compiledRoutes.map((entry) => (
+                      <tr key={entry.file}>
+                        <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">
+                          {entry.publicPattern}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">
+                          {entry.groups.length > 0 ? entry.groups.join(', ') : '-'}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap dark:text-slate-400">
+                          {entry.isLayout
+                            ? 'layout'
+                            : entry.isErrorBoundary
+                              ? 'error'
+                              : entry.isNotFound
+                                ? 'not-found'
+                                : 'page'}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {entry.score}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-4 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Interactive Nested Layout, Prefetch &amp; Action Runner
+                </span>
+                <span className="font-mono text-xs tabular-nums text-slate-500">
+                  cache={prefetchStats.cachedEntries} · hits={prefetchStats.hits}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[
+                  '/overview',
+                  '/releases',
+                  buildHref('/releases/:version?', { version: '2.4.0' }),
+                  '/settings/security',
+                  '/docs/guides/isr',
+                  '/unknown-route',
+                ].map((target) => (
+                  <button
+                    key={target}
+                    type="button"
+                    onClick={() => void handleNavigate(target)}
+                    className={`whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-xs ${
+                      routerState.path === target
+                        ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                        : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {target}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handlePrefetch('/overview')}
+                  className="whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Prefetch /overview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSubmitAction()}
+                  className="whitespace-nowrap rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950"
+                >
+                  Submit Route Action (+1 Star)
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-600 dark:text-slate-400">{lastActionMsg}</p>
+
+              <div className="grid grid-cols-2 divide-x divide-slate-200 rounded-md border border-slate-200 bg-slate-50 text-xs dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950">
+                <div className="p-3">
+                  <p className="text-slate-500">Matched Status &amp; Groups</p>
+                  <p className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {routerState.status} · {(routerState.groups ?? []).join('/') || 'root'}
+                  </p>
+                </div>
+                <div className="p-3">
+                  <p className="text-slate-500">Nested Layouts Active</p>
+                  <p className="mt-1 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {(routerState.layouts ?? []).map((l) => l.name ?? l.path).join(' -> ') || 'none'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Composed Nested Layout HTML Output
+                </span>
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-emerald-300 dark:border-slate-800">
+                  <code>{routerState.renderedHtml ?? JSON.stringify(routerState.data, null, 2)}</code>
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex flex-wrap items-center gap-2">
+              {['/overview', '/releases/2.4.0', '/releases/canary', '/releases'].map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => {
+                    setIsrTargetPath(p);
+                    void fetchLiveIsr(p);
+                  }}
+                  className={`whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-xs ${
+                    isrTargetPath === p
+                      ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isrBusy}
+                onClick={() => void fetchLiveIsr(isrTargetPath)}
+                className="whitespace-nowrap rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                Request Live Route
+              </button>
+              <button
+                type="button"
+                disabled={isrBusy}
+                onClick={() => void triggerRevalidate(true)}
+                className="whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                On-Demand Revalidate
+              </button>
+            </div>
+          </div>
+
+          {isrStatusMsg && (
+            <p className="font-mono text-xs text-blue-700 dark:text-blue-400">{isrStatusMsg}</p>
+          )}
+
+          {isrPayload && (
+            <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+              <div className="p-4">
+                <p className="text-xs text-slate-500">X-Valdevra-Cache</p>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-950 dark:text-slate-50">
+                  {isrPayload.cacheStatus}
+                </p>
+              </div>
+              <div className="p-4">
+                <p className="text-xs text-slate-500">Generation Count</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                  #{isrPayload.generationCount}
+                </p>
+              </div>
+              <div className="p-4">
+                <p className="text-xs text-slate-500">Cache Hits / Misses</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                  {isrPayload.stats.hits} / {isrPayload.stats.misses}
+                </p>
+              </div>
+              <div className="p-4">
+                <p className="text-xs text-slate-500">Revalidations</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                  {isrPayload.stats.onDemandInvalidations}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Static Build Manifest ({(isrPayload?.manifest ?? localBuildManifest)?.totalPages ?? 0} prerendered pages)
+              </span>
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                      <th className="px-3 py-2 whitespace-nowrap">Path</th>
+                      <th className="px-3 py-2 whitespace-nowrap">Mode</th>
+                      <th className="px-3 py-2 whitespace-nowrap">ETag</th>
+                      <th className="px-3 py-2 text-right whitespace-nowrap">Bytes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {(isrPayload?.manifest.routes ?? localBuildManifest?.routes ?? []).map((r) => (
+                      <tr key={r.path}>
+                        <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">{r.path}</td>
+                        <td className="px-3 py-2 font-mono uppercase text-slate-600 dark:text-slate-400">{r.mode}</td>
+                        <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">{r.etag}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                          {r.byteSize} B
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Live Node Server Rendered Document ({isrPayload?.path ?? isrTargetPath})
+              </span>
+              <pre className="h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-800">
+                <code>{isrPayload?.htmlPreview ?? 'Click "Request Live Route" to inspect live Node.js ISR HTML...'}</code>
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface OnboardingMember {
+  email: string;
+  role: 'owner' | 'developer' | 'viewer';
+}
+
+interface OnboardingFormValues extends Record<string, unknown> {
+  workspaceName: string;
+  ownerEmail: string;
+  target: 'edge' | 'node' | 'static';
+  replicas: number;
+  team: OnboardingMember[];
+}
+
+const ONBOARDING_CLIENT_SCHEMA = v.object({
+  workspaceName: v.string().trim().min(3).max(48),
+  ownerEmail: v.string().trim().email(),
+  target: v.enum(['edge', 'node', 'static']),
+  replicas: v.number().int().min(1).max(32),
+});
+
+const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
+  {
+    file: 'src/main.ts',
+    source: `import { WorkspaceView } from './View';\nexport const ttlMs = 1000 * 60;\nexport function boot() {\n  if (import.meta.env.SSR) {\n    return 'ssr-mode';\n  }\n  return [WorkspaceView, () => import('./ChartIsland')];\n}`,
+  },
+  {
+    file: 'src/View.tsx',
+    source: `import { h, signal } from '@valdevra/core';\nconst status = signal('Nominal');\nexport function WorkspaceView() {\n  return <vwf-template><section className="panel"><h2>Valdevra Workspace</h2><span>{status()}</span></section></vwf-template>;\n}`,
+  },
+  {
+    file: 'src/actions.ts',
+    source: `'use server';\nimport fs from 'node:fs';\nexport async function saveWorkspace(input: { id: string }) {\n  return { saved: true, pid: process.pid, id: input.id, hasFs: Boolean(fs) };\n}`,
+  },
+  {
+    file: 'src/ChartIsland.tsx',
+    source: `import { defineComponent, h } from '@valdevra/core';\nexport const ChartIsland = defineComponent(() => h('div', { className: 'chart' }, 'Edge Latency Histogram'), { name: 'ChartIsland', island: true });`,
+  },
+  {
+    file: 'src/unusedHelper.ts',
+    source: `export const deadHelperValue = 21 * 2;\nexport function deadFunction() { return 'unreachable'; }`,
+  },
+];
+
+export function FormsCompilerWorkbench() {
+  const [activeTab, setActiveTab] = useState<'forms' | 'compiler'>('forms');
+
+  const formRef = useRef<ValdevraForm<OnboardingFormValues, Record<string, unknown>> | null>(null);
+  if (!formRef.current) {
+    formRef.current = createForm<OnboardingFormValues, Record<string, unknown>>({
+      id: 'onboarding-studio',
+      action: '/api/valdevra/forms/submit',
+      method: 'POST',
+      schema: ONBOARDING_CLIENT_SCHEMA,
+      initialValues: {
+        workspaceName: 'acme-edge',
+        ownerEmail: 'ops@valdevra.dev',
+        target: 'edge',
+        replicas: 2,
+        team: [
+          { email: 'lead@valdevra.dev', role: 'owner' },
+          { email: 'sre@valdevra.dev', role: 'developer' },
+        ],
+      },
+      validate: (values) => {
+        const errs: Record<string, string | undefined> = {};
+        if (values.target === 'static' && Number(values.replicas) > 2) {
+          errs.replicas = 'Static CDN deployments allow at most 2 edge PoP replicas.';
+        }
+        if (Array.isArray(values.team)) {
+          values.team.forEach((m, idx) => {
+            if (!m?.email || !String(m.email).includes('@')) {
+              errs[`team.${idx}.email`] = 'Valid member email required.';
+            }
+          });
+        }
+        return errs;
+      },
+      asyncValidators: {
+        workspaceName: {
+          debounceMs: 90,
+          validate: async (value, _vals, signalObj) => {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            if (signalObj.aborted) return null;
+            const slug = String(value ?? '').trim().toLowerCase();
+            if (slug === 'taken-org' || slug === 'admin' || slug === 'root') {
+              return `Workspace slug "${slug}" is unavailable.`;
+            }
+            return null;
+          },
+        },
+      },
+      onSubmit: async (values, ctx) => {
+        const attachments = ctx.files.attachments ?? [];
+        const res = await fetch('/api/valdevra/forms/submit', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            ...values,
+            attachments,
+          }),
+        });
+        const json = (await res.json()) as {
+          ok: boolean;
+          fieldErrors?: Record<string, string>;
+          formError?: string;
+          submissionId?: string;
+          receipt?: unknown;
+        };
+        if (!res.ok || !json.ok) {
+          if (json.fieldErrors) {
+            for (const [field, msg] of Object.entries(json.fieldErrors)) {
+              if (msg) ctx.setError(field, msg);
+            }
+          }
+          if (json.formError) ctx.setFormError(json.formError);
+          throw new Error(json.formError ?? 'Server form rejection');
+        }
+        return json;
+      },
+    });
+  }
+
+  const form = formRef.current;
+  const [formSnap, setFormSnap] = useState<FormSnapshot<OnboardingFormValues, Record<string, unknown>>>(() =>
+    form.snapshot()
+  );
+  const [serverReceipt, setServerReceipt] = useState<string>('Not submitted to Node server yet.');
+
+  useEffect(() => {
+    const unsub = form.subscribe((snap) => setFormSnap(snap));
+    return () => {
+      unsub();
+    };
+  }, [form]);
+
+  const workspaceField = form.register('workspaceName', { required: true });
+  const ownerEmailField = form.register('ownerEmail', { required: true });
+  const targetField = form.register('target');
+  const replicasField = form.register('replicas', {
+    transform: (raw) => (raw === '' ? 0 : Number(raw)),
+  });
+  const attachmentsField = form.register('attachments', {
+    fileRules: {
+      accept: ['image/*', '.json', '.txt', '.md'],
+      maxBytesPerFile: 512 * 1024,
+      maxTotalBytes: 2 * 1024 * 1024,
+      maxFiles: 5,
+    },
+  });
+  const teamArray = form.fieldArray<OnboardingMember>('team');
+  const teamEntries = formSnap.values.team ?? [];
+  const attachedFiles = formSnap.files.attachments ?? [];
+
+  async function handleFormSubmit(e: FormEvent) {
+    e.preventDefault();
+    const res = await form.handleSubmit();
+    if (res.ok) {
+      const result = form.submitResult.get() as { submissionId?: string } | null;
+      setServerReceipt(`Accepted by Node server (${result?.submissionId ?? 'ok'})`);
+    } else {
+      setServerReceipt(form.formError.get() ?? 'Validation blocked submission — inspect field errors.');
+    }
+  }
+
+  const [compilerTarget, setCompilerTarget] = useState<CompilerTarget>('client');
+  const [minifyOutput, setMinifyOutput] = useState(false);
+  const [modules, setModules] = useState<ProjectModuleInput[]>(INITIAL_COMPILER_MODULES);
+  const [selectedFile, setSelectedFile] = useState<string>('src/View.tsx');
+  const [sourceCompileResult, setSourceCompileResult] = useState<CompileSourceResult>(() =>
+    compileValdevraSource({
+      file: INITIAL_COMPILER_MODULES[1].file,
+      source: INITIAL_COMPILER_MODULES[1].source,
+      target: 'client',
+      minify: false,
+    })
+  );
+  const [projectCompileResult, setProjectCompileResult] = useState<CompileProjectResult>(() =>
+    compileValdevraProject({
+      entry: 'src/main.ts',
+      modules: INITIAL_COMPILER_MODULES,
+      target: 'client',
+      minify: false,
+    })
+  );
+  const [compileSourceOrigin, setCompileSourceOrigin] = useState<'local' | 'server'>('local');
+  const [compiling, setCompiling] = useState(false);
+
+  const activeModule = modules.find((m) => m.file === selectedFile) ?? modules[0];
+
+  function updateActiveModuleSource(nextSrc: string) {
+    setModules((prev) =>
+      prev.map((m) => (m.file === activeModule.file ? { ...m, source: nextSrc } : m))
+    );
+  }
+
+  async function runCompilerPipeline(nextTarget = compilerTarget, nextMinify = minifyOutput) {
+    setCompiling(true);
+    const localSingle = compileValdevraSource({
+      file: activeModule.file,
+      source: activeModule.source,
+      target: nextTarget,
+      minify: nextMinify,
+    });
+    setSourceCompileResult(localSingle);
+
+    try {
+      const res = await fetch('/api/valdevra/compiler/compile', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'project',
+          entry: 'src/main.ts',
+          modules,
+          target: nextTarget,
+          minify: nextMinify,
+          sourceMaps: true,
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          ok: boolean;
+          manifest: CompileProjectResult['manifest'];
+          assets: CompileProjectResult['assets'];
+          cacheStats: CompileProjectResult['cacheStats'];
+          durationMs: number;
+        };
+        if (json.ok && json.manifest) {
+          setProjectCompileResult({
+            manifest: json.manifest,
+            assets: json.assets,
+            cacheStats: json.cacheStats,
+            durationMs: json.durationMs,
+          });
+          setCompileSourceOrigin('server');
+          setCompiling(false);
+          return;
+        }
+      }
+    } catch {
+      // Fall back locally in non-server environments (e.g., SSR unit tests)
+    }
+
+    setProjectCompileResult(
+      compileValdevraProject({
+        entry: 'src/main.ts',
+        modules,
+        target: nextTarget,
+        minify: nextMinify,
+      })
+    );
+    setCompileSourceOrigin('local');
+    setCompiling(false);
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div>
+          <h3 className="font-display text-lg font-bold text-slate-950 dark:text-slate-50">
+            Reactive Form Engine &amp; Standalone Compiler
+          </h3>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Signal-backed forms with async AbortController validation, field arrays, and native template/server-strip compilation.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('forms')}
+            className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-semibold ${
+              activeTab === 'forms'
+                ? 'bg-blue-700 text-white'
+                : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+            }`}
+          >
+            Reactive Forms Engine
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('compiler')}
+            className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-semibold ${
+              activeTab === 'compiler'
+                ? 'bg-blue-700 text-white'
+                : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+            }`}
+          >
+            Compiler &amp; Bundle Pipeline
+          </button>
+        </div>
+      </div>
+
+      {activeTab === 'forms' ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Validation Status</p>
+              <p
+                className={`mt-1 font-mono text-base font-bold ${
+                  formSnap.isValid
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-700 dark:text-red-400'
+                }`}
+              >
+                {formSnap.isValidating ? 'VALIDATING' : formSnap.isValid ? 'VALID' : 'INVALID'}
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Dirty State</p>
+              <p className="mt-1 font-mono text-base font-bold text-slate-950 dark:text-slate-50">
+                {formSnap.isDirty ? 'MODIFIED' : 'PRISTINE'}
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Collaborators</p>
+              <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                {teamEntries.length} members
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Submit Count</p>
+              <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                #{formSnap.submitCount}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <form
+              onSubmit={(e) => void handleFormSubmit(e)}
+              action={form.formProps.action}
+              method={form.formProps.method}
+              className="space-y-4 rounded-lg border border-slate-200 p-4 lg:col-span-7 dark:border-slate-800"
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={workspaceField.id}
+                      className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      Workspace Slug (async check)
+                    </label>
+                    {workspaceField.isValidating() && (
+                      <span className="font-mono text-xs text-blue-700 dark:text-blue-400">
+                        Checking...
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    {...workspaceField.getA11yProps()}
+                    type="text"
+                    value={String(formSnap.values.workspaceName ?? '')}
+                    onChange={(e) => workspaceField.onInput(e)}
+                    onBlur={() => workspaceField.onBlur()}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  {formSnap.fieldErrors.workspaceName && (
+                    <p
+                      id={workspaceField.errorId}
+                      role="alert"
+                      className="mt-1 text-xs text-red-600 dark:text-red-400"
+                    >
+                      {formSnap.fieldErrors.workspaceName}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={ownerEmailField.id}
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Owner Email
+                  </label>
+                  <input
+                    {...ownerEmailField.getA11yProps()}
+                    type="email"
+                    value={String(formSnap.values.ownerEmail ?? '')}
+                    onChange={(e) => ownerEmailField.onInput(e)}
+                    onBlur={() => ownerEmailField.onBlur()}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  {formSnap.fieldErrors.ownerEmail && (
+                    <p
+                      id={ownerEmailField.errorId}
+                      role="alert"
+                      className="mt-1 text-xs text-red-600 dark:text-red-400"
+                    >
+                      {formSnap.fieldErrors.ownerEmail}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={targetField.id}
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Runtime Target
+                  </label>
+                  <select
+                    {...targetField.getA11yProps()}
+                    value={formSnap.values.target}
+                    onChange={(e) => targetField.onChange(e)}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    <option value="edge">edge</option>
+                    <option value="node">node</option>
+                    <option value="static">static (max 2 replicas)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={replicasField.id}
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    PoP Replicas
+                  </label>
+                  <input
+                    {...replicasField.getA11yProps()}
+                    type="number"
+                    min={1}
+                    max={32}
+                    value={Number(formSnap.values.replicas ?? 1)}
+                    onChange={(e) => replicasField.onInput(e)}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  {formSnap.fieldErrors.replicas && (
+                    <p
+                      id={replicasField.errorId}
+                      role="alert"
+                      className="mt-1 text-xs text-red-600 dark:text-red-400"
+                    >
+                      {formSnap.fieldErrors.replicas}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Field Array: Collaborators ({teamEntries.length})
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        teamArray.append({
+                          email: `member${teamEntries.length + 1}@valdevra.dev`,
+                          role: 'developer',
+                        })
+                      }
+                      className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Append Member
+                    </button>
+                    <button
+                      type="button"
+                      disabled={teamEntries.length < 2}
+                      onClick={() => teamArray.swap(0, 1)}
+                      className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Swap 0 &lt;-&gt; 1
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {teamArray.fields.get().map((item) => {
+                    const emailPath = `team.${item.index}.email`;
+                    const errMsg = formSnap.fieldErrors[emailPath];
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950"
+                      >
+                        <span className="font-mono text-xs tabular-nums text-slate-500">
+                          #{item.index}
+                        </span>
+                        <input
+                          type="email"
+                          aria-label={`Collaborator ${item.index + 1} email`}
+                          value={item.value.email}
+                          onChange={(e) => form.setValue(emailPath, e.target.value)}
+                          className="min-w-[180px] flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <select
+                          aria-label={`Collaborator ${item.index + 1} role`}
+                          value={item.value.role}
+                          onChange={(e) => form.setValue(`team.${item.index}.role`, e.target.value)}
+                          className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        >
+                          <option value="owner">owner</option>
+                          <option value="developer">developer</option>
+                          <option value="viewer">viewer</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => teamArray.remove(item.index)}
+                          className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-slate-700 dark:text-red-400"
+                        >
+                          Remove
+                        </button>
+                        {errMsg && (
+                          <p className="w-full text-xs text-red-600 dark:text-red-400">{errMsg}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor={attachmentsField.id}
+                    className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    File Metadata Validation (image/*, .json, max 512 KB)
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        form.setFiles('attachments', [
+                          { name: 'architecture-diagram.png', size: 24576, type: 'image/png' },
+                        ])
+                      }
+                      className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Attach Valid PNG
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        form.setFiles('attachments', [
+                          {
+                            name: 'payload-overflow.exe',
+                            size: 920 * 1024,
+                            type: 'application/x-msdownload',
+                          },
+                        ])
+                      }
+                      className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Test Oversized EXE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => form.setFiles('attachments', [])}
+                      className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Clear Files
+                    </button>
+                  </div>
+                </div>
+                <input
+                  id={attachmentsField.id}
+                  name={attachmentsField.name}
+                  type="file"
+                  multiple
+                  onChange={(e) => attachmentsField.onFileChange(e)}
+                  className="block w-full text-xs text-slate-600 dark:text-slate-400"
+                />
+                {attachedFiles.length > 0 && (
+                  <p className="font-mono text-xs text-slate-600 dark:text-slate-400">
+                    {attachedFiles
+                      .map((f) => `${f.name} (${Math.round(f.size / 1024)} KB)`)
+                      .join(', ')}
+                  </p>
+                )}
+                {formSnap.fieldErrors.attachments && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                    {formSnap.fieldErrors.attachments}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <button
+                  type="submit"
+                  disabled={formSnap.isSubmitting}
+                  className="whitespace-nowrap shrink-0 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                >
+                  {formSnap.isSubmitting ? 'Submitting...' : 'Submit to Node Server'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void form.validateAll()}
+                  className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Validate All Fields
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    form.reset();
+                    setServerReceipt('Form reset to initial baseline.');
+                  }}
+                  className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Reset Form
+                </button>
+              </div>
+              <p className="font-mono text-xs text-blue-700 dark:text-blue-400">{serverReceipt}</p>
+            </form>
+
+            <div className="space-y-3 lg:col-span-5">
+              <div className="rounded-lg border border-slate-200 bg-slate-950 p-3 dark:border-slate-800">
+                <p className="mb-2 text-xs font-semibold text-slate-300">
+                  Live Reactive Form Snapshot &amp; ARIA Map
+                </p>
+                <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-emerald-300">
+                  <code>
+                    {JSON.stringify(
+                      {
+                        isValid: formSnap.isValid,
+                        isDirty: formSnap.isDirty,
+                        isValidating: formSnap.isValidating,
+                        fieldErrors: formSnap.fieldErrors,
+                        a11yWorkspace: workspaceField.getA11yProps(),
+                        values: formSnap.values,
+                        submitResult: formSnap.submitResult,
+                      },
+                      null,
+                      2
+                    )}
+                  </code>
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex flex-wrap items-center gap-2">
+              {(['client', 'server', 'edge'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => {
+                    setCompilerTarget(t);
+                    void runCompilerPipeline(t, minifyOutput);
+                  }}
+                  className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 font-mono text-xs uppercase ${
+                    compilerTarget === t
+                      ? 'bg-blue-700 text-white'
+                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !minifyOutput;
+                  setMinifyOutput(next);
+                  void runCompilerPipeline(compilerTarget, next);
+                }}
+                className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 font-mono text-xs ${
+                  minifyOutput
+                    ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                Minify: {minifyOutput ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={compiling}
+              onClick={() => void runCompilerPipeline()}
+              className="whitespace-nowrap shrink-0 rounded-md bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+            >
+              {compiling ? 'Compiling...' : 'Compile & Build Manifest'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Templates Compiled</p>
+              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                {sourceCompileResult.transforms.templatesCompiled}
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Static h() Hoists</p>
+              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                {sourceCompileResult.transforms.hoistedNodes}
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Server Strips ({compilerTarget})</p>
+              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                {sourceCompileResult.transforms.strippedServerBlocks}
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Project DCE Savings</p>
+              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {projectCompileResult.manifest.dceReport.savingsPct}%
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Project Modules ({modules.length})
+                </span>
+                <span className="font-mono text-xs text-slate-500">
+                  Pipeline: {compileSourceOrigin === 'server' ? 'Node Server' : 'Core Browser'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {modules.map((m) => (
+                  <button
+                    key={m.file}
+                    type="button"
+                    onClick={() => {
+                      setSelectedFile(m.file);
+                      setSourceCompileResult(
+                        compileValdevraSource({
+                          file: m.file,
+                          source: m.source,
+                          target: compilerTarget,
+                          minify: minifyOutput,
+                        })
+                      );
+                    }}
+                    className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 font-mono text-xs ${
+                      activeModule.file === m.file
+                        ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                        : 'border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {m.file}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                aria-label="Active compiler module source"
+                value={activeModule.source}
+                onChange={(e) => updateActiveModuleSource(e.target.value)}
+                rows={9}
+                className="w-full rounded-md border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-blue-600 focus:outline-none dark:border-slate-800"
+              />
+              <p className="font-mono text-xs text-slate-500">
+                VLQ SourceMap v3 mappings ({sourceCompileResult.sourceMap?.mappings.length ?? 0} chars):{' '}
+                {sourceCompileResult.sourceMap?.mappings || '(disabled)'}
+              </p>
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  Compiled ESM Output ({activeModule.file})
+                </span>
+                <span className="font-mono text-xs tabular-nums text-slate-500">
+                  {sourceCompileResult.metrics.compiledBytes} B / gzip ~
+                  {sourceCompileResult.metrics.gzipEstimateBytes} B
+                </span>
+              </div>
+              <pre className="h-56 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-emerald-300 dark:border-slate-800">
+                <code>{sourceCompileResult.code}</code>
+              </pre>
+              <div className="text-xs text-slate-600 dark:text-slate-400">
+                Eliminated Dead Modules:{' '}
+                <code className="font-mono">
+                  {projectCompileResult.manifest.dceReport.eliminatedModules.join(', ') || 'none'}
+                </code>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                  <th className="px-3 py-2 whitespace-nowrap">Chunk File</th>
+                  <th className="px-3 py-2 whitespace-nowrap">Kind</th>
+                  <th className="px-3 py-2 whitespace-nowrap">Modules</th>
+                  <th className="px-3 py-2 text-right whitespace-nowrap">Compiled</th>
+                  <th className="px-3 py-2 text-right whitespace-nowrap">Gzip Est.</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {projectCompileResult.manifest.chunks.map((chk) => (
+                  <tr key={chk.fileName}>
+                    <td className="px-3 py-2 font-mono text-slate-900 dark:text-slate-100">
+                      {chk.fileName}
+                    </td>
+                    <td className="px-3 py-2 font-mono uppercase text-slate-600 dark:text-slate-400">
+                      {chk.kind}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">
+                      {chk.modules.join(', ')}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {chk.compiledBytes} B
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {chk.gzipEstimateBytes} B
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 

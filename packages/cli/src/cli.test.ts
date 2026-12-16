@@ -299,7 +299,90 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.equal(genRscCode, 0);
     assert.ok(fs.existsSync(path.join(projectDir, 'src/rsc/cluster-panel.rsc.ts')));
     assert.ok(fs.existsSync(path.join(projectDir, 'src/tests/cluster-panel.rsc.test.ts')));
+
+    // Phase 13 Native View Component generator
+    const genViewCode = await runValdevraCli(
+      ['generate', 'view', 'status-banner', '--out', projectDir],
+      { cwd: tmpRoot, log: (l) => logs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(genViewCode, 0);
+    const viewFile = path.join(projectDir, 'src/views/status-banner.view.ts');
+    const viewTestFile = path.join(projectDir, 'src/tests/status-banner.view.test.ts');
+    assert.ok(fs.existsSync(viewFile));
+    assert.ok(fs.existsSync(viewTestFile));
+    const viewSrcText = fs.readFileSync(viewFile, 'utf8');
+    assert.ok(viewSrcText.includes('defineComponent'));
+    assert.ok(viewSrcText.includes('renderViewToString'));
+
+    // Phase 14 Layout, Action, Group & ISR route scaffolds
+    const genIsrRouteCode = await runValdevraCli(
+      ['generate', 'route', 'pricing', '--isr', '--revalidate', '30', '--group', 'marketing', '--out', projectDir],
+      { cwd: tmpRoot, log: (l) => logs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(genIsrRouteCode, 0);
+    const isrRouteFile = path.join(projectDir, 'src/routes/(marketing)/pricing.static.ts');
+    assert.ok(fs.existsSync(isrRouteFile));
+    const isrRouteSrc = fs.readFileSync(isrRouteFile, 'utf8');
+    assert.ok(isrRouteSrc.includes('defineStaticRoute'));
+    assert.ok(isrRouteSrc.includes("mode: 'isr'"));
+    assert.ok(isrRouteSrc.includes('revalidateSeconds: 30'));
+
+    const genLayoutRouteCode = await runValdevraCli(
+      ['generate', 'route', 'account', '--layout', '--action', '--group', 'auth', '--path', '/account/[[tab]]', '--out', projectDir],
+      { cwd: tmpRoot, log: (l) => logs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(genLayoutRouteCode, 0);
+    const layoutRouteFile = path.join(projectDir, 'src/routes/(auth)/account.ts');
+    assert.ok(fs.existsSync(layoutRouteFile));
+    const layoutRouteSrc = fs.readFileSync(layoutRouteFile, 'utf8');
+    assert.ok(layoutRouteSrc.includes('layout: true'));
+    assert.ok(layoutRouteSrc.includes('renderLayout'));
+    assert.ok(layoutRouteSrc.includes('action:'));
+
+    const inspectPhase14Logs: string[] = [];
+    const inspectP14Code = await runValdevraCli(['inspect', 'routes', projectDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => inspectPhase14Logs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(inspectP14Code, 0);
+    const parsedP14Routes = JSON.parse(inspectPhase14Logs.join('\n')) as {
+      routes: Array<{ file: string; path: string; type: string }>;
+    };
+    assert.ok(parsedP14Routes.routes.some((r) => r.file.includes('(marketing)/pricing') && r.path === '/pricing'));
+
+    // Phase 15 Reactive Form Generator & Standalone Compiler Build
+    const genFormCode = await runValdevraCli(
+      ['generate', 'form', 'deployment-onboarding', '--fields', 'appName:string,replicas:number', '--action', '/api/deploy', '--out', projectDir],
+      { cwd: tmpRoot, log: (l) => logs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(genFormCode, 0);
+    const formFile = path.join(projectDir, 'src/forms/deployment-onboarding.form.ts');
+    const formTestFile = path.join(projectDir, 'src/tests/deployment-onboarding.form.test.ts');
+    assert.ok(fs.existsSync(formFile));
+    assert.ok(fs.existsSync(formTestFile));
+    const formSrc = fs.readFileSync(formFile, 'utf8');
+    assert.ok(formSrc.includes('createForm'));
+    assert.ok(formSrc.includes('/api/deploy'));
+
+    const buildLogs: string[] = [];
+    const buildCode = await runValdevraCli(
+      ['build', projectDir, '--target', 'client', '--compile-only', '--json'],
+      { cwd: tmpRoot, log: (l) => buildLogs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(buildCode, 0);
+    const buildOut = JSON.parse(buildLogs.join('\n')) as {
+      manifest: { version: number; target: string; chunks: Array<{ fileName: string; hasSourceMap: boolean }> };
+      writtenBuildFiles: string[];
+    };
+    assert.equal(buildOut.manifest.version, 1);
+    assert.equal(buildOut.manifest.target, 'client');
+    assert.ok(buildOut.manifest.chunks.length >= 1);
+    assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist/manifest.json')));
+    assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist', buildOut.manifest.chunks[0].fileName)));
+    assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist', `${buildOut.manifest.chunks[0].fileName}.map`)));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+

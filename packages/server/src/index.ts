@@ -17,3 +17,23 @@ export * from '../../../src/valdevra/tenancy.ts';
 export * from '../../../src/valdevra/deployers.ts';
 export * from '../../../src/valdevra/graphql.ts';
 export * from '../../../src/valdevra/rsc.ts';
+export * from '../../../src/valdevra/staticRender.ts';
+export * from '../../../src/valdevra/form.ts';
+export * from '../../../src/valdevra/compiler.ts';
+export {
+  h,
+  Fragment,
+  defineComponent,
+  Show,
+  For,
+  Dynamic,
+  ErrorBoundary,
+  Suspense,
+  lazyComponent,
+  createComponentContext,
+  provideContext,
+  useComponentContext,
+  renderViewToString,
+  renderViewToStream,
+  renderValdevraPage,
+} from '../../../src/valdevra/view.ts';

@@ -10,6 +10,7 @@ import {
   generateApiScaffold,
   generateComponentScaffold,
   generateEvalScaffold,
+  generateFormScaffold,
   generateGraphqlScaffold,
   generateMcpServerScaffold,
   generateMiddlewareScaffold,
@@ -18,11 +19,14 @@ import {
   generateRouteScaffold,
   generateRscScaffold,
   generateSchemaScaffold,
+  generateViewScaffold,
   generateWorkflowScaffold,
   type ScaffoldFieldSpec,
 } from './codegen.ts';
+import { compileValdevraProject, type CompilerTarget } from './compiler.ts';
 import { defineConfig, generateProjectFiles, type RoutingMode, type RuntimeTarget } from './config.ts';
 import { createDeploymentPlan, type DeployPlatform } from './deployers.ts';
+import { compileFileRoutes } from './router.ts';
 import { VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
 
 export interface ValdevraCliIO {
@@ -49,7 +53,13 @@ Commands:
     --auth                    Require Bearer auth on generated endpoints
     --out <dir>
 
-  generate route <name>       Generate typed route module & loader test
+  generate route <name>       Generate typed route or ISR static module & test
+    --path <url>              Route pattern (supports :param, :opt?, (group))
+    --layout                  Include layout flag & render wrapper
+    --action                  Include typed route action handler
+    --isr                     Generate defineStaticRoute() ISR route & test
+    --revalidate <seconds>    ISR freshness window in seconds (default: 60)
+    --group <name>            Optional route group folder (e.g. marketing)
   generate component <name>   Generate React island component & render test
   generate api <name>         Generate typed REST endpoint & test
   generate schema <name>      Generate strict v.object schema & test
@@ -79,6 +89,12 @@ Commands:
     --out <dir>
   generate rsc <name>         Generate React Server Component Flight handler & test
     --out <dir>
+  generate view <name>        Generate zero-React native Valdevra view component & test
+    --out <dir>
+  generate form <name>        Generate createForm() reactive form module & test
+    --fields <name:type,...>
+    --action <url>
+    --out <dir>
 
   dev [dir]                   Start development runtime (--port <n>, --dry-run)
   start [dir]                 Start production runtime (--port <n>, --dry-run)
@@ -89,7 +105,12 @@ Commands:
   test [dir]                  Execute native node --test suite in project directory
   typecheck [dir]             Execute strict TypeScript check (tsc --noEmit) in project directory
   lint [dir]                  Validate TypeScript contracts across project directory
-  build [dir]                 Build production bundle (Vite when present) and verify strict types
+  build [dir]                 Compile Valdevra chunks/manifest + Vite/TypeScript build
+    --target <client|server|edge>
+    --minify
+    --compile-only            Emit .valdevra/dist manifest & chunks without external bundler
+    --out <dir>
+    --json
   inspect [kind] [dir]        Inspect routes, modules, plugins, capabilities, ai & config
     kind: routes | modules | plugins | capabilities | ai | config | all (default: all)
     --json                    Output machine-readable JSON inspection snapshot
@@ -213,7 +234,7 @@ export interface ValdevraInspectReport {
   scannedFiles: number;
 }
 
-const INSPECT_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.tmp-dts', '.tmp-pack', '.playwright-cli']);
+const INSPECT_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.tmp-dts', '.tmp-pack', '.playwright-cli', '.valdevra']);
 
 function collectProjectSourceFiles(rootDir: string): string[] {
   const results: string[] = [];
@@ -384,17 +405,14 @@ export function inspectValdevraProject(
 
     // 4. File-based routes under src/routes/
     if (relFile.startsWith('src/routes/') && !relFile.endsWith('.d.ts')) {
-      const inferredPath =
-        '/' +
-        relFile
-          .replace(/^src\/routes\//, '')
-          .replace(/\.(ts|tsx|js|mjs)$/, '')
-          .replace(/(^|\/)index$/, '');
-      const cleanPath = inferredPath === '/' || inferredPath === '' ? '/' : inferredPath.replace(/\/+$/, '');
-      const key = `file:FILE:${cleanPath}:${relFile}`;
-      if (!routeKeys.has(key)) {
-        routeKeys.add(key);
-        routes.push({ kind: 'file-route', method: 'ANY', path: cleanPath, file: relFile });
+      const [entry] = compileFileRoutes([relFile], 'src/routes');
+      if (entry) {
+        const method = entry.isLayout ? 'LAYOUT' : entry.isErrorBoundary ? 'ERROR' : entry.isNotFound ? '404' : 'ANY';
+        const key = `file:${method}:${entry.publicPattern}:${relFile}`;
+        if (!routeKeys.has(key)) {
+          routeKeys.add(key);
+          routes.push({ kind: 'file-route', method, path: entry.publicPattern, file: relFile });
+        }
       }
     }
 
@@ -683,7 +701,73 @@ export async function runValdevraCli(
   }
 
   if (command === 'build') {
-    const targetDir = path.resolve(cwd, rest[0] ?? '.');
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        target: { type: 'string', default: 'client' },
+        minify: { type: 'boolean', default: true },
+        out: { type: 'string' },
+        'compile-only': { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
+    const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
+    const compilerTarget: CompilerTarget =
+      rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
+
+    const sourceFiles = collectProjectSourceFiles(targetDir);
+    const modules = sourceFiles.map((abs) => ({
+      file: path.relative(targetDir, abs).replace(/\\/g, '/'),
+      source: fs.readFileSync(abs, 'utf8'),
+    }));
+
+    const entryCandidate =
+      modules.find((m) => m.file === 'src/main.ts' || m.file === 'src/main.tsx' || m.file === 'src/index.ts')?.file ??
+      modules[0]?.file ??
+      'src/index.ts';
+
+    const compiledProject = compileValdevraProject({
+      entry: entryCandidate,
+      modules,
+      target: compilerTarget,
+      minify: parsed.values.minify,
+      sourceMaps: true,
+    });
+
+    const outDir = parsed.values.out
+      ? path.resolve(cwd, parsed.values.out)
+      : path.join(targetDir, '.valdevra', 'dist');
+    const filesToWrite: Array<{ path: string; content: string }> = [
+      {
+        path: 'manifest.json',
+        content: JSON.stringify(compiledProject.manifest, null, 2) + '\n',
+      },
+      ...compiledProject.assets.map((asset) => ({
+        path: asset.fileName,
+        content: asset.code + '\n',
+      })),
+      ...compiledProject.assets
+        .filter((asset) => asset.sourceMap !== null)
+        .map((asset) => ({
+          path: `${asset.fileName}.map`,
+          content: JSON.stringify(asset.sourceMap) + '\n',
+        })),
+    ];
+    const writtenBuildFiles = writeScaffoldFiles(outDir, filesToWrite, true);
+
+    if (parsed.values['compile-only'] || modules.length === 0) {
+      if (parsed.values.json) {
+        log(JSON.stringify({ manifest: compiledProject.manifest, outDir, writtenBuildFiles }, null, 2));
+      } else {
+        log(
+          `Compiled ${compiledProject.manifest.chunks.length} chunk(s) (${compiledProject.manifest.dceReport.reachableModules}/${compiledProject.manifest.dceReport.totalModules} modules, ${compiledProject.manifest.dceReport.savingsPct}% DCE savings) to ${outDir}`
+        );
+      }
+      return 0;
+    }
+
     const viteBin = path.resolve(targetDir, 'node_modules/.bin/vite');
     if (fs.existsSync(viteBin)) {
       const result = spawnSync(viteBin, ['build'], {
@@ -696,28 +780,42 @@ export async function runValdevraCli(
       if (result.stderr) {
         for (const line of result.stderr.trimEnd().split('\n')) error(line);
       }
+      if (parsed.values.json && (result.status ?? 1) === 0) {
+        log(JSON.stringify({ manifest: compiledProject.manifest, outDir, writtenBuildFiles }, null, 2));
+      } else if ((result.status ?? 1) === 0) {
+        log(
+          `Compiled ${compiledProject.manifest.chunks.length} Valdevra chunk(s) to ${outDir}`
+        );
+      }
       return result.status ?? 1;
     }
+
     const tscBin = path.resolve(targetDir, 'node_modules/.bin/tsc');
     const cmd = fs.existsSync(tscBin) ? tscBin : 'tsc';
     const result = spawnSync(cmd, ['--noEmit'], {
       cwd: targetDir,
       encoding: 'utf8',
     });
-    if (result.error) {
-      error(`Failed to run build verification: ${result.error.message}`);
-      return 1;
+    if (!result.error) {
+      if (result.stdout) {
+        for (const line of result.stdout.trimEnd().split('\n')) log(line);
+      }
+      if (result.stderr) {
+        for (const line of result.stderr.trimEnd().split('\n')) error(line);
+      }
+      if ((result.status ?? 1) !== 0) {
+        return result.status ?? 1;
+      }
     }
-    if (result.stdout) {
-      for (const line of result.stdout.trimEnd().split('\n')) log(line);
+
+    if (parsed.values.json) {
+      log(JSON.stringify({ manifest: compiledProject.manifest, outDir, writtenBuildFiles }, null, 2));
+    } else {
+      log(
+        `Valdevra.js Pro build complete: ${compiledProject.manifest.chunks.length} chunk(s), manifest emitted at ${path.join(outDir, 'manifest.json')}`
+      );
     }
-    if (result.stderr) {
-      for (const line of result.stderr.trimEnd().split('\n')) error(line);
-    }
-    if ((result.status ?? 1) === 0) {
-      log(`Valdevra.js Pro project build verification passed in ${targetDir}`);
-    }
-    return result.status ?? 1;
+    return 0;
   }
 
   if (command === 'inspect') {
@@ -1092,6 +1190,11 @@ export async function runValdevraCli(
         allowPositionals: true,
         options: {
           path: { type: 'string' },
+          layout: { type: 'boolean', default: false },
+          action: { type: 'boolean', default: false },
+          isr: { type: 'boolean', default: false },
+          revalidate: { type: 'string' },
+          group: { type: 'string' },
           out: { type: 'string' },
           core: { type: 'string' },
         },
@@ -1105,6 +1208,11 @@ export async function runValdevraCli(
       const scaffold = generateRouteScaffold({
         routeName,
         routePath: parsed.values.path,
+        layout: parsed.values.layout,
+        action: parsed.values.action,
+        isr: parsed.values.isr,
+        ...(parsed.values.revalidate ? { revalidateSeconds: Number(parsed.values.revalidate) || 60 } : {}),
+        ...(parsed.values.group ? { group: parsed.values.group } : {}),
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
       const written = writeScaffoldFiles(outDir, scaffold, true);
@@ -1431,8 +1539,60 @@ export async function runValdevraCli(
       return 0;
     }
 
+    if (kind === 'view') {
+      const parsed = parseArgs({
+        args: genRest,
+        allowPositionals: true,
+        options: {
+          out: { type: 'string' },
+          core: { type: 'string' },
+        },
+      });
+      const viewName = parsed.positionals[0]?.trim();
+      if (!viewName) {
+        error('Missing view name. Example: valdevra generate view status-banner');
+        return 1;
+      }
+      const outDir = path.resolve(cwd, parsed.values.out ?? '.');
+      const scaffold = generateViewScaffold({
+        viewName,
+        ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
+      });
+      const written = writeScaffoldFiles(outDir, scaffold, true);
+      for (const rel of written) log(`+ ${rel}`);
+      return 0;
+    }
+
+    if (kind === 'form') {
+      const parsed = parseArgs({
+        args: genRest,
+        allowPositionals: true,
+        options: {
+          fields: { type: 'string' },
+          action: { type: 'string' },
+          out: { type: 'string' },
+          core: { type: 'string' },
+        },
+      });
+      const formName = parsed.positionals[0]?.trim();
+      if (!formName) {
+        error('Missing form name. Example: valdevra generate form deployment-onboarding --fields appName:string,replicas:number');
+        return 1;
+      }
+      const outDir = path.resolve(cwd, parsed.values.out ?? '.');
+      const scaffold = generateFormScaffold({
+        formName,
+        fields: parsed.values.fields ? parseFieldSpecs(parsed.values.fields) : undefined,
+        ...(parsed.values.action ? { actionUrl: parsed.values.action } : {}),
+        ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
+      });
+      const written = writeScaffoldFiles(outDir, scaffold, true);
+      for (const rel of written) log(`+ ${rel}`);
+      return 0;
+    }
+
     error(
-      `Unknown generator "${kind ?? ''}". Supported: resource, route, component, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
+      `Unknown generator "${kind ?? ''}". Supported: resource, route, component, view, form, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
     );
     return 1;
   }

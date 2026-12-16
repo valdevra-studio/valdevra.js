@@ -361,17 +361,68 @@ test('${spec.name.replace(/'/g, '')} plugin SDK lifecycle & extension contributi
 export interface RouteScaffoldSpec {
   routeName: string;
   routePath?: string;
+  layout?: boolean;
+  action?: boolean;
+  isr?: boolean;
+  revalidateSeconds?: number;
+  group?: string;
   coreImportPath?: string;
+  serverImportPath?: string;
 }
 
 export function generateRouteScaffold(spec: RouteScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.routeName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '../lib/valdevra-core.ts';
-  const routePath = spec.routePath?.trim() || `/${slug}`;
+  const serverImport = spec.serverImportPath ?? spec.coreImportPath ?? '@valdevra/server';
+  const groupSeg = spec.group ? `(${toKebabCase(spec.group)})/` : '';
+  const routePath = spec.routePath?.trim() || (spec.group ? `/(${toKebabCase(spec.group)})/${slug}` : `/${slug}`);
 
-  const routeFile = `import { defineRoute } from '${coreImport}';
+  if (spec.isr) {
+    const revalidate = Math.max(1, spec.revalidateSeconds ?? 60);
+    const staticRouteFile = `import { defineStaticRoute, escapeHtml } from '${serverImport}';
+
+export interface ${pascal}StaticData {
+  slug: string;
+  generatedAt: string;
+}
+
+export const ${camel}StaticRoute = defineStaticRoute<${pascal}StaticData>({
+  path: '${routePath}',
+  mode: 'isr',
+  revalidateSeconds: ${revalidate},
+  tags: ['${slug}'],
+  title: '${pascal} — Valdevra.js ISR',
+  loader: async () => ({
+    slug: '${slug}',
+    generatedAt: new Date().toISOString(),
+  }),
+  render: (data) =>
+    \`<main><h1>\${escapeHtml(data.slug)}</h1><p>Generated at \${escapeHtml(data.generatedAt)}</p></main>\`,
+});
+`;
+    const staticTestFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createIsrEngine } from '${serverImport}';
+import { ${camel}StaticRoute } from '../routes/${groupSeg}${slug}.static.ts';
+
+test('${pascal} ISR route caches and revalidates by tag', async () => {
+  const isr = createIsrEngine({ routes: [${camel}StaticRoute] });
+  const first = await isr.resolve('${routePath}');
+  assert.equal(first.cacheStatus, 'MISS');
+  const second = await isr.resolve('${routePath}');
+  assert.equal(second.cacheStatus, 'HIT');
+  const inv = await isr.revalidateTag('${slug}');
+  assert.equal(inv.invalidatedPaths.length, 1);
+});
+`;
+    return [
+      { path: `src/routes/${groupSeg}${slug}.static.ts`, title: 'ISR Static Route Module', content: staticRouteFile },
+      { path: `src/tests/${slug}.isr.test.ts`, title: 'ISR Route Test', content: staticTestFile },
+    ];
+  }
+
+  const routeFile = `import { defineRoute } from '${serverImport}';
 
 export interface ${pascal}RouteData {
   slug: string;
@@ -380,27 +431,35 @@ export interface ${pascal}RouteData {
 
 export const ${camel}Route = defineRoute<${pascal}RouteData>({
   path: '${routePath}',
-  meta: { title: '${pascal} — Valdevra.js' },
+  ${spec.layout ? `layout: true,\n  renderLayout: ({ childrenHtml }) => \`<div data-layout="${slug}">\${childrenHtml}</div>\`,\n  ` : ''}meta: { title: '${pascal} — Valdevra.js' },
   loader: async () => ({
     slug: '${slug}',
     loadedAt: new Date().toISOString(),
-  }),
+  }),${
+    spec.action
+      ? `\n  action: async ({ payload }) => ({
+    updated: true,
+    slug: '${slug}',
+    payload,
+  }),`
+      : ''
+  }
 });
 `;
 
   const testFile = `import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ${camel}Route } from '../routes/${slug}.ts';
+import { ${camel}Route } from '../routes/${groupSeg}${slug}.ts';
 
 test('${pascal} route definition and loader contract', async () => {
   assert.equal(${camel}Route.path, '${routePath}');
-  const data = await ${camel}Route.loader?.({ params: {}, query: {} });
+  const data = await ${camel}Route.loader?.({ path: '${routePath}', params: {}, query: {} });
   assert.equal(data?.slug, '${slug}');
 });
 `;
 
   return [
-    { path: `src/routes/${slug}.ts`, title: 'Route Module', content: routeFile },
+    { path: `src/routes/${groupSeg}${slug}.ts`, title: 'Route Module', content: routeFile },
     { path: `src/tests/${slug}.route.test.ts`, title: 'Route Test', content: testFile },
   ];
 }
@@ -1210,5 +1269,187 @@ test('${pascal} RSC endpoint streams Flight frames', async () => {
   return [
     { path: `src/rsc/${slug}.rsc.ts`, title: 'RSC Flight Module', content: rscFile },
     { path: `src/tests/${slug}.rsc.test.ts`, title: 'RSC Flight Test', content: testFile },
+  ];
+}
+
+export interface ViewScaffoldSpec {
+  viewName: string;
+  coreImportPath?: string;
+}
+
+export function generateViewScaffold(spec: ViewScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.viewName);
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+
+  const viewFile = `import {
+  defineComponent,
+  h,
+  renderViewToString,
+  signal,
+  v,
+} from '${coreImport}';
+
+export interface ${pascal}Props {
+  title?: string;
+  initialCount?: number;
+}
+
+export const ${pascal}View = defineComponent<${pascal}Props>(
+  (props) => {
+    const count = signal(props.initialCount ?? 0);
+
+    return h(
+      'section',
+      { className: 'vwf-view', 'data-view': '${slug}' },
+      h('h2', null, props.title ?? '${pascal}'),
+      h('p', { 'data-count': () => String(count.get()) }, () => \`Active count: \${count.get()}\`),
+      h(
+        'button',
+        {
+          type: 'button',
+          onClick: () => count.set((n) => n + 1),
+        },
+        'Increment'
+      )
+    );
+  },
+  {
+    name: '${pascal}View',
+    island: true,
+    propsSchema: v.object({
+      title: v.string().optional(),
+      initialCount: v.number().int().optional(),
+    }),
+  }
+);
+
+export function render${pascal}Html(props: ${pascal}Props = {}) {
+  return renderViewToString(h(${pascal}View, props));
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { render${pascal}Html } from '../views/${slug}.view.ts';
+
+test('${pascal}View renders XSS-safe HTML and island metadata without React', () => {
+  const out = render${pascal}Html({ title: 'Edge <${pascal}>', initialCount: 3 });
+  assert.ok(out.html.includes('data-vwf-island="${pascal}View"'));
+  assert.ok(out.html.includes('Edge &lt;${pascal}&gt;'));
+  assert.ok(out.html.includes('Active count: 3'));
+  assert.equal(out.islands.length, 1);
+});
+`;
+
+  return [
+    { path: `src/views/${slug}.view.ts`, title: 'Valdevra Native View Component', content: viewFile },
+    { path: `src/tests/${slug}.view.test.ts`, title: 'Valdevra Native View Test', content: testFile },
+  ];
+}
+
+export interface FormScaffoldSpec {
+  formName: string;
+  fields?: ScaffoldFieldSpec[];
+  actionUrl?: string;
+  coreImportPath?: string;
+}
+
+export function generateFormScaffold(spec: FormScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.formName);
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const fields: ScaffoldFieldSpec[] =
+    spec.fields && spec.fields.length > 0
+      ? spec.fields
+      : [
+          { name: 'workspaceName', type: 'string', required: true, min: 2 },
+          { name: 'replicas', type: 'number', required: true, min: 1 },
+        ];
+  const actionUrl = spec.actionUrl ?? `/api/forms/${slug}`;
+
+  const schemaFields = fields
+    .map((f) => `  ${sanitizeIdentifier(f.name, 'field')}: ${fieldToValidatorExpression(f)},`)
+    .join('\n');
+
+  const initialDefaults = fields
+    .map((f) => {
+      const key = sanitizeIdentifier(f.name, 'field');
+      if (f.type === 'number') return `  ${key}: 1,`;
+      if (f.type === 'boolean') return `  ${key}: true,`;
+      if (f.type === 'enum') return `  ${key}: ${JSON.stringify(f.enumValues?.[0] ?? 'edge')},`;
+      return `  ${key}: '',`;
+    })
+    .join('\n');
+
+  const formFile = `import { createForm, v } from '${coreImport}';
+
+export const ${pascal}Schema = v.object({
+${schemaFields}
+});
+
+export type ${pascal}Values = {
+${fields
+  .map((f) => {
+    const key = sanitizeIdentifier(f.name, 'field');
+    const tsType =
+      f.type === 'number' ? 'number' : f.type === 'boolean' ? 'boolean' : 'string';
+    return `  ${key}: ${tsType};`;
+  })
+  .join('\n')}
+  tags: Array<{ label: string }>;
+};
+
+export function create${pascal}Form(
+  onSubmit?: (values: ${pascal}Values) => Promise<unknown> | unknown
+) {
+  return createForm<${pascal}Values>({
+    id: '${slug}',
+    action: '${actionUrl}',
+    method: 'POST',
+    schema: ${pascal}Schema,
+    initialValues: {
+${initialDefaults}
+      tags: [{ label: 'production' }],
+    },
+    onSubmit,
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { create${pascal}Form } from '../forms/${slug}.form.ts';
+
+test('${pascal} form validates fields, manages arrays, and submits cleanly', async () => {
+  const submitted: unknown[] = [];
+  const form = create${pascal}Form((values) => {
+    submitted.push(values);
+    return { saved: true };
+  });
+
+  const tags = form.fieldArray<{ label: string }>('tags');
+  tags.append({ label: 'canary' });
+  assert.equal(tags.fields.get().length, 2);
+
+  const firstField = form.register(${JSON.stringify(sanitizeIdentifier(fields[0].name, 'field'))});
+  ${
+    fields[0].type === 'number'
+      ? 'firstField.onInput(5);'
+      : fields[0].type === 'boolean'
+        ? 'firstField.onInput(true);'
+        : "firstField.onInput('valdevra-app');"
+  }
+
+  const res = await form.handleSubmit();
+  assert.equal(res.ok, true);
+  assert.equal(submitted.length, 1);
+  form.destroy();
+});
+`;
+
+  return [
+    { path: `src/forms/${slug}.form.ts`, title: 'Valdevra Reactive Form Module', content: formFile },
+    { path: `src/tests/${slug}.form.test.ts`, title: 'Valdevra Reactive Form Test', content: testFile },
   ];
 }

@@ -212,6 +212,30 @@ const CAPABILITIES: Array<{
     detail: 'Streams async Server Components and Client Module References via ReadableStream to <ValdevraRscOutlet />.',
     span: 'lg:col-span-1',
   },
+  {
+    num: '25',
+    moduleId: 'native-view',
+    title: 'Independent Component & Rendering Engine',
+    summary: 'Zero-React signal DOM mounting, partial islands, Suspense & native SSR.',
+    detail: 'Compiles defineComponent(), Show, For, ErrorBoundary, context, and O(1) DOM updates natively inside @valdevra/core.',
+    span: 'lg:col-span-2',
+  },
+  {
+    num: '26',
+    moduleId: 'layouts-ssg',
+    title: 'Nested Layouts, Route Groups & SSG/ISR',
+    summary: 'File-based route compilation, optional params, mutations, prefetch & ISR.',
+    detail: 'Supports (group) transparent layouts, :param? matching, parallel loaders, buildStaticSite(), and tag-based ISR cache revalidation.',
+    span: 'lg:col-span-1',
+  },
+  {
+    num: '27',
+    moduleId: 'forms-compiler',
+    title: 'Reactive Form Engine & Standalone Compiler',
+    summary: 'Signal-backed forms, AbortController async validation, template compiler & chunk DCE.',
+    detail: 'Combines createForm() field arrays, file rules, and ARIA bindings with native <vwf-template> lowering, server stripping, Source Maps v3, and chunk manifests.',
+    span: 'lg:col-span-3',
+  },
 ];
 
 export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {

@@ -47,8 +47,11 @@ import {
 import {
   AuthRbacWorkbench,
   CodegenWorkbench,
+  FormsCompilerWorkbench,
   GraphqlRscWorkbench,
+  LayoutsSsgWorkbench,
   MultiTenancyCloudWorkbench,
+  NativeViewWorkbench,
   RepositoryWorkbench,
   RuntimeLifecycleWorkbench,
   StreamingWorkbench,
@@ -77,7 +80,10 @@ export type ModuleId =
   | 'streaming-ssr'
   | 'codegen'
   | 'tenancy-cloud'
-  | 'graphql-rsc';
+  | 'graphql-rsc'
+  | 'native-view'
+  | 'layouts-ssg'
+  | 'forms-compiler';
 
 interface ModulesViewProps {
   initialModule?: ModuleId;
@@ -106,6 +112,9 @@ const MODULES: Array<{ id: ModuleId; name: string; summary: string }> = [
   { id: 'codegen', name: '20. CLI Resource Codegen', summary: 'Generate schemas, repos, routes & tests' },
   { id: 'tenancy-cloud', name: '21. Multi-Tenancy, S3/GCS & Deploy', summary: 'Tenant isolation, cloud storage & edge manifests' },
   { id: 'graphql-rsc', name: '22. GraphQL & RSC Flight', summary: 'Schema/DataLoader queries & RSC Flight wire' },
+  { id: 'native-view', name: '23. Native View Engine', summary: 'Independent signals DOM, islands & SSR engine' },
+  { id: 'layouts-ssg', name: '24. Layouts, Routing & SSG/ISR', summary: 'Route groups, actions, prefetch & ISR cache' },
+  { id: 'forms-compiler', name: '25. Forms & Compiler', summary: 'Reactive forms engine, template compiler & chunks' },
 ];
 
 const DemoUserSchema = v
@@ -2316,6 +2325,9 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
           {activeModule === 'codegen' && <CodegenWorkbench />}
           {activeModule === 'tenancy-cloud' && <MultiTenancyCloudWorkbench />}
           {activeModule === 'graphql-rsc' && <GraphqlRscWorkbench />}
+          {activeModule === 'native-view' && <NativeViewWorkbench />}
+          {activeModule === 'layouts-ssg' && <LayoutsSsgWorkbench />}
+          {activeModule === 'forms-compiler' && <FormsCompilerWorkbench />}
         </section>
       </div>
     </div>

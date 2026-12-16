@@ -19,6 +19,9 @@ const CORE_FILES = new Set([
   'store.ts',
   'adapters.ts',
   'governance.ts',
+  'view.ts',
+  'form.ts',
+  'compiler.ts',
 ]);
 
 const AI_CORE_FILES = new Set([

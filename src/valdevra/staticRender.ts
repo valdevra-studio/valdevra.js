@@ -1,0 +1,818 @@
+import { computeWeakEtag } from './edgeHttp.ts';
+import { escapeHtml, renderSsrDocument } from './ssr.ts';
+import { renderViewToString, type ViewChild } from './view.ts';
+
+export type StaticRenderMode = 'ssg' | 'isr' | 'ssr';
+
+export interface StaticRouteContext {
+  path: string;
+  params: Record<string, string>;
+  query: Record<string, string>;
+}
+
+export interface StaticRouteDefinition<TData = any> {
+  path: string;
+  mode?: StaticRenderMode;
+  title: string | ((data: NoInfer<TData>, ctx: { path: string; params: Record<string, string> }) => string);
+  description?: string;
+  revalidateSeconds?: number;
+  staleWhileRevalidateSeconds?: number;
+  tags?: string[] | ((data: NoInfer<TData>, params: Record<string, string>) => string[]);
+  fallback?: boolean | 'blocking';
+  getStaticPaths?: () =>
+    | Array<Record<string, string | undefined>>
+    | Promise<Array<Record<string, string | undefined>>>;
+  loader?: (ctx: StaticRouteContext) => TData | Promise<TData>;
+  render: (data: NoInfer<TData>, ctx: { path: string; params: Record<string, string> }) => string | ViewChild;
+}
+
+export interface StaticPageArtifact {
+  routePath: string;
+  pattern: string;
+  dataPath: string;
+  title: string;
+  mode: StaticRenderMode;
+  html: string;
+  data: unknown;
+  jsonData: string;
+  etag: string;
+  contentHash: string;
+  byteSize: number;
+  tags: string[];
+  revalidateSeconds: number | null;
+  staleWhileRevalidateSeconds: number;
+  generatedAt: number;
+  generationCount: number;
+  renderDurationMs: number;
+}
+
+export interface StaticBuildManifestRoute {
+  path: string;
+  pattern: string;
+  mode: StaticRenderMode;
+  dataFile: string;
+  etag: string;
+  contentHash: string;
+  byteSize: number;
+  tags: string[];
+  revalidateSeconds: number | null;
+}
+
+export interface StaticBuildManifest {
+  version: '1.0';
+  generatedAt: string;
+  totalPages: number;
+  totalBytes: number;
+  buildDurationMs: number;
+  routes: StaticBuildManifestRoute[];
+}
+
+export interface StaticSiteBuildResult {
+  artifacts: StaticPageArtifact[];
+  artifactsByPath: Map<string, StaticPageArtifact>;
+  manifest: StaticBuildManifest;
+  durationMs: number;
+}
+
+export type IsrCacheStatus = 'HIT' | 'STALE' | 'MISS' | 'REVALIDATED' | 'BYPASS' | 'NOT_FOUND';
+
+export interface IsrResolveResult {
+  status: number;
+  cacheStatus: IsrCacheStatus;
+  path: string;
+  html: string;
+  etag?: string;
+  tags: string[];
+  ageSeconds: number;
+  generatedAt?: number;
+  generationCount?: number;
+  revalidationScheduled: boolean;
+  headers: Record<string, string>;
+}
+
+export interface IsrStats {
+  cachedPages: number;
+  hits: number;
+  staleHits: number;
+  misses: number;
+  bypasses: number;
+  revalidationsCompleted: number;
+  inFlightRevalidations: number;
+  onDemandInvalidations: number;
+}
+
+export function defineStaticRoute<TData = any>(
+  def: StaticRouteDefinition<TData>
+): StaticRouteDefinition<TData> {
+  return def;
+}
+
+function stripGroups(rawPattern: string): string {
+  const parts = rawPattern === '/' ? [] : rawPattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  const publicParts = parts.filter((seg) => !/^\([^/()]+\)$/.test(seg));
+  return publicParts.length === 0 ? '/' : `/${publicParts.join('/')}`;
+}
+
+function normalizeRoutePath(rawUrl: string): { pathname: string; query: Record<string, string> } {
+  const [rawPath, rawQuery = ''] = rawUrl.split('?');
+  const cleaned = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
+  const pathname = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+  const query: Record<string, string> = {};
+  if (rawQuery) {
+    for (const pair of rawQuery.split('&')) {
+      if (!pair) continue;
+      const eqIdx = pair.indexOf('=');
+      const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+      const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : '';
+      try {
+        query[decodeURIComponent(rawKey)] = decodeURIComponent(rawVal);
+      } catch {
+        query[rawKey] = rawVal;
+      }
+    }
+  }
+  return { pathname, query };
+}
+
+function fnvHashHex(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function materializePattern(pattern: string, params: Record<string, string | undefined>): string {
+  const cleanPattern = stripGroups(pattern);
+  if (cleanPattern === '/') return '/';
+  const parts = cleanPattern.slice(1).split('/').filter(Boolean);
+  const resolved: string[] = [];
+
+  for (const part of parts) {
+    if (part.startsWith('*')) {
+      const key = part.slice(1) || 'wildcard';
+      const val = params[key];
+      if (val) {
+        resolved.push(...val.replace(/^\/+/, '').split('/').map((s) => encodeURIComponent(s)));
+      }
+      continue;
+    }
+    if (part.startsWith(':') && part.endsWith('?') && part.length > 2) {
+      const key = part.slice(1, -1);
+      const val = params[key];
+      if (val !== undefined && val !== '') {
+        resolved.push(encodeURIComponent(val));
+      }
+      continue;
+    }
+    if (part.startsWith(':')) {
+      const key = part.slice(1);
+      const val = params[key];
+      if (val === undefined) {
+        throw new Error(`Missing static path parameter "${key}" for pattern "${pattern}"`);
+      }
+      resolved.push(encodeURIComponent(val));
+      continue;
+    }
+    resolved.push(part);
+  }
+
+  return resolved.length === 0 ? '/' : `/${resolved.join('/')}`;
+}
+
+function matchStaticRoutePattern(
+  rawPattern: string,
+  pathname: string
+): { params: Record<string, string>; score: number } | null {
+  const pattern = stripGroups(rawPattern);
+  const pSegs = pattern === '/' ? [] : pattern.slice(1).split('/').filter(Boolean);
+  const uSegs = pathname === '/' ? [] : pathname.slice(1).split('/').filter(Boolean);
+
+  function walk(
+    pIdx: number,
+    uIdx: number,
+    params: Record<string, string>,
+    score: number
+  ): { params: Record<string, string>; score: number } | null {
+    if (pIdx === pSegs.length) {
+      return uIdx === uSegs.length ? { params, score: pSegs.length === 0 ? 1000 : score } : null;
+    }
+
+    const seg = pSegs[pIdx];
+    if (seg.startsWith('*')) {
+      const tail: string[] = [];
+      for (let i = uIdx; i < uSegs.length; i++) {
+        try {
+          tail.push(decodeURIComponent(uSegs[i]));
+        } catch {
+          return null;
+        }
+      }
+      return {
+        params: { ...params, [seg.slice(1) || 'wildcard']: tail.join('/') },
+        score: score + 1,
+      };
+    }
+
+    if (seg.startsWith(':') && seg.endsWith('?') && seg.length > 2) {
+      const name = seg.slice(1, -1);
+      if (uIdx < uSegs.length) {
+        try {
+          const val = decodeURIComponent(uSegs[uIdx]);
+          const consumed = walk(pIdx + 1, uIdx + 1, { ...params, [name]: val }, score + 10);
+          if (consumed) return consumed;
+        } catch {
+          return null;
+        }
+      }
+      return walk(pIdx + 1, uIdx, params, score + 10);
+    }
+
+    if (uIdx >= uSegs.length) return null;
+
+    if (seg.startsWith(':')) {
+      try {
+        const val = decodeURIComponent(uSegs[uIdx]);
+        return walk(pIdx + 1, uIdx + 1, { ...params, [seg.slice(1)]: val }, score + 25);
+      } catch {
+        return null;
+      }
+    }
+
+    if (seg === uSegs[uIdx]) {
+      return walk(pIdx + 1, uIdx + 1, params, score + 100);
+    }
+    return null;
+  }
+
+  return walk(0, 0, {}, 0);
+}
+
+function hasDynamicSegments(pattern: string): boolean {
+  return pattern
+    .split('/')
+    .some((s) => s.startsWith(':') || s.startsWith('*'));
+}
+
+async function renderStaticArtifact(
+  route: StaticRouteDefinition<any>,
+  routePath: string,
+  params: Record<string, string>,
+  query: Record<string, string> = {},
+  previousCount = 0,
+  nowMs = Date.now()
+): Promise<StaticPageArtifact> {
+  const start = performance.now();
+  const mode: StaticRenderMode = route.mode ?? (route.revalidateSeconds !== undefined ? 'isr' : 'ssg');
+  const data = route.loader ? await route.loader({ path: routePath, params, query }) : null;
+
+  const renderedOutput = route.render(data, { path: routePath, params });
+  let bodyHtml: string;
+  if (typeof renderedOutput === 'string') {
+    bodyHtml = renderedOutput;
+  } else {
+    const viewRes = renderViewToString(renderedOutput);
+    bodyHtml = viewRes.html;
+  }
+
+  const title =
+    typeof route.title === 'function' ? route.title(data, { path: routePath, params }) : route.title;
+
+  const html = renderSsrDocument({
+    title,
+    description: route.description ?? `Rendered by Valdevra.js ${mode.toUpperCase()} Engine`,
+    bodyHtml,
+    state: { mode, routePath, params, data },
+  });
+
+  const resolvedTags = Array.isArray(route.tags)
+    ? [...route.tags]
+    : typeof route.tags === 'function'
+    ? route.tags(data, params)
+    : [];
+
+  const jsonData = JSON.stringify(data ?? null);
+  const etag = computeWeakEtag(html);
+  const contentHash = fnvHashHex(html);
+  const dataPath = routePath === '/' ? '/_valdevra/data/index.json' : `/_valdevra/data${routePath}.json`;
+  const revalidateSeconds = route.revalidateSeconds ?? null;
+  const staleWhileRevalidateSeconds =
+    route.staleWhileRevalidateSeconds ?? (revalidateSeconds !== null ? revalidateSeconds * 2 : 0);
+
+  return {
+    routePath,
+    pattern: stripGroups(route.path),
+    dataPath,
+    title,
+    mode,
+    html,
+    data,
+    jsonData,
+    etag,
+    contentHash,
+    byteSize: new TextEncoder().encode(html).byteLength,
+    tags: resolvedTags,
+    revalidateSeconds,
+    staleWhileRevalidateSeconds,
+    generatedAt: nowMs,
+    generationCount: previousCount + 1,
+    renderDurationMs: Number((performance.now() - start).toFixed(3)),
+  };
+}
+
+export async function buildStaticSite(options: {
+  routes: StaticRouteDefinition<any>[];
+  nowMs?: number;
+  now?: () => number;
+}): Promise<StaticSiteBuildResult> {
+  const start = performance.now();
+  const artifacts: StaticPageArtifact[] = [];
+  const artifactsByPath = new Map<string, StaticPageArtifact>();
+  const manifestRoutes: StaticBuildManifestRoute[] = [];
+  const baseNow = options.now ? options.now() : (options.nowMs ?? Date.now());
+
+  for (const route of options.routes) {
+    const mode: StaticRenderMode = route.mode ?? (route.revalidateSeconds !== undefined ? 'isr' : 'ssg');
+    if (mode === 'ssr') continue;
+
+    const cleanPattern = stripGroups(route.path);
+    const rawParamSets = route.getStaticPaths
+      ? await route.getStaticPaths()
+      : hasDynamicSegments(cleanPattern)
+      ? []
+      : [{}];
+
+    for (const rawParams of rawParamSets) {
+      const params: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawParams)) {
+        if (v !== undefined) params[k] = v;
+      }
+      const routePath = materializePattern(cleanPattern, params);
+      const artifact = await renderStaticArtifact(route, routePath, params, {}, 0, baseNow);
+      artifacts.push(artifact);
+      artifactsByPath.set(routePath, artifact);
+      manifestRoutes.push({
+        path: artifact.routePath,
+        pattern: artifact.pattern,
+        mode: artifact.mode,
+        dataFile: artifact.dataPath,
+        etag: artifact.etag,
+        contentHash: artifact.contentHash,
+        byteSize: artifact.byteSize,
+        tags: artifact.tags,
+        revalidateSeconds: artifact.revalidateSeconds,
+      });
+    }
+  }
+
+  const totalBytes = artifacts.reduce((acc, a) => acc + a.byteSize, 0);
+  const durationMs = Number((performance.now() - start).toFixed(3));
+
+  return {
+    artifacts,
+    artifactsByPath,
+    manifest: {
+      version: '1.0',
+      generatedAt: new Date(baseNow).toISOString(),
+      totalPages: artifacts.length,
+      totalBytes,
+      buildDurationMs: durationMs,
+      routes: manifestRoutes,
+    },
+    durationMs,
+  };
+}
+
+export interface CreateIsrEngineOptions {
+  routes: StaticRouteDefinition<any>[];
+  initialArtifacts?: StaticPageArtifact[];
+  now?: () => number;
+  allowAuthorizedCache?: boolean;
+}
+
+export function createIsrEngine(options: CreateIsrEngineOptions) {
+  const getNow = options.now ?? (() => Date.now());
+  const cache = new Map<string, StaticPageArtifact>();
+  const inflight = new Map<string, Promise<StaticPageArtifact | null>>();
+  const pendingRevalidations = new Set<Promise<void>>();
+
+  if (options.initialArtifacts) {
+    for (const item of options.initialArtifacts) {
+      cache.set(item.routePath, item);
+    }
+  }
+
+  let hits = 0;
+  let staleHits = 0;
+  let misses = 0;
+  let bypasses = 0;
+  let revalidationsCompleted = 0;
+  let onDemandInvalidations = 0;
+
+  function findMatchingRoute(pathname: string): {
+    route: StaticRouteDefinition<any>;
+    params: Record<string, string>;
+  } | null {
+    let best: { route: StaticRouteDefinition<any>; params: Record<string, string>; score: number } | null = null;
+    for (const candidate of options.routes) {
+      const matched = matchStaticRoutePattern(candidate.path, pathname);
+      if (matched && (!best || matched.score > best.score)) {
+        best = { route: candidate, params: matched.params, score: matched.score };
+      }
+    }
+    return best ? { route: best.route, params: best.params } : null;
+  }
+
+  async function regeneratePath(
+    pathname: string,
+    matched: { route: StaticRouteDefinition<any>; params: Record<string, string> },
+    query: Record<string, string>,
+    previousCount: number
+  ): Promise<StaticPageArtifact | null> {
+    const existingFlight = inflight.get(pathname);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const task = (async () => {
+      try {
+        const artifact = await renderStaticArtifact(
+          matched.route,
+          pathname,
+          matched.params,
+          query,
+          previousCount,
+          getNow()
+        );
+        const mode = artifact.mode;
+        if (mode !== 'ssr') {
+          cache.set(pathname, artifact);
+        }
+        revalidationsCompleted += 1;
+        return artifact;
+      } finally {
+        inflight.delete(pathname);
+      }
+    })();
+
+    inflight.set(pathname, task);
+    return task;
+  }
+
+  async function resolve(
+    requestOrPath: string | Request,
+    reqOptions: { method?: string; headers?: Record<string, string>; nowMs?: number } = {}
+  ): Promise<IsrResolveResult> {
+    const isWebReq = typeof requestOrPath !== 'string';
+    const rawUrl = isWebReq ? requestOrPath.url : requestOrPath;
+    const urlObj = rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
+      ? new URL(rawUrl)
+      : new URL(rawUrl, 'http://localhost');
+    const { pathname, query } = normalizeRoutePath(`${urlObj.pathname}${urlObj.search}`);
+
+    const method = (reqOptions.method ?? (isWebReq ? requestOrPath.method : 'GET')).toUpperCase();
+    const hdrs: Record<string, string> = {};
+    if (isWebReq) {
+      requestOrPath.headers.forEach((v, k) => {
+        hdrs[k.toLowerCase()] = v;
+      });
+    }
+    if (reqOptions.headers) {
+      for (const [k, v] of Object.entries(reqOptions.headers)) {
+        hdrs[k.toLowerCase()] = v;
+      }
+    }
+
+    const matched = findMatchingRoute(pathname);
+    if (!matched) {
+      const notFoundHtml = renderSsrDocument({
+        title: '404 — Page Not Found',
+        bodyHtml: `<main><h1>404 Not Found</h1><p>No static or ISR route matched <code>${escapeHtml(pathname)}</code>.</p></main>`,
+        state: { status: 404, path: pathname },
+      });
+      return {
+        status: 404,
+        cacheStatus: 'NOT_FOUND',
+        path: pathname,
+        html: notFoundHtml,
+        tags: [],
+        ageSeconds: 0,
+        revalidationScheduled: false,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'x-valdevra-cache': 'NOT_FOUND',
+        },
+      };
+    }
+
+    const mode: StaticRenderMode =
+      matched.route.mode ?? (matched.route.revalidateSeconds !== undefined ? 'isr' : 'ssg');
+    const isPrivateReq =
+      !options.allowAuthorizedCache && Boolean(hdrs['authorization'] || hdrs['cookie']);
+    const bypassCache =
+      mode === 'ssr' || (method !== 'GET' && method !== 'HEAD') || isPrivateReq || hdrs['cache-control']?.includes('no-cache');
+
+    if (bypassCache) {
+      bypasses += 1;
+      const fresh = await renderStaticArtifact(matched.route, pathname, matched.params, query, 0, getNow());
+      return {
+        status: 200,
+        cacheStatus: 'BYPASS',
+        path: pathname,
+        html: fresh.html,
+        etag: fresh.etag,
+        tags: fresh.tags,
+        ageSeconds: 0,
+        generatedAt: fresh.generatedAt,
+        generationCount: fresh.generationCount,
+        revalidationScheduled: false,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'private, no-store',
+          etag: fresh.etag,
+          'x-valdevra-cache': 'BYPASS',
+          'x-valdevra-render-mode': mode,
+          ...(fresh.tags.length > 0 ? { 'x-valdevra-tags': fresh.tags.join(',') } : {}),
+        },
+      };
+    }
+
+    const nowMs = reqOptions.nowMs ?? getNow();
+    const existing = cache.get(pathname);
+
+    if (existing) {
+      const ageSeconds = Math.max(0, (nowMs - existing.generatedAt) / 1000);
+      const revalSec = existing.revalidateSeconds;
+      const swrSec = existing.staleWhileRevalidateSeconds;
+
+      const isAlwaysFreshSsg = mode === 'ssg' && revalSec === null;
+      const isWithinFreshTtl = revalSec !== null && ageSeconds <= revalSec;
+
+      if (isAlwaysFreshSsg || isWithinFreshTtl) {
+        hits += 1;
+        const headers: Record<string, string> = {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control':
+            revalSec !== null
+              ? `public, s-maxage=${revalSec}, stale-while-revalidate=${swrSec}`
+              : 'public, max-age=31536000, immutable',
+          etag: existing.etag,
+          'x-valdevra-cache': 'HIT',
+          'x-valdevra-render-mode': mode,
+          ...(existing.tags.length > 0 ? { 'x-valdevra-tags': existing.tags.join(',') } : {}),
+        };
+        if (hdrs['if-none-match'] === existing.etag) {
+          return {
+            status: 304,
+            cacheStatus: 'HIT',
+            path: pathname,
+            html: '',
+            etag: existing.etag,
+            tags: existing.tags,
+            ageSeconds: Number(ageSeconds.toFixed(2)),
+            generatedAt: existing.generatedAt,
+            generationCount: existing.generationCount,
+            revalidationScheduled: false,
+            headers,
+          };
+        }
+        return {
+          status: 200,
+          cacheStatus: 'HIT',
+          path: pathname,
+          html: existing.html,
+          etag: existing.etag,
+          tags: existing.tags,
+          ageSeconds: Number(ageSeconds.toFixed(2)),
+          generatedAt: existing.generatedAt,
+          generationCount: existing.generationCount,
+          revalidationScheduled: false,
+          headers,
+        };
+      }
+
+      // Stale-While-Revalidate window: serve cached immediately and trigger single-flight background regen
+      if (revalSec !== null && swrSec > 0 && ageSeconds <= revalSec + swrSec) {
+        staleHits += 1;
+        const alreadyInFlight = inflight.has(pathname);
+        const bgPromise = regeneratePath(pathname, matched, query, existing.generationCount).then(() => {});
+        pendingRevalidations.add(bgPromise);
+        void bgPromise.finally(() => pendingRevalidations.delete(bgPromise));
+
+        return {
+          status: 200,
+          cacheStatus: 'STALE',
+          path: pathname,
+          html: existing.html,
+          etag: existing.etag,
+          tags: existing.tags,
+          ageSeconds: Number(ageSeconds.toFixed(2)),
+          generatedAt: existing.generatedAt,
+          generationCount: existing.generationCount,
+          revalidationScheduled: !alreadyInFlight,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': `public, s-maxage=${revalSec}, stale-while-revalidate=${swrSec}`,
+            etag: existing.etag,
+            'x-valdevra-cache': 'STALE',
+            'x-valdevra-render-mode': mode,
+            ...(existing.tags.length > 0 ? { 'x-valdevra-tags': existing.tags.join(',') } : {}),
+          },
+        };
+      }
+    }
+
+    // Check fallback policy if route is dynamic SSG with fallback: false
+    if (!existing && matched.route.fallback === false && hasDynamicSegments(matched.route.path)) {
+      const nfHtml = renderSsrDocument({
+        title: '404 — Static Path Not Prerendered',
+        bodyHtml: `<main><h1>404 Not Found</h1><p>Static fallback disabled for <code>${escapeHtml(pathname)}</code>.</p></main>`,
+        state: { status: 404, path: pathname },
+      });
+      return {
+        status: 404,
+        cacheStatus: 'NOT_FOUND',
+        path: pathname,
+        html: nfHtml,
+        tags: [],
+        ageSeconds: 0,
+        revalidationScheduled: false,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'x-valdevra-cache': 'NOT_FOUND',
+        },
+      };
+    }
+
+    misses += 1;
+    const prevCount = existing?.generationCount ?? 0;
+    const regenerated = await regeneratePath(pathname, matched, query, prevCount);
+    if (!regenerated) {
+      return {
+        status: 500,
+        cacheStatus: 'NOT_FOUND',
+        path: pathname,
+        html: 'Internal Regeneration Error',
+        tags: [],
+        ageSeconds: 0,
+        revalidationScheduled: false,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      };
+    }
+
+    const cacheStatus: IsrCacheStatus = prevCount > 0 ? 'REVALIDATED' : 'MISS';
+    const headers: Record<string, string> = {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control':
+        regenerated.revalidateSeconds !== null
+          ? `public, s-maxage=${regenerated.revalidateSeconds}, stale-while-revalidate=${regenerated.staleWhileRevalidateSeconds}`
+          : 'public, max-age=31536000, immutable',
+      etag: regenerated.etag,
+      'x-valdevra-cache': cacheStatus,
+      'x-valdevra-render-mode': regenerated.mode,
+      ...(regenerated.tags.length > 0 ? { 'x-valdevra-tags': regenerated.tags.join(',') } : {}),
+    };
+
+    if (hdrs['if-none-match'] === regenerated.etag) {
+      return {
+        status: 304,
+        cacheStatus,
+        path: pathname,
+        html: '',
+        etag: regenerated.etag,
+        tags: regenerated.tags,
+        ageSeconds: 0,
+        generatedAt: regenerated.generatedAt,
+        generationCount: regenerated.generationCount,
+        revalidationScheduled: false,
+        headers,
+      };
+    }
+
+    return {
+      status: 200,
+      cacheStatus,
+      path: pathname,
+      html: regenerated.html,
+      etag: regenerated.etag,
+      tags: regenerated.tags,
+      ageSeconds: 0,
+      generatedAt: regenerated.generatedAt,
+      generationCount: regenerated.generationCount,
+      revalidationScheduled: false,
+      headers,
+    };
+  }
+
+  async function revalidatePath(
+    rawPath: string,
+    opts: { immediate?: boolean } = {}
+  ): Promise<{ invalidated: boolean; rebuilt: boolean; path: string }> {
+    const { pathname } = normalizeRoutePath(rawPath);
+    const existed = cache.get(pathname);
+    cache.delete(pathname);
+    onDemandInvalidations += 1;
+
+    if (opts.immediate) {
+      const matched = findMatchingRoute(pathname);
+      if (matched) {
+        await regeneratePath(pathname, matched, {}, existed?.generationCount ?? 0);
+        return { invalidated: true, rebuilt: true, path: pathname };
+      }
+    }
+    return { invalidated: Boolean(existed), rebuilt: false, path: pathname };
+  }
+
+  async function revalidateTag(
+    tag: string,
+    opts: { immediate?: boolean } = {}
+  ): Promise<{ tag: string; invalidatedPaths: string[]; rebuiltCount: number }> {
+    const targetPaths: Array<{ path: string; prevCount: number }> = [];
+    for (const [p, entry] of cache.entries()) {
+      if (entry.tags.includes(tag)) {
+        targetPaths.push({ path: p, prevCount: entry.generationCount });
+      }
+    }
+    for (const item of targetPaths) {
+      cache.delete(item.path);
+    }
+    onDemandInvalidations += targetPaths.length;
+
+    let rebuiltCount = 0;
+    if (opts.immediate) {
+      for (const item of targetPaths) {
+        const matched = findMatchingRoute(item.path);
+        if (matched) {
+          await regeneratePath(item.path, matched, {}, item.prevCount);
+          rebuiltCount += 1;
+        }
+      }
+    }
+
+    return {
+      tag,
+      invalidatedPaths: targetPaths.map((t) => t.path),
+      rebuiltCount,
+    };
+  }
+
+  async function waitForPendingRevalidations(): Promise<void> {
+    while (pendingRevalidations.size > 0) {
+      await Promise.all([...pendingRevalidations]);
+    }
+  }
+
+  function toFetchResponse(res: IsrResolveResult): Response {
+    if (res.status === 304 || res.status === 204) {
+      return new Response(null, { status: res.status, headers: res.headers });
+    }
+    return new Response(res.html, { status: res.status, headers: res.headers });
+  }
+
+  function getCachedSnapshot(): Array<{
+    path: string;
+    mode: StaticRenderMode;
+    etag: string;
+    tags: string[];
+    generatedAt: string;
+    generationCount: number;
+    ageSeconds: number;
+    revalidateSeconds: number | null;
+    staleWhileRevalidateSeconds: number;
+    byteSize: number;
+  }> {
+    const nowMs = getNow();
+    return Array.from(cache.values()).map((entry) => ({
+      path: entry.routePath,
+      mode: entry.mode,
+      etag: entry.etag,
+      tags: entry.tags,
+      generatedAt: new Date(entry.generatedAt).toISOString(),
+      generationCount: entry.generationCount,
+      ageSeconds: Number(Math.max(0, (nowMs - entry.generatedAt) / 1000).toFixed(2)),
+      revalidateSeconds: entry.revalidateSeconds,
+      staleWhileRevalidateSeconds: entry.staleWhileRevalidateSeconds,
+      byteSize: entry.byteSize,
+    }));
+  }
+
+  return {
+    resolve,
+    revalidatePath,
+    revalidateTag,
+    waitForPendingRevalidations,
+    toFetchResponse,
+    getCachedSnapshot,
+    getStats: (): IsrStats => ({
+      cachedPages: cache.size,
+      hits,
+      staleHits,
+      misses,
+      bypasses,
+      revalidationsCompleted,
+      inFlightRevalidations: inflight.size,
+      onDemandInvalidations,
+    }),
+  };
+}

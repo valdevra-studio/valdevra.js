@@ -5,7 +5,11 @@ import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   attachGracefulShutdown,
+  buildStaticSite,
   compileAppRoutes,
+  compileFileRoutes,
+  compileValdevraProject,
+  compileValdevraSource,
   createAuditLog,
   createCapabilityRegistry,
   createContainer,
@@ -13,6 +17,8 @@ import {
   createDeploymentPlan,
   createEnvSecretProvider,
   createEventBus,
+  createForm,
+  createIsrEngine,
   createJobQueue,
   createLogger,
   createMetricsRegistry,
@@ -24,6 +30,7 @@ import {
   createValdevraApp,
   defineCapability,
   defineClientReference,
+  defineComponent,
   defineConfig,
   defineEndpoint,
   defineEnv,
@@ -31,30 +38,40 @@ import {
   defineGraphqlSchema,
   definePage,
   defineServerAction,
+  defineStaticRoute,
   escapeHtml,
   executeGraphql,
+  For,
   generateOpenApiSpec,
   generateTypeScriptClient,
   graphqlMutation,
   graphqlQuery,
+  h,
   mountEndpoints,
   renderRscFlightStream,
   renderStreamingSsr,
+  renderValdevraPage,
+  renderViewToString,
   resolveTenantFromRequest,
   rscElement,
   rscSuspense,
   runBuiltInFrameworkTests,
   runUniversalCoreAudit,
+  Show,
   ValdevraCapabilityError,
   ValdevraHttpError,
   ValdevraTenantError,
   VALDEVRA_RELEASE,
   v,
+  validateFormFiles,
   type ChannelEventRecord,
   type ChannelMember,
+  type CompilerTarget,
   type DataLoader,
   type DeployPlatform,
+  type FormFileInputLike,
   type OutboundWsMessage,
+  type ProjectModuleInput,
   type TenantRecord,
   JoinMessageSchema,
   LeaveMessageSchema,
@@ -130,6 +147,10 @@ vwfApp
   .registerCapability('deploy:edge-platforms', { version: VALDEVRA_RELEASE, provider: '@valdevra/cli' })
   .registerCapability('graphql:api-engine', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
   .registerCapability('react:rsc-flight', { version: VALDEVRA_RELEASE, provider: '@valdevra/react' })
+  .registerCapability('core:native-view', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('routing:ssg-isr', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
+  .registerCapability('forms:reactive', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('compiler:pipeline', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerHealthCheck('kernel-lifecycle', () => ({
     ok: vwfApp.getPhase() === 'ready',
     detail: `phase=${vwfApp.getPhase()}`,
@@ -1209,6 +1230,426 @@ async function startServer() {
     }
     const result = await action.handler(parsed ? parsed.data : (body.args as never), {});
     res.status(200).json({ ok: true, actionId, result });
+  });
+
+  const NativeClusterStatusView = defineComponent<{
+    release: string;
+    phase: string;
+    projects: ProvisionedProject[];
+  }>(
+    (props) =>
+      h(
+        'section',
+        { className: 'vwf-native-shell', 'data-engine': 'valdevra-native-view' },
+        h('h2', null, `Valdevra Native View Engine (${props.release})`),
+        h('p', null, `Kernel phase: ${props.phase} · Zero external React/VDOM runtime`),
+        h(Show, {
+          when: props.projects.length > 0,
+          fallback: h('p', null, 'No provisioned projects yet.'),
+          children: h(
+            'ul',
+            null,
+            h(For<ProvisionedProject>, {
+              each: props.projects,
+              keyFn: (p) => p.id,
+              children: (p) =>
+                h('li', { 'data-project': p.id }, `${p.name} [${p.target} · ${p.region}]`),
+            })
+          ),
+        })
+      ),
+    { name: 'NativeClusterStatusView', island: true }
+  );
+
+  app.get('/api/valdevra/native-view', (req, res) => {
+    const props = {
+      release: VALDEVRA_RELEASE,
+      phase: vwfApp.getPhase(),
+      projects: provisionedProjects,
+    };
+    const rootEl = h(NativeClusterStatusView, props);
+    const rendered = renderViewToString(rootEl);
+    const documentHtml = renderValdevraPage({
+      title: 'Valdevra Native View SSR',
+      description: 'Independent zero-React component SSR output',
+      body: rootEl,
+      state: { release: VALDEVRA_RELEASE, projectCount: provisionedProjects.length },
+    });
+
+    if (req.query.format === 'json' || req.accepts(['html', 'json']) === 'json') {
+      res.status(200).json({
+        framework: 'valdevra-native-view',
+        reactDependency: false,
+        durationMs: rendered.durationMs,
+        islands: rendered.islands,
+        html: rendered.html,
+        documentHtml,
+      });
+      return;
+    }
+
+    res.status(200).type('html').send(documentHtml);
+  });
+
+  // 4d. Static Site Generation (SSG), Incremental Static Regeneration (ISR) & File Routing Compiler
+  let isrRenderSequence = 0;
+  const serverStaticRoutes = [
+    defineStaticRoute({
+      path: '/(marketing)/overview',
+      mode: 'ssg',
+      tags: ['marketing', 'docs'],
+      title: 'Valdevra.js SSG Marketing Overview',
+      loader: () => ({
+        headline: 'Zero-overhead static delivery from @valdevra/server',
+        projectsCount: provisionedProjects.length,
+        builtAt: new Date().toISOString(),
+      }),
+      render: (data) =>
+        h(
+          'section',
+          { 'data-render-mode': 'ssg' },
+          h('h1', null, data.headline),
+          h('p', null, `Projects indexed: ${data.projectsCount} · Built at ${data.builtAt}`)
+        ),
+    }),
+    defineStaticRoute({
+      path: '/releases/:version?',
+      mode: 'isr',
+      revalidateSeconds: 15,
+      staleWhileRevalidateSeconds: 30,
+      tags: ['releases'],
+      fallback: 'blocking',
+      getStaticPaths: () => [{ version: VALDEVRA_RELEASE }, {}],
+      title: (_d, ctx) => `Release Notes ${ctx.params.version ?? 'latest'}`,
+      loader: async ({ params }) => {
+        isrRenderSequence += 1;
+        return {
+          version: params.version ?? 'latest',
+          sequence: isrRenderSequence,
+          projectsCount: provisionedProjects.length,
+          renderedAt: new Date().toISOString(),
+        };
+      },
+      render: (data) =>
+        h(
+          'article',
+          { 'data-render-mode': 'isr' },
+          h('h1', null, `Valdevra Release ${data.version}`),
+          h('p', null, `Generation #${data.sequence} · Active Projects: ${data.projectsCount} · Rendered ${data.renderedAt}`)
+        ),
+    }),
+  ];
+
+  const initialStaticBuild = await buildStaticSite({ routes: serverStaticRoutes });
+  const serverIsrEngine = createIsrEngine({
+    routes: serverStaticRoutes,
+    initialArtifacts: initialStaticBuild.artifacts,
+  });
+
+  app.get('/api/valdevra/isr-demo', async (req, res) => {
+    const rawTarget = typeof req.query.path === 'string' && req.query.path.trim()
+      ? req.query.path.trim()
+      : `/releases/${VALDEVRA_RELEASE}`;
+    const headers: Record<string, string> = {};
+    if (typeof req.headers['if-none-match'] === 'string') {
+      headers['if-none-match'] = req.headers['if-none-match'];
+    }
+    if (typeof req.headers['cache-control'] === 'string') {
+      headers['cache-control'] = req.headers['cache-control'];
+    }
+
+    const resolved = await serverIsrEngine.resolve(rawTarget, { headers });
+
+    if (req.query.format === 'json' || req.accepts(['html', 'json']) === 'json') {
+      res.setHeader('cache-control', 'no-store');
+      res.setHeader('x-valdevra-cache', resolved.cacheStatus);
+      res.setHeader('x-valdevra-render-mode', resolved.headers['x-valdevra-render-mode'] ?? 'isr');
+      res.status(200).json({
+        cacheStatus: resolved.cacheStatus,
+        path: resolved.path,
+        ageSeconds: resolved.ageSeconds,
+        generationCount: resolved.generationCount ?? 0,
+        etag: resolved.etag ?? null,
+        tags: resolved.tags,
+        revalidationScheduled: resolved.revalidationScheduled,
+        stats: serverIsrEngine.getStats(),
+        manifest: initialStaticBuild.manifest,
+        cachedEntries: serverIsrEngine.getCachedSnapshot(),
+        htmlPreview: resolved.html,
+      });
+      return;
+    }
+
+    for (const [k, val] of Object.entries(resolved.headers)) {
+      res.setHeader(k, val);
+    }
+
+    if (resolved.status === 304) {
+      res.status(304).end();
+      return;
+    }
+    res.status(resolved.status).type('html').send(resolved.html);
+  });
+
+  app.post('/api/valdevra/isr/revalidate', async (req, res) => {
+    const schema = v.object({
+      path: v.string().trim().optional(),
+      tag: v.string().trim().optional(),
+      immediate: v.boolean().default(true),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Validation failed', issues: parsed.errors });
+      return;
+    }
+    const { path: targetPath, tag, immediate } = parsed.data;
+    if (!targetPath && !tag) {
+      res.status(400).json({ ok: false, error: 'Specify either "path" or "tag" to revalidate' });
+      return;
+    }
+
+    let result: unknown;
+    if (tag) {
+      result = await serverIsrEngine.revalidateTag(tag, { immediate });
+    } else if (targetPath) {
+      result = await serverIsrEngine.revalidatePath(targetPath, { immediate });
+    }
+
+    serverAuditLog.record({
+      category: 'runtime',
+      action: 'isr:revalidate',
+      outcome: 'allowed',
+      resource: tag ? `tag:${tag}` : targetPath ?? 'unknown',
+      metadata: { immediate },
+    });
+
+    res.status(200).json({
+      ok: true,
+      result,
+      stats: serverIsrEngine.getStats(),
+      cachedEntries: serverIsrEngine.getCachedSnapshot(),
+    });
+  });
+
+  app.post('/api/valdevra/routing/compile', (req, res) => {
+    const schema = v.object({
+      files: v.array(v.string().trim().min(1)).min(1).max(100),
+      rootPrefix: v.string().default('src/routes'),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid file route list', issues: parsed.errors });
+      return;
+    }
+    const compiledFiles = compileFileRoutes(parsed.data.files, parsed.data.rootPrefix);
+    res.status(200).json({
+      ok: true,
+      count: compiledFiles.length,
+      routes: compiledFiles,
+    });
+  });
+
+  // 4e. Phase 15 Reactive Forms Validation & Standalone Compiler Endpoints
+  const WorkspaceOnboardingFormSchema = v.object({
+    workspaceName: v.string().trim().min(3).max(48),
+    ownerEmail: v.string().trim().email(),
+    target: v.enum(['edge', 'node', 'static']),
+    replicas: v.number().int().min(1).max(32),
+  });
+
+  app.post('/api/valdevra/forms/submit', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const reservedNames = new Set(['admin', 'root', 'system', 'reserved']);
+    const teamRaw = Array.isArray(body.team) ? body.team : [];
+    const attachmentsRaw = Array.isArray(body.attachments)
+      ? (body.attachments as FormFileInputLike[])
+      : [];
+
+    const serverForm = createForm<{
+      workspaceName: string;
+      ownerEmail: string;
+      target: 'edge' | 'node' | 'static';
+      replicas: number;
+      team: unknown[];
+    }>({
+      id: 'server-onboarding-form',
+      schema: WorkspaceOnboardingFormSchema,
+      initialValues: {
+        workspaceName: String(body.workspaceName ?? ''),
+        ownerEmail: String(body.ownerEmail ?? ''),
+        target:
+          body.target === 'node' || body.target === 'static' ? body.target : 'edge',
+        replicas: Number(body.replicas ?? 1),
+        team: teamRaw,
+      },
+      validate: (values) => {
+        const errs: Record<string, string | undefined> = {};
+        if (values.target === 'static' && Number(values.replicas) > 2) {
+          errs.replicas = 'Static CDN deployments allow at most 2 edge PoP replicas.';
+        }
+        if (reservedNames.has(String(values.workspaceName).trim().toLowerCase())) {
+          errs.workspaceName = `Workspace name "${values.workspaceName}" is reserved by platform policy.`;
+        }
+        if (Array.isArray(values.team)) {
+          values.team.forEach((member, idx) => {
+            const email =
+              typeof member === 'object' && member !== null && 'email' in member
+                ? String((member as { email?: unknown }).email ?? '').trim()
+                : '';
+            if (!email || !email.includes('@')) {
+              errs[`team.${idx}.email`] = 'Enter a valid collaborator email address.';
+            }
+          });
+        }
+        return errs;
+      },
+    });
+
+    const validationResult = await serverForm.validateAll();
+    const fileError =
+      attachmentsRaw.length > 0
+        ? validateFormFiles(attachmentsRaw, {
+            accept: ['image/*', '.json', '.txt', '.md'],
+            maxBytesPerFile: 512 * 1024,
+            maxTotalBytes: 2 * 1024 * 1024,
+            maxFiles: 5,
+          })
+        : undefined;
+
+    if (fileError) {
+      serverForm.setError('attachments', fileError);
+    }
+
+    const errors = serverForm.fieldErrors.get();
+    if (!validationResult.valid || Boolean(fileError)) {
+      serverForm.destroy();
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({
+        ok: false,
+        fieldErrors: errors,
+        formError: 'Validation failed on server form processor.',
+      });
+      return;
+    }
+
+    const values = serverForm.values.get();
+    serverForm.destroy();
+
+    const submissionId = `sub_${Date.now().toString(36)}`;
+    serverAuditLog.record({
+      category: 'runtime',
+      action: 'form:submit',
+      outcome: 'allowed',
+      actorId: String(values.ownerEmail),
+      resource: String(values.workspaceName),
+      metadata: { target: values.target, replicas: values.replicas, attachments: attachmentsRaw.length },
+    });
+
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      submissionId,
+      acceptedAt: new Date().toISOString(),
+      receipt: {
+        workspaceName: values.workspaceName,
+        ownerEmail: values.ownerEmail,
+        target: values.target,
+        replicas: values.replicas,
+        teamCount: Array.isArray(values.team) ? values.team.length : 0,
+        attachmentsCount: attachmentsRaw.length,
+      },
+    });
+  });
+
+  app.post('/api/valdevra/compiler/compile', (req, res) => {
+    const schema = v.object({
+      mode: v.enum(['source', 'project']).default('source'),
+      file: v.string().trim().min(1).default('src/App.tsx'),
+      source: v.string().optional(),
+      entry: v.string().trim().min(1).default('src/main.ts'),
+      modules: v.array(v.object({
+        file: v.string().trim().min(1),
+        source: v.string(),
+        sideEffects: v.boolean().optional(),
+      })).optional(),
+      target: v.enum(['client', 'server', 'edge']).default('client'),
+      minify: v.boolean().default(false),
+      sourceMaps: v.boolean().default(true),
+    });
+
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid compiler request', issues: parsed.errors });
+      return;
+    }
+
+    const data = parsed.data;
+    const compilerTarget = data.target as CompilerTarget;
+    res.setHeader('cache-control', 'no-store');
+
+    if (data.mode === 'project' || (data.modules && data.modules.length > 0)) {
+      const modules: ProjectModuleInput[] =
+        data.modules && data.modules.length > 0
+          ? data.modules
+          : [{ file: data.file, source: data.source ?? '' }];
+      const projectOut = compileValdevraProject({
+        entry: data.entry,
+        modules,
+        target: compilerTarget,
+        minify: data.minify,
+        sourceMaps: data.sourceMaps,
+      });
+      res.status(200).json({
+        ok: true,
+        mode: 'project',
+        manifest: projectOut.manifest,
+        assets: projectOut.assets,
+        cacheStats: projectOut.cacheStats,
+        durationMs: projectOut.durationMs,
+      });
+      return;
+    }
+
+    const compiled = compileValdevraSource({
+      file: data.file,
+      source: data.source ?? '',
+      target: compilerTarget,
+      minify: data.minify,
+      sourceMaps: data.sourceMaps,
+    });
+    res.status(200).json({
+      ok: true,
+      mode: 'source',
+      result: compiled,
+    });
+  });
+
+  app.post('/api/valdevra/compiler/bundle', (req, res) => {
+    const schema = v.object({
+      entry: v.string().trim().min(1).default('src/main.ts'),
+      modules: v.array(v.object({
+        file: v.string().trim().min(1),
+        source: v.string(),
+        sideEffects: v.boolean().optional(),
+      })).min(1),
+      target: v.enum(['client', 'server', 'edge']).default('client'),
+      minify: v.boolean().default(true),
+      sourceMaps: v.boolean().default(true),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid bundle request', issues: parsed.errors });
+      return;
+    }
+    const bundle = compileValdevraProject({
+      entry: parsed.data.entry,
+      modules: parsed.data.modules,
+      target: parsed.data.target as CompilerTarget,
+      minify: parsed.data.minify,
+      sourceMaps: parsed.data.sourceMaps,
+    });
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({ ok: true, ...bundle });
   });
 
   app.post('/api/valdevra/ai/mcp', async (req, res) => {
