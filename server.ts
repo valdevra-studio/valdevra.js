@@ -9,7 +9,9 @@ import {
   auditSecurityConfig,
   auditSeoMetadata,
   buildAssetManifest,
+  buildAssetManifestAsync,
   buildCspHeader,
+  buildHreflangAlternates,
   buildStaticSite,
   captureBenchmarkSnapshot,
   compileAppRoutes,
@@ -18,6 +20,7 @@ import {
   compileValdevraProject,
   compileValdevraSource,
   createAuditLog,
+  createBreadcrumbJsonLd,
   createCapabilityRegistry,
   createContainer,
   createDataLoader,
@@ -30,8 +33,10 @@ import {
   createJobQueue,
   createLogger,
   createMetricsRegistry,
+  createOrganizationJsonLd,
   createScheduler,
   createSecretManager,
+  createStyleRegistry,
   createTagCache,
   createTenantRegistry,
   createToken,
@@ -41,6 +46,8 @@ import {
   defineClientReference,
   defineComponent,
   defineConfig,
+  defineCssPlugin,
+  defineDesignTokens,
   defineEndpoint,
   defineEnv,
   defineExtensionPoint,
@@ -56,6 +63,7 @@ import {
   generateCspNonce,
   generateOpenApiSpec,
   generateRobotsTxt,
+  generateSitemapIndexXml,
   generateSitemapXml,
   generateTypeScriptClient,
   graphqlMutation,
@@ -63,6 +71,8 @@ import {
   h,
   mergePageMetadata,
   mountEndpoints,
+  normalizeCanonicalUrl,
+  processCss,
   renderAssetPreloadTags,
   renderRscFlightStream,
   renderSeoHeadTags,
@@ -87,6 +97,7 @@ import {
   v,
   validateFormFiles,
   createRealtimeHub,
+  type CompilerDefineValue,
   type CompilerTarget,
   type DataLoader,
   type DeployPlatform,
@@ -1606,6 +1617,7 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/compiler/compile', (req, res) => {
+    const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
     const schema = v.object({
       mode: v.enum(['source', 'project']).default('source'),
       file: v.string().trim().min(1).default('src/App.tsx'),
@@ -1619,6 +1631,11 @@ async function startServer() {
       target: v.enum(['client', 'server', 'edge']).default('client'),
       minify: v.boolean().default(false),
       sourceMaps: v.boolean().default(true),
+      eliminateDeadBranches: v.boolean().optional(),
+      treeShakeExports: v.boolean().optional(),
+      splitSharedChunks: v.boolean().optional(),
+      define: v.record(defineValueSchema).optional(),
+      aliases: v.record(v.string()).optional(),
     });
 
     const parsed = schema.safeParse(req.body ?? {});
@@ -1629,6 +1646,7 @@ async function startServer() {
 
     const data = parsed.data;
     const compilerTarget = data.target as CompilerTarget;
+    const defineMap = data.define as Record<string, CompilerDefineValue> | undefined;
     res.setHeader('cache-control', 'no-store');
 
     if (data.mode === 'project' || (data.modules && data.modules.length > 0)) {
@@ -1642,6 +1660,11 @@ async function startServer() {
         target: compilerTarget,
         minify: data.minify,
         sourceMaps: data.sourceMaps,
+        eliminateDeadBranches: data.eliminateDeadBranches,
+        treeShakeExports: data.treeShakeExports,
+        splitSharedChunks: data.splitSharedChunks,
+        define: defineMap,
+        aliases: data.aliases,
       });
       res.status(200).json({
         ok: true,
@@ -1660,6 +1683,9 @@ async function startServer() {
       target: compilerTarget,
       minify: data.minify,
       sourceMaps: data.sourceMaps,
+      eliminateDeadBranches: data.eliminateDeadBranches,
+      define: defineMap,
+      aliases: data.aliases,
     });
     res.status(200).json({
       ok: true,
@@ -1669,6 +1695,7 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/compiler/bundle', (req, res) => {
+    const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
     const schema = v.object({
       entry: v.string().trim().min(1).default('src/main.ts'),
       modules: v.array(v.object({
@@ -1679,6 +1706,11 @@ async function startServer() {
       target: v.enum(['client', 'server', 'edge']).default('client'),
       minify: v.boolean().default(true),
       sourceMaps: v.boolean().default(true),
+      eliminateDeadBranches: v.boolean().optional(),
+      treeShakeExports: v.boolean().optional(),
+      splitSharedChunks: v.boolean().optional(),
+      define: v.record(defineValueSchema).optional(),
+      aliases: v.record(v.string()).optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -1691,6 +1723,11 @@ async function startServer() {
       target: parsed.data.target as CompilerTarget,
       minify: parsed.data.minify,
       sourceMaps: parsed.data.sourceMaps,
+      eliminateDeadBranches: parsed.data.eliminateDeadBranches,
+      treeShakeExports: parsed.data.treeShakeExports,
+      splitSharedChunks: parsed.data.splitSharedChunks,
+      define: parsed.data.define as Record<string, CompilerDefineValue> | undefined,
+      aliases: parsed.data.aliases,
     });
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({ ok: true, ...bundle });
@@ -1749,12 +1786,13 @@ async function startServer() {
     },
   };
 
-  app.post('/api/valdevra/styles/scope', (req, res) => {
+  app.post('/api/valdevra/styles/scope', async (req, res) => {
     const schema = v.object({
       componentName: v.string().trim().min(1).default('WorkspaceCard'),
       css: v.string().min(1),
       mode: v.enum(['attribute', 'class']).default('attribute'),
       minify: v.boolean().default(false),
+      vendorPrefix: v.boolean().default(true),
       usedSelectors: v.array(v.string()).default(['.card', '.title']),
     });
     const parsed = schema.safeParse(req.body ?? {});
@@ -1766,19 +1804,83 @@ async function startServer() {
       mode: parsed.data.mode,
       minify: parsed.data.minify,
     });
-    const cssModule = compileCssModule(parsed.data.css, `${parsed.data.componentName}.module.css`, {
+    const processed = processCss(parsed.data.css, {
+      componentName: parsed.data.componentName,
+      mode: parsed.data.mode,
+      minify: parsed.data.minify,
+      vendorPrefix: parsed.data.vendorPrefix,
+      plugins: [
+        defineCssPlugin({
+          name: 'vwf-edge-audit',
+          order: 'post',
+          transform: (css) => css,
+        }),
+      ],
+    });
+    const designTokens = defineDesignTokens({
+      prefix: 'vwf',
+      tokens: {
+        surface: '#ffffff',
+        accent: '#4f46e5',
+        border: '#e2e8f0',
+        radius: '0.75rem',
+      },
+      themes: {
+        dark: {
+          surface: '#0f172a',
+          accent: '#818cf8',
+          border: '#1e293b',
+        },
+      },
+      prefersDarkTheme: 'dark',
       minify: parsed.data.minify,
     });
+    const cssModule = compileCssModule(parsed.data.css, `${parsed.data.componentName}.module.css`, {
+      minify: parsed.data.minify,
+      camelCaseLocals: true,
+    });
     const critical = extractCriticalCss(scoped.css, parsed.data.usedSelectors);
-    const assets = buildAssetManifest([
-      { path: `${parsed.data.componentName}.css`, content: scoped.css, preload: true, preloadAs: 'style' },
-      { path: 'fonts/plus-jakarta-sans.woff2', content: 'woff2-font-binary-seed', preload: true, preloadAs: 'font' },
-      { path: 'images/hero-blocks.webp', content: 'webp-hero-image-seed', preload: true, preloadAs: 'image' },
+    const assets = await buildAssetManifestAsync([
+      {
+        path: `${parsed.data.componentName}.css`,
+        content: processed.css,
+        preload: true,
+        preloadAs: 'style',
+        fetchPriority: 'high',
+        crossOrigin: 'anonymous',
+      },
+      {
+        path: 'fonts/plus-jakarta-sans.woff2',
+        content: 'woff2-font-binary-seed',
+        preload: true,
+        preloadAs: 'font',
+        crossOrigin: 'anonymous',
+      },
+      {
+        path: 'images/hero-blocks.webp',
+        content: 'webp-hero-image-seed',
+        preload: true,
+        preloadAs: 'image',
+        fetchPriority: 'high',
+      },
     ]);
+    const registry = createStyleRegistry();
+    registry.register('tokens:vwf', designTokens.css, { layer: 'tokens' });
+    registry.register(`component:${parsed.data.componentName}`, processed.css, { layer: 'component' });
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({
       ok: true,
       scoped,
+      processed,
+      designTokens: {
+        css: designTokens.css,
+        cssVars: designTokens.cssVars,
+        themes: designTokens.themes,
+      },
+      styleRegistryTag: registry.toStyleTag({
+        nonce: 'vwf-ssr-nonce',
+        minify: parsed.data.minify,
+      }),
       cssModule,
       critical,
       assetManifest: assets,
@@ -1793,6 +1895,7 @@ async function startServer() {
       amount: v.number().min(0).default(1499.5),
       currency: v.string().trim().min(3).max(3).default('USD'),
       acceptLanguage: v.string().optional(),
+      requestUrl: v.string().optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -1805,12 +1908,18 @@ async function startServer() {
       initialLocale: parsed.data.locale,
       messages: serverI18nCatalog,
     });
-    const negotiated = parsed.data.acceptLanguage
-      ? detectLocaleFromRequest(
-          { headers: { 'accept-language': parsed.data.acceptLanguage } },
-          { supportedLocales: ['en', 'es', 'ar', 'ja'], defaultLocale: 'en' }
-        )
-      : { locale: engine.locale.get(), source: 'query', direction: engine.direction.get() };
+    const negotiated =
+      parsed.data.acceptLanguage || parsed.data.requestUrl
+        ? detectLocaleFromRequest(
+            {
+              url: parsed.data.requestUrl,
+              headers: parsed.data.acceptLanguage
+                ? { 'accept-language': parsed.data.acceptLanguage }
+                : undefined,
+            },
+            { supportedLocales: ['en', 'es', 'ar', 'ja'], defaultLocale: 'en' }
+          )
+        : { locale: engine.locale.get(), source: 'query' as const, direction: engine.direction.get() };
 
     const active = parsed.data.locale;
     engine.setLocale(active);
@@ -1819,6 +1928,7 @@ async function startServer() {
       ok: true,
       locale: engine.locale.get(),
       direction: engine.direction.get(),
+      documentAttrs: engine.getDocumentAttributes(),
       negotiated,
       translations: {
         title: engine.t('hero.title', { locale: active }),
@@ -1827,7 +1937,14 @@ async function startServer() {
         formattedCurrency: engine.formatCurrency(parsed.data.amount, parsed.data.currency),
         formattedDate: engine.formatDate(Date.UTC(2026, 11, 16), { dateStyle: 'long' }, undefined, 'UTC'),
         relativeTime: engine.formatRelativeTime(-2, 'day'),
+        formattedList: engine.formatList(['Edge', 'Node', 'Browser']),
       },
+      hreflangAlternates: buildHreflangAlternates({
+        baseUrl: 'https://valdevra.dev',
+        path: '/architecture',
+        locales: ['en', 'es', 'ar', 'ja'],
+        defaultLocale: 'en',
+      }),
       catalogDiagnostic: engine.validateCatalogCompleteness(),
     });
   });
@@ -1847,6 +1964,23 @@ async function startServer() {
     }
 
     const base = parsed.data.baseUrl.replace(/\/+$/, '');
+    let normalizedCanonical = parsed.data.canonical;
+    try {
+      normalizedCanonical = normalizeCanonicalUrl(parsed.data.canonical, {
+        stripTrackingParams: true,
+        stripHash: true,
+      });
+    } catch {
+      normalizedCanonical = parsed.data.canonical;
+    }
+    const alternates = buildHreflangAlternates({
+      baseUrl: base,
+      path: '/architecture',
+      locales: ['en', 'es', 'ar'],
+      defaultLocale: 'en',
+      strategy: 'prefix-always',
+      includeXDefault: false,
+    });
     const mergedMeta = mergePageMetadata(
       {
         titleTemplate: '%s | Valdevra.js',
@@ -1857,19 +1991,14 @@ async function startServer() {
       {
         title: parsed.data.title,
         description: parsed.data.description,
-        canonical: parsed.data.canonical,
-        alternates: [
-          { hreflang: 'en', href: `${base}/en/architecture` },
-          { hreflang: 'es', href: `${base}/es/architecture` },
-          { hreflang: 'ar', href: `${base}/ar/architecture` },
-        ],
+        canonical: normalizedCanonical,
+        alternates,
         jsonLd: [
-          {
-            '@context': 'https://schema.org',
-            '@type': 'SoftwareApplication',
-            name: 'Valdevra.js',
-            applicationCategory: 'DeveloperApplication',
-          },
+          createOrganizationJsonLd({ name: 'Valdevra Framework', url: base }),
+          createBreadcrumbJsonLd([
+            { name: 'Home', url: `${base}/` },
+            { name: 'Architecture', url: normalizedCanonical },
+          ]),
         ],
       }
     );
@@ -1890,6 +2019,10 @@ async function startServer() {
         priority: 0.8,
       },
     ]);
+    const sitemapIndexXml = generateSitemapIndexXml([
+      { loc: `${base}/sitemap-pages.xml`, lastmod: '2026-12-16' },
+      { loc: `${base}/sitemap-docs.xml`, lastmod: '2026-12-16' },
+    ]);
     const robotsTxt = generateRobotsTxt({
       rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/internal'] }],
       sitemaps: [`${base}/sitemap.xml`],
@@ -1899,8 +2032,10 @@ async function startServer() {
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({
       ok: true,
+      normalizedCanonical,
       headTags,
       sitemapXml,
+      sitemapIndexXml,
       robotsTxt,
       seoAudit,
     });

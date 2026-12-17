@@ -548,7 +548,8 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.ok(lintFailReport.issues.some((i) => i.code === 'VWF_LINT_DYNAMIC_EVAL'));
     assert.ok(lintFailReport.issues.some((i) => i.code === 'VWF_LINT_CIRCULAR_DEP'));
 
-    // Build -> preview (--dry-run & --smoke) -> cache stats & prune
+    // Remove injected broken lint fixture before clean production build -> preview -> cache prune
+    fs.rmSync(path.join(cleanLintDir, 'src/lint-bad'), { recursive: true, force: true });
     const cleanBuildCode = await runValdevraCli(['build', cleanLintDir, '--target', 'client', '--compile-only'], {
       cwd: tmpRoot,
       log: (l) => logs.push(l),
@@ -957,6 +958,117 @@ test('Phase 31 CLI inspect env scans .env hierarchy, checks .env.example parity,
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Phase 39 CLI build: tsconfig paths aliases, --define, --dual, shared chunks, --tree-shake & fail-closed diagnostics', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-p39-'));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'src/routes'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'src/shared'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, 'tsconfig.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            baseUrl: '.',
+            paths: { '@/*': ['src/*'] },
+          },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/main.ts'),
+      `const mode = process.env.NODE_ENV;\nexport const boot = () => [mode, () => import('@/routes/a'), () => import('@/routes/b')];\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/routes/a.ts'),
+      `import { fmt } from '@/shared/fmt';\nexport const A = () => fmt('a');\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/routes/b.ts'),
+      `import { fmt } from '@/shared/fmt';\nexport const B = () => fmt('b');\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/shared/fmt.ts'),
+      `export const fmt = (s: string) => s.toUpperCase();\nexport const unusedExportInCli = 99;\n`,
+      'utf8'
+    );
+
+    const buildLogs: string[] = [];
+    const buildErrs: string[] = [];
+    const code = await runValdevraCli(
+      [
+        'build',
+        tmpRoot,
+        '--compile-only',
+        '--dual',
+        '--tree-shake',
+        '--define',
+        'process.env.NODE_ENV=production',
+        '--json',
+      ],
+      {
+        cwd: tmpRoot,
+        log: (l) => buildLogs.push(l),
+        error: (e) => buildErrs.push(e),
+      }
+    );
+    assert.equal(code, 0);
+    assert.equal(buildErrs.length, 0);
+
+    const out = JSON.parse(buildLogs.join('\n')) as {
+      manifest: {
+        chunks: Array<{ kind: string; fileName: string }>;
+        dceReport: { sharedChunksCount?: number; treeShakenExports?: number };
+      };
+      serverManifest?: { target: string };
+    };
+    assert.ok(out.manifest.chunks.some((c) => c.kind === 'shared'));
+    assert.ok((out.manifest.dceReport.sharedChunksCount ?? 0) >= 1);
+    assert.ok((out.manifest.dceReport.treeShakenExports ?? 0) >= 1);
+    assert.equal(out.serverManifest?.target, 'server');
+    assert.ok(fs.existsSync(path.join(tmpRoot, '.valdevra/dist/dual.manifest.json')));
+    assert.ok(fs.existsSync(path.join(tmpRoot, '.valdevra/dist/server/manifest.json')));
+
+    // Missing local import fails under --strict-imports
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/routes/b.ts'),
+      `import { missing } from './missingMod';\nexport const B = () => missing;\n`,
+      'utf8'
+    );
+    const strictErrLogs: string[] = [];
+    const strictFail = await runValdevraCli(['build', tmpRoot, '--compile-only', '--strict-imports'], {
+      cwd: tmpRoot,
+      log: () => {},
+      error: (e) => strictErrLogs.push(e),
+    });
+    assert.equal(strictFail, 1);
+    assert.ok(strictErrLogs.some((e) => e.includes('VWF_UNRESOLVED_IMPORT')));
+
+    // Conflicting directives fail build cleanly
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/routes/b.ts'),
+      `'use client';\n'use server';\nexport const B = () => 'bad';\n`,
+      'utf8'
+    );
+    const conflictErrLogs: string[] = [];
+    const conflictFail = await runValdevraCli(['build', tmpRoot, '--compile-only'], {
+      cwd: tmpRoot,
+      log: () => {},
+      error: (e) => conflictErrLogs.push(e),
+    });
+    assert.equal(conflictFail, 1);
+    assert.ok(conflictErrLogs.some((e) => e.includes('VWF_DIRECTIVE_CONFLICT')));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

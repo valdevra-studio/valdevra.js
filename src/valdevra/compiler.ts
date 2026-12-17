@@ -27,6 +27,8 @@ export interface SourceImportInfo {
   specifier: string;
   kind: 'static' | 'dynamic';
   bindings: string[];
+  namespace: boolean;
+  sideEffectOnly: boolean;
   typeOnly: boolean;
   line: number;
   column: number;
@@ -39,17 +41,48 @@ export interface SourceExportInfo {
   column: number;
 }
 
+export interface SourceReexportInfo {
+  specifier: string;
+  exportedNames: string[] | '*';
+  line: number;
+  column: number;
+}
+
 export interface SourceAnalysis {
   file: string;
   directives: Array<'use server' | 'use client'>;
   imports: SourceImportInfo[];
   exports: SourceExportInfo[];
+  reexports: SourceReexportInfo[];
+  styleImports: string[];
   components: Array<{ name: string; island: boolean; line: number }>;
   dynamicSplits: string[];
   hasTemplateTags: boolean;
   reactivePrimitives: string[];
   unusedLocalSymbols: string[];
   diagnostics: CompilerDiagnostic[];
+}
+
+export type CompilerDefineValue = string | number | boolean | null;
+
+export interface CompilerPlugin {
+  name: string;
+  enforce?: 'pre' | 'post';
+  resolveId?: (specifier: string, importer: string) => string | null | undefined;
+  transform?: (
+    code: string,
+    id: string,
+    target: CompilerTarget
+  ) => string | null | undefined | { code: string };
+  transformChunk?: (
+    code: string,
+    chunk: Omit<CompiledChunkAsset, 'code' | 'sourceMap'>
+  ) => string | null | undefined;
+  generateBundle?: (manifest: ChunkManifest, assets: CompiledChunkAsset[]) => void;
+}
+
+export function defineCompilerPlugin(plugin: CompilerPlugin): CompilerPlugin {
+  return plugin;
 }
 
 export interface CompileSourceOptions {
@@ -60,6 +93,11 @@ export interface CompileSourceOptions {
   sourceMaps?: boolean;
   hoistStatic?: boolean;
   foldConstants?: boolean;
+  eliminateDeadBranches?: boolean;
+  dropConsole?: boolean;
+  define?: Record<string, CompilerDefineValue>;
+  aliases?: Record<string, string>;
+  plugins?: CompilerPlugin[];
   inlineSourceMapComment?: boolean;
 }
 
@@ -76,6 +114,8 @@ export interface CompileSourceResult {
     strippedServerBlocks: number;
     foldedBranches: number;
     foldedConstants: number;
+    definedReplacements: number;
+    droppedConsoleCalls: number;
   };
   metrics: {
     rawBytes: number;
@@ -102,11 +142,19 @@ export interface CompiledChunkAsset {
   modules: string[];
   imports: string[];
   preload: string[];
+  styleImports: string[];
   rawBytes: number;
   compiledBytes: number;
   gzipEstimateBytes: number;
   code: string;
   sourceMap: SourceMapV3 | null;
+}
+
+export interface CompiledStyleAssetMeta {
+  file: string;
+  cssModule: boolean;
+  importedBy: string[];
+  chunkIds: string[];
 }
 
 export interface ChunkManifest {
@@ -116,12 +164,15 @@ export interface ChunkManifest {
   entryChunk: string;
   generatedAt: string;
   chunks: Array<Omit<CompiledChunkAsset, 'code' | 'sourceMap'> & { hasSourceMap: boolean }>;
+  styleAssets: CompiledStyleAssetMeta[];
   preloadLinks: string[];
   dceReport: {
     totalModules: number;
     reachableModules: number;
     eliminatedModules: string[];
     deadExports: Array<{ file: string; exportName: string }>;
+    treeShakenExports: number;
+    sharedChunksCount: number;
     rawBytes: number;
     compiledBytes: number;
     gzipEstimateBytes: number;
@@ -132,6 +183,26 @@ export interface ChunkManifest {
   diagnostics: CompilerDiagnostic[];
 }
 
+export interface CompileProjectOptions {
+  entry: string;
+  modules: ProjectModuleInput[];
+  target?: CompilerTarget;
+  minify?: boolean;
+  sourceMaps?: boolean;
+  hoistStatic?: boolean;
+  foldConstants?: boolean;
+  eliminateDeadBranches?: boolean;
+  dropConsole?: boolean;
+  treeShakeExports?: boolean;
+  splitSharedChunks?: boolean;
+  sharedChunkMinRefs?: number;
+  strictImports?: boolean;
+  define?: Record<string, CompilerDefineValue>;
+  aliases?: Record<string, string>;
+  plugins?: CompilerPlugin[];
+  cache?: CompilerCache;
+}
+
 export interface CompileProjectResult {
   manifest: ChunkManifest;
   assets: CompiledChunkAsset[];
@@ -140,6 +211,19 @@ export interface CompileProjectResult {
     misses: number;
     entries: number;
   };
+  durationMs: number;
+}
+
+export interface DualTargetBuildOptions extends Omit<CompileProjectOptions, 'target'> {
+  serverTarget?: 'server' | 'edge';
+}
+
+export interface DualTargetBuildResult {
+  client: CompileProjectResult;
+  server: CompileProjectResult;
+  sharedActionIds: string[];
+  islandChunks: string[];
+  ssrPreloadLinks: string[];
   durationMs: number;
 }
 
@@ -201,8 +285,278 @@ function offsetToLineCol(source: string, offset: number): { line: number; column
   return { line, column: bounded - lastBreak };
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // ---------------------------------------------------------------------------
-// Source Map v3 VLQ Generator
+// Lexical Scanner & Comment/String/Regex Masking (1:1 character offsets)
+// ---------------------------------------------------------------------------
+
+interface LexicalSpan {
+  kind: 'line-comment' | 'block-comment' | 'string' | 'template-text' | 'regex';
+  start: number;
+  end: number;
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'default',
+  'delete',
+  'void',
+  'typeof',
+  'await',
+  'yield',
+  'in',
+  'of',
+  'instanceof',
+  'else',
+  'do',
+  'new',
+  'export',
+]);
+
+function canPrecedeRegexLiteral(source: string, slashIdx: number): boolean {
+  if (slashIdx > 0 && source[slashIdx - 1] === '<') return false;
+  let i = slashIdx - 1;
+  while (i >= 0 && /\s/.test(source[i])) i--;
+  if (i < 0) return true;
+  const ch = source[i];
+  if ('({[=:,;!?&|^~+-*%'.includes(ch)) {
+    // Avoid treating `x++ / 2` or `x-- / 2` as regex
+    if ((ch === '+' || ch === '-') && i > 0 && source[i - 1] === ch) return false;
+    return true;
+  }
+  if (ch === '>' && i > 0 && source[i - 1] === '=') {
+    return true;
+  }
+  if (/[A-Za-z0-9_$]/.test(ch)) {
+    let start = i;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(source[start - 1])) start--;
+    const word = source.slice(start, i + 1);
+    return REGEX_PRECEDING_KEYWORDS.has(word);
+  }
+  return false;
+}
+
+interface MaskedSourceResult {
+  masked: string;
+  spans: LexicalSpan[];
+}
+
+function scanLexicalMask(source: string): MaskedSourceResult {
+  const chars = source.split('');
+  const spans: LexicalSpan[] = [];
+  const maskRange = (start: number, end: number) => {
+    for (let k = start; k < end; k++) {
+      if (chars[k] !== '\n') chars[k] = ' ';
+    }
+  };
+
+  interface TemplateContext {
+    braceDepth: number;
+  }
+  const templateStack: TemplateContext[] = [];
+  let braceDepth = 0;
+
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const ch = source[i];
+    const next = i + 1 < len ? source[i + 1] : '';
+
+    // Line comment
+    if (ch === '/' && next === '/') {
+      const start = i;
+      i += 2;
+      while (i < len && source[i] !== '\n') i++;
+      spans.push({ kind: 'line-comment', start, end: i });
+      maskRange(start, i);
+      continue;
+    }
+
+    // Block comment
+    if (ch === '/' && next === '*') {
+      const start = i;
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      if (i < len) i += 2;
+      spans.push({ kind: 'block-comment', start, end: i });
+      maskRange(start, i);
+      continue;
+    }
+
+    // Single or double quoted string
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (source[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote || source[i] === '\n') {
+          if (source[i] === quote) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      spans.push({ kind: 'string', start, end: i });
+      // Keep outer quotes so `typeof window === 'undefined'` / `'use client'` shape remains visible if inspected,
+      // while masking interior characters to avoid false identifier/import matches.
+      maskRange(start + 1, Math.max(start + 1, i - (source[i - 1] === quote ? 1 : 0)));
+      continue;
+    }
+
+    // Template literal or resuming template literal after `}`
+    const resumeTemplate =
+      ch === '}' &&
+      templateStack.length > 0 &&
+      braceDepth === templateStack[templateStack.length - 1].braceDepth;
+
+    if (ch === '`' || resumeTemplate) {
+      if (resumeTemplate) {
+        templateStack.pop();
+        braceDepth = Math.max(0, braceDepth - 1);
+      }
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (source[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (source[i] === '$' && source[i + 1] === '{') {
+          spans.push({ kind: 'template-text', start, end: i + 2 });
+          maskRange(start, i + 2);
+          braceDepth += 1;
+          templateStack.push({ braceDepth });
+          i += 2;
+          break;
+        }
+        if (source[i] === '`') {
+          i += 1;
+          spans.push({ kind: 'template-text', start, end: i });
+          maskRange(start, i);
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    // Preserve unmasked <vwf-template>...</vwf-template> markup blocks verbatim
+    if (
+      ch === '<' &&
+      source.slice(i, i + 13).toLowerCase() === '<vwf-template' &&
+      (source[i + 13] === '>' || /\s/.test(source[i + 13] ?? ''))
+    ) {
+      const restLower = source.slice(i).toLowerCase();
+      const closeRel = restLower.indexOf('</vwf-template>');
+      if (closeRel > 0) {
+        i += closeRel + '</vwf-template>'.length;
+        continue;
+      }
+    }
+
+    // Regex literal
+    if (ch === '/' && next !== '/' && next !== '*' && canPrecedeRegexLiteral(source, i)) {
+      const start = i;
+      let j = i + 1;
+      let inClass = false;
+      let validRegex = false;
+      while (j < len) {
+        const rc = source[j];
+        if (rc === '\n') break;
+        if (rc === '\\') {
+          j += 2;
+          continue;
+        }
+        if (rc === '[' && !inClass) {
+          inClass = true;
+        } else if (rc === ']' && inClass) {
+          inClass = false;
+        } else if (rc === '/' && !inClass) {
+          j += 1;
+          while (j < len && /[a-z]/i.test(source[j])) j++;
+          validRegex = true;
+          break;
+        }
+        j += 1;
+      }
+      if (validRegex) {
+        spans.push({ kind: 'regex', start, end: j });
+        maskRange(start, j);
+        i = j;
+        continue;
+      }
+    }
+
+    if (ch === '{') braceDepth += 1;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    i += 1;
+  }
+
+  return { masked: chars.join(''), spans };
+}
+
+function findBalancedPair(source: string, openIdx: number, openChar: string, closeChar: string): number {
+  let depth = 0;
+  let i = openIdx;
+  const len = source.length;
+  while (i < len) {
+    const ch = source[i];
+    const next = i + 1 < len ? source[i + 1] : '';
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      i += 1;
+      while (i < len) {
+        if (source[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (source[i] === q) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findBalancedEnd(source: string, openParenIdx: number): number {
+  return findBalancedPair(source, openParenIdx, '(', ')');
+}
+
+function findBalancedBraceEnd(source: string, openBraceIdx: number): number {
+  return findBalancedPair(source, openBraceIdx, '{', '}');
+}
+
+// ---------------------------------------------------------------------------
+// Source Map v3 VLQ Generator (Monotonic Multi-Segment + Names Symbol Index)
 // ---------------------------------------------------------------------------
 
 const VLQ_BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -231,27 +585,92 @@ export function buildSourceMapV3(options: {
 }): SourceMapV3 {
   const srcLines = options.source.split('\n');
   const outLines = options.compiled.split('\n');
+  const names = Array.from(new Set((options.names ?? []).filter(Boolean)));
+  const nameToIndex = new Map(names.map((n, idx) => [n, idx]));
   const mappingsPerLine: string[] = [];
 
   let prevSrcLine = 0;
+  let prevSrcCol = 0;
+  let prevNameIdx = 0;
+  let monotonicSrcLineHint = 0;
+
+  const findBestSourcePosition = (token: string, minLine: number): { line: number; col: number } | null => {
+    const startLine = Math.max(0, Math.min(minLine, srcLines.length - 1));
+    // Search forward from monotonic hint first
+    for (let s = startLine; s < srcLines.length; s++) {
+      const col = srcLines[s].indexOf(token);
+      if (col >= 0) return { line: s, col };
+    }
+    // Bounded fallback scan for hoisted declarations
+    for (let s = 0; s < startLine; s++) {
+      const col = srcLines[s].indexOf(token);
+      if (col >= 0) return { line: s, col };
+    }
+    return null;
+  };
+
   for (let outIdx = 0; outIdx < outLines.length; outIdx++) {
     const lineText = outLines[outIdx];
     if (!lineText.trim()) {
       mappingsPerLine.push('');
       continue;
     }
-    const snippet = lineText.trim().slice(0, 28);
-    let matchedSrcLine = Math.min(outIdx, Math.max(0, srcLines.length - 1));
-    for (let s = 0; s < srcLines.length; s++) {
-      if (srcLines[s].includes(snippet)) {
-        matchedSrcLine = s;
-        break;
+
+    const segments: string[] = [];
+    let prevOutCol = 0;
+
+    // Emit up to 4 high-signal identifier/call tokens per line for accurate column mapping
+    const tokenRe = /\b[A-Za-z_$][\w$]{1,40}\b/g;
+    const seenCols = new Set<number>();
+    let matchedAny = false;
+
+    for (const m of lineText.matchAll(tokenRe)) {
+      if (segments.length >= 4) break;
+      const token = m[0];
+      const outCol = m.index ?? 0;
+      if (seenCols.has(outCol)) continue;
+      const found = findBestSourcePosition(token, monotonicSrcLineHint);
+      if (!found) continue;
+
+      seenCols.add(outCol);
+      matchedAny = true;
+      if (found.line >= monotonicSrcLineHint) {
+        monotonicSrcLineHint = found.line;
+      }
+
+      const deltaOutCol = outCol - prevOutCol;
+      const deltaSrcLine = found.line - prevSrcLine;
+      const deltaSrcCol = found.col - prevSrcCol;
+      prevOutCol = outCol;
+      prevSrcLine = found.line;
+      prevSrcCol = found.col;
+
+      const nameIdx = nameToIndex.get(token);
+      if (nameIdx !== undefined) {
+        const deltaName = nameIdx - prevNameIdx;
+        prevNameIdx = nameIdx;
+        segments.push(encodeVlqTuple([deltaOutCol, 0, deltaSrcLine, deltaSrcCol, deltaName]));
+      } else {
+        segments.push(encodeVlqTuple([deltaOutCol, 0, deltaSrcLine, deltaSrcCol]));
       }
     }
-    const deltaSrcLine = matchedSrcLine - prevSrcLine;
-    prevSrcLine = matchedSrcLine;
-    // [outCol=0, sourceIdx=0, srcLineDelta, srcCol=0]
-    mappingsPerLine.push(encodeVlqTuple([0, 0, deltaSrcLine, 0]));
+
+    if (!matchedAny) {
+      const snippet = lineText.trim().slice(0, 28);
+      const foundLine = findBestSourcePosition(snippet, monotonicSrcLineHint);
+      const targetLine = foundLine
+        ? foundLine.line
+        : Math.min(outIdx, Math.max(0, srcLines.length - 1));
+      const targetCol = foundLine ? foundLine.col : 0;
+      if (targetLine >= monotonicSrcLineHint) monotonicSrcLineHint = targetLine;
+      const deltaSrcLine = targetLine - prevSrcLine;
+      const deltaSrcCol = targetCol - prevSrcCol;
+      prevSrcLine = targetLine;
+      prevSrcCol = targetCol;
+      segments.push(encodeVlqTuple([0, 0, deltaSrcLine, deltaSrcCol]));
+    }
+
+    mappingsPerLine.push(segments.join(','));
   }
 
   return {
@@ -260,7 +679,7 @@ export function buildSourceMapV3(options: {
     sourceRoot: '',
     sources: [options.file],
     sourcesContent: [options.source],
-    names: options.names ?? [],
+    names,
     mappings: mappingsPerLine.join(';'),
   };
 }
@@ -306,19 +725,55 @@ export function createCompilerCache(maxEntries = 256): CompilerCache {
 }
 
 // ---------------------------------------------------------------------------
-// Source Analysis & Diagnostics
+// Source Analysis & Diagnostics (Lexically Masked)
 // ---------------------------------------------------------------------------
 
-export function analyzeValdevraSource(file: string, source: string): SourceAnalysis {
+function extractExportListNames(rawClause: string): string[] {
+  const names: string[] = [];
+  for (const part of rawClause.split(',')) {
+    const clean = part.trim().replace(/^type\s+/, '');
+    if (!clean) continue;
+    const asMatch = clean.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+    names.push(asMatch ? asMatch[2] : clean);
+  }
+  return names;
+}
+
+export function analyzeValdevraSource(
+  file: string,
+  source: string,
+  _options?: { aliases?: Record<string, string> }
+): SourceAnalysis {
+  const { masked } = scanLexicalMask(source);
   const directives: Array<'use server' | 'use client'> = [];
   const imports: SourceImportInfo[] = [];
   const exports: SourceExportInfo[] = [];
+  const reexports: SourceReexportInfo[] = [];
+  const styleImports: string[] = [];
   const components: Array<{ name: string; island: boolean; line: number }> = [];
   const dynamicSplits: string[] = [];
   const diagnostics: CompilerDiagnostic[] = [];
 
-  if (/^\s*['"]use server['"]\s*;?\s*(?:\/\/.*)?$/m.test(source)) directives.push('use server');
-  if (/^\s*['"]use client['"]\s*;?\s*(?:\/\/.*)?$/m.test(source)) directives.push('use client');
+  // Module prologue directives (only inspect leading non-comment directives)
+  const prologueLines = masked.split('\n').slice(0, 12);
+  let offsetCursor = 0;
+  for (const maskedLine of prologueLines) {
+    const origLine = source.slice(offsetCursor, offsetCursor + maskedLine.length);
+    offsetCursor += maskedLine.length + 1;
+    const trimmed = maskedLine.trim();
+    if (!trimmed) continue;
+    if (/^['"]\s*['"]\s*;?$/.test(trimmed)) {
+      if (/^\s*['"]use server['"]\s*;?/.test(origLine) && !directives.includes('use server')) {
+        directives.push('use server');
+      } else if (/^\s*['"]use client['"]\s*;?/.test(origLine) && !directives.includes('use client')) {
+        directives.push('use client');
+      } else {
+        break;
+      }
+    } else {
+      break;
+    }
+  }
 
   if (directives.includes('use server') && directives.includes('use client')) {
     diagnostics.push({
@@ -331,33 +786,64 @@ export function analyzeValdevraSource(file: string, source: string): SourceAnaly
     });
   }
 
-  // Static imports
+  // Static imports (matched against masked code, sliced against source for specifiers)
   const staticImportRe =
-    /^\s*import\s+(type\s+)?(?:(\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}|[A-Za-z_$][\w$]*)(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?\s+from\s+)?['"]([^'"]+)['"]\s*;?/gm;
-  for (const m of source.matchAll(staticImportRe)) {
-    const pos = offsetToLineCol(source, m.index ?? 0);
-    const specifier = m[3];
+    /(?:^|[\n;])\s*import\s+(type\s+)?(?:(\*\s+as\s+[A-Za-z_$][\w$]*|\{[\s\S]*?\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[\s\S]*?\}|\*\s+as\s+[A-Za-z_$][\w$]*))?)\s+from\s+)?(['"][^'"]*['"])\s*;?/gm;
+
+  for (const m of masked.matchAll(staticImportRe)) {
+    const fullMatchIdx = m.index ?? 0;
+    const importKwOffset = source.indexOf('import', fullMatchIdx);
+    const pos = offsetToLineCol(source, importKwOffset >= 0 ? importKwOffset : fullMatchIdx);
+    const specMatchIdx = fullMatchIdx + m[0].lastIndexOf(m[3]);
+    const origSpecLiteral = source.slice(specMatchIdx, specMatchIdx + m[3].length);
+    const specifier = origSpecLiteral.slice(1, -1);
     const bindingPart = (m[2] ?? '').trim();
     const bindings: string[] = [];
-    if (bindingPart.startsWith('{')) {
-      for (const piece of bindingPart.slice(1, -1).split(',')) {
-        const clean = piece.trim().replace(/^type\s+/, '');
-        if (!clean) continue;
-        const asSplit = clean.split(/\s+as\s+/);
-        bindings.push((asSplit[1] ?? asSplit[0]).trim());
+    let isNamespace = false;
+
+    if (bindingPart) {
+      // Split potential `Default, { a, b }` or `Default, * as ns`
+      const braceIdx = bindingPart.indexOf('{');
+      const starIdx = bindingPart.indexOf('*');
+      if (braceIdx >= 0) {
+        const prefix = bindingPart.slice(0, braceIdx).replace(/,\s*$/, '').trim();
+        if (prefix && !prefix.startsWith('{')) {
+          bindings.push('default');
+        }
+        const closeBraceIdx = bindingPart.indexOf('}', braceIdx);
+        const inner = bindingPart.slice(braceIdx + 1, closeBraceIdx >= 0 ? closeBraceIdx : undefined);
+        for (const piece of inner.split(',')) {
+          const clean = piece.trim().replace(/^type\s+/, '');
+          if (!clean) continue;
+          const asSplit = clean.split(/\s+as\s+/);
+          bindings.push(asSplit[0].trim());
+        }
+      } else if (starIdx >= 0) {
+        const prefix = bindingPart.slice(0, starIdx).replace(/,\s*$/, '').trim();
+        if (prefix) bindings.push('default');
+        isNamespace = true;
+        bindings.push('*');
+      } else {
+        bindings.push('default');
       }
-    } else if (bindingPart) {
-      bindings.push(bindingPart.replace(/^\*\s+as\s+/, '').trim());
     }
+
     const typeOnly = Boolean(m[1]);
+    const sideEffectOnly = !bindingPart;
     imports.push({
       specifier,
       kind: 'static',
       bindings,
+      namespace: isNamespace,
+      sideEffectOnly,
       typeOnly,
       line: pos.line,
       column: pos.column,
     });
+
+    if (/\.css$/i.test(specifier) && !typeOnly && !styleImports.includes(specifier)) {
+      styleImports.push(specifier);
+    }
 
     if (directives.includes('use client') && specifier.startsWith('node:') && !typeOnly) {
       diagnostics.push({
@@ -371,29 +857,35 @@ export function analyzeValdevraSource(file: string, source: string): SourceAnaly
     }
   }
 
-  // Dynamic import() code-split boundaries
-  const dynamicImportRe = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
-  for (const m of source.matchAll(dynamicImportRe)) {
-    const pos = offsetToLineCol(source, m.index ?? 0);
-    const specifier = m[1];
+  // Dynamic import() code-split boundaries (only in unmasked code)
+  const dynamicImportRe = /\bimport\(\s*(['"][^'"]*['"])\s*\)/g;
+  for (const m of masked.matchAll(dynamicImportRe)) {
+    const startIdx = m.index ?? 0;
+    const pos = offsetToLineCol(source, startIdx);
+    const specOffset = startIdx + m[0].indexOf(m[1]);
+    const origSpec = source.slice(specOffset + 1, specOffset + m[1].length - 1);
+    if (!origSpec) continue;
     imports.push({
-      specifier,
+      specifier: origSpec,
       kind: 'dynamic',
       bindings: [],
+      namespace: false,
+      sideEffectOnly: false,
       typeOnly: false,
       line: pos.line,
       column: pos.column,
     });
-    if (!dynamicSplits.includes(specifier)) {
-      dynamicSplits.push(specifier);
+    if (!dynamicSplits.includes(origSpec)) {
+      dynamicSplits.push(origSpec);
     }
   }
 
-  // Exports
-  const exportRe =
-    /^\s*export\s+(?:(default)\s+|(type|interface)\s+([A-Za-z_$][\w$]*)|(async\s+)?(function|const|let|var|class)\s+([A-Za-z_$][\w$]*))/gm;
-  for (const m of source.matchAll(exportRe)) {
-    const pos = offsetToLineCol(source, m.index ?? 0);
+  // Direct exports
+  const exportDeclRe =
+    /(?:^|[\n;])\s*export\s+(?:(default)\s+|(type|interface)\s+([A-Za-z_$][\w$]*)|(async\s+)?(function|const|let|var|class)\s+([A-Za-z_$][\w$]*))/gm;
+  for (const m of masked.matchAll(exportDeclRe)) {
+    const exportIdx = source.indexOf('export', m.index ?? 0);
+    const pos = offsetToLineCol(source, exportIdx >= 0 ? exportIdx : m.index ?? 0);
     if (m[1] === 'default') {
       exports.push({ name: 'default', kind: 'default', line: pos.line, column: pos.column });
     } else if (m[2]) {
@@ -404,32 +896,103 @@ export function analyzeValdevraSource(file: string, source: string): SourceAnaly
     }
   }
 
-  // Components
+  // Export lists & Re-exports: `export { a, b as c }`, `export { x } from './m'`, `export * from './m'`
+  const reexportStarRe =
+    /(?:^|[\n;])\s*export\s+\*\s+(?:as\s+([A-Za-z_$][\w$]*)\s+)?from\s+(['"][^'"]*['"])\s*;?/gm;
+  for (const m of masked.matchAll(reexportStarRe)) {
+    const fullIdx = m.index ?? 0;
+    const exportIdx = source.indexOf('export', fullIdx);
+    const pos = offsetToLineCol(source, exportIdx >= 0 ? exportIdx : fullIdx);
+    const specOffset = fullIdx + m[0].lastIndexOf(m[2]);
+    const specifier = source.slice(specOffset + 1, specOffset + m[2].length - 1);
+    const nsName = m[1];
+    if (nsName) {
+      exports.push({ name: nsName, kind: 'reexport', line: pos.line, column: pos.column });
+    }
+    reexports.push({ specifier, exportedNames: '*', line: pos.line, column: pos.column });
+    imports.push({
+      specifier,
+      kind: 'static',
+      bindings: ['*'],
+      namespace: true,
+      sideEffectOnly: false,
+      typeOnly: false,
+      line: pos.line,
+      column: pos.column,
+    });
+  }
+
+  const exportBraceRe =
+    /(?:^|[\n;])\s*export\s+(type\s+)?\{([\s\S]*?)\}(?:\s+from\s+(['"][^'"]*['"]))?\s*;?/gm;
+  for (const m of masked.matchAll(exportBraceRe)) {
+    const fullIdx = m.index ?? 0;
+    const exportIdx = source.indexOf('export', fullIdx);
+    const pos = offsetToLineCol(source, exportIdx >= 0 ? exportIdx : fullIdx);
+    const isType = Boolean(m[1]);
+    const parts = m[2].split(',').map((s) => s.trim()).filter(Boolean);
+    const importedNames: string[] = [];
+    const exportedNames = extractExportListNames(m[2]);
+    for (const part of parts) {
+      const clean = part.replace(/^type\s+/, '').trim();
+      if (!clean) continue;
+      const asMatch = clean.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/);
+      importedNames.push(asMatch ? asMatch[1] : clean);
+    }
+    for (const expName of exportedNames) {
+      exports.push({
+        name: expName,
+        kind: isType ? 'type' : m[3] ? 'reexport' : 'const',
+        line: pos.line,
+        column: pos.column,
+      });
+    }
+    if (m[3] && !isType) {
+      const specOffset = fullIdx + m[0].lastIndexOf(m[3]);
+      const specifier = source.slice(specOffset + 1, specOffset + m[3].length - 1);
+      reexports.push({ specifier, exportedNames: importedNames, line: pos.line, column: pos.column });
+      imports.push({
+        specifier,
+        kind: 'static',
+        bindings: importedNames,
+        namespace: false,
+        sideEffectOnly: false,
+        typeOnly: false,
+        line: pos.line,
+        column: pos.column,
+      });
+    }
+  }
+
+  // Components (on masked source to skip commented-out examples)
   const compRe = /(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*defineComponent\b/g;
-  for (const m of source.matchAll(compRe)) {
-    const pos = offsetToLineCol(source, m.index ?? 0);
-    const tail = source.slice(m.index ?? 0, (m.index ?? 0) + 600);
+  for (const m of masked.matchAll(compRe)) {
+    const idx = m.index ?? 0;
+    const pos = offsetToLineCol(source, idx);
+    const tail = masked.slice(idx, idx + 600);
     const isIsland = /island\s*:\s*true/.test(tail);
     components.push({ name: m[1], island: isIsland, line: pos.line });
   }
 
-  // Reactive primitives used
+  // Reactive primitives used (code-only)
   const reactiveSet = new Set<string>();
   for (const prim of ['signal', 'computed', 'effect', 'batch', 'createForm', 'Show', 'For']) {
-    if (new RegExp(`\\b${prim}\\s*[(<]`).test(source)) {
+    if (new RegExp(`\\b${prim}\\s*[(<]`).test(masked)) {
       reactiveSet.add(prim);
     }
   }
 
-  // Detect unused non-exported local const/function declarations (lightweight DCE hint)
+  // Detect unused non-exported local const/function declarations in unmasked code
   const unusedLocalSymbols: string[] = [];
-  const localDeclRe = /^(?:function|const)\s+([A-Za-z_$][\w$]*)\b/gm;
-  for (const m of source.matchAll(localDeclRe)) {
+  const localDeclRe = /(?:^|[\n;])\s*(?:function|const)\s+([A-Za-z_$][\w$]*)\b/gm;
+  for (const m of masked.matchAll(localDeclRe)) {
+    const fullPrefix = m[0];
+    if (/\bexport\b/.test(fullPrefix)) continue;
     const sym = m[1];
-    const refs = source.match(new RegExp(`\\b${sym}\\b`, 'g')) ?? [];
+    const refs = masked.match(new RegExp(`\\b${escapeRegExp(sym)}\\b`, 'g')) ?? [];
     if (refs.length <= 1) {
       unusedLocalSymbols.push(sym);
-      const pos = offsetToLineCol(source, m.index ?? 0);
+      const declOffset = (m.index ?? 0) + Math.max(0, m[0].indexOf(sym));
+      const pos = offsetToLineCol(source, declOffset);
       diagnostics.push({
         code: 'VWF_UNUSED_LOCAL',
         severity: 'info',
@@ -446,9 +1009,11 @@ export function analyzeValdevraSource(file: string, source: string): SourceAnaly
     directives,
     imports,
     exports,
+    reexports,
+    styleImports,
     components,
     dynamicSplits,
-    hasTemplateTags: /<vwf-template\b[^>]*>[\s\S]*?<\/vwf-template>/i.test(source),
+    hasTemplateTags: /<vwf-template\b[^>]*>[\s\S]*?<\/vwf-template>/i.test(masked),
     reactivePrimitives: Array.from(reactiveSet),
     unusedLocalSymbols,
     diagnostics,
@@ -623,32 +1188,10 @@ function templateNodesToHCode(nodes: ParsedTemplateNode[]): string {
   return `[${nodes.map(renderOne).join(', ')}]`;
 }
 
-function findBalancedEnd(source: string, openParenIdx: number): number {
-  let depth = 0;
-  let inStr: string | null = null;
-  for (let i = openParenIdx; i < source.length; i++) {
-    const ch = source[i];
-    const prev = i > 0 ? source[i - 1] : '';
-    if (inStr) {
-      if (ch === inStr && prev !== '\\') inStr = null;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      inStr = ch;
-      continue;
-    }
-    if (ch === '(') depth++;
-    else if (ch === ')') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
 function isStaticHInvocation(callExpr: string): boolean {
   if (!/^h\(\s*['"][a-zA-Z][\w:-]*['"]/.test(callExpr)) return false;
-  if (/=>|\b(?:props|ctx|signal|computed|effect|form|onClick|onInput|onChange|onSubmit)\b/.test(callExpr)) {
+  const { masked } = scanLexicalMask(callExpr);
+  if (/=>|\b(?:props|ctx|signal|computed|effect|form|onClick|onInput|onChange|onSubmit)\b/.test(masked)) {
     return false;
   }
   if (/\$\{/.test(callExpr)) return false;
@@ -660,6 +1203,7 @@ function hoistStaticCalls(source: string): {
   hoistedDeclarations: string[];
   hoistedIdentifiers: string[];
 } {
+  const { masked } = scanLexicalMask(source);
   const declarations: string[] = [];
   const identifiers: string[] = [];
   let cursor = 0;
@@ -668,7 +1212,7 @@ function hoistStaticCalls(source: string): {
   const hCallPattern = /\bh\(/g;
   while (cursor < source.length) {
     hCallPattern.lastIndex = cursor;
-    const match = hCallPattern.exec(source);
+    const match = hCallPattern.exec(masked);
     if (!match) {
       out += source.slice(cursor);
       break;
@@ -681,7 +1225,6 @@ function hoistStaticCalls(source: string): {
       break;
     }
 
-    // Do not hoist already hoisted top-level declarations or import specs
     const lineStart = source.lastIndexOf('\n', startIdx) + 1;
     const linePrefix = source.slice(lineStart, startIdx);
     if (linePrefix.includes('/*#__PURE__*/') || /^\s*(?:export\s+)?const\s+_vwf_hoist_/.test(linePrefix)) {
@@ -707,10 +1250,11 @@ function hoistStaticCalls(source: string): {
     return { code: source, hoistedDeclarations: [], hoistedIdentifiers: [] };
   }
 
-  // Insert hoisted declarations right after the last top-level import or directive
-  const importOrDirectiveRe = /^(?:import\s[\s\S]*?;|['"]use (?:server|client)['"]\s*;?)/gm;
+  const outMasked = scanLexicalMask(out).masked;
+  const importOrDirectiveRe =
+    /(?:^|\n)\s*(?:import\s+[\s\S]*?['"][^'"]*['"]\s*;?|['"]use (?:server|client)['"]\s*;?)/gm;
   let insertAt = 0;
-  for (const m of out.matchAll(importOrDirectiveRe)) {
+  for (const m of outMasked.matchAll(importOrDirectiveRe)) {
     insertAt = Math.max(insertAt, (m.index ?? 0) + m[0].length);
   }
   const hoistBanner = `\n${declarations.join('\n')}\n`;
@@ -726,60 +1270,264 @@ function hoistStaticCalls(source: string): {
   };
 }
 
+function replaceMatchedMaskPositions(
+  source: string,
+  pattern: RegExp,
+  computeReplacement: (origMatch: string, groups: RegExpExecArray) => string | null
+): { code: string; count: number } {
+  const { masked } = scanLexicalMask(source);
+  const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  let out = '';
+  let lastIdx = 0;
+  let count = 0;
+
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const origSlice = source.slice(start, end);
+    const rep = computeReplacement(origSlice, m);
+    if (rep !== null) {
+      out += source.slice(lastIdx, start) + rep;
+      lastIdx = end;
+      count += 1;
+    }
+    if (m[0].length === 0) re.lastIndex += 1;
+  }
+  out += source.slice(lastIdx);
+  return { code: count > 0 ? out : source, count };
+}
+
+function serializeDefineValue(val: CompilerDefineValue): string {
+  if (val === null) return 'null';
+  if (typeof val === 'boolean' || typeof val === 'number') return String(val);
+  return JSON.stringify(String(val));
+}
+
+function eliminateBalancedDeadBranches(source: string): { code: string; folded: number } {
+  let code = source;
+  let folded = 0;
+
+  for (let pass = 0; pass < 4; pass++) {
+    const { masked } = scanLexicalMask(code);
+    const ifHeadRe = /\bif\s*\(\s*(true|false)\s*\)\s*\{/g;
+    let changed = false;
+    let out = '';
+    let cursor = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = ifHeadRe.exec(masked)) !== null) {
+      const start = match.index;
+      if (start < cursor) continue;
+      // Ensure not preceded by `else ` so we don't break `else if (...)` awkwardly without handling `else`
+      const before = masked.slice(Math.max(0, start - 10), start);
+      if (/\belse\s*$/.test(before)) continue;
+
+      const cond = match[1] === 'true';
+      const openBraceIdx = start + match[0].length - 1;
+      const closeBraceIdx = findBalancedBraceEnd(code, openBraceIdx);
+      if (closeBraceIdx < 0) continue;
+
+      const ifBody = code.slice(openBraceIdx + 1, closeBraceIdx).trim();
+      const afterIf = code.slice(closeBraceIdx + 1);
+      const elseMatch = afterIf.match(/^\s*else\s*\{/);
+
+      if (elseMatch) {
+        const elseOpenIdx = closeBraceIdx + 1 + elseMatch[0].length - 1;
+        const elseCloseIdx = findBalancedBraceEnd(code, elseOpenIdx);
+        if (elseCloseIdx < 0) continue;
+        const elseBody = code.slice(elseOpenIdx + 1, elseCloseIdx).trim();
+        out += code.slice(cursor, start) + (cond ? ifBody : elseBody);
+        cursor = elseCloseIdx + 1;
+        folded += 1;
+        changed = true;
+      } else if (!cond) {
+        out += code.slice(cursor, start) + '/* dead branch eliminated by @valdevra/compiler */';
+        cursor = closeBraceIdx + 1;
+        folded += 1;
+        changed = true;
+      }
+    }
+
+    if (!changed) break;
+    out += code.slice(cursor);
+    code = out;
+  }
+
+  return { code, folded };
+}
+
 function foldTargetAndConstants(
   source: string,
   target: CompilerTarget,
-  foldConsts: boolean
-): { code: string; foldedBranches: number; foldedConstants: number } {
+  options: {
+    foldConsts: boolean;
+    eliminateDeadBranches: boolean;
+    dropConsole: boolean;
+    define?: Record<string, CompilerDefineValue>;
+  }
+): {
+  code: string;
+  foldedBranches: number;
+  foldedConstants: number;
+  definedReplacements: number;
+  droppedConsoleCalls: number;
+} {
   let code = source;
   let foldedBranches = 0;
   let foldedConstants = 0;
+  let definedReplacements = 0;
+  let droppedConsoleCalls = 0;
 
-  // Target env flags
+  // 1. User-defined compile-time replacements (`process.env.NODE_ENV`, `__DEV__`, etc.)
+  if (options.define) {
+    const entries = Object.entries(options.define).sort((a, b) => b[0].length - a[0].length);
+    for (const [key, val] of entries) {
+      if (!key.trim()) continue;
+      const serialized = serializeDefineValue(val);
+      const keyPattern = new RegExp(`(?<![.\\w$])${escapeRegExp(key.trim())}(?![\\w$])`, 'g');
+      const res = replaceMatchedMaskPositions(code, keyPattern, () => serialized);
+      code = res.code;
+      definedReplacements += res.count;
+    }
+  }
+
+  // 2. Target environment flag substitutions (only in unmasked code segments)
   const isSsrTarget = target !== 'client';
   const branchReplacements: Array<[RegExp, string]> = [
     [/\bimport\.meta\.env\.SSR\b/g, String(isSsrTarget)],
-    [/\btypeof\s+window\s*===\s*['"]undefined['"]/g, String(isSsrTarget)],
-    [/\btypeof\s+window\s*!==\s*['"]undefined['"]/g, String(!isSsrTarget)],
+    [/\btypeof\s+window\s*===\s*['"]\s*['"]/g, String(isSsrTarget)],
+    [/\btypeof\s+window\s*!==\s*['"]\s*['"]/g, String(!isSsrTarget)],
   ];
-
   for (const [pattern, replacement] of branchReplacements) {
-    code = code.replace(pattern, () => {
-      foldedBranches += 1;
+    const res = replaceMatchedMaskPositions(code, pattern, (origSlice) => {
+      if (pattern.source.includes('window') && !origSlice.includes('undefined')) return null;
       return replacement;
     });
+    code = res.code;
+    foldedBranches += res.count;
   }
 
-  // Fold trivial constant if (true/false) { ... } else { ... }
-  const constIfElseRe =
-    /if\s*\(\s*(true|false)\s*\)\s*\{([^{}]*)\}\s*else\s*\{([^{}]*)\}/g;
-  code = code.replace(constIfElseRe, (_m, cond: string, ifBody: string, elseBody: string) => {
-    foldedBranches += 1;
-    return cond === 'true' ? ifBody.trim() : elseBody.trim();
-  });
-
-  const constIfOnlyRe = /if\s*\(\s*false\s*\)\s*\{([^{}]*)\}/g;
-  code = code.replace(constIfOnlyRe, () => {
-    foldedBranches += 1;
-    return '/* dead branch eliminated by @valdevra/compiler */';
-  });
-
-  if (foldConsts) {
-    // Simple arithmetic constants in expressions: e.g., = 1000 * 60 or (10 + 20)
-    code = code.replace(
-      /([=:(,]\s*)(\d+)\s*([+*]|-)\s*(\d+)(\s*[;),])/g,
-      (full, pre: string, aStr: string, op: string, bStr: string, post: string) => {
-        const a = Number(aStr);
-        const b = Number(bStr);
-        const val = op === '+' ? a + b : op === '-' ? a - b : a * b;
-        if (!Number.isFinite(val)) return full;
-        foldedConstants += 1;
-        return `${pre}${val}${post}`;
+  // 3. Boolean equality / unary folding on literal comparisons
+  if (options.foldConsts) {
+    const strEq = replaceMatchedMaskPositions(
+      code,
+      /(['"]\s*['"])\s*(===|!==)\s*(['"]\s*['"])/g,
+      (origSlice) => {
+        const parsed = origSlice.match(/^(['"][^'"]*['"])\s*(===|!==)\s*(['"][^'"]*['"])$/);
+        if (!parsed) return null;
+        const left = parsed[1].slice(1, -1);
+        const right = parsed[3].slice(1, -1);
+        return String(parsed[2] === '===' ? left === right : left !== right);
       }
     );
+    code = strEq.code;
+    foldedBranches += strEq.count;
+
+    const boolUnary = replaceMatchedMaskPositions(code, /!(true|false)\b/g, (orig) =>
+      orig === '!true' ? 'false' : 'true'
+    );
+    code = boolUnary.code;
+    foldedConstants += boolUnary.count;
+
+    for (let bPass = 0; bPass < 3; bPass++) {
+      const boolBinary = replaceMatchedMaskPositions(
+        code,
+        /\b(true|false)\s*(&&|\|\|)\s*(true|false)\b/g,
+        (origSlice) => {
+          const m = origSlice.match(/^(true|false)\s*(&&|\|\|)\s*(true|false)$/);
+          if (!m) return null;
+          const a = m[1] === 'true';
+          const b = m[3] === 'true';
+          return String(m[2] === '&&' ? a && b : a || b);
+        }
+      );
+      code = boolBinary.code;
+      foldedConstants += boolBinary.count;
+      if (boolBinary.count === 0) break;
+    }
   }
 
-  return { code, foldedBranches, foldedConstants };
+  // 4. Trivial flat if/else always folds; balanced nested branch stripping runs when eliminateDeadBranches is active
+  if (options.eliminateDeadBranches) {
+    const balanced = eliminateBalancedDeadBranches(code);
+    code = balanced.code;
+    foldedBranches += balanced.folded;
+  } else {
+    const constIfElse = replaceMatchedMaskPositions(
+      code,
+      /\bif\s*\(\s*(true|false)\s*\)\s*\{([^{}]*)\}\s*else\s*\{([^{}]*)\}/g,
+      (origSlice) => {
+        const m = origSlice.match(/^if\s*\(\s*(true|false)\s*\)\s*\{([^{}]*)\}\s*else\s*\{([^{}]*)\}$/);
+        if (!m) return null;
+        return m[1] === 'true' ? m[2].trim() : m[3].trim();
+      }
+    );
+    code = constIfElse.code;
+    foldedBranches += constIfElse.count;
+
+    const constIfOnly = replaceMatchedMaskPositions(
+      code,
+      /\bif\s*\(\s*false\s*\)\s*\{([^{}]*)\}/g,
+      () => '/* dead branch eliminated by @valdevra/compiler */'
+    );
+    code = constIfOnly.code;
+    foldedBranches += constIfOnly.count;
+  }
+
+  // 5. Numeric constant folding (`+`, `-`, `*`, `/`) on code segments
+  if (options.foldConsts) {
+    const arithRes = replaceMatchedMaskPositions(
+      code,
+      /([=:(,]\s*)(\d+(?:\.\d+)?)\s*([+*/]|-)\s*(\d+(?:\.\d+)?)(\s*[;),])/g,
+      (orig) => {
+        const m = orig.match(/^([=:(,]\s*)(\d+(?:\.\d+)?)\s*([+*/]|-)\s*(\d+(?:\.\d+)?)(\s*[;),])$/);
+        if (!m) return null;
+        const a = Number(m[2]);
+        const op = m[3];
+        const b = Number(m[4]);
+        if (op === '/' && b === 0) return null;
+        const val = op === '+' ? a + b : op === '-' ? a - b : op === '*' ? a * b : a / b;
+        if (!Number.isFinite(val)) return null;
+        return `${m[1]}${val}${m[5]}`;
+      }
+    );
+    code = arithRes.code;
+    foldedConstants += arithRes.count;
+  }
+
+  // 6. Optional console.* stripping
+  if (options.dropConsole) {
+    const { masked } = scanLexicalMask(code);
+    const consoleRe = /\bconsole\.(?:log|debug|info)\(/g;
+    let out = '';
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+    while ((m = consoleRe.exec(masked)) !== null) {
+      if (m.index < cursor) continue;
+      const openIdx = m.index + m[0].length - 1;
+      const closeIdx = findBalancedEnd(code, openIdx);
+      if (closeIdx < 0) continue;
+      let endIdx = closeIdx + 1;
+      while (endIdx < code.length && (code[endIdx] === ' ' || code[endIdx] === '\t')) endIdx++;
+      if (code[endIdx] === ';') endIdx += 1;
+      out += code.slice(cursor, m.index) + 'void 0;';
+      cursor = endIdx;
+      droppedConsoleCalls += 1;
+    }
+    if (droppedConsoleCalls > 0) {
+      out += code.slice(cursor);
+      code = out;
+    }
+  }
+
+  return {
+    code,
+    foldedBranches,
+    foldedConstants,
+    definedReplacements,
+    droppedConsoleCalls,
+  };
 }
 
 function stripServerActionsForClient(
@@ -790,17 +1538,34 @@ function stripServerActionsForClient(
   let strippedCount = 0;
 
   if (analysis.directives.includes('use server')) {
-    const fnHeadRe = /export\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+    const { masked } = scanLexicalMask(source);
     const stubs: string[] = [];
-    for (const m of source.matchAll(fnHeadRe)) {
+    const seenNames = new Set<string>();
+
+    const fnHeadRe = /\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
+    for (const m of masked.matchAll(fnHeadRe)) {
       const openIdx = (m.index ?? 0) + m[0].length - 1;
       const closeIdx = findBalancedEnd(source, openIdx);
       if (closeIdx < 0) continue;
+      const name = m[1];
+      seenNames.add(name);
       strippedCount += 1;
       stubs.push(
-        `export async function ${m[1]}(payload) { return { __vwfServerAction: ${JSON.stringify(m[1])}, payload }; }`
+        `export async function ${name}(payload) { return { __vwfServerAction: ${JSON.stringify(name)}, payload }; }`
       );
     }
+
+    const constActionRe = /\bexport\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*\(|defineServerAction\b|defineAction\b)/g;
+    for (const m of masked.matchAll(constActionRe)) {
+      const name = m[1];
+      if (seenNames.has(name)) continue;
+      seenNames.add(name);
+      strippedCount += 1;
+      stubs.push(
+        `export async function ${name}(payload) { return { __vwfServerAction: ${JSON.stringify(name)}, payload }; }`
+      );
+    }
+
     if (stubs.length > 0) {
       return {
         code: `// Client RPC stubs generated by @valdevra/compiler (stripped server-only code)\n${stubs.join('\n')}\n`,
@@ -809,51 +1574,168 @@ function stripServerActionsForClient(
     }
   }
 
-  // Strip node:* imports from client bundles
-  code = code.replace(/^\s*import\s+[^;]*from\s+['"]node:[^'"]+['"]\s*;?\n?/gm, () => {
-    strippedCount += 1;
-    return '';
-  });
-
-  // Replace defineServerAction({ ... handler: ... }) handler body in client output
-  code = code.replace(
-    /\bdefineServerAction\(\s*\{[\s\S]*?\bid\s*:\s*['"]([^'"]+)['"][\s\S]*?\}\s*\)/g,
-    (_m, actionId: string) => {
+  // Strip node:* imports from client bundles (lexically masked)
+  const { masked: nodeMasked } = scanLexicalMask(code);
+  const nodeImportRe = /(?:^|\n)\s*import\s+[\s\S]*?from\s+(['"][^'"]*['"])\s*;?\n?/gm;
+  let afterNodeOut = '';
+  let nodeCursor = 0;
+  for (const m of nodeMasked.matchAll(nodeImportRe)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const specOffset = start + m[0].lastIndexOf(m[1]);
+    const spec = code.slice(specOffset + 1, specOffset + m[1].length - 1);
+    if (spec.startsWith('node:')) {
+      afterNodeOut += code.slice(nodeCursor, start) + (m[0].startsWith('\n') ? '\n' : '');
+      nodeCursor = end;
       strippedCount += 1;
-      return `/*#__PURE__*/ ({ id: ${JSON.stringify(actionId)}, __vwfClientRpcStub: true })`;
     }
-  );
+  }
+  if (nodeCursor > 0) {
+    afterNodeOut += code.slice(nodeCursor);
+    code = afterNodeOut;
+  }
+
+  // Balanced replacement for defineServerAction({ ... }) & defineAction({ ... }) in client bundles
+  const actionMasked = scanLexicalMask(code).masked;
+  const callRe = /\bdefine(?:Server)?Action\s*\(/g;
+  let out = '';
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = callRe.exec(actionMasked)) !== null) {
+    if (m.index < cursor) continue;
+    const openIdx = m.index + m[0].length - 1;
+    const closeIdx = findBalancedEnd(code, openIdx);
+    if (closeIdx < 0) continue;
+    const fullCall = code.slice(m.index, closeIdx + 1);
+    const idMatch = fullCall.match(/\bid\s*:\s*(['"])([^'"]+)\1/);
+    if (!idMatch) continue;
+    out +=
+      code.slice(cursor, m.index) +
+      `/*#__PURE__*/ ({ id: ${JSON.stringify(idMatch[2])}, __vwfClientRpcStub: true })`;
+    cursor = closeIdx + 1;
+    strippedCount += 1;
+  }
+  if (cursor > 0) {
+    out += code.slice(cursor);
+    code = out;
+  }
 
   return { code, strippedCount };
 }
 
 function compactJavaScript(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, (match) => (match.includes('#__PURE__') ? match : ''))
-    .replace(/^\s*\/\/.*$/gm, '')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{2,}/g, '\n')
-    .trim();
+  const { spans } = scanLexicalMask(source);
+  const protectedMap = new Map<number, LexicalSpan>();
+  for (const sp of spans) {
+    protectedMap.set(sp.start, sp);
+  }
+
+  let out = '';
+  let i = 0;
+  const len = source.length;
+  let pendingSpace = false;
+
+  while (i < len) {
+    const sp = protectedMap.get(i);
+    if (sp) {
+      if (sp.kind === 'line-comment') {
+        i = sp.end;
+        continue;
+      }
+      if (sp.kind === 'block-comment') {
+        const text = source.slice(sp.start, sp.end);
+        if (text.includes('#__PURE__')) {
+          if (pendingSpace && out && !out.endsWith('\n')) out += ' ';
+          out += text;
+          pendingSpace = true;
+        }
+        i = sp.end;
+        continue;
+      }
+      // String, template, or regex literal -> preserve verbatim!
+      if (pendingSpace && out && /[A-Za-z0-9_$]/.test(out[out.length - 1]) && /^[A-Za-z0-9_$]/.test(source[sp.start])) {
+        out += ' ';
+      }
+      out += source.slice(sp.start, sp.end);
+      pendingSpace = false;
+      i = sp.end;
+      continue;
+    }
+
+    const ch = source[i];
+    if (ch === '\n') {
+      if (out && !out.endsWith('\n')) out += '\n';
+      pendingSpace = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      pendingSpace = true;
+      i += 1;
+      continue;
+    }
+
+    if (pendingSpace && out) {
+      const prev = out[out.length - 1];
+      if (prev !== '\n' && !'{};(),[]'.includes(prev) && !'{};(),[]'.includes(ch)) {
+        out += ' ';
+      } else if (/[A-Za-z0-9_$]/.test(prev) && /[A-Za-z0-9_$]/.test(ch)) {
+        out += ' ';
+      }
+    }
+    out += ch;
+    pendingSpace = false;
+    i += 1;
+  }
+
+  return out.replace(/\n{2,}/g, '\n').trim();
 }
 
 export function compileValdevraSource(options: CompileSourceOptions): CompileSourceResult {
   const started = performance.now();
   const target: CompilerTarget = options.target ?? 'client';
-  const analysis = analyzeValdevraSource(options.file, options.source);
-  const diagnostics: CompilerDiagnostic[] = [...analysis.diagnostics];
+  const diagnostics: CompilerDiagnostic[] = [];
 
-  let code = options.source;
+  // Run pre-plugins & regular plugins transform hooks
+  let initialSource = options.source;
+  const plugins = [...(options.plugins ?? [])].sort((a, b) => {
+    const rank = (p: CompilerPlugin) => (p.enforce === 'pre' ? -1 : p.enforce === 'post' ? 1 : 0);
+    return rank(a) - rank(b);
+  });
+
+  for (const plugin of plugins) {
+    if (plugin.enforce !== 'post' && plugin.transform) {
+      const res = plugin.transform(initialSource, options.file, target);
+      if (typeof res === 'string') initialSource = res;
+      else if (res && typeof res.code === 'string') initialSource = res.code;
+    }
+  }
+
+  const analysis = analyzeValdevraSource(options.file, initialSource, { aliases: options.aliases });
+  diagnostics.push(...analysis.diagnostics);
+
+  let code = initialSource;
   let templatesCompiled = 0;
 
-  // Pass 1: Compile <vwf-template>...</vwf-template> markup to native h() trees
-  code = code.replace(
-    /<vwf-template\b[^>]*>([\s\S]*?)<\/vwf-template>/gi,
-    (_full, inner: string) => {
-      templatesCompiled += 1;
-      const nodes = parseTemplateMarkup(inner);
-      return templateNodesToHCode(nodes);
-    }
-  );
+  // Pass 1: Compile <vwf-template>...</vwf-template> markup (skip inside comments/strings)
+  const { masked: tplMasked } = scanLexicalMask(code);
+  const tplRe = /<vwf-template\b[^>]*>([\s\S]*?)<\/vwf-template>/gi;
+  let tplOut = '';
+  let tplCursor = 0;
+  for (const m of tplMasked.matchAll(tplRe)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const origMatch = code.slice(start, end);
+    const innerMatch = origMatch.match(/^<vwf-template\b[^>]*>([\s\S]*?)<\/vwf-template>$/i);
+    if (!innerMatch) continue;
+    templatesCompiled += 1;
+    const nodes = parseTemplateMarkup(innerMatch[1]);
+    tplOut += code.slice(tplCursor, start) + templateNodesToHCode(nodes);
+    tplCursor = end;
+  }
+  if (tplCursor > 0) {
+    code = tplOut + code.slice(tplCursor);
+  }
 
   // Pass 2: Server/Client boundary stripping for client targets
   let strippedServerBlocks = 0;
@@ -863,8 +1745,17 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
     strippedServerBlocks = stripped.strippedCount;
   }
 
-  // Pass 3: Target branch elimination & constant folding
-  const folded = foldTargetAndConstants(code, target, options.foldConstants !== false);
+  // Pass 3: Target branch elimination, define replacement & constant folding
+  const eliminateBranches =
+    options.eliminateDeadBranches !== undefined
+      ? options.eliminateDeadBranches
+      : options.minify === true;
+  const folded = foldTargetAndConstants(code, target, {
+    foldConsts: options.foldConstants !== false,
+    eliminateDeadBranches: eliminateBranches,
+    dropConsole: options.dropConsole === true,
+    define: options.define,
+  });
   code = folded.code;
 
   // Pass 4: Static vnode hoisting
@@ -877,7 +1768,16 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
     hoistedIdentifiers = hoisted.hoistedIdentifiers;
   }
 
-  // Pass 5: Minify / compact when requested
+  // Post-transform plugin hooks
+  for (const plugin of plugins) {
+    if (plugin.enforce === 'post' && plugin.transform) {
+      const res = plugin.transform(code, options.file, target);
+      if (typeof res === 'string') code = res;
+      else if (res && typeof res.code === 'string') code = res.code;
+    }
+  }
+
+  // Pass 5: Minify / compact when requested (string/regex/comment safe)
   if (options.minify) {
     code = compactJavaScript(code);
   }
@@ -922,6 +1822,8 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
       strippedServerBlocks,
       foldedBranches: folded.foldedBranches,
       foldedConstants: folded.foldedConstants,
+      definedReplacements: folded.definedReplacements,
+      droppedConsoleCalls: folded.droppedConsoleCalls,
     },
     metrics: {
       rawBytes,
@@ -936,7 +1838,7 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
 }
 
 // ---------------------------------------------------------------------------
-// Multi-Module Project Compiler, Cycle Graph & Chunk Manifest Builder
+// Multi-Module Project Compiler, Cycle Graph & Shared Chunk Splitting
 // ---------------------------------------------------------------------------
 
 function normalizeModuleSpecifier(fromFile: string, specifier: string): string {
@@ -951,13 +1853,52 @@ function normalizeModuleSpecifier(fromFile: string, specifier: string): string {
   return parts.join('/');
 }
 
+function applyAliasSpecifier(specifier: string, aliases?: Record<string, string>): { resolved: string; matched: boolean } {
+  if (!aliases) return { resolved: specifier, matched: false };
+  const sorted = Object.entries(aliases).sort((a, b) => b[0].length - a[0].length);
+  for (const [pattern, replacement] of sorted) {
+    if (pattern.endsWith('/*')) {
+      const prefix = pattern.slice(0, -1);
+      if (specifier.startsWith(prefix)) {
+        const rest = specifier.slice(prefix.length);
+        const repBase = replacement.endsWith('/*') ? replacement.slice(0, -1) : replacement.replace(/\/$/, '') + '/';
+        return { resolved: `${repBase}${rest}`, matched: true };
+      }
+    } else if (specifier === pattern) {
+      return { resolved: replacement, matched: true };
+    }
+  }
+  return { resolved: specifier, matched: false };
+}
+
 function resolveModulePath(
   fromFile: string,
   specifier: string,
-  byFile: Map<string, ProjectModuleInput>
-): string | null {
-  if (byFile.has(specifier)) return specifier;
-  const joined = normalizeModuleSpecifier(fromFile, specifier);
+  byFile: Map<string, ProjectModuleInput>,
+  aliases?: Record<string, string>,
+  plugins?: CompilerPlugin[]
+): { resolved: string | null; isLocalLike: boolean } {
+  if (plugins) {
+    for (const plugin of plugins) {
+      if (plugin.resolveId) {
+        const pluginHit = plugin.resolveId(specifier, fromFile);
+        if (pluginHit && byFile.has(pluginHit)) {
+          return { resolved: pluginHit, isLocalLike: true };
+        }
+      }
+    }
+  }
+
+  if (byFile.has(specifier)) return { resolved: specifier, isLocalLike: true };
+  const aliased = applyAliasSpecifier(specifier, aliases);
+  const effectiveSpec = aliased.resolved;
+  const isLocalLike = aliased.matched || effectiveSpec.startsWith('.');
+
+  if (byFile.has(effectiveSpec)) return { resolved: effectiveSpec, isLocalLike: true };
+  const joined = effectiveSpec.startsWith('.')
+    ? normalizeModuleSpecifier(fromFile, effectiveSpec)
+    : effectiveSpec;
+
   const candidates = [
     joined,
     `${joined}.ts`,
@@ -966,16 +1907,67 @@ function resolveModulePath(
     `${joined}.mts`,
     `${joined}/index.ts`,
     `${joined}/index.tsx`,
+    `${joined}/index.js`,
   ];
   for (const c of candidates) {
-    if (byFile.has(c)) return c;
+    if (byFile.has(c)) return { resolved: c, isLocalLike: true };
   }
-  return null;
+  return { resolved: null, isLocalLike };
 }
 
-export function detectCircularModuleDependencies(
-  edges: Map<string, string[]>
-): string[][] {
+function pruneUnusedExportsInCode(code: string, unusedExportNames: Set<string>): { code: string; prunedCount: number } {
+  if (unusedExportNames.size === 0) return { code, prunedCount: 0 };
+  let out = code;
+  let prunedCount = 0;
+
+  for (const expName of unusedExportNames) {
+    // Prune pure exported constant literals/arrow fns or unused helper functions
+    const pureConstRe = new RegExp(
+      `(?:^|[\\n;])\\s*export\\s+const\\s+${escapeRegExp(expName)}\\s*=\\s*(?:['"\`][^'"\`\\n]*['"\`]|\\d+(?:\\.\\d+)?|true|false|null)\\s*;?`,
+      'g'
+    );
+    const { masked } = scanLexicalMask(out);
+    const m = pureConstRe.exec(masked);
+    if (m) {
+      const start = m.index;
+      const end = start + m[0].length;
+      const lead = m[0].startsWith('\n') ? '\n' : m[0].startsWith(';') ? ';' : '';
+      out = out.slice(0, start) + lead + out.slice(end);
+      prunedCount += 1;
+      continue;
+    }
+
+    const fnRe = new RegExp(
+      `(?:^|[\\n;])\\s*export\\s+(?:async\\s+)?function\\s+${escapeRegExp(expName)}\\s*\\(`,
+      'g'
+    );
+    const fnMasked = scanLexicalMask(out).masked;
+    const fnMatch = fnRe.exec(fnMasked);
+    if (fnMatch) {
+      const start = fnMatch.index;
+      const parenIdx = start + fnMatch[0].length - 1;
+      const parenClose = findBalancedEnd(out, parenIdx);
+      if (parenClose >= 0) {
+        const bodyBraceOpen = out.indexOf('{', parenClose);
+        if (bodyBraceOpen >= 0 && out.slice(parenClose + 1, bodyBraceOpen).indexOf(';') < 0) {
+          const bodyBraceClose = findBalancedBraceEnd(out, bodyBraceOpen);
+          if (bodyBraceClose >= 0) {
+            const lead = fnMatch[0].startsWith('\n') ? '\n' : fnMatch[0].startsWith(';') ? ';' : '';
+            out =
+              out.slice(0, start) +
+              lead +
+              out.slice(bodyBraceClose + 1);
+            prunedCount += 1;
+          }
+        }
+      }
+    }
+  }
+
+  return { code: out.replace(/\n{3,}/g, '\n\n'), prunedCount };
+}
+
+export function detectCircularModuleDependencies(edges: Map<string, string[]>): string[][] {
   const cycles: string[][] = [];
   const state = new Map<string, 'visiting' | 'visited'>();
   const stack: string[] = [];
@@ -1004,14 +1996,7 @@ export function detectCircularModuleDependencies(
   return cycles;
 }
 
-export function compileValdevraProject(options: {
-  entry: string;
-  modules: ProjectModuleInput[];
-  target?: CompilerTarget;
-  minify?: boolean;
-  sourceMaps?: boolean;
-  cache?: CompilerCache;
-}): CompileProjectResult {
+export function compileValdevraProject(options: CompileProjectOptions): CompileProjectResult {
   const start = performance.now();
   const target: CompilerTarget = options.target ?? 'client';
   const cache = options.cache ?? createCompilerCache();
@@ -1020,10 +2005,18 @@ export function compileValdevraProject(options: {
   const compiledByFile = new Map<string, CompileSourceResult>();
   const staticEdges = new Map<string, string[]>();
   const dynamicEdges = new Map<string, string[]>();
+  const styleTargets = new Map<string, { cssModule: boolean; importedBy: Set<string>; chunkIds: Set<string> }>();
   const allDiagnostics: CompilerDiagnostic[] = [];
 
+  const defineFingerprint = options.define ? fnv1aHex(JSON.stringify(options.define)) : 'nodef';
+  const aliasFingerprint = options.aliases ? fnv1aHex(JSON.stringify(options.aliases)) : 'noalias';
+  const pluginFingerprint = options.plugins?.map((p) => p.name).join(',') || 'noplug';
+  const optionsSignature = `${target}:${options.minify ? 'min' : 'dev'}:${
+    options.sourceMaps !== false ? 'map' : 'nomap'
+  }:${options.eliminateDeadBranches ?? 'auto'}:${options.dropConsole ? 'nocons' : 'cons'}:${defineFingerprint}:${aliasFingerprint}:${pluginFingerprint}`;
+
   for (const mod of options.modules) {
-    const cacheKey = `${target}:${options.minify ? 'min' : 'dev'}:${options.sourceMaps !== false ? 'map' : 'nomap'}:${mod.file}:${fnv1aHex(mod.source)}`;
+    const cacheKey = `${optionsSignature}:${mod.file}:${fnv1aHex(mod.source)}`;
     let compiled = cache.get(cacheKey);
     if (!compiled) {
       compiled = compileValdevraSource({
@@ -1032,6 +2025,13 @@ export function compileValdevraProject(options: {
         target,
         minify: options.minify,
         sourceMaps: options.sourceMaps,
+        hoistStatic: options.hoistStatic,
+        foldConstants: options.foldConstants,
+        eliminateDeadBranches: options.eliminateDeadBranches,
+        dropConsole: options.dropConsole,
+        define: options.define,
+        aliases: options.aliases,
+        plugins: options.plugins,
       });
       cache.set(cacheKey, compiled);
     }
@@ -1042,10 +2042,47 @@ export function compileValdevraProject(options: {
     const dEdges: string[] = [];
     for (const imp of compiled.analysis.imports) {
       if (imp.typeOnly) continue;
-      const resolved = resolveModulePath(mod.file, imp.specifier, byFile);
-      if (!resolved) continue;
-      if (imp.kind === 'dynamic') dEdges.push(resolved);
-      else sEdges.push(resolved);
+      const { resolved, isLocalLike } = resolveModulePath(
+        mod.file,
+        imp.specifier,
+        byFile,
+        options.aliases,
+        options.plugins
+      );
+
+      if (/\.css$/i.test(imp.specifier)) {
+        const cssPath = resolved ?? normalizeModuleSpecifier(mod.file, imp.specifier);
+        let entry = styleTargets.get(cssPath);
+        if (!entry) {
+          entry = {
+            cssModule: /\.module\.css$/i.test(cssPath),
+            importedBy: new Set<string>(),
+            chunkIds: new Set<string>(),
+          };
+          styleTargets.set(cssPath, entry);
+        }
+        entry.importedBy.add(mod.file);
+      }
+
+      if (!resolved) {
+        if (isLocalLike && !/\.css$/i.test(imp.specifier)) {
+          allDiagnostics.push({
+            code: 'VWF_UNRESOLVED_IMPORT',
+            severity: options.strictImports ? 'error' : 'warning',
+            message: `Unresolved local module import "${imp.specifier}" from "${mod.file}".`,
+            file: mod.file,
+            line: imp.line,
+            column: imp.column,
+          });
+        }
+        continue;
+      }
+
+      if (imp.kind === 'dynamic') {
+        if (!dEdges.includes(resolved)) dEdges.push(resolved);
+      } else {
+        if (!sEdges.includes(resolved)) sEdges.push(resolved);
+      }
     }
     staticEdges.set(mod.file, sEdges);
     dynamicEdges.set(mod.file, dEdges);
@@ -1115,14 +2152,20 @@ export function compileValdevraProject(options: {
     }
   }
 
-  // Check exported symbol usage across reachable modules for dead export report
+  // Compute export usage across reachable modules (supporting `export *`, re-exports & namespace imports)
   const deadExports: Array<{ file: string; exportName: string }> = [];
   const usedBindingsByTarget = new Map<string, Set<string>>();
   for (const modFile of allReachable) {
     const comp = compiledByFile.get(modFile);
     if (!comp) continue;
     for (const imp of comp.analysis.imports) {
-      const resolved = resolveModulePath(modFile, imp.specifier, byFile);
+      const { resolved } = resolveModulePath(
+        modFile,
+        imp.specifier,
+        byFile,
+        options.aliases,
+        options.plugins
+      );
       if (!resolved) continue;
       let set = usedBindingsByTarget.get(resolved);
       if (!set) {
@@ -1133,46 +2176,135 @@ export function compileValdevraProject(options: {
     }
   }
 
+  const deadExportMapByFile = new Map<string, Set<string>>();
   for (const modFile of allReachable) {
     if (modFile === options.entry) continue;
     const comp = compiledByFile.get(modFile);
     if (!comp) continue;
     const used = usedBindingsByTarget.get(modFile) ?? new Set<string>();
+    const hasWildcardConsumer = used.has('*');
+    if (hasWildcardConsumer) continue;
     for (const exp of comp.analysis.exports) {
       if (exp.kind === 'type' || exp.name === 'default') continue;
       if (!used.has(exp.name)) {
         deadExports.push({ file: modFile, exportName: exp.name });
+        let fSet = deadExportMapByFile.get(modFile);
+        if (!fSet) {
+          fSet = new Set<string>();
+          deadExportMapByFile.set(modFile, fSet);
+        }
+        fSet.add(exp.name);
       }
     }
   }
 
-  // Assemble deterministic ChunkAssets
-  const assets: CompiledChunkAsset[] = [];
+  // Optional intra-module dead export pruning
+  const shouldTreeShakeExports =
+    options.treeShakeExports === true ||
+    (options.treeShakeExports !== false && options.minify === true);
+  let treeShakenExports = 0;
+  const effectiveCodeByFile = new Map<string, string>();
+  for (const [f, comp] of compiledByFile.entries()) {
+    let code = comp.code;
+    if (shouldTreeShakeExports && byFile.get(f)?.sideEffects !== true) {
+      const unused = deadExportMapByFile.get(f);
+      if (unused && unused.size > 0) {
+        const pruned = pruneUnusedExportsInCode(code, unused);
+        code = pruned.code;
+        treeShakenExports += pruned.prunedCount;
+      }
+    }
+    effectiveCodeByFile.set(f, code);
+  }
 
+  // Common / Shared chunk splitting across async & island subgraphs
+  const splitShared = options.splitSharedChunks !== false;
+  const minSharedRefs = Math.max(2, options.sharedChunkMinRefs ?? 2);
+  const asyncOwnersByModule = new Map<string, Set<string>>();
+
+  if (splitShared && asyncSubgraphs.size >= minSharedRefs) {
+    for (const [asyncRoot, mods] of asyncSubgraphs.entries()) {
+      for (const m of mods) {
+        if (m === asyncRoot) continue;
+        let owners = asyncOwnersByModule.get(m);
+        if (!owners) {
+          owners = new Set<string>();
+          asyncOwnersByModule.set(m, owners);
+        }
+        owners.add(asyncRoot);
+      }
+    }
+  }
+
+  const sharedGroupsByOwnerKey = new Map<string, { owners: string[]; modules: string[] }>();
+  const sharedModulesSet = new Set<string>();
+  for (const [modFile, owners] of asyncOwnersByModule.entries()) {
+    if (owners.size >= minSharedRefs) {
+      sharedModulesSet.add(modFile);
+      const ownerList = Array.from(owners).sort();
+      const key = ownerList.join('|');
+      let grp = sharedGroupsByOwnerKey.get(key);
+      if (!grp) {
+        grp = { owners: ownerList, modules: [] };
+        sharedGroupsByOwnerKey.set(key, grp);
+      }
+      grp.modules.push(modFile);
+    }
+  }
+
+  // Assemble deterministic ChunkAssets (shared -> async/island -> entry)
   const makeAsset = (
     id: string,
     kind: CompiledChunkAsset['kind'],
     moduleList: string[],
+    chunkImports: string[] = [],
     preload: string[] = []
   ): CompiledChunkAsset => {
     const ordered = [...moduleList];
-    const combinedCode = ordered
-      .map((f) => `/* module:${f} */\n${compiledByFile.get(f)?.code ?? ''}`)
-      .join('\n');
-    const hash = fnv1aHex(combinedCode);
     const cleanId = id.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '') || 'chunk';
-    const rawBytes = ordered.reduce((sum, f) => sum + (compiledByFile.get(f)?.metrics.rawBytes ?? 0), 0);
-    const compiledBytes = utf8Bytes(combinedCode);
-    const gzipEstimateBytes = Math.max(24, Math.round(compiledBytes * 0.42));
-    const depChunks = new Set<string>();
+    let combinedCode = ordered
+      .map((f) => `/* module:${f} */\n${effectiveCodeByFile.get(f) ?? ''}`)
+      .join('\n');
+
+    const styleSet = new Set<string>();
     for (const f of ordered) {
-      for (const d of dynamicEdges.get(f) ?? []) {
-        if (asyncSubgraphs.has(d)) {
-          depChunks.add(d);
+      for (const s of compiledByFile.get(f)?.analysis.styleImports ?? []) {
+        const resolvedStyle =
+          resolveModulePath(f, s, byFile, options.aliases, options.plugins).resolved ??
+          normalizeModuleSpecifier(f, s);
+        styleSet.add(resolvedStyle);
+        const stEntry = styleTargets.get(resolvedStyle);
+        if (stEntry) stEntry.chunkIds.add(cleanId);
+      }
+    }
+
+    const preliminaryHash = fnv1aHex(combinedCode);
+    const chunkMetaBase: Omit<CompiledChunkAsset, 'code' | 'sourceMap'> = {
+      id: cleanId,
+      fileName: `chunks/${cleanId}.${preliminaryHash}.js`,
+      kind,
+      hash: preliminaryHash,
+      modules: ordered,
+      imports: chunkImports,
+      preload,
+      styleImports: Array.from(styleSet),
+      rawBytes: ordered.reduce((sum, f) => sum + (compiledByFile.get(f)?.metrics.rawBytes ?? 0), 0),
+      compiledBytes: utf8Bytes(combinedCode),
+      gzipEstimateBytes: Math.max(24, Math.round(utf8Bytes(combinedCode) * 0.42)),
+    };
+
+    if (options.plugins) {
+      for (const plugin of options.plugins) {
+        if (plugin.transformChunk) {
+          const updated = plugin.transformChunk(combinedCode, chunkMetaBase);
+          if (typeof updated === 'string') combinedCode = updated;
         }
       }
     }
 
+    const hash = fnv1aHex(combinedCode);
+    const compiledBytes = utf8Bytes(combinedCode);
+    const gzipEstimateBytes = Math.max(24, Math.round(compiledBytes * 0.42));
     const firstComp = compiledByFile.get(ordered[0] ?? options.entry);
     const chunkMap =
       options.sourceMaps !== false
@@ -1190,9 +2322,10 @@ export function compileValdevraProject(options: {
       kind,
       hash,
       modules: ordered,
-      imports: Array.from(depChunks),
+      imports: chunkImports,
       preload,
-      rawBytes,
+      styleImports: Array.from(styleSet),
+      rawBytes: chunkMetaBase.rawBytes,
       compiledBytes,
       gzipEstimateBytes,
       code: combinedCode,
@@ -1200,21 +2333,80 @@ export function compileValdevraProject(options: {
     };
   };
 
-  // Async/island chunks first so entry can preload its async island dependencies
+  // 1. Emit shared chunks
+  const sharedChunks: CompiledChunkAsset[] = [];
+  const sharedFileNamesByOwner = new Map<string, string[]>();
+  let sharedIdx = 0;
+  for (const grp of sharedGroupsByOwnerKey.values()) {
+    const label =
+      sharedGroupsByOwnerKey.size === 1
+        ? 'shared'
+        : `shared-${sharedIdx++}`;
+    const sharedAsset = makeAsset(label, 'shared', grp.modules);
+    sharedChunks.push(sharedAsset);
+    for (const ownerRoot of grp.owners) {
+      let arr = sharedFileNamesByOwner.get(ownerRoot);
+      if (!arr) {
+        arr = [];
+        sharedFileNamesByOwner.set(ownerRoot, arr);
+      }
+      arr.push(sharedAsset.fileName);
+    }
+  }
+
+  // 2. Emit async / island chunks (first pass without nested dynamic fileNames, then link dynamic deps)
+  const asyncAssetByRoot = new Map<string, CompiledChunkAsset>();
   const islandOrAsyncChunks: CompiledChunkAsset[] = [];
   for (const [asyncRoot, mods] of asyncSubgraphs.entries()) {
+    const ownedMods = mods.filter((m) => !sharedModulesSet.has(m));
+    const finalMods = ownedMods.length > 0 ? ownedMods : mods;
     const rootComp = compiledByFile.get(asyncRoot);
     const isIsland = (rootComp?.analysis.components.some((c) => c.island)) ?? false;
     const baseName = asyncRoot.split('/').pop()?.replace(/\.[^.]+$/, '') ?? 'async';
-    islandOrAsyncChunks.push(
-      makeAsset(baseName, isIsland ? 'island' : 'async', mods)
+    const sharedDeps = sharedFileNamesByOwner.get(asyncRoot) ?? [];
+    const asset = makeAsset(
+      baseName,
+      isIsland ? 'island' : 'async',
+      finalMods,
+      sharedDeps,
+      sharedDeps.map((fn) => `/${fn}`)
     );
+    asyncAssetByRoot.set(asyncRoot, asset);
+    islandOrAsyncChunks.push(asset);
   }
 
+  // Link nested dynamic imports between async chunks
+  for (const asset of islandOrAsyncChunks) {
+    const nestedAsyncFiles: string[] = [];
+    for (const modFile of asset.modules) {
+      for (const dyn of dynamicEdges.get(modFile) ?? []) {
+        const targetAsset = asyncAssetByRoot.get(dyn);
+        if (targetAsset && targetAsset.fileName !== asset.fileName && !asset.imports.includes(targetAsset.fileName)) {
+          nestedAsyncFiles.push(targetAsset.fileName);
+        }
+      }
+    }
+    if (nestedAsyncFiles.length > 0) {
+      asset.imports = [...asset.imports, ...nestedAsyncFiles];
+      asset.preload = [...asset.preload, ...nestedAsyncFiles.map((f) => `/${f}`)];
+    }
+  }
+
+  // 3. Emit entry chunk
   const entryModules = Array.from(staticReachable);
-  const entryPreload = islandOrAsyncChunks.map((c) => `/${c.fileName}`);
-  const entryAsset = makeAsset('main', 'entry', entryModules, entryPreload);
-  assets.push(entryAsset, ...islandOrAsyncChunks);
+  const directEntryAsyncDeps: string[] = [];
+  for (const modFile of entryModules) {
+    for (const dyn of dynamicEdges.get(modFile) ?? []) {
+      const targetAsset = asyncAssetByRoot.get(dyn);
+      if (targetAsset && !directEntryAsyncDeps.includes(targetAsset.fileName)) {
+        directEntryAsyncDeps.push(targetAsset.fileName);
+      }
+    }
+  }
+  const entryPreload = [...sharedChunks, ...islandOrAsyncChunks].map((c) => `/${c.fileName}`);
+  const entryAsset = makeAsset('main', 'entry', entryModules, directEntryAsyncDeps, entryPreload);
+
+  const assets: CompiledChunkAsset[] = [entryAsset, ...sharedChunks, ...islandOrAsyncChunks];
 
   const eliminatedModules = options.modules
     .filter((m) => !allReachable.has(m.file))
@@ -1231,35 +2423,95 @@ export function compileValdevraProject(options: {
     (href) => `<link rel="modulepreload" href="${href}" />`
   );
 
-  return {
-    manifest: {
-      version: 1,
-      target,
-      entry: options.entry,
-      entryChunk: entryAsset.fileName,
-      generatedAt: new Date().toISOString(),
-      chunks: assets.map(({ code: _code, sourceMap, ...meta }) => ({
-        ...meta,
-        hasSourceMap: sourceMap !== null,
-      })),
-      preloadLinks,
-      dceReport: {
-        totalModules: options.modules.length,
-        reachableModules: allReachable.size,
-        eliminatedModules,
-        deadExports,
-        rawBytes: totalRawBytes,
-        compiledBytes: activeCompiledBytes,
-        gzipEstimateBytes: activeGzipBytes,
-        savingsBytes,
-        savingsPct,
-      },
-      circularDependencies: cycles,
-      diagnostics: allDiagnostics,
+  const styleAssets: CompiledStyleAssetMeta[] = Array.from(styleTargets.entries()).map(
+    ([file, info]) => ({
+      file,
+      cssModule: info.cssModule,
+      importedBy: Array.from(info.importedBy),
+      chunkIds: Array.from(info.chunkIds),
+    })
+  );
+
+  const manifest: ChunkManifest = {
+    version: 1,
+    target,
+    entry: options.entry,
+    entryChunk: entryAsset.fileName,
+    generatedAt: new Date().toISOString(),
+    chunks: assets.map(({ code: _code, sourceMap, ...meta }) => ({
+      ...meta,
+      hasSourceMap: sourceMap !== null,
+    })),
+    styleAssets,
+    preloadLinks,
+    dceReport: {
+      totalModules: options.modules.length,
+      reachableModules: allReachable.size,
+      eliminatedModules,
+      deadExports,
+      treeShakenExports,
+      sharedChunksCount: sharedChunks.length,
+      rawBytes: totalRawBytes,
+      compiledBytes: activeCompiledBytes,
+      gzipEstimateBytes: activeGzipBytes,
+      savingsBytes,
+      savingsPct,
     },
+    circularDependencies: cycles,
+    diagnostics: allDiagnostics,
+  };
+
+  if (options.plugins) {
+    for (const plugin of options.plugins) {
+      if (plugin.generateBundle) {
+        plugin.generateBundle(manifest, assets);
+      }
+    }
+  }
+
+  return {
+    manifest,
     assets,
     cacheStats: cache.getStats(),
     durationMs: Number((performance.now() - start).toFixed(2)),
+  };
+}
+
+export function compileValdevraDualTarget(options: DualTargetBuildOptions): DualTargetBuildResult {
+  const started = performance.now();
+  const sharedCache = options.cache ?? createCompilerCache();
+  const serverTarget: 'server' | 'edge' = options.serverTarget ?? 'server';
+
+  const client = compileValdevraProject({
+    ...options,
+    target: 'client',
+    cache: sharedCache,
+  });
+  const server = compileValdevraProject({
+    ...options,
+    target: serverTarget,
+    cache: sharedCache,
+  });
+
+  const actionIds = new Set<string>();
+  for (const asset of client.assets) {
+    for (const m of asset.code.matchAll(/__vwfServerAction:\s*"([^"]+)"|id:\s*"([^"]+)",\s*__vwfClientRpcStub:\s*true/g)) {
+      const id = m[1] || m[2];
+      if (id) actionIds.add(id);
+    }
+  }
+
+  const islandChunks = client.manifest.chunks
+    .filter((c) => c.kind === 'island')
+    .map((c) => c.fileName);
+
+  return {
+    client,
+    server,
+    sharedActionIds: Array.from(actionIds),
+    islandChunks,
+    ssrPreloadLinks: client.manifest.preloadLinks,
+    durationMs: Number((performance.now() - started).toFixed(2)),
   };
 }
 
@@ -1273,6 +2525,11 @@ export interface IncrementalCompilerOptions {
   target?: CompilerTarget;
   minify?: boolean;
   sourceMaps?: boolean;
+  define?: Record<string, CompilerDefineValue>;
+  aliases?: Record<string, string>;
+  plugins?: CompilerPlugin[];
+  splitSharedChunks?: boolean;
+  treeShakeExports?: boolean;
   cache?: CompilerCache;
   maxCacheEntries?: number;
 }
@@ -1282,6 +2539,7 @@ export interface IncrementalCompileUpdate {
   kind: 'initial' | 'js-update' | 'css-update' | 'full-reload' | 'error';
   changedFiles: string[];
   removedFiles: string[];
+  affectedFiles: string[];
   errorCount: number;
   warningCount: number;
   diagnostics: CompilerDiagnostic[];
@@ -1310,11 +2568,47 @@ export function createIncrementalCompiler(
   const cache = options.cache ?? createCompilerCache(options.maxCacheEntries ?? 256);
   const modulesMap = new Map<string, ProjectModuleInput>();
   const moduleHashes = new Map<string, string>();
+  const reverseDeps = new Map<string, Set<string>>();
 
   for (const mod of options.modules ?? []) {
     modulesMap.set(mod.file, mod);
     moduleHashes.set(mod.file, fnv1aHex(mod.source));
   }
+
+  function rebuildReverseDeps(): void {
+    reverseDeps.clear();
+    const byFile = modulesMap;
+    for (const [file, mod] of byFile.entries()) {
+      const analysis = analyzeValdevraSource(file, mod.source, { aliases: options.aliases });
+      for (const imp of analysis.imports) {
+        if (imp.typeOnly) continue;
+        const { resolved } = resolveModulePath(file, imp.specifier, byFile, options.aliases, options.plugins);
+        if (!resolved) continue;
+        let deps = reverseDeps.get(resolved);
+        if (!deps) {
+          deps = new Set<string>();
+          reverseDeps.set(resolved, deps);
+        }
+        deps.add(file);
+      }
+    }
+  }
+
+  function collectAffectedFiles(roots: string[]): string[] {
+    const visited = new Set<string>();
+    const queue = [...roots];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const parent of reverseDeps.get(cur) ?? []) {
+        if (!visited.has(parent)) queue.push(parent);
+      }
+    }
+    return Array.from(visited);
+  }
+
+  rebuildReverseDeps();
 
   let revision = 0;
   let lastUpdate: IncrementalCompileUpdate | null = null;
@@ -1323,9 +2617,13 @@ export function createIncrementalCompiler(
     explicitChanged?: string[],
     explicitRemoved: string[] = []
   ): IncrementalCompileUpdate {
+    rebuildReverseDeps();
     const orderedModules = Array.from(modulesMap.values()).sort((a, b) =>
       a.file.localeCompare(b.file)
     );
+    const changedFiles = explicitChanged ?? orderedModules.map((m) => m.file);
+    const affectedFiles = collectAffectedFiles([...changedFiles, ...explicitRemoved]);
+
     const prevHits = cache.getStats().hits;
     const prevMisses = cache.getStats().misses;
     const result = compileValdevraProject({
@@ -1334,12 +2632,16 @@ export function createIncrementalCompiler(
       target,
       minify: options.minify,
       sourceMaps: options.sourceMaps,
+      define: options.define,
+      aliases: options.aliases,
+      plugins: options.plugins,
+      splitSharedChunks: options.splitSharedChunks,
+      treeShakeExports: options.treeShakeExports,
       cache,
     });
     const endStats = cache.getStats();
 
     revision += 1;
-    const changedFiles = explicitChanged ?? orderedModules.map((m) => m.file);
     const errorCount = result.manifest.diagnostics.filter((d) => d.severity === 'error').length;
     const warningCount = result.manifest.diagnostics.filter((d) => d.severity === 'warning').length;
 
@@ -1365,6 +2667,7 @@ export function createIncrementalCompiler(
       kind,
       changedFiles,
       removedFiles: explicitRemoved,
+      affectedFiles,
       errorCount,
       warningCount,
       diagnostics: result.manifest.diagnostics,

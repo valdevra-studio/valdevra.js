@@ -28,10 +28,18 @@ export interface ScopedCssResult {
   diagnostics: CssDiagnostic[];
 }
 
+export interface CssModuleOptions {
+  minify?: boolean;
+  aboveFoldSelectors?: string[];
+  camelCaseLocals?: boolean;
+}
+
 export interface CssModuleResult {
   moduleName: string;
   scopeId: string;
   classes: Record<string, string>;
+  locals: Record<string, string>;
+  composedFrom: Record<string, string[]>;
   css: string;
   criticalCss: string;
   rawBytes: number;
@@ -57,6 +65,107 @@ export interface OrderedStyleLayer {
   priority?: number;
 }
 
+export type DesignTokenScale = Record<string, string | number>;
+
+export interface DefineDesignTokensOptions<T extends DesignTokenScale = DesignTokenScale> {
+  prefix?: string;
+  tokens: T;
+  themes?: Record<string, Partial<Record<keyof T & string, string | number>>>;
+  prefersDarkTheme?: string;
+  minify?: boolean;
+}
+
+export interface DesignTokensResult<T extends DesignTokenScale = DesignTokenScale> {
+  prefix: string;
+  css: string;
+  cssVars: Record<keyof T & string, string>;
+  varRef: (name: keyof T & string, fallback?: string) => string;
+  themes: string[];
+}
+
+export interface CssTransformContext {
+  scopeId?: string;
+  minify?: boolean;
+  mode?: ScopeMode;
+}
+
+export interface CssTransformPlugin {
+  name: string;
+  order?: 'pre' | 'post';
+  transform: (
+    css: string,
+    ctx: CssTransformContext
+  ) => { css: string; diagnostics?: CssDiagnostic[] } | string;
+}
+
+export interface ProcessCssOptions {
+  componentName?: string;
+  mode?: ScopeMode;
+  minify?: boolean;
+  vendorPrefix?: boolean;
+  plugins?: readonly CssTransformPlugin[];
+  layers?: readonly OrderedStyleLayer[];
+}
+
+export interface ProcessedCssResult {
+  css: string;
+  scopeId?: string;
+  scopeAttr?: string;
+  scopeSelector?: string;
+  selectorsRewritten: number;
+  pluginsApplied: string[];
+  rawBytes: number;
+  compiledBytes: number;
+  diagnostics: CssDiagnostic[];
+}
+
+export interface StyleRegistryEntry {
+  id: string;
+  css: string;
+  layer: StyleLayerKind;
+  priority: number;
+}
+
+export interface StyleRegistry {
+  register(id: string, css: string, options?: { layer?: StyleLayerKind; priority?: number }): boolean;
+  has(id: string): boolean;
+  ids(): string[];
+  size(): number;
+  toCss(options?: { minify?: boolean }): string;
+  toStyleTag(options?: { nonce?: string; minify?: boolean }): string;
+  clear(): void;
+}
+
+export interface FontFaceDefinition {
+  family: string;
+  sources: ReadonlyArray<{ url: string; format?: 'woff2' | 'woff' | 'ttf' | 'opentype' }>;
+  weight?: string | number;
+  style?: 'normal' | 'italic' | 'oblique';
+  display?: 'auto' | 'block' | 'swap' | 'fallback' | 'optional';
+  unicodeRange?: string;
+}
+
+export interface ResponsivePictureSource {
+  format: 'avif' | 'webp' | 'png' | 'jpg';
+  widths: readonly number[];
+  media?: string;
+  sizes?: string;
+}
+
+export interface ResponsivePictureOptions {
+  src: string;
+  alt: string;
+  widths: readonly number[];
+  sources?: readonly ResponsivePictureSource[];
+  sizes?: string;
+  width?: number;
+  height?: number;
+  loading?: 'lazy' | 'eager';
+  decoding?: 'async' | 'sync' | 'auto';
+  fetchPriority?: 'high' | 'low' | 'auto';
+  className?: string;
+}
+
 export type AssetPreloadAs = 'style' | 'script' | 'font' | 'image';
 
 export interface AssetInputEntry {
@@ -65,6 +174,9 @@ export interface AssetInputEntry {
   mimeType?: string;
   preload?: boolean;
   preloadAs?: AssetPreloadAs;
+  fetchPriority?: 'high' | 'low' | 'auto';
+  crossOrigin?: 'anonymous' | 'use-credentials';
+  integrity?: string;
 }
 
 export interface AssetManifestEntry {
@@ -75,6 +187,9 @@ export interface AssetManifestEntry {
   mimeType: string;
   cacheControl: string;
   preloadAs?: AssetPreloadAs;
+  fetchPriority?: 'high' | 'low' | 'auto';
+  crossOrigin?: 'anonymous' | 'use-credentials';
+  integrity?: string;
 }
 
 export interface AssetManifest {
@@ -286,6 +401,30 @@ function splitSelectorList(selectorText: string): string[] {
   return selectors;
 }
 
+function findMatchingParenEnd(text: string, openIdx: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 function attachScopeToSimpleSelector(part: string, scopeToken: string): string {
   const trimmed = part.trim();
   if (!trimmed) return trimmed;
@@ -296,7 +435,7 @@ function attachScopeToSimpleSelector(part: string, scopeToken: string): string {
     return scopeToken;
   }
   if (trimmed.startsWith(':host(')) {
-    const closeIdx = trimmed.lastIndexOf(')');
+    const closeIdx = findMatchingParenEnd(trimmed, 5);
     if (closeIdx > 5) {
       const inner = trimmed.slice(6, closeIdx).trim();
       const rest = trimmed.slice(closeIdx + 1);
@@ -304,13 +443,27 @@ function attachScopeToSimpleSelector(part: string, scopeToken: string): string {
     }
   }
   if (trimmed.startsWith(':global(')) {
-    const closeIdx = trimmed.lastIndexOf(')');
+    const closeIdx = findMatchingParenEnd(trimmed, 7);
     if (closeIdx > 7) {
       return `${trimmed.slice(8, closeIdx).trim()}${trimmed.slice(closeIdx + 1)}`;
     }
   }
+  if (trimmed.startsWith(':local(')) {
+    const closeIdx = findMatchingParenEnd(trimmed, 6);
+    if (closeIdx > 6) {
+      const inner = trimmed.slice(7, closeIdx).trim();
+      const rest = trimmed.slice(closeIdx + 1);
+      return attachScopeToSimpleSelector(`${inner}${rest}`, scopeToken);
+    }
+  }
+  if (trimmed.startsWith('::slotted(')) {
+    const closeIdx = findMatchingParenEnd(trimmed, 9);
+    if (closeIdx > 9) {
+      return `${scopeToken} > ${trimmed}`;
+    }
+  }
 
-  // Insert scope selector before trailing pseudo-classes/elements (e.g. .btn:hover::before -> .btn[data-vwf-x]:hover::before)
+  // Insert scope selector before trailing pseudo-classes/elements while respecting CSS backslash escapes (e.g. .md\:flex:hover)
   let bracketDepth = 0;
   let parenDepth = 0;
   let quote: string | null = null;
@@ -319,6 +472,10 @@ function attachScopeToSimpleSelector(part: string, scopeToken: string): string {
     if (quote) {
       if (ch === '\\') i++;
       else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
       continue;
     }
     if (ch === '"' || ch === "'") quote = ch;
@@ -410,6 +567,125 @@ export function createScopeId(seed: string): string {
   return `vwf-${fnv1aHex(seed)}`;
 }
 
+function splitRuleBodyMembers(body: string): {
+  declarations: string;
+  nestedBlocks: ParsedCssBlock[];
+  diagnostics: CssDiagnostic[];
+} {
+  const declParts: string[] = [];
+  const nestedBlocks: ParsedCssBlock[] = [];
+  const diagnostics: CssDiagnostic[] = [];
+  const len = body.length;
+  let i = 0;
+  let segmentStart = 0;
+
+  while (i < len) {
+    const ch = body[i];
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      while (i < len && body[i] !== q) {
+        if (body[i] === '\\') i++;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === ';') {
+      const stmt = body.slice(segmentStart, i).trim();
+      if (stmt) declParts.push(`${stmt};`);
+      i++;
+      segmentStart = i;
+      continue;
+    }
+    if (ch === '{') {
+      const prelude = body.slice(segmentStart, i).trim();
+      let depth = 1;
+      const innerStart = i + 1;
+      i++;
+      while (i < len && depth > 0) {
+        const inner = body[i];
+        if (inner === '"' || inner === "'") {
+          const q = inner;
+          i++;
+          while (i < len && body[i] !== q) {
+            if (body[i] === '\\') i++;
+            i++;
+          }
+        } else if (inner === '\\') {
+          i++;
+        } else if (inner === '{') {
+          depth++;
+        } else if (inner === '}') {
+          depth--;
+        }
+        i++;
+      }
+      if (depth > 0) {
+        diagnostics.push({
+          level: 'error',
+          code: 'CSS_UNCLOSED_BLOCK',
+          message: `Unclosed nested CSS block near "${prelude.slice(0, 48)}".`,
+        });
+        break;
+      }
+      nestedBlocks.push({
+        kind: prelude.startsWith('@') ? 'atrule' : 'rule',
+        prelude,
+        body: body.slice(innerStart, i - 1).trim(),
+      });
+      segmentStart = i;
+      continue;
+    }
+    i++;
+  }
+
+  const tail = body.slice(segmentStart).trim();
+  if (tail) {
+    declParts.push(tail.endsWith(';') ? tail : `${tail};`);
+  }
+
+  return {
+    declarations: declParts.join(' ').trim(),
+    nestedBlocks,
+    diagnostics,
+  };
+}
+
+function expandNestedSelector(
+  parentScoped: string,
+  childSelector: string,
+  scopeToken: string | null
+): string {
+  const child = childSelector.trim();
+  if (child.includes('&')) {
+    // Replace '&' inside child with parentScoped; scope any additional unscoped simple tokens
+    const replaced = child.replace(/&/g, parentScoped);
+    if (!scopeToken) return replaced;
+    // Scope trailing segments after '&' replacement when needed (e.g., '& .title')
+    const parts = splitSelectorList(child);
+    return parts
+      .map((part) => {
+        const pTrim = part.trim();
+        if (pTrim.startsWith('&') && /^&[:.\[#\w-]/.test(pTrim) && !pTrim.includes(' ')) {
+          return pTrim.replace(/&/g, parentScoped);
+        }
+        const scopedChild = scopeCompoundSelector(pTrim.replace(/&/g, '__VWF_PARENT__'), scopeToken);
+        return scopedChild.replace(
+          new RegExp(`__VWF_PARENT__(?:${scopeToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?`, 'g'),
+          parentScoped
+        );
+      })
+      .join(', ');
+  }
+  const scopedChild = scopeToken ? scopeCompoundSelector(child, scopeToken) : child;
+  return `${parentScoped} ${scopedChild}`.replace(/\s+/g, ' ').trim();
+}
+
 export function scopeCss(
   css: string,
   componentOrSeed = 'component',
@@ -438,6 +714,34 @@ export function scopeCss(
 
   let selectorsRewritten = 0;
 
+  const emitScopedRule = (scopedSelectors: string[], rawBody: string, out: string[]) => {
+    const { declarations, nestedBlocks, diagnostics: nestedDiags } = splitRuleBodyMembers(rawBody);
+    diagnostics.push(...nestedDiags);
+    if (declarations) {
+      const rewrittenBody = rewriteKeyframeReferences(declarations, keyframesMap);
+      out.push(`${scopedSelectors.join(', ')} {\n  ${rewrittenBody}\n}`);
+    }
+    for (const nested of nestedBlocks) {
+      if (nested.kind === 'atrule') {
+        const innerOut: string[] = [];
+        emitScopedRule(scopedSelectors, nested.body, innerOut);
+        if (innerOut.length > 0) {
+          out.push(`${nested.prelude} {\n${innerOut.join('\n\n')}\n}`);
+        }
+        continue;
+      }
+      const childSels = splitSelectorList(nested.prelude);
+      const expanded: string[] = [];
+      for (const parentSel of scopedSelectors) {
+        for (const childSel of childSels) {
+          selectorsRewritten += 1;
+          expanded.push(expandNestedSelector(parentSel, childSel, scopeSelector));
+        }
+      }
+      emitScopedRule(expanded, nested.body, out);
+    }
+  };
+
   const transformBlocks = (items: ParsedCssBlock[]): string => {
     const parts: string[] = [];
     for (const block of items) {
@@ -457,7 +761,7 @@ export function scopeCss(
           parts.push(`${block.prelude} {\n  ${block.body}\n}`);
           continue;
         }
-        // Conditional / grouping at-rules: @media, @supports, @container, @layer
+        // Conditional / grouping at-rules: @media, @supports, @container, @layer, @scope
         const inner = parseTopLevelCssBlocks(block.body);
         diagnostics.push(...inner.diagnostics);
         parts.push(`${block.prelude} {\n${transformBlocks(inner.blocks)}\n}`);
@@ -469,8 +773,7 @@ export function scopeCss(
         selectorsRewritten += 1;
         return scopeCompoundSelector(sel, scopeSelector);
       });
-      const rewrittenBody = rewriteKeyframeReferences(block.body, keyframesMap);
-      parts.push(`${scopedSels.join(', ')} {\n  ${rewrittenBody}\n}`);
+      emitScopedRule(scopedSels, block.body, parts);
     }
     return parts.join('\n\n');
   };
@@ -493,38 +796,154 @@ export function scopeCss(
   };
 }
 
+function toCamelCaseCssName(name: string): string {
+  return name.replace(/-([a-zA-Z0-9])/g, (_m, ch: string) => ch.toUpperCase());
+}
+
+function rewriteModuleClassSelector(
+  selector: string,
+  hashSuffix: string,
+  classes: Record<string, string>
+): string {
+  const trimmed = selector.trim();
+  const fullGlobal = /^:global\(([\s\S]+)\)$/.exec(trimmed);
+  if (fullGlobal) {
+    return fullGlobal[1].trim();
+  }
+
+  // Scan character-by-character so dots inside quoted strings or [...] attributes are untouched
+  let out = '';
+  let i = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+  let inGlobalDepth = 0;
+
+  while (i < selector.length) {
+    const ch = selector[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < selector.length) {
+        out += selector[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < selector.length) {
+      out += ch + selector[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth++;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      out += ch;
+      i++;
+      continue;
+    }
+    if (bracketDepth === 0 && selector.startsWith(':global(', i)) {
+      const closeIdx = findMatchingParenEnd(selector, i + 7);
+      if (closeIdx > i + 7) {
+        out += selector.slice(i + 8, closeIdx).trim();
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    if (bracketDepth === 0 && selector.startsWith(':local(', i)) {
+      const closeIdx = findMatchingParenEnd(selector, i + 6);
+      if (closeIdx > i + 6) {
+        const inner = selector.slice(i + 7, closeIdx).trim();
+        out += rewriteModuleClassSelector(inner, hashSuffix, classes);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    if (bracketDepth === 0 && inGlobalDepth === 0 && ch === '.') {
+      const match = /^\.([a-zA-Z_][a-zA-Z0-9_-]*)/.exec(selector.slice(i));
+      if (match) {
+        const clsName = match[1];
+        const hashed = `${clsName}__${hashSuffix}`;
+        if (!classes[clsName]) {
+          classes[clsName] = hashed;
+        }
+        out += `.${hashed}`;
+        i += match[0].length;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function compileCssModule(
   css: string,
   moduleName = 'styles.module.css',
-  options: { minify?: boolean; aboveFoldSelectors?: string[] } = {}
+  options: CssModuleOptions = {}
 ): CssModuleResult {
   const hash = fnv1aHex(`${moduleName}:${css}`);
+  const hashSuffix = hash.slice(0, 6);
   const scopeId = `vwf-${hash}`;
   const rawBytes = byteLengthOf(css);
   const { blocks, diagnostics } = parseTopLevelCssBlocks(css);
   const classes: Record<string, string> = {};
+  const composedFrom: Record<string, string[]> = {};
+  const pendingComposes: Array<{ targetClass: string; refs: string[] }> = [];
   const keyframesMap: Record<string, string> = {};
 
   for (const block of blocks) {
     if (block.kind === 'atrule' && /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.test(block.prelude)) {
       const m = /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.exec(block.prelude);
-      if (m?.[1]) keyframesMap[m[1]] = `${m[1]}_${hash.slice(0, 6)}`;
+      if (m?.[1]) keyframesMap[m[1]] = `${m[1]}_${hashSuffix}`;
     }
   }
 
-  const rewriteClassSelector = (sel: string): string => {
-    if (/^:global\(([\s\S]+)\)$/.test(sel.trim())) {
-      return sel.trim().replace(/^:global\(([\s\S]+)\)$/, '$1').trim();
+  const extractComposes = (body: string, rewrittenSelectors: string[]): string => {
+    const keptLines: string[] = [];
+    const primaryClasses = rewrittenSelectors
+      .map((s) => /\.([a-zA-Z_][a-zA-Z0-9_-]*)/.exec(s)?.[1])
+      .filter((c): c is string => Boolean(c))
+      .map((hashed) => hashed.replace(new RegExp(`__${hashSuffix}$`), ''));
+
+    for (const stmt of body.split(';')) {
+      const trimmed = stmt.trim();
+      if (!trimmed) continue;
+      const compMatch = /^composes\s*:\s*([^;]+)$/i.exec(trimmed);
+      if (compMatch) {
+        const rawSpec = compMatch[1].trim();
+        const fromIdx = rawSpec.search(/\s+from\s+/i);
+        const classListText = fromIdx >= 0 ? rawSpec.slice(0, fromIdx).trim() : rawSpec;
+        const fromSource = fromIdx >= 0 ? rawSpec.slice(fromIdx).replace(/^\s*from\s+/i, '').trim() : undefined;
+        const refs = classListText.split(/\s+/).filter(Boolean);
+        for (const owner of primaryClasses) {
+          if (fromSource) {
+            composedFrom[owner] = [...(composedFrom[owner] ?? []), `${refs.join(' ')} from ${fromSource}`];
+          } else {
+            composedFrom[owner] = [...(composedFrom[owner] ?? []), ...refs];
+            pendingComposes.push({ targetClass: owner, refs });
+          }
+        }
+        continue;
+      }
+      keptLines.push(trimmed);
     }
-    return sel.replace(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g, (_m, clsName: string) => {
-      const hashed = `${clsName}__${hash.slice(0, 6)}`;
-      classes[clsName] = hashed;
-      return `.${hashed}`;
-    });
+    return keptLines.length > 0 ? `${keptLines.join('; ')};` : '';
   };
 
-  const renderBlocks = (items: ParsedCssBlock[]): string => {
-    const out: string[] = [];
+  const renderBlocks = (items: ParsedCssBlock[], out: string[] = []): string => {
     for (const block of items) {
       if (block.kind === 'atrule') {
         if (!block.body) {
@@ -547,9 +966,38 @@ export function compileCssModule(
         continue;
       }
 
-      const sels = splitSelectorList(block.prelude).map(rewriteClassSelector);
-      const body = rewriteKeyframeReferences(block.body, keyframesMap);
-      out.push(`${sels.join(', ')} {\n  ${body}\n}`);
+      const emitModuleRule = (parentSels: string[], rawBody: string, targetOut: string[]) => {
+        const { declarations, nestedBlocks, diagnostics: nestedDiags } = splitRuleBodyMembers(rawBody);
+        diagnostics.push(...nestedDiags);
+        const strippedBody = extractComposes(declarations, parentSels);
+        if (strippedBody) {
+          const body = rewriteKeyframeReferences(strippedBody, keyframesMap);
+          targetOut.push(`${parentSels.join(', ')} {\n  ${body}\n}`);
+        }
+        for (const nested of nestedBlocks) {
+          if (nested.kind === 'atrule') {
+            const innerOut: string[] = [];
+            emitModuleRule(parentSels, nested.body, innerOut);
+            if (innerOut.length > 0) targetOut.push(`${nested.prelude} {\n${innerOut.join('\n\n')}\n}`);
+            continue;
+          }
+          const childSels = splitSelectorList(nested.prelude).map((c) =>
+            rewriteModuleClassSelector(c, hashSuffix, classes)
+          );
+          const expanded: string[] = [];
+          for (const pSel of parentSels) {
+            for (const cSel of childSels) {
+              expanded.push(expandNestedSelector(pSel, cSel, null));
+            }
+          }
+          emitModuleRule(expanded, nested.body, targetOut);
+        }
+      };
+
+      const sels = splitSelectorList(block.prelude).map((s) =>
+        rewriteModuleClassSelector(s, hashSuffix, classes)
+      );
+      emitModuleRule(sels, block.body, out);
     }
     return out.join('\n\n');
   };
@@ -559,13 +1007,40 @@ export function compileCssModule(
     compiled = minifyCss(compiled);
   }
 
-  const aboveFold = options.aboveFoldSelectors ?? Object.keys(classes).slice(0, 3).map((c) => `.${classes[c]}`);
+  // Apply intra-module `composes:` references cleanly
+  for (const item of pendingComposes) {
+    const ownerBase = classes[item.targetClass];
+    if (!ownerBase) continue;
+    const extras = item.refs
+      .map((ref) => classes[ref] ?? ref)
+      .filter((token) => token && !ownerBase.split(/\s+/).includes(token));
+    if (extras.length > 0) {
+      classes[item.targetClass] = `${ownerBase} ${extras.join(' ')}`;
+    }
+  }
+
+  if (options.camelCaseLocals) {
+    for (const [k, v] of Object.entries({ ...classes })) {
+      const camel = toCamelCaseCssName(k);
+      if (camel !== k && !(camel in classes)) {
+        classes[camel] = v;
+      }
+    }
+  }
+
+  const aboveFold =
+    options.aboveFoldSelectors ??
+    Object.values(classes)
+      .slice(0, 3)
+      .map((c) => `.${c.split(/\s+/)[0]}`);
   const critical = extractCriticalCss(compiled, aboveFold).css;
 
   return {
     moduleName,
     scopeId,
     classes,
+    locals: { ...classes },
+    composedFrom,
     css: compiled,
     criticalCss: critical,
     rawBytes,
@@ -661,6 +1136,271 @@ export function inferAssetMimeType(filePath: string): string {
   return MIME_BY_EXT[ext] ?? 'application/octet-stream';
 }
 
+function normalizeCssVarName(prefix: string, key: string): string {
+  const cleanKey = key
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .toLowerCase();
+  const cleanPrefix = prefix.replace(/^-+|-+$/g, '').toLowerCase();
+  return cleanPrefix ? `--${cleanPrefix}-${cleanKey}` : `--${cleanKey}`;
+}
+
+export function defineDesignTokens<T extends DesignTokenScale>(
+  options: DefineDesignTokensOptions<T>
+): DesignTokensResult<T> {
+  const prefix = options.prefix ?? 'vwf';
+  const cssVars = {} as Record<keyof T & string, string>;
+  const rootDecls: string[] = [];
+
+  for (const [rawKey, rawVal] of Object.entries(options.tokens)) {
+    const varName = normalizeCssVarName(prefix, rawKey);
+    cssVars[rawKey as keyof T & string] = varName;
+    rootDecls.push(`  ${varName}: ${String(rawVal)};`);
+  }
+
+  const blocks: string[] = [`:root {\n${rootDecls.join('\n')}\n}`];
+  const themes: string[] = [];
+
+  if (options.themes) {
+    for (const [themeName, overrides] of Object.entries(options.themes)) {
+      if (!overrides) continue;
+      themes.push(themeName);
+      const decls: string[] = [];
+      for (const [k, v] of Object.entries(overrides)) {
+        if (v === undefined) continue;
+        const varName = cssVars[k as keyof T & string] ?? normalizeCssVarName(prefix, k);
+        decls.push(`  ${varName}: ${String(v)};`);
+      }
+      if (decls.length > 0) {
+        const selector = `[data-theme="${escapeAttrValue(themeName)}"], .theme-${themeName.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        blocks.push(`${selector} {\n${decls.join('\n')}\n}`);
+        if (options.prefersDarkTheme && themeName === options.prefersDarkTheme) {
+          blocks.push(
+            `@media (prefers-color-scheme: dark) {\n  :root:not([data-theme]) {\n${decls.map((d) => `  ${d}`).join('\n')}\n  }\n}`
+          );
+        }
+      }
+    }
+  }
+
+  const rawCss = blocks.join('\n\n');
+  const css = options.minify ? minifyCss(rawCss) : rawCss;
+
+  return {
+    prefix,
+    css,
+    cssVars,
+    varRef: (name, fallback) => {
+      const varName = cssVars[name] ?? normalizeCssVarName(prefix, String(name));
+      return fallback !== undefined ? `var(${varName}, ${fallback})` : `var(${varName})`;
+    },
+    themes,
+  };
+}
+
+export function defineCssPlugin(plugin: CssTransformPlugin): CssTransformPlugin {
+  return plugin;
+}
+
+function applyLightweightVendorPrefixes(css: string): string {
+  return css
+    .replace(/(\buser-select\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1')
+    .replace(/(\bbackdrop-filter\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1')
+    .replace(/(\bappearance\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1');
+}
+
+export function processCss(css: string, options: ProcessCssOptions = {}): ProcessedCssResult {
+  const rawBytes = byteLengthOf(css);
+  const diagnostics: CssDiagnostic[] = [];
+  const pluginsApplied: string[] = [];
+  const plugins = options.plugins ?? [];
+  const prePlugins = plugins.filter((p) => (p.order ?? 'pre') === 'pre');
+  const postPlugins = plugins.filter((p) => p.order === 'post');
+
+  let working = css;
+  const ctx: CssTransformContext = {
+    scopeId: options.componentName ? createScopeId(`${options.componentName}:${css}`) : undefined,
+    minify: options.minify,
+    mode: options.mode ?? 'attribute',
+  };
+
+  for (const plugin of prePlugins) {
+    const res = plugin.transform(working, ctx);
+    if (typeof res === 'string') {
+      working = res;
+    } else {
+      working = res.css;
+      if (res.diagnostics) diagnostics.push(...res.diagnostics);
+    }
+    pluginsApplied.push(plugin.name);
+  }
+
+  let scopeId: string | undefined;
+  let scopeAttr: string | undefined;
+  let scopeSelector: string | undefined;
+  let selectorsRewritten = 0;
+
+  if (options.componentName) {
+    const scoped = scopeCss(working, options.componentName, {
+      mode: options.mode ?? 'attribute',
+      minify: false,
+    });
+    working = scoped.css;
+    scopeId = scoped.scopeId;
+    scopeAttr = scoped.scopeAttr;
+    scopeSelector = scoped.scopeSelector;
+    selectorsRewritten = scoped.selectorsRewritten;
+    diagnostics.push(...scoped.diagnostics);
+  }
+
+  if (options.layers && options.layers.length > 0) {
+    const ordered = orderStyleLayers(options.layers);
+    working = working ? `${ordered}\n\n${working}` : ordered;
+  }
+
+  if (options.vendorPrefix) {
+    working = applyLightweightVendorPrefixes(working);
+  }
+
+  for (const plugin of postPlugins) {
+    const res = plugin.transform(working, { ...ctx, scopeId });
+    if (typeof res === 'string') {
+      working = res;
+    } else {
+      working = res.css;
+      if (res.diagnostics) diagnostics.push(...res.diagnostics);
+    }
+    pluginsApplied.push(plugin.name);
+  }
+
+  if (options.minify) {
+    working = minifyCss(working);
+  }
+
+  return {
+    css: working,
+    ...(scopeId ? { scopeId } : {}),
+    ...(scopeAttr ? { scopeAttr } : {}),
+    ...(scopeSelector ? { scopeSelector } : {}),
+    selectorsRewritten,
+    pluginsApplied,
+    rawBytes,
+    compiledBytes: byteLengthOf(working),
+    diagnostics,
+  };
+}
+
+export function createStyleRegistry(): StyleRegistry {
+  const entries = new Map<string, StyleRegistryEntry>();
+
+  return {
+    register(id, css, opts = {}) {
+      const cleanId = id.trim();
+      if (!cleanId || entries.has(cleanId)) return false;
+      entries.set(cleanId, {
+        id: cleanId,
+        css,
+        layer: opts.layer ?? 'component',
+        priority: opts.priority ?? 0,
+      });
+      return true;
+    },
+    has: (id) => entries.has(id.trim()),
+    ids: () => Array.from(entries.keys()),
+    size: () => entries.size,
+    toCss: (opts = {}) => {
+      const ordered = orderStyleLayers(Array.from(entries.values()));
+      return opts.minify ? minifyCss(ordered) : ordered;
+    },
+    toStyleTag: (opts = {}) => {
+      const ordered = orderStyleLayers(Array.from(entries.values()));
+      const cssText = opts.minify ? minifyCss(ordered) : ordered;
+      const safeCss = cssText.replace(/<\/style/gi, '<\\/style');
+      const nonceAttr = opts.nonce ? ` nonce="${escapeAttrValue(opts.nonce)}"` : '';
+      return `<style data-vwf-styles="1"${nonceAttr}>${safeCss}</style>`;
+    },
+    clear: () => {
+      entries.clear();
+    },
+  };
+}
+
+export function renderFontFaceCss(fonts: readonly FontFaceDefinition[]): string {
+  const blocks: string[] = [];
+  for (const font of fonts) {
+    if (!font.family || font.sources.length === 0) continue;
+    const srcList = font.sources
+      .map((s) => {
+        const safeUrl = s.url.replace(/["'()\\\r\n]/g, '');
+        return s.format ? `url("${safeUrl}") format("${s.format}")` : `url("${safeUrl}")`;
+      })
+      .join(', ');
+    const lines = [
+      `  font-family: "${font.family.replace(/"/g, '\\"')}";`,
+      `  src: ${srcList};`,
+      `  font-weight: ${font.weight ?? 400};`,
+      `  font-style: ${font.style ?? 'normal'};`,
+      `  font-display: ${font.display ?? 'swap'};`,
+    ];
+    if (font.unicodeRange) {
+      lines.push(`  unicode-range: ${font.unicodeRange};`);
+    }
+    blocks.push(`@font-face {\n${lines.join('\n')}\n}`);
+  }
+  return blocks.join('\n\n');
+}
+
+export function renderResponsivePicture(options: ResponsivePictureOptions): string {
+  const fallbackSizes = options.sizes ?? '100vw';
+  const sourceTags = (options.sources ?? []).map((srcDef) => {
+    const built = buildResponsiveSrcSet(options.src, srcDef.widths, {
+      format: srcDef.format,
+      sizes: srcDef.sizes ?? fallbackSizes,
+    });
+    const mime = inferAssetMimeType(`image.${srcDef.format}`);
+    const attrs = [
+      `type="${escapeAttrValue(mime)}"`,
+      `srcset="${escapeAttrValue(built.srcSet)}"`,
+      `sizes="${escapeAttrValue(built.sizes)}"`,
+    ];
+    if (srcDef.media) attrs.push(`media="${escapeAttrValue(srcDef.media)}"`);
+    return `  <source ${attrs.join(' ')} />`;
+  });
+
+  const imgSrcSet = buildResponsiveSrcSet(options.src, options.widths, { sizes: fallbackSizes });
+  const imgAttrs = [
+    `src="${escapeAttrValue(options.src)}"`,
+    `alt="${escapeAttrValue(options.alt)}"`,
+    `srcset="${escapeAttrValue(imgSrcSet.srcSet)}"`,
+    `sizes="${escapeAttrValue(imgSrcSet.sizes)}"`,
+  ];
+  if (options.width !== undefined) imgAttrs.push(`width="${Math.floor(options.width)}"`);
+  if (options.height !== undefined) imgAttrs.push(`height="${Math.floor(options.height)}"`);
+  if (options.loading) imgAttrs.push(`loading="${options.loading}"`);
+  if (options.decoding) imgAttrs.push(`decoding="${options.decoding}"`);
+  if (options.fetchPriority) imgAttrs.push(`fetchpriority="${options.fetchPriority}"`);
+  if (options.className) imgAttrs.push(`class="${escapeAttrValue(options.className)}"`);
+
+  return `<picture>\n${sourceTags.join('\n')}${sourceTags.length > 0 ? '\n' : ''}  <img ${imgAttrs.join(' ')} />\n</picture>`;
+}
+
+export async function computeSriSha256(content: string | Uint8Array): Promise<string> {
+  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+  const cryptoObj = (globalThis as { crypto?: Crypto }).crypto;
+  if (!cryptoObj?.subtle) {
+    return `fnv1a-${fnv1aHex(bytes)}`;
+  }
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const digest = await cryptoObj.subtle.digest('SHA-256', buffer);
+  const outBytes = new Uint8Array(digest);
+  let bin = '';
+  for (let i = 0; i < outBytes.length; i++) {
+    bin += String.fromCharCode(outBytes[i]);
+  }
+  return `sha256-${btoa(bin)}`;
+}
+
 export function buildAssetManifest(
   inputs: readonly AssetInputEntry[],
   options: { basePath?: string; generatedAt?: string } = {}
@@ -702,6 +1442,9 @@ export function buildAssetManifest(
       mimeType,
       cacheControl: 'public, max-age=31536000, immutable',
       ...(preloadAs ? { preloadAs } : {}),
+      ...(input.fetchPriority ? { fetchPriority: input.fetchPriority } : {}),
+      ...(input.crossOrigin ? { crossOrigin: input.crossOrigin } : {}),
+      ...(input.integrity ? { integrity: input.integrity } : {}),
     };
   }
 
@@ -712,6 +1455,23 @@ export function buildAssetManifest(
     totalBytes,
     entries,
   };
+}
+
+export async function buildAssetManifestAsync(
+  inputs: readonly AssetInputEntry[],
+  options: { basePath?: string; generatedAt?: string; includeSri?: boolean } = {}
+): Promise<AssetManifest> {
+  const includeSri = options.includeSri ?? true;
+  if (!includeSri) {
+    return buildAssetManifest(inputs, options);
+  }
+  const enriched = await Promise.all(
+    inputs.map(async (entry) => ({
+      ...entry,
+      integrity: entry.integrity ?? (await computeSriSha256(entry.content)),
+    }))
+  );
+  return buildAssetManifest(enriched, options);
 }
 
 export function resolveAssetUrl(manifest: AssetManifest, logicalPath: string): string {
@@ -751,8 +1511,16 @@ export function renderAssetPreloadTags(manifest: AssetManifest): string {
         `as="${escapeAttrValue(entry.preloadAs ?? 'image')}"`,
         `type="${escapeAttrValue(entry.mimeType)}"`,
       ];
-      if (entry.preloadAs === 'font') {
+      if (entry.preloadAs === 'font' || entry.crossOrigin === 'anonymous') {
         attrs.push(`crossorigin="anonymous"`);
+      } else if (entry.crossOrigin) {
+        attrs.push(`crossorigin="${escapeAttrValue(entry.crossOrigin)}"`);
+      }
+      if (entry.fetchPriority) {
+        attrs.push(`fetchpriority="${escapeAttrValue(entry.fetchPriority)}"`);
+      }
+      if (entry.integrity) {
+        attrs.push(`integrity="${escapeAttrValue(entry.integrity)}"`);
       }
       return `<link ${attrs.join(' ')} />`;
     })

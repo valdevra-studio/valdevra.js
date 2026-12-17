@@ -9,27 +9,27 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 
 | Package | Version | External Deps | Tarball Size (gzip / unpacked) | Status |
 | --- | --- | --- | --- | --- |
-| `@valdevra/types` | `1.0.0` | `0` | `81,653 B` / `401,607 B` | `VERIFIED` |
-| `@valdevra/core` | `1.0.0` | `0` | `562,105 B` / `2,599,394 B` | `VERIFIED` |
+| `@valdevra/types` | `1.0.0` | `0` | `83,962 B` / `412,182 B` | `VERIFIED` |
+| `@valdevra/core` | `1.0.0` | `0` | `613,270 B` / `2,830,664 B` | `VERIFIED` |
 | `@valdevra/ai-core` | `1.0.0` | `0` | `75,808 B` / `347,757 B` | `VERIFIED` |
 | `@valdevra/ai-models` | `1.0.0` | `0` | `68,896 B` / `363,652 B` | `VERIFIED` |
 | `@valdevra/ai-agents` | `1.0.0` | `0` | `66,944 B` / `340,472 B` | `VERIFIED` |
 | `@valdevra/ai-memory` | `1.0.0` | `0` | `44,314 B` / `202,660 B` | `VERIFIED` |
 | `@valdevra/ai-protocols` | `1.0.0` | `0` | `113,159 B` / `515,679 B` | `VERIFIED` |
 | `@valdevra/ai-evals` | `1.0.0` | `0` | `46,059 B` / `217,976 B` | `VERIFIED` |
-| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `64,196 B` / `276,672 B` | `VERIFIED` |
-| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `670,171 B` / `3,226,902 B` | `VERIFIED` |
-| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `96,402 B` / `429,212 B` | `VERIFIED` |
+| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `64,217 B` / `276,769 B` | `VERIFIED` |
+| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `672,220 B` / `3,236,890 B` | `VERIFIED` |
+| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `99,729 B` / `443,434 B` | `VERIFIED` |
 
 **Verified Measured `@valdevra/core` Browser Minified Weights (`esbuild --bundle --platform=browser --minify`)**:
-- Root barrel (`@valdevra/core`): `330.50 KB` (`338,435 B`, `108,532 B` gzip)
+- Root barrel (`@valdevra/core`): `365.02 KB` (`117.49 KB` gzip)
 - `@valdevra/core/di`: `2.57 KB` (`2,632 B`) | `@valdevra/core/telemetry`: `5.02 KB` (`5,138 B`)
 - `@valdevra/core/signals`: `5.03 KB` (`5,154 B`, `2,140 B` gzip) | `@valdevra/core/store`: `20.76 KB` (`21,257 B`)
-- `@valdevra/core/adapters`: `10.96 KB` (`11,221 B`, `4,391 B` gzip) | `@valdevra/core/i18n`: `7.43 KB` (`7,606 B`)
-- `@valdevra/core/styles`: `8.99 KB` (`9,210 B`) | `@valdevra/core/governance`: `9.91 KB` (`10,148 B`)
-- `@valdevra/core/validator`: `22.97 KB` (`23,523 B`, `5,221 B` gzip) | `@valdevra/core/seo`: `12.09 KB` (`12,377 B`)
+- `@valdevra/core/adapters`: `10.96 KB` (`11,221 B`, `4,391 B` gzip) | `@valdevra/core/i18n`: `9.21 KB` (`3.84 KB` gzip)
+- `@valdevra/core/styles`: `17.93 KB` (`7.02 KB` gzip) | `@valdevra/core/governance`: `9.91 KB` (`10,148 B`)
+- `@valdevra/core/validator`: `22.97 KB` (`23,523 B`, `5,221 B` gzip) | `@valdevra/core/seo`: `19.51 KB` (`7.03 KB` gzip)
 - `@valdevra/core/security`: `12.42 KB` (`12,717 B`) | `@valdevra/core/view`: `31.37 KB` (`32,118 B`, `10,890 B` gzip)
-- `@valdevra/core/compiler`: `14.94 KB` (`15,299 B`) | `@valdevra/core/config`: `15.75 KB` (`16,131 B`)
+- `@valdevra/core/compiler`: `35.47 KB` (`36,322 B`, `13,642 B` gzip) | `@valdevra/core/config`: `15.75 KB` (`16,131 B`)
 - `@valdevra/core/form`: `29.43 KB` (`30,138 B`, `10,351 B` gzip) | `@valdevra/core/testing`: `33.72 KB` (`34,530 B`)
 - `@valdevra/core/data`: `39.06 KB` (`40,000 B`, `13,410 B` gzip) | `@valdevra/core/router`: `47.24 KB` (`48,370 B`)
 - `@valdevra/core/runtime`: `55.07 KB` (`56,392 B`)
@@ -73,10 +73,12 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 | **Phase 36: Data Loading, SafeWire Serialization, Deferred NDJSON & Server Actions** | `VERIFIED` | `src/valdevra/{data.ts,react.tsx}`, `packages/{core,server,react,types}`, `scripts/build-packages.mjs` | Completed (`ADR-031`, `TDR-033`). Added `@valdevra/core/data` (`39.06 KB` min, `19` core subpaths); `defineDataLoader()`, `loadParallel()`/`loadSequential()`, `deferData()` + NDJSON streaming, prototype-safe `$vwf: 1` `serializeWireData()`/`deserializeWireData()`, SWR/LRU `createDataClient()`, `createDataLoaderHandler()`, `defineAction()`, `createActionCsrfManager()`, `createActionRegistry()` (scoped DI + RBAC + safe redirects), `createActionHandler()`, `createActionClient()`, `toFormRouterAdapter()`, and `@valdevra/react` `useDataQuery()`/`useServerAction()`. |
 | **Phase 37: Native Component System & Rendering Engine Hardening** | `VERIFIED` | `src/valdevra/view.ts`, `packages/{core,server,types}`, `src/components/ProWorkbenches.tsx` | Completed (`ADR-032`, `TDR-034`). Upgraded `@valdevra/core/view` (`31.37 KB` min / `10,890 B` gzip); named/scoped `<Slot>` + `useSlots()`, deterministic `useId()`, `<Portal>`, `memoComponent()`/`shallowEqualProps()`, `normalizeChildren()`, `onErrorCaptured()`, keyed LIS `<For>` reconciliation (`VWF_FOR`), reactive `ErrorBoundary` `reset()`, non-destructive `hydrateView()` + auto-hydrating `hydrateIslands()`, `timeoutMs`/`AbortSignal`/`nonce` streaming parity, and URL/event/prototype XSS hardening. |
 | **Phase 38: Reactive Forms Engine, Schema Combinators, Bidirectional `FormData` & React Form Hooks** | `VERIFIED` | `src/valdevra/{validator,form,adapters}.ts`, `react.tsx`, `packages/{core,react,types}`, `server.ts`, `src/components/ProWorkbenches.tsx` | Completed (`ADR-033`, `TDR-035`). Upgraded `@valdevra/core/validator` (`22.97 KB` min / `5,221 B` gzip) with `safeParseAsync`/`parseAsync`, `.superRefine`, `.refineAsync`, `discriminatedUnion`/`tuple`/`intersection`, and string/number/object/array combinators; upgraded `@valdevra/core/form` (`29.43 KB` min / `10,351 B` gzip) with `canonicalizeFormPath`, prototype guards, bidirectional `parseFormData()`/`fromFormData()`, `prepend`/`swap`/`move`/`insert`/`replace` arrays, `bindFormElement()`/`focusOnError`, race-safe `submitPolicy`, and debounced draft persistence; added `useForm()`, `useFormField()`, and `useFieldArray()` in `@valdevra/react` (`15.89 KB` min / `5,850 B` gzip). |
+| **Phase 39: Compiler Lexical Hardening, Shared Chunks, Plugin Hooks, Dual-Target & CLI Parity** | `VERIFIED` | `src/valdevra/{compiler,cli}.ts`, `packages/{core,cli,types}`, `server.ts`, `src/components/ProWorkbenches.tsx` | Completed (`ADR-034`, `TDR-036`). Hardened `@valdevra/core/compiler` (`35.47 KB` min / `13,642 B` gzip) with `scanLexicalMask()` (comment/string/template/regex/JSX-guard isolation), balanced `define(Server)?Action` & dead-branch stripping, `define` + boolean/arithmetic constant folding, `defineCompilerPlugin()`, `aliases`, shared chunk extraction (`kind: 'shared'`), intra-chunk `treeShakeExports`, monotonic multi-segment `names` VLQ maps, `compileValdevraDualTarget()`, transitive `affectedFiles` HMR, and `valdevra build --dual --define --tree-shake --strict-imports`. |
+| **Phase 40: Styles Nesting & Tokens, i18n Hardening & SEO/WCAG 2.1 Diagnostics** | `VERIFIED` | `src/valdevra/{styles,i18n,seoA11y}.ts`, `packages/{core,types}`, `server.ts`, `src/components/ProWorkbenches.tsx` | Completed (`ADR-035`, `TDR-037`). Hardened `@valdevra/core/styles` (`17.93 KB` min / `7.02 KB` gzip), `@valdevra/core/i18n` (`9.21 KB` min / `3.84 KB` gzip), and `@valdevra/core/seo` (`19.51 KB` min / `7.03 KB` gzip) with escape-safe selector scoping, CSS nesting expansion, CSS Modules `composes:`/`:local()`/`camelCaseLocals`, `defineDesignTokens()`, `processCss()`, `createStyleRegistry()`, `renderFontFaceCss()`, `renderResponsivePicture()`, Web Crypto SRI `buildAssetManifestAsync()`, path-prefix locale detection, `tStrict()`, `preloadLocales()`, `formatList()`, `buildHreflangAlternates()`, `serializeLocaleCookie()`, quote/comment-safe `tokenizeHtmlElements()`, WCAG 2.1 rules (`A11Y_ARIA_HIDDEN_FOCUSABLE` etc.), `createFocusTrap()`, `normalizeCanonicalUrl()`, Schema.org JSON-LD helpers, and `generateSitemapIndexXml()`. |
 
 ---
 
 ## 3. Master Architecture Verification Summary
 
-All 38 completed roadmap phases (`Phase 1` through `Phase 38`, `ADR-001` through `ADR-033`, `TDR-001` through `TDR-035`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`26` compatibility tests, `83` non-React + `6` React workspace tests across `19` `@valdevra/core/*` subpaths, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
+All 40 completed roadmap phases (`Phase 1` through `Phase 40`, `ADR-001` through `ADR-035`, `TDR-001` through `TDR-037`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`26` compatibility tests, `88` non-React + `6` React workspace tests across `19` `@valdevra/core/*` subpaths, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
 

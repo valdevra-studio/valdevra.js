@@ -885,7 +885,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
 
       <div className="mt-8 grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
         {/* Module Navigation Sidebar */}
-        <aside className="lg:col-span-3 lg:sticky lg:top-20">
+        <aside className="min-w-0 lg:col-span-3 lg:sticky lg:top-20">
           <nav
             aria-label="Framework modules"
             className="flex flex-row gap-2 overflow-x-auto pb-2 lg:max-h-[calc(100vh-8rem)] lg:flex-col lg:overflow-y-auto lg:pr-1 lg:pb-0"
@@ -916,7 +916,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
         </aside>
 
         {/* Active Module Interactive Workbench */}
-        <section className="self-start rounded-xl border border-slate-200 bg-white p-6 lg:col-span-9 dark:border-slate-800 dark:bg-slate-900">
+        <section className="min-w-0 self-start rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-9 dark:border-slate-800 dark:bg-slate-900">
           {activeModule === 'signals' && (
             <div className="space-y-6">
               <div>

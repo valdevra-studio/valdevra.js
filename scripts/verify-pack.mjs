@@ -181,7 +181,7 @@ async function main() {
 
   fs.writeFileSync(
     path.join(consumerDir, 'smoke.ts'),
-    `import type { VwfApplication, ScopedCssResult, SecurityAuditReport, I18nInstance, SeoAuditReport } from '@valdevra/types';
+    `import type { VwfApplication, ScopedCssResult, SecurityAuditReport, I18nInstance, SeoAuditReport, DesignTokensResult, LocaleDetectionSource, FocusTrapOptions } from '@valdevra/types';
 import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog, defineComponent, h, renderViewToString, createForm, compileValdevraSource, compileValdevraProject, scopeCss, compileCssModule, createI18n, generateSitemapXml, auditAccessibilityHtml, auditSecurityConfig, validateOutboundUrl, resolveSafePath, createTagCache, reactive, watch } from '@valdevra/core';
 import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/core/adapters';
 import { signal as coreSubSignal, computed as coreSubComputed, effect as coreSubEffect } from '@valdevra/core/signals';
@@ -189,10 +189,10 @@ import { v as subV } from '@valdevra/core/validator';
 import { createToken as subCreateToken, createContainer as subCreateContainer } from '@valdevra/core/di';
 import { defineComponent as subDefineComponent, h as subH, renderViewToString as subRenderViewToString, renderValdevraPage as subRenderValdevraPage, Slot as subSlot, Portal as subPortal, memoComponent as subMemoComponent, useId as subUseId, hydrateView as subHydrateView, type HydrateViewOptions, type MountStats } from '@valdevra/core/view';
 import { createForm as subCreateForm, parseFormData as subParseFormData, createMemoryFormDraftStorage as subCreateDraftStorage, canonicalizeFormPath as subCanonFormPath } from '@valdevra/core/form';
-import { compileValdevraSource as subCompileSource } from '@valdevra/core/compiler';
-import { scopeCss as subScopeCss } from '@valdevra/core/styles';
-import { createI18n as subCreateI18n } from '@valdevra/core/i18n';
-import { auditSeoMetadata as subAuditSeo } from '@valdevra/core/seo';
+import { compileValdevraSource as subCompileSource, compileValdevraDualTarget as subCompileDualTarget, defineCompilerPlugin as subDefineCompilerPlugin } from '@valdevra/core/compiler';
+import { scopeCss as subScopeCss, defineDesignTokens as subDefineDesignTokens, processCss as subProcessCss, createStyleRegistry as subCreateStyleRegistry, buildAssetManifestAsync as subBuildAssetManifestAsync } from '@valdevra/core/styles';
+import { createI18n as subCreateI18n, buildHreflangAlternates as subBuildHreflangAlternates, detectLocaleFromRequest as subDetectLocale } from '@valdevra/core/i18n';
+import { auditSeoMetadata as subAuditSeo, createFocusTrap as subCreateFocusTrap, normalizeCanonicalUrl as subNormalizeCanonicalUrl, generateSitemapIndexXml as subGenerateSitemapIndexXml } from '@valdevra/core/seo';
 import { auditSecurityConfig as subAuditSec } from '@valdevra/core/security';
 import { createTestSuite as subCreateTestSuite, expect as subExpect, createSpy as subCreateSpy, createFakeClock as subCreateFakeClock, createSnapshotStore as subCreateSnapshotStore, renderTestView as subRenderTestView } from '@valdevra/core/testing';
 import { defineConfigSchema as subDefineConfigSchema, parseDotEnv as subParseDotEnv, loadEnvHierarchy as subLoadEnvHierarchy, pickClientEnv as subPickClientEnv } from '@valdevra/core/config';
@@ -402,23 +402,58 @@ if (packCompiled.transforms.templatesCompiled !== 1 || !packCompiled.sourceMap?.
 }
 const packBundle = compileValdevraProject({
   entry: 'src/main.ts',
-  modules: [{ file: 'src/main.ts', source: 'export const ok = 1 + 2;' }],
+  aliases: { '@/*': 'src/*' },
+  plugins: [subDefineCompilerPlugin({ name: 'pack-plug' })],
+  modules: [
+    { file: 'src/main.ts', source: "export const ok = [() => import('@/a'), () => import('@/b')];" },
+    { file: 'src/a.ts', source: "import { sh } from './sh'; export const a = sh(1);" },
+    { file: 'src/b.ts', source: "import { sh } from './sh'; export const b = sh(2);" },
+    { file: 'src/sh.ts', source: 'export const sh = (n: number) => n + 1; export const unusedPack = 0;' },
+  ],
+  treeShakeExports: true,
 });
-if (packBundle.manifest.chunks.length !== 1) throw new Error('compileValdevraProject pack smoke failed');
+const packDual = subCompileDualTarget({
+  entry: 'src/main.ts',
+  modules: [{ file: 'src/main.ts', source: 'export const ok = 1;' }],
+});
+if (
+  !packBundle.manifest.chunks.some((c) => c.kind === 'shared') ||
+  (packBundle.manifest.dceReport.treeShakenExports ?? 0) < 1 ||
+  packDual.server.manifest.target !== 'server'
+) {
+  throw new Error('compileValdevraProject Phase 39 pack smoke failed');
+}
 
-const packScopedCss = scopeCss('.box { color: blue; }', 'PackCard');
-if (!packScopedCss.css.includes(packScopedCss.scopeAttr)) throw new Error('scopeCss pack smoke failed');
+const packScopedCss = scopeCss('.box { color: blue; & .inner { gap: 4px; } }', 'PackCard');
+if (!packScopedCss.css.includes(packScopedCss.scopeAttr) || !packScopedCss.css.includes('.inner')) throw new Error('scopeCss pack smoke failed');
+const packTokens: DesignTokensResult<{ accent: string }> = subDefineDesignTokens({ prefix: 'pk', tokens: { accent: '#4f46e5' } });
+const packProc = subProcessCss('.btn { user-select: none; }', { componentName: 'PackBtn', vendorPrefix: true, minify: true });
+const packStyleReg = subCreateStyleRegistry();
+packStyleReg.register('t', packTokens.css, { layer: 'tokens' });
+const packSriManifest = await subBuildAssetManifestAsync([{ path: 'btn.css', content: packProc.css, preload: true, preloadAs: 'style', fetchPriority: 'high' }]);
 const packCssMod = compileCssModule('.pill { padding: 4px; }', 'Pack.module.css');
-if (!packCssMod.classes.pill?.startsWith('pill__')) throw new Error('compileCssModule pack smoke failed');
+if (!packCssMod.classes.pill?.startsWith('pill__') || !packProc.css.includes('-webkit-user-select:none') || !packStyleReg.toStyleTag({ nonce: 'n' }).includes('nonce="n"') || !packSriManifest.entries['btn.css']?.integrity?.startsWith('sha256-')) {
+  throw new Error('Phase 40 styles pack smoke failed');
+}
 const packI18n = createI18n({
   defaultLocale: 'en',
   supportedLocales: ['en', 'ar'],
   initialLocale: 'ar',
   messages: { en: { hi: 'Hi' }, ar: { hi: 'مرحباً' } },
 });
-if (packI18n.direction.get() !== 'rtl' || packI18n.t('hi') !== 'مرحباً') throw new Error('createI18n pack smoke failed');
+const packLocaleSrc: LocaleDetectionSource = subDetectLocale({ url: 'https://valdevra.dev/ar/docs', headers: {} }, { supportedLocales: ['en', 'ar'], defaultLocale: 'en' }).source;
+const packHreflangs = subBuildHreflangAlternates({ baseUrl: 'https://valdevra.dev', path: '/docs', locales: ['en', 'ar'], defaultLocale: 'en' });
+if (packI18n.direction.get() !== 'rtl' || packI18n.t('hi') !== 'مرحباً' || packLocaleSrc !== 'path' || packHreflangs.length !== 3) {
+  throw new Error('Phase 40 i18n pack smoke failed');
+}
 const packSitemap = generateSitemapXml([{ loc: 'https://valdevra.dev/' }]);
-if (!packSitemap.includes('<loc>https://valdevra.dev/</loc>')) throw new Error('generateSitemapXml pack smoke failed');
+const packSmIndex = subGenerateSitemapIndexXml([{ loc: 'https://valdevra.dev/sitemap.xml' }]);
+const packCanon = subNormalizeCanonicalUrl('https://valdevra.dev/docs/?utm_source=pack#h', { trailingSlash: 'strip' });
+const packTrapOpts: FocusTrapOptions = { initialId: 'b1' };
+const packTrap = subCreateFocusTrap(['b1', 'b2'], packTrapOpts);
+if (!packSitemap.includes('<loc>https://valdevra.dev/</loc>') || !packSmIndex.includes('<sitemapindex') || packCanon !== 'https://valdevra.dev/docs' || packTrap.handleKeyDown('Tab').nextId !== 'b2') {
+  throw new Error('Phase 40 SEO/FocusTrap pack smoke failed');
+}
 const packA11y = auditAccessibilityHtml('<html lang="en"><body><main><h1>OK</h1></main></body></html>');
 if (!packA11y.passed) throw new Error('auditAccessibilityHtml pack smoke failed');
 

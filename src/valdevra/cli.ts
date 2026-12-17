@@ -28,10 +28,12 @@ import {
 } from './codegen.ts';
 import {
   analyzeValdevraSource,
+  compileValdevraDualTarget,
   compileValdevraProject,
   createIncrementalCompiler,
   detectCircularModuleDependencies,
   injectLiveReloadHtml,
+  type CompilerDefineValue,
   type CompilerTarget,
   type IncrementalCompileUpdate,
   type IncrementalCompiler,
@@ -136,6 +138,12 @@ Commands:
   build [dir]                 Compile Valdevra chunks/manifest + Vite/TypeScript build
     --target <client|server|edge>
     --minify
+    --dual                    Emit coordinated client + server manifests
+    --define <K=V>            Compile-time constant replacement (repeatable)
+    --alias <A=B>             Path alias override (merged with tsconfig.json paths)
+    --tree-shake              Force intra-chunk dead export pruning
+    --no-shared-chunks        Disable common shared-chunk extraction
+    --strict-imports          Treat unresolved local imports as build errors
     --compile-only            Emit .valdevra/dist manifest & chunks without external bundler
     --out <dir>
     --json
@@ -167,6 +175,68 @@ function ensureInsideDir(rootDir: string, relativePath: string): string {
     throw new Error(`Refusing to write outside target directory: "${relativePath}"`);
   }
   return resolvedTarget;
+}
+
+function loadProjectCompilerAliases(
+  rootDir: string,
+  cliAliases?: string[]
+): Record<string, string> | undefined {
+  const aliases: Record<string, string> = {};
+  const tsconfigPath = path.join(rootDir, 'tsconfig.json');
+  if (fs.existsSync(tsconfigPath)) {
+    try {
+      const raw = fs
+        .readFileSync(tsconfigPath, 'utf8')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '');
+      const parsed = JSON.parse(raw) as {
+        compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
+      };
+      const baseUrl = (parsed.compilerOptions?.baseUrl ?? '.').replace(/^\.\//, '').replace(/\/$/, '');
+      const pathsMap = parsed.compilerOptions?.paths ?? {};
+      for (const [key, targets] of Object.entries(pathsMap)) {
+        if (!Array.isArray(targets) || targets.length === 0) continue;
+        const rawTarget = targets[0].replace(/^\.\//, '');
+        aliases[key] =
+          baseUrl && baseUrl !== '.' && !rawTarget.startsWith(baseUrl + '/')
+            ? `${baseUrl}/${rawTarget}`
+            : rawTarget;
+      }
+    } catch {
+      // Ignore malformed optional tsconfig.json comments/trailing commas
+    }
+  }
+  for (const item of cliAliases ?? []) {
+    const eqIdx = item.indexOf('=');
+    if (eqIdx <= 0) continue;
+    aliases[item.slice(0, eqIdx).trim()] = item.slice(eqIdx + 1).trim();
+  }
+  return Object.keys(aliases).length > 0 ? aliases : undefined;
+}
+
+function parseCliDefineFlags(flags?: string[]): Record<string, CompilerDefineValue> | undefined {
+  if (!flags || flags.length === 0) return undefined;
+  const out: Record<string, CompilerDefineValue> = {};
+  for (const item of flags) {
+    const eqIdx = item.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = item.slice(0, eqIdx).trim();
+    const rawVal = item.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    if (rawVal === 'true') out[key] = true;
+    else if (rawVal === 'false') out[key] = false;
+    else if (rawVal === 'null') out[key] = null;
+    else if (/^-?\d+(?:\.\d+)?$/.test(rawVal)) out[key] = Number(rawVal);
+    else if (
+      (rawVal.startsWith('"') && rawVal.endsWith('"')) ||
+      (rawVal.startsWith("'") && rawVal.endsWith("'"))
+    ) {
+      out[key] = rawVal.slice(1, -1);
+    } else {
+      out[key] = rawVal;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function writeScaffoldFiles(
@@ -770,6 +840,7 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
     // 1. Compiler directive & boundary analysis
     const analysis = analyzeValdevraSource(rel, src);
     for (const diag of analysis.diagnostics) {
+      if (diag.severity === 'info') continue;
       issues.push({
         level: diag.severity === 'error' ? 'error' : 'warning',
         code: diag.code,
@@ -1519,6 +1590,12 @@ export async function runValdevraCli(
         minify: { type: 'boolean', default: true },
         out: { type: 'string' },
         'compile-only': { type: 'boolean', default: false },
+        dual: { type: 'boolean', default: false },
+        define: { type: 'string', multiple: true },
+        alias: { type: 'string', multiple: true },
+        'tree-shake': { type: 'boolean', default: false },
+        'no-shared-chunks': { type: 'boolean', default: false },
+        'strict-imports': { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
       },
     });
@@ -1526,6 +1603,9 @@ export async function runValdevraCli(
     const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
     const compilerTarget: CompilerTarget =
       rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
+
+    const aliases = loadProjectCompilerAliases(targetDir, parsed.values.alias);
+    const define = parseCliDefineFlags(parsed.values.define);
 
     const sourceFiles = collectProjectSourceFiles(targetDir);
     const modules = sourceFiles.map((abs) => ({
@@ -1538,13 +1618,49 @@ export async function runValdevraCli(
       modules[0]?.file ??
       'src/index.ts';
 
-    const compiledProject = compileValdevraProject({
+    const commonCompileOpts = {
       entry: entryCandidate,
       modules,
-      target: compilerTarget,
       minify: parsed.values.minify,
       sourceMaps: true,
-    });
+      define,
+      aliases,
+      treeShakeExports: parsed.values['tree-shake'] ? true : undefined,
+      splitSharedChunks: !parsed.values['no-shared-chunks'],
+      strictImports: parsed.values['strict-imports'],
+    };
+
+    const dualBuild = parsed.values.dual
+      ? compileValdevraDualTarget({
+          ...commonCompileOpts,
+          serverTarget: compilerTarget === 'edge' ? 'edge' : 'server',
+        })
+      : null;
+
+    const compiledProject = dualBuild
+      ? dualBuild.client
+      : compileValdevraProject({
+          ...commonCompileOpts,
+          target: compilerTarget,
+        });
+
+    const compilerErrors = compiledProject.manifest.diagnostics.filter((d) => d.severity === 'error');
+    if (compilerErrors.length > 0) {
+      if (parsed.values.json) {
+        log(
+          JSON.stringify(
+            { ok: false, diagnostics: compiledProject.manifest.diagnostics, manifest: compiledProject.manifest },
+            null,
+            2
+          )
+        );
+      } else {
+        for (const diag of compilerErrors) {
+          error(`[${diag.code}] ${diag.file}:${diag.line}:${diag.column} — ${diag.message}`);
+        }
+      }
+      return 1;
+    }
 
     const assetInputs: AssetInputEntry[] = [];
     const scopedStyleFiles: Array<{ path: string; content: string }> = [];
@@ -1598,13 +1714,50 @@ export async function runValdevraCli(
           content: JSON.stringify(asset.sourceMap) + '\n',
         })),
     ];
+
+    if (dualBuild) {
+      filesToWrite.push({
+        path: 'dual.manifest.json',
+        content:
+          JSON.stringify(
+            {
+              clientEntry: dualBuild.client.manifest.entryChunk,
+              serverEntry: dualBuild.server.manifest.entryChunk,
+              sharedActionIds: dualBuild.sharedActionIds,
+              islandChunks: dualBuild.islandChunks,
+              ssrPreloadLinks: dualBuild.ssrPreloadLinks,
+            },
+            null,
+            2
+          ) + '\n',
+      });
+      filesToWrite.push({
+        path: 'server/manifest.json',
+        content: JSON.stringify(dualBuild.server.manifest, null, 2) + '\n',
+      });
+      for (const sAsset of dualBuild.server.assets) {
+        filesToWrite.push({ path: `server/${sAsset.fileName}`, content: sAsset.code + '\n' });
+      }
+    }
+
     const writtenBuildFiles = writeScaffoldFiles(outDir, filesToWrite, true);
 
     if (parsed.values['compile-only'] || modules.length === 0) {
       if (parsed.values.json) {
         log(
           JSON.stringify(
-            { manifest: compiledProject.manifest, assetManifest, outDir, writtenBuildFiles },
+            {
+              manifest: compiledProject.manifest,
+              ...(dualBuild
+                ? {
+                    serverManifest: dualBuild.server.manifest,
+                    sharedActionIds: dualBuild.sharedActionIds,
+                  }
+                : {}),
+              assetManifest,
+              outDir,
+              writtenBuildFiles,
+            },
             null,
             2
           )
@@ -2826,6 +2979,7 @@ export async function createValdevraDevServer(
         target: compilerTarget,
         minify,
         sourceMaps: true,
+        aliases: loadProjectCompilerAliases(rootDir),
       });
     }
 

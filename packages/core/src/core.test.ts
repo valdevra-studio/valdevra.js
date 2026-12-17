@@ -17,6 +17,7 @@ import {
   buildSourceMapV3,
   checkCacheHealth,
   compileCssModule,
+  compileValdevraDualTarget,
   compileValdevraProject,
   compileValdevraSource,
   computed,
@@ -53,6 +54,7 @@ import {
   createTracer,
   createValdevraApp,
   defineCapability,
+  defineCompilerPlugin,
   defineComponent,
   defineExtensionPoint,
   definePlugin,
@@ -232,6 +234,29 @@ import {
   type FormControlElementLike,
   type FormDomElementLike,
 } from './form.ts';
+import {
+  buildAssetManifestAsync,
+  computeSriSha256,
+  createStyleRegistry,
+  defineCssPlugin,
+  defineDesignTokens,
+  processCss,
+  renderFontFaceCss,
+  renderResponsivePicture,
+} from './styles.ts';
+import {
+  buildHreflangAlternates,
+  serializeLocaleCookie,
+} from './i18n.ts';
+import {
+  createArticleJsonLd,
+  createBreadcrumbJsonLd,
+  createFocusTrap,
+  createOrganizationJsonLd,
+  createProductJsonLd,
+  generateSitemapIndexXml,
+  normalizeCanonicalUrl,
+} from './seo.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -4412,6 +4437,494 @@ test('@valdevra/core Phase 38B: Form canonical paths, FormData round-trip, DOM b
   assert.equal(ignoreForm.isSubmitted.get(), true);
   ignoreForm.destroy();
 });
+
+test('@valdevra/core Phase 39: Compiler lexical safety, define/DCE, VLQ names, shared chunks, plugins, dual-target & transitive HMR', () => {
+  // 1. Lexical comment/string/regex/template isolation & prologue directive discipline
+  const trickySrc = `// import('./fake-comment-dynamic')
+import * as nsUtils from './nsUtils';
+import './styles/theme.module.css';
+export * from './reexportTarget';
+export { helperFn as aliasedHelper } from './helperMod';
+const fakeTpl = "string literal <vwf-template><a>nope</a></vwf-template> and import('./fake-str')";
+const regexKeep = /\\s+keep\\/slash\\//gi;
+const spacedLiteral = '   preserve  /* inside */  // spaces  ';
+export function realView(flag: boolean) {
+  // h('div', null, 'commented-out')
+  const laterDir = () => {
+    'use server';
+    return 'not-module-prologue';
+  };
+  if (process.env.NODE_ENV === 'production' && !__DEV__) {
+    console.log('strip-this-log', { nested: [1, 2] });
+    return [nsUtils, fakeTpl, regexKeep, spacedLiteral, laterDir];
+  } else {
+    const devOnly = { deep: { level2: 'dead-branch' } };
+    return devOnly;
+  }
+}`;
+
+  const trickyAnalysis = analyzeValdevraSource('src/tricky.tsx', trickySrc);
+  assert.equal(trickyAnalysis.directives.length, 0);
+  assert.equal(trickyAnalysis.dynamicSplits.length, 0);
+  assert.ok(trickyAnalysis.imports.some((i) => i.specifier === './nsUtils' && i.namespace === true && i.bindings.includes('*')));
+  assert.ok(trickyAnalysis.imports.some((i) => i.specifier === './styles/theme.module.css' && i.sideEffectOnly));
+  assert.ok(trickyAnalysis.styleImports.includes('./styles/theme.module.css'));
+  assert.ok(trickyAnalysis.reexports.some((r) => r.specifier === './reexportTarget' && r.exportedNames === '*'));
+  assert.ok(
+    trickyAnalysis.reexports.some(
+      (r) => r.specifier === './helperMod' && Array.isArray(r.exportedNames) && r.exportedNames.includes('helperFn')
+    )
+  );
+  assert.ok(trickyAnalysis.exports.some((e) => e.name === 'aliasedHelper' && e.kind === 'reexport'));
+
+  // 2. Define folding, boolean/branch DCE (balanced nested braces), dropConsole & string/regex-safe minify
+  const compiledProd = compileValdevraSource({
+    file: 'src/tricky.tsx',
+    source: trickySrc,
+    target: 'client',
+    minify: true,
+    eliminateDeadBranches: true,
+    dropConsole: true,
+    define: {
+      'process.env.NODE_ENV': 'production',
+      __DEV__: false,
+    },
+  });
+  assert.ok(compiledProd.transforms.definedReplacements >= 2);
+  assert.ok(compiledProd.transforms.foldedBranches >= 1);
+  assert.equal(compiledProd.transforms.droppedConsoleCalls, 1);
+  assert.equal(compiledProd.code.includes('strip-this-log'), false);
+  assert.equal(compiledProd.code.includes('dead-branch'), false);
+  assert.equal(compiledProd.code.includes('   preserve  /* inside */  // spaces  '), true);
+  assert.equal(compiledProd.code.includes('/\\s+keep\\/slash\\//gi'), true);
+  assert.equal(compiledProd.code.includes('commented-out'), false);
+  assert.equal(compiledProd.transforms.templatesCompiled, 0);
+
+  // Balanced nested defineServerAction stripping with nested objects/strings
+  const actionWrapSrc = `import { defineServerAction } from '@valdevra/core';
+export const saveCfg = defineServerAction({
+  id: 'cfg.save',
+  handler: async (input) => {
+    const nested = { ok: true, msg: "brace } in string" };
+    return { nested, input };
+  },
+});`;
+  const strippedAction = compileValdevraSource({
+    file: 'src/clientActions.ts',
+    source: actionWrapSrc,
+    target: 'client',
+  });
+  assert.equal(strippedAction.transforms.strippedServerBlocks, 1);
+  assert.ok(strippedAction.code.includes('__vwfClientRpcStub: true'));
+  assert.equal(strippedAction.code.includes('brace } in string'), false);
+
+  // 3. Monotonic multi-segment Source Map v3 with symbol `names`
+  const sm = buildSourceMapV3({
+    file: 'src/Counter.ts',
+    source: 'export function Counter(step) {\n  const doubled = step + step;\n  return doubled;\n}',
+    compiled: 'export function Counter(step) { const doubled = step + step; return doubled; }',
+    names: ['Counter', 'step', 'doubled'],
+  });
+  assert.ok((sm.names ?? []).includes('Counter'));
+  assert.ok(sm.mappings.includes(','));
+
+  // 4. Project bundling: tsconfig aliases, plugins, shared common chunk splitting, tree-shaking & CSS metadata
+  const pluginEvents: string[] = [];
+  const demoPlugin = defineCompilerPlugin({
+    name: 'vwf-test-plugin',
+    enforce: 'pre',
+    resolveId(spec) {
+      if (spec === 'virtual:env') return 'src/virtualEnv.ts';
+      return null;
+    },
+    transform(code, file) {
+      if (file === 'src/virtualEnv.ts') {
+        pluginEvents.push(`transform:${file}`);
+        return code.replace('__PLUGIN_TOKEN__', '"verified"');
+      }
+      return null;
+    },
+    transformChunk(code, meta) {
+      pluginEvents.push(`chunk:${meta.kind}:${meta.id}`);
+      return `/* plugin:${meta.kind} */\n${code}`;
+    },
+    generateBundle(manifest) {
+      pluginEvents.push(`bundle:${manifest.chunks.length}`);
+    },
+  });
+
+  const sharedMods = [
+    {
+      file: 'src/main.ts',
+      source: `import './app.css';
+import { vTag } from 'virtual:env';
+export const boot = () => [vTag, () => import('@/routes/alpha'), () => import('@/routes/beta')];`,
+    },
+    { file: 'src/virtualEnv.ts', source: `export const vTag = __PLUGIN_TOKEN__;` },
+    { file: 'src/app.css', source: `.shell { display: grid; }` },
+    {
+      file: 'src/routes/alpha.ts',
+      source: `import { formatCost } from '../shared/math';
+export const AlphaRoute = () => formatCost(10);`,
+    },
+    {
+      file: 'src/routes/beta.ts',
+      source: `import { formatCost } from '../shared/math';
+import { reexportedVal } from '../shared/barrel';
+export const BetaRoute = () => [formatCost(25), reexportedVal];`,
+    },
+    {
+      file: 'src/shared/math.ts',
+      source: `export const formatCost = (n: number) => '$' + n;
+export const unusedExportFlag = 42;
+export function unusedExportFn() { return 'prune-me'; }`,
+    },
+    {
+      file: 'src/shared/barrel.ts',
+      source: `export * from './wildcardTarget';`,
+    },
+    {
+      file: 'src/shared/wildcardTarget.ts',
+      source: `export const reexportedVal = 'kept-via-export-star';`,
+    },
+  ];
+
+  const bundle = compileValdevraProject({
+    entry: 'src/main.ts',
+    modules: sharedMods,
+    aliases: { '@/*': 'src/*' },
+    plugins: [demoPlugin],
+    splitSharedChunks: true,
+    treeShakeExports: true,
+  });
+
+  const sharedChunkMeta = bundle.manifest.chunks.find((c) => c.kind === 'shared');
+  assert.ok(sharedChunkMeta, 'Expected shared common chunk to be extracted');
+  assert.ok(sharedChunkMeta.modules.includes('src/shared/math.ts'));
+  assert.ok((bundle.manifest.dceReport.sharedChunksCount ?? 0) >= 1);
+  assert.ok((bundle.manifest.dceReport.treeShakenExports ?? 0) >= 2);
+  const sharedAsset = bundle.assets.find((a) => a.kind === 'shared');
+  assert.ok(sharedAsset);
+  assert.equal(sharedAsset.code.includes('unusedExportFlag'), false);
+  assert.equal(sharedAsset.code.includes('unusedExportFn'), false);
+  assert.ok(sharedAsset.code.includes('/* plugin:shared */'));
+  assert.ok(
+    bundle.manifest.chunks
+      .filter((c) => c.id === 'alpha' || c.id === 'beta')
+      .every((c) => c.imports.includes(sharedChunkMeta.fileName))
+  );
+  assert.equal(
+    bundle.manifest.dceReport.eliminatedModules.includes('src/shared/wildcardTarget.ts'),
+    false
+  );
+  assert.ok(bundle.manifest.styleAssets?.some((s) => s.file === 'src/app.css'));
+  assert.ok(pluginEvents.includes('transform:src/virtualEnv.ts'));
+  assert.ok(pluginEvents.some((e) => e.startsWith('bundle:')));
+
+  // Unresolved local import -> warning by default, error with strictImports
+  const unresolvedMods = [
+    { file: 'src/main.ts', source: `import { x } from './doesNotExist';\nexport const y = x;` },
+  ];
+  const warnBuild = compileValdevraProject({ entry: 'src/main.ts', modules: unresolvedMods });
+  assert.ok(warnBuild.manifest.diagnostics.some((d) => d.code === 'VWF_UNRESOLVED_IMPORT' && d.severity === 'warning'));
+  const strictBuild = compileValdevraProject({
+    entry: 'src/main.ts',
+    modules: unresolvedMods,
+    strictImports: true,
+  });
+  assert.ok(strictBuild.manifest.diagnostics.some((d) => d.code === 'VWF_UNRESOLVED_IMPORT' && d.severity === 'error'));
+
+  // 5. Coordinated Dual-Target Build (Client + Server/Edge)
+  const dual = compileValdevraDualTarget({
+    entry: 'src/main.ts',
+    modules: [
+      {
+        file: 'src/main.ts',
+        source: `import { saveData } from './actions';\nexport const boot = () => [saveData, () => import('./ChartIsland')];`,
+      },
+      {
+        file: 'src/actions.ts',
+        source: `'use server';\nexport async function saveData(x: string) { return { saved: x }; }`,
+      },
+      {
+        file: 'src/ChartIsland.tsx',
+        source: `import { defineComponent, h } from '@valdevra/core';\nexport const ChartIsland = defineComponent(() => h('div', null, 'chart'), { name: 'ChartIsland', island: true });`,
+      },
+    ],
+  });
+  assert.equal(dual.client.manifest.target, 'client');
+  assert.equal(dual.server.manifest.target, 'server');
+  assert.ok(dual.sharedActionIds.includes('saveData'));
+  assert.equal(dual.islandChunks.length, 1);
+  assert.ok(dual.ssrPreloadLinks.length >= 1);
+
+  // 6. Incremental compiler transitive affectedFiles tracking
+  const inc = createIncrementalCompiler({
+    entry: 'src/main.ts',
+    modules: [
+      { file: 'src/main.ts', source: `import { mid } from './mid';\nexport const out = mid();` },
+      { file: 'src/mid.ts', source: `import { leaf } from './leaf';\nexport const mid = () => leaf();` },
+      { file: 'src/leaf.ts', source: `export const leaf = () => 'v1';` },
+    ],
+  });
+  inc.compile();
+  const revLeaf = inc.updateModule({ file: 'src/leaf.ts', source: `export const leaf = () => 'v2';` });
+  assert.ok(revLeaf.affectedFiles.includes('src/leaf.ts'));
+  assert.ok(revLeaf.affectedFiles.includes('src/mid.ts'));
+  assert.ok(revLeaf.affectedFiles.includes('src/main.ts'));
+});
+
+test('@valdevra/core Phase 40A: Styles Hardening — escaped utilities, CSS nesting, CSS Modules composes, design tokens, plugins, StyleRegistry, font-face, responsive picture & SRI', async () => {
+  // 1. Escaped utility selectors & CSS Nesting expansion in scopeCss
+  const nestedCss = `.card {
+  padding: 8px;
+  & .title:hover { color: red; }
+  > .badge { color: blue; }
+  @media (min-width: 768px) {
+    .inner { gap: 4px; }
+  }
+}
+.md\\:flex:hover { display: flex; }
+[data-attr="a.b"] { border: 1px solid #000; }`;
+
+  const scoped = scopeCss(nestedCss, 'Phase40Card', { mode: 'attribute', minify: false });
+  assert.equal(scoped.css.includes(`.md\\:flex[${scoped.scopeAttr}]:hover`), true);
+  assert.equal(scoped.css.includes(`.md[${scoped.scopeAttr}]\\:flex`), false);
+  assert.equal(scoped.css.includes(`.card[${scoped.scopeAttr}] .title[${scoped.scopeAttr}]:hover`), true);
+  assert.equal(scoped.css.includes(`.card[${scoped.scopeAttr}] > .badge[${scoped.scopeAttr}]`), true);
+  assert.equal(scoped.css.includes(`@media (min-width: 768px)`), true);
+  assert.equal(scoped.css.includes(`.inner[${scoped.scopeAttr}]`), true);
+  assert.equal(scoped.css.includes(`[data-attr="a.b"][${scoped.scopeAttr}]`), true);
+
+  // 2. CSS Modules composes:, :local(), quote/bracket safety, camelCaseLocals
+  const mod = compileCssModule(
+    `:local(.base-btn) { padding: 4px; }
+.primary-btn {
+  composes: base-btn;
+  color: white;
+}
+[data-cls="foo.bar"] { margin: 0; }`,
+    'Buttons.module.css',
+    { camelCaseLocals: true }
+  );
+  assert.ok(mod.classes['base-btn']?.startsWith('base-btn__'));
+  assert.ok(mod.classes.baseBtn?.startsWith('base-btn__'));
+  assert.ok(mod.classes.primaryBtn?.includes('primary-btn__'));
+  assert.ok(mod.classes.primaryBtn?.includes(mod.classes['base-btn'] ?? 'missing'));
+  assert.deepEqual(mod.composedFrom['primary-btn'], ['base-btn']);
+  assert.equal(mod.css.includes('composes:'), false);
+  assert.equal(mod.css.includes(':local('), false);
+  assert.equal(mod.css.includes('[data-cls="foo.bar"]'), true);
+
+  // 3. Design tokens + themes + prefers-color-scheme: dark
+  const tokens = defineDesignTokens({
+    prefix: 'vwf',
+    tokens: { surface: '#ffffff', accent: '#4f46e5', spaceMd: 16 },
+    themes: { dark: { surface: '#0f172a', accent: '#818cf8' } },
+    prefersDarkTheme: 'dark',
+  });
+  assert.equal(tokens.cssVars.accent, '--vwf-accent');
+  assert.equal(tokens.varRef('accent', '#000'), 'var(--vwf-accent, #000)');
+  assert.ok(tokens.css.includes('--vwf-space-md: 16;'));
+  assert.ok(tokens.css.includes('[data-theme="dark"], .theme-dark'));
+  assert.ok(tokens.css.includes('@media (prefers-color-scheme: dark)'));
+
+  // 4. processCss plugins + vendor prefixes + minify
+  const processed = processCss('.panel { user-select: none; backdrop-filter: blur(8px); }', {
+    componentName: 'Panel',
+    vendorPrefix: true,
+    minify: true,
+    plugins: [
+      defineCssPlugin({
+        name: 'banner-post',
+        order: 'post',
+        transform: (css) => `${css}\n.vwf-post { opacity: 1; }`,
+      }),
+    ],
+  });
+  assert.deepEqual(processed.pluginsApplied, ['banner-post']);
+  assert.ok(processed.css.includes('-webkit-user-select:none'));
+  assert.ok(processed.css.includes('-webkit-backdrop-filter:blur(8px)'));
+  assert.ok(processed.css.includes('.vwf-post{opacity:1}'));
+
+  // 5. StyleRegistry dedupe + CSP nonce + </style> escape
+  const registry = createStyleRegistry();
+  assert.equal(registry.register('b', '.b{color:red}', { layer: 'component' }), true);
+  assert.equal(registry.register('b', '.b{color:blue}', { layer: 'component' }), false);
+  assert.equal(registry.register('a', ':root{--x:1}', { layer: 'tokens' }), true);
+  assert.equal(registry.register('x', '.x{content:"</style>"}', { layer: 'override' }), true);
+  assert.equal(registry.size(), 3);
+  const styleTag = registry.toStyleTag({ nonce: 'n-123' });
+  assert.ok(styleTag.includes('nonce="n-123"'));
+  assert.equal(styleTag.indexOf(':root{--x:1}') < styleTag.indexOf('.b{color:red}'), true);
+  assert.equal(styleTag.includes('"</style>"'), false);
+  assert.ok(styleTag.includes('<\\/style'));
+
+  // 6. @font-face, responsive <picture>, SRI & fetchpriority
+  const fontCss = renderFontFaceCss([
+    { family: 'Plus Jakarta Sans', sources: [{ url: '/fonts/pjs.woff2', format: 'woff2' }], weight: 600 },
+  ]);
+  assert.ok(fontCss.includes('font-family: "Plus Jakarta Sans";'));
+  assert.ok(fontCss.includes('font-display: swap;'));
+
+  const picHtml = renderResponsivePicture({
+    src: '/img/hero.png',
+    alt: 'Valdevra Hero',
+    widths: [640, 1280],
+    sources: [{ format: 'avif', widths: [640, 1280] }, { format: 'webp', widths: [640, 1280] }],
+    fetchPriority: 'high',
+    loading: 'eager',
+  });
+  assert.ok(picHtml.includes('<picture>') && picHtml.includes('type="image/avif"') && picHtml.includes('fetchpriority="high"'));
+
+  const sri = await computeSriSha256('body{margin:0}');
+  assert.ok(sri.startsWith('sha256-'));
+  const asyncManifest = await buildAssetManifestAsync([
+    { path: 'app.css', content: 'body{margin:0}', preload: true, preloadAs: 'style', fetchPriority: 'high', crossOrigin: 'anonymous' },
+  ]);
+  const preloadTags = renderAssetPreloadTags(asyncManifest);
+  assert.ok(preloadTags.includes('fetchpriority="high"'));
+  assert.ok(preloadTags.includes(`integrity="${asyncManifest.entries['app.css']?.integrity}"`));
+});
+
+test('@valdevra/core Phase 40B: i18n Hardening — path detection, malformed cookies, tStrict, preloadLocales, formatList & hreflang', async () => {
+  const fromPath = detectLocaleFromRequest(
+    { url: 'https://valdevra.dev/ar/pricing', headers: { cookie: 'vwf_locale=%E0%A4%A', 'accept-language': 'es-MX' } },
+    { supportedLocales: ['en', 'es', 'ar'], defaultLocale: 'en' }
+  );
+  assert.deepEqual(fromPath, { locale: 'ar', source: 'path', direction: 'rtl' });
+
+  const fromQueryOverPath = detectLocaleFromRequest(
+    { url: 'https://valdevra.dev/es/pricing?locale=ar', headers: {} },
+    { supportedLocales: ['en', 'es', 'ar'], defaultLocale: 'en' }
+  );
+  assert.deepEqual(fromQueryOverPath, { locale: 'ar', source: 'query', direction: 'rtl' });
+
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    supportedLocales: ['en', 'ar', 'fr'],
+    messages: { en: { greeting: 'Hello {{name}}' } },
+  });
+  assert.equal(i18n.isLocaleLoaded('en'), true);
+  assert.equal(i18n.isLocaleLoaded('fr'), false);
+  assert.equal(i18n.tStrict('greeting', { name: 'Valdevra' }), 'Hello Valdevra');
+  assert.throws(() => i18n.tStrict('missing.key'), /Missing i18n translation/);
+
+  const preloaded = await i18n.preloadLocales({
+    fr: async () => ({ greeting: 'Bonjour {{name}}' }),
+    ar: async () => ({ greeting: 'مرحباً {{name}}' }),
+  });
+  assert.deepEqual(preloaded, ['fr', 'ar']);
+  assert.deepEqual(i18n.loadingLocales.get(), []);
+  assert.equal(i18n.isLocaleLoaded('fr'), true);
+
+  i18n.setLocale('ar');
+  assert.deepEqual(i18n.getDocumentAttributes(), { lang: 'ar', dir: 'rtl' });
+  assert.ok(i18n.formatList(['Edge', 'Node', 'Browser']).length > 0);
+
+  const alternates = buildHreflangAlternates({
+    baseUrl: 'https://valdevra.dev',
+    path: '/docs',
+    locales: ['en', 'ar'],
+    defaultLocale: 'en',
+  });
+  assert.equal(alternates.length, 3);
+  assert.equal(alternates[0]?.href, 'https://valdevra.dev/docs');
+  assert.equal(alternates[1]?.href, 'https://valdevra.dev/ar/docs');
+  assert.equal(alternates[2]?.hreflang, 'x-default');
+
+  const cookie = serializeLocaleCookie('ar-EG', { sameSite: 'Strict', maxAgeSeconds: 3600 });
+  assert.ok(cookie.includes('vwf_locale=ar-EG'));
+  assert.ok(cookie.includes('SameSite=Strict'));
+  assert.ok(cookie.includes('Secure'));
+});
+
+test('@valdevra/core Phase 40C: SEO & A11y Hardening — quote/comment-safe DOM tokenizer, WCAG 2.1 rules, FocusTrap, Canonical & Schema.org', () => {
+  // Quote & comment resilience: > inside attribute and invalid tags in comments/script must not false-positive
+  const cleanHtml = `<html lang="en">
+    <head>
+      <title>Phase 40 Clean</title>
+      <meta name="description" content="Resilient HTML tokenization check for accessibility audits." />
+    </head>
+    <body>
+      <!-- <img src="/ignored-in-comment.png"> -->
+      <script>const html = "<img src='/ignored-in-script.png'>";</script>
+      <main>
+        <h1>Overview</h1>
+        <button type="button" title="1 > 0 check">Run Check</button>
+      </main>
+    </body>
+  </html>`;
+  const cleanA11y = auditAccessibilityHtml(cleanHtml);
+  assert.equal(cleanA11y.passed, true);
+  assert.equal(cleanA11y.errorCount, 0);
+
+  const expandedBadHtml = `<html lang="ar">
+    <head>
+      <title>One</title><title>Two</title>
+      <meta name="description" content="First" />
+      <meta name="description" content="Second" />
+      <meta name="viewport" content="width=device-width, user-scalable=no" />
+      <meta name="robots" content="noindex, nofollow" />
+    </head>
+    <body>
+      <main>
+        <h1 aria-labelledby="missing-heading-ref">Title</h1>
+        <fieldset><input id="f1" type="text" aria-label="Field" /></fieldset>
+        <div role="button" onclick="go()">Clickable Role</div>
+        <div aria-hidden="true"><button type="button">HiddenBtn</button></div>
+      </main>
+    </body>
+  </html>`;
+  const badA11y = auditAccessibilityHtml(expandedBadHtml);
+  const badCodes = new Set(badA11y.issues.map((i) => i.code));
+  for (const expectedCode of [
+    'A11Y_ARIA_HIDDEN_FOCUSABLE',
+    'A11Y_BROKEN_ARIA_REF',
+    'A11Y_VIEWPORT_ZOOM_LOCK',
+    'A11Y_RTL_DIR_MISSING',
+    'A11Y_FIELDSET_MISSING_LEGEND',
+    'A11Y_CLICKABLE_NO_TABINDEX',
+  ]) {
+    assert.ok(badCodes.has(expectedCode), `Expected WCAG 2.1 code ${expectedCode}`);
+  }
+
+  const trap = createFocusTrap(['btn-1', 'btn-2', 'btn-3'], { initialId: 'btn-1', restoreTargetId: 'trigger' });
+  assert.equal(trap.getActiveId(), 'btn-1');
+  assert.equal(trap.handleKeyDown('Tab', true).nextId, 'btn-3');
+  assert.equal(trap.handleKeyDown('Tab', false).nextId, 'btn-1');
+  const esc = trap.handleKeyDown('Escape');
+  assert.equal(esc.escaped, true);
+  assert.equal(esc.nextId, 'trigger');
+  assert.equal(trap.isActive(), false);
+
+  assert.equal(
+    normalizeCanonicalUrl('https://valdevra.dev/docs/?utm_source=x&fbclid=1&tab=api#sec', { trailingSlash: 'strip' }),
+    'https://valdevra.dev/docs?tab=api'
+  );
+  const orgLd = createOrganizationJsonLd({ name: 'Valdevra', url: 'https://valdevra.dev', sameAs: ['https://github.com/valdevra-studio'] });
+  const bcLd = createBreadcrumbJsonLd([{ name: 'Home', url: 'https://valdevra.dev/' }, { name: 'Docs', url: 'https://valdevra.dev/docs' }]);
+  const artLd = createArticleJsonLd({ headline: 'Phase 40', datePublished: '2026-12-17', authorName: 'Valdevra' });
+  const prodLd = createProductJsonLd({ name: 'Valdevra Pro', price: 0, currency: 'USD' });
+  assert.equal(orgLd['@type'], 'Organization');
+  assert.equal((bcLd.itemListElement as unknown[]).length, 2);
+  assert.equal(artLd['@type'], 'Article');
+  assert.equal(prodLd['@type'], 'Product');
+
+  const smIndex = generateSitemapIndexXml([{ loc: 'https://valdevra.dev/sitemap-1.xml', lastmod: '2026-12-17' }]);
+  assert.ok(smIndex.includes('<sitemapindex') && smIndex.includes('sitemap-1.xml'));
+
+  const seoBad = auditSeoMetadata(
+    { title: 'One | Valdevra', description: 'Short valid description for auditing duplicate title and noindex tags cleanly.' },
+    expandedBadHtml
+  );
+  const seoCodes = new Set(seoBad.issues.map((i) => i.code));
+  assert.ok(seoCodes.has('SEO_DUPLICATE_TITLE'));
+  assert.ok(seoCodes.has('SEO_DUPLICATE_DESCRIPTION'));
+  assert.ok(seoCodes.has('SEO_NOINDEX_DIRECTIVE'));
+});
+
+
 
 
 

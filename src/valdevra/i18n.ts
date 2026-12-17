@@ -60,11 +60,19 @@ export interface I18nInstance<TCatalog extends TranslationCatalogs = Translation
   readonly locale: Signal<string>;
   readonly direction: ComputedSignal<TextDirection>;
   readonly loadedLocales: ComputedSignal<string[]>;
+  readonly loadingLocales: ComputedSignal<string[]>;
   readonly supportedLocales: readonly string[];
   readonly defaultLocale: string;
   setLocale(nextLocale: string): string;
   hasKey(key: string, targetLocale?: string): boolean;
+  isLocaleLoaded(locale: string): boolean;
+  getDocumentAttributes(overrideLocale?: string): { lang: string; dir: TextDirection };
   t(
+    key: string,
+    params?: Record<string, string | number | boolean | undefined>,
+    overrideLocale?: string
+  ): string;
+  tStrict(
     key: string,
     params?: Record<string, string | number | boolean | undefined>,
     overrideLocale?: string
@@ -73,6 +81,9 @@ export interface I18nInstance<TCatalog extends TranslationCatalogs = Translation
     locale: string,
     loader: () => Promise<TranslationMessages> | TranslationMessages
   ): Promise<void>;
+  preloadLocales(
+    loaders: Record<string, () => Promise<TranslationMessages> | TranslationMessages>
+  ): Promise<string[]>;
   mergeMessages(locale: string, nextMessages: TranslationMessages): void;
   formatNumber(
     value: number,
@@ -94,6 +105,11 @@ export interface I18nInstance<TCatalog extends TranslationCatalogs = Translation
   formatRelativeTime(
     value: number,
     unit: Intl.RelativeTimeFormatUnit,
+    overrideLocale?: string
+  ): string;
+  formatList(
+    items: readonly string[],
+    options?: { type?: 'conjunction' | 'disjunction' | 'unit'; style?: 'long' | 'short' | 'narrow' },
     overrideLocale?: string
   ): string;
   validateCatalogCompleteness(): I18nCatalogDiagnostic;
@@ -173,6 +189,8 @@ export function parseAcceptLanguageHeader(header: string): Array<{ locale: strin
     .sort((a, b) => b.q - a.q);
 }
 
+export type LocaleDetectionSource = 'path' | 'query' | 'cookie' | 'header' | 'default';
+
 export function detectLocaleFromRequest(
   requestOrHeaders:
     | Request
@@ -183,10 +201,11 @@ export function detectLocaleFromRequest(
     defaultLocale: string;
     queryParam?: string;
     cookieName?: string;
+    detectPathPrefix?: boolean;
   }
 ): {
   locale: string;
-  source: 'query' | 'cookie' | 'header' | 'default';
+  source: LocaleDetectionSource;
   direction: TextDirection;
 } {
   const supported =
@@ -194,6 +213,7 @@ export function detectLocaleFromRequest(
   const fallback = normalizeLocale(options.defaultLocale);
   const queryKey = options.queryParam ?? 'locale';
   const cookieKey = options.cookieName ?? 'vwf_locale';
+  const detectPathPrefix = options.detectPathPrefix ?? true;
 
   let urlStr: string | undefined;
   let acceptLanguage = '';
@@ -230,6 +250,16 @@ export function detectLocaleFromRequest(
           return { locale: matched, source: 'query', direction: getLocaleDirection(matched) };
         }
       }
+      if (detectPathPrefix) {
+        const pathMatched = stripLocalePrefix(u.pathname, supported);
+        if (pathMatched.locale) {
+          return {
+            locale: pathMatched.locale,
+            source: 'path',
+            direction: getLocaleDirection(pathMatched.locale),
+          };
+        }
+      }
     } catch {
       // Ignore malformed URL
     }
@@ -242,9 +272,13 @@ export function detectLocaleFromRequest(
       const k = pair.slice(0, eqIdx).trim();
       const v = pair.slice(eqIdx + 1).trim();
       if (k === cookieKey && v) {
-        const matched = matchSupportedLocale(decodeURIComponent(v), supported);
-        if (matched) {
-          return { locale: matched, source: 'cookie', direction: getLocaleDirection(matched) };
+        try {
+          const matched = matchSupportedLocale(decodeURIComponent(v), supported);
+          if (matched) {
+            return { locale: matched, source: 'cookie', direction: getLocaleDirection(matched) };
+          }
+        } catch {
+          // Ignore malformed cookie encoding
         }
       }
     }
@@ -295,6 +329,63 @@ export function stripLocalePrefix(
   if (!matched) return { locale: null, path: clean };
   const remaining = `/${segments.slice(2).join('/')}`;
   return { locale: matched, path: remaining === '/' ? '/' : remaining.replace(/\/+$/, '') || '/' };
+}
+
+export function buildHreflangAlternates(options: {
+  baseUrl: string;
+  path: string;
+  locales: readonly string[];
+  defaultLocale: string;
+  strategy?: LocaleRoutingStrategy;
+  includeXDefault?: boolean;
+}): Array<{ hreflang: string; href: string }> {
+  const cleanBase = options.baseUrl.replace(/\/+$/, '');
+  const strategy = options.strategy ?? 'prefix-except-default';
+  const list = options.locales.map((loc) => {
+    const norm = normalizeLocale(loc);
+    const localized = localizePath(options.path, norm, options.defaultLocale, strategy);
+    return {
+      hreflang: norm,
+      href: `${cleanBase}${localized}`,
+    };
+  });
+  if (options.includeXDefault !== false) {
+    const defaultPath = localizePath(
+      options.path,
+      options.defaultLocale,
+      options.defaultLocale,
+      strategy
+    );
+    list.push({
+      hreflang: 'x-default',
+      href: `${cleanBase}${defaultPath}`,
+    });
+  }
+  return list;
+}
+
+export function serializeLocaleCookie(
+  locale: string,
+  options: {
+    cookieName?: string;
+    maxAgeSeconds?: number;
+    path?: string;
+    sameSite?: 'Lax' | 'Strict' | 'None';
+    secure?: boolean;
+  } = {}
+): string {
+  const name = (options.cookieName ?? 'vwf_locale').replace(/[^a-zA-Z0-9_-]/g, '');
+  const value = encodeURIComponent(normalizeLocale(locale));
+  const parts = [
+    `${name}=${value}`,
+    `Path=${options.path ?? '/'}`,
+    `Max-Age=${Math.max(0, Math.floor(options.maxAgeSeconds ?? 60 * 60 * 24 * 365))}`,
+    `SameSite=${options.sameSite ?? 'Lax'}`,
+  ];
+  if (options.secure !== false) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
 }
 
 function isPluralTranslationMap(value: unknown): value is PluralTranslationMap {
@@ -399,6 +490,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
   );
 
   const catalogsSignal = signal<TranslationCatalogs>(initialMessages);
+  const loadingLocalesSignal = signal<string[]>([]);
   const localeSignal = signal<string>(
     normalizeLocale(options.initialLocale ?? defaultLocale)
   );
@@ -433,7 +525,22 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     return resolveMessageNode(catalog, key) !== undefined;
   };
 
-  const t: I18nInstance<TCatalog>['t'] = (key, params, overrideLocale) => {
+  const isLocaleLoaded = (locale: string): boolean => {
+    const norm = normalizeLocale(locale);
+    return Object.prototype.hasOwnProperty.call(catalogsSignal.peek(), norm);
+  };
+
+  const getDocumentAttributes = (
+    overrideLocale?: string
+  ): { lang: string; dir: TextDirection } => {
+    const lang = normalizeLocale(overrideLocale ?? localeSignal.get());
+    return { lang, dir: getLocaleDirection(lang) };
+  };
+
+  const resolveLeafWithFallback = (
+    key: string,
+    overrideLocale?: string
+  ): { resolvedLeaf?: TranslationLeaf; activeLocale: string; resolvedInLocale: string } => {
     const activeLocale = normalizeLocale(overrideLocale ?? localeSignal.get());
     const catalogs = catalogsSignal.get();
     const candidates = [activeLocale];
@@ -442,16 +549,20 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     if (!candidates.includes(fallbackLocale)) candidates.push(fallbackLocale);
     if (!candidates.includes(defaultLocale)) candidates.push(defaultLocale);
 
-    let resolvedLeaf: TranslationLeaf | undefined;
-    let resolvedInLocale = activeLocale;
     for (const candidate of candidates) {
       const found = resolveMessageNode(catalogs[candidate], key);
       if (found !== undefined) {
-        resolvedLeaf = found;
-        resolvedInLocale = candidate;
-        break;
+        return { resolvedLeaf: found, activeLocale, resolvedInLocale: candidate };
       }
     }
+    return { activeLocale, resolvedInLocale: activeLocale };
+  };
+
+  const t: I18nInstance<TCatalog>['t'] = (key, params, overrideLocale) => {
+    const { resolvedLeaf, activeLocale, resolvedInLocale } = resolveLeafWithFallback(
+      key,
+      overrideLocale
+    );
 
     if (resolvedLeaf === undefined) {
       const event: MissingTranslationEvent = {
@@ -465,6 +576,18 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
       return key;
     }
 
+    const template = selectPluralTemplate(resolvedLeaf, resolvedInLocale, params?.count);
+    return interpolateTemplate(template, params);
+  };
+
+  const tStrict: I18nInstance<TCatalog>['tStrict'] = (key, params, overrideLocale) => {
+    const { resolvedLeaf, activeLocale, resolvedInLocale } = resolveLeafWithFallback(
+      key,
+      overrideLocale
+    );
+    if (resolvedLeaf === undefined) {
+      throw new Error(`Missing i18n translation key "${key}" for locale "${activeLocale}".`);
+    }
     const template = selectPluralTemplate(resolvedLeaf, resolvedInLocale, params?.count);
     return interpolateTemplate(template, params);
   };
@@ -494,16 +617,28 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     const existingPromise = inFlightLoads.get(norm);
     if (existingPromise) return existingPromise;
 
-    const task = Promise.resolve(loader())
+    if (!loadingLocalesSignal.peek().includes(norm)) {
+      loadingLocalesSignal.set([...loadingLocalesSignal.peek(), norm]);
+    }
+
+    const task = Promise.resolve()
+      .then(() => loader())
       .then((msgs) => {
         mergeMessages(norm, msgs);
       })
       .finally(() => {
         inFlightLoads.delete(norm);
+        loadingLocalesSignal.set(loadingLocalesSignal.peek().filter((l) => l !== norm));
       });
 
     inFlightLoads.set(norm, task);
     return task;
+  };
+
+  const preloadLocales: I18nInstance<TCatalog>['preloadLocales'] = async (loaders) => {
+    const entries = Object.entries(loaders);
+    await Promise.all(entries.map(([loc, loader]) => loadLocale(loc, loader)));
+    return entries.map(([loc]) => normalizeLocale(loc));
   };
 
   const formatNumber: I18nInstance<TCatalog>['formatNumber'] = (
@@ -552,6 +687,27 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     return new Intl.RelativeTimeFormat(loc, { numeric: 'auto' }).format(value, unit);
   };
 
+  const formatList: I18nInstance<TCatalog>['formatList'] = (
+    items,
+    listOpts,
+    overrideLocale
+  ) => {
+    const loc = normalizeLocale(overrideLocale ?? localeSignal.get());
+    const IntlWithList = Intl as unknown as {
+      ListFormat?: new (
+        locales?: string | string[],
+        options?: { type?: 'conjunction' | 'disjunction' | 'unit'; style?: 'long' | 'short' | 'narrow' }
+      ) => { format: (list: Iterable<string>) => string };
+    };
+    if (typeof IntlWithList.ListFormat === 'function') {
+      return new IntlWithList.ListFormat(loc, {
+        type: listOpts?.type ?? 'conjunction',
+        style: listOpts?.style ?? 'long',
+      }).format(items);
+    }
+    return items.join(', ');
+  };
+
   const validateCatalogCompleteness = (): I18nCatalogDiagnostic => {
     const catalogs = catalogsSignal.peek();
     const baseKeys = collectLeafKeys(catalogs[defaultLocale] ?? {});
@@ -589,17 +745,23 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     locale: localeSignal,
     direction,
     loadedLocales,
+    loadingLocales: computed(() => loadingLocalesSignal.get()),
     supportedLocales,
     defaultLocale,
     setLocale,
     hasKey,
+    isLocaleLoaded,
+    getDocumentAttributes,
     t,
+    tStrict,
     loadLocale,
+    preloadLocales,
     mergeMessages,
     formatNumber,
     formatCurrency,
     formatDate,
     formatRelativeTime,
+    formatList,
     validateCatalogCompleteness,
   };
 }

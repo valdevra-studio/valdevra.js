@@ -5,8 +5,10 @@ import {
   auditSeoMetadata,
   authenticateJwtOrApiKey,
   buildAssetManifest,
+  buildAssetManifestAsync,
   buildCspHeader,
   buildHref,
+  buildHreflangAlternates,
   buildPreloadLinks,
   buildStaticSite,
   compileCssModule,
@@ -18,21 +20,26 @@ import {
   createApiKeyStore,
   createAsyncResource,
   createAwsV4PresignedUrl,
+  createBreadcrumbJsonLd,
   createDataLoader,
   createDeploymentPlan,
   createI18n,
   createJwtManager,
   createMetricsRegistry,
   createMigrationRunner,
+  createOrganizationJsonLd,
   createPasswordHasher,
   createPipeline,
   createRepository,
   createRouter,
+  createStyleRegistry,
   createTagCache,
   createTenantRegistry,
   createTracer,
   createValdevraApp,
   defineConfig,
+  defineCssPlugin,
+  defineDesignTokens,
   defineExtensionPoint,
   defineGraphqlSchema,
   definePolicy,
@@ -48,11 +55,14 @@ import {
   generatePluginScaffold,
   generateResourceScaffold,
   generateRobotsTxt,
+  generateSitemapIndexXml,
   generateSitemapXml,
   graphqlQuery,
   mergePageMetadata,
   nextTick,
+  normalizeCanonicalUrl,
   onReactiveTrace,
+  processCss,
   reactive,
   renderAssetPreloadTags,
   renderRscFlightStream,
@@ -101,9 +111,11 @@ import {
   type GeneratedScaffoldFile,
   type I18nCatalogDiagnostic,
   type LatencyHistogram,
+  type LocaleDetectionSource,
   type LockoutStatus,
   type MountStats,
   type OutboundUrlValidationResult,
+  type ProcessedCssResult,
   type ProjectModuleInput,
   type RouterState,
   type ScopedCssResult,
@@ -2894,11 +2906,11 @@ const ONBOARDING_CLIENT_SCHEMA = v
 const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
   {
     file: 'src/main.ts',
-    source: `import { WorkspaceView } from './View';\nexport const ttlMs = 1000 * 60;\nexport function boot() {\n  if (import.meta.env.SSR) {\n    return 'ssr-mode';\n  }\n  return [WorkspaceView, () => import('./ChartIsland')];\n}`,
+    source: `import { WorkspaceView } from './View';\nimport './styles/workspace.css';\nexport const ttlMs = 1000 * 60;\nexport function boot() {\n  const mode = process.env.NODE_ENV;\n  if (import.meta.env.SSR) {\n    return 'ssr-mode';\n  }\n  return [mode, WorkspaceView, () => import('./ChartIsland'), () => import('./LogsPanel')];\n}`,
   },
   {
     file: 'src/View.tsx',
-    source: `import { h, signal } from '@valdevra/core';\nconst status = signal('Nominal');\nexport function WorkspaceView() {\n  return <vwf-template><section className="panel"><h2>Valdevra Workspace</h2><span>{status()}</span></section></vwf-template>;\n}`,
+    source: `import { h, signal } from '@valdevra/core';\nconst status = signal('Nominal');\n// ignore dynamic import("./not-real")\nexport function WorkspaceView() {\n  return <vwf-template><section className="panel"><h2>Valdevra Workspace</h2><span>{status()}</span></section></vwf-template>;\n}`,
   },
   {
     file: 'src/actions.ts',
@@ -2906,7 +2918,15 @@ const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
   },
   {
     file: 'src/ChartIsland.tsx',
-    source: `import { defineComponent, h } from '@valdevra/core';\nexport const ChartIsland = defineComponent(() => h('div', { className: 'chart' }, 'Edge Latency Histogram'), { name: 'ChartIsland', island: true });`,
+    source: `import { defineComponent, h } from '@valdevra/core';\nimport { formatMetric } from './sharedFormat';\nexport const ChartIsland = defineComponent(() => h('div', { className: 'chart' }, formatMetric(42)), { name: 'ChartIsland', island: true });`,
+  },
+  {
+    file: 'src/LogsPanel.tsx',
+    source: `import { h } from '@valdevra/core';\nimport { formatMetric } from './sharedFormat';\nexport function LogsPanel() {\n  return h('pre', null, formatMetric(99));\n}`,
+  },
+  {
+    file: 'src/sharedFormat.ts',
+    source: `export function formatMetric(ms: number) { return ms + 'ms'; }\nexport const unusedFormatFlag = 'dead-export';`,
   },
   {
     file: 'src/unusedHelper.ts',
@@ -3019,14 +3039,18 @@ export function FormsCompilerWorkbench() {
 
   const [compilerTarget, setCompilerTarget] = useState<CompilerTarget>('client');
   const [minifyOutput, setMinifyOutput] = useState(false);
+  const [splitSharedChunks, setSplitSharedChunks] = useState(true);
+  const [treeShakeExports, setTreeShakeExports] = useState(true);
+  const [defineNodeEnv, setDefineNodeEnv] = useState<'production' | 'development'>('production');
   const [modules, setModules] = useState<ProjectModuleInput[]>(INITIAL_COMPILER_MODULES);
-  const [selectedFile, setSelectedFile] = useState<string>('src/View.tsx');
+  const [selectedFile, setSelectedFile] = useState<string>('src/main.ts');
   const [sourceCompileResult, setSourceCompileResult] = useState<CompileSourceResult>(() =>
     compileValdevraSource({
-      file: INITIAL_COMPILER_MODULES[1].file,
-      source: INITIAL_COMPILER_MODULES[1].source,
+      file: INITIAL_COMPILER_MODULES[0].file,
+      source: INITIAL_COMPILER_MODULES[0].source,
       target: 'client',
       minify: false,
+      define: { 'process.env.NODE_ENV': 'production' },
     })
   );
   const [projectCompileResult, setProjectCompileResult] = useState<CompileProjectResult>(() =>
@@ -3035,6 +3059,9 @@ export function FormsCompilerWorkbench() {
       modules: INITIAL_COMPILER_MODULES,
       target: 'client',
       minify: false,
+      splitSharedChunks: true,
+      treeShakeExports: true,
+      define: { 'process.env.NODE_ENV': 'production' },
     })
   );
   const [compileSourceOrigin, setCompileSourceOrigin] = useState<'local' | 'server'>('local');
@@ -3048,13 +3075,21 @@ export function FormsCompilerWorkbench() {
     );
   }
 
-  async function runCompilerPipeline(nextTarget = compilerTarget, nextMinify = minifyOutput) {
+  async function runCompilerPipeline(
+    nextTarget = compilerTarget,
+    nextMinify = minifyOutput,
+    nextSplitShared = splitSharedChunks,
+    nextTreeShake = treeShakeExports,
+    nextNodeEnv = defineNodeEnv
+  ) {
     setCompiling(true);
+    const defineMap = { 'process.env.NODE_ENV': nextNodeEnv };
     const localSingle = compileValdevraSource({
       file: activeModule.file,
       source: activeModule.source,
       target: nextTarget,
       minify: nextMinify,
+      define: defineMap,
     });
     setSourceCompileResult(localSingle);
 
@@ -3069,6 +3104,9 @@ export function FormsCompilerWorkbench() {
           target: nextTarget,
           minify: nextMinify,
           sourceMaps: true,
+          splitSharedChunks: nextSplitShared,
+          treeShakeExports: nextTreeShake,
+          define: defineMap,
         }),
       });
       if (res.ok) {
@@ -3101,6 +3139,9 @@ export function FormsCompilerWorkbench() {
         modules,
         target: nextTarget,
         minify: nextMinify,
+        splitSharedChunks: nextSplitShared,
+        treeShakeExports: nextTreeShake,
+        define: defineMap,
       })
     );
     setCompileSourceOrigin('local');
@@ -3530,7 +3571,7 @@ export function FormsCompilerWorkbench() {
           </div>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
             <div className="flex flex-wrap items-center gap-2">
               {(['client', 'server', 'edge'] as const).map((t) => (
@@ -3539,7 +3580,7 @@ export function FormsCompilerWorkbench() {
                   type="button"
                   onClick={() => {
                     setCompilerTarget(t);
-                    void runCompilerPipeline(t, minifyOutput);
+                    void runCompilerPipeline(t, minifyOutput, splitSharedChunks, treeShakeExports, defineNodeEnv);
                   }}
                   className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 font-mono text-xs uppercase ${
                     compilerTarget === t
@@ -3555,7 +3596,7 @@ export function FormsCompilerWorkbench() {
                 onClick={() => {
                   const next = !minifyOutput;
                   setMinifyOutput(next);
-                  void runCompilerPipeline(compilerTarget, next);
+                  void runCompilerPipeline(compilerTarget, next, splitSharedChunks, treeShakeExports, defineNodeEnv);
                 }}
                 className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 font-mono text-xs ${
                   minifyOutput
@@ -3564,6 +3605,47 @@ export function FormsCompilerWorkbench() {
                 }`}
               >
                 Minify: {minifyOutput ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !splitSharedChunks;
+                  setSplitSharedChunks(next);
+                  void runCompilerPipeline(compilerTarget, minifyOutput, next, treeShakeExports, defineNodeEnv);
+                }}
+                className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 font-mono text-xs ${
+                  splitSharedChunks
+                    ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                Shared Chunks: {splitSharedChunks ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !treeShakeExports;
+                  setTreeShakeExports(next);
+                  void runCompilerPipeline(compilerTarget, minifyOutput, splitSharedChunks, next, defineNodeEnv);
+                }}
+                className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1 font-mono text-xs ${
+                  treeShakeExports
+                    ? 'border border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                    : 'border border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                Tree-Shake: {treeShakeExports ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = defineNodeEnv === 'production' ? 'development' : 'production';
+                  setDefineNodeEnv(next);
+                  void runCompilerPipeline(compilerTarget, minifyOutput, splitSharedChunks, treeShakeExports, next);
+                }}
+                className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1 font-mono text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+              >
+                NODE_ENV={defineNodeEnv}
               </button>
             </div>
 
@@ -3577,23 +3659,29 @@ export function FormsCompilerWorkbench() {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+          <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-5 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
             <div className="p-4">
-              <p className="text-xs text-slate-500">Templates Compiled</p>
+              <p className="text-xs text-slate-500">Templates / Hoists</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
-                {sourceCompileResult.transforms.templatesCompiled}
+                {sourceCompileResult.transforms.templatesCompiled} / {sourceCompileResult.transforms.hoistedNodes}
               </p>
             </div>
             <div className="p-4">
-              <p className="text-xs text-slate-500">Static h() Hoists</p>
+              <p className="text-xs text-slate-500">Define Folds</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
-                {sourceCompileResult.transforms.hoistedNodes}
+                {sourceCompileResult.transforms.definedReplacements + sourceCompileResult.transforms.foldedConstants}
               </p>
             </div>
             <div className="p-4">
-              <p className="text-xs text-slate-500">Server Strips ({compilerTarget})</p>
+              <p className="text-xs text-slate-500">Shared Chunks</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
-                {sourceCompileResult.transforms.strippedServerBlocks}
+                {projectCompileResult.manifest.dceReport.sharedChunksCount}
+              </p>
+            </div>
+            <div className="p-4">
+              <p className="text-xs text-slate-500">Tree-Shaken Exports</p>
+              <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
+                {projectCompileResult.manifest.dceReport.treeShakenExports}
               </p>
             </div>
             <div className="p-4">
@@ -3605,7 +3693,7 @@ export function FormsCompilerWorkbench() {
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+            <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                   Project Modules ({modules.length})
@@ -3627,6 +3715,7 @@ export function FormsCompilerWorkbench() {
                           source: m.source,
                           target: compilerTarget,
                           minify: minifyOutput,
+                          define: { 'process.env.NODE_ENV': defineNodeEnv },
                         })
                       );
                     }}
@@ -3647,13 +3736,13 @@ export function FormsCompilerWorkbench() {
                 rows={9}
                 className="w-full rounded-md border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-blue-600 focus:outline-none dark:border-slate-800"
               />
-              <p className="font-mono text-xs text-slate-500">
+              <p className="break-all font-mono text-xs text-slate-500">
                 VLQ SourceMap v3 mappings ({sourceCompileResult.sourceMap?.mappings.length ?? 0} chars):{' '}
                 {sourceCompileResult.sourceMap?.mappings || '(disabled)'}
               </p>
             </div>
 
-            <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+            <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                   Compiled ESM Output ({activeModule.file})
@@ -3666,22 +3755,32 @@ export function FormsCompilerWorkbench() {
               <pre className="h-56 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-emerald-300 dark:border-slate-800">
                 <code>{sourceCompileResult.code}</code>
               </pre>
-              <div className="text-xs text-slate-600 dark:text-slate-400">
-                Eliminated Dead Modules:{' '}
-                <code className="font-mono">
-                  {projectCompileResult.manifest.dceReport.eliminatedModules.join(', ') || 'none'}
-                </code>
+              <div className="min-w-0 space-y-1 break-words text-xs text-slate-600 dark:text-slate-400">
+                <div>
+                  Eliminated Dead Modules:{' '}
+                  <code className="break-all font-mono">
+                    {projectCompileResult.manifest.dceReport.eliminatedModules.join(', ') || 'none'}
+                  </code>
+                </div>
+                <div>
+                  Style Assets &amp; Dead Exports:{' '}
+                  <code className="break-all font-mono">
+                    styles={projectCompileResult.manifest.styleAssets.map((s) => s.file).join(', ') || 'none'} ·
+                    deadExports={projectCompileResult.manifest.dceReport.deadExports.map((d) => `${d.file}#${d.exportName}`).join(', ') || 'none'}
+                  </code>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+          <div className="min-w-0 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
                   <th className="px-3 py-2 whitespace-nowrap">Chunk File</th>
                   <th className="px-3 py-2 whitespace-nowrap">Kind</th>
                   <th className="px-3 py-2 whitespace-nowrap">Modules</th>
+                  <th className="px-3 py-2 whitespace-nowrap">Imports / CSS</th>
                   <th className="px-3 py-2 text-right whitespace-nowrap">Compiled</th>
                   <th className="px-3 py-2 text-right whitespace-nowrap">Gzip Est.</th>
                 </tr>
@@ -3697,6 +3796,9 @@ export function FormsCompilerWorkbench() {
                     </td>
                     <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">
                       {chk.modules.join(', ')}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-400">
+                      {[...chk.imports, ...chk.styleImports].join(', ') || '—'}
                     </td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       {chk.compiledBytes} B
@@ -3724,12 +3826,16 @@ const DEFAULT_SCOPED_CSS = `@keyframes pulseGlow {
   display: grid;
   gap: 0.75rem;
   padding: 1rem;
-  border: 1px solid #e2e8f0;
+  user-select: none;
+  border: 1px solid var(--vwf-border, #e2e8f0);
   animation: pulseGlow 1.5s ease-in-out infinite alternate;
+  & .title:hover {
+    color: var(--vwf-accent, #4f46e5);
+  }
 }
 
-.card .title:hover {
-  color: #4f46e5;
+.md\\:flex:hover {
+  display: flex;
 }
 
 :global(.vwf-theme-dark) .badge {
@@ -3753,18 +3859,22 @@ const ACCESSIBLE_SAMPLE_HTML = `<html lang="en">
       <img src="/hero.webp" alt="Valdevra architecture overview" />
       <label for="email">Work Email</label>
       <input id="email" type="email" />
-      <button type="submit">Deploy Storefront</button>
+      <button type="submit" title="Latency 1 > 0 check">Deploy Storefront</button>
     </main>
   </body>
 </html>`;
 
-const BROKEN_SAMPLE_HTML = `<html>
+const BROKEN_SAMPLE_HTML = `<html lang="ar">
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+  </head>
   <body>
     <h1>Broken Audit Fixture</h1>
     <h4>Skipped Heading Level</h4>
     <img src="/missing-alt.png" />
-    <input id="dup" type="text" />
+    <input id="dup" type="text" aria-describedby="missing-help" />
     <div id="dup" onclick="handleClick()" tabindex="4">Non-semantic clickable</div>
+    <div aria-hidden="true"><a href="/hidden-focus">Hidden Focusable</a></div>
     <button type="button"></button>
   </body>
 </html>`;
@@ -3832,8 +3942,25 @@ export function StylesI18nSeoWorkbench() {
   const [scopedResult, setScopedResult] = useState<ScopedCssResult>(() =>
     scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard', { mode: 'attribute', minify: false })
   );
+  const [processedResult, setProcessedResult] = useState<ProcessedCssResult>(() =>
+    processCss(DEFAULT_SCOPED_CSS, {
+      componentName: 'WorkspaceCard',
+      mode: 'attribute',
+      minify: false,
+      vendorPrefix: true,
+      plugins: [defineCssPlugin({ name: 'vwf-edge-audit', order: 'post', transform: (c) => c })],
+    })
+  );
+  const [designTokensCss, setDesignTokensCss] = useState<string>(() =>
+    defineDesignTokens({
+      prefix: 'vwf',
+      tokens: { surface: '#ffffff', accent: '#4f46e5', border: '#e2e8f0', radius: '0.75rem' },
+      themes: { dark: { surface: '#0f172a', accent: '#818cf8', border: '#1e293b' } },
+      prefersDarkTheme: 'dark',
+    }).css
+  );
   const [cssModuleResult, setCssModuleResult] = useState<CssModuleResult>(() =>
-    compileCssModule(DEFAULT_SCOPED_CSS, 'WorkspaceCard.module.css', { minify: false })
+    compileCssModule(DEFAULT_SCOPED_CSS, 'WorkspaceCard.module.css', { minify: false, camelCaseLocals: true })
   );
   const [criticalResult, setCriticalResult] = useState<CriticalCssResult>(() =>
     extractCriticalCss(
@@ -3848,18 +3975,22 @@ export function StylesI18nSeoWorkbench() {
         content: scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard').css,
         preload: true,
         preloadAs: 'style',
+        fetchPriority: 'high',
+        crossOrigin: 'anonymous',
       },
       {
         path: 'fonts/plus-jakarta-sans.woff2',
         content: 'woff2-font-binary-seed',
         preload: true,
         preloadAs: 'font',
+        crossOrigin: 'anonymous',
       },
       {
         path: 'images/hero-blocks.webp',
         content: 'webp-hero-image-seed',
         preload: true,
         preloadAs: 'image',
+        fetchPriority: 'high',
       },
     ])
   );
@@ -3871,12 +4002,15 @@ export function StylesI18nSeoWorkbench() {
           content: scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard').css,
           preload: true,
           preloadAs: 'style',
+          fetchPriority: 'high',
+          crossOrigin: 'anonymous',
         },
         {
           path: 'fonts/plus-jakarta-sans.woff2',
           content: 'woff2-font-binary-seed',
           preload: true,
           preloadAs: 'font',
+          crossOrigin: 'anonymous',
         },
       ])
     )
@@ -3913,6 +4047,7 @@ export function StylesI18nSeoWorkbench() {
     return {
       locale: engine.locale.get(),
       direction: engine.direction.get(),
+      documentAttrs: engine.getDocumentAttributes(),
       negotiated,
       translations: {
         title: engine.t('hero.title', { locale: loc }),
@@ -3921,7 +4056,14 @@ export function StylesI18nSeoWorkbench() {
         formattedCurrency: engine.formatCurrency(amt, cur),
         formattedDate: engine.formatDate(Date.UTC(2026, 11, 16), { dateStyle: 'long' }, undefined, 'UTC'),
         relativeTime: engine.formatRelativeTime(-2, 'day'),
+        formattedList: engine.formatList(['Edge', 'Node', 'Browser']),
       },
+      hreflangAlternates: buildHreflangAlternates({
+        baseUrl: 'https://valdevra.dev',
+        path: '/architecture',
+        locales: ['en', 'es', 'ar', 'ja'],
+        defaultLocale: 'en',
+      }),
       catalogDiagnostic: engine.validateCatalogCompleteness(),
     };
   };
@@ -3935,9 +4077,10 @@ export function StylesI18nSeoWorkbench() {
   const [seoDesc, setSeoDesc] = useState(
     'Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'
   );
-  const [seoCanonical, setSeoCanonical] = useState('https://valdevra.dev/architecture');
+  const [seoCanonical, setSeoCanonical] = useState('https://valdevra.dev/architecture?utm_source=docs#top');
   const [auditHtml, setAuditHtml] = useState(ACCESSIBLE_SAMPLE_HTML);
   const [headTagsOut, setHeadTagsOut] = useState(() => {
+    const cleanCanon = normalizeCanonicalUrl('https://valdevra.dev/architecture?utm_source=docs#top');
     const meta = mergePageMetadata(
       {
         titleTemplate: '%s | Valdevra.js',
@@ -3948,19 +4091,21 @@ export function StylesI18nSeoWorkbench() {
       {
         title: 'Valdevra.js Pro Architecture',
         description: 'Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.',
-        canonical: 'https://valdevra.dev/architecture',
-        alternates: [
-          { hreflang: 'en', href: 'https://valdevra.dev/en/architecture' },
-          { hreflang: 'es', href: 'https://valdevra.dev/es/architecture' },
-          { hreflang: 'ar', href: 'https://valdevra.dev/ar/architecture' },
-        ],
+        canonical: cleanCanon,
+        alternates: buildHreflangAlternates({
+          baseUrl: 'https://valdevra.dev',
+          path: '/architecture',
+          locales: ['en', 'es', 'ar'],
+          defaultLocale: 'en',
+          strategy: 'prefix-always',
+          includeXDefault: false,
+        }),
         jsonLd: [
-          {
-            '@context': 'https://schema.org',
-            '@type': 'SoftwareApplication',
-            name: 'Valdevra.js',
-            applicationCategory: 'DeveloperApplication',
-          },
+          createOrganizationJsonLd({ name: 'Valdevra Framework', url: 'https://valdevra.dev' }),
+          createBreadcrumbJsonLd([
+            { name: 'Home', url: 'https://valdevra.dev/' },
+            { name: 'Architecture', url: cleanCanon },
+          ]),
         ],
       }
     );
@@ -3979,6 +4124,12 @@ export function StylesI18nSeoWorkbench() {
         ],
       },
       { loc: 'https://valdevra.dev/architecture', lastmod: '2026-12-16', changefreq: 'weekly', priority: 0.8 },
+    ])
+  );
+  const [sitemapIndexOut, setSitemapIndexOut] = useState(() =>
+    generateSitemapIndexXml([
+      { loc: 'https://valdevra.dev/sitemap-pages.xml', lastmod: '2026-12-16' },
+      { loc: 'https://valdevra.dev/sitemap-docs.xml', lastmod: '2026-12-16' },
     ])
   );
   const [robotsOut, setRobotsOut] = useState(() =>
@@ -4010,14 +4161,55 @@ export function StylesI18nSeoWorkbench() {
     useServer = true
   ) => {
     const localScoped = scopeCss(cssInput, componentName, { mode: nextMode, minify: nextMinify });
-    const localMod = compileCssModule(cssInput, `${componentName}.module.css`, { minify: nextMinify });
+    const localProcessed = processCss(cssInput, {
+      componentName,
+      mode: nextMode,
+      minify: nextMinify,
+      vendorPrefix: true,
+      plugins: [defineCssPlugin({ name: 'vwf-edge-audit', order: 'post', transform: (c) => c })],
+    });
+    const localTokens = defineDesignTokens({
+      prefix: 'vwf',
+      tokens: { surface: '#ffffff', accent: '#4f46e5', border: '#e2e8f0', radius: '0.75rem' },
+      themes: { dark: { surface: '#0f172a', accent: '#818cf8', border: '#1e293b' } },
+      prefersDarkTheme: 'dark',
+      minify: nextMinify,
+    });
+    const localMod = compileCssModule(cssInput, `${componentName}.module.css`, {
+      minify: nextMinify,
+      camelCaseLocals: true,
+    });
     const localCrit = extractCriticalCss(localScoped.css, ['.card', '.title']);
-    const localManifest = buildAssetManifest([
-      { path: `${componentName}.css`, content: localScoped.css, preload: true, preloadAs: 'style' },
-      { path: 'fonts/plus-jakarta-sans.woff2', content: 'woff2-font-binary-seed', preload: true, preloadAs: 'font' },
-      { path: 'images/hero-blocks.webp', content: 'webp-hero-image-seed', preload: true, preloadAs: 'image' },
+    const localManifest = await buildAssetManifestAsync([
+      {
+        path: `${componentName}.css`,
+        content: localProcessed.css,
+        preload: true,
+        preloadAs: 'style',
+        fetchPriority: 'high',
+        crossOrigin: 'anonymous',
+      },
+      {
+        path: 'fonts/plus-jakarta-sans.woff2',
+        content: 'woff2-font-binary-seed',
+        preload: true,
+        preloadAs: 'font',
+        crossOrigin: 'anonymous',
+      },
+      {
+        path: 'images/hero-blocks.webp',
+        content: 'webp-hero-image-seed',
+        preload: true,
+        preloadAs: 'image',
+        fetchPriority: 'high',
+      },
     ]);
+    const reg = createStyleRegistry();
+    reg.register('tokens', localTokens.css, { layer: 'tokens' });
+    reg.register(componentName, localProcessed.css, { layer: 'component' });
     setScopedResult(localScoped);
+    setProcessedResult(localProcessed);
+    setDesignTokensCss(localTokens.css);
     setCssModuleResult(localMod);
     setCriticalResult(localCrit);
     setAssetManifest(localManifest);
@@ -4038,6 +4230,7 @@ export function StylesI18nSeoWorkbench() {
           css: cssInput,
           mode: nextMode,
           minify: nextMinify,
+          vendorPrefix: true,
           usedSelectors: ['.card', '.title'],
         }),
       });
@@ -4045,6 +4238,8 @@ export function StylesI18nSeoWorkbench() {
       const data = (await resp.json()) as {
         ok: boolean;
         scoped: ScopedCssResult;
+        processed?: ProcessedCssResult;
+        designTokens?: { css: string };
         cssModule: CssModuleResult;
         critical: CriticalCssResult;
         assetManifest: AssetManifest;
@@ -4052,6 +4247,8 @@ export function StylesI18nSeoWorkbench() {
       };
       if (data.ok) {
         setScopedResult(data.scoped);
+        if (data.processed) setProcessedResult(data.processed);
+        if (data.designTokens) setDesignTokensCss(data.designTokens.css);
         setCssModuleResult(data.cssModule);
         setCriticalResult(data.critical);
         setAssetManifest(data.assetManifest);
@@ -4095,7 +4292,8 @@ export function StylesI18nSeoWorkbench() {
         ok: boolean;
         locale: string;
         direction: 'ltr' | 'rtl';
-        negotiated: { locale: string; source: 'query' | 'cookie' | 'header' | 'default'; direction: 'ltr' | 'rtl' };
+        documentAttrs: { lang: string; dir: 'ltr' | 'rtl' };
+        negotiated: { locale: string; source: LocaleDetectionSource; direction: 'ltr' | 'rtl' };
         translations: {
           title: string;
           subtitle: string;
@@ -4103,15 +4301,19 @@ export function StylesI18nSeoWorkbench() {
           formattedCurrency: string;
           formattedDate: string;
           relativeTime: string;
+          formattedList: string;
         };
+        hreflangAlternates: Array<{ hreflang: string; href: string }>;
         catalogDiagnostic: I18nCatalogDiagnostic;
       };
       if (data.ok) {
         setI18nOutput({
           locale: data.locale,
           direction: data.direction,
+          documentAttrs: data.documentAttrs,
           negotiated: data.negotiated,
           translations: data.translations,
+          hreflangAlternates: data.hreflangAlternates,
           catalogDiagnostic: data.catalogDiagnostic,
         });
         setI18nSourceLabel('Verified on Node Server');
@@ -4124,6 +4326,12 @@ export function StylesI18nSeoWorkbench() {
   };
 
   const runSeoAndA11yDiagnostics = async (targetHtml: string = auditHtml, useServer = true) => {
+    let cleanCanon = seoCanonical;
+    try {
+      cleanCanon = normalizeCanonicalUrl(seoCanonical, { stripTrackingParams: true, stripHash: true });
+    } catch {
+      cleanCanon = seoCanonical;
+    }
     const mergedMeta = mergePageMetadata(
       {
         titleTemplate: '%s | Valdevra.js',
@@ -4134,11 +4342,21 @@ export function StylesI18nSeoWorkbench() {
       {
         title: seoTitle,
         description: seoDesc,
-        canonical: seoCanonical,
-        alternates: [
-          { hreflang: 'en', href: 'https://valdevra.dev/en/architecture' },
-          { hreflang: 'es', href: 'https://valdevra.dev/es/architecture' },
-          { hreflang: 'ar', href: 'https://valdevra.dev/ar/architecture' },
+        canonical: cleanCanon,
+        alternates: buildHreflangAlternates({
+          baseUrl: 'https://valdevra.dev',
+          path: '/architecture',
+          locales: ['en', 'es', 'ar'],
+          defaultLocale: 'en',
+          strategy: 'prefix-always',
+          includeXDefault: false,
+        }),
+        jsonLd: [
+          createOrganizationJsonLd({ name: 'Valdevra Framework', url: 'https://valdevra.dev' }),
+          createBreadcrumbJsonLd([
+            { name: 'Home', url: 'https://valdevra.dev/' },
+            { name: 'Architecture', url: cleanCanon },
+          ]),
         ],
       }
     );
@@ -4176,12 +4394,14 @@ export function StylesI18nSeoWorkbench() {
           ok: boolean;
           headTags: string;
           sitemapXml: string;
+          sitemapIndexXml?: string;
           robotsTxt: string;
           seoAudit: SeoAuditReport;
         };
         if (seoJson.ok) {
           setHeadTagsOut(seoJson.headTags);
           setSitemapOut(seoJson.sitemapXml);
+          if (seoJson.sitemapIndexXml) setSitemapIndexOut(seoJson.sitemapIndexXml);
           setRobotsOut(seoJson.robotsTxt);
           setSeoAudit(seoJson.seoAudit);
         }
@@ -4356,12 +4576,12 @@ export function StylesI18nSeoWorkbench() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <label
                 htmlFor="vwf-css-input"
                 className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400"
               >
-                Source Component CSS
+                Source Component CSS (Nesting + Escaped Utility)
               </label>
               <textarea
                 id="vwf-css-input"
@@ -4372,33 +4592,39 @@ export function StylesI18nSeoWorkbench() {
               />
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
-                Scoped Output &amp; Keyframes Rewrite
+                Scoped Output, Vendor Prefixing &amp; Keyframes Rewrite
               </div>
               <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-72">
-                {scopedResult.css}
+                {processedResult.css}
               </pre>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                 CSS Modules Class Map ({cssModuleResult.moduleName})
               </div>
-              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto">
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-40">
                 {JSON.stringify(cssModuleResult.classes, null, 2)}
               </pre>
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400 pt-2">
-                Preload Link Hints
+                Design Tokens &amp; Dark Theme Custom Properties
+              </div>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-36">
+                {designTokensCss}
+              </pre>
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400 pt-2">
+                Preload Link Hints (SRI + fetchpriority)
               </div>
               <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto">
                 {preloadTagsText}
               </pre>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                 Content-Hashed Asset Manifest
               </div>
@@ -4408,6 +4634,7 @@ export function StylesI18nSeoWorkbench() {
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
                       <th className="py-2 pr-2 font-medium">Logical Path</th>
                       <th className="py-2 pr-2 font-medium">Hashed URL</th>
+                      <th className="py-2 pr-2 font-medium">Priority / SRI</th>
                       <th className="py-2 text-right font-medium whitespace-nowrap">Bytes</th>
                     </tr>
                   </thead>
@@ -4419,6 +4646,10 @@ export function StylesI18nSeoWorkbench() {
                         </td>
                         <td className="py-2 pr-2 font-mono text-[11px] break-all text-blue-700 dark:text-blue-400">
                           {entry.hashedPath}
+                        </td>
+                        <td className="py-2 pr-2 font-mono text-[11px] break-all text-slate-600 dark:text-slate-400">
+                          {(entry.fetchPriority ?? 'auto')}
+                          {entry.integrity ? ` · ${entry.integrity.slice(0, 14)}…` : ''}
                         </td>
                         <td className="py-2 text-right font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
                           {entry.bytes} B
@@ -4561,7 +4792,7 @@ export function StylesI18nSeoWorkbench() {
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
               <span dir="ltr" className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                locale={i18nOutput.locale} · dir=&quot;{i18nOutput.direction}&quot;
+                lang=&quot;{i18nOutput.documentAttrs.lang}&quot; dir=&quot;{i18nOutput.documentAttrs.dir}&quot;
               </span>
               <span dir="ltr" className="font-mono text-xs text-slate-500 dark:text-slate-400">
                 Accept-Language -&gt; {i18nOutput.negotiated.locale} ({i18nOutput.negotiated.source})
@@ -4571,33 +4802,36 @@ export function StylesI18nSeoWorkbench() {
               {i18nOutput.translations.title}
             </h3>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              {i18nOutput.translations.subtitle}
+              {i18nOutput.translations.subtitle} · {i18nOutput.translations.formattedList}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <div className="min-w-0 p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
                 <div className="text-xs text-slate-500 dark:text-slate-400">Plural Rule Output</div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {i18nOutput.translations.deployments}
                 </div>
               </div>
-              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <div className="min-w-0 p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
                 <div className="text-xs text-slate-500 dark:text-slate-400">Currency Format</div>
                 <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   {i18nOutput.translations.formattedCurrency}
                 </div>
               </div>
-              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <div className="min-w-0 p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
                 <div className="text-xs text-slate-500 dark:text-slate-400">Localized Date</div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {i18nOutput.translations.formattedDate}
                 </div>
               </div>
-              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <div className="min-w-0 p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
                 <div className="text-xs text-slate-500 dark:text-slate-400">Relative Time</div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {i18nOutput.translations.relativeTime}
                 </div>
               </div>
+            </div>
+            <div dir="ltr" className="pt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400 break-all">
+              hreflang: {i18nOutput.hreflangAlternates.map((a) => `${a.hreflang}=${a.href}`).join(' · ')}
             </div>
           </div>
 
@@ -4727,9 +4961,9 @@ export function StylesI18nSeoWorkbench() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-3">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor="vwf-seo-title"
                     className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
@@ -4744,12 +4978,12 @@ export function StylesI18nSeoWorkbench() {
                     className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor="vwf-seo-canonical"
                     className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
                   >
-                    Canonical URL
+                    Canonical URL (auto-normalized)
                   </label>
                   <input
                     id="vwf-seo-canonical"
@@ -4792,7 +5026,7 @@ export function StylesI18nSeoWorkbench() {
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                 WCAG &amp; SEO Findings ({a11yReport.issues.length + seoAudit.issues.length})
               </div>
@@ -4812,7 +5046,7 @@ export function StylesI18nSeoWorkbench() {
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold">
-                        <span>{issue.code}</span>
+                        <span className="break-all">{issue.code}</span>
                         <span>
                           {issue.level.toUpperCase()}
                           {issue.wcag ? ` · WCAG ${issue.wcag}` : ''}
@@ -4831,7 +5065,7 @@ export function StylesI18nSeoWorkbench() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
                 Generated Head Tags, Open Graph &amp; JSON-LD
               </div>
@@ -4839,12 +5073,15 @@ export function StylesI18nSeoWorkbench() {
                 {headTagsOut}
               </pre>
             </div>
-            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+            <div className="min-w-0 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
-                sitemap.xml &amp; robots.txt Output
+                sitemap.xml, Sitemap Index &amp; robots.txt Output
               </div>
               <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-36">
                 {sitemapOut}
+              </pre>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-28">
+                {sitemapIndexOut}
               </pre>
               <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto">
                 {robotsOut}
