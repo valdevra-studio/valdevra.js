@@ -20,7 +20,6 @@ import {
   createAwsV4PresignedUrl,
   createDataLoader,
   createDeploymentPlan,
-  createForm,
   createI18n,
   createJwtManager,
   createMetricsRegistry,
@@ -99,11 +98,11 @@ import {
   type DeployPlatform,
   type DeploymentPlan,
   type FileRouteEntry,
-  type FormSnapshot,
   type GeneratedScaffoldFile,
   type I18nCatalogDiagnostic,
   type LatencyHistogram,
   type LockoutStatus,
+  type MountStats,
   type OutboundUrlValidationResult,
   type ProjectModuleInput,
   type RouterState,
@@ -117,13 +116,14 @@ import {
   type TenantRecord,
   type TraceRecord,
   type UploadValidationResult,
-  type ValdevraForm,
   type VwfDiagnosticsReport,
 } from '../valdevra';
 import {
   callRscAction,
   consumeRscFlightStream,
   decodeRscFlightText,
+  useFieldArray,
+  useForm,
   ValdevraRscOutlet,
   type DecodedRscPayload,
 } from '../valdevra/react';
@@ -1984,7 +1984,17 @@ const NativeBadgeCard = defineComponent<{ label: string }>(
 
 export function NativeViewWorkbench() {
   const [preset, setPreset] = useState<NativePresetId>('counter');
-  const [domStats, setDomStats] = useState({ nodesCreated: 0, reactiveUpdates: 0, activeDisposers: 0 });
+  const [domStats, setDomStats] = useState<MountStats>({
+    nodesCreated: 0,
+    nodesAdopted: 0,
+    nodesReused: 0,
+    nodesMoved: 0,
+    nodesRemoved: 0,
+    reactiveUpdates: 0,
+    activeDisposers: 0,
+    errorsRecovered: 0,
+    hydrationMismatches: 0,
+  });
   const [ssrPreview, setSsrPreview] = useState('');
   const [serverSnapshot, setServerSnapshot] = useState('');
   const sandboxRef = useRef<HTMLDivElement | null>(null);
@@ -2062,16 +2072,29 @@ export function NativeViewWorkbench() {
           { className: 'space-y-3' },
           h(
             'div',
-            { className: 'flex items-center justify-between gap-2' },
+            { className: 'flex flex-wrap items-center justify-between gap-2' },
             h('span', { className: 'text-xs font-semibold text-slate-800 dark:text-slate-200' }, () => `Active Nodes: ${items.get().length}`),
             h(
-              'button',
-              {
-                type: 'button',
-                className: 'rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
-                onClick: () => items.set((arr) => [...arr, `worker-0${arr.length + 1}`]),
-              },
-              'Add Keyed Node'
+              'div',
+              { className: 'flex flex-wrap gap-2' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200',
+                  onClick: () => items.set((arr) => [...arr].reverse()),
+                },
+                'Reverse Keyed Order'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
+                  onClick: () => items.set((arr) => [...arr, `worker-0${arr.length + 1}`]),
+                },
+                'Add Keyed Node'
+              )
             )
           ),
           h(
@@ -2089,12 +2112,13 @@ export function NativeViewWorkbench() {
 
       if (preset === 'boundary') {
         const RiskyWidget = defineComponent(
-          () => {
-            if (shouldFail.get()) {
-              throw new Error('Simulated native component fault');
-            }
-            return h('p', { className: 'text-xs text-emerald-700 dark:text-emerald-400' }, 'Healthy native subtree rendering normally.');
-          },
+          () =>
+            h('span', null, () => {
+              if (shouldFail.get()) {
+                throw new Error('Simulated native component fault');
+              }
+              return 'Healthy native subtree rendering normally.';
+            }),
           { name: 'RiskyWidget' }
         );
         return h(
@@ -2105,22 +2129,35 @@ export function NativeViewWorkbench() {
             {
               type: 'button',
               className: 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200',
-              onClick: () => shouldFail.set((f) => !f),
+              onClick: () => shouldFail.set(true),
             },
-            'Toggle Render Error'
+            'Trigger Render Error'
           ),
-          () => {
-            shouldFail.get();
-            return h(ErrorBoundary, {
-              fallback: (err) =>
+          h(ErrorBoundary, {
+            fallback: (err, reset) =>
+              h(
+                'div',
+                { className: 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200' },
+                h('span', null, `ErrorBoundary recovered: ${err.message}`),
                 h(
-                  'div',
-                  { className: 'rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800' },
-                  `ErrorBoundary recovered: ${err.message}`
-                ),
-              children: h(RiskyWidget, null),
-            });
-          }
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'rounded border border-red-400 bg-white px-2.5 py-1 text-xs font-semibold text-red-800 hover:bg-red-100',
+                    onClick: () => {
+                      shouldFail.set(false);
+                      reset();
+                    },
+                  },
+                  'Reset Boundary'
+                )
+              ),
+            children: h(
+              'p',
+              { className: 'text-xs text-emerald-700 dark:text-emerald-400' },
+              h(RiskyWidget, null)
+            ),
+          })
         );
       }
 
@@ -2209,7 +2246,7 @@ export function NativeViewWorkbench() {
               Live Native DOM Mount (mountView)
             </span>
             <span className="font-mono text-xs tabular-nums text-slate-500">
-              nodes={domStats.nodesCreated} · updates={domStats.reactiveUpdates}
+              nodes={domStats.nodesCreated} · reused={domStats.nodesReused} · updates={domStats.reactiveUpdates}
             </span>
           </div>
           <div
@@ -2829,12 +2866,30 @@ interface OnboardingFormValues extends Record<string, unknown> {
   team: OnboardingMember[];
 }
 
-const ONBOARDING_CLIENT_SCHEMA = v.object({
-  workspaceName: v.string().trim().min(3).max(48),
-  ownerEmail: v.string().trim().email(),
-  target: v.enum(['edge', 'node', 'static']),
-  replicas: v.number().int().min(1).max(32),
-});
+const ONBOARDING_CLIENT_SCHEMA = v
+  .object({
+    workspaceName: v.string().trim().min(3).max(48),
+    ownerEmail: v.string().trim().email(),
+    target: v.enum(['edge', 'node', 'static']),
+    replicas: v.number().int().min(1).max(32),
+    team: v
+      .array(
+        v.object({
+          email: v.string().trim().email('Valid member email required.'),
+          role: v.enum(['owner', 'developer', 'viewer']),
+        })
+      )
+      .min(1, 'At least one collaborator is required.'),
+  })
+  .superRefine((values, ctx) => {
+    if (values.target === 'static' && values.replicas > 2) {
+      ctx.addIssue({
+        path: 'replicas',
+        code: 'static_replica_limit',
+        message: 'Static CDN deployments allow at most 2 edge PoP replicas.',
+      });
+    }
+  });
 
 const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
   {
@@ -2862,13 +2917,17 @@ const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
 export function FormsCompilerWorkbench() {
   const [activeTab, setActiveTab] = useState<'forms' | 'compiler'>('forms');
 
-  const formRef = useRef<ValdevraForm<OnboardingFormValues, Record<string, unknown>> | null>(null);
-  if (!formRef.current) {
-    formRef.current = createForm<OnboardingFormValues, Record<string, unknown>>({
+  const formSnap = useForm<OnboardingFormValues, Record<string, unknown>>(
+    {
       id: 'onboarding-studio',
       action: '/api/valdevra/forms/submit',
       method: 'POST',
       schema: ONBOARDING_CLIENT_SCHEMA,
+      persistDraft: {
+        key: 'vwf:studio:onboarding-draft',
+        debounceMs: 250,
+        exclude: ['attachments'],
+      },
       initialValues: {
         workspaceName: 'acme-edge',
         ownerEmail: 'ops@valdevra.dev',
@@ -2878,20 +2937,6 @@ export function FormsCompilerWorkbench() {
           { email: 'lead@valdevra.dev', role: 'owner' },
           { email: 'sre@valdevra.dev', role: 'developer' },
         ],
-      },
-      validate: (values) => {
-        const errs: Record<string, string | undefined> = {};
-        if (values.target === 'static' && Number(values.replicas) > 2) {
-          errs.replicas = 'Static CDN deployments allow at most 2 edge PoP replicas.';
-        }
-        if (Array.isArray(values.team)) {
-          values.team.forEach((m, idx) => {
-            if (!m?.email || !String(m.email).includes('@')) {
-              errs[`team.${idx}.email`] = 'Valid member email required.';
-            }
-          });
-        }
-        return errs;
       },
       asyncValidators: {
         workspaceName: {
@@ -2912,6 +2957,7 @@ export function FormsCompilerWorkbench() {
         const res = await fetch('/api/valdevra/forms/submit', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
+          signal: ctx.signal,
           body: JSON.stringify({
             ...values,
             attachments,
@@ -2935,21 +2981,13 @@ export function FormsCompilerWorkbench() {
         }
         return json;
       },
-    });
-  }
-
-  const form = formRef.current;
-  const [formSnap, setFormSnap] = useState<FormSnapshot<OnboardingFormValues, Record<string, unknown>>>(() =>
-    form.snapshot()
+    },
+    { destroyOnUnmount: false }
   );
-  const [serverReceipt, setServerReceipt] = useState<string>('Not submitted to Node server yet.');
 
-  useEffect(() => {
-    const unsub = form.subscribe((snap) => setFormSnap(snap));
-    return () => {
-      unsub();
-    };
-  }, [form]);
+  const form = formSnap.form;
+  const teamArray = useFieldArray<OnboardingFormValues, OnboardingMember>(form, 'team');
+  const [serverReceipt, setServerReceipt] = useState<string>('Not submitted to Node server yet.');
 
   const workspaceField = form.register('workspaceName', { required: true });
   const ownerEmailField = form.register('ownerEmail', { required: true });
@@ -2965,7 +3003,6 @@ export function FormsCompilerWorkbench() {
       maxFiles: 5,
     },
   });
-  const teamArray = form.fieldArray<OnboardingMember>('team');
   const teamEntries = formSnap.values.team ?? [];
   const attachedFiles = formSnap.files.attachments ?? [];
 
@@ -3078,7 +3115,7 @@ export function FormsCompilerWorkbench() {
             Reactive Form Engine &amp; Standalone Compiler
           </h3>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-            Signal-backed forms with async AbortController validation, field arrays, and native template/server-strip compilation.
+            Signal-backed forms with superRefine combinators, async AbortController validation, field arrays, FormData parity, and native compiler transforms.
           </p>
         </div>
 
@@ -3132,7 +3169,7 @@ export function FormsCompilerWorkbench() {
             <div className="p-4">
               <p className="text-xs text-slate-500">Collaborators</p>
               <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-950 dark:text-slate-50">
-                {teamEntries.length} members
+                {teamArray.length} members
               </p>
             </div>
             <div className="p-4">
@@ -3260,9 +3297,21 @@ export function FormsCompilerWorkbench() {
               <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    Field Array: Collaborators ({teamEntries.length})
+                    Field Array: Collaborators ({teamArray.length})
                   </span>
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        teamArray.prepend({
+                          email: `lead${teamEntries.length + 1}@valdevra.dev`,
+                          role: 'owner',
+                        })
+                      }
+                      className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Prepend Member
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -3286,10 +3335,16 @@ export function FormsCompilerWorkbench() {
                   </div>
                 </div>
 
+                {formSnap.fieldErrors.team && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+                    {formSnap.fieldErrors.team}
+                  </p>
+                )}
+
                 <div className="space-y-2">
-                  {teamArray.fields.get().map((item) => {
-                    const emailPath = `team.${item.index}.email`;
-                    const errMsg = formSnap.fieldErrors[emailPath];
+                  {teamArray.fields.map((item) => {
+                    const emailPath = `${item.path}.email`;
+                    const errMsg = form.getError(emailPath);
                     return (
                       <div
                         key={item.key}
@@ -3308,7 +3363,7 @@ export function FormsCompilerWorkbench() {
                         <select
                           aria-label={`Collaborator ${item.index + 1} role`}
                           value={item.value.role}
-                          onChange={(e) => form.setValue(`team.${item.index}.role`, e.target.value)}
+                          onChange={(e) => form.setValue(`${item.path}.role`, e.target.value)}
                           className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         >
                           <option value="owner">owner</option>
@@ -3323,7 +3378,7 @@ export function FormsCompilerWorkbench() {
                           Remove
                         </button>
                         {errMsg && (
-                          <p className="w-full text-xs text-red-600 dark:text-red-400">{errMsg}</p>
+                          <p role="alert" className="w-full text-xs text-red-600 dark:text-red-400">{errMsg}</p>
                         )}
                       </div>
                     );
@@ -3397,7 +3452,7 @@ export function FormsCompilerWorkbench() {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
                 <button
                   type="submit"
                   disabled={formSnap.isSubmitting}
@@ -3415,6 +3470,27 @@ export function FormsCompilerWorkbench() {
                 <button
                   type="button"
                   onClick={() => {
+                    form.saveDraft();
+                    setServerReceipt('Saved form draft to browser storage.');
+                  }}
+                  className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Save Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = form.restoreDraft();
+                    setServerReceipt(ok ? 'Restored saved form draft.' : 'No saved draft found.');
+                  }}
+                  className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Restore Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    form.clearDraft();
                     form.reset();
                     setServerReceipt('Form reset to initial baseline.');
                   }}
@@ -3438,6 +3514,7 @@ export function FormsCompilerWorkbench() {
                         isValid: formSnap.isValid,
                         isDirty: formSnap.isDirty,
                         isValidating: formSnap.isValidating,
+                        isSubmitted: formSnap.isSubmitted,
                         fieldErrors: formSnap.fieldErrors,
                         a11yWorkspace: workspaceField.getA11yProps(),
                         values: formSnap.values,

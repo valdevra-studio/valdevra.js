@@ -29,6 +29,17 @@ import type {
   DataQueryOptions,
   DataQuerySnapshot,
 } from './data.ts';
+import {
+  createForm,
+  type CreateFormOptions,
+  type FieldArrayEntry,
+  type FormFieldArray,
+  type FormFieldState,
+  type FormRegisterOptions,
+  type FormSnapshot,
+  type RegisteredFormField,
+  type ValdevraForm,
+} from './form.ts';
 
 const ValdevraAppContext = createContext<VwfApplication | null>(null);
 
@@ -761,6 +772,317 @@ export function useServerAction<TInput = unknown, TOutput = unknown>(
     run: runner.run,
     abort: runner.abort,
     reset: runner.reset,
+  };
+}
+
+export interface UseFormHookOptions {
+  destroyOnUnmount?: boolean;
+  key?: string;
+}
+
+export interface UseFormResult<
+  TValues extends Record<string, unknown>,
+  TResult = unknown,
+> extends FormSnapshot<TValues, TResult> {
+  form: ValdevraForm<TValues, TResult>;
+  formProps: ValdevraForm<TValues, TResult>['formProps'];
+  register: ValdevraForm<TValues, TResult>['register'];
+  unregister: ValdevraForm<TValues, TResult>['unregister'];
+  fieldArray: ValdevraForm<TValues, TResult>['fieldArray'];
+  getFieldState: ValdevraForm<TValues, TResult>['getFieldState'];
+  getValue: ValdevraForm<TValues, TResult>['getValue'];
+  getError: ValdevraForm<TValues, TResult>['getError'];
+  isFieldDirty: ValdevraForm<TValues, TResult>['isFieldDirty'];
+  isFieldTouched: ValdevraForm<TValues, TResult>['isFieldTouched'];
+  setValue: ValdevraForm<TValues, TResult>['setValue'];
+  setValues: ValdevraForm<TValues, TResult>['setValues'];
+  setInitialValues: ValdevraForm<TValues, TResult>['setInitialValues'];
+  setTouched: ValdevraForm<TValues, TResult>['setTouched'];
+  setError: ValdevraForm<TValues, TResult>['setError'];
+  clearErrors: ValdevraForm<TValues, TResult>['clearErrors'];
+  setFormError: ValdevraForm<TValues, TResult>['setFormError'];
+  setFiles: ValdevraForm<TValues, TResult>['setFiles'];
+  validateField: ValdevraForm<TValues, TResult>['validateField'];
+  validateFields: ValdevraForm<TValues, TResult>['validateFields'];
+  validateAll: ValdevraForm<TValues, TResult>['validateAll'];
+  handleSubmit: ValdevraForm<TValues, TResult>['handleSubmit'];
+  reset: ValdevraForm<TValues, TResult>['reset'];
+  resetField: ValdevraForm<TValues, TResult>['resetField'];
+  bindFormElement: ValdevraForm<TValues, TResult>['bindFormElement'];
+  getFirstErrorField: ValdevraForm<TValues, TResult>['getFirstErrorField'];
+  focus: ValdevraForm<TValues, TResult>['focus'];
+  saveDraft: ValdevraForm<TValues, TResult>['saveDraft'];
+  restoreDraft: ValdevraForm<TValues, TResult>['restoreDraft'];
+  clearDraft: ValdevraForm<TValues, TResult>['clearDraft'];
+  toFormData: ValdevraForm<TValues, TResult>['toFormData'];
+  fromFormData: ValdevraForm<TValues, TResult>['fromFormData'];
+}
+
+function isValdevraForm<
+  TValues extends Record<string, unknown>,
+  TResult = unknown,
+>(value: unknown): value is ValdevraForm<TValues, TResult> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'register' in value &&
+    'fieldArray' in value &&
+    'handleSubmit' in value &&
+    'snapshot' in value &&
+    'subscribe' in value
+  );
+}
+
+export function useForm<
+  TValues extends Record<string, unknown>,
+  TResult = unknown,
+>(form: ValdevraForm<TValues, TResult>): UseFormResult<TValues, TResult>;
+export function useForm<
+  TValues extends Record<string, unknown>,
+  TResult = unknown,
+>(
+  options: CreateFormOptions<TValues, TResult>,
+  hookOptions?: UseFormHookOptions
+): UseFormResult<TValues, TResult>;
+export function useForm<
+  TValues extends Record<string, unknown>,
+  TResult = unknown,
+>(
+  formOrOptions: ValdevraForm<TValues, TResult> | CreateFormOptions<TValues, TResult>,
+  hookOptions?: UseFormHookOptions
+): UseFormResult<TValues, TResult> {
+  const isExternalForm = isValdevraForm<TValues, TResult>(formOrOptions);
+  const hookKey = hookOptions?.key;
+  const ownedRef = useRef<{
+    key: string | undefined;
+    form: ValdevraForm<TValues, TResult>;
+  } | null>(null);
+
+  if (!isExternalForm) {
+    if (!ownedRef.current || ownedRef.current.key !== hookKey) {
+      ownedRef.current?.form.destroy();
+      ownedRef.current = {
+        key: hookKey,
+        form: createForm<TValues, TResult>(formOrOptions),
+      };
+    }
+  } else if (ownedRef.current) {
+    ownedRef.current.form.destroy();
+    ownedRef.current = null;
+  }
+
+  const form = isExternalForm ? formOrOptions : ownedRef.current!.form;
+
+  useEffect(() => {
+    if (isExternalForm || hookOptions?.destroyOnUnmount === false) {
+      return undefined;
+    }
+    return () => {
+      ownedRef.current?.form.destroy();
+    };
+  }, [isExternalForm, form, hookOptions?.destroyOnUnmount]);
+
+  const snapFormRef = useRef<ValdevraForm<TValues, TResult> | null>(null);
+  const snapRef = useRef<FormSnapshot<TValues, TResult> | null>(null);
+  if (snapFormRef.current !== form || snapRef.current === null) {
+    snapFormRef.current = form;
+    snapRef.current = form.snapshot();
+  }
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      let subscribed = false;
+      const unsub = form.subscribe((nextSnap) => {
+        snapRef.current = nextSnap;
+        if (subscribed) onStoreChange();
+      });
+      subscribed = true;
+      return unsub;
+    },
+    [form]
+  );
+
+  const getSnapshot = useCallback(() => snapRef.current!, [form]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  return {
+    ...snapshot,
+    form,
+    formProps: form.formProps,
+    register: form.register,
+    unregister: form.unregister,
+    fieldArray: form.fieldArray,
+    getFieldState: form.getFieldState,
+    getValue: form.getValue,
+    getError: form.getError,
+    isFieldDirty: form.isFieldDirty,
+    isFieldTouched: form.isFieldTouched,
+    setValue: form.setValue,
+    setValues: form.setValues,
+    setInitialValues: form.setInitialValues,
+    setTouched: form.setTouched,
+    setError: form.setError,
+    clearErrors: form.clearErrors,
+    setFormError: form.setFormError,
+    setFiles: form.setFiles,
+    validateField: form.validateField,
+    validateFields: form.validateFields,
+    validateAll: form.validateAll,
+    handleSubmit: form.handleSubmit,
+    reset: form.reset,
+    resetField: form.resetField,
+    bindFormElement: form.bindFormElement,
+    getFirstErrorField: form.getFirstErrorField,
+    focus: form.focus,
+    saveDraft: form.saveDraft,
+    restoreDraft: form.restoreDraft,
+    clearDraft: form.clearDraft,
+    toFormData: form.toFormData,
+    fromFormData: form.fromFormData,
+  };
+}
+
+export interface UseFormFieldResult<TField = unknown> extends FormFieldState<TField> {
+  field: RegisteredFormField<TField>;
+  getA11yProps: RegisteredFormField<TField>['getA11yProps'];
+  onInput: RegisteredFormField<TField>['onInput'];
+  onChange: RegisteredFormField<TField>['onChange'];
+  onBlur: RegisteredFormField<TField>['onBlur'];
+  onFileChange: RegisteredFormField<TField>['onFileChange'];
+  setValue: RegisteredFormField<TField>['setValue'];
+  bind: RegisteredFormField<TField>['bind'];
+  reset: RegisteredFormField<TField>['reset'];
+  focus: RegisteredFormField<TField>['focus'];
+}
+
+function sameFieldState<TField>(
+  a: FormFieldState<TField>,
+  b: FormFieldState<TField>
+): boolean {
+  return (
+    a.name === b.name &&
+    Object.is(a.value, b.value) &&
+    a.error === b.error &&
+    a.touched === b.touched &&
+    a.dirty === b.dirty &&
+    a.validating === b.validating &&
+    a.a11y['aria-invalid'] === b.a11y['aria-invalid'] &&
+    a.a11y['aria-busy'] === b.a11y['aria-busy'] &&
+    a.a11y['aria-required'] === b.a11y['aria-required']
+  );
+}
+
+export function useFormField<
+  TValues extends Record<string, unknown>,
+  TField = unknown,
+>(
+  form: ValdevraForm<TValues, any>,
+  name: string,
+  options?: FormRegisterOptions<TValues, TField>
+): UseFormFieldResult<TField> {
+  const field = useMemo(
+    () => form.register<TField>(name, options),
+    [form, name]
+  );
+
+  const snapKeyRef = useRef<string>('');
+  const snapStateRef = useRef<FormFieldState<TField> | null>(null);
+  const currentKey = `${form.id}:${field.name}`;
+  if (snapKeyRef.current !== currentKey || snapStateRef.current === null) {
+    snapKeyRef.current = currentKey;
+    snapStateRef.current = form.getFieldState<TField>(field.name);
+  }
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      let subscribed = false;
+      const unsub = form.subscribe(() => {
+        const nextState = form.getFieldState<TField>(field.name);
+        if (!snapStateRef.current || !sameFieldState(snapStateRef.current, nextState)) {
+          snapStateRef.current = nextState;
+          if (subscribed) onStoreChange();
+        }
+      });
+      subscribed = true;
+      return unsub;
+    },
+    [form, field.name]
+  );
+
+  const getSnapshot = useCallback(() => snapStateRef.current!, [form, field.name]);
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  return {
+    ...state,
+    field,
+    getA11yProps: field.getA11yProps,
+    onInput: field.onInput,
+    onChange: field.onChange,
+    onBlur: field.onBlur,
+    onFileChange: field.onFileChange,
+    setValue: field.setValue,
+    bind: field.bind,
+    reset: field.reset,
+    focus: field.focus,
+  };
+}
+
+export interface UseFieldArrayResult<TItem = unknown> {
+  readonly name: string;
+  readonly fields: Array<FieldArrayEntry<TItem>>;
+  readonly length: number;
+  append: FormFieldArray<TItem>['append'];
+  prepend: FormFieldArray<TItem>['prepend'];
+  insert: FormFieldArray<TItem>['insert'];
+  remove: FormFieldArray<TItem>['remove'];
+  move: FormFieldArray<TItem>['move'];
+  swap: FormFieldArray<TItem>['swap'];
+  replace: FormFieldArray<TItem>['replace'];
+}
+
+export function useFieldArray<
+  TValues extends Record<string, unknown>,
+  TItem = unknown,
+>(
+  form: ValdevraForm<TValues, any>,
+  name: string
+): UseFieldArrayResult<TItem> {
+  const arr = useMemo(() => form.fieldArray<TItem>(name), [form, name]);
+  const arrRef = useRef<FormFieldArray<TItem> | null>(null);
+  const fieldsRef = useRef<Array<FieldArrayEntry<TItem>> | null>(null);
+
+  if (arrRef.current !== arr || fieldsRef.current === null) {
+    arrRef.current = arr;
+    fieldsRef.current = arr.fields.peek();
+  }
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      let subscribed = false;
+      const unsub = arr.fields.subscribe((nextFields) => {
+        fieldsRef.current = nextFields;
+        if (subscribed) onStoreChange();
+      });
+      subscribed = true;
+      return unsub;
+    },
+    [arr]
+  );
+
+  const getSnapshot = useCallback(() => fieldsRef.current!, [arr]);
+  const fields = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  return {
+    name: arr.name,
+    fields,
+    length: fields.length,
+    append: arr.append,
+    prepend: arr.prepend,
+    insert: arr.insert,
+    remove: arr.remove,
+    move: arr.move,
+    swap: arr.swap,
+    replace: arr.replace,
   };
 }
 

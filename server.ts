@@ -1489,13 +1489,31 @@ async function startServer() {
     });
   });
 
-  // 4e. Phase 15 Reactive Forms Validation & Standalone Compiler Endpoints
-  const WorkspaceOnboardingFormSchema = v.object({
-    workspaceName: v.string().trim().min(3).max(48),
-    ownerEmail: v.string().trim().email(),
-    target: v.enum(['edge', 'node', 'static']),
-    replicas: v.number().int().min(1).max(32),
-  });
+  // 4e. Phase 15 & Phase 38 Reactive Forms Validation & Standalone Compiler Endpoints
+  const WorkspaceOnboardingFormSchema = v
+    .object({
+      workspaceName: v.string().trim().min(3).max(48),
+      ownerEmail: v.string().trim().email(),
+      target: v.enum(['edge', 'node', 'static']),
+      replicas: v.number().int().min(1).max(32),
+      team: v
+        .array(
+          v.object({
+            email: v.string().trim().email('Enter a valid collaborator email address.'),
+            role: v.enum(['owner', 'developer', 'viewer']),
+          })
+        )
+        .min(1, 'At least one collaborator is required.'),
+    })
+    .superRefine((values, ctx) => {
+      if (values.target === 'static' && values.replicas > 2) {
+        ctx.addIssue({
+          path: 'replicas',
+          code: 'static_replica_limit',
+          message: 'Static CDN deployments allow at most 2 edge PoP replicas.',
+        });
+      }
+    });
 
   app.post('/api/valdevra/forms/submit', async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1524,22 +1542,8 @@ async function startServer() {
       },
       validate: (values) => {
         const errs: Record<string, string | undefined> = {};
-        if (values.target === 'static' && Number(values.replicas) > 2) {
-          errs.replicas = 'Static CDN deployments allow at most 2 edge PoP replicas.';
-        }
         if (reservedNames.has(String(values.workspaceName).trim().toLowerCase())) {
           errs.workspaceName = `Workspace name "${values.workspaceName}" is reserved by platform policy.`;
-        }
-        if (Array.isArray(values.team)) {
-          values.team.forEach((member, idx) => {
-            const email =
-              typeof member === 'object' && member !== null && 'email' in member
-                ? String((member as { email?: unknown }).email ?? '').trim()
-                : '';
-            if (!email || !email.includes('@')) {
-              errs[`team.${idx}.email`] = 'Enter a valid collaborator email address.';
-            }
-          });
         }
         return errs;
       },

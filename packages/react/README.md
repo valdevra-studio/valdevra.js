@@ -22,6 +22,7 @@ import { renderReactElementToSsrDocument } from '@valdevra/react/server';
   - `useService(token)` for type-safe DI resolution inside components
   - `useSignal()`, `useComputed()`, `useStore()` reactive bindings
   - `useDataQuery()`, `useServerAction()` data loader & server action hooks (`@valdevra/core/data`)
+  - `useForm()`, `useFormField()`, `useFieldArray()` reactive form hooks (`@valdevra/core/form`)
   - `<VwfErrorBoundary>`, `<VwfSuspenseBoundary>`, `<ValdevraIsland>`
 - **`@valdevra/react/server`** (Node/SSR entrypoint isolating `react-dom/server`):
   - `renderReactElementToSsrDocument()`

@@ -187,10 +187,14 @@ export function adaptSchema<T>(
     return {
       vendor: 'valdevra',
       async safeParseAsync(input: unknown) {
-        return schema.safeParse(input);
+        return typeof schema.safeParseAsync === 'function'
+          ? schema.safeParseAsync(input)
+          : schema.safeParse(input);
       },
       async parseAsync(input: unknown) {
-        return schema.parse(input);
+        return typeof schema.parseAsync === 'function'
+          ? schema.parseAsync(input)
+          : schema.parse(input);
       },
     };
   }

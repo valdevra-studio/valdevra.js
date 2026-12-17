@@ -187,8 +187,8 @@ import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/
 import { signal as coreSubSignal, computed as coreSubComputed, effect as coreSubEffect } from '@valdevra/core/signals';
 import { v as subV } from '@valdevra/core/validator';
 import { createToken as subCreateToken, createContainer as subCreateContainer } from '@valdevra/core/di';
-import { defineComponent as subDefineComponent, h as subH, renderViewToString as subRenderViewToString } from '@valdevra/core/view';
-import { createForm as subCreateForm } from '@valdevra/core/form';
+import { defineComponent as subDefineComponent, h as subH, renderViewToString as subRenderViewToString, renderValdevraPage as subRenderValdevraPage, Slot as subSlot, Portal as subPortal, memoComponent as subMemoComponent, useId as subUseId, hydrateView as subHydrateView, type HydrateViewOptions, type MountStats } from '@valdevra/core/view';
+import { createForm as subCreateForm, parseFormData as subParseFormData, createMemoryFormDraftStorage as subCreateDraftStorage, canonicalizeFormPath as subCanonFormPath } from '@valdevra/core/form';
 import { compileValdevraSource as subCompileSource } from '@valdevra/core/compiler';
 import { scopeCss as subScopeCss } from '@valdevra/core/styles';
 import { createI18n as subCreateI18n } from '@valdevra/core/i18n';
@@ -238,11 +238,15 @@ caps.register(defineCapability({ id: 'smoke:ping', execute: () => ({ pong: true 
 const capRes = await caps.invoke('smoke:ping', {});
 if (!(capRes.output as { pong: boolean }).pong) throw new Error('Capability failed');
 const SmokeIsland = defineComponent<{ label: string }>(
-  (props) => h('span', { className: 'pack-badge' }, props.label),
+  (props) => subH('span', { className: 'pack-badge', id: subUseId('pack') }, subH(subSlot, { fallback: props.label })),
   { name: 'SmokeIsland', island: true }
 );
-const nativeViewRes = renderViewToString(h(SmokeIsland, { label: 'ZeroReact' }));
-if (!nativeViewRes.html.includes('data-vwf-island="SmokeIsland"') || !nativeViewRes.html.includes('ZeroReact')) {
+const MemoSmoke = subMemoComponent(SmokeIsland);
+const nativeViewRes = renderViewToString(h(MemoSmoke, { label: 'ZeroReact' }), { idPrefix: 'pk' });
+const nativePageHtml = subRenderValdevraPage({ title: 'Pack', body: subH('main', null, subH(subPortal, { target: null, ssrFallback: 'OK' })), nonce: 'pk-nonce' });
+const checkHydrateOpts: HydrateViewOptions = { onMismatchStrategy: 'recover' };
+const checkStatsShape: Partial<MountStats> = { nodesAdopted: 0 };
+if (!nativeViewRes.html.includes('data-vwf-island="Memo(SmokeIsland)"') || !nativeViewRes.html.includes(':pk-pack-0:') || !nativePageHtml.includes('nonce="pk-nonce"') || typeof subHydrateView !== 'function' || !checkHydrateOpts || !checkStatsShape) {
   throw new Error('Native view SSR failed');
 }
 const memCache = createMemoryCacheAdapter();
@@ -368,13 +372,23 @@ if (packIsrHit.cacheStatus !== 'HIT') throw new Error('createIsrEngine pack smok
 
 const packForm = createForm<{ slug: string; tags: Array<{ label: string }> }>({
   id: 'pack-form',
-  schema: v.object({ slug: v.string().min(3) }),
+  schema: v
+    .object({ slug: v.string().min(3), tags: v.array(v.object({ label: v.string().min(1) })) })
+    .superRefine((vals, ctx) => {
+      if (vals.slug === 'blocked') ctx.addIssue({ path: 'slug', message: 'Blocked slug' });
+    }),
+  persistDraft: { key: 'pack-draft', storage: subCreateDraftStorage(), debounceMs: 5 },
   initialValues: { slug: 'ok-app', tags: [{ label: 'v1' }] },
 });
 packForm.fieldArray<{ label: string }>('tags').append({ label: 'v2' });
 const packFormRes = await packForm.validateAll();
-if (!packFormRes.valid || packForm.values.get().tags.length !== 2) {
+const packParsedFd = subParseFormData([['slug', 'fd-app'], ['tags[0].label', 'v1']]);
+if (!packFormRes.valid || packForm.values.get().tags.length !== 2 || packParsedFd.values.slug !== 'fd-app' || subCanonFormPath('tags.0.label') !== 'tags[0].label') {
   throw new Error('createForm pack smoke failed');
+}
+const asyncPackCheck = subV.string().refineAsync(async (s) => s.length >= 2, 'too short');
+if (!(await asyncPackCheck.safeParseAsync('ok')).success) {
+  throw new Error('Validator refineAsync pack smoke failed');
 }
 packForm.destroy();
 
@@ -644,10 +658,11 @@ console.log('PACK_SMOKE_OK');
   fs.writeFileSync(
     path.join(consumerDir, 'smoke-react.tsx'),
     `import React from 'react';
-import { ValdevraProvider, useService, useDataQuery, useServerAction } from '@valdevra/react';
+import { ValdevraProvider, useService, useDataQuery, useServerAction, useForm, useFormField, useFieldArray } from '@valdevra/react';
 import { renderReactElementToSsrDocument } from '@valdevra/react/server';
 import { createValdevraApp, createToken } from '@valdevra/core';
 import { createDataClient, defineDataLoader, createActionClient, defineAction } from '@valdevra/core/data';
+import { createForm } from '@valdevra/core/form';
 
 const Label = createToken<string>('label');
 const app = createValdevraApp({ config: { appName: 'react-pack-smoke' } });
@@ -660,12 +675,19 @@ const dataCli = createDataClient();
 dataCli.setQueryData(pingLoader, { ok: true });
 const dataHandle = dataCli.query(pingLoader, undefined, { immediate: false });
 const actionRunner = createActionClient().createRunner(pingAction);
+const packForm = createForm<{ slug: string; items: Array<{ name: string }> }>({
+  id: 'react-pack-form',
+  initialValues: { slug: 'vwf-app', items: [{ name: 'edge' }] },
+});
 
 function Badge() {
   const txt = useService(Label);
   const q = useDataQuery(dataHandle);
   const a = useServerAction(actionRunner);
-  return <span>{[txt, q.data?.ok ? 'loaded' : 'wait', a.status].join(':')}</span>;
+  const f = useForm(packForm);
+  const slugField = useFormField(packForm, 'slug');
+  const itemsArr = useFieldArray(packForm, 'items');
+  return <span>{[txt, q.data?.ok ? 'loaded' : 'wait', a.status, String(slugField.value), String(itemsArr.length), f.isValid ? 'valid' : 'bad'].join(':')}</span>;
 }
 
 const html = renderReactElementToSsrDocument({
@@ -676,7 +698,8 @@ const html = renderReactElementToSsrDocument({
     </ValdevraProvider>
   ),
 });
-if (!html.includes('<span>Pro:loaded:idle</span>')) throw new Error('React SSR failed');
+if (!html.includes('<span>Pro:loaded:idle:vwf-app:1:valid</span>')) throw new Error('React SSR failed');
+packForm.destroy();
 dataHandle.dispose();
 await app.stop();
 console.log('REACT_PACK_SMOKE_OK');

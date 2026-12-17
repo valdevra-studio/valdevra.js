@@ -620,7 +620,7 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         }
         const stdSchema = v.object({ slug: v.string().trim().min(2) });
         const stdOut = stdSchema['~standard'].validate({ slug: '  vwf  ' });
-        if ('issues' in stdOut || stdOut.value.slug !== 'vwf') {
+        if (stdOut instanceof Promise || 'issues' in stdOut || stdOut.value.slug !== 'vwf') {
           throw new Error('Native Standard Schema v1 validation check failed');
         }
         const extPoint = defineExtensionPoint<string>('audit:hooks');

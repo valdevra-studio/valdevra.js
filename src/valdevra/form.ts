@@ -84,6 +84,58 @@ export interface FormRegisterOptions<TValues extends Record<string, unknown>, TF
   transform?: (raw: unknown) => TField;
 }
 
+export type FormSubmitPolicy = 'ignore-while-submitting' | 'abort-previous' | 'allow';
+
+export interface FormControlElementLike {
+  name?: string;
+  type?: string;
+  value?: string;
+  checked?: boolean;
+  files?: FileList | readonly FormFileInputLike[] | null;
+  options?: ArrayLike<{ value: string; selected: boolean }>;
+  multiple?: boolean;
+  setAttribute?(name: string, value: string): void;
+  removeAttribute?(name: string): void;
+  addEventListener?(type: string, listener: (ev: unknown) => void): void;
+  removeEventListener?(type: string, listener: (ev: unknown) => void): void;
+  focus?(): void;
+}
+
+export interface FormDomElementLike {
+  setAttribute?(name: string, value: string): void;
+  addEventListener?(type: string, listener: (ev: unknown) => void): void;
+  removeEventListener?(type: string, listener: (ev: unknown) => void): void;
+  querySelectorAll?(selector: string): Iterable<FormControlElementLike>;
+  elements?: Iterable<FormControlElementLike>;
+}
+
+export interface FormDraftStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface FormDraftOptions {
+  key: string;
+  storage?: FormDraftStorage;
+  debounceMs?: number;
+  exclude?: readonly string[];
+  restoreOnInit?: boolean;
+  clearOnSubmit?: boolean;
+}
+
+export interface ParseFormDataOptions {
+  coercePrimitives?: boolean;
+  preserveEmptyStrings?: boolean;
+  maxEntries?: number;
+  maxDepth?: number;
+}
+
+export interface ParsedFormDataResult<TValues extends Record<string, unknown> = Record<string, unknown>> {
+  values: TValues;
+  files: Record<string, FormFileMeta[]>;
+}
+
 export interface RegisteredFormField<TField = unknown> {
   readonly name: string;
   readonly id: string;
@@ -99,6 +151,9 @@ export interface RegisteredFormField<TField = unknown> {
   onChange(valueOrEvent: unknown): void;
   onBlur(): void;
   onFileChange(filesOrEvent: unknown): void;
+  bind(element: FormControlElementLike): () => void;
+  reset(opts?: { defaultValue?: TField; keepError?: boolean; keepTouched?: boolean }): void;
+  focus(): boolean;
 }
 
 export interface FieldArrayEntry<TItem = unknown> {
@@ -111,6 +166,7 @@ export interface FieldArrayEntry<TItem = unknown> {
 export interface FormFieldArray<TItem = unknown> {
   readonly name: string;
   readonly fields: ComputedSignal<Array<FieldArrayEntry<TItem>>>;
+  readonly length: ComputedSignal<number>;
   append(item: TItem): void;
   prepend(item: TItem): void;
   insert(index: number, item: TItem): void;
@@ -155,6 +211,7 @@ export interface FormSnapshot<TValues extends Record<string, unknown>, TResult =
   isValid: boolean;
   isValidating: boolean;
   isSubmitting: boolean;
+  isSubmitted: boolean;
   submitCount: number;
   submitError: string | null;
   submitResult: TResult | null;
@@ -178,10 +235,15 @@ export interface CreateFormOptions<
   action?: string;
   method?: 'GET' | 'POST';
   router?: FormRouterAdapter;
+  submitPolicy?: FormSubmitPolicy;
+  focusOnError?: boolean;
+  onFocusField?: (name: string) => void;
+  persistDraft?: FormDraftOptions;
   onSubmit?: (
     values: NoInfer<TValues>,
     context: {
       files: Record<string, FormFileMeta[]>;
+      signal: AbortSignal;
       formData: () => FormData;
       setError: (name: string, message: string | null | undefined) => void;
       setFormError: (message: string | null) => void;
@@ -214,6 +276,7 @@ export interface ValdevraForm<
   readonly isValid: ComputedSignal<boolean>;
   readonly isValidating: ComputedSignal<boolean>;
   readonly isSubmitting: Signal<boolean>;
+  readonly isSubmitted: ComputedSignal<boolean>;
   readonly submitCount: Signal<number>;
   readonly submitError: Signal<string | null>;
   readonly submitResult: Signal<TResult | null>;
@@ -221,13 +284,25 @@ export interface ValdevraForm<
     name: string,
     options?: FormRegisterOptions<TValues, TField>
   ): RegisteredFormField<TField>;
+  unregister(name: string, opts?: { keepValue?: boolean; keepError?: boolean }): void;
   fieldArray<TItem = unknown>(name: string): FormFieldArray<TItem>;
   getFieldState<TField = unknown>(name: string): FormFieldState<TField>;
   getValue<TField = unknown>(name: string): TField;
+  getError(name: string): string | undefined;
+  isFieldDirty(name: string): boolean;
+  isFieldTouched(name: string): boolean;
   setValue(name: string, value: unknown, opts?: { validate?: boolean; touch?: boolean }): void;
-  setValues(patch: Partial<TValues>, opts?: { validate?: boolean; touch?: boolean }): void;
+  setValues(
+    patch: Partial<TValues> & Record<string, unknown>,
+    opts?: { validate?: boolean; touch?: boolean; deep?: boolean }
+  ): void;
+  setInitialValues(
+    nextInitialValues: TValues,
+    opts?: { keepDirtyValues?: boolean; resetErrors?: boolean }
+  ): void;
   setTouched(name: string, touched?: boolean, opts?: { validate?: boolean }): void;
   setError(name: string, message: string | null | undefined): void;
+  clearErrors(names?: string | readonly string[]): void;
   setFormError(message: string | null): void;
   setFiles(
     name: string,
@@ -235,7 +310,22 @@ export interface ValdevraForm<
     rules?: FormFileValidationRule
   ): FormFileMeta[];
   validateField(name: string, opts?: { includeAsync?: boolean }): Promise<string | undefined>;
+  validateFields(
+    names: readonly string[],
+    opts?: { includeAsync?: boolean }
+  ): Promise<FormValidateResult<TValues>>;
   validateAll(opts?: { includeAsync?: boolean }): Promise<FormValidateResult<TValues>>;
+  watch(listener: (values: TValues) => void, opts?: { immediate?: boolean }): () => void;
+  watch<TField = unknown>(
+    name: string,
+    listener: (value: TField, prev: TField | undefined) => void,
+    opts?: { immediate?: boolean }
+  ): () => void;
+  watch<TSlice>(
+    selector: (values: TValues) => TSlice,
+    listener: (slice: TSlice, prev: TSlice | undefined) => void,
+    opts?: { immediate?: boolean }
+  ): () => void;
   handleSubmit(
     eventOrHandler?:
       | { preventDefault?: () => void }
@@ -243,14 +333,43 @@ export interface ValdevraForm<
     overrideHandler?: (values: TValues) => Promise<TResult> | TResult
   ): Promise<FormSubmissionResult<TResult>>;
   reset(nextInitialValues?: TValues): void;
+  resetField(
+    name: string,
+    opts?: { defaultValue?: unknown; keepError?: boolean; keepTouched?: boolean; keepDirty?: boolean }
+  ): void;
+  bindFormElement(formEl: FormDomElementLike): () => void;
+  getFirstErrorField(): string | null;
+  focus(name: string): boolean;
+  saveDraft(): boolean;
+  restoreDraft(): boolean;
+  clearDraft(): void;
   snapshot(): FormSnapshot<TValues, TResult>;
   toFormData(): FormData;
+  fromFormData(
+    formData:
+      | FormData
+      | Iterable<[string, FormDataEntryValue | FormFileInputLike | string]>,
+    opts?: ParseFormDataOptions & { validate?: boolean; touch?: boolean; replace?: boolean }
+  ): ParsedFormDataResult<TValues>;
   subscribe(listener: (snap: FormSnapshot<TValues, TResult>) => void): () => void;
   destroy(): void;
 }
 
 const UNSAFE_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 let formCounter = 0;
+
+export function createMemoryFormDraftStorage(): FormDraftStorage {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key)! : null),
+    setItem: (key, val) => {
+      map.set(key, val);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
 
 function sanitizeDomId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -304,9 +423,13 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
+function normalizeBracketSyntax(path: string): string {
+  return path.replace(/\[(['"]?)([^\]'"]+)\1\]/g, '.$2');
+}
+
 export function parseFormPath(path: string): Array<string | number> {
   const segments: Array<string | number> = [];
-  const normalized = path.replace(/\[(\d+)\]/g, '.$1');
+  const normalized = normalizeBracketSyntax(path);
   for (const rawPart of normalized.split('.')) {
     const part = rawPart.trim();
     if (!part || UNSAFE_PATH_KEYS.has(part)) continue;
@@ -331,8 +454,21 @@ export function formatFormPath(segments: ReadonlyArray<string | number>): string
   return out;
 }
 
+export function canonicalizeFormPath(path: string): string {
+  const cleaned = path.trim();
+  if (!cleaned) return '';
+  const normalized = normalizeBracketSyntax(cleaned);
+  for (const rawPart of normalized.split('.')) {
+    const part = rawPart.trim();
+    if (UNSAFE_PATH_KEYS.has(part)) {
+      throw new Error(`Unsafe form path segment "${part}" is not allowed.`);
+    }
+  }
+  return formatFormPath(parseFormPath(cleaned));
+}
+
 export function getFormPathValue(root: unknown, path: string): unknown {
-  const normalized = path.replace(/\[(\d+)\]/g, '.$1');
+  const normalized = normalizeBracketSyntax(path);
   for (const rawPart of normalized.split('.')) {
     if (UNSAFE_PATH_KEYS.has(rawPart.trim())) return undefined;
   }
@@ -352,7 +488,7 @@ export function getFormPathValue(root: unknown, path: string): unknown {
 }
 
 export function setFormPathValue<T>(root: T, path: string, nextValue: unknown): T {
-  const normalized = path.replace(/\[(\d+)\]/g, '.$1');
+  const normalized = normalizeBracketSyntax(path);
   for (const rawPart of normalized.split('.')) {
     const part = rawPart.trim();
     if (UNSAFE_PATH_KEYS.has(part)) {
@@ -385,7 +521,12 @@ export function setFormPathValue<T>(root: T, path: string, nextValue: unknown): 
 
 function normalizeSchemaErrorPath(rawPath: string): string {
   if (!rawPath || rawPath === 'root') return '';
-  return rawPath.replace(/^\./, '');
+  const stripped = rawPath.replace(/^\./, '');
+  try {
+    return canonicalizeFormPath(stripped) || stripped;
+  } catch {
+    return stripped;
+  }
 }
 
 function isFileInputListLike(val: unknown): val is { length: number; [idx: number]: FormFileInputLike } {
@@ -398,6 +539,104 @@ function isFileInputListLike(val: unknown): val is { length: number; [idx: numbe
   );
 }
 
+function isFileEntryLike(val: unknown): val is FormFileInputLike {
+  return (
+    typeof val === 'object' &&
+    val !== null &&
+    'name' in val &&
+    typeof (val as { name?: unknown }).name === 'string' &&
+    'size' in val &&
+    typeof (val as { size?: unknown }).size === 'number'
+  );
+}
+
+function coerceFormDataPrimitive(raw: string): unknown {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === 'on') return true;
+  if (lower === 'false' || lower === 'off') return false;
+  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (Number.isFinite(n)) return n;
+  }
+  return raw;
+}
+
+export function parseFormData<TValues extends Record<string, unknown> = Record<string, unknown>>(
+  formData:
+    | FormData
+    | Iterable<[string, FormDataEntryValue | FormFileInputLike | string]>,
+  options: ParseFormDataOptions = {}
+): ParsedFormDataResult<TValues> {
+  const maxEntries = options.maxEntries ?? 2000;
+  const maxDepth = options.maxDepth ?? 16;
+  const preserveEmptyStrings = options.preserveEmptyStrings ?? true;
+  const coercePrimitives = options.coercePrimitives ?? false;
+
+  const groupedScalars = new Map<string, unknown[]>();
+  const explicitArrayPaths = new Set<string>();
+  const files: Record<string, FormFileMeta[]> = {};
+  let entryCount = 0;
+
+  const entries: Iterable<[string, unknown]> =
+    !Array.isArray(formData) && typeof (formData as FormData).entries === 'function'
+      ? (formData as FormData).entries()
+      : formData;
+
+  for (const [rawKey, rawValue] of entries) {
+    entryCount += 1;
+    if (entryCount > maxEntries) {
+      throw new Error(`FormData entry limit exceeded (max ${maxEntries}).`);
+    }
+    const trimmedKey = String(rawKey).trim();
+    if (!trimmedKey) continue;
+    const isTrailingBracketArray = trimmedKey.endsWith('[]');
+    const pathWithoutTrailing = isTrailingBracketArray ? trimmedKey.slice(0, -2) : trimmedKey;
+    const canonPath = canonicalizeFormPath(pathWithoutTrailing);
+    if (!canonPath) continue;
+    const segs = parseFormPath(canonPath);
+    if (segs.length > maxDepth) {
+      throw new Error(`FormData path "${canonPath}" exceeds max nesting depth (${maxDepth}).`);
+    }
+
+    if (isFileEntryLike(rawValue)) {
+      if (rawValue.name === '' && rawValue.size === 0) continue;
+      if (!files[canonPath]) files[canonPath] = [];
+      files[canonPath].push({
+        name: String(rawValue.name),
+        size: Math.max(0, Number(rawValue.size)),
+        type: String(rawValue.type ?? 'application/octet-stream'),
+        lastModified: Number(rawValue.lastModified ?? 0),
+      });
+      continue;
+    }
+
+    const strVal = typeof rawValue === 'string' ? rawValue : String(rawValue ?? '');
+    if (!preserveEmptyStrings && strVal === '') continue;
+    const finalVal = coercePrimitives ? coerceFormDataPrimitive(strVal) : strVal;
+    if (isTrailingBracketArray) explicitArrayPaths.add(canonPath);
+    const bucket = groupedScalars.get(canonPath);
+    if (bucket) {
+      bucket.push(finalVal);
+    } else {
+      groupedScalars.set(canonPath, [finalVal]);
+    }
+  }
+
+  let values: Record<string, unknown> = {};
+  for (const [path, bucket] of groupedScalars.entries()) {
+    const val = bucket.length > 1 || explicitArrayPaths.has(path) ? bucket : bucket[0];
+    values = setFormPathValue(values, path, val);
+  }
+  for (const [filePath, metaList] of Object.entries(files)) {
+    values = setFormPathValue(values, filePath, metaList);
+  }
+
+  return {
+    values: values as TValues,
+    files,
+  };
+}
+
 function extractInputValue(valueOrEvent: unknown): unknown {
   if (
     typeof valueOrEvent === 'object' &&
@@ -407,10 +646,24 @@ function extractInputValue(valueOrEvent: unknown): unknown {
     (valueOrEvent as { target?: unknown }).target !== null
   ) {
     const target = (valueOrEvent as {
-      target: { type?: string; checked?: boolean; value?: unknown; files?: unknown };
+      target: {
+        type?: string;
+        checked?: boolean;
+        value?: unknown;
+        files?: unknown;
+        multiple?: boolean;
+        options?: ArrayLike<{ value: string; selected: boolean }>;
+      };
     }).target;
     if (target.type === 'checkbox') return Boolean(target.checked);
     if (target.type === 'file') return target.files ?? null;
+    if (target.type === 'select-multiple' && target.options) {
+      const selected: string[] = [];
+      for (let i = 0; i < target.options.length; i++) {
+        if (target.options[i]?.selected) selected.push(target.options[i].value);
+      }
+      return selected;
+    }
     if (target.type === 'number') {
       return target.value === '' ? '' : Number(target.value);
     }
@@ -547,8 +800,22 @@ function isValdevraSyncSchema<T>(s: unknown): s is Schema<T> {
     typeof s === 'object' &&
     s !== null &&
     '_type' in s &&
-    typeof (s as Schema<T>).safeParse === 'function'
+    typeof (s as Schema<T>).safeParse === 'function' &&
+    !(s as Schema<T>)._isAsync
   );
+}
+
+function resolveDefaultDraftStorage(custom?: FormDraftStorage): FormDraftStorage | null {
+  if (custom) return custom;
+  try {
+    const g = globalThis as unknown as { localStorage?: FormDraftStorage };
+    if (g && g.localStorage && typeof g.localStorage.getItem === 'function') {
+      return g.localStorage;
+    }
+  } catch {
+    // Ignore restricted storage environments
+  }
+  return null;
 }
 
 export function createForm<
@@ -589,6 +856,11 @@ export function createForm<
     { name: `${id}.isValidating` }
   );
 
+  const isSubmitted = computed<boolean>(
+    () => submitCount.get() > 0,
+    { name: `${id}.isSubmitted` }
+  );
+
   const registeredOptions = new Map<string, FormRegisterOptions<TValues, any>>();
   const arrayKeyMap = new Map<string, string[]>();
   const arrayHandles = new Map<string, FormFieldArray<any>>();
@@ -597,9 +869,32 @@ export function createForm<
   const asyncAbortControllers = new Map<string, AbortController>();
   const asyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const asyncSeq = new Map<string, number>();
+  const syncOwnedErrors = new Set<string>();
+  const boundElements = new Map<string, Set<FormControlElementLike>>();
+  const watchCleanups = new Set<() => void>();
+
+  let submitAbortController: AbortController | null = null;
+  let draftTimer: ReturnType<typeof setTimeout> | null = null;
+  let draftWatcherStop: (() => void) | null = null;
 
   const defaultValidateMode = options.validateOn ?? 'input';
   const adaptedSchema = options.schema ? adaptSchema(options.schema) : null;
+  const submitPolicy: FormSubmitPolicy = options.submitPolicy ?? 'ignore-while-submitting';
+  const draftConfig = options.persistDraft;
+  const draftStorage = draftConfig ? resolveDefaultDraftStorage(draftConfig.storage) : null;
+  const draftExcluded = new Set(
+    (draftConfig?.exclude ?? []).map((p) => {
+      try {
+        return canonicalizeFormPath(p) || p;
+      } catch {
+        return p;
+      }
+    })
+  );
+
+  function canon(name: string): string {
+    return canonicalizeFormPath(name) || name.trim();
+  }
 
   function ensureArrayKeys(path: string, length: number): string[] {
     let keys = arrayKeyMap.get(path);
@@ -629,16 +924,20 @@ export function createForm<
     }
   }
 
-  function setSingleFieldError(name: string, msg: string | undefined | null): void {
+  function setSingleFieldError(name: string, msg: string | undefined | null, fromSync = false): void {
+    const key = canon(name);
     const prev = fieldErrors.peek();
     if (!msg) {
-      if (!(name in prev)) return;
+      syncOwnedErrors.delete(key);
+      if (!(key in prev)) return;
       const next = { ...prev };
-      delete next[name];
+      delete next[key];
       fieldErrors.set(next);
     } else {
-      if (prev[name] === msg) return;
-      fieldErrors.set({ ...prev, [name]: msg });
+      if (fromSync) syncOwnedErrors.add(key);
+      else syncOwnedErrors.delete(key);
+      if (prev[key] === msg) return;
+      fieldErrors.set({ ...prev, [key]: msg });
     }
   }
 
@@ -654,13 +953,13 @@ export function createForm<
       };
       if (structured.fieldErrors) {
         for (const [k, v] of Object.entries(structured.fieldErrors)) {
-          if (v) targetErrors[k] = v;
+          if (v) targetErrors[canon(k)] = v;
         }
       }
       return structured.formError ?? null;
     }
     for (const [k, v] of Object.entries(raw as Record<string, string | undefined>)) {
-      if (v) targetErrors[k] = v;
+      if (v) targetErrors[canon(k)] = v;
     }
     return null;
   }
@@ -719,7 +1018,8 @@ export function createForm<
     }
 
     if (options.fileRules) {
-      for (const [fieldPath, rule] of Object.entries(options.fileRules)) {
+      for (const [rawFieldPath, rule] of Object.entries(options.fileRules)) {
+        const fieldPath = canon(rawFieldPath);
         if (registeredOptions.has(fieldPath)) continue;
         const files = fileMetadata.peek()[fieldPath] ?? [];
         const fileErr = validateFormFiles(files, rule);
@@ -759,70 +1059,108 @@ export function createForm<
   }
 
   function getAsyncValidator(name: string): FormAsyncValidator<TValues, unknown> | undefined {
-    return registeredOptions.get(name)?.asyncValidator ?? options.asyncValidators?.[name];
+    const key = canon(name);
+    if (registeredOptions.get(key)?.asyncValidator) {
+      return registeredOptions.get(key)?.asyncValidator;
+    }
+    if (!options.asyncValidators) return undefined;
+    if (options.asyncValidators[key]) return options.asyncValidators[key];
+    if (options.asyncValidators[name]) return options.asyncValidators[name];
+    return undefined;
   }
 
   async function runAsyncFieldValidator(name: string): Promise<string | undefined> {
-    const asyncRule = getAsyncValidator(name);
-    if (!asyncRule) return fieldErrors.peek()[name];
+    const key = canon(name);
+    const asyncRule = getAsyncValidator(key);
+    if (!asyncRule) return fieldErrors.peek()[key];
 
-    clearAsyncFieldTimerAndAbort(name);
-    const seq = (asyncSeq.get(name) ?? 0) + 1;
-    asyncSeq.set(name, seq);
+    clearAsyncFieldTimerAndAbort(key);
+    const seq = (asyncSeq.get(key) ?? 0) + 1;
+    asyncSeq.set(key, seq);
 
     const controller = new AbortController();
-    asyncAbortControllers.set(name, controller);
-    validatingFields.set({ ...validatingFields.peek(), [name]: true });
+    asyncAbortControllers.set(key, controller);
+    validatingFields.set({ ...validatingFields.peek(), [key]: true });
 
     try {
-      const val = getFormPathValue(values.peek(), name);
+      const val = getFormPathValue(values.peek(), key);
       const errMsg = await asyncRule.validate(val, values.peek(), controller.signal);
-      if (controller.signal.aborted || asyncSeq.get(name) !== seq) {
-        return fieldErrors.peek()[name];
+      if (controller.signal.aborted || asyncSeq.get(key) !== seq) {
+        return fieldErrors.peek()[key];
       }
-      setSingleFieldError(name, errMsg ?? undefined);
+      setSingleFieldError(key, errMsg ?? undefined, false);
       return errMsg ?? undefined;
     } catch (err) {
-      if (controller.signal.aborted || asyncSeq.get(name) !== seq) {
-        return fieldErrors.peek()[name];
+      if (controller.signal.aborted || asyncSeq.get(key) !== seq) {
+        return fieldErrors.peek()[key];
       }
       const message = err instanceof Error ? err.message : 'Async validation failed';
-      setSingleFieldError(name, message);
+      setSingleFieldError(key, message, false);
       return message;
     } finally {
-      if (asyncSeq.get(name) === seq) {
-        asyncAbortControllers.delete(name);
+      if (asyncSeq.get(key) === seq) {
+        asyncAbortControllers.delete(key);
         const curVal = { ...validatingFields.peek() };
-        delete curVal[name];
+        delete curVal[key];
         validatingFields.set(curVal);
       }
     }
   }
 
   function scheduleAsyncValidation(name: string): void {
-    const asyncRule = getAsyncValidator(name);
+    const key = canon(name);
+    const asyncRule = getAsyncValidator(key);
     if (!asyncRule) return;
     const debounceMs = asyncRule.debounceMs ?? 0;
-    clearAsyncFieldTimerAndAbort(name);
+    clearAsyncFieldTimerAndAbort(key);
     if (debounceMs <= 0) {
-      void runAsyncFieldValidator(name);
+      void runAsyncFieldValidator(key);
       return;
     }
-    const seq = (asyncSeq.get(name) ?? 0) + 1;
-    asyncSeq.set(name, seq);
+    const seq = (asyncSeq.get(key) ?? 0) + 1;
+    asyncSeq.set(key, seq);
     const timer = setTimeout(() => {
-      asyncTimers.delete(name);
-      if (asyncSeq.get(name) === seq) {
-        void runAsyncFieldValidator(name);
+      asyncTimers.delete(key);
+      if (asyncSeq.get(key) === seq) {
+        void runAsyncFieldValidator(key);
       }
     }, debounceMs);
-    asyncTimers.set(name, timer);
+    asyncTimers.set(key, timer);
+  }
+
+  function reconcileSyncErrors(sync: {
+    errors: Record<string, string>;
+    topError: string | null;
+    needsAsyncSchemaFallback: boolean;
+  }, scopedKeys?: Set<string>): void {
+    const nextErrors = { ...fieldErrors.peek() };
+    for (const existingKey of Object.keys(nextErrors)) {
+      if (scopedKeys && !scopedKeys.has(existingKey)) continue;
+      if (
+        !(existingKey in sync.errors) &&
+        !getAsyncValidator(existingKey) &&
+        (syncOwnedErrors.has(existingKey) || scopedKeys?.has(existingKey))
+      ) {
+        delete nextErrors[existingKey];
+        syncOwnedErrors.delete(existingKey);
+      }
+    }
+    for (const [k, v] of Object.entries(sync.errors)) {
+      if (scopedKeys && !scopedKeys.has(k)) continue;
+      nextErrors[k] = v;
+      syncOwnedErrors.add(k);
+    }
+    fieldErrors.set(nextErrors);
+    if (!scopedKeys || sync.topError !== null) {
+      formError.set(sync.topError);
+    }
   }
 
   async function validateField(
     name: string,
     opts: { includeAsync?: boolean } = {}
   ): Promise<string | undefined> {
+    const key = canon(name);
     const current = values.peek();
     const sync = collectSyncFieldAndSchemaErrors(current);
 
@@ -834,12 +1172,12 @@ export function createForm<
         if (!(k in sync.errors)) sync.errors[k] = v;
       }
       if (extra.schemaFormError && !asyncTop) asyncTop = extra.schemaFormError;
-      asyncSchemaErr = extra.schemaFieldErrors[name];
+      asyncSchemaErr = extra.schemaFieldErrors[key];
     }
 
-    const syncErr = sync.errors[name] ?? asyncSchemaErr;
+    const syncErr = sync.errors[key] ?? asyncSchemaErr;
     batch(() => {
-      // Update any cross-field error clearing for fields that are now clean
+      syncOwnedErrors.clear();
       const nextErrors = { ...fieldErrors.peek() };
       for (const existingKey of Object.keys(nextErrors)) {
         if (!(existingKey in sync.errors) && !getAsyncValidator(existingKey)) {
@@ -848,19 +1186,70 @@ export function createForm<
       }
       for (const [k, v] of Object.entries(sync.errors)) {
         nextErrors[k] = v;
+        syncOwnedErrors.add(k);
       }
-      if (!syncErr && !getAsyncValidator(name)) {
-        delete nextErrors[name];
+      if (!syncErr && !getAsyncValidator(key)) {
+        delete nextErrors[key];
+        syncOwnedErrors.delete(key);
       }
       fieldErrors.set(nextErrors);
       formError.set(asyncTop);
     });
 
     if (syncErr) return syncErr;
-    if (opts.includeAsync !== false && getAsyncValidator(name)) {
-      return runAsyncFieldValidator(name);
+    if (opts.includeAsync !== false && getAsyncValidator(key)) {
+      return runAsyncFieldValidator(key);
     }
     return undefined;
+  }
+
+  async function validateFields(
+    names: readonly string[],
+    opts: { includeAsync?: boolean } = {}
+  ): Promise<FormValidateResult<TValues>> {
+    const targetKeys = Array.from(new Set(names.map((n) => canon(n))));
+    const scopedSet = new Set(targetKeys);
+    const current = values.peek();
+    const sync = collectSyncFieldAndSchemaErrors(current);
+    let topError = sync.topError;
+
+    if (sync.needsAsyncSchemaFallback) {
+      const extra = await resolveSchemaErrorsAsync(current);
+      for (const [k, v] of Object.entries(extra.schemaFieldErrors)) {
+        if (!(k in sync.errors)) sync.errors[k] = v;
+      }
+      if (extra.schemaFormError && !topError) {
+        topError = extra.schemaFormError;
+      }
+    }
+
+    batch(() => {
+      reconcileSyncErrors({ ...sync, topError }, scopedSet);
+    });
+
+    if (opts.includeAsync !== false) {
+      const asyncTargets = targetKeys.filter(
+        (key) => Boolean(getAsyncValidator(key)) && !(key in sync.errors)
+      );
+      if (asyncTargets.length > 0) {
+        await Promise.all(asyncTargets.map((key) => runAsyncFieldValidator(key)));
+      }
+    }
+
+    const currentErrors = fieldErrors.peek();
+    const scopedFieldErrors: Record<string, string> = {};
+    for (const key of targetKeys) {
+      if (currentErrors[key]) {
+        scopedFieldErrors[key] = currentErrors[key];
+      }
+    }
+    const curFormError = formError.peek();
+    return {
+      valid: Object.keys(scopedFieldErrors).length === 0 && curFormError === null,
+      values: cloneValue(values.peek()),
+      fieldErrors: scopedFieldErrors,
+      formError: curFormError,
+    };
   }
 
   async function validateAll(
@@ -881,6 +1270,8 @@ export function createForm<
     }
 
     batch(() => {
+      syncOwnedErrors.clear();
+      for (const k of Object.keys(sync.errors)) syncOwnedErrors.add(k);
       fieldErrors.set(sync.errors);
       formError.set(topError);
     });
@@ -892,7 +1283,7 @@ export function createForm<
       }
       if (options.asyncValidators) {
         for (const k of Object.keys(options.asyncValidators)) {
-          asyncNames.add(k);
+          asyncNames.add(canon(k));
         }
       }
       const candidates = Array.from(asyncNames).filter((name) => !(name in sync.errors));
@@ -916,14 +1307,15 @@ export function createForm<
     nextVal: unknown,
     opts: { validate?: boolean; touch?: boolean } = {}
   ): void {
-    const regOpts = registeredOptions.get(name);
+    const key = canon(name);
+    const regOpts = registeredOptions.get(key);
     const transformed = regOpts?.transform ? regOpts.transform(nextVal) : nextVal;
     const mode = regOpts?.validateOn ?? defaultValidateMode;
 
     batch(() => {
-      values.set(setFormPathValue(values.peek(), name, transformed));
+      values.set(setFormPathValue(values.peek(), key, transformed));
       if (opts.touch) {
-        touchedFields.set({ ...touchedFields.peek(), [name]: true });
+        touchedFields.set({ ...touchedFields.peek(), [key]: true });
       }
       submitError.set(null);
     });
@@ -931,44 +1323,127 @@ export function createForm<
     const shouldValidate = opts.validate ?? mode === 'input';
     if (shouldValidate) {
       const sync = collectSyncFieldAndSchemaErrors(values.peek());
-      if (sync.errors[name]) {
-        setSingleFieldError(name, sync.errors[name]);
-      } else {
-        setSingleFieldError(name, undefined);
-        if (getAsyncValidator(name)) {
-          scheduleAsyncValidation(name);
-        }
+      if (sync.needsAsyncSchemaFallback) {
+        void validateField(key, { includeAsync: !sync.errors[key] });
+        return;
       }
-      // Keep cross-field sync state accurate when updating any value
-      if (options.validate && !sync.needsAsyncSchemaFallback) {
-        formError.set(sync.topError);
+      batch(() => {
+        // Reconcile stale sync errors across dependent fields without clobbering manual/async errors on unrelated fields
         const merged = { ...fieldErrors.peek() };
+        for (const existingKey of Object.keys(merged)) {
+          if (!(existingKey in sync.errors) && syncOwnedErrors.has(existingKey)) {
+            delete merged[existingKey];
+            syncOwnedErrors.delete(existingKey);
+          }
+        }
         for (const [k, msg] of Object.entries(sync.errors)) {
           merged[k] = msg;
+          syncOwnedErrors.add(k);
+        }
+        if (!(key in sync.errors)) {
+          delete merged[key];
+          syncOwnedErrors.delete(key);
         }
         fieldErrors.set(merged);
+        if (options.validate || options.schema) {
+          formError.set(sync.topError);
+        }
+      });
+      if (!sync.errors[key] && getAsyncValidator(key)) {
+        scheduleAsyncValidation(key);
       }
     }
   }
 
+  function deepMergeObjects(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>
+  ): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...target };
+    for (const [k, val] of Object.entries(source)) {
+      if (UNSAFE_PATH_KEYS.has(k)) continue;
+      const cur = out[k];
+      if (
+        val !== null &&
+        typeof val === 'object' &&
+        !Array.isArray(val) &&
+        !(val instanceof Date) &&
+        cur !== null &&
+        typeof cur === 'object' &&
+        !Array.isArray(cur) &&
+        !(cur instanceof Date)
+      ) {
+        out[k] = deepMergeObjects(cur as Record<string, unknown>, val as Record<string, unknown>);
+      } else {
+        out[k] = cloneValue(val);
+      }
+    }
+    return out;
+  }
+
   function setValues(
-    patch: Partial<TValues>,
-    opts: { validate?: boolean; touch?: boolean } = {}
+    patch: Partial<TValues> & Record<string, unknown>,
+    opts: { validate?: boolean; touch?: boolean; deep?: boolean } = {}
   ): void {
     batch(() => {
-      let next = values.peek();
+      let next: Record<string, unknown> = values.peek();
       const nextTouched = opts.touch ? { ...touchedFields.peek() } : null;
-      for (const [k, v] of Object.entries(patch)) {
-        if (UNSAFE_PATH_KEYS.has(k)) continue;
-        next = setFormPathValue(next, k, v);
-        if (nextTouched) nextTouched[k] = true;
+      if (opts.deep) {
+        next = deepMergeObjects(next, patch as Record<string, unknown>);
+        if (nextTouched) {
+          for (const p of collectLeafPaths(patch)) nextTouched[canon(p)] = true;
+        }
+      } else {
+        for (const [k, v] of Object.entries(patch)) {
+          if (UNSAFE_PATH_KEYS.has(k)) continue;
+          const ck = canon(k);
+          next = setFormPathValue(next, ck, cloneValue(v));
+          if (nextTouched) nextTouched[ck] = true;
+        }
       }
-      values.set(next);
+      values.set(next as TValues);
       if (nextTouched) touchedFields.set(nextTouched);
+      submitError.set(null);
     });
     if (opts.validate) {
       void validateAll({ includeAsync: false });
     }
+  }
+
+  function setInitialValues(
+    nextInitialValues: TValues,
+    opts: { keepDirtyValues?: boolean; resetErrors?: boolean } = {}
+  ): void {
+    const dirtySnapshot = opts.keepDirtyValues ? dirtyFields.peek() : null;
+    const currentSnapshot = opts.keepDirtyValues ? values.peek() : null;
+    initialBaseline = cloneValue(nextInitialValues);
+
+    batch(() => {
+      let mergedValues = cloneValue(initialBaseline);
+      if (dirtySnapshot && currentSnapshot) {
+        for (const leafPath of collectLeafPaths(currentSnapshot)) {
+          const ck = canon(leafPath);
+          if (dirtySnapshot[ck]) {
+            mergedValues = setFormPathValue(
+              mergedValues,
+              ck,
+              cloneValue(getFormPathValue(currentSnapshot, ck))
+            );
+          }
+        }
+      }
+      for (const arrayPath of arrayKeyMap.keys()) {
+        const raw = getFormPathValue(mergedValues, arrayPath);
+        const len = Array.isArray(raw) ? raw.length : 0;
+        ensureArrayKeys(arrayPath, len);
+      }
+      values.set(mergedValues);
+      if (opts.resetErrors) {
+        syncOwnedErrors.clear();
+        fieldErrors.set({});
+        formError.set(null);
+      }
+    });
   }
 
   function setTouched(
@@ -976,16 +1451,41 @@ export function createForm<
     touched = true,
     opts: { validate?: boolean } = {}
   ): void {
-    touchedFields.set({ ...touchedFields.peek(), [name]: touched });
-    const mode = registeredOptions.get(name)?.validateOn ?? defaultValidateMode;
+    const key = canon(name);
+    touchedFields.set({ ...touchedFields.peek(), [key]: touched });
+    const mode = registeredOptions.get(key)?.validateOn ?? defaultValidateMode;
     const shouldValidate = opts.validate ?? (touched && (mode === 'blur' || mode === 'input'));
     if (shouldValidate) {
-      void validateField(name, { includeAsync: mode === 'blur' });
+      void validateField(key, { includeAsync: mode === 'blur' });
     }
   }
 
   function setError(name: string, message: string | null | undefined): void {
-    setSingleFieldError(name, message ?? undefined);
+    setSingleFieldError(name, message ?? undefined, false);
+  }
+
+  function clearErrors(names?: string | readonly string[]): void {
+    if (names === undefined) {
+      syncOwnedErrors.clear();
+      batch(() => {
+        fieldErrors.set({});
+        formError.set(null);
+      });
+      return;
+    }
+    const list = (typeof names === 'string' ? [names] : names).map((n) => canon(n));
+    const next = { ...fieldErrors.peek() };
+    let changed = false;
+    for (const key of list) {
+      syncOwnedErrors.delete(key);
+      if (key in next) {
+        delete next[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      fieldErrors.set(next);
+    }
   }
 
   function setFormError(message: string | null): void {
@@ -997,36 +1497,56 @@ export function createForm<
     filesInput: readonly FormFileInputLike[] | FileList | null,
     rules?: FormFileValidationRule
   ): FormFileMeta[] {
+    const key = canon(name);
     const normalized = normalizeFormFiles(filesInput);
-    const effectiveRules = rules ?? registeredOptions.get(name)?.fileRules ?? options.fileRules?.[name];
+    const effectiveRules =
+      rules ?? registeredOptions.get(key)?.fileRules ?? options.fileRules?.[key] ?? options.fileRules?.[name];
     const err = effectiveRules ? validateFormFiles(normalized, effectiveRules) : undefined;
 
     batch(() => {
       const nextFiles = { ...fileMetadata.peek() };
       if (normalized.length > 0) {
-        nextFiles[name] = normalized;
+        nextFiles[key] = normalized;
       } else {
-        delete nextFiles[name];
+        delete nextFiles[key];
       }
       fileMetadata.set(nextFiles);
-      values.set(setFormPathValue(values.peek(), name, normalized));
-      touchedFields.set({ ...touchedFields.peek(), [name]: true });
-      setSingleFieldError(name, err);
+      values.set(setFormPathValue(values.peek(), key, normalized));
+      touchedFields.set({ ...touchedFields.peek(), [key]: true });
+      setSingleFieldError(key, err, true);
     });
 
     return normalized;
   }
 
+  function getError(name: string): string | undefined {
+    const key = canon(name);
+    const map = fieldErrors.get();
+    return map[key] ?? map[name];
+  }
+
+  function isFieldDirty(name: string): boolean {
+    const key = canon(name);
+    return Boolean(dirtyFields.get()[key]);
+  }
+
+  function isFieldTouched(name: string): boolean {
+    const key = canon(name);
+    return Boolean(touchedFields.get()[key]);
+  }
+
   function getFieldState<TField = unknown>(name: string): FormFieldState<TField> {
-    const domId = `${id}-${sanitizeDomId(name)}`;
+    const key = canon(name);
+    const domId = `${id}-${sanitizeDomId(key)}`;
     const errorId = `${domId}-error`;
-    const err = fieldErrors.get()[name];
-    const validating = Boolean(validatingFields.get()[name]);
-    const req = registeredOptions.get(name)?.required;
+    const errs = fieldErrors.get();
+    const err = errs[key] ?? errs[name];
+    const validating = Boolean(validatingFields.get()[key]);
+    const req = registeredOptions.get(key)?.required;
 
     const a11y: FormA11yProps = {
       id: domId,
-      name,
+      name: key,
       'aria-invalid': err ? 'true' : 'false',
       ...(err ? { 'aria-describedby': errorId, 'aria-errormessage': errorId } : {}),
       ...(validating ? { 'aria-busy': 'true' } : {}),
@@ -1034,33 +1554,201 @@ export function createForm<
     };
 
     return {
-      name,
+      name: key,
       id: domId,
       errorId,
-      value: getFormPathValue(values.get(), name) as TField,
-      initialValue: getFormPathValue(initialBaseline, name) as TField,
+      value: getFormPathValue(values.get(), key) as TField,
+      initialValue: getFormPathValue(initialBaseline, key) as TField,
       error: err,
-      touched: Boolean(touchedFields.get()[name]),
-      dirty: Boolean(dirtyFields.get()[name]),
+      touched: Boolean(touchedFields.get()[key]),
+      dirty: Boolean(dirtyFields.get()[key]),
       validating,
       a11y,
     };
+  }
+
+  function syncElementDomState(el: FormControlElementLike, key: string): void {
+    const val = getFormPathValue(values.peek(), key);
+    const t = (el.type ?? '').toLowerCase();
+    if (t === 'checkbox') {
+      el.checked = Boolean(val);
+    } else if (t === 'radio') {
+      el.checked = String(val ?? '') === String(el.value ?? '');
+    } else if (t === 'select-multiple' && el.options && Array.isArray(val)) {
+      const selectedSet = new Set(val.map(String));
+      for (let i = 0; i < el.options.length; i++) {
+        const opt = el.options[i];
+        if (opt) opt.selected = selectedSet.has(opt.value);
+      }
+    } else if (t !== 'file') {
+      const str = val === undefined || val === null ? '' : String(val);
+      if (el.value !== str) el.value = str;
+    }
+
+    if (typeof el.setAttribute === 'function') {
+      const state = getFieldState(key);
+      el.setAttribute('aria-invalid', state.a11y['aria-invalid']);
+      if (state.a11y['aria-describedby']) {
+        el.setAttribute('aria-describedby', state.a11y['aria-describedby']);
+        el.setAttribute('aria-errormessage', state.a11y['aria-errormessage']!);
+      } else if (typeof el.removeAttribute === 'function') {
+        el.removeAttribute('aria-describedby');
+        el.removeAttribute('aria-errormessage');
+      }
+      if (state.validating) {
+        el.setAttribute('aria-busy', 'true');
+      } else if (typeof el.removeAttribute === 'function') {
+        el.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function bindControlElement(key: string, el: FormControlElementLike): () => void {
+    let set = boundElements.get(key);
+    if (!set) {
+      set = new Set();
+      boundElements.set(key, set);
+    }
+    set.add(el);
+    syncElementDomState(el, key);
+
+    const onInputOrChange = (ev: unknown) => {
+      const t = (el.type ?? '').toLowerCase();
+      if (t === 'file') {
+        setFiles(key, el.files ?? (extractInputValue(ev) as FileList | null));
+        return;
+      }
+      if (t === 'radio') {
+        if (el.checked) setValue(key, el.value, { touch: true });
+        return;
+      }
+      const nextVal = ev !== undefined ? extractInputValue(ev) : el.value;
+      setValue(key, nextVal, { touch: true });
+    };
+    const onBlur = () => setTouched(key, true);
+
+    el.addEventListener?.('input', onInputOrChange);
+    el.addEventListener?.('change', onInputOrChange);
+    el.addEventListener?.('blur', onBlur);
+
+    const watcher = computed(() => getFieldState(key), { name: `${id}.bind(${key})` });
+    const unsubWatcher = watcher.subscribe(() => {
+      syncElementDomState(el, key);
+    });
+
+    const cleanup = () => {
+      unsubWatcher();
+      el.removeEventListener?.('input', onInputOrChange);
+      el.removeEventListener?.('change', onInputOrChange);
+      el.removeEventListener?.('blur', onBlur);
+      boundElements.get(key)?.delete(el);
+    };
+    return cleanup;
+  }
+
+  function resetField(
+    name: string,
+    opts: { defaultValue?: unknown; keepError?: boolean; keepTouched?: boolean; keepDirty?: boolean } = {}
+  ): void {
+    const key = canon(name);
+    clearAsyncFieldTimerAndAbort(key);
+
+    batch(() => {
+      if (opts.defaultValue !== undefined) {
+        const cloned = cloneValue(opts.defaultValue);
+        if (!opts.keepDirty) {
+          initialBaseline = setFormPathValue(initialBaseline, key, cloned);
+        }
+        values.set(setFormPathValue(values.peek(), key, cloned));
+      } else {
+        const baseVal = cloneValue(getFormPathValue(initialBaseline, key));
+        values.set(setFormPathValue(values.peek(), key, baseVal));
+      }
+
+      if (!opts.keepError) {
+        setSingleFieldError(key, undefined, false);
+      }
+      if (!opts.keepTouched) {
+        const nextTouched = { ...touchedFields.peek() };
+        delete nextTouched[key];
+        touchedFields.set(nextTouched);
+      }
+      const nextFiles = { ...fileMetadata.peek() };
+      if (key in nextFiles) {
+        delete nextFiles[key];
+        fileMetadata.set(nextFiles);
+      }
+      const curVal = { ...validatingFields.peek() };
+      if (key in curVal) {
+        delete curVal[key];
+        validatingFields.set(curVal);
+      }
+    });
+  }
+
+  function unregister(name: string, opts: { keepValue?: boolean; keepError?: boolean } = {}): void {
+    const key = canon(name);
+    clearAsyncFieldTimerAndAbort(key);
+    registeredOptions.delete(key);
+    boundElements.delete(key);
+    batch(() => {
+      if (!opts.keepError) {
+        setSingleFieldError(key, undefined, false);
+      }
+      if (!opts.keepValue) {
+        const nextTouched = { ...touchedFields.peek() };
+        delete nextTouched[key];
+        touchedFields.set(nextTouched);
+        values.set(setFormPathValue(values.peek(), key, undefined));
+      }
+    });
+  }
+
+  function focus(name: string): boolean {
+    const key = canon(name);
+    const els = boundElements.get(key);
+    if (els) {
+      for (const el of els) {
+        if (typeof el.focus === 'function') {
+          el.focus();
+          options.onFocusField?.(key);
+          return true;
+        }
+      }
+    }
+    if (options.onFocusField) {
+      options.onFocusField(key);
+      return true;
+    }
+    return false;
+  }
+
+  function getFirstErrorField(): string | null {
+    const errs = fieldErrors.peek();
+    const keys = Object.keys(errs);
+    if (keys.length === 0) return null;
+    for (const regKey of registeredOptions.keys()) {
+      if (regKey in errs) return regKey;
+    }
+    return keys[0];
   }
 
   function register<TField = unknown>(
     name: string,
     fieldOpts: FormRegisterOptions<TValues, TField> = {}
   ): RegisteredFormField<TField> {
-    registeredOptions.set(name, fieldOpts);
-    const domId = `${id}-${sanitizeDomId(name)}`;
+    const key = canon(name);
+    registeredOptions.set(key, fieldOpts);
+    const domId = `${id}-${sanitizeDomId(key)}`;
     const errorId = `${domId}-error`;
 
     const buildA11y = (): FormA11yProps => {
-      const err = fieldErrors.get()[name];
-      const validating = Boolean(validatingFields.get()[name]);
+      const errs = fieldErrors.get();
+      const err = errs[key] ?? errs[name];
+      const validating = Boolean(validatingFields.get()[key]);
       return {
         id: domId,
-        name,
+        name: key,
         'aria-invalid': err ? 'true' : 'false',
         ...(err ? { 'aria-describedby': errorId, 'aria-errormessage': errorId } : {}),
         ...(validating ? { 'aria-busy': 'true' } : {}),
@@ -1069,23 +1757,29 @@ export function createForm<
     };
 
     return {
-      name,
+      name: key,
       id: domId,
       errorId,
-      getValue: () => getFormPathValue(values.get(), name) as TField,
-      setValue: (next, opts) => setValue(name, next, opts),
-      getError: () => fieldErrors.get()[name],
-      isTouched: () => Boolean(touchedFields.get()[name]),
-      isDirty: () => Boolean(dirtyFields.get()[name]),
-      isValidating: () => Boolean(validatingFields.get()[name]),
+      getValue: () => getFormPathValue(values.get(), key) as TField,
+      setValue: (next, opts) => setValue(key, next, opts),
+      getError: () => {
+        const errs = fieldErrors.get();
+        return errs[key] ?? errs[name];
+      },
+      isTouched: () => Boolean(touchedFields.get()[key]),
+      isDirty: () => Boolean(dirtyFields.get()[key]),
+      isValidating: () => Boolean(validatingFields.get()[key]),
       getA11yProps: buildA11y,
-      onInput: (evOrVal) => setValue(name, extractInputValue(evOrVal), { touch: true }),
-      onChange: (evOrVal) => setValue(name, extractInputValue(evOrVal), { touch: true }),
-      onBlur: () => setTouched(name, true),
+      onInput: (evOrVal) => setValue(key, extractInputValue(evOrVal), { touch: true }),
+      onChange: (evOrVal) => setValue(key, extractInputValue(evOrVal), { touch: true }),
+      onBlur: () => setTouched(key, true),
       onFileChange: (filesOrEv) => {
         const extracted = extractInputValue(filesOrEv);
-        setFiles(name, extracted as readonly FormFileInputLike[] | FileList | null, fieldOpts.fileRules);
+        setFiles(key, extracted as readonly FormFileInputLike[] | FileList | null, fieldOpts.fileRules);
       },
+      bind: (el) => bindControlElement(key, el),
+      reset: (opts) => resetField(key, opts),
+      focus: () => focus(key),
     };
   }
 
@@ -1114,76 +1808,120 @@ export function createForm<
 
     fieldErrors.set(remapRecord(fieldErrors.peek()));
     touchedFields.set(remapRecord(touchedFields.peek()));
+    validatingFields.set(remapRecord(validatingFields.peek()));
+    fileMetadata.set(remapRecord(fileMetadata.peek()));
+  }
+
+  function revalidateArrayOnMutation(arrayPath: string): void {
+    if (defaultValidateMode !== 'input') return;
+    const sync = collectSyncFieldAndSchemaErrors(values.peek());
+    if (sync.needsAsyncSchemaFallback) return;
+    const escaped = arrayPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const arraySubtreeRe = new RegExp(`^${escaped}(?:\\[|$)`);
+    batch(() => {
+      const nextErrors = { ...fieldErrors.peek() };
+      for (const existingKey of Object.keys(nextErrors)) {
+        if (
+          arraySubtreeRe.test(existingKey) &&
+          !(existingKey in sync.errors) &&
+          syncOwnedErrors.has(existingKey)
+        ) {
+          delete nextErrors[existingKey];
+          syncOwnedErrors.delete(existingKey);
+        }
+      }
+      for (const [k, msg] of Object.entries(sync.errors)) {
+        if (arraySubtreeRe.test(k)) {
+          nextErrors[k] = msg;
+          syncOwnedErrors.add(k);
+        }
+      }
+      fieldErrors.set(nextErrors);
+      if (options.validate || options.schema) {
+        formError.set(sync.topError);
+      }
+    });
   }
 
   function fieldArray<TItem = unknown>(name: string): FormFieldArray<TItem> {
-    const existing = arrayHandles.get(name);
+    const arrayPath = canon(name);
+    const existing = arrayHandles.get(arrayPath);
     if (existing) return existing as FormFieldArray<TItem>;
 
     const fieldsComputed = computed<Array<FieldArrayEntry<TItem>>>(
       () => {
-        const raw = getFormPathValue(values.get(), name);
+        const raw = getFormPathValue(values.get(), arrayPath);
         const list = Array.isArray(raw) ? (raw as TItem[]) : [];
-        const keys = ensureArrayKeys(name, list.length);
+        const keys = ensureArrayKeys(arrayPath, list.length);
         return list.map((item, idx) => ({
           key: keys[idx],
           index: idx,
-          path: `${name}[${idx}]`,
+          path: `${arrayPath}[${idx}]`,
           value: item,
         }));
       },
-      { name: `${id}.fieldArray(${name})` }
+      { name: `${id}.fieldArray(${arrayPath})` }
+    );
+
+    const lengthComputed = computed<number>(
+      () => fieldsComputed.get().length,
+      { name: `${id}.fieldArray(${arrayPath}).length` }
     );
 
     const getArray = (): TItem[] => {
-      const cur = getFormPathValue(values.peek(), name);
+      const cur = getFormPathValue(values.peek(), arrayPath);
       return Array.isArray(cur) ? [...(cur as TItem[])] : [];
     };
 
     const handle: FormFieldArray<TItem> = {
-      name,
+      name: arrayPath,
       fields: fieldsComputed,
+      length: lengthComputed,
       append(item: TItem) {
         const list = getArray();
-        const keys = [...ensureArrayKeys(name, list.length), `${sanitizeDomId(name)}_item_${++arrayKeySeq}`];
+        const keys = [...ensureArrayKeys(arrayPath, list.length), `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`];
         list.push(cloneValue(item));
         batch(() => {
-          arrayKeyMap.set(name, keys);
-          values.set(setFormPathValue(values.peek(), name, list));
+          arrayKeyMap.set(arrayPath, keys);
+          values.set(setFormPathValue(values.peek(), arrayPath, list));
+          revalidateArrayOnMutation(arrayPath);
         });
       },
       prepend(item: TItem) {
         const list = getArray();
-        const keys = [`${sanitizeDomId(name)}_item_${++arrayKeySeq}`, ...ensureArrayKeys(name, list.length)];
+        const keys = [`${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`, ...ensureArrayKeys(arrayPath, list.length)];
         list.unshift(cloneValue(item));
         batch(() => {
-          arrayKeyMap.set(name, keys);
-          remapArrayPathState(name, (i) => i + 1);
-          values.set(setFormPathValue(values.peek(), name, list));
+          arrayKeyMap.set(arrayPath, keys);
+          remapArrayPathState(arrayPath, (i) => i + 1);
+          values.set(setFormPathValue(values.peek(), arrayPath, list));
+          revalidateArrayOnMutation(arrayPath);
         });
       },
       insert(index: number, item: TItem) {
         const list = getArray();
         const clamped = Math.max(0, Math.min(index, list.length));
-        const keys = [...ensureArrayKeys(name, list.length)];
-        keys.splice(clamped, 0, `${sanitizeDomId(name)}_item_${++arrayKeySeq}`);
+        const keys = [...ensureArrayKeys(arrayPath, list.length)];
+        keys.splice(clamped, 0, `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`);
         list.splice(clamped, 0, cloneValue(item));
         batch(() => {
-          arrayKeyMap.set(name, keys);
-          remapArrayPathState(name, (i) => (i >= clamped ? i + 1 : i));
-          values.set(setFormPathValue(values.peek(), name, list));
+          arrayKeyMap.set(arrayPath, keys);
+          remapArrayPathState(arrayPath, (i) => (i >= clamped ? i + 1 : i));
+          values.set(setFormPathValue(values.peek(), arrayPath, list));
+          revalidateArrayOnMutation(arrayPath);
         });
       },
       remove(index: number) {
         const list = getArray();
         if (index < 0 || index >= list.length) return;
-        const keys = [...ensureArrayKeys(name, list.length)];
+        const keys = [...ensureArrayKeys(arrayPath, list.length)];
         keys.splice(index, 1);
         list.splice(index, 1);
         batch(() => {
-          arrayKeyMap.set(name, keys);
-          remapArrayPathState(name, (i) => (i === index ? null : i > index ? i - 1 : i));
-          values.set(setFormPathValue(values.peek(), name, list));
+          arrayKeyMap.set(arrayPath, keys);
+          remapArrayPathState(arrayPath, (i) => (i === index ? null : i > index ? i - 1 : i));
+          values.set(setFormPathValue(values.peek(), arrayPath, list));
+          revalidateArrayOnMutation(arrayPath);
         });
       },
       move(fromIndex: number, toIndex: number) {
@@ -1197,20 +1935,20 @@ export function createForm<
         ) {
           return;
         }
-        const keys = [...ensureArrayKeys(name, list.length)];
+        const keys = [...ensureArrayKeys(arrayPath, list.length)];
         const [movedItem] = list.splice(fromIndex, 1);
         const [movedKey] = keys.splice(fromIndex, 1);
         list.splice(toIndex, 0, movedItem);
         keys.splice(toIndex, 0, movedKey);
         batch(() => {
-          arrayKeyMap.set(name, keys);
-          remapArrayPathState(name, (i) => {
+          arrayKeyMap.set(arrayPath, keys);
+          remapArrayPathState(arrayPath, (i) => {
             if (i === fromIndex) return toIndex;
             if (fromIndex < toIndex && i > fromIndex && i <= toIndex) return i - 1;
             if (fromIndex > toIndex && i >= toIndex && i < fromIndex) return i + 1;
             return i;
           });
-          values.set(setFormPathValue(values.peek(), name, list));
+          values.set(setFormPathValue(values.peek(), arrayPath, list));
         });
       },
       swap(indexA: number, indexB: number) {
@@ -1224,27 +1962,28 @@ export function createForm<
         ) {
           return;
         }
-        const keys = [...ensureArrayKeys(name, list.length)];
+        const keys = [...ensureArrayKeys(arrayPath, list.length)];
         [list[indexA], list[indexB]] = [list[indexB], list[indexA]];
         [keys[indexA], keys[indexB]] = [keys[indexB], keys[indexA]];
         batch(() => {
-          arrayKeyMap.set(name, keys);
-          remapArrayPathState(name, (i) => (i === indexA ? indexB : i === indexB ? indexA : i));
-          values.set(setFormPathValue(values.peek(), name, list));
+          arrayKeyMap.set(arrayPath, keys);
+          remapArrayPathState(arrayPath, (i) => (i === indexA ? indexB : i === indexB ? indexA : i));
+          values.set(setFormPathValue(values.peek(), arrayPath, list));
         });
       },
       replace(items: readonly TItem[]) {
         const nextList = items.map((item) => cloneValue(item));
-        const nextKeys = nextList.map(() => `${sanitizeDomId(name)}_item_${++arrayKeySeq}`);
+        const nextKeys = nextList.map(() => `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`);
         batch(() => {
-          arrayKeyMap.set(name, nextKeys);
-          remapArrayPathState(name, () => null);
-          values.set(setFormPathValue(values.peek(), name, nextList));
+          arrayKeyMap.set(arrayPath, nextKeys);
+          remapArrayPathState(arrayPath, () => null);
+          values.set(setFormPathValue(values.peek(), arrayPath, nextList));
+          revalidateArrayOnMutation(arrayPath);
         });
       },
     };
 
-    arrayHandles.set(name, handle);
+    arrayHandles.set(arrayPath, handle);
     return handle;
   }
 
@@ -1269,7 +2008,7 @@ export function createForm<
         for (const [k, val] of Object.entries(obj as Record<string, unknown>)) {
           if (UNSAFE_PATH_KEYS.has(k)) continue;
           const nextKey = prefix ? `${prefix}.${k}` : k;
-          if (nextKey in uploaded) continue;
+          if (canon(nextKey) in uploaded) continue;
           appendEntries(val, nextKey);
         }
         return;
@@ -1286,6 +2025,163 @@ export function createForm<
     return fd;
   }
 
+  function fromFormData(
+    formData:
+      | FormData
+      | Iterable<[string, FormDataEntryValue | FormFileInputLike | string]>,
+    opts: ParseFormDataOptions & { validate?: boolean; touch?: boolean; replace?: boolean } = {}
+  ): ParsedFormDataResult<TValues> {
+    const parsed = parseFormData<TValues>(formData, opts);
+    batch(() => {
+      if (opts.replace) {
+        values.set(cloneValue({ ...initialBaseline, ...parsed.values }) as TValues);
+      } else {
+        setValues(parsed.values as Partial<TValues> & Record<string, unknown>, {
+          deep: true,
+          touch: opts.touch,
+        });
+      }
+      for (const [fileField, metas] of Object.entries(parsed.files)) {
+        setFiles(fileField, metas);
+      }
+    });
+    if (opts.validate) {
+      void validateAll({ includeAsync: false });
+    }
+    return parsed;
+  }
+
+  function watch(
+    first: string | ((values: TValues) => any),
+    second?: ((val: any, prev: any) => void) | { immediate?: boolean },
+    third?: { immediate?: boolean }
+  ): () => void {
+    const isFullValuesListener = typeof first === 'function' && (typeof second !== 'function');
+    if (isFullValuesListener) {
+      const listener = first as (values: TValues) => void;
+      const opts = (typeof second === 'object' ? second : undefined) ?? {};
+      let prev = cloneValue(values.peek());
+      if (opts.immediate) listener(cloneValue(prev));
+      const unsub = values.subscribe((next) => {
+        if (!deepEqual(next, prev)) {
+          prev = cloneValue(next);
+          listener(cloneValue(next));
+        }
+      });
+      watchCleanups.add(unsub);
+      return () => {
+        unsub();
+        watchCleanups.delete(unsub);
+      };
+    }
+
+    const listener = second as (val: any, prev: any) => void;
+    const opts = third ?? {};
+    const readSlice =
+      typeof first === 'string'
+        ? () => getFormPathValue(values.get(), canon(first))
+        : () => (first as (v: TValues) => unknown)(values.get());
+
+    const sliceComp = computed(readSlice, {
+      name: `${id}.watch(${typeof first === 'string' ? first : 'selector'})`,
+    });
+    let prevSlice = cloneValue(sliceComp.peek());
+    if (opts.immediate) {
+      listener(cloneValue(prevSlice), undefined);
+    }
+    const unsub = sliceComp.subscribe((nextSlice) => {
+      if (!deepEqual(nextSlice, prevSlice)) {
+        const oldSlice = cloneValue(prevSlice);
+        prevSlice = cloneValue(nextSlice);
+        listener(cloneValue(nextSlice), oldSlice);
+      }
+    });
+    watchCleanups.add(unsub);
+    return () => {
+      unsub();
+      watchCleanups.delete(unsub);
+    };
+  }
+
+  function saveDraft(): boolean {
+    if (!draftConfig || !draftStorage) return false;
+    const current = cloneValue(values.peek()) as Record<string, unknown>;
+    for (const exPath of draftExcluded) {
+      try {
+        setFormPathValue(current, exPath, undefined);
+      } catch {
+        // Ignore invalid path
+      }
+    }
+    const stripUndefined = (obj: unknown): unknown => {
+      if (obj === null || typeof obj !== 'object' || obj instanceof Date) return obj;
+      if (Array.isArray(obj)) return obj.map(stripUndefined);
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+        if (v !== undefined) out[k] = stripUndefined(v);
+      }
+      return out;
+    };
+    draftStorage.setItem(
+      draftConfig.key,
+      JSON.stringify({
+        version: 1,
+        savedAt: new Date().toISOString(),
+        values: stripUndefined(current),
+      })
+    );
+    return true;
+  }
+
+  function restoreDraft(): boolean {
+    if (!draftConfig || !draftStorage) return false;
+    const raw = draftStorage.getItem(draftConfig.key);
+    if (!raw) return false;
+    try {
+      const parsed = JSON.parse(raw) as { values?: Record<string, unknown> };
+      if (!parsed || typeof parsed.values !== 'object' || parsed.values === null) return false;
+      const sanitized = cloneValue(parsed.values);
+      for (const exPath of draftExcluded) {
+        const origVal = cloneValue(getFormPathValue(initialBaseline, exPath));
+        if (origVal !== undefined) {
+          setFormPathValue(sanitized, exPath, origVal);
+        }
+      }
+      setValues(sanitized as Partial<TValues> & Record<string, unknown>, { deep: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearDraft(): void {
+    if (draftTimer !== null) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    if (draftConfig && draftStorage) {
+      draftStorage.removeItem(draftConfig.key);
+    }
+  }
+
+  if (draftConfig && draftStorage) {
+    if (draftConfig.restoreOnInit !== false) {
+      restoreDraft();
+    }
+    const debounceMs = draftConfig.debounceMs ?? 120;
+    draftWatcherStop = watch(() => {
+      if (draftTimer !== null) clearTimeout(draftTimer);
+      if (debounceMs <= 0) {
+        saveDraft();
+      } else {
+        draftTimer = setTimeout(() => {
+          draftTimer = null;
+          saveDraft();
+        }, debounceMs);
+      }
+    });
+  }
+
   async function handleSubmit(
     eventOrHandler?:
       | { preventDefault?: () => void }
@@ -1299,10 +2195,27 @@ export function createForm<
       eventOrHandler.preventDefault();
     }
 
+    if (isSubmitting.peek()) {
+      if (submitPolicy === 'ignore-while-submitting') {
+        return {
+          ok: false,
+          aborted: true,
+          formError: 'Submission already in progress',
+        };
+      }
+      if (submitPolicy === 'abort-previous' && submitAbortController) {
+        submitAbortController.abort();
+      }
+    }
+
+    const activeController = new AbortController();
+    submitAbortController = activeController;
+    isSubmitting.set(true);
+
     batch(() => {
       const nextTouched = { ...touchedFields.peek() };
       for (const path of collectLeafPaths(values.peek())) {
-        nextTouched[path] = true;
+        nextTouched[canon(path)] = true;
       }
       for (const regName of registeredOptions.keys()) {
         nextTouched[regName] = true;
@@ -1312,28 +2225,37 @@ export function createForm<
       submitError.set(null);
     });
 
-    const validation = await validateAll({ includeAsync: true });
-    if (!validation.valid) {
-      const firstErr =
-        validation.formError ??
-        Object.values(validation.fieldErrors)[0] ??
-        'Please correct highlighted form errors';
-      submitError.set(firstErr);
-      return {
-        ok: false,
-        formError: validation.formError,
-        fieldErrors: validation.fieldErrors,
-      };
-    }
-
-    isSubmitting.set(true);
+    let lastValidatedValues = values.peek();
     try {
+      const validation = await validateAll({ includeAsync: true });
+      lastValidatedValues = validation.values;
+      if (activeController.signal.aborted) {
+        return { ok: false, aborted: true };
+      }
+      if (!validation.valid) {
+        const firstErr =
+          validation.formError ??
+          Object.values(validation.fieldErrors)[0] ??
+          'Please correct highlighted form errors';
+        submitError.set(firstErr);
+        if (options.focusOnError !== false) {
+          const firstField = getFirstErrorField();
+          if (firstField) focus(firstField);
+        }
+        return {
+          ok: false,
+          formError: validation.formError,
+          fieldErrors: validation.fieldErrors,
+        };
+      }
+
       let outcome: TResult;
       if (customSubmit) {
         outcome = await customSubmit(validation.values);
       } else if (options.onSubmit) {
         outcome = await options.onSubmit(validation.values, {
           files: cloneValue(fileMetadata.peek()),
+          signal: activeController.signal,
           formData: toFormData,
           setError,
           setFormError,
@@ -1351,13 +2273,23 @@ export function createForm<
         outcome = validation.values as unknown as TResult;
       }
 
+      if (activeController.signal.aborted) {
+        return { ok: false, aborted: true };
+      }
+
       batch(() => {
         submitResult.set(outcome);
         submitError.set(null);
       });
+      if (draftConfig && draftConfig.clearOnSubmit !== false) {
+        clearDraft();
+      }
       options.onSuccess?.(outcome, validation.values);
       return { ok: true, result: outcome };
     } catch (err) {
+      if (activeController.signal.aborted) {
+        return { ok: false, aborted: true };
+      }
       const errObj = err as {
         message?: string;
         fieldErrors?: Record<string, string>;
@@ -1372,18 +2304,62 @@ export function createForm<
         submitError.set(message);
         formError.set(message);
         if (errObj?.fieldErrors && typeof errObj.fieldErrors === 'object') {
-          fieldErrors.set({ ...fieldErrors.peek(), ...errObj.fieldErrors });
+          const next = { ...fieldErrors.peek() };
+          for (const [k, msg] of Object.entries(errObj.fieldErrors)) {
+            if (msg) next[canon(k)] = msg;
+          }
+          fieldErrors.set(next);
         }
       });
-      options.onError?.(err, validation.values);
+      if (options.focusOnError !== false) {
+        const firstField = getFirstErrorField();
+        if (firstField) focus(firstField);
+      }
+      options.onError?.(err, lastValidatedValues);
       return {
         ok: false,
         formError: message,
         fieldErrors: fieldErrors.peek(),
       };
     } finally {
-      isSubmitting.set(false);
+      if (submitAbortController === activeController) {
+        submitAbortController = null;
+        isSubmitting.set(false);
+      }
     }
+  }
+
+  function bindFormElement(formEl: FormDomElementLike): () => void {
+    formEl.setAttribute?.('data-vwf-form', id);
+    formEl.setAttribute?.('novalidate', 'novalidate');
+    const cleanups: Array<() => void> = [];
+
+    const controls: Iterable<FormControlElementLike> =
+      typeof formEl.querySelectorAll === 'function'
+        ? formEl.querySelectorAll('[name]')
+        : formEl.elements ?? [];
+    for (const ctrl of controls) {
+      const ctrlName = ctrl?.name?.trim();
+      if (ctrlName) {
+        cleanups.push(bindControlElement(canon(ctrlName), ctrl));
+      }
+    }
+
+    const onSubmit = (ev: unknown) => {
+      void handleSubmit(ev as { preventDefault?: () => void });
+    };
+    const onReset = (ev: unknown) => {
+      (ev as { preventDefault?: () => void })?.preventDefault?.();
+      reset();
+    };
+    formEl.addEventListener?.('submit', onSubmit);
+    formEl.addEventListener?.('reset', onReset);
+
+    return () => {
+      formEl.removeEventListener?.('submit', onSubmit);
+      formEl.removeEventListener?.('reset', onReset);
+      for (const fn of cleanups) fn();
+    };
   }
 
   function reset(nextInitialValues?: TValues): void {
@@ -1393,6 +2369,11 @@ export function createForm<
     for (const k of Array.from(asyncAbortControllers.keys())) {
       clearAsyncFieldTimerAndAbort(k);
     }
+    if (submitAbortController) {
+      submitAbortController.abort();
+      submitAbortController = null;
+    }
+    syncOwnedErrors.clear();
     if (nextInitialValues !== undefined) {
       initialBaseline = cloneValue(nextInitialValues);
     }
@@ -1411,6 +2392,7 @@ export function createForm<
       touchedFields.set({});
       validatingFields.set({});
       fileMetadata.set({});
+      isSubmitting.set(false);
       submitError.set(null);
       submitResult.set(null);
     });
@@ -1430,6 +2412,7 @@ export function createForm<
       isValid: isValid.get(),
       isValidating: isValidating.get(),
       isSubmitting: isSubmitting.get(),
+      isSubmitted: isSubmitted.get(),
       submitCount: submitCount.get(),
       submitError: submitError.get(),
       submitResult: submitResult.get(),
@@ -1448,6 +2431,23 @@ export function createForm<
     for (const k of Array.from(asyncAbortControllers.keys())) {
       clearAsyncFieldTimerAndAbort(k);
     }
+    if (submitAbortController) {
+      submitAbortController.abort();
+      submitAbortController = null;
+    }
+    if (draftTimer !== null) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    if (draftWatcherStop) {
+      draftWatcherStop();
+      draftWatcherStop = null;
+    }
+    for (const unsub of Array.from(watchCleanups)) {
+      unsub();
+    }
+    watchCleanups.clear();
+    boundElements.clear();
   }
 
   return {
@@ -1470,25 +2470,42 @@ export function createForm<
     isValid,
     isValidating,
     isSubmitting,
+    isSubmitted,
     submitCount,
     submitError,
     submitResult,
     register,
+    unregister,
     fieldArray,
     getFieldState,
-    getValue: <TField = unknown>(name: string) => getFormPathValue(values.get(), name) as TField,
+    getValue: <TField = unknown>(name: string) => getFormPathValue(values.get(), canon(name)) as TField,
+    getError,
+    isFieldDirty,
+    isFieldTouched,
     setValue,
     setValues,
+    setInitialValues,
     setTouched,
     setError,
+    clearErrors,
     setFormError,
     setFiles,
     validateField,
+    validateFields,
     validateAll,
+    watch,
     handleSubmit,
     reset,
+    resetField,
+    bindFormElement,
+    getFirstErrorField,
+    focus,
+    saveDraft,
+    restoreDraft,
+    clearDraft,
     snapshot,
     toFormData,
+    fromFormData,
     subscribe,
     destroy,
   };

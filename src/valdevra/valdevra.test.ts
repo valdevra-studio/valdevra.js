@@ -1565,13 +1565,15 @@ test('Pro Core SDK v2: Standard Schema v1 bi-directional, Capabilities Registry,
   assert.equal(OrderSchema['~standard'].version, 1);
   assert.equal(OrderSchema['~standard'].vendor, 'valdevra');
   const validStd = OrderSchema['~standard'].validate({ id: '  ord_1  ', quantity: 3 });
+  assert.equal(validStd instanceof Promise, false);
   assert.equal('issues' in validStd, false);
-  if (!('issues' in validStd)) {
+  if (!(validStd instanceof Promise) && !('issues' in validStd)) {
     assert.deepEqual(validStd.value, { id: 'ord_1', quantity: 3 });
   }
   const invalidStd = OrderSchema['~standard'].validate({ id: 'x', quantity: 0 });
+  assert.equal(invalidStd instanceof Promise, false);
   assert.equal('issues' in invalidStd, true);
-  if ('issues' in invalidStd && invalidStd.issues) {
+  if (!(invalidStd instanceof Promise) && 'issues' in invalidStd && invalidStd.issues) {
     assert.equal(invalidStd.issues.length, 2);
   }
   const bridged = adaptSchema(OrderSchema['~standard'] ? OrderSchema : OrderSchema);

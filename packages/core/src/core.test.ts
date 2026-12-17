@@ -77,18 +77,22 @@ import {
   h,
   healthMiddleware,
   hydrateIslands,
+  hydrateView,
   inferAssetMimeType,
   injectLiveReloadHtml,
   isReactive,
   isRtlLocale,
   lazyComponent,
   localizePath,
+  memoComponent,
   mergePageMetadata,
   minifyCss,
   mountView,
   nextTick,
+  normalizeChildren,
   normalizeLocale,
   onCleanup,
+  onErrorCaptured,
   onMount,
   onReactiveTrace,
   orderStyleLayers,
@@ -97,6 +101,7 @@ import {
   parseTraceparent,
   parseTraceparentDetailed,
   parseTracestate,
+  Portal,
   provideContext,
   reactive,
   renderAssetPreloadTags,
@@ -111,13 +116,17 @@ import {
   satisfiesSemver,
   scopeCss,
   setFormPathValue,
+  shallowEqualProps,
   Show,
   signal,
+  Slot,
   stripLocalePrefix,
   Suspense,
   toRaw,
   tracingMiddleware,
   useComponentContext,
+  useId,
+  useSlots,
   v,
   ValdevraCapabilityError,
   ValdevraSecretError,
@@ -131,6 +140,8 @@ import {
   type DomDocumentAdapter,
   type DomElementLike,
   type DomTextLike,
+  type HydrationMismatchInfo,
+  type MountStats,
 } from './index.ts';
 import { createMemorySecretProvider as createAdapterMemorySecretProvider } from './adapters.ts';
 import {
@@ -214,6 +225,13 @@ import {
   streamDeferredData,
   ValdevraDataError,
 } from './data.ts';
+import {
+  canonicalizeFormPath,
+  createMemoryFormDraftStorage,
+  parseFormData,
+  type FormControlElementLike,
+  type FormDomElementLike,
+} from './form.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -3550,6 +3568,851 @@ test('@valdevra/core Phase 36: SafeWire serialization, parallel/deferred loaders
 
   await app.stop();
 });
+
+test('@valdevra/core Phase 37: Native Component System & Rendering Engine (Slots, useId, Memo, Portal, Keyed LIS For, ErrorBoundary Reset, Non-Destructive Hydration & Security)', async () => {
+  const { MockElement, adapter } = createMockDom();
+
+  // 1. Named & Scoped Slots, Fallback Slots, normalizeChildren & deterministic useId()
+  assert.deepEqual(normalizeChildren(['a', [null, false, ['b', 2]], undefined]), ['a', 'b', 2]);
+
+  const Card = defineComponent<{ heading?: string; slots?: Record<string, any> }>(
+    (props) => {
+      const slots = useSlots();
+      const inputId = useId('field');
+      return h(
+        'article',
+        { 'data-has-footer': slots.has('footer') ? 'yes' : 'no', 'data-field-id': inputId },
+        h('header', null, h(Slot, { name: 'header', fallback: h('h2', null, props.heading ?? 'Untitled') })),
+        h('label', { htmlFor: inputId }, h(Slot, { slotProps: { fieldId: inputId } })),
+        h('footer', null, h(Slot, { name: 'footer', fallback: 'No Footer' }))
+      );
+    },
+    { name: 'Card' }
+  );
+
+  const cardTree = () =>
+    h(
+      Card,
+      {
+        heading: 'DefaultHeading',
+        slots: {
+          header: h('h1', null, 'Custom Header'),
+          footer: h('small', null, 'Footer OK'),
+        },
+      },
+      ((ctx: { fieldId: string }) => `Bound:${ctx.fieldId}`) as unknown as string
+    );
+
+  const ssrCard = renderViewToString(cardTree(), { idPrefix: 'v37' });
+  assert.ok(ssrCard.html.includes('data-has-footer="yes"'));
+  assert.ok(ssrCard.html.includes('data-field-id=":v37-field-0:"'));
+  assert.ok(ssrCard.html.includes('<label for=":v37-field-0:">Bound::v37-field-0:</label>'));
+  assert.ok(ssrCard.html.includes('<h1>Custom Header</h1>'));
+  assert.ok(ssrCard.html.includes('<small>Footer OK</small>'));
+
+  // Stream SSR emits identical deterministic useId() & fallback Slot
+  const fallbackCardStream = renderViewToStream(
+    h(Card, { heading: 'FallbackTitle' }, 'BodyContent'),
+    { idPrefix: 'v37' }
+  );
+  const dec = new TextDecoder();
+  let streamCardHtml = '';
+  const cardReader = fallbackCardStream.getReader();
+  while (true) {
+    const { done, value } = await cardReader.read();
+    if (done) break;
+    streamCardHtml += dec.decode(value, { stream: true });
+  }
+  assert.ok(streamCardHtml.includes('data-has-footer="no"'));
+  assert.ok(streamCardHtml.includes('data-field-id=":v37-field-0:"'));
+  assert.ok(streamCardHtml.includes('<h2>FallbackTitle</h2>'));
+  assert.ok(streamCardHtml.includes('<footer>No Footer</footer>'));
+
+  // 2. memoComponent skips DOM re-creation when shallow props are unchanged
+  let memoRenders = 0;
+  const MemoBadge = memoComponent(
+    defineComponent<{ label: string; count?: number }>((props) => {
+      memoRenders += 1;
+      return h('span', { className: 'memo-badge' }, `${props.label}:${props.count ?? 0}`);
+    })
+  );
+  assert.equal(shallowEqualProps({ a: 1, b: 'x' }, { a: 1, b: 'x' }), true);
+  assert.equal(shallowEqualProps({ a: 1 }, { a: 2 }), false);
+
+  const memoTrigger = signal(0);
+  const memoLabel = signal('Alpha');
+  const memoHost = new MockElement('div');
+  const memoHandle = mountView(
+    memoHost,
+    h('div', null, () => {
+      memoTrigger.get();
+      return h(MemoBadge, { label: memoLabel.get(), count: 1 });
+    }),
+    { document: adapter }
+  );
+  assert.equal(memoRenders, 1);
+  const firstBadgeEl = memoHost.children[0].children[0];
+  memoTrigger.set(1); // label stayed 'Alpha' -> memo skips re-render & keeps DOM node
+  assert.equal(memoRenders, 1);
+  assert.equal(memoHost.children[0].children[0], firstBadgeEl);
+  memoLabel.set('Beta');
+  assert.equal(memoRenders, 2);
+  assert.ok(memoHost.textContent.includes('Beta:1'));
+  memoHandle.unmount();
+
+  // 3. Portal mounts into external DOM target, keeps SSR clean, and cleans up target on unmount
+  const portalTarget = new MockElement('div');
+  const portalParent = new MockElement('div');
+  const portalText = signal('Modal v1');
+  const portalSsr = renderViewToString(
+    h(Portal, {
+      target: portalTarget,
+      ssrFallback: h('span', null, 'SSR Placeholder'),
+      children: h('div', { className: 'modal-box' }, () => portalText.get()),
+    })
+  );
+  assert.equal(portalSsr.html, '<span>SSR Placeholder</span>');
+
+  const portalHandle = mountView(
+    portalParent,
+    h(
+      'section',
+      null,
+      h('p', null, 'MainHost'),
+      h(Portal, {
+        target: portalTarget,
+        children: h('div', { className: 'modal-box' }, () => portalText.get()),
+      })
+    ),
+    { document: adapter }
+  );
+  assert.equal(portalParent.textContent, 'MainHost');
+  assert.equal(portalTarget.children.length, 1);
+  assert.equal(portalTarget.children[0].getAttribute('class'), 'modal-box');
+  assert.equal(portalTarget.textContent, 'Modal v1');
+  portalText.set('Modal v2');
+  assert.equal(portalTarget.textContent, 'Modal v2');
+  portalHandle.unmount();
+  assert.equal(portalTarget.children.length, 0);
+
+  // 4. Keyed LIS Reconciliation (<For>) preserves DOM node identity, minimizes moves, handles duplicates & fallback
+  const listSignal = signal<Array<{ id: string; text: string }>>([
+    { id: 'a', text: 'A' },
+    { id: 'b', text: 'B' },
+    { id: 'c', text: 'C' },
+    { id: 'd', text: 'D' },
+  ]);
+  const listCleanedIds: string[] = [];
+  let listMountedCount = 0;
+  const RowItem = defineComponent<{ id: string; text: string }>(
+    (props) => {
+      onMount(() => {
+        listMountedCount += 1;
+        return () => listCleanedIds.push(props.id);
+      });
+      return h('li', { 'data-key': props.id }, props.text);
+    },
+    { name: 'RowItem' }
+  );
+
+  const listHost = new MockElement('ul');
+  const listHandle = mountView(
+    listHost,
+    h(For<{ id: string; text: string }>, {
+      each: () => listSignal.get(),
+      keyFn: (item) => item.id,
+      fallback: h('li', { className: 'empty-row' }, 'No items'),
+      children: (item) => h(RowItem, { id: item.id, text: item.text }),
+    }),
+    { document: adapter }
+  );
+  assert.equal(listMountedCount, 4);
+  const elA = listHost.children[0];
+  const elB = listHost.children[1];
+  const elC = listHost.children[2];
+  const elD = listHost.children[3];
+  const nodesAfterInitialList = listHandle.getStats().nodesCreated;
+
+  // Move D before B, keep B, C, prepend Z -> LIS preserves A/B/C/D instances and minimizes moves
+  listSignal.set([
+    { id: 'd', text: 'D' },
+    { id: 'a', text: 'A' },
+    { id: 'b', text: 'B' },
+    { id: 'c', text: 'C' },
+  ]);
+  assert.deepEqual(
+    listHost.children.map((c) => c.getAttribute('data-key')),
+    ['d', 'a', 'b', 'c']
+  );
+  assert.equal(listHost.children[0], elD);
+  assert.equal(listHost.children[1], elA);
+  assert.equal(listHost.children[2], elB);
+  assert.equal(listHost.children[3], elC);
+  assert.equal(listHandle.getStats().nodesCreated, nodesAfterInitialList);
+  assert.equal(listHandle.getStats().nodesMoved, 1); // Only D moved thanks to LIS (A,B,C stayed in place!)
+  assert.ok(listHandle.getStats().nodesReused >= 4);
+
+  // Remove 'b' and add 'e'
+  listSignal.set([
+    { id: 'd', text: 'D' },
+    { id: 'e', text: 'E' },
+    { id: 'a', text: 'A' },
+    { id: 'c', text: 'C' },
+  ]);
+  assert.deepEqual(listCleanedIds, ['b']);
+  assert.deepEqual(
+    listHost.children.map((c) => c.getAttribute('data-key')),
+    ['d', 'e', 'a', 'c']
+  );
+  assert.equal(listHost.children[2], elA);
+
+  // Empty triggers fallback, then non-empty tears down fallback
+  listSignal.set([]);
+  assert.equal(listHost.children.length, 1);
+  assert.equal(listHost.children[0].getAttribute('class'), 'empty-row');
+  listSignal.set([
+    { id: 'dup', text: 'First' },
+    { id: 'dup', text: 'Second' },
+  ]);
+  assert.equal(listHost.children.length, 2);
+  assert.equal(listHost.textContent, 'FirstSecond');
+  listHandle.unmount();
+
+  // 5. Reactive ErrorBoundary + reset() + onErrorCaptured()
+  const shouldThrow = signal(false);
+  let capturedHookMsg = '';
+  const ebCapture: { resetFn: (() => void) | null; err: Error | null } = {
+    resetFn: null,
+    err: null,
+  };
+
+  const FaultyChild = defineComponent(() => {
+    return () => {
+      if (shouldThrow.get()) {
+        throw new Error('ReactiveBoom!');
+      }
+      return h('span', { className: 'ok-child' }, 'HealthySubtree');
+    };
+  });
+
+  const InterceptParent = defineComponent((props: { children?: any }) => {
+    onErrorCaptured((err) => {
+      capturedHookMsg = err.message;
+      // return undefined to allow ErrorBoundary ancestor to handle UI fallback
+    });
+    return props.children;
+  });
+
+  const ebHost = new MockElement('div');
+  const ebHandle = mountView(
+    ebHost,
+    h(ErrorBoundary, {
+      onError: (err) => {
+        ebCapture.err = err;
+      },
+      fallback: (err, reset) => {
+        ebCapture.resetFn = reset;
+        return h('div', { className: 'eb-fallback' }, `Err:${err.message}`);
+      },
+      children: h(InterceptParent, null, h(FaultyChild, null)),
+    }),
+    { document: adapter }
+  );
+  assert.equal(ebHost.textContent, 'HealthySubtree');
+
+  // Trigger reactive fault inside effect
+  shouldThrow.set(true);
+  assert.equal(capturedHookMsg, 'ReactiveBoom!');
+  assert.equal(ebCapture.err?.message, 'ReactiveBoom!');
+  assert.ok(ebHost.textContent.includes('Err:ReactiveBoom!'));
+  assert.ok(ebHandle.getStats().errorsRecovered >= 1);
+
+  // Recover and call reset()
+  shouldThrow.set(false);
+  assert.ok(ebCapture.resetFn !== null);
+  ebCapture.resetFn();
+  assert.equal(ebHost.textContent, 'HealthySubtree');
+
+  // Stop propagation when onErrorCaptured returns false
+  let innerCaptured = false;
+  let outerBoundaryHit = false;
+  const SwallowingParent = defineComponent(() => {
+    onErrorCaptured(() => {
+      innerCaptured = true;
+      return false;
+    });
+    return () => {
+      throw new Error('Swallowed');
+    };
+  });
+  const swallowHost = new MockElement('div');
+  const swallowHandle = mountView(
+    swallowHost,
+    h(ErrorBoundary, {
+      onError: () => {
+        outerBoundaryHit = true;
+      },
+      fallback: 'Fallback',
+      children: h(SwallowingParent, null),
+    }),
+    { document: adapter }
+  );
+  assert.equal(innerCaptured, true);
+  assert.equal(outerBoundaryHit, false);
+  swallowHandle.unmount();
+  ebHandle.unmount();
+
+  // 6. Non-destructive hydrateView() (markerless + marked SSR) & mismatch handling + hydrateIslands(mode: 'auto')
+  const buildSsrCardDom = (marked: boolean, initialCount: number, listItems: string[]) => {
+    const container = new MockElement('div');
+    const wrap = new MockElement('section');
+    wrap.setAttribute('class', 'hydrated-card');
+    wrap.setAttribute('data-id', ':hdr-uid-0:');
+    const p = new MockElement('p');
+    const countTxt = adapter.createTextNode(String(initialCount));
+    if (marked) {
+      p.appendChild(adapter.createTextNode('Count:'));
+      p.appendChild(adapter.createComment!('vwf-d'));
+      p.appendChild(countTxt);
+      p.appendChild(adapter.createComment!('/vwf-d'));
+    } else {
+      const mergedOrSplit = adapter.createTextNode(`Count:${initialCount}`);
+      // Match template structure where static text node + dynamic text node are separate
+      p.appendChild(adapter.createTextNode('Count:'));
+      p.appendChild(countTxt);
+      void mergedOrSplit;
+    }
+    const ul = new MockElement('ul');
+    const liNodes: InstanceType<typeof MockElement>[] = [];
+    if (marked) ul.appendChild(adapter.createComment!('vwf-for'));
+    for (const item of listItems) {
+      const li = new MockElement('li');
+      li.appendChild(adapter.createTextNode(item));
+      ul.appendChild(li);
+      liNodes.push(li);
+    }
+    if (marked) ul.appendChild(adapter.createComment!('/vwf-for'));
+    const btn = new MockElement('button');
+    btn.appendChild(adapter.createTextNode('Inc'));
+    wrap.appendChild(p);
+    wrap.appendChild(ul);
+    wrap.appendChild(btn);
+    container.appendChild(wrap);
+    return { container, wrap, p, countTxt, ul, liNodes, btn };
+  };
+
+  for (const marked of [false, true]) {
+    const sigCount = signal(5);
+    const sigList = signal(['x', 'y']);
+    const ssrDom = buildSsrCardDom(marked, 5, ['x', 'y']);
+    const mismatches: HydrationMismatchInfo[] = [];
+
+    const HydratableApp = defineComponent(() => {
+      const uid = useId('uid');
+      return h(
+        'section',
+        { className: 'hydrated-card', 'data-id': uid },
+        h('p', null, 'Count:', () => String(sigCount.get())),
+        h(
+          'ul',
+          null,
+          h(For<string>, {
+            each: () => sigList.get(),
+            keyFn: (x) => x,
+            children: (x) => h('li', null, x),
+          })
+        ),
+        h(
+          'button',
+          {
+            onClick: () => sigCount.set((n) => n + 1),
+          },
+          'Inc'
+        )
+      );
+    });
+
+    const hydHandle = hydrateView(ssrDom.container, h(HydratableApp, null), {
+      document: adapter,
+      idPrefix: 'hdr',
+      onMismatch: (m) => mismatches.push(m),
+    });
+    assert.equal(mismatches.length, 0);
+    // Non-destructive: exact SSR element & text instances remain attached!
+    assert.equal(ssrDom.container.children[0], ssrDom.wrap);
+    assert.equal(ssrDom.wrap.children[0], ssrDom.p);
+    assert.equal(ssrDom.wrap.children[1], ssrDom.ul);
+    assert.equal(ssrDom.wrap.children[2], ssrDom.btn);
+    assert.equal(ssrDom.ul.children[0], ssrDom.liNodes[0]);
+    assert.equal(ssrDom.ul.children[1], ssrDom.liNodes[1]);
+    const hStatsInitial: MountStats = hydHandle.getStats();
+    assert.ok(hStatsInitial.nodesAdopted >= 8);
+    assert.equal(hStatsInitial.hydrationMismatches, 0);
+
+    // Clicking adopted button updates adopted text node in-place without recreating DOM nodes
+    const createdBeforeClick = hStatsInitial.nodesCreated;
+    ssrDom.btn.dispatch('click');
+    assert.equal(ssrDom.countTxt.data, '6');
+    assert.equal(hydHandle.getStats().nodesCreated, createdBeforeClick);
+
+    // Reordering hydrated <For> reuses existing <li> nodes!
+    sigList.set(['y', 'x']);
+    assert.equal(ssrDom.ul.children[0], ssrDom.liNodes[1]);
+    assert.equal(ssrDom.ul.children[1], ssrDom.liNodes[0]);
+    assert.ok(hydHandle.getStats().nodesReused >= 2);
+    hydHandle.unmount();
+  }
+
+  // Hydration mismatch recovery & 'throw' mode
+  const badContainer = new MockElement('div');
+  const badSpan = new MockElement('span');
+  badSpan.appendChild(adapter.createTextNode('WrongTag'));
+  badContainer.appendChild(badSpan);
+  const recordedMismatches: HydrationMismatchInfo[] = [];
+  const recHandle = hydrateView(badContainer, h('div', null, 'Recovered'), {
+    document: adapter,
+    onMismatch: (m) => recordedMismatches.push(m),
+    onMismatchStrategy: 'recover',
+  });
+  assert.equal(recordedMismatches[0]?.reason, 'tag-mismatch');
+  assert.equal(badContainer.children[0].tagName, 'DIV');
+  assert.equal(badContainer.textContent, 'Recovered');
+  recHandle.unmount();
+
+  const strictBadContainer = new MockElement('div');
+  strictBadContainer.appendChild(new MockElement('span'));
+  assert.throws(
+    () =>
+      hydrateView(strictBadContainer, h('div', null, 'Strict'), {
+        document: adapter,
+        onMismatchStrategy: 'throw',
+      }),
+    (err: unknown) => err instanceof ValdevraViewError && err.code === 'HYDRATION_MISMATCH'
+  );
+
+  // hydrateIslands(mode: 'auto') non-destructively hydrates pre-rendered island DOM
+  const islandBadge = defineComponent<{ label: string }>(
+    (props) => h('span', { className: 'badge-isl' }, props.label),
+    { name: 'HydIsland', island: true }
+  );
+  const islandHost = new MockElement('div');
+  const populatedIsland = new MockElement('div');
+  populatedIsland.setAttribute('data-vwf-island', 'HydIsland');
+  populatedIsland.setAttribute('data-vwf-props', JSON.stringify({ label: 'Preserved' }));
+  const preRenderedSpan = new MockElement('span');
+  preRenderedSpan.setAttribute('class', 'badge-isl');
+  preRenderedSpan.appendChild(adapter.createTextNode('Preserved'));
+  populatedIsland.appendChild(preRenderedSpan);
+  islandHost.appendChild(populatedIsland);
+
+  const islandHandles = hydrateIslands(islandHost, { HydIsland: islandBadge }, { document: adapter });
+  assert.equal(islandHandles.length, 1);
+  assert.equal(populatedIsland.children[0], preRenderedSpan);
+  assert.ok(islandHandles[0].getStats().nodesAdopted >= 2);
+  islandHandles[0].unmount();
+
+  // 7. Streaming Suspense timeout, AbortSignal, Island parity & CSP Nonce + XSS URL/Attr hardening
+  const neverResolves = new Promise<any>(() => {});
+  const SlowLazy = lazyComponent(() => neverResolves, { name: 'SlowLazy' });
+  const StreamIsland = defineComponent<{ name: string }>(
+    (p) => h('strong', null, p.name),
+    { name: 'StreamIsland', island: true }
+  );
+  const timeoutStream = renderViewToStream(
+    h(
+      Fragment,
+      null,
+      h(StreamIsland, { name: 'Edge' }),
+      h(Suspense, {
+        fallback: h('span', null, 'Pending...'),
+        children: h(SlowLazy, null),
+      })
+    ),
+    { timeoutMs: 15, nonce: 'csp-nonce-37' }
+  );
+  let timeoutOut = '';
+  const tReader = timeoutStream.getReader();
+  while (true) {
+    const { done, value } = await tReader.read();
+    if (done) break;
+    timeoutOut += dec.decode(value, { stream: true });
+  }
+  assert.ok(timeoutOut.includes('data-vwf-island="StreamIsland"'));
+  assert.ok(timeoutOut.includes('data-vwf-stream-timeout="true"'));
+  assert.ok(timeoutOut.includes('<script nonce="csp-nonce-37">'));
+
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  const abortedStream = renderViewToStream(h('p', null, 'NeverEmitted'), { signal: abortCtrl.signal });
+  let abortedOut = '';
+  const aReader = abortedStream.getReader();
+  while (true) {
+    const { done, value } = await aReader.read();
+    if (done) break;
+    abortedOut += dec.decode(value, { stream: true });
+  }
+  assert.equal(abortedOut, '');
+
+  const noncePage = renderValdevraPage({
+    title: 'CSP Page',
+    body: h('main', null, 'Safe'),
+    styles: 'body{margin:0}',
+    nonce: 'nonce-abc',
+  });
+  assert.ok(noncePage.includes('<style nonce="nonce-abc">'));
+  assert.ok(noncePage.includes('<script id="__VALDEVRA_STATE__" nonce="nonce-abc"'));
+
+  // XSS URL & inline event attribute blocking + prototype pollution resistance
+  const xssAttempt = renderViewToString(
+    h('a', {
+      href: '  JaVaScRiPt:alert(1)',
+      onclick: 'alert(1)',
+      'data-safe': 'ok',
+    } as any, 'Click')
+  );
+  assert.equal(xssAttempt.html.includes('javascript:'), false);
+  assert.equal(xssAttempt.html.includes('onclick='), false);
+  assert.ok(xssAttempt.html.includes('data-safe="ok"'));
+  const xssDataUrl = renderViewToString(h('img', { src: 'data:text/html,<script>1</script>', alt: 'safe' }));
+  assert.equal(xssDataUrl.html.includes('data:text/html'), false);
+
+  const safeDataImg = renderViewToString(h('img', { src: 'data:image/png;base64,AAAA', alt: 'img' }));
+  assert.ok(safeDataImg.html.includes('data:image/png'));
+
+  const pollutedProps = JSON.parse('{"__proto__":{"polluted":"yes"},"title":"clean"}');
+  const protoSsr = renderViewToString(h('div', pollutedProps, 'Safe'));
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.ok(protoSsr.html.includes('title="clean"'));
+});
+
+test('@valdevra/core Phase 38A: Validator combinators, superRefine, refineAsync, Standard Schema async & JSON Schema parity', async () => {
+  // 1. String & Number combinators + Object merge/passthrough/catchall
+  const idSchema = v.string().trim().uuid().toLowerCase();
+  assert.equal(
+    idSchema.parse('  550E8400-E29B-41D4-A716-446655440000  '),
+    '550e8400-e29b-41d4-a716-446655440000'
+  );
+  assert.equal(v.string().nonempty().length(4).startsWith('vw').endsWith('38').safeParse('vw38').success, true);
+  assert.equal(v.string().startsWith('vw').safeParse('bad').success, false);
+  assert.equal(v.number().nonnegative().finite().multipleOf(5).safeParse(15).success, true);
+  assert.equal(v.number().multipleOf(5).safeParse(12).success, false);
+  assert.equal(v.number().nonnegative().safeParse(-1).success, false);
+
+  const mergedObj = v
+    .object({ host: v.string().min(1) })
+    .merge(v.object({ port: v.number().int().min(1) }))
+    .passthrough();
+  assert.deepEqual(mergedObj.parse({ host: 'localhost', port: 3000, extra: 'kept' }), {
+    host: 'localhost',
+    port: 3000,
+    extra: 'kept',
+  });
+  const catchallObj = v.object({ id: v.string() }).catchall(v.number().int());
+  assert.equal(catchallObj.safeParse({ id: 'a', count: 2 }).success, true);
+  assert.equal(catchallObj.safeParse({ id: 'a', count: 'bad' }).success, false);
+
+  // 2. DiscriminatedUnion, Tuple, Intersection & JSON Schema generation
+  const eventSchema = v.discriminatedUnion('kind', [
+    v.object({ kind: v.literal('click'), x: v.number(), y: v.number() }),
+    v.object({ kind: v.literal('key'), code: v.string().min(1) }),
+  ]);
+  assert.deepEqual(eventSchema.parse({ kind: 'click', x: 10, y: 20 }), { kind: 'click', x: 10, y: 20 });
+  const badDisc = eventSchema.safeParse({ kind: 'scroll' });
+  assert.equal(badDisc.success, false);
+  assert.equal(badDisc.errors[0]?.code, 'invalid_union_discriminator');
+  assert.equal(eventSchema.toJsonSchema().discriminator?.propertyName, 'kind');
+
+  const coordTuple = v.tuple([v.string().min(1), v.number().int(), v.boolean().default(true)]);
+  assert.deepEqual(coordTuple.parse(['eu-west', 3, undefined]), ['eu-west', 3, true]);
+  assert.equal(coordTuple.safeParse(['eu-west']).success, false);
+  assert.equal(coordTuple.toJsonSchema().prefixItems?.length, 3);
+
+  const combined = v.intersection(
+    v.object({ workspace: v.string().min(2) }),
+    v.object({ replicas: v.number().int().min(1) })
+  );
+  assert.deepEqual(combined.parse({ workspace: 'edge', replicas: 2 }), {
+    workspace: 'edge',
+    replicas: 2,
+  });
+  assert.equal(combined.toJsonSchema().allOf?.length, 2);
+
+  // 3. superRefine multi-issue sub-paths + refineAsync + nested async + Standard Schema v1
+  const signupSchema = v
+    .object({
+      password: v.string().min(6),
+      confirm: v.string(),
+    })
+    .superRefine((val, ctx) => {
+      if (val.password !== val.confirm) {
+        ctx.addIssue({
+          path: 'confirm',
+          code: 'password_mismatch',
+          message: 'Passwords do not match',
+        });
+      }
+    });
+  const signupFail = signupSchema.safeParse({ password: 'secret123', confirm: 'other' });
+  assert.equal(signupFail.success, false);
+  assert.equal(signupFail.errors[0]?.path, 'confirm');
+  assert.equal(signupFail.errors[0]?.code, 'password_mismatch');
+
+  const asyncSlugSchema = v
+    .object({
+      slug: v.string().min(3).refineAsync(
+        async (val) => {
+          await new Promise((r) => setTimeout(r, 8));
+          return val !== 'reserved-slug';
+        },
+        'Slug already claimed',
+        'slug_taken'
+      ),
+      tags: v.array(v.string().min(1)),
+    });
+  // Sync safeParse rejects async-only refinement clearly instead of skipping silently
+  const syncAttempt = asyncSlugSchema.safeParse({ slug: 'valid-slug', tags: ['v1'] });
+  assert.equal(syncAttempt.success, false);
+  assert.equal(syncAttempt.errors[0]?.code, 'async_refinement_requires_async');
+
+  const asyncOk = await asyncSlugSchema.safeParseAsync({ slug: 'valid-slug', tags: ['v1'] });
+  assert.equal(asyncOk.success, true);
+  const asyncFail = await asyncSlugSchema.safeParseAsync({ slug: 'reserved-slug', tags: ['v1'] });
+  assert.equal(asyncFail.success, false);
+  assert.equal(asyncFail.errors[0]?.path, 'slug');
+  assert.equal(asyncFail.errors[0]?.code, 'slug_taken');
+
+  // Standard Schema v1 async delegation + adaptSchema()
+  const stdAsyncResult = await asyncSlugSchema['~standard'].validate({
+    slug: 'reserved-slug',
+    tags: ['v1'],
+  });
+  assert.equal(stdAsyncResult.issues?.[0]?.message, 'Slug already claimed');
+  const adaptedAsync = adaptSchema(asyncSlugSchema);
+  assert.equal((await adaptedAsync.safeParseAsync({ slug: 'clean-slug', tags: ['a'] })).success, true);
+});
+
+test('@valdevra/core Phase 38B: Form canonical paths, FormData round-trip, DOM binding, drafts, watch & submit policies', async () => {
+  // 1. Path canonicalization + cross-field stale error clearing + field/selector watch
+  assert.equal(canonicalizeFormPath('team.0.email'), 'team[0].email');
+  assert.equal(canonicalizeFormPath('a[0].b.1[c]'), 'a[0].b[1].c');
+
+  const draftStorage = createMemoryFormDraftStorage();
+  const focusedFields: string[] = [];
+
+  const form = createForm<{
+    workspaceName: string;
+    target: 'edge' | 'static';
+    replicas: number;
+    ownerEmail: string;
+    secret: string;
+    team: Array<{ email: string; role: string }>;
+  }>({
+    id: 'phase38-form',
+    schema: v
+      .object({
+        workspaceName: v.string().min(3),
+        target: v.enum(['edge', 'static']),
+        replicas: v.number().int().min(1).max(32),
+        ownerEmail: v.string().email(),
+        secret: v.string(),
+        team: v.array(
+          v.object({
+            email: v.string().email(),
+            role: v.string().min(1),
+          })
+        ),
+      })
+      .superRefine((vals, ctx) => {
+        if (vals.target === 'static' && vals.replicas > 2) {
+          ctx.addIssue({
+            path: 'replicas',
+            message: 'Static max 2 replicas',
+          });
+        }
+      }),
+    focusOnError: true,
+    onFocusField: (name) => focusedFields.push(name),
+    persistDraft: {
+      key: 'p38-draft',
+      storage: draftStorage,
+      debounceMs: 10,
+      exclude: ['secret'],
+    },
+    initialValues: {
+      workspaceName: 'alpha',
+      target: 'edge',
+      replicas: 2,
+      ownerEmail: 'ops@valdevra.dev',
+      secret: 'top-secret',
+      team: [{ email: 'one@valdevra.dev', role: 'owner' }],
+    },
+  });
+
+  const targetChanges: string[] = [];
+  const stopFieldWatch = form.watch('target', (next, prev) => {
+    targetChanges.push(`${prev ?? ''}->${next}`);
+  });
+  const sliceChanges: string[] = [];
+  const stopSliceWatch = form.watch(
+    (vals) => `${vals.target}:${vals.replicas}`,
+    (next) => sliceChanges.push(String(next))
+  );
+
+  // Manual error on unrelated field stays while dependent cross-field error clears cleanly
+  form.setError('team.0.email', 'Check alias');
+  assert.equal(form.getError('team[0].email'), 'Check alias');
+  form.setValue('target', 'static', { validate: true });
+  form.setValue('replicas', 5, { validate: true });
+  assert.equal(form.getError('replicas'), 'Static max 2 replicas');
+  form.setValue('replicas', 2, { validate: true });
+  assert.equal(form.getError('replicas'), undefined);
+  assert.equal(form.getError('team[0].email'), 'Check alias');
+  form.clearErrors(['team.0.email']);
+  assert.equal(form.getError('team[0].email'), undefined);
+  assert.deepEqual(targetChanges, ['edge->static']);
+  assert.ok(sliceChanges.includes('static:5') && sliceChanges.includes('static:2'));
+  stopFieldWatch();
+  stopSliceWatch();
+
+  // Draft save excludes sensitive keys and restores cleanly
+  form.setValue('workspaceName', 'beta-edge');
+  assert.equal(form.saveDraft(), true);
+  const rawSaved = JSON.parse(draftStorage.getItem('p38-draft') ?? '{}') as Record<string, unknown>;
+  assert.equal('secret' in rawSaved, false);
+  form.setValue('workspaceName', 'temporary');
+  assert.equal(form.restoreDraft(), true);
+  assert.equal(form.getValue('workspaceName'), 'beta-edge');
+
+  // setInitialValues({ keepDirtyValues }) + resetField + validateFields
+  form.setValue('ownerEmail', 'custom@valdevra.dev');
+  form.setInitialValues(
+    {
+      workspaceName: 'fresh-initial',
+      target: 'edge',
+      replicas: 1,
+      ownerEmail: 'baseline@valdevra.dev',
+      secret: 's2',
+      team: [{ email: 'one@valdevra.dev', role: 'owner' }],
+    },
+    { keepDirtyValues: true, resetErrors: true }
+  );
+  assert.equal(form.getValue('ownerEmail'), 'custom@valdevra.dev');
+  form.resetField('ownerEmail');
+  assert.equal(form.getValue('ownerEmail'), 'baseline@valdevra.dev');
+
+  // 2. Bidirectional FormData parsing + prototype pollution protection + form.fromFormData()
+  assert.throws(
+    () => parseFormData([['__proto__.polluted', 'evil']]),
+    /Unsafe form path segment/
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  const parsedFd = parseFormData(
+    [
+      ['workspaceName', 'edge-prod'],
+      ['replicas', '4'],
+      ['enabled', 'true'],
+      ['tags[]', 'fast'],
+      ['team[0].email', 'lead@valdevra.dev'],
+      ['team.1.email', 'sre@valdevra.dev'],
+      ['uploads', { name: 'spec.json', size: 128, type: 'application/json' }],
+    ],
+    { coercePrimitives: true }
+  );
+  assert.equal(parsedFd.values.replicas, 4);
+  assert.equal(parsedFd.values.enabled, true);
+  assert.deepEqual(parsedFd.values.tags, ['fast']);
+  assert.equal(
+    ((parsedFd.values.team as Array<Record<string, unknown>>)[1] as Record<string, unknown>).email,
+    'sre@valdevra.dev'
+  );
+  assert.equal(parsedFd.files.uploads?.[0]?.name, 'spec.json');
+
+  const wireFd = form.toFormData();
+  const decoded = form.fromFormData(wireFd, { coercePrimitives: true });
+  assert.equal(decoded.values.workspaceName, 'beta-edge');
+
+  // 3. Uncontrolled DOM binding & focusOnError
+  const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+  const nameCtrlListeners: Record<string, Array<(ev: unknown) => void>> = {};
+  let focusedEl = false;
+  const mockInput: FormControlElementLike = {
+    name: 'workspaceName',
+    type: 'text',
+    value: '',
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener(type, fn) {
+      nameCtrlListeners[type] = nameCtrlListeners[type] ?? [];
+      nameCtrlListeners[type].push(fn);
+    },
+    removeEventListener() {},
+    focus() {
+      focusedEl = true;
+    },
+  };
+  const mockFormEl: FormDomElementLike = {
+    setAttribute() {},
+    querySelectorAll: () => [mockInput],
+    addEventListener(type, fn) {
+      listeners[type] = listeners[type] ?? [];
+      listeners[type].push(fn);
+    },
+    removeEventListener() {},
+  };
+  const unbindDom = form.bindFormElement(mockFormEl);
+  mockInput.value = 'x';
+  nameCtrlListeners.input?.forEach((fn) => fn({ target: mockInput }));
+  assert.equal(form.getValue('workspaceName'), 'x');
+  await form.handleSubmit();
+  assert.equal(form.getFirstErrorField(), 'workspaceName');
+  assert.equal(focusedEl, true);
+  assert.ok(focusedFields.includes('workspaceName'));
+  unbindDom();
+  form.destroy();
+
+  // 4. Submit concurrency policies ('ignore-while-submitting' & 'abort-previous')
+  let callCount = 0;
+  let abortedFirst = false;
+  const concurrentForm = createForm<{ name: string }, { run: number }>({
+    id: 'concurrent-form',
+    submitPolicy: 'abort-previous',
+    initialValues: { name: 'ok' },
+    onSubmit: async (_vals, ctx) => {
+      const idx = ++callCount;
+      await new Promise((resolve) => setTimeout(resolve, idx === 1 ? 35 : 5));
+      if (ctx.signal.aborted) {
+        abortedFirst = true;
+        throw new Error('aborted');
+      }
+      return { run: idx };
+    },
+  });
+  const firstSubmitPromise = concurrentForm.handleSubmit();
+  await new Promise((resolve) => setTimeout(resolve, 6));
+  const secondSubmitPromise = concurrentForm.handleSubmit();
+  const [r1, r2] = await Promise.all([firstSubmitPromise, secondSubmitPromise]);
+  assert.equal(abortedFirst, true);
+  assert.equal(r1.aborted, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.result?.run, 2);
+  concurrentForm.destroy();
+
+  const ignoreForm = createForm<{ name: string }, number>({
+    id: 'ignore-form',
+    submitPolicy: 'ignore-while-submitting',
+    initialValues: { name: 'ok' },
+    onSubmit: async () => {
+      await new Promise((r) => setTimeout(r, 25));
+      return 1;
+    },
+  });
+  const [i1, i2] = await Promise.all([ignoreForm.handleSubmit(), ignoreForm.handleSubmit()]);
+  assert.equal(i1.ok, true);
+  assert.equal(i2.aborted, true);
+  assert.equal(ignoreForm.isSubmitted.get(), true);
+  ignoreForm.destroy();
+});
+
 
 
 

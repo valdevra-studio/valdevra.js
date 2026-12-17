@@ -13,6 +13,9 @@ import {
   useAiAgentRun,
   useComputed,
   useDataQuery,
+  useFieldArray,
+  useForm,
+  useFormField,
   useOptionalService,
   useServerAction,
   useService,
@@ -26,6 +29,8 @@ import {
   VwfErrorBoundary,
   VwfSuspenseBoundary,
 } from './index.tsx';
+import { createForm } from '../../../src/valdevra/form.ts';
+import { v } from '../../../src/valdevra/validator.ts';
 import {
   createActionClient,
   createDataClient,
@@ -373,6 +378,64 @@ test('@valdevra/react Phase 36: useDataQuery & useServerAction hooks SSR and rea
   assert.ok(postHtml.includes('Margaret Hamilton'));
   assert.ok(postHtml.includes('Valdevra 36'));
   queryHandle.dispose();
+});
+
+test('@valdevra/react Phase 38: useForm, useFormField & useFieldArray SSR and reactive form state hooks', async () => {
+  const form = createForm<{
+    workspaceName: string;
+    team: Array<{ email: string }>;
+  }>({
+    id: 'react-p38-form',
+    schema: v.object({
+      workspaceName: v.string().min(3),
+      team: v.array(v.object({ email: v.string().email() })).min(1),
+    }),
+    initialValues: {
+      workspaceName: 'acme-pro',
+      team: [{ email: 'lead@valdevra.dev' }],
+    },
+  });
+
+  function FormPanel() {
+    const f = useForm(form);
+    const slugField = useFormField(form, 'workspaceName', { required: true });
+    const teamArr = useFieldArray<{ workspaceName: string; team: Array<{ email: string }> }, { email: string }>(
+      form,
+      'team'
+    );
+    return (
+      <section data-valid={String(f.isValid)} data-team-count={String(teamArr.length)}>
+        <input
+          {...slugField.getA11yProps()}
+          value={String(slugField.value ?? '')}
+          readOnly
+        />
+        {slugField.error && <span data-slug-err="true">{slugField.error}</span>}
+        <ul>
+          {teamArr.fields.map((entry) => (
+            <li key={entry.key} data-path={entry.path}>
+              {entry.value.email}
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+
+  const initialHtml = renderToStaticMarkup(<FormPanel />);
+  assert.ok(initialHtml.includes('data-valid="true"'));
+  assert.ok(initialHtml.includes('data-team-count="1"'));
+  assert.ok(initialHtml.includes('value="acme-pro"'));
+  assert.ok(initialHtml.includes('data-path="team[0]"'));
+
+  form.setValue('workspaceName', 'x', { validate: true });
+  form.fieldArray<{ email: string }>('team').prepend({ email: 'new@valdevra.dev' });
+  const updatedHtml = renderToStaticMarkup(<FormPanel />);
+  assert.ok(updatedHtml.includes('data-valid="false"'));
+  assert.ok(updatedHtml.includes('data-team-count="2"'));
+  assert.ok(updatedHtml.includes('data-slug-err="true"'));
+  assert.ok(updatedHtml.includes('new@valdevra.dev'));
+  form.destroy();
 });
 
 
