@@ -317,8 +317,8 @@ export function analyzeValdevraSource(file: string, source: string): SourceAnaly
   const dynamicSplits: string[] = [];
   const diagnostics: CompilerDiagnostic[] = [];
 
-  if (/['"]use server['"]/.test(source)) directives.push('use server');
-  if (/['"]use client['"]/.test(source)) directives.push('use client');
+  if (/^\s*['"]use server['"]\s*;?\s*(?:\/\/.*)?$/m.test(source)) directives.push('use server');
+  if (/^\s*['"]use client['"]\s*;?\s*(?:\/\/.*)?$/m.test(source)) directives.push('use client');
 
   if (directives.includes('use server') && directives.includes('use client')) {
     diagnostics.push({

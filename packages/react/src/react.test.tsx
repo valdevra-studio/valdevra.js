@@ -36,6 +36,8 @@ import { RuntimeInspectorPanel } from '../../../src/components/RuntimeInspectorP
 import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorPanel.tsx';
 import { OverviewView } from '../../../src/components/OverviewView.tsx';
 import { CliView } from '../../../src/components/CliView.tsx';
+import { BenchmarksView } from '../../../src/components/BenchmarksView.tsx';
+import { executeValdevraSnippet, STUDIO_PRESETS } from '../../../src/valdevra/sandbox.ts';
 import {
   FormsCompilerWorkbench,
   GraphqlRscWorkbench,
@@ -159,8 +161,17 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
 
   const cliHtml = renderToStaticMarkup(<CliView />);
   assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
+  assert.ok(cliHtml.includes('Include Native View &amp; Form Scaffold'));
+  assert.ok(cliHtml.includes('Include i18n Locale Catalog'));
   assert.ok(cliHtml.includes('ops-coordinator.agent.ts'));
   assert.ok(cliHtml.includes('wrangler.toml'));
+  assert.ok(cliHtml.includes('npx valdevra lint --json'));
+
+  const benchHtml = renderToStaticMarkup(<BenchmarksView />);
+  assert.ok(benchHtml.includes('Live Runtime Benchmarks'));
+  assert.ok(benchHtml.includes('Browser Thread'));
+  assert.ok(benchHtml.includes('Node Server'));
+  assert.ok(benchHtml.includes('Run 10-Suite Benchmark'));
 
   const tenancyHtml = renderToStaticMarkup(<MultiTenancyCloudWorkbench />);
   assert.ok(tenancyHtml.includes('Multi-Tenancy, Cloud Storage (S3 / GCS) &amp; Edge Deployers'));
@@ -286,5 +297,15 @@ test('@valdevra/react Phase 12: RSC Flight Wire decoder, ReadableStream consumer
     decodedStream.frames.map((f) => f.raw).join('\n')
   );
   assert.equal(textPayload.frames.length, decodedStream.frames.length);
+});
+
+test('Studio sandbox executes all presets including @valdevra/core/* subpath imports', async () => {
+  assert.ok(STUDIO_PRESETS.length >= 12);
+  for (const presetId of ['native-view-forms-compiler', 'styles-i18n-security']) {
+    const preset = STUDIO_PRESETS.find((p) => p.id === presetId);
+    assert.ok(preset, `Missing Studio preset ${presetId}`);
+    const run = await executeValdevraSnippet(preset.code);
+    assert.equal(run.ok, true, `Preset ${presetId} failed: ${run.error ?? 'unknown error'}`);
+  }
 });
 

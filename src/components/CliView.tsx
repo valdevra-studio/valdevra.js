@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Download, FileCode2 } from 'lucide-react';
+import { Check, Copy, Download, FileCode2, Terminal } from 'lucide-react';
 import {
   buildZipArchive,
   defineConfig,
@@ -7,14 +7,26 @@ import {
   generateAiToolScaffold,
   generateDeployBundle,
   generateEvalScaffold,
+  generateFormScaffold,
+  generateI18nScaffold,
   generateProjectFiles,
   generateResourceScaffold,
+  generateViewScaffold,
   type DeployPlatform,
   type GeneratedProjectFile,
   type RoutingMode,
   type RuntimeTarget,
   type ValdevraPluginConfig,
 } from '../valdevra';
+
+const CLI_COMMAND_RECIPES = [
+  { id: 'lint', label: 'Lint', cmd: 'npx valdevra lint --json' },
+  { id: 'build', label: 'Build', cmd: 'npx valdevra build --target client --minify' },
+  { id: 'preview', label: 'Preview', cmd: 'npx valdevra preview --dir dist --port 4173' },
+  { id: 'bench', label: 'Bench', cmd: 'npx valdevra bench --json' },
+  { id: 'cache', label: 'Cache', cmd: 'npx valdevra cache stats && npx valdevra cache prune' },
+  { id: 'doctor', label: 'Doctor', cmd: 'npx valdevra doctor' },
+] as const;
 
 export function CliView() {
   const [appName, setAppName] = useState('valdevra-edge-app');
@@ -35,9 +47,13 @@ export function CliView() {
 
   const [includeResourceScaffold, setIncludeResourceScaffold] = useState(true);
   const [scaffoldResource, setScaffoldResource] = useState('Deployment');
+  const [includeViewFormScaffold, setIncludeViewFormScaffold] = useState(true);
+  const [includeI18nScaffold, setIncludeI18nScaffold] = useState(false);
   const [includeAiScaffold, setIncludeAiScaffold] = useState(true);
   const [aiAgentName, setAiAgentName] = useState('ops-coordinator');
   const [deployPlatform, setDeployPlatform] = useState<DeployPlatform | 'none'>('cloudflare-workers');
+  const [activeCliRecipeId, setActiveCliRecipeId] = useState<string>('lint');
+  const [copiedCliCmd, setCopiedCliCmd] = useState(false);
 
   const resolved = defineConfig({
     appName: appName.trim() || 'valdevra-app',
@@ -56,6 +72,34 @@ export function CliView() {
           { name: 'replicas', type: 'number', min: 1, max: 32 },
           { name: 'region', type: 'enum', enumValues: ['eu-west', 'us-east', 'ap-south'] },
         ],
+      }).map((f) => ({
+        path: f.path,
+        content: f.content,
+        language: 'typescript' as const,
+      }))
+    : [];
+
+  const viewFormFiles: GeneratedProjectFile[] = includeViewFormScaffold
+    ? [
+        ...generateViewScaffold({ viewName: 'StatusBanner' }),
+        ...generateFormScaffold({
+          formName: 'WorkspaceSignup',
+          fields: [
+            { name: 'email', type: 'string', required: true },
+            { name: 'seats', type: 'number', required: true, min: 1, max: 100 },
+          ],
+        }),
+      ].map((f) => ({
+        path: f.path,
+        content: f.content,
+        language: 'typescript' as const,
+      }))
+    : [];
+
+  const i18nFiles: GeneratedProjectFile[] = includeI18nScaffold
+    ? generateI18nScaffold({
+        catalogName: 'app',
+        locales: ['en', 'es'],
       }).map((f) => ({
         path: f.path,
         content: f.content,
@@ -96,13 +140,21 @@ export function CliView() {
           language: f.language === 'json' ? 'json' : f.language === 'typescript' ? 'typescript' : 'markdown',
         }));
 
-  const files = generateProjectFiles(resolved, [...resourceFiles, ...aiScaffoldFiles, ...deployFiles]);
+  const files = generateProjectFiles(resolved, [
+    ...resourceFiles,
+    ...viewFormFiles,
+    ...i18nFiles,
+    ...aiScaffoldFiles,
+    ...deployFiles,
+  ]);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string>('valdevra.config.ts');
   const [copiedFile, setCopiedFile] = useState(false);
   const [downloadedMessage, setDownloadedMessage] = useState<string | null>(null);
 
   const activeFile = files.find((f) => f.path === selectedFilePath) ?? files[0];
+  const activeCliRecipe =
+    CLI_COMMAND_RECIPES.find((r) => r.id === activeCliRecipeId) ?? CLI_COMMAND_RECIPES[0];
 
   const handleTogglePlugin = (key: keyof ValdevraPluginConfig) => {
     setPlugins((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -124,6 +176,16 @@ export function CliView() {
       setTimeout(() => setCopiedFile(false), 1800);
     } catch {
       setCopiedFile(false);
+    }
+  };
+
+  const handleCopyCliRecipe = async () => {
+    try {
+      await navigator.clipboard.writeText(activeCliRecipe.cmd);
+      setCopiedCliCmd(true);
+      setTimeout(() => setCopiedCliCmd(false), 1800);
+    } catch {
+      setCopiedCliCmd(false);
     }
   };
 
@@ -154,7 +216,7 @@ export function CliView() {
             Zero-Config CLI &amp; Starter Exporter
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Configure full-stack runtime options and download a complete, typed Valdevra.js Pro starter archive.
+            Configure full-stack runtime options, preview generated TypeScript modules, and download a typed Valdevra.js Pro starter archive.
           </p>
         </div>
 
@@ -167,7 +229,7 @@ export function CliView() {
           <button
             type="button"
             onClick={handleDownloadZip}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-500"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             <span>Download Starter (.zip)</span>
@@ -175,7 +237,60 @@ export function CliView() {
         </div>
       </div>
 
-      <div className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12">
+      {/* CLI Command Reference Bar */}
+      <section
+        aria-label="CLI command reference"
+        className="mt-6 flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div
+          role="group"
+          aria-label="CLI workflow presets"
+          className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
+        >
+          {CLI_COMMAND_RECIPES.map((recipe) => (
+            <button
+              key={recipe.id}
+              type="button"
+              onClick={() => setActiveCliRecipeId(recipe.id)}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeCliRecipe.id === recipe.id
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              {recipe.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Terminal className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <code className="truncate font-mono text-xs text-slate-800 dark:text-slate-200">
+              {activeCliRecipe.cmd}
+            </code>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyCliRecipe()}
+            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {copiedCliCmd ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Copy CLI</span>
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+
+      <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left Config Form */}
         <section
           aria-label="Project configuration"
@@ -305,6 +420,27 @@ export function CliView() {
             )}
           </div>
 
+          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <span>Include Native View &amp; Form Scaffold</span>
+              <input
+                type="checkbox"
+                checked={includeViewFormScaffold}
+                onChange={(e) => setIncludeViewFormScaffold(e.target.checked)}
+                className="h-4 w-4 accent-blue-700"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <span>Include i18n Locale Catalog (en / es)</span>
+              <input
+                type="checkbox"
+                checked={includeI18nScaffold}
+                onChange={(e) => setIncludeI18nScaffold(e.target.checked)}
+                className="h-4 w-4 accent-blue-700"
+              />
+            </label>
+          </div>
+
           <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
             <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
               <span>Include AI Agent &amp; Eval Scaffold</span>
@@ -357,7 +493,7 @@ export function CliView() {
           className="grid grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white md:grid-cols-12 lg:col-span-8 dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="border-b border-slate-200 p-4 md:col-span-5 md:border-r md:border-b-0 dark:border-slate-800">
-            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            <p className="text-xs font-semibold text-slate-500 tabular-nums dark:text-slate-400">
               Generated Files ({files.length})
             </p>
             <ul className="mt-3 space-y-1">
@@ -389,7 +525,7 @@ export function CliView() {
               <button
                 type="button"
                 onClick={() => void handleCopyActiveFile()}
-                className="inline-flex items-center gap-1.5 rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
               >
                 {copiedFile ? (
                   <>

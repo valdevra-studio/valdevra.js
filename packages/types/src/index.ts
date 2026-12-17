@@ -346,3 +346,123 @@ export type {
   ExecuteToolCallInput,
   ExecuteToolCallResult,
 } from '../../../src/valdevra/ai/index.ts';
+
+export type {
+  SignalOptions,
+  SignalSnapshot,
+  Signal,
+  ComputedSignal,
+  ReactiveTraceEvent,
+  WatchSource,
+  AsyncResourceStatus,
+  AsyncResourceOptions,
+  AsyncResource,
+} from '../../../src/valdevra/signals.ts';
+
+export type {
+  ValidationIssue,
+  SafeParseResult,
+  JsonSchemaNode,
+  Schema,
+  Infer,
+} from '../../../src/valdevra/validator.ts';
+
+export type {
+  StorageAdapter,
+  StoreOptions,
+  QueryStats,
+  StateScopeType,
+  ScopedStateChangeEvent,
+  TagCacheSetOptions,
+  TagCacheGetResult,
+  TagCacheStats,
+} from '../../../src/valdevra/store.ts';
+
+export type {
+  RuntimeTarget,
+  RoutingMode,
+  ValdevraPluginConfig,
+  ValdevraBuildConfig,
+  ValdevraUserConfig,
+  ResolvedValdevraConfig,
+  GeneratedProjectFile,
+} from '../../../src/valdevra/config.ts';
+
+export type {
+  LogLevel,
+  StructuredLogEntry,
+  LoggerOptions,
+} from '../../../src/valdevra/env.ts';
+
+export type {
+  EventListenerFn,
+  EventBusTrace,
+  JobStatus,
+  JobRecord,
+  JobQueueOptions,
+  ScheduledTaskInfo,
+} from '../../../src/valdevra/jobs.ts';
+
+export type {
+  ChannelMember,
+  ChannelEventRecord,
+  InboundWsMessage,
+  OutboundWsMessage,
+  ConnectionStatus,
+  ChannelClientOptions,
+} from '../../../src/valdevra/realtime.ts';
+
+export type {
+  ScopeMode,
+  ScopeCssOptions,
+  CssDiagnostic,
+  ScopedCssResult,
+  CssModuleResult,
+  CriticalCssResult,
+  StyleLayerKind,
+  OrderedStyleLayer,
+  AssetPreloadAs,
+  AssetInputEntry,
+  AssetManifestEntry,
+  AssetManifest,
+} from '../../../src/valdevra/styles.ts';
+
+export type {
+  TextDirection,
+  LocaleRoutingStrategy,
+  PluralTranslationMap,
+  TranslationLeaf,
+  TranslationMessages,
+  TranslationCatalogs,
+  MissingTranslationEvent,
+  CreateI18nOptions,
+  I18nCatalogDiagnostic,
+  I18nInstance,
+} from '../../../src/valdevra/i18n.ts';
+
+export type {
+  SeoAlternateLink,
+  SeoOpenGraphMeta,
+  SeoTwitterMeta,
+  SeoPageMetadata,
+  SitemapEntry,
+  RobotsRuleGroup,
+  RobotsTxtOptions,
+  DiagnosticIssue,
+  SeoAuditReport,
+  A11yAuditReport,
+} from '../../../src/valdevra/seoA11y.ts';
+
+export type {
+  CspDirectives,
+  SafePathResolution,
+  OutboundUrlPolicy,
+  OutboundUrlValidationResult,
+  SafeFetchOptions,
+  UploadValidationInput,
+  UploadValidationResult,
+  SecurityConfigAuditInput,
+  SecurityAuditIssue,
+  SecurityAuditReport,
+} from '../../../src/valdevra/security.ts';
+

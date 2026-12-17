@@ -622,6 +622,43 @@ export function createMigrationRunner<TContext = unknown>(
     return rolledBack;
   }
 
+  async function rollbackOn(
+    driver: DatabaseDriverAdapter,
+    steps = 1,
+    tableName = '_valdevra_migrations'
+  ): Promise<AppliedMigrationRecord[]> {
+    const safeTable = assertSafeIdentifier(tableName, 'migration table');
+    const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
+    const existingRes = await driver.query<{ version: number; name: string; applied_at: string }>(
+      `SELECT version, name, applied_at FROM ${safeTable} ORDER BY version DESC`
+    );
+    const toRevertRows = existingRes.rows.slice(0, Math.max(0, steps));
+    const rolledBack: AppliedMigrationRecord[] = [];
+    for (const row of toRevertRows) {
+      const versionNum = Number(row.version);
+      const mig = ordered.find((m) => m.version === versionNum);
+      if (!mig) {
+        throw new Error(`Cannot roll back migration version ${versionNum} (${row.name}): definition missing.`);
+      }
+      const start = performance.now();
+      await driver.transaction(async (tx) => {
+        if (mig.sqlDown.trim()) {
+          await tx.execute(mig.sqlDown);
+        }
+        const delStmt = compileDeleteSql(safeTable, 'version', String(versionNum), d);
+        await tx.execute(delStmt.sql, [versionNum]);
+      });
+      applied.delete(versionNum);
+      rolledBack.push({
+        version: versionNum,
+        name: row.name,
+        appliedAt: row.applied_at,
+        durationMs: Number((performance.now() - start).toFixed(3)),
+      });
+    }
+    return rolledBack;
+  }
+
   function status() {
     return ordered.map((m) => {
       const rec = applied.get(m.version);
@@ -640,6 +677,7 @@ export function createMigrationRunner<TContext = unknown>(
     migrateUp,
     migrateUpOn,
     rollback,
+    rollbackOn,
     status,
   };
 }

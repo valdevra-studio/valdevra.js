@@ -31,9 +31,14 @@
 - **Runtime Detection**: `detectRuntimeEnvironment()` detects `'node' | 'deno' | 'bun' | 'edge-worker' | 'browser'` without importing platform globals.
 - **Config & Env**: `defineConfig()` normalizes defaults; `defineEnv()` parses environment variables with typed coercion and explicit `ValdevraEnvError` diagnostics.
 
-## 5. Reactivity, State, Validation & Telemetry
+## 5. Reactivity, State, Validation, Telemetry & Bounded Caching
 
-- **Signals (`signals.ts`)**: `signal()`, `computed()`, `effect()`, `batch()`, and `untrack()`.
-- **Store & SWR (`store.ts`)**: Action stores with undo/redo time-travel and stale-while-revalidate query caching.
+- **Signals & Proxy Reactivity (`signals.ts`)**: `signal()`, `computed()`, `effect()`, `batch()`, `untrack()`, `reactive()`, `watch()`, `nextTick()`, `createAsyncResource()`, and `onReactiveTrace()`.
+- **Store, SWR & Bounded Tag LRU (`store.ts`)**: Action stores with undo/redo time-travel, stale-while-revalidate query caching, and epoch-fenced LRU `createTagCache()` (`getOrSet()`, `invalidateTag()`, `invalidateNamespace()`).
 - **Validator (`validator.ts`)**: Fluent schemas (`v.string`, `v.number`, `v.boolean`, `v.date`, `v.enum`, `v.array`, `v.object` with `.pick`/`.omit`/`.extend`/`.refine`, and `v.coerce.*`), JSON Schema emission, and native `~standard` v1 compliance.
 - **Telemetry (`telemetry.ts`)**: W3C `traceparent` parser (`createTracer`), bounded latency histograms + Prometheus export (`createMetricsRegistry`), `ValdevraHttpError`, and `errorBoundary`.
+
+## 6. Modular Subpaths (`@valdevra/core/*` — 16 Entrypoints)
+
+All subpaths build with shared ESM chunks (`splitting: true`) so multiple subpath imports share one reactive graph and DI runtime without duplication:
+`.`, `./adapters`, `./signals`, `./validator`, `./di`, `./runtime`, `./store`, `./telemetry`, `./governance`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`.

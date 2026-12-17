@@ -370,7 +370,54 @@ export function createMcpServer(config: McpServerConfig): McpServer {
 
           try {
             const validatedInput = await tool.validateInput(rawArgs);
-            const rawResult = await tool.run(validatedInput, toolCtx);
+            const runPromise = Promise.resolve(tool.run(validatedInput, toolCtx));
+            const rawResult = await (async () => {
+              const timeoutMs = tool.timeoutMs;
+              if (invocation.signal.aborted) {
+                throw new ValdevraAiError('CANCELLED', `MCP tool "${name}" cancelled before execution`);
+              }
+              if (timeoutMs === undefined || timeoutMs <= 0) {
+                return runPromise;
+              }
+              return await new Promise<unknown>((resolve, reject) => {
+                let settled = false;
+                const onAbort = () => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  reject(new ValdevraAiError('CANCELLED', `MCP tool "${name}" execution cancelled`));
+                };
+                const timer = setTimeout(() => {
+                  if (settled) return;
+                  settled = true;
+                  invocation.signal.removeEventListener('abort', onAbort);
+                  reject(
+                    new ValdevraAiError(
+                      'TIMEOUT',
+                      `MCP tool "${name}" timed out after ${timeoutMs}ms`,
+                      { retryable: true }
+                    )
+                  );
+                }, timeoutMs);
+                invocation.signal.addEventListener('abort', onAbort, { once: true });
+                runPromise.then(
+                  (res) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    invocation.signal.removeEventListener('abort', onAbort);
+                    resolve(res);
+                  },
+                  (err) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    invocation.signal.removeEventListener('abort', onAbort);
+                    reject(err);
+                  }
+                );
+              });
+            })();
             const validatedResult = await tool.validateOutput(rawResult);
             const formatted = serializeToolOutputToMcpParts(validatedResult);
             return makeRpcSuccess(id, {

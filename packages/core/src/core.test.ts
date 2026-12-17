@@ -1469,6 +1469,85 @@ test('@valdevra/core Phase 17B: Tag LRU Cache, Reactive Proxy, watch(), nextTick
   resource.dispose();
 });
 
+test('@valdevra/core Modular Subpaths: granular tree-shakeable entrypoints share reactive graph cleanly', async () => {
+  const sigMod = await import('./signals.ts');
+  const valMod = await import('./validator.ts');
+  const diMod = await import('./di.ts');
+  const viewMod = await import('./view.ts');
+  const formMod = await import('./form.ts');
+  const compMod = await import('./compiler.ts');
+  const stylesMod = await import('./styles.ts');
+  const i18nMod = await import('./i18n.ts');
+  const seoMod = await import('./seo.ts');
+  const secMod = await import('./security.ts');
+  const storeMod = await import('./store.ts');
+  const telMod = await import('./telemetry.ts');
+  const govMod = await import('./governance.ts');
+  const rtMod = await import('./runtime.ts');
+
+  // Shared reactive signal created via ./signals must drive ./view and ./form reactivity
+  const count = sigMod.signal(2);
+  const Card = viewMod.defineComponent(() => viewMod.h('span', null, () => `Sub:${count.get()}`));
+  assert.equal(viewMod.renderViewToString(viewMod.h(Card, null)).html, '<span>Sub:2</span>');
+  count.set(9);
+  assert.equal(viewMod.renderViewToString(viewMod.h(Card, null)).html, '<span>Sub:9</span>');
+
+  const form = formMod.createForm({
+    id: 'sub-form',
+    schema: valMod.v.object({ title: valMod.v.string().min(2) }),
+    initialValues: { title: 'ok' },
+  });
+  assert.equal((await form.validateAll()).valid, true);
+  form.destroy();
+
+  const tok = diMod.createToken<string>('SubToken');
+  assert.equal(diMod.createContainer().registerValue(tok, 'ready').resolve(tok), 'ready');
+  assert.equal(typeof compMod.compileValdevraSource, 'function');
+  assert.equal(typeof stylesMod.scopeCss, 'function');
+  assert.equal(typeof i18nMod.createI18n, 'function');
+  assert.equal(typeof seoMod.auditSeoMetadata, 'function');
+  assert.equal(typeof secMod.auditSecurityConfig, 'function');
+  assert.equal(typeof storeMod.createTagCache, 'function');
+  assert.equal(typeof telMod.createTracer, 'function');
+  assert.equal(typeof govMod.createAuditLog, 'function');
+  assert.equal(typeof rtMod.createValdevraApp, 'function');
+});
+
+test('@valdevra/core view stream parity: renderViewToStream supports trustedHtml and sanitizedHtml', async () => {
+  const Card = defineComponent<{ safe: string; raw: string }>((props) =>
+    h(
+      'article',
+      { className: 'stream-card' },
+      h('div', { className: 'trusted', trustedHtml: props.safe }),
+      h('div', { className: 'cleaned', sanitizedHtml: props.raw })
+    )
+  );
+
+  const stream = renderViewToStream(
+    h(Card, {
+      safe: '<strong>Trusted</strong>',
+      raw: '<p>Clean</p><script>evil()</script><a href="javascript:alert(1)" onclick="hack()">link</a>',
+    })
+  );
+
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let html = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    html += decoder.decode(value, { stream: true });
+  }
+
+  assert.match(html, /<div class="trusted"><strong>Trusted<\/strong><\/div>/);
+  assert.match(html, /<div class="cleaned"><p>Clean<\/p>/);
+  assert.equal(html.includes('<script>'), false);
+  assert.equal(html.includes('onclick='), false);
+  assert.equal(html.includes('javascript:'), false);
+});
+
+
+
 
 
 

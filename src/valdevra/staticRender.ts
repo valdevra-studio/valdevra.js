@@ -395,6 +395,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
   const getNow = options.now ?? (() => Date.now());
   const cache = new Map<string, StaticPageArtifact>();
   const inflight = new Map<string, Promise<StaticPageArtifact | null>>();
+  const invalidationEpoch = new Map<string, number>();
   const pendingRevalidations = new Set<Promise<void>>();
 
   if (options.initialArtifacts) {
@@ -435,7 +436,9 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       return existingFlight;
     }
 
-    const task = (async () => {
+    const startEpoch = invalidationEpoch.get(pathname) ?? 0;
+    let task!: Promise<StaticPageArtifact | null>;
+    task = (async () => {
       try {
         const artifact = await renderStaticArtifact(
           matched.route,
@@ -446,13 +449,15 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
           getNow()
         );
         const mode = artifact.mode;
-        if (mode !== 'ssr') {
+        if (mode !== 'ssr' && (invalidationEpoch.get(pathname) ?? 0) === startEpoch) {
           cache.set(pathname, artifact);
+          revalidationsCompleted += 1;
         }
-        revalidationsCompleted += 1;
         return artifact;
       } finally {
-        inflight.delete(pathname);
+        if (inflight.get(pathname) === task) {
+          inflight.delete(pathname);
+        }
       }
     })();
 
@@ -705,6 +710,11 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     };
   }
 
+  function bumpInvalidationEpoch(pathname: string): void {
+    invalidationEpoch.set(pathname, (invalidationEpoch.get(pathname) ?? 0) + 1);
+    inflight.delete(pathname);
+  }
+
   async function revalidatePath(
     rawPath: string,
     opts: { immediate?: boolean } = {}
@@ -712,6 +722,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     const { pathname } = normalizeRoutePath(rawPath);
     const existed = cache.get(pathname);
     cache.delete(pathname);
+    bumpInvalidationEpoch(pathname);
     onDemandInvalidations += 1;
 
     if (opts.immediate) {
@@ -736,6 +747,17 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     }
     for (const item of targetPaths) {
       cache.delete(item.path);
+      bumpInvalidationEpoch(item.path);
+    }
+    // Also fence any matching tag-route that is currently in-flight before being cached
+    for (const [inFlightPath] of inflight.entries()) {
+      if (targetPaths.some((t) => t.path === inFlightPath)) continue;
+      const matched = findMatchingRoute(inFlightPath);
+      if (!matched) continue;
+      const routeTags = Array.isArray(matched.route.tags) ? matched.route.tags : [];
+      if (routeTags.includes(tag)) {
+        bumpInvalidationEpoch(inFlightPath);
+      }
     }
     onDemandInvalidations += targetPaths.length;
 

@@ -398,3 +398,183 @@ test('@valdevra/ai-protocols: A2A Server, Card Discovery, SSE Streaming, HITL in
   const pausedRes = await treasuryHost.run({ userId: 'u_fin', message: 'Transfer $500' });
   assert.equal(pausedRes.events.some((e) => e.kind === 'approval_required'), true);
 });
+
+test('@valdevra/ai-protocols: MCP server enforces tool.timeoutMs during tools/call', async () => {
+  const hungTool = defineTool({
+    name: 'slow_probe',
+    description: 'Simulates a stalled external operation',
+    parameters: v.object({}),
+    timeoutMs: 25,
+    execute: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return { ok: true };
+    },
+  });
+
+  const mcp = createMcpServer({
+    name: 'timeout-mcp',
+    tools: [hungTool],
+  });
+
+  const rpcRes = await mcp.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'timeout-1',
+    method: 'tools/call',
+    params: { name: 'slow_probe', arguments: {} },
+  });
+
+  assert.ok(rpcRes && !rpcRes.error);
+  const result = rpcRes.result as { isError?: boolean; content: Array<{ text?: string }> };
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /timed out after 25ms/i);
+});
+
+test('@valdevra/ai-protocols: A2A SSE cancel aborts stream, redacts internal errors, and guards terminal cancel', async () => {
+  let toolAborted = false;
+  let markToolStarted!: () => void;
+  const toolStartedPromise = new Promise<void>((resolve) => {
+    markToolStarted = resolve;
+  });
+  const slowTool = defineTool({
+    name: 'slow_research',
+    description: 'Slow streamable operation',
+    parameters: v.object({}),
+    execute: async (_args, ctx) => {
+      markToolStarted();
+      if (ctx.signal?.aborted) {
+        toolAborted = true;
+        return { done: false };
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 400);
+        ctx.signal?.addEventListener(
+          'abort',
+          () => {
+            toolAborted = true;
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+      return { done: !toolAborted };
+    },
+  });
+
+  const fastAgent = createLlmAgent({
+    name: 'fast_worker',
+    model: createMockModel({ responses: ['Completed answer'] }),
+  });
+  const fastRunner = createRunner({ appName: 'fast-a2a', agent: fastAgent });
+  const fastA2a = createA2aServer({ runner: fastRunner });
+  const fastFetch = fastA2a.createFetchHandler({ exposeErrors: false });
+
+  // 1. Terminal tasks/cancel guard (-32002)
+  const completedRes = await fastA2a.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'send-1',
+    method: 'message/send',
+    params: {
+      message: { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'hi' }] },
+    },
+  });
+  const completedTask = completedRes.result as { id: string; status: { state: string } };
+  assert.equal(completedTask.status.state, 'completed');
+
+  const cancelTerminal = await fastA2a.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'cancel-1',
+    method: 'tasks/cancel',
+    params: { id: completedTask.id },
+  });
+  assert.equal(cancelTerminal.error?.code, -32002);
+
+  // 2. Invalid message/stream payload emits -32602; internal stream errors redact raw message when !exposeErrors
+  const invalidSse = await fastFetch(
+    new Request('https://a2a.example.com/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'bad-stream',
+        method: 'message/stream',
+        params: {},
+      }),
+    })
+  );
+  const badChunkText = await invalidSse.text();
+  assert.match(badChunkText, /-32602/);
+
+  const crashA2a = createA2aServer({
+    name: 'crash_worker',
+    runner: {
+      agent: fastAgent,
+      async *runAsync() {
+        throw new Error('SECRET_DB_CONN_STRING');
+      },
+    },
+  });
+  const crashFetch = crashA2a.createFetchHandler({ exposeErrors: false });
+  const crashSse = await crashFetch(
+    new Request('https://a2a.example.com/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'crash-stream',
+        method: 'message/stream',
+        params: {
+          message: { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'hi' }] },
+        },
+      }),
+    })
+  );
+  const crashText = await crashSse.text();
+  assert.equal(crashText.includes('SECRET_DB_CONN_STRING'), false);
+  assert.match(crashText, /Internal A2A server error/);
+
+  // 3. SSE peer stream.cancel() aborts active agent execution
+  const slowAgent = createLlmAgent({
+    name: 'slow_worker',
+    model: createMockModel({
+      responses: [
+        {
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },
+          message: {
+            role: 'assistant',
+            parts: [{ type: 'toolCall', callId: 'c1', name: 'slow_research', args: {} }],
+          },
+        },
+        'Never reached',
+      ],
+    }),
+    tools: [slowTool],
+  });
+  const slowA2a = createA2aServer({ runner: createRunner({ appName: 'slow-a2a', agent: slowAgent }) });
+  const slowFetch = slowA2a.createFetchHandler();
+
+  const sseRes = await slowFetch(
+    new Request('https://a2a.example.com/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'stream-cancel-1',
+        method: 'message/stream',
+        params: {
+          taskId: 'task-cancel-sse-1',
+          message: { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'run slow' }] },
+        },
+      }),
+    })
+  );
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body!.getReader();
+  await reader.read(); // read initial working frame
+  await toolStartedPromise;
+  await reader.cancel('client-disconnected');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(toolAborted, true);
+  assert.equal(slowA2a.getTask('task-cancel-sse-1')?.status.state, 'canceled');
+});

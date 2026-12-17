@@ -513,8 +513,11 @@ test('Config, Project Scaffolder, ZIP Archive, and Live Benchmarks', async () =>
   assert.equal(zip[3], 0x04);
 
   const bench = await runValdevraBenchmarks();
-  assert.equal(bench.length, 5);
+  assert.equal(bench.length, 10);
   assert.ok(bench.every((b) => b.opsPerSec > 0));
+  for (const id of ['view-ssr', 'compiler-transform', 'compiler-cache', 'tag-cache-lru', 'isr-engine-hit']) {
+    assert.ok(bench.some((b) => b.id === id), `Missing benchmark suite ${id}`);
+  }
 });
 
 test('Pro Completeness: union/record/unknown schemas, redirect cycle guard, SSR param matching, mountEndpoints, defineEnv, and logger', async () => {
@@ -662,7 +665,7 @@ test('Pro Completeness: union/record/unknown schemas, redirect cycle guard, SSR 
 
 test('Sandbox: all Studio presets execute cleanly against @valdevra/core', async () => {
   const { executeValdevraSnippet, STUDIO_PRESETS } = await import('./sandbox.ts');
-  assert.equal(STUDIO_PRESETS.length, 10);
+  assert.equal(STUDIO_PRESETS.length, 12);
   for (const preset of STUDIO_PRESETS) {
     const res = await executeValdevraSnippet(preset.code);
     assert.equal(res.ok, true, `Preset ${preset.id} failed: ${res.error}`);
@@ -844,7 +847,7 @@ test('Background Job Queue, Cron Scheduler, Typed Event Bus & Universal Pro Audi
 
   const audit = await runUniversalCoreAudit('node');
   assert.equal(audit.failed, 0);
-  assert.equal(audit.passed, 12);
+  assert.equal(audit.passed, 15);
 });
 
 test('VWF Runtime Engine: topological module init, plugin requirements, hooks & cycle guard', async () => {

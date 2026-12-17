@@ -110,7 +110,7 @@ const CAPABILITIES: Array<{
     moduleId: 'audit',
     title: 'Live Full-Stack Pro Audit Suite',
     summary: 'End-to-end runtime verification across Node.js, Edge Workers, and Browser.',
-    detail: 'Executes 25 live core assertions, server telemetry checks, and WebSocket handshake diagnostics on demand.',
+    detail: 'Executes 15 live universal core checks plus server telemetry, DI graph, and WebSocket diagnostics on demand.',
     span: 'lg:col-span-1',
   },
   {
@@ -435,7 +435,7 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
             >
               <div>
                 <p className="font-mono text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {cap.num}. {cap.moduleId.toUpperCase()}
+                  {cap.num}. {cap.moduleId}
                 </p>
                 <h3 className="mt-3 font-display text-xl font-semibold text-slate-900 group-hover:text-blue-700 dark:text-slate-50 dark:group-hover:text-blue-400">
                   {cap.title}
@@ -448,7 +448,13 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
                 </p>
               </div>
               <div className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
-                <span>Open interactive sandbox</span>
+                <span>
+                  {cap.targetSection === 'studio'
+                    ? 'Open Pro Studio'
+                    : cap.targetSection === 'cli'
+                      ? 'Open CLI & Export'
+                      : 'Open interactive sandbox'}
+                </span>
                 <ArrowRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden="true" />
               </div>
             </button>

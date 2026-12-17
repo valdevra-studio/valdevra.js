@@ -40,12 +40,35 @@ const AI_CORE_FILES = new Set([
   'ai/index.ts',
 ]);
 
+const SERVER_FILES = new Set([
+  'router.ts',
+  'middleware.ts',
+  'edgeHttp.ts',
+  'jobs.ts',
+  'repository.ts',
+  'auth.ts',
+  'ssr.ts',
+  'streaming.ts',
+  'openapi.ts',
+  'codegen.ts',
+  'analyzer.ts',
+  'realtime.ts',
+  'workflow.ts',
+  'artifacts.ts',
+  'cloudArtifacts.ts',
+  'tenancy.ts',
+  'deployers.ts',
+  'graphql.ts',
+  'rsc.ts',
+  'staticRender.ts',
+]);
+
 function cleanDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
 }
 
-function externalizePkgPlugin(options = { core: true, aiCore: false }) {
+function externalizePkgPlugin(options = { core: true, aiCore: false, server: false }) {
   return {
     name: 'valdevra-externalize-packages',
     setup(build) {
@@ -55,6 +78,9 @@ function externalizePkgPlugin(options = { core: true, aiCore: false }) {
         const withTs = rel.endsWith('.ts') ? rel : `${rel}.ts`;
         if (options.core && (CORE_FILES.has(rel) || CORE_FILES.has(withTs))) {
           return { path: '@valdevra/core', external: true };
+        }
+        if (options.server && (SERVER_FILES.has(rel) || SERVER_FILES.has(withTs))) {
+          return { path: '@valdevra/server', external: true };
         }
         if (options.aiCore && (AI_CORE_FILES.has(rel) || AI_CORE_FILES.has(withTs))) {
           return { path: '@valdevra/ai-core', external: true };
@@ -66,10 +92,10 @@ function externalizePkgPlugin(options = { core: true, aiCore: false }) {
 }
 
 function coreExternalPlugin() {
-  return externalizePkgPlugin({ core: true, aiCore: false });
+  return externalizePkgPlugin({ core: true, aiCore: false, server: false });
 }
 
-function rewriteDtsImports(content, srcDtsFilePath, options = { core: false, aiCore: false }) {
+function rewriteDtsImports(content, srcDtsFilePath, options = { core: false, aiCore: false, server: false }) {
   const valdevraDtsRoot = path.join(tmpDtsDir, 'src', 'valdevra');
   return content.replace(
     /(from\s+['"]|import\s*\(\s*['"])(\.\.?\/[^'"]+?)\.(?:ts|tsx|js)(['"])/g,
@@ -79,6 +105,9 @@ function rewriteDtsImports(content, srcDtsFilePath, options = { core: false, aiC
       const withTs = `${rel}.ts`;
       if (options.core && CORE_FILES.has(withTs)) {
         return `${prefix}@valdevra/core${quote}`;
+      }
+      if (options.server && SERVER_FILES.has(withTs)) {
+        return `${prefix}@valdevra/server${quote}`;
       }
       if (options.aiCore && AI_CORE_FILES.has(withTs)) {
         return `${prefix}@valdevra/ai-core${quote}`;
@@ -142,24 +171,34 @@ async function main() {
     fs.writeFileSync(path.join(distDir, 'index.js'), 'export {};\n', 'utf8');
   }
 
-  // 2. @valdevra/core (zero external runtime deps, browser/edge/node portable)
+  // 2. @valdevra/core (zero external runtime deps, browser/edge/node portable, granular subpaths)
   {
     const distDir = path.join(packagesDir, 'core', 'dist');
+    const coreSubpaths = [
+      'index',
+      'adapters',
+      'signals',
+      'validator',
+      'di',
+      'runtime',
+      'store',
+      'telemetry',
+      'governance',
+      'view',
+      'form',
+      'compiler',
+      'styles',
+      'i18n',
+      'seo',
+      'security',
+    ];
     await esbuild.build({
-      entryPoints: [path.join(packagesDir, 'core', 'src', 'index.ts')],
-      outfile: path.join(distDir, 'index.js'),
+      entryPoints: coreSubpaths.map((sub) => path.join(packagesDir, 'core', 'src', `${sub}.ts`)),
+      outdir: distDir,
+      outbase: path.join(packagesDir, 'core', 'src'),
       bundle: true,
-      format: 'esm',
-      platform: 'neutral',
-      mainFields: ['module', 'main'],
-      target: 'es2022',
-      sourcemap: true,
-      logLevel: 'silent',
-    });
-    await esbuild.build({
-      entryPoints: [path.join(packagesDir, 'core', 'src', 'adapters.ts')],
-      outfile: path.join(distDir, 'adapters.js'),
-      bundle: true,
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
       format: 'esm',
       platform: 'neutral',
       mainFields: ['module', 'main'],
@@ -174,8 +213,9 @@ async function main() {
       false,
       (p) => !p.endsWith('react.d.ts') && !p.endsWith('rscClient.d.ts') && !p.endsWith('cli.d.ts') && !p.endsWith('audit.d.ts') && !p.includes(`${path.sep}ai${path.sep}`)
     );
-    fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/core/src/index.js';\n", 'utf8');
-    fs.writeFileSync(path.join(distDir, 'adapters.d.ts'), "export * from './packages/core/src/adapters.js';\n", 'utf8');
+    for (const sub of coreSubpaths) {
+      fs.writeFileSync(path.join(distDir, `${sub}.d.ts`), `export * from './packages/core/src/${sub}.js';\n`, 'utf8');
+    }
   }
 
   // 3. @valdevra/react (root '.' browser-safe; './server' isolates react-dom/server)
@@ -258,40 +298,36 @@ async function main() {
     fs.writeFileSync(path.join(distDir, 'adapters.d.ts'), "export * from './packages/server/src/adapters.js';\n", 'utf8');
   }
 
-  // 5. @valdevra/cli
+  // 5. @valdevra/cli (externalizes @valdevra/core & @valdevra/server, splits shared bin/index)
   {
     const distDir = path.join(packagesDir, 'cli', 'dist');
+    const cliPlugins = [externalizePkgPlugin({ core: true, server: true, aiCore: false })];
     await esbuild.build({
-      entryPoints: [path.join(packagesDir, 'cli', 'src', 'index.ts')],
-      outfile: path.join(distDir, 'index.js'),
+      entryPoints: [
+        path.join(packagesDir, 'cli', 'src', 'index.ts'),
+        path.join(packagesDir, 'cli', 'src', 'bin.ts'),
+      ],
+      outdir: distDir,
+      outbase: path.join(packagesDir, 'cli', 'src'),
       bundle: true,
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
       format: 'esm',
       platform: 'node',
       target: 'node20',
       sourcemap: true,
-      external: ['@valdevra/core', 'node:*'],
-      plugins: [coreExternalPlugin()],
-      logLevel: 'silent',
-    });
-    await esbuild.build({
-      entryPoints: [path.join(packagesDir, 'cli', 'src', 'bin.ts')],
-      outfile: path.join(distDir, 'bin.js'),
-      bundle: true,
-      format: 'esm',
-      platform: 'node',
-      target: 'node20',
-      sourcemap: true,
-      external: ['@valdevra/core', 'node:*'],
-      plugins: [coreExternalPlugin()],
+      external: ['@valdevra/core', '@valdevra/server', 'node:*'],
+      plugins: cliPlugins,
       logLevel: 'silent',
     });
     fs.chmodSync(path.join(distDir, 'bin.js'), 0o755);
-    copyDtsTree(path.join(tmpDtsDir, 'packages', 'cli', 'src'), path.join(distDir, 'packages', 'cli', 'src'), true);
+    const cliDtsOpts = { core: true, server: true, aiCore: false };
+    copyDtsTree(path.join(tmpDtsDir, 'packages', 'cli', 'src'), path.join(distDir, 'packages', 'cli', 'src'), cliDtsOpts);
     copyDtsTree(
       dtsValdevraSrc,
       path.join(distDir, 'src', 'valdevra'),
-      true,
-      (p) => p.endsWith('cli.d.ts')
+      cliDtsOpts,
+      (p) => p.endsWith('cli.d.ts') || p.endsWith('audit.d.ts') || p.endsWith('benchmarks.d.ts')
     );
     fs.writeFileSync(path.join(distDir, 'index.d.ts'), "export * from './packages/cli/src/index.js';\n", 'utf8');
   }

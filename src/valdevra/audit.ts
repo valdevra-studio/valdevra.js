@@ -13,9 +13,9 @@ import { createEventBus, createJobQueue, createScheduler, matchesCronExpression 
 import { cors, createPipeline } from './middleware.ts';
 import { generateOpenApiSpec, generateTypeScriptClient } from './openapi.ts';
 import { createRouter } from './router.ts';
-import { batch, computed, signal } from './signals.ts';
+import { signal, batch, computed, reactive, watch } from './signals.ts';
 import { defineEndpoint, definePage, escapeHtml } from './ssr.ts';
-import { createQueryClient, createStore } from './store.ts';
+import { createQueryClient, createStore, createTagCache } from './store.ts';
 import { v } from './validator.ts';
 import { createValdevraApp, defineExtensionPoint, definePlugin, satisfiesSemver, VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
 import { createMigrationRunner, createRepository, defineTable, ValdevraRepositoryError } from './repository.ts';
@@ -35,6 +35,13 @@ import {
 } from './auth.ts';
 import { buildPreloadLinks, defineIsland, renderStreamingSsr } from './streaming.ts';
 import { generatePluginScaffold, generateResourceScaffold } from './codegen.ts';
+import { defineComponent, h, renderViewToStream, renderViewToString } from './view.ts';
+import { createForm } from './form.ts';
+import { compileValdevraSource } from './compiler.ts';
+import { scopeCss } from './styles.ts';
+import { createI18n } from './i18n.ts';
+import { auditAccessibilityHtml, auditSeoMetadata } from './seoA11y.ts';
+import { resolveSafePath, validateOutboundUrl, ValdevraSecurityError } from './security.ts';
 
 export interface AuditCheckResult {
   id: string;
@@ -708,6 +715,160 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           throw new Error('Expected 4 resource scaffold files and 3 plugin scaffold files');
         }
         return 'HS256 JWT, RBAC, fail-closed auth, Streaming SSR, Pro SDK (provides/topo-plugins/DI graph/health/scope) & codegen passed';
+      }
+    )
+  );
+
+  checks.push(
+    await runAuditCheck(
+      {
+        id: 'native-view-forms-compiler',
+        category: 'core',
+        target: runtime,
+        name: 'Native View Streaming, Forms & Standalone Compiler',
+      },
+      async () => {
+        const Badge = defineComponent<{ label: string; raw: string }>((props) =>
+          h('div', { className: 'badge', sanitizedHtml: props.raw }, props.label)
+        );
+        const ssrOut = renderViewToString(
+          h(Badge, { label: 'Safe', raw: '<b>Bold</b><script>alert(1)</script>' })
+        );
+        if (!ssrOut.html.includes('<b>Bold</b>') || ssrOut.html.includes('<script>')) {
+          throw new Error('renderViewToString sanitizedHtml failed to strip script tag');
+        }
+        const stream = renderViewToStream(
+          h(Badge, { label: 'Streamed', raw: '<em>Ok</em><img src=x onerror=alert(1)>' })
+        );
+        const reader = stream.getReader();
+        const decoder = new TextDecoder();
+        let streamedHtml = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          streamedHtml += decoder.decode(value, { stream: true });
+        }
+        if (!streamedHtml.includes('<em>Ok</em>') || streamedHtml.includes('onerror')) {
+          throw new Error('renderViewToStream sanitizedHtml parity check failed');
+        }
+
+        const form = createForm({
+          id: 'audit-form',
+          schema: v.object({ email: v.string().email() }),
+          initialValues: { email: 'bad' },
+        });
+        const invalidRes = await form.validateAll();
+        if (invalidRes.valid) throw new Error('Form schema validation accepted invalid email');
+        form.setValue('email', 'team@valdevra.dev');
+        const validRes = await form.validateAll();
+        form.destroy();
+        if (!validRes.valid) throw new Error('Form schema validation rejected valid email');
+
+        const compiled = compileValdevraSource({
+          file: 'audit-card.vwf.ts',
+          target: 'client',
+          sourceMaps: true,
+          source: `'use client';\nconst tpl = <vwf-template><section className="card">Hi</section></vwf-template>;\nexport default tpl;`,
+        });
+        if (!compiled.code.includes('h(') || !compiled.sourceMap || !compiled.analysis.hasTemplateTags) {
+          throw new Error('Standalone compiler <vwf-template> lowering or SourceMap v3 failed');
+        }
+        return 'defineComponent + stream sanitizedHtml, createForm validation & <vwf-template> SourceMap v3 passed';
+      }
+    )
+  );
+
+  checks.push(
+    await runAuditCheck(
+      {
+        id: 'styles-i18n-seo-a11y',
+        category: 'core',
+        target: runtime,
+        name: 'Scoped CSS, RTL i18n, SEO & WCAG A11y Audits',
+      },
+      () => {
+        const scoped = scopeCss('.card { color: #1d4ed8; }', 'audit-card');
+        if (!scoped.scopeId || !scoped.css.includes(scoped.scopeSelector)) {
+          throw new Error('scopeCss deterministic selector rewrite failed');
+        }
+        const i18n = createI18n({
+          defaultLocale: 'en',
+          initialLocale: 'ar',
+          messages: {
+            en: { items: { one: '{{count}} item', other: '{{count}} items' } },
+            ar: { items: { one: 'عنصر {{count}}', other: '{{count}} عناصر' } },
+          },
+        });
+        if (i18n.direction.get() !== 'rtl' || !i18n.t('items', { count: 1 }).includes('1')) {
+          throw new Error('i18n RTL direction or plural formatting failed');
+        }
+        const seoReport = auditSeoMetadata({
+          title: 'Valdevra.js Audit Page Title',
+          description:
+            'Comprehensive full-stack TypeScript framework audit verifying SEO metadata constraints and OpenGraph readiness.',
+          canonical: 'https://valdevra.dev/audit',
+          openGraph: {
+            title: 'Valdevra.js Audit',
+            description: 'OpenGraph verification description',
+            type: 'website',
+            url: 'https://valdevra.dev/audit',
+          },
+        });
+        const a11yBad = auditAccessibilityHtml('<img src="/logo.png"><button></button>');
+        if (!seoReport.passed || a11yBad.passed || a11yBad.errorCount < 1) {
+          throw new Error('SEO pass or WCAG missing-alt/unlabeled-button failure detection failed');
+        }
+        return 'scopeCss, RTL/plural i18n, auditSeoMetadata & auditAccessibilityHtml passed';
+      }
+    )
+  );
+
+  checks.push(
+    await runAuditCheck(
+      {
+        id: 'security-tagcache-reactive',
+        category: 'core',
+        target: runtime,
+        name: 'SSRF/Path Guards, Epoch TagCache & Proxy Reactivity',
+      },
+      async () => {
+        const ssrf = validateOutboundUrl('http://169.254.169.254/latest/meta-data', { allowHttp: true });
+        if (ssrf.ok || ssrf.code !== 'PRIVATE_NETWORK_BLOCKED') {
+          throw new Error('SSRF guard failed to block cloud metadata IP');
+        }
+        let traversalBlocked = false;
+        try {
+          resolveSafePath('/srv/app/uploads', '../../etc/passwd');
+        } catch (err) {
+          traversalBlocked = err instanceof ValdevraSecurityError && err.code === 'PATH_TRAVERSAL';
+        }
+        if (!traversalBlocked) {
+          throw new Error('resolveSafePath failed to block directory traversal');
+        }
+
+        const tagCache = createTagCache({ maxEntries: 16 });
+        tagCache.set('k1', { ok: true }, { tags: ['org:1'] });
+        if (!tagCache.get('k1').hit) throw new Error('TagCache set/get failed');
+        const removed = tagCache.invalidateTag('org:1');
+        if (removed !== 1 || tagCache.get('k1').hit) {
+          throw new Error('TagCache invalidateTag fencing failed');
+        }
+
+        const state = reactive({ count: 1 });
+        let observed = 0;
+        const stop = watch(
+          () => state.count,
+          (next) => {
+            observed = next;
+          },
+          { immediate: true }
+        );
+        state.count = 7;
+        stop();
+        if (observed !== 7) {
+          throw new Error('reactive() + watch() sync tracking failed');
+        }
+        return 'SSRF metadata block, path traversal guard, TagCache invalidation & reactive/watch passed';
       }
     )
   );

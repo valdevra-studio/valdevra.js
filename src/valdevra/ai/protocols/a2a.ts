@@ -332,7 +332,9 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
   async function *executeTaskStream(
     id: string | number,
     params: Record<string, unknown>,
-    auth?: A2aAuthContext
+    auth?: A2aAuthContext,
+    externalSignal?: AbortSignal,
+    exposeErrors = true
   ): AsyncIterable<A2aJsonRpcResponse> {
     const rawMsg = params.message as A2aMessage | undefined;
     if (!rawMsg || typeof rawMsg !== 'object' || !Array.isArray(rawMsg.parts)) {
@@ -350,6 +352,14 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         : rawMsg.contextId || `ctx_${globalThis.crypto.randomUUID()}`;
 
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
     activeControllers.set(taskId, controller);
 
     const userMsg: A2aMessage = {
@@ -517,7 +527,8 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         } satisfies A2aStreamStatusEvent,
       };
     } catch (err) {
-      const msgText = err instanceof Error ? err.message : String(err);
+      const rawErrMsg = err instanceof Error ? err.message : String(err);
+      const msgText = exposeErrors ? rawErrMsg : 'Internal A2A server error';
       const errMsg: A2aMessage = {
         kind: 'message',
         messageId: globalThis.crypto.randomUUID(),
@@ -543,6 +554,9 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         } satisfies A2aStreamStatusEvent,
       };
     } finally {
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
       activeControllers.delete(taskId);
     }
   }
@@ -590,6 +604,20 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
       if (!task) {
         return makeA2aRpcError(id, -32001, `Task "${taskId}" not found`);
       }
+      if (task.status.state === 'canceled') {
+        return { jsonrpc: '2.0', id, result: task };
+      }
+      if (
+        task.status.state === 'completed' ||
+        task.status.state === 'failed' ||
+        task.status.state === 'rejected'
+      ) {
+        return makeA2aRpcError(
+          id,
+          -32002,
+          `Task "${taskId}" cannot be canceled from terminal state "${task.status.state}"`
+        );
+      }
       const ctrl = activeControllers.get(taskId);
       if (ctrl) ctrl.abort();
       task.status = { state: 'canceled', timestamp: new Date().toISOString() };
@@ -605,7 +633,9 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
   async function *handleStreamJsonRpc(
     rawRequest: unknown,
-    auth?: A2aAuthContext
+    auth?: A2aAuthContext,
+    signal?: AbortSignal,
+    exposeErrors = true
   ): AsyncIterable<A2aJsonRpcResponse> {
     if (typeof rawRequest !== 'object' || rawRequest === null || Array.isArray(rawRequest)) {
       yield makeA2aRpcError(null, -32600, 'Invalid JSON-RPC request');
@@ -623,7 +653,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         : {};
 
     if (req.method === 'message/stream' || req.method === 'message/send') {
-      yield* executeTaskStream(id, params, auth);
+      yield* executeTaskStream(id, params, auth, signal, exposeErrors);
       return;
     }
     yield await handleJsonRpc(rawRequest, auth);
@@ -717,15 +747,40 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
       if (rpcMethod === 'message/stream') {
         const encoder = new TextEncoder();
+        const streamAbort = new AbortController();
+        const onReqAbort = () => streamAbort.abort();
+        if (request.signal.aborted) {
+          streamAbort.abort();
+        } else {
+          request.signal.addEventListener('abort', onReqAbort, { once: true });
+        }
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
             try {
-              for await (const chunk of handleStreamJsonRpc(parsed, auth)) {
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+              for await (const chunk of handleStreamJsonRpc(
+                parsed,
+                auth,
+                streamAbort.signal,
+                Boolean(options.exposeErrors)
+              )) {
+                if (streamAbort.signal.aborted) break;
+                const safeChunk: A2aJsonRpcResponse =
+                  !options.exposeErrors && chunk.error?.code === -32603
+                    ? { ...chunk, error: { code: -32603, message: 'Internal A2A server error' } }
+                    : chunk;
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(safeChunk)}\n\n`));
               }
             } finally {
-              controller.close();
+              request.signal.removeEventListener('abort', onReqAbort);
+              try {
+                controller.close();
+              } catch {
+                // Stream already closed or canceled by peer
+              }
             }
+          },
+          cancel() {
+            streamAbort.abort();
           },
         });
         return new Response(stream, {

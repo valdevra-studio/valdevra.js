@@ -1,4 +1,5 @@
 import { effect, signal, type Signal } from './signals.ts';
+import { sanitizeHtmlSubset } from './security.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -53,12 +54,16 @@ export type ValdevraElementProps<TProps> = (string extends keyof TProps
       key?: string | number | null;
       slots?: Record<string, ViewChild>;
       ref?: ComponentRef<any>;
+      trustedHtml?: string;
+      sanitizedHtml?: string;
       children?: ViewChild;
     }
   : TProps & {
       key?: string | number | null;
       slots?: Record<string, ViewChild>;
       ref?: ComponentRef<any>;
+      trustedHtml?: string;
+      sanitizedHtml?: string;
     } & ('children' extends keyof TProps ? unknown : { children?: ViewChild }));
 
 export interface ValdevraElement<TProps = Record<string, any>> {
@@ -544,6 +549,10 @@ export function renderViewToString(
         trustedHtml = rawVal;
         continue;
       }
+      if (rawKey === 'sanitizedHtml' && typeof rawVal === 'string') {
+        trustedHtml = sanitizeHtmlSubset(rawVal);
+        continue;
+      }
       if (rawKey.startsWith('on') && typeof rawVal === 'function') {
         continue;
       }
@@ -663,8 +672,17 @@ export function renderViewToStream(
     const tag = String(node.type).replace(/[^a-zA-Z0-9:-]/g, '');
     if (!tag) return '';
     const attrs: string[] = [];
+    let trustedHtml: string | null = null;
     for (const [k, rawVal] of Object.entries(node.props)) {
-      if (k === 'children' || k === 'slots' || k === 'ref' || k === 'key' || k === 'trustedHtml' || rawVal == null) continue;
+      if (k === 'children' || k === 'slots' || k === 'ref' || k === 'key' || rawVal == null) continue;
+      if (k === 'trustedHtml' && typeof rawVal === 'string') {
+        trustedHtml = rawVal;
+        continue;
+      }
+      if (k === 'sanitizedHtml' && typeof rawVal === 'string') {
+        trustedHtml = sanitizeHtmlSubset(rawVal);
+        continue;
+      }
       if (k.startsWith('on') && typeof rawVal === 'function') continue;
       const attrName = k === 'className' ? 'class' : k === 'htmlFor' ? 'for' : k;
       const resolved = typeof rawVal === 'function' ? (rawVal as () => unknown)() : rawVal;
@@ -679,7 +697,9 @@ export function renderViewToStream(
     }
     const open = attrs.length > 0 ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
     if (VOID_HTML_TAGS.has(tag.toLowerCase())) return open;
-    return `${open}${renderStreamingNode(node.props.children ?? null, depth + 1)}</${tag}>`;
+    const innerHtml =
+      trustedHtml !== null ? trustedHtml : renderStreamingNode(node.props.children ?? null, depth + 1);
+    return `${open}${innerHtml}</${tag}>`;
   }
 
   return new ReadableStream<Uint8Array>({
@@ -1078,7 +1098,12 @@ export function mountView(
       }
 
       if (rawKey === 'trustedHtml' && typeof rawVal === 'string') {
-        el.innerHTML = rawVal;
+        el.innerHTML = rawVal; // valdevra-lint-ignore VWF_LINT_RAW_HTML: explicit trustedHtml sink
+        continue;
+      }
+
+      if (rawKey === 'sanitizedHtml' && typeof rawVal === 'string') {
+        el.innerHTML = sanitizeHtmlSubset(rawVal); // valdevra-lint-ignore VWF_LINT_RAW_HTML: sanitized via sanitizeHtmlSubset()
         continue;
       }
 

@@ -51,6 +51,90 @@
       "browser": "./dist/adapters.js",
       "node": "./dist/adapters.js",
       "default": "./dist/adapters.js"
+    },
+    "./signals": {
+      "types": "./dist/signals.d.ts",
+      "browser": "./dist/signals.js",
+      "node": "./dist/signals.js",
+      "default": "./dist/signals.js"
+    },
+    "./validator": {
+      "types": "./dist/validator.d.ts",
+      "browser": "./dist/validator.js",
+      "node": "./dist/validator.js",
+      "default": "./dist/validator.js"
+    },
+    "./di": {
+      "types": "./dist/di.d.ts",
+      "browser": "./dist/di.js",
+      "node": "./dist/di.js",
+      "default": "./dist/di.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "browser": "./dist/runtime.js",
+      "node": "./dist/runtime.js",
+      "default": "./dist/runtime.js"
+    },
+    "./store": {
+      "types": "./dist/store.d.ts",
+      "browser": "./dist/store.js",
+      "node": "./dist/store.js",
+      "default": "./dist/store.js"
+    },
+    "./telemetry": {
+      "types": "./dist/telemetry.d.ts",
+      "browser": "./dist/telemetry.js",
+      "node": "./dist/telemetry.js",
+      "default": "./dist/telemetry.js"
+    },
+    "./governance": {
+      "types": "./dist/governance.d.ts",
+      "browser": "./dist/governance.js",
+      "node": "./dist/governance.js",
+      "default": "./dist/governance.js"
+    },
+    "./view": {
+      "types": "./dist/view.d.ts",
+      "browser": "./dist/view.js",
+      "node": "./dist/view.js",
+      "default": "./dist/view.js"
+    },
+    "./form": {
+      "types": "./dist/form.d.ts",
+      "browser": "./dist/form.js",
+      "node": "./dist/form.js",
+      "default": "./dist/form.js"
+    },
+    "./compiler": {
+      "types": "./dist/compiler.d.ts",
+      "browser": "./dist/compiler.js",
+      "node": "./dist/compiler.js",
+      "default": "./dist/compiler.js"
+    },
+    "./styles": {
+      "types": "./dist/styles.d.ts",
+      "browser": "./dist/styles.js",
+      "node": "./dist/styles.js",
+      "default": "./dist/styles.js"
+    },
+    "./i18n": {
+      "types": "./dist/i18n.d.ts",
+      "browser": "./dist/i18n.js",
+      "node": "./dist/i18n.js",
+      "default": "./dist/i18n.js"
+    },
+    "./seo": {
+      "types": "./dist/seo.d.ts",
+      "browser": "./dist/seo.js",
+      "node": "./dist/seo.js",
+      "default": "./dist/seo.js"
+    },
+    "./security": {
+      "types": "./dist/security.d.ts",
+      "browser": "./dist/security.js",
+      "node": "./dist/security.js",
+      "default": "./dist/security.js"
     }
   },
   "scripts": {

@@ -19,7 +19,7 @@ Every environment, package boundary, and adapter contract listed below records o
 | Package | Runtime Dependencies | Peer Dependencies | Boundary Rule |
 | --- | --- | --- | --- |
 | `@valdevra/types` | None (`0`) | None (`0`) | Pure TypeScript declarations only |
-| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports |
+| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports; 16 shared-chunk ESM subpaths (`./signals`, `./validator`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, etc.) |
 | `@valdevra/ai-core` | None (`0`) | `@valdevra/core`, `@valdevra/types` (optional) | Portable contracts, tool registry, HITL approvals, `./contracts` & `./tools` |
 | `@valdevra/ai-models` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core` | Web `fetch` provider adapters (`./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router`) |
 | `@valdevra/ai-agents` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models` (optional) | Stateful runner, sessions, planners & workflow sub-agents (`./session`, `./planner`, `./runner`, `./orchestration`) |
@@ -27,8 +27,8 @@ Every environment, package boundary, and adapter contract listed below records o
 | `@valdevra/ai-protocols` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | Browser/Edge-safe MCP, OpenAPI toolsets & A2A (`./mcp`, `./openapi`, `./a2a`) |
 | `@valdevra/ai-evals` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | W3C spans, PII/injection guardrails, replay & evals (`./observability`, `./guardrails`, `./replay`, `./eval`) |
 | `@valdevra/react` | None (`0`) | `@valdevra/core`, `react` (`^18 \|\| ^19`), `react-dom` (`^18 \|\| ^19`) | Browser-safe hooks (`useSignal`, `useAiAgentRun`, `AiExecutionInspector`); SSR isolated in `./server` |
-| `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL, auth, jobs, workflows, artifacts, streaming SSR, OpenAPI & codegen |
-| `@valdevra/cli` | None (`0`) | `@valdevra/core` | Zero-dependency Node CLI (`create`, `generate`, `inspect`, `doctor`, `audit`, `build`, `test`) |
+| `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL + transactional rollback, auth, jobs, workflows, artifacts, streaming SSR, SSG/ISR, OpenAPI & codegen |
+| `@valdevra/cli` | None (`0`) | `@valdevra/core`, `@valdevra/server` | Zero-dependency Node CLI (`create`, `dev`, `build`, `preview`, `cache`, `bench`, `lint`, `generate`, `migrate`, `doctor`, `audit`) |
 
 ## 3. Ecosystem Adapter Contracts (`src/valdevra/adapters.ts`)
 

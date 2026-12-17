@@ -49,15 +49,29 @@ console.log(app.resolve(ConfigToken).region);
 await app.stop();
 ```
 
-## Key Subsystems
+## Modular Subpath Exports (Tree-Shakeable)
 
-- **Kernel & SDK**: `createValdevraApp`, `defineModule`, `definePlugin`, `defineExtensionPoint`, `satisfiesSemver`
-- **DI Container**: `createContainer`, `createToken`, `tryResolve`, `validateGraph`, `dispose`
-- **Reactivity & Store**: `signal`, `computed`, `effect`, `batch`, `createStore`, `createQueryClient`
-- **Validation & Env**: `v.*` (native Standard Schema v1 `~standard`), `defineEnv`, `defineConfig`
-- **Observability**: `createTracer`, `createMetricsRegistry`, `errorBoundary`, `ValdevraHttpError`
-- **Adapters**: `adaptLogger`, `adaptSchema`, `adaptRedisLikeCache`, `adaptSqlPool`, `authenticateWithProvider`, `createNodeHttpRequestListener`
+Import the root `@valdevra/core` convenience barrel (`165.07 KB` minified) or pick granular subpaths sharing a single unified reactive signal graph:
+
+| Subpath | Contents | Minified (Browser ESM) |
+| --- | --- | --- |
+| `@valdevra/core/di` | Symbol tokens, scoped containers, cycle validation | `2.57 KB` |
+| `@valdevra/core/telemetry` | W3C `traceparent` spans, p50/p95/p99 histograms, error boundary | `5.02 KB` |
+| `@valdevra/core/signals` | `signal`, `computed`, `effect`, `batch`, `reactive`, `watch`, `createAsyncResource` | `5.03 KB` |
+| `@valdevra/core/store` | Reactive store, `createQueryClient`, `createScopedStateManager`, `createTagCache` | `6.28 KB` |
+| `@valdevra/core/adapters` | Standard Schema v1, logger/cache/SQL/secret/HTTP adapters | `7.32 KB` |
+| `@valdevra/core/i18n` | `createI18n`, `Intl.PluralRules`, RTL detection, request locale negotiation | `7.43 KB` |
+| `@valdevra/core/styles` | `scopeCss`, `compileCssModule`, critical CSS, `buildAssetManifest` | `8.99 KB` |
+| `@valdevra/core/governance` | Hash-chained `createAuditLog`, secret manager, typed capability registry | `9.91 KB` |
+| `@valdevra/core/validator` | Zero-dep `v.*` schema builder, coercion, JSON Schema, `~standard` v1 | `11.82 KB` |
+| `@valdevra/core/seo` | `renderSeoHeadTags`, XSS-safe JSON-LD, sitemap/robots, WCAG A11y audit | `12.09 KB` |
+| `@valdevra/core/security` | CSP nonces, SSRF `createSafeFetch`, `resolveSafePath`, magic-byte upload & HTML sanitize | `12.42 KB` |
+| `@valdevra/core/view` | Zero-React `defineComponent`, `h`, O(1) `mountView`, `hydrateIslands`, SSR streaming | `14.19 KB` |
+| `@valdevra/core/compiler` | `<vwf-template>` lowering, static hoist, `'use server'` strip, Source Map v3, DCE | `14.94 KB` |
+| `@valdevra/core/form` | `createForm`, `fieldArray`, cross-field & `AbortController` async validation, ARIA | `18.58 KB` |
+| `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, `defineConfig`, `defineEnv`, `createLogger` | `40.94 KB` |
 
 ## License
 
 MIT
+

@@ -1,11 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
+  A11yAuditReport,
   AuthProviderAdapter,
   CacheAdapter,
+  CspDirectives,
   DatabaseDriverAdapter,
   HttpServerAdapter,
+  I18nCatalogDiagnostic,
+  ScopedCssResult,
+  SecurityAuditReport,
+  SeoAuditReport,
+  SeoPageMetadata,
+  SignalSnapshot,
   StandardSchemaV1,
+  TagCacheStats,
   TestRunnerAdapter,
   ValdevraLoggerAdapter,
   VwfDiagnosticsReport,
@@ -116,4 +125,40 @@ test('@valdevra/types pure contract compatibility & zero-runtime overhead', asyn
   assert.equal((await httpAdapter.handleRequest(new Request('https://example.com'))).status, 200);
   assert.equal((await testRunner.runAll())[0]?.passed, true);
   assert.equal(report.phase, 'ready');
+
+  const sigSnap: SignalSnapshot = { id: 'sig-1', name: 'count', value: 1, subscribers: 0, updates: 1, kind: 'signal' };
+  const tagStats: TagCacheStats = { entries: 1, maxEntries: 10, tagsTracked: 1, hits: 1, misses: 0, staleHits: 0, evictions: 0, tagInvalidations: 0 };
+  const cssRes: ScopedCssResult = {
+    scopeId: 'vwf-12345678',
+    scopeAttr: 'data-vwf-12345678',
+    scopeSelector: '[data-vwf-12345678]',
+    css: '.card[data-vwf-12345678]{color:red}',
+    keyframesMap: {},
+    selectorsRewritten: 1,
+    rawBytes: 20,
+    compiledBytes: 36,
+    diagnostics: [],
+  };
+  const seoMeta: SeoPageMetadata = { title: 'Valdevra Pro', description: 'Zero-dep framework' };
+  const seoReport: SeoAuditReport = { passed: true, score: 100, errorCount: 0, warningCount: 0, issues: [] };
+  const a11yReport: A11yAuditReport = { passed: true, score: 100, errorCount: 0, warningCount: 0, checkedElements: 4, issues: [] };
+  const csp: CspDirectives = { defaultSrc: ["'self'"], upgradeInsecureRequests: true };
+  const secReport: SecurityAuditReport = { passed: true, score: 100, errorCount: 0, warningCount: 0, issues: [] };
+  const i18nDiag: I18nCatalogDiagnostic = {
+    defaultLocale: 'en',
+    defaultKeyCount: 1,
+    locales: { en: { direction: 'ltr', presentKeys: 1, missingKeys: [], extraKeys: [], coveragePct: 100 } },
+    missingLookupCount: 0,
+    recentMissingLookups: [],
+  };
+  assert.equal(sigSnap.name, 'count');
+  assert.equal(tagStats.hits, 1);
+  assert.equal(cssRes.selectorsRewritten, 1);
+  assert.equal(seoMeta.title, 'Valdevra Pro');
+  assert.equal(seoReport.score, 100);
+  assert.equal(a11yReport.passed, true);
+  assert.equal(csp.upgradeInsecureRequests, true);
+  assert.equal(secReport.passed, true);
+  assert.equal(i18nDiag.defaultLocale, 'en');
 });
+

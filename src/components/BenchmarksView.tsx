@@ -1,66 +1,194 @@
 import { useEffect, useState } from 'react';
 import { Play } from 'lucide-react';
-import { runValdevraBenchmarks, type BenchmarkResult } from '../valdevra';
+import {
+  captureBenchmarkSnapshot,
+  type BenchmarkMemoryStats,
+  type BenchmarkResult,
+} from '../valdevra';
+
+type BenchmarkSource = 'browser' | 'server';
 
 export function BenchmarksView() {
+  const [source, setSource] = useState<BenchmarkSource>('browser');
   const [results, setResults] = useState<BenchmarkResult[]>([]);
+  const [memoryStats, setMemoryStats] = useState<BenchmarkMemoryStats | null>(null);
+  const [runtimeDetail, setRuntimeDetail] = useState<string>('Browser main thread');
   const [running, setRunning] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastRunAt, setLastRunAt] = useState<string | null>(null);
 
-  const executeBenchmarks = async () => {
+  const executeBenchmarks = async (target: BenchmarkSource = source) => {
     setRunning(true);
+    setErrorMsg(null);
     // Allow loading skeleton to paint before CPU work
     await new Promise((resolve) => setTimeout(resolve, 40));
-    const measured = await runValdevraBenchmarks();
-    setResults(measured);
-    setLastRunAt(new Date().toLocaleTimeString());
-    setRunning(false);
+
+    try {
+      if (target === 'server') {
+        const res = await fetch('/api/valdevra/benchmarks', { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`Node benchmark endpoint returned HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          nodeVersion?: string;
+          benchmarks: BenchmarkResult[];
+          memory: BenchmarkMemoryStats | null;
+          measuredAt: string;
+        };
+        setResults(data.benchmarks);
+        setMemoryStats(data.memory);
+        setRuntimeDetail(`Node.js ${data.nodeVersion ?? 'server'} process`);
+        setLastRunAt(new Date(data.measuredAt).toLocaleTimeString());
+      } else {
+        const snapshot = await captureBenchmarkSnapshot();
+        let browserMem: BenchmarkMemoryStats | null = snapshot.memory;
+        const perfMem = (
+          performance as unknown as {
+            memory?: { usedJSHeapSize?: number; totalJSHeapSize?: number };
+          }
+        ).memory;
+        if (!browserMem && perfMem && typeof perfMem.usedJSHeapSize === 'number') {
+          browserMem = {
+            rssMb: 0,
+            heapUsedMb: Number((perfMem.usedJSHeapSize / (1024 * 1024)).toFixed(2)),
+            heapTotalMb: Number(((perfMem.totalJSHeapSize ?? perfMem.usedJSHeapSize) / (1024 * 1024)).toFixed(2)),
+          };
+        }
+        setResults(snapshot.benchmarks);
+        setMemoryStats(browserMem);
+        setRuntimeDetail('Browser thread (performance.now())');
+        setLastRunAt(new Date(snapshot.measuredAt).toLocaleTimeString());
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Benchmark execution failed');
+    } finally {
+      setRunning(false);
+    }
   };
 
   useEffect(() => {
-    void executeBenchmarks();
-  }, []);
+    void executeBenchmarks(source);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source]);
 
   const maxOps = results.reduce((max, item) => Math.max(max, item.opsPerSec), 1);
+  const totalElapsedMs = results.reduce((sum, item) => sum + item.elapsedMs, 0);
+  const fastestSuite = results.reduce<BenchmarkResult | null>(
+    (best, row) => (!best || row.opsPerSec > best.opsPerSec ? row : best),
+    null
+  );
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-center dark:border-slate-800">
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 lg:flex-row lg:items-center dark:border-slate-800">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl dark:text-slate-50">
             Live Runtime Benchmarks
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Real micro-benchmarks executed directly in your browser thread against @valdevra/core using performance.now().
+            10-suite micro-benchmarks across signals, routing, validator, middleware, native view SSR, compiler, tag LRU cache, and ISR.
           </p>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            role="group"
+            aria-label="Benchmark execution target"
+            className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
+          >
+            <button
+              type="button"
+              onClick={() => setSource('browser')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                source === 'browser'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Browser Thread
+            </button>
+            <button
+              type="button"
+              onClick={() => setSource('server')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                source === 'server'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Node Server
+            </button>
+          </div>
+
           {lastRunAt && (
-            <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+            <span className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap dark:text-slate-400">
               Last run: {lastRunAt}
             </span>
           )}
           <button
             type="button"
-            onClick={() => void executeBenchmarks()}
+            onClick={() => void executeBenchmarks(source)}
             disabled={running}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-500"
           >
             <Play className="h-4 w-4" aria-hidden="true" />
-            <span>{running ? 'Running Suite...' : 'Run Benchmark Suite'}</span>
+            <span>{running ? 'Running Suite...' : 'Run 10-Suite Benchmark'}</span>
           </button>
         </div>
       </div>
 
+      {/* Summary Strip */}
+      <section
+        aria-label="Benchmark telemetry summary"
+        className="mt-6 grid grid-cols-1 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <div className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Active Target</p>
+          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
+            {runtimeDetail}
+          </p>
+        </div>
+        <div className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Suites Executed</p>
+          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {results.length || 10} Suites · {totalElapsedMs.toFixed(1)} ms total
+          </p>
+        </div>
+        <div className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Peak Throughput</p>
+          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+            {fastestSuite ? `${fastestSuite.opsPerSec.toLocaleString()} ops/s (${fastestSuite.id})` : 'Measuring...'}
+          </p>
+        </div>
+        <div className="p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Heap / Memory Footprint</p>
+          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+            {memoryStats
+              ? memoryStats.rssMb > 0
+                ? `${memoryStats.heapUsedMb} MB heap / ${memoryStats.rssMb} MB RSS`
+                : `${memoryStats.heapUsedMb} / ${memoryStats.heapTotalMb} MB JS heap`
+              : 'Unavailable in current browser engine'}
+          </p>
+        </div>
+      </section>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mt-6 rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {/* Results Table */}
-      <div className="mt-8 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <div className="mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         {running && results.length === 0 ? (
           <div className="divide-y divide-slate-200 p-6 dark:divide-slate-800">
-            {Array.from({ length: 5 }).map((_, i) => (
+            {Array.from({ length: 10 }).map((_, i) => (
               <div key={i} className="flex items-center justify-between py-3">
-                <div className="h-4 w-64 rounded bg-slate-200 dark:bg-slate-800" />
-                <div className="h-4 w-24 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-4 w-72 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-4 w-28 rounded bg-slate-200 dark:bg-slate-800" />
               </div>
             ))}
           </div>
@@ -85,22 +213,23 @@ export function BenchmarksView() {
                       key={row.id}
                       className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                     >
-                      <td className="px-6 py-4 font-medium text-slate-900 dark:text-slate-100">
-                        {row.suite}
+                      <td className="px-6 py-3.5 font-medium text-slate-900 dark:text-slate-100">
+                        <span className="block">{row.suite}</span>
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{row.id}</span>
                       </td>
-                      <td className="px-6 py-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <td className="px-6 py-3.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         {row.iterations.toLocaleString()}
                       </td>
-                      <td className="px-6 py-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <td className="px-6 py-3.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         {row.elapsedMs.toFixed(2)}
                       </td>
-                      <td className="px-6 py-4 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+                      <td className="px-6 py-3.5 text-right font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-400">
                         {row.opsPerSec.toLocaleString()}
                       </td>
-                      <td className="px-6 py-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      <td className="px-6 py-3.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                         {row.avgLatencyUs.toFixed(3)}
                       </td>
-                      <td className="hidden w-48 px-6 py-4 md:table-cell">
+                      <td className="hidden w-48 px-6 py-3.5 md:table-cell">
                         <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                           <div
                             className="h-full rounded-full bg-blue-700 transition-all duration-300 dark:bg-blue-500"

@@ -25,7 +25,7 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
       error: (e) => errors.push(e),
     });
     assert.equal(docCode, 0);
-    assert.ok(logs.some((l) => l.includes('Universal Pro Audit: 12/12')));
+    assert.ok(logs.some((l) => l.includes('Universal Pro Audit: 15/15')));
 
     const createCode = await runValdevraCli(
       ['create', 'acme-api', '--target', 'node', '--port', '4000'],
@@ -492,9 +492,285 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.equal(secPassCode, 0);
     const secPassOut = JSON.parse(secPassLogs.join('\n')) as { passed: boolean };
     assert.equal(secPassOut.passed, true);
+
+    // Phase 18B: distinct valdevra lint, preview, cache & bench commands
+    const cleanLintDir = path.join(tmpRoot, 'lint-clean');
+    const cleanCreateCode = await runValdevraCli(['create', 'lint-clean', '--target', 'node', '--out', cleanLintDir], {
+      cwd: tmpRoot,
+      log: (l) => logs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(cleanCreateCode, 0);
+
+    const lintPassLogs: string[] = [];
+    const lintPassCode = await runValdevraCli(['lint', cleanLintDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => lintPassLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(lintPassCode, 0);
+    const lintPassReport = JSON.parse(lintPassLogs.join('\n')) as {
+      passed: boolean;
+      errorCount: number;
+      filesScanned: number;
+    };
+    assert.equal(lintPassReport.passed, true);
+    assert.equal(lintPassReport.errorCount, 0);
+    assert.ok(lintPassReport.filesScanned >= 1);
+
+    // Inject cycle, directive conflict, and dynamic eval -> lint must fail cleanly
+    fs.mkdirSync(path.join(cleanLintDir, 'src/lint-bad'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cleanLintDir, 'src/lint-bad/a.ts'),
+      `'use client';\n'use server';\nimport { bVal } from './b';\nexport const aVal = bVal;\nexport function unsafe(x: string) { return eval(x); }\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cleanLintDir, 'src/lint-bad/b.ts'),
+      `import { aVal } from './a';\nexport const bVal = () => aVal;\n`,
+      'utf8'
+    );
+    const lintFailLogs: string[] = [];
+    const lintFailCode = await runValdevraCli(['lint', cleanLintDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => lintFailLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(lintFailCode, 1);
+    const lintFailReport = JSON.parse(lintFailLogs.join('\n')) as {
+      passed: boolean;
+      cyclesDetected: number;
+      issues: Array<{ code: string }>;
+    };
+    assert.equal(lintFailReport.passed, false);
+    assert.ok(lintFailReport.cyclesDetected >= 1);
+    assert.ok(lintFailReport.issues.some((i) => i.code === 'VWF_DIRECTIVE_CONFLICT'));
+    assert.ok(lintFailReport.issues.some((i) => i.code === 'VWF_LINT_DYNAMIC_EVAL'));
+    assert.ok(lintFailReport.issues.some((i) => i.code === 'VWF_LINT_CIRCULAR_DEP'));
+
+    // Build -> preview (--dry-run & --smoke) -> cache stats & prune
+    const cleanBuildCode = await runValdevraCli(['build', cleanLintDir, '--target', 'client', '--compile-only'], {
+      cwd: tmpRoot,
+      log: (l) => logs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(cleanBuildCode, 0);
+
+    const previewDryLogs: string[] = [];
+    const previewDryCode = await runValdevraCli(['preview', cleanLintDir, '--dry-run', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => previewDryLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(previewDryCode, 0);
+    const previewDryOut = JSON.parse(previewDryLogs.join('\n')) as { mode: string; files: number; bytes: number };
+    assert.equal(previewDryOut.mode, 'dry-run');
+    assert.ok(previewDryOut.files >= 2);
+    assert.ok(previewDryOut.bytes > 0);
+
+    const previewSmokeLogs: string[] = [];
+    const previewSmokeCode = await runValdevraCli(['preview', cleanLintDir, '--smoke', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => previewSmokeLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(previewSmokeCode, 0);
+    const previewSmokeOut = JSON.parse(previewSmokeLogs.join('\n')) as {
+      mode: string;
+      status: number;
+      etag: string;
+      bytes: number;
+    };
+    assert.equal(previewSmokeOut.mode, 'smoke');
+    assert.equal(previewSmokeOut.status, 200);
+    assert.ok(previewSmokeOut.etag.startsWith('W/"'));
+    assert.ok(previewSmokeOut.bytes > 0);
+
+    const cacheStatsLogs: string[] = [];
+    const cacheStatsCode = await runValdevraCli(['cache', 'stats', cleanLintDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => cacheStatsLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(cacheStatsCode, 0);
+    const cacheStatsOut = JSON.parse(cacheStatsLogs.join('\n')) as {
+      action: string;
+      totalFiles: number;
+      totalBytes: number;
+      scopes: { dist: { chunks: number } };
+    };
+    assert.equal(cacheStatsOut.action, 'stats');
+    assert.ok(cacheStatsOut.totalFiles >= 2);
+    assert.ok(cacheStatsOut.scopes.dist.chunks >= 1);
+
+    const cachePruneLogs: string[] = [];
+    const cachePruneCode = await runValdevraCli(['cache', 'prune', cleanLintDir, '--scope', 'all', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => cachePruneLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(cachePruneCode, 0);
+    const cachePruneOut = JSON.parse(cachePruneLogs.join('\n')) as {
+      freedBytes: number;
+      removedPaths: string[];
+      after: { totalBytes: number };
+    };
+    assert.ok(cachePruneOut.freedBytes > 0);
+    assert.ok(cachePruneOut.removedPaths.includes('.valdevra/dist'));
+    assert.equal(cachePruneOut.after.totalBytes, 0);
+
+    const benchLogs: string[] = [];
+    const benchCode = await runValdevraCli(['bench', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => benchLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(benchCode, 0);
+    const benchOut = JSON.parse(benchLogs.join('\n')) as {
+      benchmarks: Array<{ id: string; opsPerSec: number }>;
+      memory: { rssMb: number; heapUsedMb: number } | null;
+    };
+    assert.equal(benchOut.benchmarks.length, 10);
+    assert.ok(benchOut.benchmarks.every((b) => b.opsPerSec > 0));
+    assert.ok(benchOut.memory !== null && benchOut.memory.heapUsedMb > 0);
+
+    // Phase 18C: SQL migration checksum drift detection + end-to-end generated app pipeline
+    const driftProj = path.join(tmpRoot, 'drift-e2e');
+    assert.equal(
+      await runValdevraCli(['create', 'drift-e2e', '--target', 'node', '--out', driftProj], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+    assert.equal(
+      await runValdevraCli(
+        ['generate', 'resource', 'Invoice', '--fields', 'amount:number,currency:string', '--out', driftProj],
+        { cwd: tmpRoot, log: (l) => logs.push(l), error: (e) => errors.push(e) }
+      ),
+      0
+    );
+    assert.equal(
+      await runValdevraCli(['generate', 'view', 'invoice-row', '--out', driftProj], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+
+    const e2eMigDir = path.join(driftProj, 'migrations');
+    fs.mkdirSync(e2eMigDir, { recursive: true });
+    const mig1Path = path.join(e2eMigDir, '0001_invoices.sql');
+    const origMig1 = 'CREATE TABLE invoices (id TEXT PRIMARY KEY, amount NUMERIC);\n';
+    fs.writeFileSync(mig1Path, origMig1, 'utf8');
+    fs.writeFileSync(path.join(e2eMigDir, '0002_idx.sql'), 'CREATE INDEX idx_inv_amt ON invoices(amount);\n', 'utf8');
+
+    assert.equal(
+      await runValdevraCli(['migrate', 'up', driftProj], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+
+    // Mutate applied migration on disk -> status flags [DRIFT] and migrate up fails closed!
+    fs.writeFileSync(mig1Path, 'CREATE TABLE invoices (id TEXT PRIMARY KEY, amount BIGINT);\n', 'utf8');
+    const driftStatusLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'status', driftProj], {
+        cwd: tmpRoot,
+        log: (l) => driftStatusLogs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+    assert.ok(driftStatusLogs.some((l) => l.includes('[DRIFT] 0001 invoices')));
+
+    const driftUpErrors: string[] = [];
+    const driftUpCode = await runValdevraCli(['migrate', 'up', driftProj], {
+      cwd: tmpRoot,
+      log: (l) => logs.push(l),
+      error: (e) => driftUpErrors.push(e),
+    });
+    assert.equal(driftUpCode, 1);
+    assert.ok(driftUpErrors.some((e) => e.includes('Checksum drift detected')));
+
+    // Restore file and rollback 1 step cleanly
+    fs.writeFileSync(mig1Path, origMig1, 'utf8');
+    assert.equal(
+      await runValdevraCli(['migrate', 'down', driftProj, '--steps', '1'], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+
+    // Full end-to-end build -> lint -> preview --smoke -> cache prune on generated project
+    assert.equal(
+      await runValdevraCli(['lint', driftProj, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+    assert.equal(
+      await runValdevraCli(['build', driftProj, '--target', 'node', '--compile-only'], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+    const e2ePreviewLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['preview', driftProj, '--smoke', '--json'], {
+        cwd: tmpRoot,
+        log: (l) => e2ePreviewLogs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+    const e2ePrev = JSON.parse(e2ePreviewLogs.join('\n')) as { status: number; etag: string };
+    assert.equal(e2ePrev.status, 200);
+    assert.ok(e2ePrev.etag.startsWith('W/"'));
+    assert.equal(
+      await runValdevraCli(['cache', 'prune', driftProj, '--scope', 'all'], {
+        cwd: tmpRoot,
+        log: (l) => logs.push(l),
+        error: (e) => errors.push(e),
+      }),
+      0
+    );
+
+    // valdevra lint respects valdevra-lint-ignore suppression comments
+    const suppressedFile = path.join(driftProj, 'src/suppressed-dom.ts');
+    fs.writeFileSync(
+      suppressedFile,
+      `export function applyHtml(el: { innerHTML: string }, safeHtml: string) {\n  // valdevra-lint-ignore VWF_LINT_RAW_HTML: sanitized upstream\n  el.innerHTML = safeHtml;\n}\n`,
+      'utf8'
+    );
+    const lintSuppressedLogs: string[] = [];
+    const lintSuppressedCode = await runValdevraCli(['lint', driftProj, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => lintSuppressedLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(lintSuppressedCode, 0);
+    const lintReport = JSON.parse(lintSuppressedLogs.join('\n')) as {
+      score: number;
+      warningCount: number;
+      errorCount: number;
+    };
+    assert.equal(lintReport.score, 100);
+    assert.equal(lintReport.warningCount, 0);
+    assert.equal(lintReport.errorCount, 0);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
-
 

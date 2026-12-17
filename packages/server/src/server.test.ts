@@ -12,6 +12,7 @@ import {
   cors,
   createApiKeyStore,
   createArtifactStore,
+  createChannelClient,
   createDataLoader,
   createDeploymentPlan,
   createFetchHandler,
@@ -49,6 +50,7 @@ import {
   For,
   formatSseFrame,
   Fragment,
+  generateDeployBundle,
   generateResourceScaffold,
   graphqlMutation,
   graphqlQuery,
@@ -1438,6 +1440,352 @@ test('@valdevra/server Phase 17: PBKDF2 hashing, Account Lockout, JWT jti revoca
   assert.equal(tagCache.invalidateTag('srv'), 1);
 });
 
+test('@valdevra/server Phase 18C: WS reconnect/backpressure, ISR thundering-herd & invalidation fence, TagCache race & SQL rollbackOn', async () => {
+  // 1. WebSocket Channel Client reconnect, bufferedAmount backpressure, room switch & bounded seenEventIds
+  interface FakeSocketInstance {
+    url: string;
+    readyState: number;
+    bufferedAmount: number;
+    sent: string[];
+    onopen: (() => void) | null;
+    onmessage: ((evt: { data: string }) => void) | null;
+    onclose: (() => void) | null;
+    onerror: (() => void) | null;
+    send(data: string): void;
+    close(): void;
+  }
 
+  const sockets: FakeSocketInstance[] = [];
+  class MockWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    url: string;
+    readyState = MockWebSocket.CONNECTING;
+    bufferedAmount = 0;
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onmessage: ((evt: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) {
+      this.url = url;
+      sockets.push(this);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = MockWebSocket.CLOSED;
+    }
+  }
 
+  const origWs = (globalThis as { WebSocket?: unknown }).WebSocket;
+  (globalThis as { WebSocket?: unknown }).WebSocket = MockWebSocket;
+  try {
+    const statuses: string[] = [];
+    const dropped: string[] = [];
+    const receivedEvents: string[] = [];
 
+    const client = createChannelClient({
+      url: 'wss://valdevra.test/ws/channels',
+      room: 'room-a',
+      clientId: 'cli_stress',
+      displayName: 'StressUser',
+      maxPendingQueue: 4,
+      maxBufferedAmountBytes: 2048,
+      maxSeenEvents: 16,
+      reconnectBaseDelayMs: 15,
+      reconnectMaxDelayMs: 40,
+      onStatusChange: (s) => statuses.push(s),
+      onEvent: (rec) => receivedEvents.push(rec.id),
+      onBackpressureDrop: (raw) => dropped.push(raw),
+    });
+
+    // Offline switchRoom must not emit duplicate channel:join frames; queue caps at 4
+    client.switchRoom('room-b');
+    for (let i = 0; i < 7; i++) {
+      client.publish('tick', { seq: i });
+    }
+    const preStats = client.getStats();
+    assert.equal(preStats.pendingQueueSize, 4);
+    assert.equal(preStats.droppedMessages, 3);
+    assert.equal(dropped.length, 3);
+    assert.equal(client.getRoom(), 'room-b');
+
+    client.connect();
+    assert.equal(sockets.length, 1);
+    const sock1 = sockets[0];
+    // Simulate congested socket buffer before open -> join sends directly, queued publishes pause under backpressure
+    sock1.bufferedAmount = 4096;
+    sock1.readyState = MockWebSocket.OPEN;
+    sock1.onopen?.();
+    assert.equal(sock1.sent.length, 1);
+    assert.equal(JSON.parse(sock1.sent[0]).room, 'room-b');
+    assert.equal(client.getStats().pendingQueueSize, 4);
+
+    // Drain once socket buffer clears
+    sock1.bufferedAmount = 0;
+    client.flushQueue();
+    assert.equal(sock1.sent.length, 5);
+    assert.equal(client.getStats().pendingQueueSize, 0);
+
+    // Verify bounded seenEventIds eviction (16 cap across 24 distinct inbound events + duplicate rejection)
+    for (let i = 0; i < 24; i++) {
+      const rec = {
+        id: `ev_${i}`,
+        room: 'room-b',
+        event: 'tick',
+        payload: i,
+        senderId: 'other',
+        senderName: 'Other',
+        timestamp: Date.now(),
+      };
+      sock1.onmessage?.({ data: JSON.stringify({ type: 'channel:event', room: 'room-b', record: rec }) });
+      // Duplicate immediate delivery must be ignored
+      sock1.onmessage?.({ data: JSON.stringify({ type: 'channel:event', room: 'room-b', record: rec }) });
+    }
+    assert.equal(receivedEvents.length, 24);
+    assert.equal(client.getStats().seenEventsCount, 16);
+
+    // Drop connection -> exponential backoff reconnect -> second socket connects
+    sock1.readyState = MockWebSocket.CLOSED;
+    sock1.onclose?.();
+    assert.equal(statuses.at(-1), 'reconnecting');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(sockets.length, 2);
+    const sock2 = sockets[1];
+    sock2.readyState = MockWebSocket.OPEN;
+    sock2.onopen?.();
+    assert.equal(client.getStats().status, 'connected');
+    assert.equal(JSON.parse(sock2.sent[0]).type, 'channel:join');
+
+    client.disconnect();
+    assert.equal(client.getStats().status, 'disconnected');
+  } finally {
+    (globalThis as { WebSocket?: unknown }).WebSocket = origWs;
+  }
+
+  // 2. ISR Single-Flight Thundering Herd & Concurrent Invalidation Fence
+  let isrDataRev = 1;
+  let loaderInvocations = 0;
+  const herdRoutes = [
+    defineStaticRoute({
+      path: '/posts/:slug',
+      mode: 'isr',
+      revalidateSeconds: 5,
+      staleWhileRevalidateSeconds: 15,
+      tags: ['herd-posts'],
+      title: (data) => `Post ${data.slug}`,
+      loader: async ({ params }) => {
+        loaderInvocations += 1;
+        const capturedRev = isrDataRev;
+        await new Promise((r) => setTimeout(r, 25));
+        return { slug: params.slug, rev: capturedRev };
+      },
+      render: (data) => `<article data-rev="${data.rev}">${data.slug}:v${data.rev}</article>`,
+    }),
+  ];
+
+  const isrEngine = createIsrEngine({ routes: herdRoutes });
+  // 40-way cold thundering herd -> exactly 1 loader invocation
+  const herdResults = await Promise.all(Array.from({ length: 40 }, () => isrEngine.resolve('/posts/stress')));
+  assert.equal(loaderInvocations, 1);
+  assert.ok(herdResults.every((r) => r.status === 200 && r.html.includes('stress:v1')));
+
+  // Race: trigger miss regeneration while v1 is in-flight, invalidate mid-flight after switching source to v2
+  await isrEngine.revalidatePath('/posts/stress');
+  isrDataRev = 1;
+  const staleInFlightPromise = isrEngine.resolve('/posts/stress');
+  await new Promise((r) => setTimeout(r, 5));
+  isrDataRev = 2;
+  await isrEngine.revalidatePath('/posts/stress'); // bumps invalidation epoch while v1 is still running!
+  const staleResolved = await staleInFlightPromise;
+  assert.ok(staleResolved.html.includes('stress:v1'));
+
+  // Cache MUST NOT contain v1 stale write-back; next resolve builds fresh v2!
+  const postInvalidation = await isrEngine.resolve('/posts/stress');
+  assert.equal(postInvalidation.cacheStatus, 'MISS');
+  assert.ok(postInvalidation.html.includes('stress:v2'));
+
+  // Same race check for revalidateTag while flight is running
+  await isrEngine.revalidatePath('/posts/tagged');
+  isrDataRev = 10;
+  const tagFlightPromise = isrEngine.resolve('/posts/tagged');
+  await new Promise((r) => setTimeout(r, 5));
+  isrDataRev = 11;
+  await isrEngine.revalidateTag('herd-posts');
+  await tagFlightPromise;
+  const freshAfterTagRace = await isrEngine.resolve('/posts/tagged');
+  assert.ok(freshAfterTagRace.html.includes('tagged:v11'));
+
+  // 3. TagCache concurrent getOrSet stampede & invalidation race fence
+  const tagCacheStress = createTagCache({ maxEntries: 16 });
+  let cacheFetchCount = 0;
+  let cacheBackendVersion = 1;
+  const stampede = await Promise.all(
+    Array.from({ length: 30 }, () =>
+      tagCacheStress.getOrSet(
+        'hot-key',
+        async () => {
+          cacheFetchCount += 1;
+          const vSnap = cacheBackendVersion;
+          await new Promise((r) => setTimeout(r, 15));
+          return { v: vSnap };
+        },
+        { tags: ['hot-tag'] }
+      )
+    )
+  );
+  assert.equal(cacheFetchCount, 1);
+  assert.equal(stampede.filter((s) => s.source === 'miss').length, 1);
+  assert.equal(stampede.filter((s) => s.source === 'deduped').length, 29);
+
+  // Invalidate mid-flight -> stale v1 must NOT persist in cache
+  tagCacheStress.invalidateTag('hot-tag');
+  cacheBackendVersion = 1;
+  const midFlightGetOrSet = tagCacheStress.getOrSet(
+    'race-key',
+    async () => {
+      const snap = cacheBackendVersion;
+      await new Promise((r) => setTimeout(r, 25));
+      return { v: snap };
+    },
+    { tags: ['race-tag'] }
+  );
+  // Register tag entry cleanly then start another fetch to race invalidateTag
+  await midFlightGetOrSet;
+  tagCacheStress.delete('race-key');
+  cacheBackendVersion = 1;
+  const racingSet = tagCacheStress.getOrSet(
+    'race-key',
+    async () => {
+      const snap = cacheBackendVersion;
+      await new Promise((r) => setTimeout(r, 25));
+      return { v: snap };
+    },
+    { tags: ['race-tag'] }
+  );
+  await new Promise((r) => setTimeout(r, 5));
+  cacheBackendVersion = 2;
+  tagCacheStress.delete('race-key');
+  await racingSet;
+  assert.equal(tagCacheStress.get('race-key').hit, false);
+  const recovered = await tagCacheStress.getOrSet(
+    'race-key',
+    async () => ({ v: cacheBackendVersion }),
+    { tags: ['race-tag'] }
+  );
+  assert.equal(recovered.source, 'miss');
+  assert.equal(recovered.value.v, 2);
+
+  // 4. Transactional SQL migration apply & rollbackOn(driver) + failure rollback guard
+  const appliedMigRows: Array<{ version: number; name: string; applied_at: string }> = [];
+  const sqlLog: string[] = [];
+  let failNextDown = false;
+  const sqlDriver = adaptSqlPool(
+    {
+      query: async (sql, params = []) => {
+        sqlLog.push(sql);
+        if (sql.includes('SELECT version, name, applied_at') && sql.includes('ORDER BY version DESC')) {
+          return { rows: [...appliedMigRows].sort((a, b) => b.version - a.version) as Array<Record<string, unknown>>, rowCount: appliedMigRows.length };
+        }
+        if (sql.includes('SELECT version, name, applied_at')) {
+          return { rows: [...appliedMigRows].sort((a, b) => a.version - b.version) as Array<Record<string, unknown>>, rowCount: appliedMigRows.length };
+        }
+        if (sql.startsWith('INSERT INTO _valdevra_migrations')) {
+          appliedMigRows.push({
+            version: Number(params[0]),
+            name: String(params[1]),
+            applied_at: String(params[2]),
+          });
+        }
+        if (sql.startsWith('DELETE FROM _valdevra_migrations')) {
+          const targetVer = Number(params[0]);
+          const idx = appliedMigRows.findIndex((r) => r.version === targetVer);
+          if (idx >= 0) appliedMigRows.splice(idx, 1);
+        }
+        if (sql === 'DROP INDEX idx_orders_org;' && failNextDown) {
+          throw new Error('Lock timeout during DROP INDEX');
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    },
+    'postgres'
+  );
+
+  const migRunner = createMigrationRunner([
+    {
+      version: 1,
+      name: 'create_orders',
+      sqlUp: 'CREATE TABLE orders (id TEXT PRIMARY KEY, org_id TEXT);',
+      sqlDown: 'DROP TABLE orders;',
+      up: () => {},
+      down: () => {},
+    },
+    {
+      version: 2,
+      name: 'add_orders_idx',
+      sqlUp: 'CREATE INDEX idx_orders_org ON orders(org_id);',
+      sqlDown: 'DROP INDEX idx_orders_org;',
+      up: () => {},
+      down: () => {},
+    },
+  ]);
+
+  const upRes = await migRunner.migrateUpOn(sqlDriver);
+  assert.deepEqual(upRes.map((r) => r.version), [1, 2]);
+  assert.equal(appliedMigRows.length, 2);
+
+  // Failed rollback transaction keeps migration record intact!
+  failNextDown = true;
+  await assert.rejects(() => migRunner.rollbackOn(sqlDriver, 1), /Lock timeout/);
+  assert.equal(appliedMigRows.length, 2);
+  assert.ok(sqlLog.includes('ROLLBACK'));
+
+  // Healthy rollback executes sqlDown & deletes version 2 cleanly inside transaction
+  failNextDown = false;
+  const downRes = await migRunner.rollbackOn(sqlDriver, 1);
+  assert.deepEqual(downRes.map((r) => r.version), [2]);
+  assert.deepEqual(appliedMigRows.map((r) => r.version), [1]);
+});
+
+test('@valdevra/server deployers: sanitizes TOML, JSON, Dockerfile & shell values against malformed inputs', () => {
+  const dirtyConfig = defineConfig({
+    appName: 'Acme "API"\n$(whoami)',
+    target: 'edge',
+    routing: 'file-based"\nfoo' as never,
+    port: 99999, // out of 1-65535 -> clamps to 3000
+  });
+
+  const cfFiles = generateDeployBundle({
+    platform: 'cloudflare-workers',
+    config: dirtyConfig,
+    compatibilityDate: 'invalid-date"; rm -rf /',
+  });
+  const wrangler = cfFiles.find((f) => f.path === 'wrangler.toml')?.content ?? '';
+  assert.match(wrangler, /name = "acme-api-whoami"/);
+  assert.match(wrangler, /compatibility_date = "2026-01-15"/);
+  assert.equal(wrangler.includes('$(whoami)'), false);
+  assert.equal(wrangler.includes('rm -rf'), false);
+
+  const flyPlan = createDeploymentPlan({
+    platform: 'fly-io',
+    config: dirtyConfig,
+    region: 'ord"\n[env]\nEVIL="1',
+  });
+  const flyToml = flyPlan.files.find((f) => f.path === 'fly.toml')?.content ?? '';
+  const dockerfile = flyPlan.files.find((f) => f.path === 'Dockerfile')?.content ?? '';
+  assert.match(flyToml, /app = "acme-api-whoami"/);
+  assert.match(flyToml, /primary_region = "ord-env-evil-1"/);
+  assert.match(flyToml, /internal_port = 3000/);
+  assert.match(dockerfile, /EXPOSE 3000/);
+
+  const dockerPlan = createDeploymentPlan({
+    platform: 'docker-node',
+    config: dirtyConfig,
+  });
+  assert.equal(dockerPlan.appName, 'acme-api-whoami');
+  assert.match(dockerPlan.deployCommand, /^docker build -t acme-api-whoami:latest \. && docker run -p 3000:3000/);
+});

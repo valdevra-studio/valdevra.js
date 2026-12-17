@@ -54,6 +54,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.0.0"
+    "@valdevra/core": "^1.0.0",
+    "@valdevra/server": "^1.0.0"
   }
 }

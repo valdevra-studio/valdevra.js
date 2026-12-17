@@ -11,6 +11,7 @@ import {
   buildAssetManifest,
   buildCspHeader,
   buildStaticSite,
+  captureBenchmarkSnapshot,
   compileAppRoutes,
   compileCssModule,
   compileFileRoutes,
@@ -955,6 +956,17 @@ async function startServer() {
     }
     res.setHeader('content-type', 'text/plain; version=0.0.4; charset=utf-8');
     res.send(serverMetrics.toPrometheusText());
+  });
+
+  app.get('/api/valdevra/benchmarks', async (_req, res) => {
+    const snapshot = await captureBenchmarkSnapshot();
+    res.setHeader('cache-control', 'no-store');
+    res.json({
+      ok: true,
+      runtime: 'node',
+      nodeVersion: process.version,
+      ...snapshot,
+    });
   });
 
   app.get('/api/valdevra/runtime', (_req, res) => {
@@ -2279,6 +2291,7 @@ async function startServer() {
     hooks: [
       () => serverScheduler.stop(),
       () => serverJobQueue.stop(),
+      () => serverAi.mcpServer.close(),
       () => vwfApp.stop(),
     ],
     onLog: (msg) => logger.info(msg),

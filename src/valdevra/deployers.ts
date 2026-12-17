@@ -29,26 +29,54 @@ export interface GenerateDeployBundleOptions {
   compatibilityDate?: string;
 }
 
+function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || fallback;
+}
+
+function sanitizeDeployValue(raw: string | undefined, fallback: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/[\r\n"'`\\$]/g, '')
+    .trim();
+  return cleaned || fallback;
+}
+
+function sanitizeDeployPort(raw: number | undefined): number {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) return 3000;
+  return n;
+}
+
 export function generateDeployBundle(options: GenerateDeployBundleOptions): DeployManifestFile[] {
   const { platform, config } = options;
-  const region = options.region?.trim() || 'iad';
-  const compatDate = options.compatibilityDate?.trim() || '2026-01-15';
+  const appSlug = sanitizeDeploySlug(config.appName, 'valdevra-app');
+  const routingSafe = sanitizeDeploySlug(config.routing, 'file-based');
+  const port = sanitizeDeployPort(config.port);
+  const region = sanitizeDeploySlug(options.region, 'iad');
+  const compatDate = /^\d{4}-\d{2}-\d{2}$/.test(options.compatibilityDate?.trim() ?? '')
+    ? options.compatibilityDate!.trim()
+    : '2026-01-15';
 
   if (platform === 'cloudflare-workers') {
-    const wranglerToml = `name = "${config.appName}"
+    const wranglerToml = `name = "${appSlug}"
 main = "deploy/cloudflare/_worker.ts"
 compatibility_date = "${compatDate}"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
 VALDEVRA_ENV = "production"
-VALDEVRA_APP = "${config.appName}"
-VALDEVRA_ROUTING = "${config.routing}"
+VALDEVRA_APP = "${appSlug}"
+VALDEVRA_ROUTING = "${routingSafe}"
 
 # Optional R2 / KV bindings for tenant sessions and @valdevra/server artifacts:
 # [[r2_buckets]]
 # binding = "ARTIFACTS_BUCKET"
-# bucket_name = "${config.appName}-artifacts"
+# bucket_name = "${appSlug}-artifacts"
 `;
     const workerEntry = `import { createFetchHandler } from '@valdevra/server';
 import { endpoints } from '../../src/routes/api/health.ts';
@@ -105,7 +133,7 @@ export default function vercelEdgeEntry(request: Request): Promise<Response> {
   if (platform === 'deno-deploy') {
     const denoJson = JSON.stringify(
       {
-        name: config.appName,
+        name: appSlug,
         tasks: {
           start: `deno run --allow-net --allow-env deploy/deno/main.deno.ts`,
         },
@@ -123,7 +151,7 @@ const handle = createFetchHandler({
   endpoints,
 });
 
-Deno.serve({ port: ${config.port} }, (req: Request) => handle(req));
+Deno.serve({ port: ${port} }, (req: Request) => handle(req));
 `;
     return [
       { path: 'deno.json', content: denoJson + '\n', language: 'json' },
@@ -141,28 +169,28 @@ RUN npm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-ENV PORT=${config.port}
+ENV PORT=${port}
 RUN addgroup -S valdevra && adduser -S valdevra -G valdevra
 COPY --from=builder --chown=valdevra:valdevra /app/package*.json ./
 COPY --from=builder --chown=valdevra:valdevra /app/node_modules ./node_modules
 COPY --from=builder --chown=valdevra:valdevra /app/dist ./dist
 COPY --from=builder --chown=valdevra:valdevra /app/server.ts ./server.ts
 USER valdevra
-EXPOSE ${config.port}
-HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:${config.port}/api/health || exit 1
+EXPOSE ${port}
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:${port}/api/health || exit 1
 CMD ["node", "server.ts"]
 `;
 
   if (platform === 'fly-io') {
-    const flyToml = `app = "${config.appName}"
+    const flyToml = `app = "${appSlug}"
 primary_region = "${region}"
 
 [env]
-  PORT = "${config.port}"
+  PORT = "${port}"
   NODE_ENV = "production"
 
 [http_service]
-  internal_port = ${config.port}
+  internal_port = ${port}
   force_https = true
   auto_stop_machines = "stop"
   auto_start_machines = true
@@ -200,6 +228,8 @@ dist
 export function createDeploymentPlan(options: GenerateDeployBundleOptions): DeploymentPlan {
   const files = generateDeployBundle(options);
   const { platform, config } = options;
+  const appSlug = sanitizeDeployValue(sanitizeDeploySlug(config.appName, 'valdevra-app'), 'valdevra-app');
+  const port = sanitizeDeployPort(config.port);
   const isEdgePlatform =
     platform === 'cloudflare-workers' || platform === 'vercel-edge' || platform === 'deno-deploy';
 
@@ -232,14 +262,14 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
   const deployCommands: Record<DeployPlatform, string> = {
     'cloudflare-workers': 'npx wrangler deploy',
     'vercel-edge': 'npx vercel deploy --prod',
-    'deno-deploy': `deployctl deploy --project=${config.appName} deploy/deno/main.deno.ts`,
+    'deno-deploy': `deployctl deploy --project=${appSlug} deploy/deno/main.deno.ts`,
     'fly-io': 'flyctl deploy --ha=false',
-    'docker-node': `docker build -t ${config.appName}:latest . && docker run -p ${config.port}:${config.port} ${config.appName}:latest`,
+    'docker-node': `docker build -t ${appSlug}:latest . && docker run -p ${port}:${port} ${appSlug}:latest`,
   };
 
   return {
     platform,
-    appName: config.appName,
+    appName: appSlug,
     targetRuntime: isEdgePlatform ? 'edge-worker' : 'node-container',
     deployCommand: deployCommands[platform],
     compatibilityChecks: checks,

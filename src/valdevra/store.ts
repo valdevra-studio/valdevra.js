@@ -369,12 +369,19 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
   const entries = new Map<string, TagCacheRecord<unknown>>();
   const tagIndex = new Map<string, Set<string>>();
   const inflight = new Map<string, Promise<unknown>>();
+  const keyEpochs = new Map<string, number>();
+  let globalEpoch = 0;
 
   let hits = 0;
   let misses = 0;
   let staleHits = 0;
   let evictions = 0;
   let tagInvalidations = 0;
+
+  function bumpKeyEpoch(fullKey: string): void {
+    keyEpochs.set(fullKey, (keyEpochs.get(fullKey) ?? 0) + 1);
+    inflight.delete(fullKey);
+  }
 
   const buildFullKey = (key: string, namespace = 'default') => `${namespace}:${key}`;
 
@@ -485,14 +492,23 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     const refresh = () => {
       const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
       if (existingFlight) return { promise: existingFlight, deduped: true };
-      const promise = fetcher()
+      const startGlobal = globalEpoch;
+      const startKeyEpoch = keyEpochs.get(fullKey) ?? 0;
+      let promise: Promise<T>;
+      promise = fetcher()
         .then((val) => {
-          set(key, val, opts);
-          inflight.delete(fullKey);
+          if (globalEpoch === startGlobal && (keyEpochs.get(fullKey) ?? 0) === startKeyEpoch) {
+            set(key, val, opts);
+          }
+          if (inflight.get(fullKey) === promise) {
+            inflight.delete(fullKey);
+          }
           return val;
         })
         .catch((err) => {
-          inflight.delete(fullKey);
+          if (inflight.get(fullKey) === promise) {
+            inflight.delete(fullKey);
+          }
           throw err;
         });
       inflight.set(fullKey, promise);
@@ -519,6 +535,7 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     const keysToRemove = Array.from(bucket);
     for (const fullKey of keysToRemove) {
       deleteInternal(fullKey);
+      bumpKeyEpoch(fullKey);
     }
     tagInvalidations += keysToRemove.length;
     return keysToRemove.length;
@@ -529,16 +546,21 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     for (const [fullKey, rec] of Array.from(entries.entries())) {
       if (rec.namespace === namespace) {
         if (deleteInternal(fullKey)) removed += 1;
+        bumpKeyEpoch(fullKey);
       }
     }
     return removed;
   }
 
   function del(key: string, namespace = 'default'): boolean {
-    return deleteInternal(buildFullKey(key, namespace));
+    const fullKey = buildFullKey(key, namespace);
+    bumpKeyEpoch(fullKey);
+    return deleteInternal(fullKey);
   }
 
   function clear(): void {
+    globalEpoch += 1;
+    inflight.clear();
     entries.clear();
     tagIndex.clear();
   }

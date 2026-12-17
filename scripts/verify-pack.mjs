@@ -31,6 +31,9 @@ async function main() {
     if (pkgJson.peerDependencies?.['@valdevra/core']) {
       assert.equal(pkgJson.peerDependencies['@valdevra/core'], `^${expectedVersion}`);
     }
+    if (pkgJson.peerDependencies?.['@valdevra/server']) {
+      assert.equal(pkgJson.peerDependencies['@valdevra/server'], `^${expectedVersion}`);
+    }
 
     const out = execFileSync('npm', ['pack', '--pack-destination', tarballsDir, '--json'], {
       cwd: pkgDir,
@@ -52,9 +55,31 @@ async function main() {
       `@valdevra/${name} tarball must exclude test files`
     );
 
-    if (name === 'core' || name === 'server') {
-      assert.ok(files.includes('dist/adapters.js'), `@valdevra/${name} tarball missing dist/adapters.js`);
-      assert.ok(files.includes('dist/adapters.d.ts'), `@valdevra/${name} tarball missing dist/adapters.d.ts`);
+    if (name === 'core') {
+      for (const sub of [
+        'adapters',
+        'signals',
+        'validator',
+        'di',
+        'runtime',
+        'store',
+        'telemetry',
+        'governance',
+        'view',
+        'form',
+        'compiler',
+        'styles',
+        'i18n',
+        'seo',
+        'security',
+      ]) {
+        assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/core tarball missing dist/${sub}.js`);
+        assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/core tarball missing dist/${sub}.d.ts`);
+      }
+    }
+    if (name === 'server') {
+      assert.ok(files.includes('dist/adapters.js'), '@valdevra/server tarball missing dist/adapters.js');
+      assert.ok(files.includes('dist/adapters.d.ts'), '@valdevra/server tarball missing dist/adapters.d.ts');
     }
     if (name === 'ai-core') {
       assert.ok(files.includes('dist/contracts.js'), '@valdevra/ai-core tarball missing dist/contracts.js');
@@ -98,6 +123,11 @@ async function main() {
     }
     if (name === 'cli') {
       assert.ok(files.includes('dist/bin.js'), '@valdevra/cli tarball missing dist/bin.js');
+      assert.equal(
+        pkgJson.peerDependencies?.['@valdevra/server'],
+        `^${expectedVersion}`,
+        '@valdevra/cli must declare @valdevra/server peerDependency'
+      );
     }
 
     const extractDir = path.join(consumerDir, 'node_modules', '@valdevra', name);
@@ -147,9 +177,23 @@ async function main() {
 
   fs.writeFileSync(
     path.join(consumerDir, 'smoke.ts'),
-    `import type { VwfApplication } from '@valdevra/types';
+    `import type { VwfApplication, ScopedCssResult, SecurityAuditReport, I18nInstance, SeoAuditReport } from '@valdevra/types';
 import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog, defineComponent, h, renderViewToString, createForm, compileValdevraSource, compileValdevraProject, scopeCss, compileCssModule, createI18n, generateSitemapXml, auditAccessibilityHtml, auditSecurityConfig, validateOutboundUrl, resolveSafePath, createTagCache, reactive, watch } from '@valdevra/core';
 import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/core/adapters';
+import { signal as coreSubSignal, computed as coreSubComputed, effect as coreSubEffect } from '@valdevra/core/signals';
+import { v as subV } from '@valdevra/core/validator';
+import { createToken as subCreateToken, createContainer as subCreateContainer } from '@valdevra/core/di';
+import { defineComponent as subDefineComponent, h as subH, renderViewToString as subRenderViewToString } from '@valdevra/core/view';
+import { createForm as subCreateForm } from '@valdevra/core/form';
+import { compileValdevraSource as subCompileSource } from '@valdevra/core/compiler';
+import { scopeCss as subScopeCss } from '@valdevra/core/styles';
+import { createI18n as subCreateI18n } from '@valdevra/core/i18n';
+import { auditSeoMetadata as subAuditSeo } from '@valdevra/core/seo';
+import { auditSecurityConfig as subAuditSec } from '@valdevra/core/security';
+import { createTagCache as subCreateTagCache } from '@valdevra/core/store';
+import { createTracer as subCreateTracer } from '@valdevra/core/telemetry';
+import { createAuditLog as subCreateAuditLog } from '@valdevra/core/governance';
+import { defineConfig as subDefineConfig } from '@valdevra/core/runtime';
 import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner } from '@valdevra/server';
 import { createMemoryArtifactBackend } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
@@ -172,7 +216,7 @@ import { createAiObservabilityPlugin } from '@valdevra/ai-evals/observability';
 import { createPromptInjectionGuardrail } from '@valdevra/ai-evals/guardrails';
 import { createRecordingPlugin } from '@valdevra/ai-evals/replay';
 import { defineEvalDataset, runAgentEvaluation } from '@valdevra/ai-evals/eval';
-import { runValdevraCli } from '@valdevra/cli';
+import { runValdevraCli, lintValdevraProject, inspectValdevraCache } from '@valdevra/cli';
 
 const Token = createToken<string>('greeting');
 const app: VwfApplication = createValdevraApp({ config: { appName: 'pack-smoke' } });
@@ -374,6 +418,38 @@ if (!(await packHasher.verifyPassword('ValdevraPack#1', packHash))) throw new Er
 const packSeeds = createSeedRunner([{ id: 's1', run: () => 1 }]);
 if ((await packSeeds.run({}))[0]?.status !== 'seeded') throw new Error('createSeedRunner pack smoke failed');
 
+// Verify modular @valdevra/core/* subpaths share the exact reactive signal graph
+const subCount = coreSubSignal(3);
+const subDoubled = coreSubComputed(() => subCount.get() * 2);
+let subObserved = 0;
+const stopSubEff = coreSubEffect(() => {
+  subObserved = subDoubled.get();
+});
+subCount.set(5);
+stopSubEff();
+if (subObserved !== 10 || subV.string().safeParse('ok').success !== true) throw new Error('Core subpaths failed');
+const subAppView = subRenderViewToString(subH(subDefineComponent(() => subH('p', null, () => String(subCount.get()))), null));
+if (!subAppView.html.includes('5')) throw new Error('Cross-subpath view reactivity failed');
+const subCssRes: ScopedCssResult = subScopeCss('.x{color:red}', 'SubCard');
+const subSecRes: SecurityAuditReport = subAuditSec({ corsOrigin: ['https://valdevra.dev'] });
+const subSeoRes: SeoAuditReport = subAuditSeo({ title: 'Valdevra Pro Subpath', description: 'Modular subpath verification for SEO diagnostics check.' });
+const subI18nInst: I18nInstance = subCreateI18n({ defaultLocale: 'en', messages: { en: { ok: 'OK' } } });
+const subDiTok = subCreateToken<number>('SubDi');
+const subDi = subCreateContainer().registerValue(subDiTok, 42);
+const subForm = subCreateForm({ id: 'sub-f', initialValues: { a: '1' } });
+subForm.destroy();
+if (!subCssRes.scopeAttr || subSecRes.score < 0 || !subSeoRes || subI18nInst.t('ok') !== 'OK' || subDi.resolve(subDiTok) !== 42 || typeof subCompileSource !== 'function' || typeof subCreateTagCache !== 'function' || typeof subCreateTracer !== 'function' || typeof subCreateAuditLog !== 'function' || typeof subDefineConfig !== 'function') {
+  throw new Error('Modular @valdevra/core/* subpath sanity failed');
+}
+
+if (typeof lintValdevraProject !== 'function' || typeof inspectValdevraCache !== 'function') {
+  throw new Error('CLI lint/cache API missing');
+}
+const cliCacheCheck = inspectValdevraCache('.');
+if (cliCacheCheck.totalFiles !== 0) {
+  throw new Error('inspectValdevraCache pack smoke failed');
+}
+
 await app.stop();
 console.log('PACK_SMOKE_OK');
 `,
@@ -433,8 +509,24 @@ console.log('REACT_PACK_SMOKE_OK');
   });
   assert.ok(outReact.includes('REACT_PACK_SMOKE_OK'));
 
-  // 3. Verify compiled CLI bin.js works directly with plain node (no tsx!)
-  const cliBin = path.join(consumerDir, 'node_modules', '@valdevra', 'cli', 'dist', 'bin.js');
+  // 3. Verify compiled CLI bin.js works directly with plain node (no tsx!) and externalizes @valdevra/core & @valdevra/server
+  const cliDir = path.join(consumerDir, 'node_modules', '@valdevra', 'cli');
+  const cliBin = path.join(cliDir, 'dist', 'bin.js');
+  const cliBinHead = fs.readFileSync(cliBin, 'utf8').slice(0, 128);
+  assert.ok(cliBinHead.startsWith('#!/usr/bin/env node\n'), '@valdevra/cli dist/bin.js missing shebang');
+  const cliBundleTexts = [
+    fs.readFileSync(path.join(cliDir, 'dist', 'index.js'), 'utf8'),
+    ...(fs.existsSync(path.join(cliDir, 'dist', 'chunks'))
+      ? fs
+          .readdirSync(path.join(cliDir, 'dist', 'chunks'))
+          .filter((f) => f.endsWith('.js'))
+          .map((f) => fs.readFileSync(path.join(cliDir, 'dist', 'chunks', f), 'utf8'))
+      : []),
+  ].join('\n');
+  assert.ok(
+    /['"]@valdevra\/core['"]/.test(cliBundleTexts) && /['"]@valdevra\/server['"]/.test(cliBundleTexts),
+    '@valdevra/cli must externalize @valdevra/core and @valdevra/server'
+  );
   const cliVer = execFileSync(process.execPath, [cliBin, '--version'], {
     cwd: consumerDir,
     encoding: 'utf8',
@@ -445,6 +537,27 @@ console.log('REACT_PACK_SMOKE_OK');
     encoding: 'utf8',
   });
   assert.ok(cliDoctor.includes('12/12 checks passed'));
+  const cliCacheStats = JSON.parse(
+    execFileSync(process.execPath, [cliBin, 'cache', 'stats', '--json'], {
+      cwd: consumerDir,
+      encoding: 'utf8',
+    })
+  );
+  assert.equal(cliCacheStats.action, 'stats');
+  const cliBenchOut = JSON.parse(
+    execFileSync(process.execPath, [cliBin, 'bench', '--json'], {
+      cwd: consumerDir,
+      encoding: 'utf8',
+    })
+  );
+  assert.equal(cliBenchOut.benchmarks.length, 10);
+  const cliLintOut = JSON.parse(
+    execFileSync(process.execPath, [cliBin, 'lint', '--json'], {
+      cwd: consumerDir,
+      encoding: 'utf8',
+    })
+  );
+  assert.equal(cliLintOut.passed, true);
 
   // 4. Verify unpacked @valdevra/core & @valdevra/react tarballs bundle cleanly for browser without Node/SSR leaks
   const coreBrowserOut = await esbuild.build({
@@ -452,10 +565,40 @@ console.log('REACT_PACK_SMOKE_OK');
     bundle: true,
     platform: 'browser',
     format: 'esm',
+    metafile: true,
     write: false,
     logLevel: 'silent',
   });
   assert.ok(coreBrowserOut.outputFiles[0].text.length > 0);
+  assert.equal(
+    Object.values(coreBrowserOut.metafile.outputs).some((out) =>
+      out.imports.some((imp) => /^(?:node:|react-dom)/.test(imp.path))
+    ),
+    false,
+    '@valdevra/core browser bundle must not import node:* or react-dom'
+  );
+
+  for (const sub of ['signals', 'validator', 'view', 'form', 'styles', 'i18n', 'seo', 'security']) {
+    const subOut = await esbuild.build({
+      entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'core', 'dist', `${sub}.js`)],
+      bundle: true,
+      platform: 'browser',
+      format: 'esm',
+      minify: true,
+      metafile: true,
+      write: false,
+      logLevel: 'silent',
+    });
+    assert.ok(subOut.outputFiles[0].text.length > 0, `@valdevra/core/${sub} browser bundle empty`);
+    assert.equal(
+      Object.values(subOut.metafile.outputs).some((out) =>
+        out.imports.some((imp) => /^(?:node:|react-dom)/.test(imp.path))
+      ),
+      false,
+      `@valdevra/core/${sub} leaked Node/React import`
+    );
+    assert.equal(/node:|react-dom/.test(subOut.outputFiles[0].text), false, `@valdevra/core/${sub} leaked Node/React`);
+  }
 
   const reactBrowserOut = await esbuild.build({
     entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'react', 'dist', 'index.js')],
@@ -571,7 +714,7 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const viewSub = r('@valdevra/core/view'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );
