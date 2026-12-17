@@ -31,7 +31,7 @@ npm install -D @valdevra/cli @valdevra/core @valdevra/server
 - `valdevra deploy <platform> [dir] [--write] [--region iad] [--json]` — Plan and emit `cloudflare-workers`, `vercel-edge`, `deno-deploy`, `fly-io`, or `docker-node` manifests
 - `valdevra migrate <status|up|down> [dir] [--steps 1]` — Inspect, apply, or roll back SQL migrations
 - `valdevra info` — Print SDK version, workspace packages, and adapter support
-- `valdevra doctor` — Verify Node.js compatibility (`>=20.11.0`), AI package availability, and the 12-check Universal Pro Audit
+- `valdevra doctor` — Verify Node.js compatibility (`>=20.11.0`), AI package availability, and the 15-check Universal Pro Audit
 - `valdevra audit [universal|a11y|seo|security] [dir] [--json]` — Run core self-test, WCAG accessibility audit, SEO metadata audit, or static security scan
 
 ## License

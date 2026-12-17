@@ -26,7 +26,10 @@ import {
   createContextKey,
   createEnvSecretProvider,
   createForm,
+  createHealthRegistry,
   createI18n,
+  createIncrementalCompiler,
+  createLiveReloadScript,
   createMemoryCacheAdapter,
   createMemorySecretProvider,
   createMetricsRegistry,
@@ -38,6 +41,7 @@ import {
   createSecretManager,
   createTagCache,
   createToken,
+  createTraceparent,
   createTracer,
   createValdevraApp,
   defineCapability,
@@ -48,11 +52,13 @@ import {
   detectLocaleFromRequest,
   detectRuntimeEnvironment,
   Dynamic,
+  errorBoundary,
   ErrorBoundary,
   extractCriticalCss,
   For,
   formatAriaLiveRegion,
   formatFormPath,
+  formatTracestate,
   Fragment,
   generateCspNonce,
   generateRobotsTxt,
@@ -60,8 +66,10 @@ import {
   getFormPathValue,
   getLocaleDirection,
   h,
+  healthMiddleware,
   hydrateIslands,
   inferAssetMimeType,
+  injectLiveReloadHtml,
   isReactive,
   isRtlLocale,
   lazyComponent,
@@ -77,6 +85,9 @@ import {
   orderStyleLayers,
   parseAcceptLanguageHeader,
   parseFormPath,
+  parseTraceparent,
+  parseTraceparentDetailed,
+  parseTracestate,
   provideContext,
   reactive,
   renderAssetPreloadTags,
@@ -96,6 +107,7 @@ import {
   stripLocalePrefix,
   Suspense,
   toRaw,
+  tracingMiddleware,
   useComponentContext,
   v,
   ValdevraCapabilityError,
@@ -1545,6 +1557,238 @@ test('@valdevra/core view stream parity: renderViewToStream supports trustedHtml
   assert.equal(html.includes('onclick='), false);
   assert.equal(html.includes('javascript:'), false);
 });
+
+test('@valdevra/core Phase 23: createIncrementalCompiler cache-hit rebuilds & live-reload HTML injection', () => {
+  const session = createIncrementalCompiler({
+    entry: 'src/main.ts',
+    target: 'client',
+    minify: false,
+    modules: [
+      {
+        file: 'src/main.ts',
+        source: `import { label } from './util';\nexport const out = label();`,
+      },
+      {
+        file: 'src/util.ts',
+        source: `export function label() { return 'v1'; }`,
+      },
+    ],
+  });
+
+  const rev1 = session.compile();
+  assert.equal(rev1.revision, 1);
+  assert.equal(rev1.kind, 'initial');
+  assert.equal(rev1.errorCount, 0);
+  assert.equal(rev1.cacheStats.misses, 2);
+
+  // Modify only util.ts -> main.ts stays cached
+  const rev2 = session.updateModule({
+    file: 'src/util.ts',
+    source: `export function label() { return 'v2'; }`,
+  });
+  assert.equal(rev2.revision, 2);
+  assert.equal(rev2.kind, 'js-update');
+  assert.deepEqual(rev2.changedFiles, ['src/util.ts']);
+  assert.equal(rev2.cacheStats.hits, 1);
+  assert.equal(rev2.cacheStats.misses, 1);
+
+  // Inject directive conflict -> produces diagnostic error update
+  const rev3 = session.updateModule({
+    file: 'src/util.ts',
+    source: `'use client';\n'use server';\nexport function label() { return 'bad'; }`,
+  });
+  assert.equal(rev3.revision, 3);
+  assert.equal(rev3.kind, 'error');
+  assert.ok(rev3.errorCount >= 1);
+
+  // Remove broken module via syncModules -> removes dead file cleanly
+  const rev4 = session.syncModules([
+    {
+      file: 'src/main.ts',
+      source: `export const out = 'standalone';`,
+    },
+  ]);
+  assert.equal(rev4.revision, 4);
+  assert.equal(rev4.errorCount, 0);
+  assert.equal(rev4.kind, 'full-reload');
+  assert.deepEqual(rev4.removedFiles, ['src/util.ts']);
+
+  // Live reload script & idempotent HTML injection (uses textContent, zero innerHTML)
+  const script = createLiveReloadScript({ ssePath: '/__valdevra/hmr' });
+  assert.ok(script.includes('EventSource'));
+  assert.ok(script.includes('css-update'));
+  assert.equal(script.includes('innerHTML'), false);
+
+  const injected = injectLiveReloadHtml('<html><body><main>Ok</main></body></html>');
+  assert.ok(injected.includes('data-valdevra-hmr="1"'));
+  assert.equal(injectLiveReloadHtml(injected), injected);
+});
+
+test('@valdevra/core Phase 27: Observability OTLP export, trace.end() idempotency, Prometheus gauges/labels & composable health probes', async () => {
+  // 1. W3C traceparent / tracestate parsing & formatting
+  const tp = parseTraceparent('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
+  assert.deepEqual(tp, {
+    traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    parentSpanId: '00f067aa0ba902b7',
+  });
+  const detailed = parseTraceparentDetailed('00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00');
+  assert.equal(detailed?.sampled, false);
+  assert.equal(parseTraceparent('ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'), null);
+  assert.equal(
+    createTraceparent('4bf92f3577b34da6a3ce929d0e0e4736', '00f067aa0ba902b7', false),
+    '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00'
+  );
+
+  const stateEntries = parseTracestate('rojo=00f067aa0ba902b7, congo=t61rcWkgMzE');
+  assert.equal(stateEntries.length, 2);
+  assert.equal(formatTracestate(stateEntries), 'rojo=00f067aa0ba902b7,congo=t61rcWkgMzE');
+
+  // 2. Tracer idempotency bug fix, child spans, events & OTLP/JSON export
+  const tracer = createTracer({ service: 'billing-api', serviceVersion: '2.4.0' });
+  const traceA = tracer.startTrace(
+    'GET /invoices',
+    '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+    'vendor=valdevra'
+  );
+  const parentSpan = traceA.startSpan('db.query', { system: 'postgres', retries: 2, cached: false });
+  parentSpan.setAttribute('latency.budget', 12.5);
+  parentSpan.addEvent('pool.acquired', { pool: 'primary' });
+  const childSpan = parentSpan.startChild('sql.parse', { dialect: 'postgres' });
+  childSpan.end('ok');
+  parentSpan.end('ok');
+  const firstEndA = traceA.end('ok');
+
+  const traceB = tracer.startTrace('POST /refunds');
+  const failSpan = traceB.startSpan('stripe.refund');
+  failSpan.end('error', 'Gateway timeout');
+  traceB.end('error', 'Gateway timeout');
+
+  // Calling traceA.end() again after traceB completes must still return traceA's own record
+  const secondEndA = traceA.end('error', 'should-be-ignored');
+  assert.equal(secondEndA.traceId, firstEndA.traceId);
+  assert.equal(secondEndA.rootName, 'GET /invoices');
+  assert.equal(secondEndA.status, 'ok');
+  assert.equal(secondEndA.tracestate, 'vendor=valdevra');
+
+  const otlp = tracer.toOtlpJson({ traces: [firstEndA, traceB.end()] });
+  assert.equal(otlp.resourceSpans.length, 1);
+  const resAttrs = otlp.resourceSpans[0].resource.attributes;
+  assert.ok(resAttrs.some((a) => a.key === 'service.name' && a.value.stringValue === 'billing-api'));
+  const exportedSpans = otlp.resourceSpans[0].scopeSpans[0].spans;
+  assert.equal(exportedSpans.length, 5);
+  const otlpChild = exportedSpans.find((s) => s.name === 'sql.parse')!;
+  assert.equal(otlpChild.parentSpanId, parentSpan.spanId);
+  const otlpDb = exportedSpans.find((s) => s.name === 'db.query')!;
+  assert.equal(otlpDb.events?.[0]?.name, 'pool.acquired');
+  assert.ok(otlpDb.attributes.some((a) => a.key === 'retries' && a.value.intValue === '2'));
+  assert.ok(otlpDb.attributes.some((a) => a.key === 'latency.budget' && a.value.doubleValue === 12.5));
+  assert.ok(otlpDb.attributes.some((a) => a.key === 'cached' && a.value.boolValue === false));
+  const otlpFail = exportedSpans.find((s) => s.name === 'stripe.refund')!;
+  assert.equal(otlpFail.status.code, 2);
+  assert.equal(otlpFail.status.message, 'Gateway timeout');
+
+  // 3. Metrics registry: gauges, labeled counters/gauges & Prometheus exposition grouping
+  const metrics = createMetricsRegistry();
+  metrics.increment('http.requests');
+  metrics.increment('http.requests', 2, { method: 'GET', status: 200 });
+  metrics.increment('http.requests', 1, { method: 'POST', status: 201 });
+  metrics.setGauge('queue.depth', 14);
+  metrics.incrementGauge('queue.depth', -4);
+  metrics.setGauge('workers.busy', 3, { pool: 'pdf' });
+
+  const snap = metrics.snapshot();
+  assert.equal(snap.counters['http.requests'], 1);
+  assert.equal(snap.gauges['queue.depth'], 10);
+  assert.equal(snap.labeledCounters.length, 2);
+  assert.equal(snap.labeledGauges[0]?.value, 3);
+
+  const prom = metrics.toPrometheusText();
+  assert.equal((prom.match(/# TYPE valdevra_http_requests_total counter/g) ?? []).length, 1);
+  assert.ok(prom.includes('valdevra_http_requests_total{method="GET",status="200"} 2'));
+  assert.ok(prom.includes('# TYPE valdevra_queue_depth gauge\nvaldevra_queue_depth 10'));
+  assert.ok(prom.includes('valdevra_workers_busy{pool="pdf"} 3'));
+
+  // 4. Composable health/readiness probes with timeouts, critical/degraded & middleware
+  const health = createHealthRegistry({ defaultTimeoutMs: 200 });
+  let slowAborted = false;
+  health.register('db', async () => ({ ok: true, detail: 'postgres nominal', metadata: { pool: 4 } }), {
+    critical: true,
+    tags: ['readiness'],
+  });
+  health.register('cache', async () => ({ ok: false, status: 'degraded', detail: 'cache miss spike' }), {
+    critical: false,
+    tags: ['readiness'],
+  });
+  health.register(
+    'slow-upstream',
+    ({ signal }) =>
+      new Promise<boolean>((resolve) => {
+        signal.addEventListener('abort', () => {
+          slowAborted = true;
+          resolve(false);
+        });
+      }),
+    { critical: true, timeoutMs: 25, tags: ['deep'] }
+  );
+
+  const readinessReport = await health.runAll({ tag: 'readiness' });
+  assert.equal(readinessReport.status, 'degraded');
+  assert.equal(readinessReport.httpStatus, 200);
+  assert.equal(readinessReport.checks.length, 2);
+
+  const strictReadiness = await health.runAll({ tag: 'readiness', failOnDegraded: true });
+  assert.equal(strictReadiness.httpStatus, 503);
+
+  const fullReport = await health.runAll();
+  assert.equal(fullReport.status, 'unhealthy');
+  assert.equal(fullReport.httpStatus, 503);
+  assert.equal(slowAborted, true);
+  assert.ok(
+    fullReport.checks.find((c) => c.name === 'slow-upstream')?.detail?.includes('timed out')
+  );
+
+  assert.equal(health.unregister('slow-upstream'), true);
+  const mw = healthMiddleware(health, { tag: 'readiness' });
+  const healthCtx = {
+    req: { method: 'GET', path: '/readyz', headers: {} },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await mw.handler(healthCtx as never, async () => {});
+  assert.equal(healthCtx.res.status, 200);
+  assert.equal(healthCtx.res.headers['cache-control'], 'no-store');
+  assert.equal((healthCtx.res.body as { status: string }).status, 'degraded');
+
+  // 5. errorBoundary onError hook + tracingMiddleware correlation
+  const caughtErrors: string[] = [];
+  const traceMw = tracingMiddleware(tracer, metrics);
+  const errMw = errorBoundary({
+    exposeDetails: false,
+    metrics,
+    onError: async (err, c) => {
+      caughtErrors.push(`${c.state.traceId}:${err instanceof Error ? err.message : 'unknown'}`);
+      throw new Error('hook-failure-must-not-break-response');
+    },
+  });
+  const errCtx = {
+    req: { method: 'GET', path: '/boom', headers: { tracestate: 'alpha=1' } },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await traceMw.handler(errCtx as never, async () => {
+    await errMw.handler(errCtx as never, async () => {
+      throw new Error('secret-db-password-leak');
+    });
+  });
+  assert.equal(errCtx.res.status, 500);
+  assert.equal((errCtx.res.body as { error: string }).error, 'Internal Server Error');
+  assert.equal(typeof (errCtx.res.body as { traceId: string }).traceId, 'string');
+  assert.equal(errCtx.res.headers['tracestate'], 'alpha=1');
+  assert.equal(caughtErrors.length, 1);
+  assert.ok(caughtErrors[0].includes('secret-db-password-leak'));
+});
+
+
 
 
 

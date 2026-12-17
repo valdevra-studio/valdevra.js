@@ -1,7 +1,18 @@
 export * from '../../../src/valdevra/adapters.ts';
 export {
+  compressWebResponse,
   createFetchHandler,
+  negotiateAccept,
+  negotiateEncoding,
+  negotiateLanguage,
+  negotiateResponse,
+  parseRequestBody,
   type FetchHandlerOptions,
+  type NegotiateResponseOptions,
+  type ParsedRequestBodyKind,
+  type ParsedRequestBodyResult,
+  type ParsedUploadedFile,
+  type ParseRequestBodyOptions,
 } from '../../../src/valdevra/edgeHttp.ts';
 export { mountEndpoints } from '../../../src/valdevra/ssr.ts';
 export {

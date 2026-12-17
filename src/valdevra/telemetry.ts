@@ -11,23 +11,117 @@ function randomHex(byteLength: number): string {
   return out;
 }
 
+function toUnixNanoString(epochMs: number): string {
+  const wholeMs = Math.trunc(epochMs);
+  const fracNs = Math.round((epochMs - wholeMs) * 1_000_000);
+  return (BigInt(wholeMs) * 1_000_000n + BigInt(fracNs)).toString();
+}
+
+export interface ParsedTraceparentDetailed {
+  version: string;
+  traceId: string;
+  parentSpanId: string;
+  traceFlags: string;
+  sampled: boolean;
+}
+
+export function parseTraceparentDetailed(
+  header: string | null | undefined
+): ParsedTraceparentDetailed | null {
+  if (!header) return null;
+  const parts = header.trim().split('-');
+  if (parts.length !== 4) return null;
+  const [version, traceId, parentSpanId, traceFlags] = parts;
+  if (
+    !/^[0-9a-f]{2}$/.test(version) ||
+    version === 'ff' ||
+    !/^[0-9a-f]{32}$/.test(traceId) ||
+    !/^[0-9a-f]{16}$/.test(parentSpanId) ||
+    !/^[0-9a-f]{2}$/.test(traceFlags) ||
+    /^0+$/.test(traceId) ||
+    /^0+$/.test(parentSpanId)
+  ) {
+    return null;
+  }
+  const flagsNum = Number.parseInt(traceFlags, 16);
+  return {
+    version,
+    traceId,
+    parentSpanId,
+    traceFlags,
+    sampled: (flagsNum & 0x01) === 1,
+  };
+}
+
 export function parseTraceparent(header: string | null | undefined): {
   traceId: string;
   parentSpanId: string;
 } | null {
-  if (!header) return null;
-  const parts = header.trim().split('-');
-  if (parts.length !== 4) return null;
-  const [version, traceId, parentSpanId] = parts;
-  if (
-    !/^[0-9a-f]{2}$/.test(version) ||
-    !/^[0-9a-f]{32}$/.test(traceId) ||
-    !/^[0-9a-f]{16}$/.test(parentSpanId) ||
-    /^0+$/.test(traceId)
-  ) {
-    return null;
+  const parsed = parseTraceparentDetailed(header);
+  if (!parsed) return null;
+  return { traceId: parsed.traceId, parentSpanId: parsed.parentSpanId };
+}
+
+export function createTraceparent(
+  traceId: string,
+  spanId: string,
+  sampled = true
+): string {
+  if (!/^[0-9a-f]{32}$/.test(traceId) || /^0+$/.test(traceId)) {
+    throw new Error('Invalid W3C traceId: expected 32 lowercase hex characters');
   }
-  return { traceId, parentSpanId };
+  if (!/^[0-9a-f]{16}$/.test(spanId) || /^0+$/.test(spanId)) {
+    throw new Error('Invalid W3C spanId: expected 16 lowercase hex characters');
+  }
+  return `00-${traceId}-${spanId}-${sampled ? '01' : '00'}`;
+}
+
+export interface TracestateEntry {
+  key: string;
+  value: string;
+}
+
+export function parseTracestate(
+  header: string | null | undefined
+): TracestateEntry[] {
+  if (!header) return [];
+  const out: TracestateEntry[] = [];
+  const seen = new Set<string>();
+  for (const rawItem of header.split(',')) {
+    const item = rawItem.trim();
+    if (!item) continue;
+    const eqIdx = item.indexOf('=');
+    if (eqIdx <= 0 || eqIdx === item.length - 1) continue;
+    const key = item.slice(0, eqIdx).trim();
+    const value = item.slice(eqIdx + 1).trim();
+    if (!/^[a-z0-9_*/-]{1,256}(@[a-z0-9_*/-]{1,14})?$/.test(key)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, value });
+  }
+  return out;
+}
+
+export function formatTracestate(
+  entries: ReadonlyArray<TracestateEntry> | Record<string, string>
+): string {
+  const list: TracestateEntry[] = Array.isArray(entries)
+    ? entries
+    : Object.entries(entries).map(([key, value]) => ({ key, value }));
+  return list
+    .filter((entry) => entry.key.trim().length > 0 && entry.value.trim().length > 0)
+    .slice(0, 32)
+    .map((entry) => `${entry.key.trim()}=${entry.value.trim()}`)
+    .join(',');
+}
+
+export type TraceAttributeValue = string | number | boolean;
+
+export interface TraceSpanEvent {
+  name: string;
+  offsetMs: number;
+  timeUnixNano: string;
+  attributes?: Record<string, TraceAttributeValue>;
 }
 
 export interface TraceSpanRecord {
@@ -36,14 +130,18 @@ export interface TraceSpanRecord {
   name: string;
   startOffsetMs: number;
   durationMs: number;
+  startTimeUnixNano?: string;
+  endTimeUnixNano?: string;
   status: 'ok' | 'error';
-  attributes: Record<string, string | number | boolean>;
+  attributes: Record<string, TraceAttributeValue>;
+  events?: TraceSpanEvent[];
   errorMessage?: string;
 }
 
 export interface TraceRecord {
   traceId: string;
   traceparent: string;
+  tracestate?: string;
   service: string;
   rootName: string;
   status: 'ok' | 'error';
@@ -52,44 +150,185 @@ export interface TraceRecord {
   spans: TraceSpanRecord[];
 }
 
-export function createTracer(options: { service?: string; maxTraces?: number } = {}) {
+export interface OtlpAttributeValue {
+  stringValue?: string;
+  intValue?: string;
+  doubleValue?: number;
+  boolValue?: boolean;
+}
+
+export interface OtlpKeyValue {
+  key: string;
+  value: OtlpAttributeValue;
+}
+
+export interface OtlpSpan {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  kind: 1 | 2;
+  startTimeUnixNano: string;
+  endTimeUnixNano: string;
+  attributes: OtlpKeyValue[];
+  events?: Array<{
+    timeUnixNano: string;
+    name: string;
+    attributes: OtlpKeyValue[];
+  }>;
+  status: {
+    code: 1 | 2;
+    message?: string;
+  };
+}
+
+export interface TraceOtlpExport {
+  resourceSpans: Array<{
+    resource: {
+      attributes: OtlpKeyValue[];
+    };
+    scopeSpans: Array<{
+      scope: {
+        name: string;
+        version: string;
+      };
+      spans: OtlpSpan[];
+    }>;
+  }>;
+}
+
+export interface ActiveSpanHandle {
+  readonly spanId: string;
+  readonly traceparent: string;
+  setAttribute(key: string, value: TraceAttributeValue): void;
+  addEvent(name: string, attributes?: Record<string, TraceAttributeValue>): void;
+  startChild(
+    name: string,
+    attributes?: Record<string, TraceAttributeValue>
+  ): ActiveSpanHandle;
+  end(status?: 'ok' | 'error', errorMessage?: string): void;
+}
+
+export interface ActiveTraceHandle {
+  readonly traceId: string;
+  readonly rootSpanId: string;
+  readonly traceparent: string;
+  readonly tracestate?: string;
+  setAttribute(key: string, value: TraceAttributeValue): void;
+  addEvent(name: string, attributes?: Record<string, TraceAttributeValue>): void;
+  startSpan(
+    name: string,
+    attributes?: Record<string, TraceAttributeValue>,
+    parentSpanId?: string | null
+  ): ActiveSpanHandle;
+  end(status?: 'ok' | 'error', errorMessage?: string): TraceRecord;
+}
+
+export interface TracerOptions {
+  service?: string;
+  serviceVersion?: string;
+  maxTraces?: number;
+}
+
+export interface TracerOtlpExportOptions {
+  serviceVersion?: string;
+  scopeName?: string;
+  scopeVersion?: string;
+  traces?: ReadonlyArray<TraceRecord>;
+}
+
+function toOtlpAttributes(attrs: Record<string, TraceAttributeValue>): OtlpKeyValue[] {
+  return Object.entries(attrs).map(([key, val]) => {
+    if (typeof val === 'boolean') {
+      return { key, value: { boolValue: val } };
+    }
+    if (typeof val === 'number') {
+      return Number.isInteger(val)
+        ? { key, value: { intValue: String(val) } }
+        : { key, value: { doubleValue: val } };
+    }
+    return { key, value: { stringValue: String(val) } };
+  });
+}
+
+export function createTracer(options: TracerOptions = {}) {
   const service = options.service ?? 'valdevra-runtime';
+  const serviceVersion = options.serviceVersion ?? '1.0.0';
   const maxTraces = Math.max(5, options.maxTraces ?? 50);
   const completedTraces: TraceRecord[] = [];
 
-  function startTrace(rootName: string, incomingTraceparent?: string | null) {
-    const parsedIncoming = parseTraceparent(incomingTraceparent);
+  function startTrace(
+    rootName: string,
+    incomingTraceparent?: string | null,
+    incomingTracestate?: string | null
+  ): ActiveTraceHandle {
+    const parsedIncoming = parseTraceparentDetailed(incomingTraceparent);
     const traceId = parsedIncoming?.traceId ?? randomHex(16);
+    const sampled = parsedIncoming ? parsedIncoming.sampled : true;
     const rootSpanId = randomHex(8);
-    const traceparent = `00-${traceId}-${rootSpanId}-01`;
+    const traceparent = createTraceparent(traceId, rootSpanId, sampled);
+    const parsedTracestate = parseTracestate(incomingTracestate);
+    const tracestate =
+      parsedTracestate.length > 0 ? formatTracestate(parsedTracestate) : undefined;
+    const traceStartEpochMs = Date.now();
     const traceStartPerf = performance.now();
-    const startedAt = new Date().toISOString();
+    const startedAt = new Date(traceStartEpochMs).toISOString();
     const spans: TraceSpanRecord[] = [];
+    const rootAttributes: Record<string, TraceAttributeValue> = { service };
+    const rootEvents: TraceSpanEvent[] = [];
     let ended = false;
+    let finishedRecord: TraceRecord | null = null;
 
     function startSpan(
       name: string,
-      attributes: Record<string, string | number | boolean> = {},
+      attributes: Record<string, TraceAttributeValue> = {},
       parentSpanId: string | null = rootSpanId
-    ) {
+    ): ActiveSpanHandle {
       const spanId = randomHex(8);
       const spanStartPerf = performance.now();
-      const startOffsetMs = Number((spanStartPerf - traceStartPerf).toFixed(3));
+      const startOffsetMs = Number(Math.max(0, spanStartPerf - traceStartPerf).toFixed(3));
+      const spanAttrs: Record<string, TraceAttributeValue> = { ...attributes };
+      const spanEvents: TraceSpanEvent[] = [];
       let spanClosed = false;
 
       return {
         spanId,
-        end(status: 'ok' | 'error' = 'ok', errorMessage?: string) {
+        traceparent: createTraceparent(traceId, spanId, sampled),
+        setAttribute(key, value) {
+          if (!spanClosed) {
+            spanAttrs[key] = value;
+          }
+        },
+        addEvent(eventName, eventAttrs) {
+          if (spanClosed) return;
+          const offsetMs = Number(Math.max(0, performance.now() - traceStartPerf).toFixed(3));
+          spanEvents.push({
+            name: eventName,
+            offsetMs,
+            timeUnixNano: toUnixNanoString(traceStartEpochMs + offsetMs),
+            ...(eventAttrs && Object.keys(eventAttrs).length > 0
+              ? { attributes: { ...eventAttrs } }
+              : {}),
+          });
+        },
+        startChild(childName, childAttrs = {}) {
+          return startSpan(childName, childAttrs, spanId);
+        },
+        end(status = 'ok', errorMessage) {
           if (spanClosed) return;
           spanClosed = true;
+          const durationMs = Number(Math.max(0, performance.now() - spanStartPerf).toFixed(3));
           spans.push({
             spanId,
             parentSpanId,
             name,
             startOffsetMs,
-            durationMs: Number((performance.now() - spanStartPerf).toFixed(3)),
+            durationMs,
+            startTimeUnixNano: toUnixNanoString(traceStartEpochMs + startOffsetMs),
+            endTimeUnixNano: toUnixNanoString(traceStartEpochMs + startOffsetMs + durationMs),
             status,
-            attributes,
+            attributes: spanAttrs,
+            ...(spanEvents.length > 0 ? { events: spanEvents } : {}),
             ...(errorMessage ? { errorMessage } : {}),
           });
         },
@@ -97,24 +336,28 @@ export function createTracer(options: { service?: string; maxTraces?: number } =
     }
 
     function end(status: 'ok' | 'error' = 'ok', errorMessage?: string): TraceRecord {
-      if (ended && completedTraces.length > 0) {
-        return completedTraces[0];
+      if (ended && finishedRecord) {
+        return finishedRecord;
       }
       ended = true;
-      const totalDurationMs = Number((performance.now() - traceStartPerf).toFixed(3));
+      const totalDurationMs = Number(Math.max(0, performance.now() - traceStartPerf).toFixed(3));
       const rootSpan: TraceSpanRecord = {
         spanId: rootSpanId,
         parentSpanId: parsedIncoming?.parentSpanId ?? null,
         name: rootName,
         startOffsetMs: 0,
         durationMs: totalDurationMs,
+        startTimeUnixNano: toUnixNanoString(traceStartEpochMs),
+        endTimeUnixNano: toUnixNanoString(traceStartEpochMs + totalDurationMs),
         status,
-        attributes: { service },
+        attributes: rootAttributes,
+        ...(rootEvents.length > 0 ? { events: rootEvents } : {}),
         ...(errorMessage ? { errorMessage } : {}),
       };
       const record: TraceRecord = {
         traceId,
         traceparent,
+        ...(tracestate ? { tracestate } : {}),
         service,
         rootName,
         status,
@@ -122,6 +365,7 @@ export function createTracer(options: { service?: string; maxTraces?: number } =
         totalDurationMs,
         spans: [rootSpan, ...spans],
       };
+      finishedRecord = record;
       completedTraces.unshift(record);
       if (completedTraces.length > maxTraces) {
         completedTraces.pop();
@@ -133,8 +377,87 @@ export function createTracer(options: { service?: string; maxTraces?: number } =
       traceId,
       rootSpanId,
       traceparent,
+      ...(tracestate ? { tracestate } : {}),
+      setAttribute(key, value) {
+        if (!ended) {
+          rootAttributes[key] = value;
+        }
+      },
+      addEvent(eventName, eventAttrs) {
+        if (ended) return;
+        const offsetMs = Number(Math.max(0, performance.now() - traceStartPerf).toFixed(3));
+        rootEvents.push({
+          name: eventName,
+          offsetMs,
+          timeUnixNano: toUnixNanoString(traceStartEpochMs + offsetMs),
+          ...(eventAttrs && Object.keys(eventAttrs).length > 0
+            ? { attributes: { ...eventAttrs } }
+            : {}),
+        });
+      },
       startSpan,
       end,
+    };
+  }
+
+  function toOtlpJson(exportOpts: TracerOtlpExportOptions = {}): TraceOtlpExport {
+    const traces = exportOpts.traces ?? completedTraces;
+    const otlpSpans: OtlpSpan[] = [];
+    for (const trace of traces) {
+      const baseEpochMs = Date.parse(trace.startedAt) || 0;
+      for (let i = 0; i < trace.spans.length; i++) {
+        const span = trace.spans[i];
+        const startTimeUnixNano =
+          span.startTimeUnixNano ?? toUnixNanoString(baseEpochMs + span.startOffsetMs);
+        const endTimeUnixNano =
+          span.endTimeUnixNano ??
+          toUnixNanoString(baseEpochMs + span.startOffsetMs + span.durationMs);
+        otlpSpans.push({
+          traceId: trace.traceId,
+          spanId: span.spanId,
+          ...(span.parentSpanId ? { parentSpanId: span.parentSpanId } : {}),
+          name: span.name,
+          kind: i === 0 ? 2 : 1,
+          startTimeUnixNano,
+          endTimeUnixNano,
+          attributes: toOtlpAttributes(span.attributes),
+          ...(span.events && span.events.length > 0
+            ? {
+                events: span.events.map((ev) => ({
+                  timeUnixNano: ev.timeUnixNano,
+                  name: ev.name,
+                  attributes: toOtlpAttributes(ev.attributes ?? {}),
+                })),
+              }
+            : {}),
+          status: {
+            code: span.status === 'error' ? 2 : 1,
+            ...(span.errorMessage ? { message: span.errorMessage } : {}),
+          },
+        });
+      }
+    }
+
+    return {
+      resourceSpans: [
+        {
+          resource: {
+            attributes: toOtlpAttributes({
+              'service.name': service,
+              'service.version': exportOpts.serviceVersion ?? serviceVersion,
+            }),
+          },
+          scopeSpans: [
+            {
+              scope: {
+                name: exportOpts.scopeName ?? '@valdevra/core/telemetry',
+                version: exportOpts.scopeVersion ?? serviceVersion,
+              },
+              spans: otlpSpans,
+            },
+          ],
+        },
+      ],
     };
   }
 
@@ -142,6 +465,7 @@ export function createTracer(options: { service?: string; maxTraces?: number } =
     service,
     startTrace,
     getTraces: () => [...completedTraces],
+    toOtlpJson,
     clear: () => {
       completedTraces.length = 0;
     },
@@ -159,19 +483,110 @@ export interface LatencyHistogram {
   p99Ms: number;
 }
 
+export type MetricLabels = Record<string, string | number | boolean>;
+
+export interface LabeledMetricSample {
+  name: string;
+  labels: Record<string, string>;
+  value: number;
+}
+
+export interface MetricsSnapshot {
+  counters: Record<string, number>;
+  gauges: Record<string, number>;
+  labeledCounters: LabeledMetricSample[];
+  labeledGauges: LabeledMetricSample[];
+  histograms: LatencyHistogram[];
+}
+
 function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return Number(sorted[idx].toFixed(3));
 }
 
+function sanitizeMetricName(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'metric'
+  );
+}
+
+function normalizeLabels(labels?: MetricLabels): Record<string, string> | null {
+  if (!labels) return null;
+  const keys = Object.keys(labels).sort();
+  if (keys.length === 0) return null;
+  const out: Record<string, string> = {};
+  for (const key of keys) {
+    out[sanitizeMetricName(key)] = String(labels[key]);
+  }
+  return out;
+}
+
+function serializeLabeledKey(name: string, labels: Record<string, string>): string {
+  return `${name}\u0000${JSON.stringify(labels)}`;
+}
+
+function formatPromLabels(labels: Record<string, string>): string {
+  const entries = Object.entries(labels).map(([k, v]) => {
+    const escaped = v
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\n');
+    return `${k}="${escaped}"`;
+  });
+  return entries.length > 0 ? `{${entries.join(',')}}` : '';
+}
+
 export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } = {}) {
   const maxSamples = Math.max(20, options.maxSamplesPerMetric ?? 500);
   const counters = new Map<string, number>();
+  const labeledCounters = new Map<string, LabeledMetricSample>();
+  const gauges = new Map<string, number>();
+  const labeledGauges = new Map<string, LabeledMetricSample>();
   const samples = new Map<string, number[]>();
 
-  function increment(name: string, delta = 1) {
-    counters.set(name, (counters.get(name) ?? 0) + delta);
+  function increment(name: string, delta = 1, labels?: MetricLabels) {
+    const norm = normalizeLabels(labels);
+    if (!norm) {
+      counters.set(name, (counters.get(name) ?? 0) + delta);
+      return;
+    }
+    const key = serializeLabeledKey(name, norm);
+    const existing = labeledCounters.get(key);
+    if (existing) {
+      existing.value += delta;
+    } else {
+      labeledCounters.set(key, { name, labels: norm, value: delta });
+    }
+  }
+
+  function setGauge(name: string, value: number, labels?: MetricLabels) {
+    const norm = normalizeLabels(labels);
+    if (!norm) {
+      gauges.set(name, value);
+      return;
+    }
+    const key = serializeLabeledKey(name, norm);
+    labeledGauges.set(key, { name, labels: norm, value });
+  }
+
+  function incrementGauge(name: string, delta = 1, labels?: MetricLabels) {
+    const norm = normalizeLabels(labels);
+    if (!norm) {
+      gauges.set(name, (gauges.get(name) ?? 0) + delta);
+      return;
+    }
+    const key = serializeLabeledKey(name, norm);
+    const existing = labeledGauges.get(key);
+    if (existing) {
+      existing.value += delta;
+    } else {
+      labeledGauges.set(key, { name, labels: norm, value: delta });
+    }
   }
 
   function observeLatency(key: string, durationMs: number) {
@@ -205,31 +620,74 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
     };
   }
 
-  function snapshot() {
+  function snapshot(): MetricsSnapshot {
     const counterObj: Record<string, number> = {};
     for (const [k, v] of counters.entries()) {
       counterObj[k] = v;
     }
+    const gaugeObj: Record<string, number> = {};
+    for (const [k, v] of gauges.entries()) {
+      gaugeObj[k] = v;
+    }
     const histograms = Array.from(samples.keys()).map((k) => getHistogram(k));
     return {
       counters: counterObj,
+      gauges: gaugeObj,
+      labeledCounters: Array.from(labeledCounters.values()).map((entry) => ({
+        name: entry.name,
+        labels: { ...entry.labels },
+        value: entry.value,
+      })),
+      labeledGauges: Array.from(labeledGauges.values()).map((entry) => ({
+        name: entry.name,
+        labels: { ...entry.labels },
+        value: entry.value,
+      })),
       histograms,
     };
   }
 
   function toPrometheusText(): string {
     const lines: string[] = [];
-    const sanitizeName = (raw: string) =>
-      raw
-        .toLowerCase()
-        .replace(/[^a-z0-9_]/g, '_')
-        .replace(/_+/g, '_')
-        .replace(/^_+|_+$/g, '') || 'metric';
 
+    const counterGroups = new Map<string, Array<{ labelsStr: string; value: number }>>();
     for (const [key, value] of counters.entries()) {
-      const name = `valdevra_${sanitizeName(key)}_total`;
-      lines.push(`# TYPE ${name} counter`);
-      lines.push(`${name} ${value}`);
+      const name = `valdevra_${sanitizeMetricName(key)}_total`;
+      const group = counterGroups.get(name) ?? [];
+      group.push({ labelsStr: '', value });
+      counterGroups.set(name, group);
+    }
+    for (const entry of labeledCounters.values()) {
+      const name = `valdevra_${sanitizeMetricName(entry.name)}_total`;
+      const group = counterGroups.get(name) ?? [];
+      group.push({ labelsStr: formatPromLabels(entry.labels), value: entry.value });
+      counterGroups.set(name, group);
+    }
+    for (const [metricName, series] of counterGroups.entries()) {
+      lines.push(`# TYPE ${metricName} counter`);
+      for (const s of series) {
+        lines.push(`${metricName}${s.labelsStr} ${s.value}`);
+      }
+    }
+
+    const gaugeGroups = new Map<string, Array<{ labelsStr: string; value: number }>>();
+    for (const [key, value] of gauges.entries()) {
+      const name = `valdevra_${sanitizeMetricName(key)}`;
+      const group = gaugeGroups.get(name) ?? [];
+      group.push({ labelsStr: '', value });
+      gaugeGroups.set(name, group);
+    }
+    for (const entry of labeledGauges.values()) {
+      const name = `valdevra_${sanitizeMetricName(entry.name)}`;
+      const group = gaugeGroups.get(name) ?? [];
+      group.push({ labelsStr: formatPromLabels(entry.labels), value: entry.value });
+      gaugeGroups.set(name, group);
+    }
+    for (const [metricName, series] of gaugeGroups.entries()) {
+      lines.push(`# TYPE ${metricName} gauge`);
+      for (const s of series) {
+        lines.push(`${metricName}${s.labelsStr} ${s.value}`);
+      }
     }
 
     if (samples.size > 0) {
@@ -250,13 +708,258 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
 
   return {
     increment,
+    setGauge,
+    incrementGauge,
     observeLatency,
     getHistogram,
     snapshot,
     toPrometheusText,
     reset: () => {
       counters.clear();
+      labeledCounters.clear();
+      gauges.clear();
+      labeledGauges.clear();
       samples.clear();
+    },
+  };
+}
+
+export type HealthProbeStatus = 'healthy' | 'degraded' | 'unhealthy';
+
+export interface HealthProbeContext {
+  signal: AbortSignal;
+  timeoutMs: number;
+}
+
+export type HealthProbeOutput =
+  | boolean
+  | {
+      ok: boolean;
+      status?: HealthProbeStatus;
+      detail?: string;
+      metadata?: Record<string, unknown>;
+    };
+
+export type HealthProbeFn = (
+  ctx: HealthProbeContext
+) => HealthProbeOutput | Promise<HealthProbeOutput>;
+
+export interface HealthCheckRegistrationOptions {
+  critical?: boolean;
+  timeoutMs?: number;
+  tags?: string[];
+}
+
+export interface HealthProbeCheck {
+  name: string;
+  status: HealthProbeStatus;
+  ok: boolean;
+  critical: boolean;
+  durationMs: number;
+  detail?: string;
+  metadata?: Record<string, unknown>;
+  tags: string[];
+}
+
+export interface HealthProbeReport {
+  status: HealthProbeStatus;
+  httpStatus: 200 | 503;
+  timestamp: string;
+  durationMs: number;
+  checks: HealthProbeCheck[];
+}
+
+export interface HealthRegistryOptions {
+  defaultTimeoutMs?: number;
+  failOnDegraded?: boolean;
+}
+
+export interface HealthRunOptions {
+  tag?: string;
+  timeoutMs?: number;
+  includeDetails?: boolean;
+  failOnDegraded?: boolean;
+}
+
+export function createHealthRegistry(options: HealthRegistryOptions = {}) {
+  const defaultTimeoutMs = Math.max(10, options.defaultTimeoutMs ?? 3_000);
+  const defaultFailOnDegraded = options.failOnDegraded ?? false;
+
+  interface RegisteredProbe {
+    name: string;
+    check: HealthProbeFn;
+    critical: boolean;
+    timeoutMs?: number;
+    tags: string[];
+  }
+
+  const probes = new Map<string, RegisteredProbe>();
+
+  function register(
+    name: string,
+    check: HealthProbeFn,
+    regOpts: HealthCheckRegistrationOptions = {}
+  ) {
+    probes.set(name, {
+      name,
+      check,
+      critical: regOpts.critical ?? true,
+      timeoutMs: regOpts.timeoutMs,
+      tags: regOpts.tags ? [...regOpts.tags] : [],
+    });
+  }
+
+  function unregister(name: string): boolean {
+    return probes.delete(name);
+  }
+
+  function list(): string[] {
+    return Array.from(probes.keys());
+  }
+
+  async function runSingleProbe(
+    probe: RegisteredProbe,
+    overrideTimeoutMs?: number,
+    includeDetails = true
+  ): Promise<HealthProbeCheck> {
+    const effectiveTimeoutMs = Math.max(
+      10,
+      overrideTimeoutMs ?? probe.timeoutMs ?? defaultTimeoutMs
+    );
+    const ac = new AbortController();
+    const startPerf = performance.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          const timeoutErr = new Error(
+            `Health check "${probe.name}" timed out after ${effectiveTimeoutMs}ms`
+          );
+          ac.abort(timeoutErr);
+          reject(timeoutErr);
+        }, effectiveTimeoutMs);
+      });
+
+      const raw = await Promise.race([
+        Promise.resolve(probe.check({ signal: ac.signal, timeoutMs: effectiveTimeoutMs })),
+        timeoutPromise,
+      ]);
+
+      if (timedOut) {
+        throw new Error(`Health check "${probe.name}" timed out after ${effectiveTimeoutMs}ms`);
+      }
+
+      const durationMs = Number(Math.max(0, performance.now() - startPerf).toFixed(3));
+      if (typeof raw === 'boolean') {
+        return {
+          name: probe.name,
+          status: raw ? 'healthy' : probe.critical ? 'unhealthy' : 'degraded',
+          ok: raw,
+          critical: probe.critical,
+          durationMs,
+          tags: [...probe.tags],
+        };
+      }
+
+      const resolvedStatus: HealthProbeStatus =
+        raw.status ?? (raw.ok ? 'healthy' : probe.critical ? 'unhealthy' : 'degraded');
+
+      return {
+        name: probe.name,
+        status: resolvedStatus,
+        ok: raw.ok,
+        critical: probe.critical,
+        durationMs,
+        ...(includeDetails && raw.detail ? { detail: raw.detail } : {}),
+        ...(includeDetails && raw.metadata ? { metadata: raw.metadata } : {}),
+        tags: [...probe.tags],
+      };
+    } catch (err) {
+      const durationMs = Number(Math.max(0, performance.now() - startPerf).toFixed(3));
+      return {
+        name: probe.name,
+        status: probe.critical ? 'unhealthy' : 'degraded',
+        ok: false,
+        critical: probe.critical,
+        durationMs,
+        ...(includeDetails
+          ? { detail: err instanceof Error ? err.message : 'Health probe failed' }
+          : {}),
+        tags: [...probe.tags],
+      };
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  async function runAll(runOpts: HealthRunOptions = {}): Promise<HealthProbeReport> {
+    const startPerf = performance.now();
+    const includeDetails = runOpts.includeDetails ?? true;
+    const failOnDegraded = runOpts.failOnDegraded ?? defaultFailOnDegraded;
+    const selected = Array.from(probes.values()).filter(
+      (p) => !runOpts.tag || p.tags.includes(runOpts.tag)
+    );
+
+    const checks = await Promise.all(
+      selected.map((probe) => runSingleProbe(probe, runOpts.timeoutMs, includeDetails))
+    );
+
+    const hasUnhealthy = checks.some((c) => c.status === 'unhealthy' || (!c.ok && c.critical));
+    const hasDegraded = checks.some((c) => c.status === 'degraded' || (!c.ok && !c.critical));
+    const status: HealthProbeStatus = hasUnhealthy
+      ? 'unhealthy'
+      : hasDegraded
+        ? 'degraded'
+        : 'healthy';
+    const httpStatus: 200 | 503 =
+      status === 'unhealthy' || (status === 'degraded' && failOnDegraded) ? 503 : 200;
+
+    return {
+      status,
+      httpStatus,
+      timestamp: new Date().toISOString(),
+      durationMs: Number(Math.max(0, performance.now() - startPerf).toFixed(3)),
+      checks,
+    };
+  }
+
+  function toHttpResult(report: HealthProbeReport) {
+    return {
+      status: report.httpStatus,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      },
+      body: report,
+    };
+  }
+
+  return {
+    register,
+    unregister,
+    list,
+    runAll,
+    toHttpResult,
+  };
+}
+
+export function healthMiddleware(
+  registry: ReturnType<typeof createHealthRegistry>,
+  options: HealthRunOptions = {}
+): NamedMiddleware {
+  return {
+    name: 'healthMiddleware',
+    handler: async (ctx) => {
+      const report = await registry.runAll(options);
+      const http = registry.toHttpResult(report);
+      ctx.res.status = http.status;
+      Object.assign(ctx.res.headers, http.headers);
+      ctx.res.body = http.body;
     },
   };
 }
@@ -281,10 +984,16 @@ export class ValdevraHttpError extends Error {
   }
 }
 
-export function errorBoundary(options: {
+export interface ErrorBoundaryOptions {
   exposeDetails?: boolean;
   metrics?: ReturnType<typeof createMetricsRegistry>;
-} = {}): NamedMiddleware {
+  onError?: (
+    err: unknown,
+    ctx: Parameters<NamedMiddleware['handler']>[0]
+  ) => void | Promise<void>;
+}
+
+export function errorBoundary(options: ErrorBoundaryOptions = {}): NamedMiddleware {
   const exposeDetails = options.exposeDetails ?? false;
 
   return {
@@ -295,6 +1004,16 @@ export function errorBoundary(options: {
       } catch (err) {
         const traceId = typeof ctx.state.traceId === 'string' ? ctx.state.traceId : undefined;
         options.metrics?.increment('http.errors');
+        if (options.onError) {
+          try {
+            await options.onError(err, ctx);
+          } catch {
+            // Do not let observability error hooks mask the HTTP error response
+          }
+        }
+        if (traceId && !ctx.res.headers['x-trace-id']) {
+          ctx.res.headers['x-trace-id'] = traceId;
+        }
 
         if (err instanceof ValdevraValidationError) {
           ctx.res.status = 400;
@@ -331,19 +1050,40 @@ export function errorBoundary(options: {
   };
 }
 
+export interface TracingMiddlewareOptions {
+  traceFilter?: (ctx: Parameters<NamedMiddleware['handler']>[0]) => boolean;
+}
+
 export function tracingMiddleware(
   tracer: ReturnType<typeof createTracer>,
-  metrics?: ReturnType<typeof createMetricsRegistry>
+  metrics?: ReturnType<typeof createMetricsRegistry>,
+  options: TracingMiddlewareOptions = {}
 ): NamedMiddleware {
   return {
     name: 'tracingMiddleware',
     handler: async (ctx, next) => {
+      if (options.traceFilter && !options.traceFilter(ctx)) {
+        await next();
+        return;
+      }
+
       const incoming = ctx.req.headers?.['traceparent'];
-      const trace = tracer.startTrace(`${ctx.req.method} ${ctx.req.path}`, incoming);
+      const incomingState = ctx.req.headers?.['tracestate'];
+      const trace = tracer.startTrace(
+        `${ctx.req.method} ${ctx.req.path}`,
+        incoming,
+        incomingState
+      );
+      trace.setAttribute('http.method', ctx.req.method);
+      trace.setAttribute('http.route', ctx.req.path);
       ctx.state.trace = trace;
       ctx.state.traceId = trace.traceId;
+      ctx.state.traceparent = trace.traceparent;
       ctx.res.headers['traceparent'] = trace.traceparent;
       ctx.res.headers['x-trace-id'] = trace.traceId;
+      if (trace.tracestate) {
+        ctx.res.headers['tracestate'] = trace.tracestate;
+      }
 
       const start = performance.now();
       let failed = false;
@@ -351,6 +1091,7 @@ export function tracingMiddleware(
 
       try {
         await next();
+        trace.setAttribute('http.status_code', ctx.res.status);
         if (ctx.res.status >= 500) {
           failed = true;
           errMsg = `HTTP ${ctx.res.status}`;
@@ -369,3 +1110,4 @@ export function tracingMiddleware(
     },
   };
 }
+

@@ -9,17 +9,17 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 
 | Package | Version | External Deps | Tarball Size (gzip / unpacked) | Status |
 | --- | --- | --- | --- | --- |
-| `@valdevra/types` | `1.0.0` | `0` | `53,020 B` / `241,315 B` | `VERIFIED` |
-| `@valdevra/core` | `1.0.0` | `0` | `276,051 B` / `1,170,134 B` | `VERIFIED` |
+| `@valdevra/types` | `1.0.0` | `0` | `57,437 B` / `270,899 B` | `VERIFIED` |
+| `@valdevra/core` | `1.0.0` | `0` | `300,773 B` / `1,292,429 B` | `VERIFIED` |
 | `@valdevra/ai-core` | `1.0.0` | `0` | `75,808 B` / `347,757 B` | `VERIFIED` |
 | `@valdevra/ai-models` | `1.0.0` | `0` | `68,896 B` / `363,652 B` | `VERIFIED` |
 | `@valdevra/ai-agents` | `1.0.0` | `0` | `66,944 B` / `340,472 B` | `VERIFIED` |
 | `@valdevra/ai-memory` | `1.0.0` | `0` | `44,314 B` / `202,660 B` | `VERIFIED` |
-| `@valdevra/ai-protocols` | `1.0.0` | `0` | `110,983 B` / `505,961 B` | `VERIFIED` |
+| `@valdevra/ai-protocols` | `1.0.0` | `0` | `113,159 B` / `515,679 B` | `VERIFIED` |
 | `@valdevra/ai-evals` | `1.0.0` | `0` | `46,059 B` / `217,976 B` | `VERIFIED` |
-| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `44,457 B` / `198,745 B` | `VERIFIED` |
-| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `315,431 B` / `1,432,725 B` | `VERIFIED` |
-| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `77,582 B` / `350,638 B` | `VERIFIED` |
+| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `45,002 B` / `201,521 B` | `VERIFIED` |
+| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `381,343 B` / `1,763,979 B` | `VERIFIED` |
+| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `95,064 B` / `424,360 B` | `VERIFIED` |
 
 **Verified Measured `@valdevra/core` Browser Minified Weights (`esbuild --bundle --platform=browser --minify`)**:
 - Root barrel (`@valdevra/core`): `165.07 KB` (`169,032 B`)
@@ -52,10 +52,19 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 | **Phase 18B: `@valdevra/cli` Decoupling, Missing CLI Commands & Benchmark Coverage** | `VERIFIED` | `packages/cli`, `src/valdevra/{cli,benchmarks,compiler}.ts` | Completed (`ADR-014`). Externalized `@valdevra/server` (`77,582 B` tarball, -77.1% gzip), distinct `lint`/`preview`/`cache`/`bench`, 10-suite benchmarks + memory baseline. |
 | **Phase 18C: Expanded Test Stress & Framework Verification Harness** | `VERIFIED` | `src/valdevra/{realtime,staticRender,store,repository,cli}.ts`, `packages/{server,cli}/src/*.test.ts` | Completed (`ADR-015`). Epoch-fenced ISR & TagCache invalidation, WS reconnect/backpressure caps, SQL `rollbackOn(driver)`, fail-closed CLI drift check, 40-way/30-way stampede & E2E tests. |
 | **Phase 19: MCP Timeout Racing, Server Benchmark Telemetry & Studio/Sandbox Subpath Parity** | `VERIFIED` | `src/valdevra/ai/protocols/mcp.ts`, `server.ts`, `src/valdevra/sandbox.ts`, `src/components/{BenchmarksView,CliView}.tsx` | Completed (`TDR-016`). MCP `tool.timeoutMs` + `AbortSignal` racing, `GET /api/valdevra/benchmarks` + graceful `mcpServer.close()`, Browser vs. Node 10-suite profiler, View/Form/i18n CLI scaffolding UI, and 12 `@valdevra/core/*` sandbox presets. |
+| **Phase 20: A2A Stream Cancellation, Deployer Sanitization, View Stream Parity & 15-Check Core Audit** | `VERIFIED` | `src/valdevra/ai/protocols/a2a.ts`, `src/valdevra/{deployers,view,cli,audit}.ts`, `src/components/OverviewView.tsx` | Completed (`TDR-017`). SSE `AbortSignal` cancellation + `-32002`/`-32603` guards, deployer TOML/Dockerfile sanitization, unified `sanitizeHtmlSubset()` in streams, `// valdevra-lint-ignore`, `15/15` Core Audit (`valdevra doctor`), and full 15-subpath browser pack verification. |
+| **Phase 21: Multi-Format Edge Body Parsing, RFC Negotiation, Web Compression & Timeout Middleware** | `VERIFIED` | `src/valdevra/{edgeHttp,middleware,ssr}.ts`, `packages/{server,types}` | Completed (`ADR-016`, `TDR-018`). `parseRequestBody()` (JSON/urlencoded/multipart + `validateUploadFile()`/text/binary), `negotiateAccept`/`Encoding`/`Language`/`Response`, Web `CompressionStream` `compress()`/`compressWebResponse()`, `timeout()` with `AbortSignal`, strict `HEAD` responses. |
+| **Phase 22: Web Crypto TOTP MFA, Recovery Codes & One-Time Verification Token Store** | `VERIFIED` | `src/valdevra/auth.ts`, `packages/{server,types}` | Completed (`ADR-017`, `TDR-019`). `createTotpManager()` (RFC 6238 `SHA-1`/`SHA-256` 6/8-digit, `otpauth://` URI, replay guard), salted `XXXX-XXXX` single-use recovery codes, `createOneTimeTokenStore()` (SHA-256 digest-only, atomic `consume()`, purpose/TTL/revocation guards). |
+| **Phase 23: Native Incremental Compiler Watch & SSE Live Dev Reload** | `VERIFIED` | `src/valdevra/{compiler,cli,styles}.ts`, `packages/{core,cli,types}` | Completed (`ADR-018`, `TDR-020`). `createIncrementalCompiler()` cache-hit rebuilds, `createLiveReloadScript()`, `createValdevraDevServer()` debounced FS watch + `/__valdevra/hmr` SSE (`css-update`, `reload`, `error-overlay`), `valdevra dev --native --smoke`. |
+| **Phase 24: Endpoint Query/Header Validation & OpenAPI 3.1 SDK Parity** | `VERIFIED` | `src/valdevra/{ssr,edgeHttp,openapi}.ts`, `packages/{server,types}` | Completed (`ADR-019`, `TDR-021`). `querySchema`/`headersSchema`/`statusCode`/`description`/`deprecated` on `defineEndpoint()`, normalized Edge + Express `mountEndpoints()` validation, OpenAPI 3.1 `query`/`header` params + `components.schemas` + `400`/`401`/`403`/`204`, `anyOf`/`allOf`/quoted-key `ValdevraApiClient`, `AbortSignal`, `ValdevraClientError`. |
+| **Phase 25: Background Job Queue, Scheduler & EventBus Hardening** | `VERIFIED` | `src/valdevra/jobs.ts`, `packages/{server,types}` | Completed (`ADR-020`, `TDR-022`). `emitSettled()` + `clear(event?)`, per-job `timeoutMs` + `AbortSignal`, active `dedupeKey` idempotency, `cancelJob()`, bounded `maxRetainedJobs`/`purge()`, atomic concurrency claiming, `createScheduler()` `unschedule`/`pause`/`resume`/`runNow` + per-task error isolation & strict cron syntax. |
+| **Phase 26: SQL Repository Aggregates, Batch Upsert, Cursor Pagination & Soft Deletes** | `VERIFIED` | `src/valdevra/repository.ts`, `packages/{server,types}` | Completed (`ADR-021`, `TDR-023`). `compileAggregateSql`/`InsertMany`/`Upsert`/`UpdateWhere`/`DeleteWhere`, `COUNT`/`SUM`/`AVG`/`MIN`/`MAX` + `GROUP BY`, atomic `insertMany()` & `updateWhere()`, `upsert()`, keyset `paginate()`/`paginateOn()`, `softDeleteField` (`softDelete`/`restore`/`withTrashed`), `isNull`/`notIn`/`startsWith`/`endsWith`. |
+| **Phase 27: OTLP/JSON Tracing Export, Gauges/Labeled Metrics & Composable Health Probes** | `VERIFIED` | `src/valdevra/telemetry.ts`, `packages/{core,types}` | Completed (`ADR-022`, `TDR-024`). Fixed `trace.end()` idempotency, `startChild()`/`addEvent()`/`tracestate`, `tracer.toOtlpJson()` (`resourceSpans`), `setGauge`/`incrementGauge`/labeled Prometheus series, `createHealthRegistry()` + `healthMiddleware()` (`AbortController` timeouts, `200`/`503`), `errorBoundary({ onError })`. |
 
 ---
 
 ## 3. Master Architecture Verification Summary
 
-All 19 roadmap phases (`Phase 1` through `Phase 19`, `ADR-001` through `ADR-015`, `TDR-001` through `TDR-016`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`24` compatibility tests, `51` workspace core/server/AI/CLI/types tests, `4` React/Studio/sandbox tests, `11` isolated npm tarball consumer checks, `12/12` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
+All 27 completed roadmap phases (`Phase 1` through `Phase 27`, `ADR-001` through `ADR-022`, `TDR-001` through `TDR-024`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`24` compatibility tests, `63` workspace core/server/AI/CLI/types tests, `4` React/Studio/sandbox tests, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
+
 

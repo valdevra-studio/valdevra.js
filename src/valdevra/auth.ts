@@ -740,3 +740,500 @@ export function createAccountLockoutManager(
     reset,
   };
 }
+
+// ---------------------------------------------------------------------------
+// RFC 6238 TOTP Multi-Factor Authentication & Single-Use Recovery Codes
+// ---------------------------------------------------------------------------
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function encodeBase32(bytes: Uint8Array): string {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+function decodeBase32(raw: string): Uint8Array | null {
+  const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, '').replace(/=+$/g, '');
+  if (!cleaned) return null;
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = BASE32_ALPHABET.indexOf(cleaned[i]);
+    if (idx < 0) return null;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+export interface TotpManagerOptions {
+  issuer?: string;
+  digits?: 6 | 8;
+  periodSec?: number;
+  algorithm?: 'SHA-1' | 'SHA-256';
+  window?: number;
+  secretBytes?: number;
+  preventReplay?: boolean;
+}
+
+export interface TotpSecretResult {
+  secret: string;
+  uri: string;
+  issuer: string;
+  accountName: string;
+  algorithm: 'SHA-1' | 'SHA-256';
+  digits: 6 | 8;
+  periodSec: number;
+}
+
+export interface TotpVerifyResult {
+  valid: boolean;
+  delta: number | null;
+  counter: number | null;
+  reason?: string;
+}
+
+export interface RecoveryCodesResult {
+  plaintextCodes: string[];
+  hashedCodes: string[];
+}
+
+export interface RecoveryCodeVerifyResult {
+  valid: boolean;
+  matchedIndex: number;
+  remainingHashes: string[];
+}
+
+export function createTotpManager(options: TotpManagerOptions = {}) {
+  const defaultIssuer = (options.issuer ?? 'Valdevra.js').trim() || 'Valdevra.js';
+  const digits: 6 | 8 = options.digits === 8 ? 8 : 6;
+  const periodSec = Math.max(5, Math.floor(options.periodSec ?? 30));
+  const algorithm: 'SHA-1' | 'SHA-256' = options.algorithm === 'SHA-256' ? 'SHA-256' : 'SHA-1';
+  const defaultWindow = Math.max(0, Math.min(5, Math.floor(options.window ?? 1)));
+  const secretBytes = Math.max(16, Math.min(64, Math.floor(options.secretBytes ?? 20)));
+  const preventReplay = options.preventReplay ?? true;
+  const lastAcceptedSteps = new Map<string, number>();
+
+  function generateSecret(accountName: string, issuerOverride?: string): TotpSecretResult {
+    const cleanAccount = accountName.trim() || 'user@valdevra.dev';
+    const issuer = (issuerOverride ?? defaultIssuer).trim() || defaultIssuer;
+    const raw = new Uint8Array(secretBytes);
+    globalThis.crypto.getRandomValues(raw);
+    const secret = encodeBase32(raw);
+    const algParam = algorithm === 'SHA-256' ? 'SHA256' : 'SHA1';
+    const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(cleanAccount)}`;
+    const uri = `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=${algParam}&digits=${digits}&period=${periodSec}`;
+    return {
+      secret,
+      uri,
+      issuer,
+      accountName: cleanAccount,
+      algorithm,
+      digits,
+      periodSec,
+    };
+  }
+
+  async function hotpAtCounter(secretBytesDecoded: Uint8Array, counter: number): Promise<string> {
+    const counterBuf = new Uint8Array(8);
+    const high = Math.floor(counter / 0x100000000);
+    const low = counter >>> 0;
+    counterBuf[0] = (high >>> 24) & 0xff;
+    counterBuf[1] = (high >>> 16) & 0xff;
+    counterBuf[2] = (high >>> 8) & 0xff;
+    counterBuf[3] = high & 0xff;
+    counterBuf[4] = (low >>> 24) & 0xff;
+    counterBuf[5] = (low >>> 16) & 0xff;
+    counterBuf[6] = (low >>> 8) & 0xff;
+    counterBuf[7] = low & 0xff;
+
+    const key = await globalThis.crypto.subtle.importKey(
+      'raw',
+      secretBytesDecoded as unknown as BufferSource,
+      { name: 'HMAC', hash: algorithm },
+      false,
+      ['sign']
+    );
+    const mac = new Uint8Array(
+      await globalThis.crypto.subtle.sign('HMAC', key, counterBuf as unknown as BufferSource)
+    );
+    const offset = mac[mac.length - 1] & 0x0f;
+    const binary =
+      ((mac[offset] & 0x7f) << 24) |
+      ((mac[offset + 1] & 0xff) << 16) |
+      ((mac[offset + 2] & 0xff) << 8) |
+      (mac[offset + 3] & 0xff);
+    const mod = 10 ** digits;
+    return String(binary % mod).padStart(digits, '0');
+  }
+
+  async function generateCode(secret: string, nowMs = Date.now()): Promise<string> {
+    const decoded = decodeBase32(secret);
+    if (!decoded) {
+      throw new Error('Invalid Base32 TOTP secret');
+    }
+    const counter = Math.floor(nowMs / 1000 / periodSec);
+    return hotpAtCounter(decoded, counter);
+  }
+
+  async function verifyCode(
+    secret: string,
+    code: string,
+    verifyOptions: { nowMs?: number; window?: number; subjectId?: string } = {}
+  ): Promise<TotpVerifyResult> {
+    const decoded = decodeBase32(secret);
+    if (!decoded) {
+      return { valid: false, delta: null, counter: null, reason: 'Invalid Base32 TOTP secret' };
+    }
+    const normalizedCode = code.replace(/\s+/g, '');
+    if (!/^\d+$/.test(normalizedCode) || normalizedCode.length !== digits) {
+      return {
+        valid: false,
+        delta: null,
+        counter: null,
+        reason: `Expected ${digits}-digit numeric TOTP code`,
+      };
+    }
+
+    const nowMs = verifyOptions.nowMs ?? Date.now();
+    const win = Math.max(0, Math.min(5, Math.floor(verifyOptions.window ?? defaultWindow)));
+    const baseCounter = Math.floor(nowMs / 1000 / periodSec);
+    const providedBytes = new TextEncoder().encode(normalizedCode);
+
+    const deltas: number[] = [0];
+    for (let d = 1; d <= win; d++) {
+      deltas.push(-d, d);
+    }
+
+    let matchedDelta: number | null = null;
+    let matchedCounter: number | null = null;
+
+    for (const delta of deltas) {
+      const candidateCounter = baseCounter + delta;
+      if (candidateCounter < 0) continue;
+      const expected = await hotpAtCounter(decoded, candidateCounter);
+      const expectedBytes = new TextEncoder().encode(expected);
+      if (timingSafeEqualBytes(providedBytes, expectedBytes) && matchedDelta === null) {
+        matchedDelta = delta;
+        matchedCounter = candidateCounter;
+      }
+    }
+
+    if (matchedDelta === null || matchedCounter === null) {
+      return { valid: false, delta: null, counter: null, reason: 'TOTP code mismatch' };
+    }
+
+    const replayKey = verifyOptions.subjectId?.trim() || (await sha256Hex(secret));
+    if (preventReplay) {
+      const lastStep = lastAcceptedSteps.get(replayKey);
+      if (lastStep !== undefined && matchedCounter <= lastStep) {
+        return {
+          valid: false,
+          delta: null,
+          counter: null,
+          reason: 'TOTP code replay rejected for already-used time step',
+        };
+      }
+      lastAcceptedSteps.set(replayKey, matchedCounter);
+    }
+
+    return {
+      valid: true,
+      delta: matchedDelta,
+      counter: matchedCounter,
+    };
+  }
+
+  async function generateRecoveryCodes(count = 10): Promise<RecoveryCodesResult> {
+    const safeCount = Math.max(1, Math.min(20, Math.floor(count)));
+    const plaintextCodes: string[] = [];
+    const hashedCodes: string[] = [];
+
+    for (let i = 0; i < safeCount; i++) {
+      const bytes = new Uint8Array(5);
+      globalThis.crypto.getRandomValues(bytes);
+      const raw = encodeBase32(bytes).slice(0, 8);
+      const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+      plaintextCodes.push(formatted);
+      const salt = generateRandomSecret(8);
+      const digest = await sha256Hex(`${salt}:${raw}`);
+      hashedCodes.push(`${salt}.${digest}`);
+    }
+
+    return { plaintextCodes, hashedCodes };
+  }
+
+  async function verifyRecoveryCode(
+    candidateCode: string,
+    hashedCodes: readonly string[]
+  ): Promise<RecoveryCodeVerifyResult> {
+    const normalized = candidateCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!normalized) {
+      return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
+    }
+
+    let matchedIndex = -1;
+    const encoder = new TextEncoder();
+
+    for (let i = 0; i < hashedCodes.length; i++) {
+      const entry = hashedCodes[i];
+      const dotIdx = entry.indexOf('.');
+      if (dotIdx <= 0) continue;
+      const salt = entry.slice(0, dotIdx);
+      const expectedHex = entry.slice(dotIdx + 1);
+      const actualHex = await sha256Hex(`${salt}:${normalized}`);
+      if (
+        timingSafeEqualBytes(encoder.encode(actualHex), encoder.encode(expectedHex)) &&
+        matchedIndex === -1
+      ) {
+        matchedIndex = i;
+      }
+    }
+
+    if (matchedIndex === -1) {
+      return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
+    }
+
+    const remainingHashes = hashedCodes.filter((_, idx) => idx !== matchedIndex);
+    return { valid: true, matchedIndex, remainingHashes };
+  }
+
+  return {
+    generateSecret,
+    generateCode,
+    verifyCode,
+    generateRecoveryCodes,
+    verifyRecoveryCode,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Single-Use Expiring Verification & Password-Reset Token Store
+// ---------------------------------------------------------------------------
+
+export interface OneTimeTokenStoreOptions {
+  defaultTtlSec?: number;
+  maxEntries?: number;
+  singleActivePerSubject?: boolean;
+}
+
+export interface OneTimeTokenPublicRecord<TMetadata = Record<string, unknown>> {
+  tokenId: string;
+  subjectId: string;
+  purpose: string;
+  createdAt: string;
+  expiresAt: string;
+  consumedAt: string | null;
+  revokedAt: string | null;
+  metadata?: TMetadata;
+}
+
+interface StoredOneTimeToken<TMetadata = Record<string, unknown>>
+  extends OneTimeTokenPublicRecord<TMetadata> {
+  tokenHash: string;
+  expiresAtMs: number;
+}
+
+export type OneTimeTokenErrorCode =
+  | 'TOKEN_MALFORMED'
+  | 'TOKEN_NOT_FOUND'
+  | 'TOKEN_EXPIRED'
+  | 'TOKEN_ALREADY_USED'
+  | 'TOKEN_REVOKED'
+  | 'TOKEN_PURPOSE_MISMATCH';
+
+export type OneTimeTokenVerifyResult<TMetadata = Record<string, unknown>> =
+  | { valid: true; record: OneTimeTokenPublicRecord<TMetadata> }
+  | { valid: false; code: OneTimeTokenErrorCode; reason: string };
+
+export function createOneTimeTokenStore<
+  TMetadata extends Record<string, unknown> = Record<string, unknown>,
+>(options: OneTimeTokenStoreOptions = {}) {
+  const defaultTtlSec = Math.max(30, Math.floor(options.defaultTtlSec ?? 900));
+  const maxEntries = Math.max(16, Math.floor(options.maxEntries ?? 10_000));
+  const singleActivePerSubject = options.singleActivePerSubject ?? true;
+  const recordsByHash = new Map<string, StoredOneTimeToken<TMetadata>>();
+  let seq = 0;
+
+  function toPublic(rec: StoredOneTimeToken<TMetadata>): OneTimeTokenPublicRecord<TMetadata> {
+    const { tokenHash: _hash, expiresAtMs: _expMs, ...pub } = rec;
+    return pub;
+  }
+
+  function pruneExpired(nowMs = Date.now()): number {
+    let removed = 0;
+    for (const [hash, rec] of recordsByHash.entries()) {
+      if (nowMs >= rec.expiresAtMs) {
+        recordsByHash.delete(hash);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  function revokeForSubject(subjectId: string, purpose?: string, nowMs = Date.now()): number {
+    const nowIso = new Date(nowMs).toISOString();
+    let count = 0;
+    for (const rec of recordsByHash.values()) {
+      if (
+        rec.subjectId === subjectId &&
+        (purpose === undefined || rec.purpose === purpose) &&
+        !rec.consumedAt &&
+        !rec.revokedAt &&
+        nowMs < rec.expiresAtMs
+      ) {
+        rec.revokedAt = nowIso;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async function issue(input: {
+    subjectId: string;
+    purpose: string;
+    ttlSec?: number;
+    metadata?: TMetadata;
+    nowMs?: number;
+  }): Promise<{ token: string; record: OneTimeTokenPublicRecord<TMetadata> }> {
+    const subjectId = input.subjectId.trim();
+    const purpose = input.purpose.trim();
+    if (!subjectId || !purpose) {
+      throw new Error('One-time token requires non-empty subjectId and purpose');
+    }
+
+    const nowMs = input.nowMs ?? Date.now();
+    pruneExpired(nowMs);
+
+    if (singleActivePerSubject) {
+      revokeForSubject(subjectId, purpose, nowMs);
+    }
+
+    if (recordsByHash.size >= maxEntries) {
+      const oldestHash = recordsByHash.keys().next().value;
+      if (oldestHash !== undefined) recordsByHash.delete(oldestHash);
+    }
+
+    const ttlSec = Math.max(1, Math.floor(input.ttlSec ?? defaultTtlSec));
+    const token = `vwt_${generateRandomSecret(32)}`;
+    const tokenHash = await sha256Hex(token);
+    const tokenId = `tok_${++seq}_${nowMs.toString(36)}`;
+    const expiresAtMs = nowMs + ttlSec * 1000;
+
+    const stored: StoredOneTimeToken<TMetadata> = {
+      tokenId,
+      subjectId,
+      purpose,
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      consumedAt: null,
+      revokedAt: null,
+      ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+      tokenHash,
+      expiresAtMs,
+    };
+
+    recordsByHash.set(tokenHash, stored);
+    return { token, record: toPublic(stored) };
+  }
+
+  async function checkRecord(
+    rawToken: string,
+    expectedPurpose?: string,
+    nowMs = Date.now()
+  ): Promise<
+    | { ok: true; stored: StoredOneTimeToken<TMetadata> }
+    | { ok: false; code: OneTimeTokenErrorCode; reason: string }
+  > {
+    const trimmed = rawToken.trim();
+    if (!trimmed || !trimmed.startsWith('vwt_')) {
+      return { ok: false, code: 'TOKEN_MALFORMED', reason: 'Malformed verification token' };
+    }
+    const candidateHash = await sha256Hex(trimmed);
+    const stored = recordsByHash.get(candidateHash);
+    if (!stored) {
+      return { ok: false, code: 'TOKEN_NOT_FOUND', reason: 'Verification token not found' };
+    }
+    if (
+      !timingSafeEqualBytes(
+        new TextEncoder().encode(candidateHash),
+        new TextEncoder().encode(stored.tokenHash)
+      )
+    ) {
+      return { ok: false, code: 'TOKEN_NOT_FOUND', reason: 'Verification token digest mismatch' };
+    }
+    if (stored.revokedAt) {
+      return { ok: false, code: 'TOKEN_REVOKED', reason: 'Verification token was revoked' };
+    }
+    if (stored.consumedAt) {
+      return {
+        ok: false,
+        code: 'TOKEN_ALREADY_USED',
+        reason: 'Verification token has already been used',
+      };
+    }
+    if (nowMs >= stored.expiresAtMs) {
+      return { ok: false, code: 'TOKEN_EXPIRED', reason: 'Verification token expired' };
+    }
+    if (expectedPurpose !== undefined && stored.purpose !== expectedPurpose.trim()) {
+      return {
+        ok: false,
+        code: 'TOKEN_PURPOSE_MISMATCH',
+        reason: `Token purpose "${stored.purpose}" does not match expected "${expectedPurpose}"`,
+      };
+    }
+    return { ok: true, stored };
+  }
+
+  async function verify(
+    rawToken: string,
+    expectedPurpose?: string,
+    nowMs = Date.now()
+  ): Promise<OneTimeTokenVerifyResult<TMetadata>> {
+    const check = await checkRecord(rawToken, expectedPurpose, nowMs);
+    if (!check.ok) {
+      return { valid: false, code: check.code, reason: check.reason };
+    }
+    return { valid: true, record: toPublic(check.stored) };
+  }
+
+  async function consume(
+    rawToken: string,
+    expectedPurpose?: string,
+    nowMs = Date.now()
+  ): Promise<OneTimeTokenVerifyResult<TMetadata>> {
+    const check = await checkRecord(rawToken, expectedPurpose, nowMs);
+    if (!check.ok) {
+      return { valid: false, code: check.code, reason: check.reason };
+    }
+    check.stored.consumedAt = new Date(nowMs).toISOString();
+    return { valid: true, record: toPublic(check.stored) };
+  }
+
+  return {
+    issue,
+    verify,
+    consume,
+    revokeForSubject,
+    pruneExpired,
+  };
+}
+

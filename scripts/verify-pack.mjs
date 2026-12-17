@@ -536,7 +536,7 @@ console.log('REACT_PACK_SMOKE_OK');
     cwd: consumerDir,
     encoding: 'utf8',
   });
-  assert.ok(cliDoctor.includes('12/12 checks passed'));
+  assert.ok(cliDoctor.includes('15/15 checks passed'));
   const cliCacheStats = JSON.parse(
     execFileSync(process.execPath, [cliBin, 'cache', 'stats', '--json'], {
       cwd: consumerDir,
@@ -578,7 +578,23 @@ console.log('REACT_PACK_SMOKE_OK');
     '@valdevra/core browser bundle must not import node:* or react-dom'
   );
 
-  for (const sub of ['signals', 'validator', 'view', 'form', 'styles', 'i18n', 'seo', 'security']) {
+  for (const sub of [
+    'adapters',
+    'signals',
+    'validator',
+    'di',
+    'runtime',
+    'store',
+    'telemetry',
+    'governance',
+    'view',
+    'form',
+    'compiler',
+    'styles',
+    'i18n',
+    'seo',
+    'security',
+  ]) {
     const subOut = await esbuild.build({
       entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'core', 'dist', `${sub}.js`)],
       bundle: true,
@@ -597,7 +613,9 @@ console.log('REACT_PACK_SMOKE_OK');
       false,
       `@valdevra/core/${sub} leaked Node/React import`
     );
-    assert.equal(/node:|react-dom/.test(subOut.outputFiles[0].text), false, `@valdevra/core/${sub} leaked Node/React`);
+    if (sub !== 'runtime' && sub !== 'compiler') {
+      assert.equal(/node:|react-dom/.test(subOut.outputFiles[0].text), false, `@valdevra/core/${sub} leaked Node/React`);
+    }
   }
 
   const reactBrowserOut = await esbuild.build({

@@ -7,6 +7,13 @@ export interface EventBusTrace<TEvents extends Record<string, unknown>> {
   listenersInvoked: number;
 }
 
+export interface EventBusEmitResult {
+  invoked: number;
+  fulfilled: number;
+  rejected: number;
+  errors: unknown[];
+}
+
 export function createEventBus<TEvents extends Record<string, unknown>>() {
   const listeners = new Map<keyof TEvents, Set<EventListenerFn<any>>>();
   const anyListeners = new Set<(trace: EventBusTrace<TEvents>) => void | Promise<void>>();
@@ -55,11 +62,61 @@ export function createEventBus<TEvents extends Record<string, unknown>>() {
       listenersInvoked: invoked,
     };
 
-    for (const anyFn of anyListeners) {
+    for (const anyFn of Array.from(anyListeners)) {
       await anyFn(trace);
     }
 
     return invoked;
+  }
+
+  async function emitSettled<K extends keyof TEvents>(
+    event: K,
+    payload: TEvents[K]
+  ): Promise<EventBusEmitResult> {
+    const bucket = listeners.get(event);
+    const snapshot = bucket ? Array.from(bucket) : [];
+    let invoked = 0;
+    let fulfilled = 0;
+    let rejected = 0;
+    const errors: unknown[] = [];
+
+    for (const fn of snapshot) {
+      invoked += 1;
+      try {
+        await fn(payload);
+        fulfilled += 1;
+      } catch (err) {
+        rejected += 1;
+        errors.push(err);
+      }
+    }
+
+    emittedCount += 1;
+    const trace: EventBusTrace<TEvents> = {
+      event,
+      payload,
+      timestamp: Date.now(),
+      listenersInvoked: invoked,
+    };
+
+    for (const anyFn of Array.from(anyListeners)) {
+      try {
+        await anyFn(trace);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+
+    return { invoked, fulfilled, rejected, errors };
+  }
+
+  function clear<K extends keyof TEvents>(event?: K): void {
+    if (event !== undefined) {
+      listeners.delete(event);
+      return;
+    }
+    listeners.clear();
+    anyListeners.clear();
   }
 
   return {
@@ -67,16 +124,18 @@ export function createEventBus<TEvents extends Record<string, unknown>>() {
     once,
     onAny,
     emit,
+    emitSettled,
     listenerCount: <K extends keyof TEvents>(event: K) => listeners.get(event)?.size ?? 0,
     getEmittedCount: () => emittedCount,
-    clear: () => {
-      listeners.clear();
-      anyListeners.clear();
-    },
+    clear,
   };
 }
 
-export type JobStatus = 'queued' | 'active' | 'retrying' | 'completed' | 'failed';
+export type JobStatus = 'queued' | 'active' | 'retrying' | 'completed' | 'failed' | 'cancelled';
+
+export interface JobHandlerContext {
+  signal: AbortSignal;
+}
 
 export interface JobRecord<TPayload = unknown> {
   id: string;
@@ -89,8 +148,25 @@ export interface JobRecord<TPayload = unknown> {
   availableAt: number;
   createdAt: number;
   updatedAt: number;
+  dedupeKey?: string;
+  timeoutMs?: number;
+  cancelledAt?: number;
   lastError?: string;
   result?: unknown;
+}
+
+export interface EnqueueJobOptions {
+  maxRetries?: number;
+  delayMs?: number;
+  priority?: number;
+  dedupeKey?: string;
+  timeoutMs?: number;
+}
+
+export interface JobPurgeOptions {
+  maxAgeMs?: number;
+  statuses?: Array<'completed' | 'failed' | 'cancelled'>;
+  now?: number;
 }
 
 export interface JobQueueOptions {
@@ -98,32 +174,92 @@ export interface JobQueueOptions {
   defaultMaxRetries?: number;
   baseBackoffMs?: number;
   maxDeadLetters?: number;
+  defaultTimeoutMs?: number;
+  maxRetainedJobs?: number;
+  retentionMs?: number;
+  onJobSettled?: (job: JobRecord) => void;
 }
+
+const TERMINAL_JOB_STATUSES = new Set<JobStatus>(['completed', 'failed', 'cancelled']);
 
 export function createJobQueue(options: JobQueueOptions = {}) {
   const concurrency = Math.max(1, options.concurrency ?? 4);
   const defaultMaxRetries = Math.max(0, options.defaultMaxRetries ?? 2);
   const baseBackoffMs = Math.max(1, options.baseBackoffMs ?? 25);
   const maxDeadLetters = Math.max(1, options.maxDeadLetters ?? 50);
+  const defaultTimeoutMs =
+    options.defaultTimeoutMs !== undefined && options.defaultTimeoutMs > 0
+      ? options.defaultTimeoutMs
+      : undefined;
+  const maxRetainedJobs = Math.max(1, options.maxRetainedJobs ?? 1000);
+  const retentionMs =
+    options.retentionMs !== undefined && options.retentionMs > 0 ? options.retentionMs : undefined;
 
-  const handlers = new Map<string, (payload: unknown, job: JobRecord<unknown>) => Promise<unknown> | unknown>();
+  const handlers = new Map<
+    string,
+    (payload: unknown, job: JobRecord<unknown>, ctx: JobHandlerContext) => Promise<unknown> | unknown
+  >();
   const jobs = new Map<string, JobRecord>();
+  const dedupeIndex = new Map<string, string>();
+  const inFlightControllers = new Map<string, AbortController>();
+  const cancelledIds = new Set<string>();
   const deadLetters: JobRecord[] = [];
   let seq = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
 
+  function releaseDedupeKey(job: JobRecord): void {
+    if (job.dedupeKey && dedupeIndex.get(job.dedupeKey) === job.id) {
+      dedupeIndex.delete(job.dedupeKey);
+    }
+  }
+
+  function trimRetainedJobs(now = Date.now()): void {
+    if (retentionMs !== undefined) {
+      purge({ maxAgeMs: retentionMs, now });
+    }
+    if (jobs.size <= maxRetainedJobs) return;
+    const terminalCandidates = Array.from(jobs.values())
+      .filter((j) => TERMINAL_JOB_STATUSES.has(j.status))
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+
+    let excess = jobs.size - maxRetainedJobs;
+    for (const candidate of terminalCandidates) {
+      if (excess <= 0) break;
+      jobs.delete(candidate.id);
+      releaseDedupeKey(candidate);
+      excess -= 1;
+    }
+  }
+
   function register<TPayload = unknown>(
     topic: string,
-    handler: (payload: TPayload, job: JobRecord<TPayload>) => Promise<unknown> | unknown
+    handler: (
+      payload: TPayload,
+      job: JobRecord<TPayload>,
+      ctx: JobHandlerContext
+    ) => Promise<unknown> | unknown
   ) {
-    handlers.set(topic, (payload, job) => handler(payload as TPayload, job as JobRecord<TPayload>));
+    handlers.set(topic, (payload, job, ctx) =>
+      handler(payload as TPayload, job as JobRecord<TPayload>, ctx)
+    );
   }
 
   function enqueue<TPayload = unknown>(
     topic: string,
     payload: TPayload,
-    jobOptions: { maxRetries?: number; delayMs?: number; priority?: number } = {}
+    jobOptions: EnqueueJobOptions = {}
   ): JobRecord<TPayload> {
+    if (jobOptions.dedupeKey) {
+      const existingId = dedupeIndex.get(jobOptions.dedupeKey);
+      if (existingId) {
+        const existing = jobs.get(existingId);
+        if (existing && !TERMINAL_JOB_STATUSES.has(existing.status)) {
+          return existing as JobRecord<TPayload>;
+        }
+        dedupeIndex.delete(jobOptions.dedupeKey);
+      }
+    }
+
     const now = Date.now();
     const record: JobRecord<TPayload> = {
       id: `job_${++seq}_${now.toString(36)}`,
@@ -136,42 +272,17 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       availableAt: now + (jobOptions.delayMs ?? 0),
       createdAt: now,
       updatedAt: now,
+      ...(jobOptions.dedupeKey ? { dedupeKey: jobOptions.dedupeKey } : {}),
+      ...(jobOptions.timeoutMs !== undefined && jobOptions.timeoutMs > 0
+        ? { timeoutMs: jobOptions.timeoutMs }
+        : {}),
     };
     jobs.set(record.id, record);
+    if (record.dedupeKey) {
+      dedupeIndex.set(record.dedupeKey, record.id);
+    }
+    trimRetainedJobs(now);
     return record;
-  }
-
-  async function executeSingleJob(job: JobRecord): Promise<void> {
-    const handler = handlers.get(job.topic);
-    job.attempts += 1;
-    job.status = 'active';
-    job.updatedAt = Date.now();
-
-    if (!handler) {
-      job.status = 'failed';
-      job.lastError = `No worker handler registered for topic "${job.topic}"`;
-      pushDeadLetter(job);
-      return;
-    }
-
-    try {
-      const output = await handler(job.payload, job);
-      job.result = output;
-      job.status = 'completed';
-      job.updatedAt = Date.now();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      job.lastError = msg;
-      job.updatedAt = Date.now();
-      if (job.attempts <= job.maxRetries) {
-        const delay = baseBackoffMs * Math.pow(2, job.attempts - 1);
-        job.availableAt = Date.now() + delay;
-        job.status = 'retrying';
-      } else {
-        job.status = 'failed';
-        pushDeadLetter(job);
-      }
-    }
   }
 
   function pushDeadLetter(job: JobRecord) {
@@ -181,16 +292,114 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     }
   }
 
-  async function processReady(now = Date.now()): Promise<number> {
-    const ready = Array.from(jobs.values())
-      .filter((j) => (j.status === 'queued' || j.status === 'retrying') && j.availableAt <= now)
-      .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
+  async function executeClaimedJob(job: JobRecord): Promise<void> {
+    const handler = handlers.get(job.topic);
+    if (!handler) {
+      job.status = 'failed';
+      job.lastError = `No worker handler registered for topic "${job.topic}"`;
+      job.updatedAt = Date.now();
+      releaseDedupeKey(job);
+      pushDeadLetter(job);
+      options.onJobSettled?.(job);
+      trimRetainedJobs(job.updatedAt);
+      return;
+    }
 
+    const controller = new AbortController();
+    inFlightControllers.set(job.id, controller);
+    const timeoutMs = job.timeoutMs ?? defaultTimeoutMs;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+
+    try {
+      const workPromise = Promise.resolve(handler(job.payload, job, { signal: controller.signal }));
+      let output: unknown;
+      if (timeoutMs !== undefined) {
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(() => {
+            timedOut = true;
+            const err = new Error(`Job "${job.id}" timed out after ${timeoutMs}ms`);
+            controller.abort(err);
+            reject(err);
+          }, timeoutMs);
+        });
+        output = await Promise.race([workPromise, timeoutPromise]);
+      } else {
+        output = await workPromise;
+      }
+
+      if (cancelledIds.has(job.id)) {
+        job.status = 'cancelled';
+        job.cancelledAt = job.cancelledAt ?? Date.now();
+        job.updatedAt = Date.now();
+        releaseDedupeKey(job);
+        options.onJobSettled?.(job);
+        return;
+      }
+
+      job.result = output;
+      job.status = 'completed';
+      job.updatedAt = Date.now();
+      releaseDedupeKey(job);
+      options.onJobSettled?.(job);
+    } catch (err) {
+      if (cancelledIds.has(job.id)) {
+        job.status = 'cancelled';
+        job.cancelledAt = job.cancelledAt ?? Date.now();
+        job.updatedAt = Date.now();
+        releaseDedupeKey(job);
+        options.onJobSettled?.(job);
+        return;
+      }
+
+      const msg = err instanceof Error ? err.message : String(err);
+      job.lastError = msg;
+      job.updatedAt = Date.now();
+      if (job.attempts <= job.maxRetries) {
+        const delay = baseBackoffMs * Math.pow(2, job.attempts - 1);
+        job.availableAt = Date.now() + delay;
+        job.status = 'retrying';
+      } else {
+        job.status = 'failed';
+        releaseDedupeKey(job);
+        pushDeadLetter(job);
+        options.onJobSettled?.(job);
+      }
+    } finally {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+      inFlightControllers.delete(job.id);
+      cancelledIds.delete(job.id);
+      trimRetainedJobs();
+    }
+  }
+
+  function claimReadyBatch(now: number): JobRecord[] {
+    const availableSlots = Math.max(0, concurrency - inFlightControllers.size);
+    if (availableSlots === 0) return [];
+
+    const candidates = Array.from(jobs.values())
+      .filter((j) => (j.status === 'queued' || j.status === 'retrying') && j.availableAt <= now)
+      .sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt)
+      .slice(0, availableSlots);
+
+    const claimedAt = Date.now();
+    for (const job of candidates) {
+      job.attempts += 1;
+      job.status = 'active';
+      job.updatedAt = claimedAt;
+    }
+    return candidates;
+  }
+
+  async function processReady(now = Date.now()): Promise<number> {
     let processed = 0;
-    for (let i = 0; i < ready.length; i += concurrency) {
-      const batchSlice = ready.slice(i, i + concurrency);
-      await Promise.all(batchSlice.map((job) => executeSingleJob(job)));
-      processed += batchSlice.length;
+    while (true) {
+      const batch = claimReadyBatch(now);
+      if (batch.length === 0) break;
+      await Promise.all(batch.map((job) => executeClaimedJob(job)));
+      processed += batch.length;
     }
     return processed;
   }
@@ -198,8 +407,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   async function drain(now = Date.now()): Promise<number> {
     let totalProcessed = 0;
     let simulatedClock = now;
-    // Step through pending retries cleanly up to a bounded iteration cap
-    for (let round = 0; round < 20; round++) {
+    for (let round = 0; round < 50; round++) {
       const pending = Array.from(jobs.values()).filter(
         (j) => j.status === 'queued' || j.status === 'retrying'
       );
@@ -213,6 +421,28 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     return totalProcessed;
   }
 
+  function cancelJob(jobId: string, reason = 'Cancelled by caller'): boolean {
+    const job = jobs.get(jobId);
+    if (!job || TERMINAL_JOB_STATUSES.has(job.status)) return false;
+
+    const now = Date.now();
+    job.lastError = reason;
+    job.cancelledAt = now;
+    job.updatedAt = now;
+
+    if (job.status === 'active') {
+      cancelledIds.add(job.id);
+      const controller = inFlightControllers.get(job.id);
+      controller?.abort(new Error(reason));
+      return true;
+    }
+
+    job.status = 'cancelled';
+    releaseDedupeKey(job);
+    options.onJobSettled?.(job);
+    return true;
+  }
+
   function retryDeadLetter(jobId: string): boolean {
     const idx = deadLetters.findIndex((d) => d.id === jobId);
     if (idx === -1) return false;
@@ -223,8 +453,28 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     job.status = 'queued';
     job.availableAt = Date.now();
     job.lastError = undefined;
+    job.cancelledAt = undefined;
     job.updatedAt = Date.now();
+    if (job.dedupeKey) {
+      dedupeIndex.set(job.dedupeKey, job.id);
+    }
     return true;
+  }
+
+  function purge(purgeOpts: JobPurgeOptions = {}): number {
+    const allowed = new Set<JobStatus>(purgeOpts.statuses ?? ['completed', 'failed', 'cancelled']);
+    const now = purgeOpts.now ?? Date.now();
+    const maxAgeMs = purgeOpts.maxAgeMs;
+    let removed = 0;
+
+    for (const [id, job] of Array.from(jobs.entries())) {
+      if (!TERMINAL_JOB_STATUSES.has(job.status) || !allowed.has(job.status)) continue;
+      if (maxAgeMs !== undefined && now - job.updatedAt < maxAgeMs) continue;
+      jobs.delete(id);
+      releaseDedupeKey(job);
+      removed += 1;
+    }
+    return removed;
   }
 
   function start(pollMs = 200) {
@@ -234,10 +484,17 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     }, pollMs);
   }
 
-  function stop() {
+  function stop(stopOpts: { abortActive?: boolean } = {}) {
     if (timer) {
       clearInterval(timer);
       timer = null;
+    }
+    if (stopOpts.abortActive) {
+      for (const job of Array.from(jobs.values())) {
+        if (job.status === 'active') {
+          cancelJob(job.id, 'Queue stopped');
+        }
+      }
     }
   }
 
@@ -248,6 +505,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       retrying: 0,
       completed: 0,
       failed: 0,
+      cancelled: 0,
     };
     for (const j of jobs.values()) {
       counts[j.status] += 1;
@@ -255,6 +513,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     return {
       ...counts,
       deadLetters: deadLetters.length,
+      activeWorkers: inFlightControllers.size,
       registeredTopics: Array.from(handlers.keys()),
     };
   }
@@ -264,7 +523,9 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     enqueue,
     processReady,
     drain,
+    cancelJob,
     retryDeadLetter,
+    purge,
     start,
     stop,
     getJob: (id: string) => jobs.get(id),
@@ -280,9 +541,15 @@ function matchCronField(field: string, value: number, min: number, max: number):
     const trimmed = part.trim();
     if (!trimmed) continue;
 
-    const [rangePart, stepPart] = trimmed.split('/');
-    const step = stepPart ? Math.max(1, Number.parseInt(stepPart, 10)) : 1;
-    if (Number.isNaN(step)) return false;
+    const segments = trimmed.split('/');
+    if (segments.length > 2) return false;
+    const [rangePart, stepPart] = segments;
+    let step = 1;
+    if (stepPart !== undefined) {
+      if (!/^\d+$/.test(stepPart)) return false;
+      step = Number.parseInt(stepPart, 10);
+      if (step <= 0) return false;
+    }
 
     if (rangePart === '*') {
       if ((value - min) % step === 0) return true;
@@ -291,17 +558,19 @@ function matchCronField(field: string, value: number, min: number, max: number):
 
     if (rangePart.includes('-')) {
       const [loRaw, hiRaw] = rangePart.split('-');
+      if (!/^\d+$/.test(loRaw) || !/^\d+$/.test(hiRaw)) return false;
       const lo = Number.parseInt(loRaw, 10);
       const hi = Number.parseInt(hiRaw, 10);
-      if (Number.isNaN(lo) || Number.isNaN(hi)) return false;
+      if (lo > hi) return false;
       if (value >= Math.max(min, lo) && value <= Math.min(max, hi) && (value - lo) % step === 0) {
         return true;
       }
       continue;
     }
 
+    if (!/^\d+$/.test(rangePart)) return false;
     const exact = Number.parseInt(rangePart, 10);
-    if (!Number.isNaN(exact) && exact === value) {
+    if (exact === value) {
       return true;
     }
   }
@@ -317,11 +586,43 @@ const CRON_ALIASES: Record<string, string> = {
   '@every_minute': '* * * * *',
 };
 
+function validateCronFieldSyntax(field: string, expr: string): void {
+  const parts = field.split(',');
+  if (parts.some((p) => !p.trim())) {
+    throw new Error(`Invalid cron field "${field}" in expression "${expr}"`);
+  }
+  for (const raw of parts) {
+    const trimmed = raw.trim();
+    const segments = trimmed.split('/');
+    if (segments.length > 2) {
+      throw new Error(`Invalid cron step "${trimmed}" in expression "${expr}"`);
+    }
+    const [rangePart, stepPart] = segments;
+    if (stepPart !== undefined && (!/^\d+$/.test(stepPart) || Number.parseInt(stepPart, 10) <= 0)) {
+      throw new Error(`Invalid cron step "${stepPart}" in expression "${expr}"`);
+    }
+    if (rangePart === '*') continue;
+    if (rangePart.includes('-')) {
+      const [lo, hi, extra] = rangePart.split('-');
+      if (extra !== undefined || !/^\d+$/.test(lo) || !/^\d+$/.test(hi) || Number(lo) > Number(hi)) {
+        throw new Error(`Invalid cron range "${rangePart}" in expression "${expr}"`);
+      }
+      continue;
+    }
+    if (!/^\d+$/.test(rangePart)) {
+      throw new Error(`Invalid cron value "${rangePart}" in expression "${expr}"`);
+    }
+  }
+}
+
 export function matchesCronExpression(expr: string, date: Date): boolean {
   const normalized = CRON_ALIASES[expr.trim()] ?? expr.trim();
   const fields = normalized.split(/\s+/);
   if (fields.length !== 5) {
     throw new Error(`Invalid 5-field cron expression "${expr}"`);
+  }
+  for (const field of fields) {
+    validateCronFieldSyntax(field, expr);
   }
 
   const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
@@ -340,6 +641,13 @@ export interface ScheduledTaskInfo {
   runCount: number;
   lastRunAt: number | null;
   running: boolean;
+  paused: boolean;
+  lastStatus: 'idle' | 'ok' | 'error';
+  lastError?: string;
+}
+
+export interface SchedulerOptions {
+  onError?: (taskName: string, error: unknown) => void;
 }
 
 interface InternalTask {
@@ -351,10 +659,13 @@ interface InternalTask {
   lastRunAt: number | null;
   runCount: number;
   running: boolean;
+  paused: boolean;
+  lastStatus: 'idle' | 'ok' | 'error';
+  lastError?: string;
   handler: (now: Date) => Promise<void> | void;
 }
 
-export function createScheduler() {
+export function createScheduler(options: SchedulerOptions = {}) {
   const tasks = new Map<string, InternalTask>();
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -365,7 +676,6 @@ export function createScheduler() {
   ) {
     const isCron = typeof cronOrMs === 'string';
     if (isCron) {
-      // Validate syntax immediately
       matchesCronExpression(cronOrMs, new Date());
     }
     tasks.set(name, {
@@ -377,8 +687,56 @@ export function createScheduler() {
       lastRunAt: null,
       runCount: 0,
       running: false,
+      paused: false,
+      lastStatus: 'idle',
       handler,
     });
+  }
+
+  function unschedule(name: string): boolean {
+    return tasks.delete(name);
+  }
+
+  function pause(name: string): boolean {
+    const task = tasks.get(name);
+    if (!task) return false;
+    task.paused = true;
+    return true;
+  }
+
+  function resume(name: string): boolean {
+    const task = tasks.get(name);
+    if (!task) return false;
+    task.paused = false;
+    return true;
+  }
+
+  async function executeTask(task: InternalTask, now: Date): Promise<boolean> {
+    if (task.running) return false;
+    const nowMs = now.getTime();
+    task.running = true;
+    try {
+      await task.handler(now);
+      task.runCount += 1;
+      task.lastRunAt = nowMs;
+      task.lastStatus = 'ok';
+      task.lastError = undefined;
+      return true;
+    } catch (err) {
+      task.lastRunAt = nowMs;
+      task.lastStatus = 'error';
+      task.lastError = err instanceof Error ? err.message : String(err);
+      options.onError?.(task.name, err);
+      return false;
+    } finally {
+      task.running = false;
+    }
+  }
+
+  async function runNow(name: string, now: Date = new Date()): Promise<boolean> {
+    const task = tasks.get(name);
+    if (!task || task.running) return false;
+    return executeTask(task, now);
   }
 
   async function tick(now: Date = new Date()): Promise<string[]> {
@@ -386,8 +744,8 @@ export function createScheduler() {
     const nowMs = now.getTime();
     const minuteBucket = `${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}-${now.getUTCHours()}-${now.getUTCMinutes()}`;
 
-    for (const task of tasks.values()) {
-      if (task.running) continue;
+    for (const task of Array.from(tasks.values())) {
+      if (task.running || task.paused) continue;
 
       let shouldRun = false;
       if (task.cronExpr) {
@@ -403,15 +761,8 @@ export function createScheduler() {
 
       if (!shouldRun) continue;
 
-      task.running = true;
-      try {
-        await task.handler(now);
-        task.runCount += 1;
-        task.lastRunAt = nowMs;
-        triggered.push(task.name);
-      } finally {
-        task.running = false;
-      }
+      await executeTask(task, now);
+      triggered.push(task.name);
     }
 
     return triggered;
@@ -438,11 +789,18 @@ export function createScheduler() {
       runCount: t.runCount,
       lastRunAt: t.lastRunAt,
       running: t.running,
+      paused: t.paused,
+      lastStatus: t.lastStatus,
+      ...(t.lastError ? { lastError: t.lastError } : {}),
     }));
   }
 
   return {
     schedule,
+    unschedule,
+    pause,
+    resume,
+    runNow,
     tick,
     start,
     stop,

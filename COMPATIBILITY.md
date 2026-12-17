@@ -49,4 +49,4 @@ Every environment, package boundary, and adapter contract listed below records o
 - `npm run test:workspaces` — Executes independent suites for all 11 `@valdevra/*` workspace packages.
 - `npm run test:compatibility` — Runs strict typecheck, `.d.ts` emit, browser bundle isolation checks across core, react, and all 6 AI packages (`esbuild --platform=browser`), plus `src/valdevra/valdevra.test.ts`.
 - `npm run pack:check` — Packs all 11 npm tarballs, verifies `tsconfig` (`NodeNext`, `skipLibCheck: false`), runs smoke scripts in Node & `tsx`, and tests CJS `createRequire` interop.
-- `npm run valdevra -- doctor` — Runs Node.js compatibility, AI platform package checks, AI static scan, and 12-check Universal Pro Audit.
+- `npm run valdevra -- doctor` — Runs Node.js compatibility, AI platform package checks, AI static scan, and 15-check Universal Pro Audit.

@@ -26,6 +26,10 @@ export type {
   WhereOperator,
   WhereFilter,
   CompiledSqlResult,
+  AggregateOp,
+  AggregateQueryOptions,
+  CursorPaginateOptions,
+  CursorPageResult,
   TableDefinition,
   QueryExecutionResult,
   MigrationDefinition,
@@ -33,9 +37,35 @@ export type {
 } from '../../../src/valdevra/repository.ts';
 
 export type {
+  ParsedTraceparentDetailed,
+  TracestateEntry,
+  TraceAttributeValue,
+  TraceSpanEvent,
   TraceSpanRecord,
   TraceRecord,
+  OtlpAttributeValue,
+  OtlpKeyValue,
+  OtlpSpan,
+  TraceOtlpExport,
+  ActiveSpanHandle,
+  ActiveTraceHandle,
+  TracerOptions,
+  TracerOtlpExportOptions,
   LatencyHistogram,
+  MetricLabels,
+  LabeledMetricSample,
+  MetricsSnapshot,
+  HealthProbeStatus,
+  HealthProbeContext,
+  HealthProbeOutput,
+  HealthProbeFn,
+  HealthCheckRegistrationOptions,
+  HealthProbeCheck,
+  HealthProbeReport,
+  HealthRegistryOptions,
+  HealthRunOptions,
+  ErrorBoundaryOptions,
+  TracingMiddlewareOptions,
 } from '../../../src/valdevra/telemetry.ts';
 
 export type {
@@ -45,6 +75,17 @@ export type {
   PolicySubject,
   PolicyRule,
   PolicyEvaluation,
+  PasswordHasherOptions,
+  LockoutStatus,
+  TotpManagerOptions,
+  TotpSecretResult,
+  TotpVerifyResult,
+  RecoveryCodesResult,
+  RecoveryCodeVerifyResult,
+  OneTimeTokenStoreOptions,
+  OneTimeTokenPublicRecord,
+  OneTimeTokenErrorCode,
+  OneTimeTokenVerifyResult,
 } from '../../../src/valdevra/auth.ts';
 
 export type {
@@ -101,17 +142,28 @@ export type {
   CorsOptions,
   RateLimitOptions,
   SecurityHeadersOptions,
+  TimeoutOptions,
+  SupportedCompressionEncoding,
+  CompressOptions,
 } from '../../../src/valdevra/middleware.ts';
 
 export type {
   FetchHandlerOptions,
+  ParseRequestBodyOptions,
+  ParsedRequestBodyKind,
+  ParsedRequestBodyResult,
+  ParsedUploadedFile,
+  NegotiateResponseOptions,
 } from '../../../src/valdevra/edgeHttp.ts';
 
 export type {
+  EndpointUploadedFile,
   EndpointSchema,
   EndpointDefinition,
   PageDefinition,
 } from '../../../src/valdevra/ssr.ts';
+
+export type { OpenApiSpec, GenerateOpenApiOptions } from '../../../src/valdevra/openapi.ts';
 
 export type {
   RouteMeta,
@@ -281,6 +333,10 @@ export type {
   ChunkManifest,
   CompileProjectResult,
   CompilerCache,
+  IncrementalCompilerOptions,
+  IncrementalCompileUpdate,
+  IncrementalCompiler,
+  LiveReloadScriptOptions,
 } from '../../../src/valdevra/compiler.ts';
 
 export type {
@@ -397,10 +453,15 @@ export type {
 export type {
   EventListenerFn,
   EventBusTrace,
+  EventBusEmitResult,
   JobStatus,
+  JobHandlerContext,
   JobRecord,
+  EnqueueJobOptions,
+  JobPurgeOptions,
   JobQueueOptions,
   ScheduledTaskInfo,
+  SchedulerOptions,
 } from '../../../src/valdevra/jobs.ts';
 
 export type {

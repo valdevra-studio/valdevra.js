@@ -29,8 +29,12 @@ import {
 import {
   analyzeValdevraSource,
   compileValdevraProject,
+  createIncrementalCompiler,
   detectCircularModuleDependencies,
+  injectLiveReloadHtml,
   type CompilerTarget,
+  type IncrementalCompileUpdate,
+  type IncrementalCompiler,
 } from './compiler.ts';
 import { defineConfig, generateProjectFiles, type RoutingMode, type RuntimeTarget } from './config.ts';
 import { createDeploymentPlan, type DeployPlatform } from './deployers.ts';
@@ -110,7 +114,7 @@ Commands:
     --locales <en,es,ar>
     --out <dir>
 
-  dev [dir]                   Start development runtime (--port <n>, --dry-run)
+  dev [dir]                   Start dev server / native incremental compiler watch (--native, --port <n>, --smoke, --dry-run)
   start [dir]                 Start production runtime (--port <n>, --dry-run)
   preview [dir]               Serve compiled static/build artifacts locally (--port <n>, --dir <out>, --dry-run, --smoke, --json)
   cache <stats|prune> [dir]   Inspect or clean .valdevra build/runtime cache (--scope <cache|dist|all>, --json)
@@ -1766,17 +1770,150 @@ export async function runValdevraCli(
       allowPositionals: true,
       options: {
         port: { type: 'string' },
+        host: { type: 'string', default: '127.0.0.1' },
+        target: { type: 'string', default: 'client' },
+        out: { type: 'string' },
+        native: { type: 'boolean', default: false },
+        debounce: { type: 'string', default: '40' },
         'dry-run': { type: 'boolean', default: false },
+        smoke: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
       },
     });
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
-    const port = parsed.values.port ? String(Number(parsed.values.port) || 3000) : undefined;
+    const portNum = parsed.values.port ? Number(parsed.values.port) || 3000 : 3000;
+    const port = parsed.values.port ? String(portNum) : undefined;
+    const host = parsed.values.host ?? '127.0.0.1';
     const isDev = command === 'dev';
 
     const distServer = path.join(targetDir, 'dist', 'server.js');
     const tsServer = path.join(targetDir, 'server.ts');
     const tsxBin = path.join(targetDir, 'node_modules', '.bin', 'tsx');
     const viteBin = path.join(targetDir, 'node_modules', '.bin', 'vite');
+
+    const hasExternalDevRunner = fs.existsSync(tsServer) || fs.existsSync(viteBin);
+    const useNativeWatch =
+      isDev && (parsed.values.native || parsed.values.smoke || !hasExternalDevRunner);
+
+    if (useNativeWatch) {
+      const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
+      const compilerTarget: CompilerTarget =
+        rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
+      const outDir = parsed.values.out
+        ? path.resolve(cwd, parsed.values.out)
+        : path.join(targetDir, '.valdevra', 'dist');
+      const debounceMs = Math.max(10, Number(parsed.values.debounce) || 40);
+
+      if (parsed.values['dry-run']) {
+        const dryOut = {
+          mode: 'native-watch-dry-run',
+          host,
+          port: portNum,
+          target: compilerTarget,
+          outDir,
+          ssePath: '/__valdevra/hmr',
+          cwd: targetDir,
+        };
+        if (parsed.values.json) {
+          log(JSON.stringify(dryOut, null, 2));
+        } else {
+          log(
+            `[dry-run] dev (native-watch): http://${host}:${portNum} sse=/__valdevra/hmr target=${compilerTarget} outDir=${outDir} (cwd=${targetDir})`
+          );
+        }
+        return 0;
+      }
+
+      if (parsed.values.smoke) {
+        const devHandle = await createValdevraDevServer({
+          projectDir: targetDir,
+          host,
+          port: 0,
+          target: compilerTarget,
+          outDir,
+          minify: false,
+          watch: true,
+          debounceMs,
+          log: parsed.values.json ? () => {} : log,
+          error,
+        });
+        try {
+          const pageResp = await fetch(`${devHandle.url}/`);
+          const html = await pageResp.text();
+          const hasHmrScript = html.includes('data-valdevra-hmr="1"');
+
+          const abortCtrl = new AbortController();
+          const sseResp = await fetch(devHandle.sseUrl, {
+            signal: abortCtrl.signal,
+            headers: { accept: 'text/event-stream' },
+          });
+          const reader = sseResp.body?.getReader();
+          const decoder = new TextDecoder();
+          let sseText = '';
+          if (reader) {
+            const readMore = async () => {
+              const { value } = await reader.read();
+              if (value) sseText += decoder.decode(value, { stream: true });
+            };
+            await readMore();
+            const update = devHandle.rebuild(['src/styles/smoke.css']);
+            const deadline = Date.now() + 1500;
+            while (!sseText.includes('event: css-update') && Date.now() < deadline) {
+              await Promise.race([
+                readMore(),
+                new Promise((r) => setTimeout(r, 80)),
+              ]);
+            }
+            abortCtrl.abort();
+            const state = devHandle.getState();
+            const summary = {
+              mode: 'native-watch-smoke',
+              url: devHandle.url,
+              sseUrl: devHandle.sseUrl,
+              htmlStatus: pageResp.status,
+              hasHmrScript,
+              sseStatus: sseResp.status,
+              sseReceivedCssUpdate: sseText.includes('event: css-update'),
+              revision: state.revision,
+              rebuildKind: update.kind,
+              chunks: update.manifest.chunks.length,
+            };
+            if (parsed.values.json) {
+              log(JSON.stringify(summary, null, 2));
+            } else {
+              log(
+                `Valdevra Dev Smoke (${devHandle.url}): html=${pageResp.status} hmrScript=${hasHmrScript} sseCssUpdate=${summary.sseReceivedCssUpdate} rev=${state.revision}`
+              );
+            }
+            return pageResp.ok && hasHmrScript && summary.sseReceivedCssUpdate ? 0 : 1;
+          }
+          return 1;
+        } finally {
+          await devHandle.stop();
+        }
+      }
+
+      const devHandle = await createValdevraDevServer({
+        projectDir: targetDir,
+        host,
+        port: portNum,
+        target: compilerTarget,
+        outDir,
+        minify: false,
+        watch: true,
+        debounceMs,
+        log,
+        error,
+      });
+      await new Promise<void>((resolve) => {
+        const shutdown = () => {
+          void devHandle.stop().then(resolve);
+        };
+        process.once('SIGINT', shutdown);
+        process.once('SIGTERM', shutdown);
+      });
+      return 0;
+    }
 
     let spawnCmd = process.execPath;
     let spawnArgs: string[] = [];
@@ -2508,3 +2645,490 @@ export async function runValdevraCli(
   error(`Unknown command "${command}". Run "valdevra --help" for usage.`);
   return 1;
 }
+
+export interface ValdevraDevServerOptions {
+  projectDir: string;
+  port?: number;
+  host?: string;
+  target?: CompilerTarget;
+  outDir?: string;
+  minify?: boolean;
+  watch?: boolean;
+  debounceMs?: number;
+  log?: (line: string) => void;
+  error?: (line: string) => void;
+}
+
+export interface ValdevraDevServerHandle {
+  url: string;
+  sseUrl: string;
+  host: string;
+  port: number;
+  outDir: string;
+  getState: () => {
+    revision: number;
+    lastUpdate: IncrementalCompileUpdate | null;
+    sseClientCount: number;
+    watchedDirCount: number;
+  };
+  rebuild: (changedPaths?: string[]) => IncrementalCompileUpdate;
+  stop: () => Promise<void>;
+}
+
+export async function createValdevraDevServer(
+  options: ValdevraDevServerOptions
+): Promise<ValdevraDevServerHandle> {
+  const rootDir = path.resolve(options.projectDir);
+  const host = options.host ?? '127.0.0.1';
+  const requestedPort = options.port ?? 3000;
+  const compilerTarget: CompilerTarget = options.target ?? 'client';
+  const outDir = options.outDir
+    ? path.resolve(rootDir, options.outDir)
+    : path.join(rootDir, '.valdevra', 'dist');
+  const publicDir = path.join(rootDir, 'public');
+  const minify = options.minify ?? false;
+  const enableWatch = options.watch ?? true;
+  const debounceMs = Math.max(10, Math.floor(options.debounceMs ?? 40));
+  const log = options.log ?? (() => {});
+  const error = options.error ?? (() => {});
+  const ssePath = '/__valdevra/hmr';
+
+  const sseClients = new Set<http.ServerResponse>();
+  const watchers: fs.FSWatcher[] = [];
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const pendingChanged = new Set<string>();
+  let incremental: IncrementalCompiler | null = null;
+  let lastUpdate: IncrementalCompileUpdate | null = null;
+
+  function broadcastSse(event: string, data: Record<string, unknown>): void {
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of Array.from(sseClients)) {
+      if (client.writableEnded || client.destroyed) {
+        sseClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  function collectScopedStyles(): {
+    scopedStyleFiles: Array<{ path: string; content: string }>;
+    assetManifest: ReturnType<typeof buildAssetManifest>;
+  } {
+    const assetInputs: AssetInputEntry[] = [];
+    const scopedStyleFiles: Array<{ path: string; content: string }> = [];
+    const walkCss = (dir: string) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (INSPECT_SKIP_DIRS.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkCss(full);
+        else if (/\.css$/i.test(entry.name)) {
+          const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+          const rawCss = fs.readFileSync(full, 'utf8');
+          const scoped = scopeCss(rawCss, rel, { minify });
+          scopedStyleFiles.push({
+            path: `styles/${rel.replace(/\//g, '_')}`,
+            content: scoped.css + '\n',
+          });
+          assetInputs.push({ path: rel, content: scoped.css, preload: true, preloadAs: 'style' });
+        }
+      }
+    };
+    walkCss(rootDir);
+    return { scopedStyleFiles, assetManifest: buildAssetManifest(assetInputs) };
+  }
+
+  function rebuild(explicitChangedPaths?: string[]): IncrementalCompileUpdate {
+    const sourceFiles = collectProjectSourceFiles(rootDir);
+    const modules = sourceFiles.map((abs) => ({
+      file: path.relative(rootDir, abs).replace(/\\/g, '/'),
+      source: fs.readFileSync(abs, 'utf8'),
+    }));
+    const entryCandidate =
+      modules.find((m) => m.file === 'src/main.ts' || m.file === 'src/main.tsx' || m.file === 'src/index.ts')?.file ??
+      modules[0]?.file ??
+      'src/index.ts';
+
+    const isInitial = incremental === null;
+    if (!incremental) {
+      incremental = createIncrementalCompiler({
+        entry: entryCandidate,
+        modules,
+        target: compilerTarget,
+        minify,
+        sourceMaps: true,
+      });
+    }
+
+    let update = isInitial ? incremental.compile() : incremental.syncModules(modules);
+
+    // Preserve non-JS asset change semantics (e.g. CSS-only or HTML-only edits)
+    if (!isInitial && explicitChangedPaths && explicitChangedPaths.length > 0) {
+      const normalizedExplicit = explicitChangedPaths.map((p) => p.replace(/\\/g, '/'));
+      const mergedChanged = Array.from(new Set([...update.changedFiles, ...normalizedExplicit]));
+      const cssOnly =
+        mergedChanged.length > 0 &&
+        update.removedFiles.length === 0 &&
+        mergedChanged.every((f) => /\.css$/i.test(f));
+      update = {
+        ...update,
+        changedFiles: mergedChanged,
+        kind:
+          update.errorCount > 0
+            ? 'error'
+            : cssOnly
+            ? 'css-update'
+            : mergedChanged.some((f) => /\.html?$/i.test(f))
+            ? 'full-reload'
+            : update.kind,
+      };
+    }
+
+    const { scopedStyleFiles, assetManifest } = collectScopedStyles();
+    const filesToWrite: Array<{ path: string; content: string }> = [
+      {
+        path: 'manifest.json',
+        content: JSON.stringify(update.manifest, null, 2) + '\n',
+      },
+      {
+        path: 'assets.manifest.json',
+        content: JSON.stringify(assetManifest, null, 2) + '\n',
+      },
+      ...scopedStyleFiles,
+      ...update.assets.map((asset) => ({
+        path: asset.fileName,
+        content: asset.code + '\n',
+      })),
+      ...update.assets
+        .filter((asset) => asset.sourceMap !== null)
+        .map((asset) => ({
+          path: `${asset.fileName}.map`,
+          content: JSON.stringify(asset.sourceMap) + '\n',
+        })),
+    ];
+    writeScaffoldFiles(outDir, filesToWrite, true);
+    lastUpdate = update;
+
+    if (!isInitial) {
+      if (update.errorCount > 0) {
+        const msg = update.diagnostics
+          .filter((d) => d.severity === 'error')
+          .map((d) => `${d.file}:${d.line}:${d.column} [${d.code}] ${d.message}`)
+          .join('\n');
+        error(`Valdevra Dev Error (rev ${update.revision}):\n${msg}`);
+        broadcastSse('error-overlay', {
+          revision: update.revision,
+          message: msg,
+          diagnostics: update.diagnostics,
+        });
+      } else if (update.kind === 'css-update') {
+        log(`Valdevra Dev CSS Update (rev ${update.revision}, ${update.durationMs}ms): ${update.changedFiles.join(', ')}`);
+        broadcastSse('overlay-clear', { revision: update.revision });
+        broadcastSse('css-update', {
+          revision: update.revision,
+          changedFiles: update.changedFiles,
+          durationMs: update.durationMs,
+        });
+      } else {
+        log(`Valdevra Dev Rebuild (rev ${update.revision}, ${update.durationMs}ms, cacheHits=${update.cacheStats.hits}): ${update.changedFiles.join(', ') || 'sync'}`);
+        broadcastSse('overlay-clear', { revision: update.revision });
+        broadcastSse('reload', {
+          revision: update.revision,
+          kind: update.kind,
+          changedFiles: update.changedFiles,
+          removedFiles: update.removedFiles,
+          durationMs: update.durationMs,
+        });
+      }
+    }
+
+    return update;
+  }
+
+  // Initial compilation pass
+  const initialUpdate = rebuild();
+
+  function isHiddenOrBlockedPath(relPath: string): boolean {
+    const segments = relPath.replace(/\\/g, '/').split('/').filter(Boolean);
+    return segments.some((seg) => seg.startsWith('.') || seg === 'node_modules');
+  }
+
+  function renderFallbackDevHtml(): string {
+    const current = lastUpdate ?? initialUpdate;
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const entryHref = `/${current.manifest.entryChunk}`;
+    return [
+      '<!doctype html>',
+      '<html lang="en">',
+      '<head>',
+      '<meta charset="utf-8" />',
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0" />',
+      '<title>Valdevra Native Dev Server</title>',
+      '</head>',
+      '<body>',
+      '<main id="app">',
+      `<h1>Valdevra Native Dev Server</h1>`,
+      `<p>Entry: <code>${esc(current.manifest.entry)}</code> · Revision ${current.revision}</p>`,
+      '</main>',
+      `<script type="module" src="${esc(entryHref)}"></script>`,
+      '</body>',
+      '</html>',
+    ].join('\n');
+  }
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? '/', `http://${host}`);
+
+    if (reqUrl.pathname === ssePath) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-content-type-options': 'nosniff',
+      });
+      sseClients.add(res);
+      const cleanup = () => {
+        sseClients.delete(res);
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      res.write(
+        `event: connected\ndata: ${JSON.stringify({ revision: lastUpdate?.revision ?? 1 })}\n\n`
+      );
+      return;
+    }
+
+    if (reqUrl.pathname === '/__valdevra/status') {
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(
+        JSON.stringify({
+          revision: lastUpdate?.revision ?? 1,
+          lastUpdate: lastUpdate
+            ? {
+                revision: lastUpdate.revision,
+                kind: lastUpdate.kind,
+                changedFiles: lastUpdate.changedFiles,
+                removedFiles: lastUpdate.removedFiles,
+                errorCount: lastUpdate.errorCount,
+                warningCount: lastUpdate.warningCount,
+                durationMs: lastUpdate.durationMs,
+                cacheStats: lastUpdate.cacheStats,
+              }
+            : null,
+          sseClientCount: sseClients.size,
+          outDir,
+        })
+      );
+      return;
+    }
+
+    let relPath = reqUrl.pathname.replace(/^\/+/, '');
+    if (!relPath) {
+      relPath = 'index.html';
+    }
+    if (isHiddenOrBlockedPath(relPath)) {
+      res.writeHead(404, {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+      return;
+    }
+
+    const searchRoots = [outDir, ...(fs.existsSync(publicDir) ? [publicDir] : []), rootDir];
+    let resolvedFilePath: string | null = null;
+
+    for (const baseRoot of searchRoots) {
+      try {
+        const safe = resolveSafePath(baseRoot, relPath);
+        let candidate = safe.resolvedPath;
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          candidate = path.join(candidate, 'index.html');
+        }
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          resolvedFilePath = candidate;
+          break;
+        }
+      } catch {
+        res.writeHead(400, {
+          'content-type': 'application/json; charset=utf-8',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(JSON.stringify({ error: 'Invalid asset path' }));
+        return;
+      }
+    }
+
+    if (!resolvedFilePath && relPath === 'index.html') {
+      const html = injectLiveReloadHtml(renderFallbackDevHtml(), { ssePath });
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(req.method === 'HEAD' ? undefined : html);
+      return;
+    }
+
+    if (!resolvedFilePath) {
+      res.writeHead(404, {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
+      return;
+    }
+
+    const mimeType = inferAssetMimeType(resolvedFilePath);
+    if (mimeType.startsWith('text/html')) {
+      const rawHtml = fs.readFileSync(resolvedFilePath, 'utf8');
+      const injected = injectLiveReloadHtml(rawHtml, { ssePath });
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(req.method === 'HEAD' ? undefined : injected);
+      return;
+    }
+
+    const body = fs.readFileSync(resolvedFilePath);
+    res.writeHead(200, {
+      'content-type': mimeType,
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(req.method === 'HEAD' ? undefined : body);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(requestedPort, host, () => resolve());
+  });
+
+  const addr = server.address();
+  const boundPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+  const baseUrl = `http://${host}:${boundPort}`;
+
+  if (enableWatch) {
+    const queueFileChange = (relOrAbs: string) => {
+      const rel = path.isAbsolute(relOrAbs)
+        ? path.relative(rootDir, relOrAbs).replace(/\\/g, '/')
+        : relOrAbs.replace(/\\/g, '/');
+      if (!rel || isHiddenOrBlockedPath(rel)) return;
+      const topDir = rel.split('/')[0];
+      if (INSPECT_SKIP_DIRS.has(topDir)) return;
+      if (!/\.(?:ts|tsx|mts|js|mjs|css|html?)$/i.test(rel)) return;
+      pendingChanged.add(rel);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        const changedList = Array.from(pendingChanged);
+        pendingChanged.clear();
+        debounceTimer = null;
+        if (changedList.length > 0) {
+          rebuild(changedList);
+        }
+      }, debounceMs);
+    };
+
+    try {
+      const watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
+        if (filename) queueFileChange(String(filename));
+      });
+      watchers.push(watcher);
+    } catch {
+      const watchDirs: string[] = [];
+      const walkDirs = (dir: string) => {
+        watchDirs.push(dir);
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (!entry.isDirectory() || INSPECT_SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) {
+            continue;
+          }
+          walkDirs(path.join(dir, entry.name));
+        }
+      };
+      walkDirs(rootDir);
+      for (const dir of watchDirs) {
+        try {
+          const w = fs.watch(dir, (_ev, filename) => {
+            if (filename) queueFileChange(path.join(dir, String(filename)));
+          });
+          watchers.push(w);
+        } catch {
+          // Ignore directories that cannot be watched on constrained filesystems
+        }
+      }
+    }
+  }
+
+  log(
+    `Valdevra Native Dev Server listening at ${baseUrl} (SSE live reload: ${baseUrl}${ssePath}, chunks=${initialUpdate.manifest.chunks.length})`
+  );
+
+  async function stop(): Promise<void> {
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    for (const w of watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore close failure
+      }
+    }
+    watchers.length = 0;
+    for (const client of Array.from(sseClients)) {
+      try {
+        client.end();
+      } catch {
+        // ignore client end error
+      }
+    }
+    sseClients.clear();
+    if (typeof (server as { closeAllConnections?: () => void }).closeAllConnections === 'function') {
+      (server as { closeAllConnections: () => void }).closeAllConnections();
+    }
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  return {
+    url: baseUrl,
+    sseUrl: `${baseUrl}${ssePath}`,
+    host,
+    port: boundPort,
+    outDir,
+    getState: () => ({
+      revision: lastUpdate?.revision ?? initialUpdate.revision,
+      lastUpdate,
+      sseClientCount: sseClients.size,
+      watchedDirCount: watchers.length,
+    }),
+    rebuild,
+    stop,
+  };
+}
+

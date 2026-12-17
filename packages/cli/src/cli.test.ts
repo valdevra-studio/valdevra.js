@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runValdevraCli } from './index.ts';
+import { createValdevraDevServer, runValdevraCli } from './index.ts';
 
 test('@valdevra/cli: version, doctor, create, generate resource & generate plugin to disk', async () => {
   const logs: string[] = [];
@@ -773,4 +773,155 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('@valdevra/cli Phase 23: native compiler watch mode, SSE live reload, error overlay & static security', async () => {
+  const logs: string[] = [];
+  const errors: string[] = [];
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-dev-watch-'));
+
+  try {
+    const appDir = path.join(tmpRoot, 'native-app');
+    fs.mkdirSync(path.join(appDir, 'src/styles'), { recursive: true });
+    fs.writeFileSync(
+      path.join(appDir, 'src/main.ts'),
+      `import { badge } from './badge';\nexport const boot = () => badge('ready');\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(appDir, 'src/badge.ts'),
+      `export const badge = (s: string) => '[ok:' + s + ']';\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(appDir, 'src/styles/app.css'),
+      `.badge { color: #0f172a; }\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(appDir, 'index.html'),
+      `<!doctype html><html><head><link rel="stylesheet" href="/styles/src_styles_app.css" /></head><body><main>Native App</main></body></html>`,
+      'utf8'
+    );
+
+    // 1. CLI dry-run & smoke verification (auto-selects native watch when no server.ts/vite)
+    const dryLogs: string[] = [];
+    const dryCode = await runValdevraCli(['dev', appDir, '--port', '4210', '--dry-run', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => dryLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(dryCode, 0);
+    const dryOut = JSON.parse(dryLogs.join('\n')) as { mode: string; port: number; ssePath: string };
+    assert.equal(dryOut.mode, 'native-watch-dry-run');
+    assert.equal(dryOut.port, 4210);
+    assert.equal(dryOut.ssePath, '/__valdevra/hmr');
+
+    const smokeLogs: string[] = [];
+    const smokeCode = await runValdevraCli(['dev', appDir, '--smoke', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => smokeLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(smokeCode, 0);
+    const smokeOut = JSON.parse(smokeLogs.join('\n')) as {
+      mode: string;
+      hasHmrScript: boolean;
+      sseReceivedCssUpdate: boolean;
+      chunks: number;
+    };
+    assert.equal(smokeOut.mode, 'native-watch-smoke');
+    assert.equal(smokeOut.hasHmrScript, true);
+    assert.equal(smokeOut.sseReceivedCssUpdate, true);
+    assert.ok(smokeOut.chunks >= 1);
+
+    // 2. Full interactive SSE + FS watch + cache hits + error overlay + security checks
+    fs.writeFileSync(path.join(appDir, '.env'), 'SECRET=top-secret\n', 'utf8');
+    const devServer = await createValdevraDevServer({
+      projectDir: appDir,
+      port: 0,
+      debounceMs: 25,
+      log: (l) => logs.push(l),
+      error: (e) => errors.push(e),
+    });
+
+    const abortCtrl = new AbortController();
+    let sseBuffer = '';
+    const decoder = new TextDecoder();
+
+    try {
+      // HTML live reload injection & entry chunk accessibility
+      const htmlRes = await fetch(`${devServer.url}/`);
+      assert.equal(htmlRes.status, 200);
+      const htmlText = await htmlRes.text();
+      assert.ok(htmlText.includes('data-valdevra-hmr="1"'));
+      assert.ok(htmlText.includes('/__valdevra/hmr'));
+
+      // Dotfiles and path traversal blocked cleanly
+      const dotfileRes = await fetch(`${devServer.url}/.env`);
+      assert.equal(dotfileRes.status, 404);
+      const statusRes = await fetch(`${devServer.url}/__valdevra/status`);
+      assert.equal(statusRes.status, 200);
+      const initialStatus = (await statusRes.json()) as { revision: number; outDir: string };
+      assert.equal(initialStatus.revision, 1);
+
+      // Connect SSE listener
+      const sseRes = await fetch(devServer.sseUrl, {
+        signal: abortCtrl.signal,
+        headers: { accept: 'text/event-stream' },
+      });
+      assert.equal(sseRes.status, 200);
+      const reader = sseRes.body!.getReader();
+      const pumpUntil = async (needle: string, timeoutMs = 2000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!sseBuffer.includes(needle) && Date.now() < deadline) {
+          const chunk = await Promise.race([
+            reader.read(),
+            new Promise<{ done: boolean; value?: Uint8Array }>((r) =>
+              setTimeout(() => r({ done: false, value: undefined }), 50)
+            ),
+          ]);
+          if (chunk.value) sseBuffer += decoder.decode(chunk.value, { stream: true });
+        }
+        assert.ok(sseBuffer.includes(needle), `Expected SSE frame containing "${needle}", got:\n${sseBuffer}`);
+      };
+
+      await pumpUntil('event: connected');
+
+      // CSS-only change triggers non-destructive css-update without full reload
+      fs.writeFileSync(path.join(appDir, 'src/styles/app.css'), `.badge { color: #2563eb; }\n`, 'utf8');
+      await pumpUntil('event: css-update');
+
+      // TS edit on disk triggers fs.watch incremental rebuild with cache hit on untouched src/main.ts
+      fs.writeFileSync(
+        path.join(appDir, 'src/badge.ts'),
+        `export const badge = (s: string) => '[live:' + s + ']';\n`,
+        'utf8'
+      );
+      await pumpUntil('event: reload');
+      const afterTsState = devServer.getState();
+      assert.ok((afterTsState.lastUpdate?.cacheStats.hits ?? 0) >= 1);
+
+      // Compiler diagnostic error triggers error-overlay; fixing clears overlay and reloads
+      fs.writeFileSync(
+        path.join(appDir, 'src/badge.ts'),
+        `'use client';\n'use server';\nexport const badge = (s: string) => s;\n`,
+        'utf8'
+      );
+      await pumpUntil('event: error-overlay');
+
+      fs.writeFileSync(
+        path.join(appDir, 'src/badge.ts'),
+        `export const badge = (s: string) => '[fixed:' + s + ']';\n`,
+        'utf8'
+      );
+      await pumpUntil('event: overlay-clear');
+    } finally {
+      abortCtrl.abort();
+      await devServer.stop();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 

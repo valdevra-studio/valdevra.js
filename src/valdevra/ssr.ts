@@ -9,19 +9,43 @@ export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export type EndpointSchema<T> = Schema<T> | StandardSchemaV1<unknown, T> | ZodLikeSchema<T>;
 
-export interface EndpointDefinition<TReq = unknown, TRes = unknown> {
+export interface EndpointUploadedFile {
+  fieldName: string;
+  name: string;
+  originalName: string;
+  sanitizedName: string;
+  size: number;
+  type: string;
+  lastModified: number;
+  detectedMime: string | null;
+  bytes: Uint8Array;
+}
+
+export interface EndpointDefinition<
+  TReq = unknown,
+  TRes = unknown,
+  TQuery = Record<string, string>,
+  THeaders = Record<string, string>,
+> {
   id: string;
   method: HttpMethod;
   path: string;
   summary: string;
+  description?: string;
   tags?: string[];
+  deprecated?: boolean;
+  statusCode?: number;
   authRequired?: boolean;
   requestSchema?: EndpointSchema<TReq>;
+  querySchema?: EndpointSchema<TQuery>;
+  headersSchema?: EndpointSchema<THeaders>;
   responseSchema?: EndpointSchema<TRes>;
   handler?: (ctx: {
     params: Record<string, string>;
-    query: Record<string, string>;
+    query: TQuery;
     body: TReq;
+    files?: EndpointUploadedFile[];
+    headers?: THeaders;
     user?: Record<string, unknown>;
   }) => Promise<TRes> | TRes;
 }
@@ -63,9 +87,14 @@ export function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function defineEndpoint<TReq = unknown, TRes = unknown>(
-  def: EndpointDefinition<TReq, TRes>
-): EndpointDefinition<TReq, TRes> {
+export function defineEndpoint<
+  TReq = unknown,
+  TRes = unknown,
+  TQuery = Record<string, string>,
+  THeaders = Record<string, string>,
+>(
+  def: EndpointDefinition<TReq, TRes, TQuery, THeaders>
+): EndpointDefinition<TReq, TRes, TQuery, THeaders> {
   return def;
 }
 
@@ -173,7 +202,7 @@ function matchPagePattern(
 
 export function compileAppRoutes(
   pages: PageDefinition<any>[],
-  endpoints: EndpointDefinition<any, any>[]
+  endpoints: EndpointDefinition<any, any, any, any>[]
 ) {
   function getManifest(): CompiledRouteManifest {
     return {
@@ -290,6 +319,7 @@ export interface ExpressLikeRequest {
 export interface ExpressLikeResponse {
   status(code: number): ExpressLikeResponse;
   json(body: unknown): unknown;
+  end?(): unknown;
 }
 
 export interface ExpressLikeRouter {
@@ -306,7 +336,7 @@ export interface MountEndpointsOptions {
 
 export function mountEndpoints(
   app: ExpressLikeRouter,
-  endpoints: EndpointDefinition<any, any>[],
+  endpoints: EndpointDefinition<any, any, any, any>[],
   options: MountEndpointsOptions = {}
 ): number {
   let mounted = 0;
@@ -319,13 +349,19 @@ export function mountEndpoints(
 
     registrar.call(app, ep.path, async (req: ExpressLikeRequest, res: ExpressLikeResponse) => {
       try {
+        const normalizedHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.headers ?? {})) {
+          if (typeof v === 'string') normalizedHeaders[k.toLowerCase()] = v;
+          else if (Array.isArray(v) && v.length > 0) normalizedHeaders[k.toLowerCase()] = String(v[0]);
+        }
+
         let verifiedUser: Record<string, unknown> | undefined;
         if (ep.authRequired) {
           if (!options.verifyAuth) {
             res.status(401).json({ error: 'Authentication required (no auth verifier configured)' });
             return;
           }
-          const authHeader = String(req.headers?.authorization ?? '');
+          const authHeader = normalizedHeaders['authorization'] ?? '';
           if (!authHeader.startsWith('Bearer ')) {
             res.status(401).json({ error: 'Missing Bearer authorization token' });
             return;
@@ -348,19 +384,42 @@ export function mountEndpoints(
           validatedBody = parsed.data;
         }
 
-        const query: Record<string, string> = {};
+        let query: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(req.query ?? {})) {
           if (typeof v === 'string') query[k] = v;
+        }
+        if (ep.querySchema) {
+          const parsedQuery = await adaptSchema(ep.querySchema).safeParseAsync(query);
+          if (!parsedQuery.success) {
+            res.status(400).json({ error: 'Query validation failed', issues: parsedQuery.errors });
+            return;
+          }
+          query = parsedQuery.data as Record<string, unknown>;
+        }
+
+        let validatedHeaders: unknown = normalizedHeaders;
+        if (ep.headersSchema) {
+          const parsedHeaders = await adaptSchema(ep.headersSchema).safeParseAsync(normalizedHeaders);
+          if (!parsedHeaders.success) {
+            res.status(400).json({ error: 'Header validation failed', issues: parsedHeaders.errors });
+            return;
+          }
+          validatedHeaders = parsedHeaders.data;
         }
 
         const result = await ep.handler!({
           params: (req.params ?? {}) as Record<string, string>,
-          query,
+          query: query as Record<string, string>,
           body: validatedBody,
+          headers: validatedHeaders as Record<string, string>,
           ...(verifiedUser ? { user: verifiedUser } : {}),
         });
 
-        const statusCode = ep.method === 'POST' ? 201 : 200;
+        const statusCode = ep.statusCode ?? (ep.method === 'POST' ? 201 : 200);
+        if (statusCode === 204 && typeof res.end === 'function') {
+          res.status(204).end?.();
+          return;
+        }
         res.status(statusCode).json(result);
       } catch (err) {
         res.status(500).json({

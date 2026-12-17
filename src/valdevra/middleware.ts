@@ -6,7 +6,7 @@ import {
 } from './adapters.ts';
 
 export interface ValdevraRequest {
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
+  method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
   path: string;
   headers?: Record<string, string>;
   body?: unknown;
@@ -383,6 +383,236 @@ export function securityHeaders(options: SecurityHeadersOptions = {}): NamedMidd
         ctx.res.headers['permissions-policy'] = options.permissionsPolicy;
       }
       await next();
+    },
+  };
+}
+
+export interface TimeoutOptions {
+  ms: number;
+  statusCode?: 408 | 504;
+  message?: string;
+  exposeAbortSignal?: boolean;
+}
+
+export function timeout(options: number | TimeoutOptions): NamedMiddleware {
+  const cfg = typeof options === 'number' ? { ms: options } : options;
+  const timeoutMs = Math.max(1, Math.floor(cfg.ms));
+  const statusCode = cfg.statusCode ?? 504;
+  const message = cfg.message ?? `Request timed out after ${timeoutMs}ms`;
+  const exposeAbortSignal = cfg.exposeAbortSignal ?? true;
+
+  return {
+    name: 'timeout',
+    handler: async (ctx, next) => {
+      const controller = new AbortController();
+      if (exposeAbortSignal) {
+        ctx.state.abortSignal = controller.signal;
+      }
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const nextPromise = Promise.resolve().then(() => next());
+      nextPromise.catch(() => {});
+
+      const timeoutPromise = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort(new Error(message));
+          resolve('timeout');
+        }, timeoutMs);
+      });
+
+      try {
+        const outcome = await Promise.race([
+          nextPromise.then(() => 'completed' as const),
+          timeoutPromise,
+        ]);
+        if (outcome === 'timeout') {
+          ctx.res.status = statusCode;
+          ctx.res.headers['cache-control'] = 'no-store';
+          ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
+          ctx.res.body = {
+            error: message,
+            code: 'REQUEST_TIMEOUT',
+            timeoutMs,
+          };
+        }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    },
+  };
+}
+
+export type SupportedCompressionEncoding = 'gzip' | 'deflate';
+
+export interface CompressOptions {
+  thresholdBytes?: number;
+  encodings?: readonly SupportedCompressionEncoding[];
+  compressibleTypes?: readonly string[];
+}
+
+const DEFAULT_COMPRESSIBLE_PREFIXES = [
+  'text/',
+  'application/json',
+  'application/javascript',
+  'application/xml',
+  'application/graphql',
+  'application/x-www-form-urlencoded',
+  'image/svg+xml',
+];
+
+function appendVaryHeader(existing: string | undefined, value: string): string {
+  if (!existing || !existing.trim()) return value;
+  const parts = existing
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.some((p) => p.toLowerCase() === value.toLowerCase())) {
+    return parts.join(', ');
+  }
+  return [...parts, value].join(', ');
+}
+
+function selectPreferredEncoding(
+  acceptEncoding: string | undefined,
+  supported: readonly SupportedCompressionEncoding[]
+): SupportedCompressionEncoding | null {
+  if (!acceptEncoding || !acceptEncoding.trim()) return null;
+  const specs = new Map<string, number>();
+  for (const rawPart of acceptEncoding.split(',')) {
+    const trimmed = rawPart.trim();
+    if (!trimmed) continue;
+    const [tokenRaw, ...params] = trimmed.split(';');
+    const token = tokenRaw.trim().toLowerCase();
+    let q = 1;
+    for (const p of params) {
+      const [k, v] = p.split('=');
+      if (k?.trim().toLowerCase() === 'q' && v !== undefined) {
+        const parsed = Number.parseFloat(v.trim());
+        if (Number.isFinite(parsed)) {
+          q = Math.max(0, Math.min(1, parsed));
+        }
+      }
+    }
+    specs.set(token, q);
+  }
+
+  let bestEncoding: SupportedCompressionEncoding | null = null;
+  let bestQ = 0;
+  const wildcardQ = specs.get('*');
+
+  for (const enc of supported) {
+    const q = specs.has(enc) ? specs.get(enc)! : (wildcardQ ?? 0);
+    if (q > 0 && q > bestQ) {
+      bestQ = q;
+      bestEncoding = enc;
+    }
+  }
+  return bestEncoding;
+}
+
+async function compressBufferWithWebStream(
+  input: Uint8Array,
+  encoding: SupportedCompressionEncoding
+): Promise<Uint8Array | null> {
+  if (typeof CompressionStream !== 'function') return null;
+  const cs = new CompressionStream(encoding);
+  const writer = cs.writable.getWriter();
+  const copy = new Uint8Array(input.byteLength);
+  copy.set(input);
+  const writePromise = writer.write(copy).then(() => writer.close());
+
+  const reader = cs.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  await writePromise;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+export function compress(options: CompressOptions = {}): NamedMiddleware {
+  const thresholdBytes = Math.max(0, options.thresholdBytes ?? 1024);
+  const supported = options.encodings?.length ? options.encodings : (['gzip', 'deflate'] as const);
+  const compressibleTypes = options.compressibleTypes ?? DEFAULT_COMPRESSIBLE_PREFIXES;
+  const encoder = new TextEncoder();
+
+  return {
+    name: 'compress',
+    handler: async (ctx, next) => {
+      await next();
+
+      ctx.res.headers['vary'] = appendVaryHeader(ctx.res.headers['vary'], 'Accept-Encoding');
+
+      if (
+        ctx.req.method === 'HEAD' ||
+        ctx.res.status === 204 ||
+        ctx.res.status === 304 ||
+        ctx.res.status < 200 ||
+        ctx.res.body === null ||
+        ctx.res.body === undefined ||
+        ctx.res.headers['content-encoding']
+      ) {
+        return;
+      }
+
+      const reqCc = (ctx.req.headers?.['cache-control'] ?? '').toLowerCase();
+      const resCc = (ctx.res.headers['cache-control'] ?? '').toLowerCase();
+      if (reqCc.includes('no-transform') || resCc.includes('no-transform')) {
+        return;
+      }
+
+      const contentType = (ctx.res.headers['content-type'] ?? '').toLowerCase();
+      if (contentType.includes('text/event-stream')) {
+        return;
+      }
+
+      const encoding = selectPreferredEncoding(ctx.req.headers?.['accept-encoding'], supported);
+      if (!encoding) return;
+
+      let rawBytes: Uint8Array;
+      if (ctx.res.body instanceof Uint8Array) {
+        rawBytes = ctx.res.body;
+      } else if (typeof ctx.res.body === 'string') {
+        rawBytes = encoder.encode(ctx.res.body);
+      } else {
+        if (!ctx.res.headers['content-type']) {
+          ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
+        }
+        rawBytes = encoder.encode(JSON.stringify(ctx.res.body));
+      }
+
+      if (rawBytes.byteLength < thresholdBytes) {
+        return;
+      }
+
+      const effectiveType = (ctx.res.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+      if (
+        effectiveType &&
+        !compressibleTypes.some((prefix) =>
+          prefix.endsWith('/') ? effectiveType.startsWith(prefix) : effectiveType === prefix || effectiveType.endsWith(`+${prefix.split('/')[1]}`)
+        )
+      ) {
+        return;
+      }
+
+      const compressed = await compressBufferWithWebStream(rawBytes, encoding);
+      if (!compressed) return;
+
+      ctx.res.headers['content-encoding'] = encoding;
+      ctx.res.headers['content-length'] = String(compressed.byteLength);
+      ctx.res.body = compressed;
     },
   };
 }

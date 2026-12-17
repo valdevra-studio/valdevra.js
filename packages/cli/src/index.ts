@@ -1,4 +1,5 @@
 export {
+  createValdevraDevServer,
   inspectValdevraCache,
   inspectValdevraProject,
   lintValdevraProject,
@@ -8,6 +9,8 @@ export {
   type InspectedSymbolItem,
   type ValdevraCacheReport,
   type ValdevraCliIO,
+  type ValdevraDevServerHandle,
+  type ValdevraDevServerOptions,
   type ValdevraInspectReport,
   type ValdevraLintIssue,
   type ValdevraLintReport,

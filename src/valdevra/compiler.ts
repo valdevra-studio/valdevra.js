@@ -1262,3 +1262,253 @@ export function compileValdevraProject(options: {
     durationMs: Number((performance.now() - start).toFixed(2)),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Incremental Compiler Session & Live Reload Client Helpers (0 node:*)
+// ---------------------------------------------------------------------------
+
+export interface IncrementalCompilerOptions {
+  entry: string;
+  modules?: ProjectModuleInput[];
+  target?: CompilerTarget;
+  minify?: boolean;
+  sourceMaps?: boolean;
+  cache?: CompilerCache;
+  maxCacheEntries?: number;
+}
+
+export interface IncrementalCompileUpdate {
+  revision: number;
+  kind: 'initial' | 'js-update' | 'css-update' | 'full-reload' | 'error';
+  changedFiles: string[];
+  removedFiles: string[];
+  errorCount: number;
+  warningCount: number;
+  diagnostics: CompilerDiagnostic[];
+  manifest: ChunkManifest;
+  assets: CompiledChunkAsset[];
+  cacheStats: { hits: number; misses: number; entries: number };
+  durationMs: number;
+}
+
+export interface IncrementalCompiler {
+  compile(changedFiles?: string[], removedFiles?: string[]): IncrementalCompileUpdate;
+  updateModule(mod: ProjectModuleInput): IncrementalCompileUpdate;
+  removeModule(file: string): IncrementalCompileUpdate;
+  syncModules(modules: ProjectModuleInput[]): IncrementalCompileUpdate;
+  getModule(file: string): ProjectModuleInput | undefined;
+  listModules(): ProjectModuleInput[];
+  getRevision(): number;
+  getLastUpdate(): IncrementalCompileUpdate | null;
+  getCache(): CompilerCache;
+}
+
+export function createIncrementalCompiler(
+  options: IncrementalCompilerOptions
+): IncrementalCompiler {
+  const target: CompilerTarget = options.target ?? 'client';
+  const cache = options.cache ?? createCompilerCache(options.maxCacheEntries ?? 256);
+  const modulesMap = new Map<string, ProjectModuleInput>();
+  const moduleHashes = new Map<string, string>();
+
+  for (const mod of options.modules ?? []) {
+    modulesMap.set(mod.file, mod);
+    moduleHashes.set(mod.file, fnv1aHex(mod.source));
+  }
+
+  let revision = 0;
+  let lastUpdate: IncrementalCompileUpdate | null = null;
+
+  function compile(
+    explicitChanged?: string[],
+    explicitRemoved: string[] = []
+  ): IncrementalCompileUpdate {
+    const orderedModules = Array.from(modulesMap.values()).sort((a, b) =>
+      a.file.localeCompare(b.file)
+    );
+    const prevHits = cache.getStats().hits;
+    const prevMisses = cache.getStats().misses;
+    const result = compileValdevraProject({
+      entry: options.entry,
+      modules: orderedModules,
+      target,
+      minify: options.minify,
+      sourceMaps: options.sourceMaps,
+      cache,
+    });
+    const endStats = cache.getStats();
+
+    revision += 1;
+    const changedFiles = explicitChanged ?? orderedModules.map((m) => m.file);
+    const errorCount = result.manifest.diagnostics.filter((d) => d.severity === 'error').length;
+    const warningCount = result.manifest.diagnostics.filter((d) => d.severity === 'warning').length;
+
+    let kind: IncrementalCompileUpdate['kind'];
+    if (revision === 1) {
+      kind = errorCount > 0 ? 'error' : 'initial';
+    } else if (errorCount > 0) {
+      kind = 'error';
+    } else if (
+      changedFiles.length > 0 &&
+      explicitRemoved.length === 0 &&
+      changedFiles.every((f) => /\.css$/i.test(f))
+    ) {
+      kind = 'css-update';
+    } else if (changedFiles.some((f) => /\.html?$/i.test(f)) || explicitRemoved.length > 0) {
+      kind = 'full-reload';
+    } else {
+      kind = 'js-update';
+    }
+
+    const update: IncrementalCompileUpdate = {
+      revision,
+      kind,
+      changedFiles,
+      removedFiles: explicitRemoved,
+      errorCount,
+      warningCount,
+      diagnostics: result.manifest.diagnostics,
+      manifest: result.manifest,
+      assets: result.assets,
+      cacheStats: {
+        hits: endStats.hits - prevHits,
+        misses: endStats.misses - prevMisses,
+        entries: endStats.entries,
+      },
+      durationMs: result.durationMs,
+    };
+    lastUpdate = update;
+    return update;
+  }
+
+  function updateModule(mod: ProjectModuleInput): IncrementalCompileUpdate {
+    modulesMap.set(mod.file, mod);
+    moduleHashes.set(mod.file, fnv1aHex(mod.source));
+    return compile([mod.file], []);
+  }
+
+  function removeModule(file: string): IncrementalCompileUpdate {
+    const existed = modulesMap.delete(file);
+    moduleHashes.delete(file);
+    return compile([], existed ? [file] : []);
+  }
+
+  function syncModules(nextModules: ProjectModuleInput[]): IncrementalCompileUpdate {
+    const nextByFile = new Map(nextModules.map((m) => [m.file, m]));
+    const changed: string[] = [];
+    const removed: string[] = [];
+
+    for (const oldFile of modulesMap.keys()) {
+      if (!nextByFile.has(oldFile)) {
+        modulesMap.delete(oldFile);
+        moduleHashes.delete(oldFile);
+        removed.push(oldFile);
+      }
+    }
+
+    for (const mod of nextModules) {
+      const nextHash = fnv1aHex(mod.source);
+      if (moduleHashes.get(mod.file) !== nextHash) {
+        changed.push(mod.file);
+      }
+      modulesMap.set(mod.file, mod);
+      moduleHashes.set(mod.file, nextHash);
+    }
+
+    return compile(changed, removed);
+  }
+
+  return {
+    compile,
+    updateModule,
+    removeModule,
+    syncModules,
+    getModule: (file: string) => modulesMap.get(file),
+    listModules: () => Array.from(modulesMap.values()),
+    getRevision: () => revision,
+    getLastUpdate: () => lastUpdate,
+    getCache: () => cache,
+  };
+}
+
+export interface LiveReloadScriptOptions {
+  ssePath?: string;
+  bannerTitle?: string;
+}
+
+export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): string {
+  const ssePath = JSON.stringify(options.ssePath ?? '/__valdevra/hmr');
+  const titleText = JSON.stringify(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
+  return [
+    '<script data-valdevra-hmr="1">',
+    '(function(){',
+    '  if (typeof EventSource === "undefined") return;',
+    `  var ssePath = ${ssePath};`,
+    `  var bannerTitle = ${titleText};`,
+    '  var currentRev = null;',
+    '  var overlayId = "__valdevra_dev_overlay";',
+    '  function clearOverlay(){',
+    '    var el = document.getElementById(overlayId);',
+    '    if (el && el.parentNode) el.parentNode.removeChild(el);',
+    '  }',
+    '  function showOverlay(msg){',
+    '    clearOverlay();',
+    '    var box = document.createElement("aside");',
+    '    box.id = overlayId;',
+    '    box.style.cssText = "position:fixed;inset:16px auto auto 16px;right:16px;z-index:2147483647;background:#0f172a;color:#f8fafc;border:2px solid #ef4444;border-radius:10px;padding:14px 16px;font-family:monospace;font-size:13px;box-shadow:0 12px 32px rgba(0,0,0,0.45);";',
+    '    var head = document.createElement("div");',
+    '    head.style.cssText = "font-weight:700;color:#fca5a5;margin-bottom:6px;";',
+    '    head.textContent = bannerTitle;',
+    '    var body = document.createElement("pre");',
+    '    body.style.cssText = "margin:0;white-space:pre-wrap;word-break:break-word;color:#e2e8f0;";',
+    '    body.textContent = String(msg || "Build failed");',
+    '    box.appendChild(head);',
+    '    box.appendChild(body);',
+    '    (document.body || document.documentElement).appendChild(box);',
+    '  }',
+    '  function refreshStyles(rev){',
+    '    var links = document.querySelectorAll("link[rel=stylesheet]");',
+    '    for (var i = 0; i < links.length; i++) {',
+    '      var href = links[i].getAttribute("href");',
+    '      if (!href) continue;',
+    '      var clean = href.split("?")[0];',
+    '      links[i].setAttribute("href", clean + "?v=" + encodeURIComponent(String(rev)));',
+    '    }',
+    '  }',
+    '  var es = new EventSource(ssePath);',
+    '  es.addEventListener("connected", function(ev){',
+    '    try {',
+    '      var data = JSON.parse(ev.data);',
+    '      if (currentRev !== null && data.revision !== currentRev) { window.location.reload(); return; }',
+    '      currentRev = data.revision;',
+    '    } catch {}',
+    '  });',
+    '  es.addEventListener("css-update", function(ev){',
+    '    clearOverlay();',
+    '    try { var d = JSON.parse(ev.data); currentRev = d.revision; refreshStyles(d.revision); } catch {}',
+    '  });',
+    '  es.addEventListener("reload", function(){',
+    '    clearOverlay();',
+    '    window.location.reload();',
+    '  });',
+    '  es.addEventListener("error-overlay", function(ev){',
+    '    try { var d = JSON.parse(ev.data); showOverlay(d.message || "Compiler error"); } catch {}',
+    '  });',
+    '  es.addEventListener("overlay-clear", clearOverlay);',
+    '})();',
+    '</script>',
+  ].join('\n');
+}
+
+export function injectLiveReloadHtml(html: string, options: LiveReloadScriptOptions = {}): string {
+  if (html.includes('data-valdevra-hmr=')) return html;
+  const script = createLiveReloadScript(options);
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${script}\n</body>`);
+  }
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `${script}\n</head>`);
+  }
+  return `${html}\n${script}`;
+}
+
