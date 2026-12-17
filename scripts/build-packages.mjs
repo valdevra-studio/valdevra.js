@@ -26,6 +26,8 @@ const CORE_FILES = new Set([
   'i18n.ts',
   'seoA11y.ts',
   'security.ts',
+  'router.ts',
+  'data.ts',
 ]);
 
 const AI_CORE_FILES = new Set([
@@ -41,7 +43,6 @@ const AI_CORE_FILES = new Set([
 ]);
 
 const SERVER_FILES = new Set([
-  'router.ts',
   'middleware.ts',
   'edgeHttp.ts',
   'jobs.ts',
@@ -195,6 +196,8 @@ async function main() {
       'security',
       'testing',
       'config',
+      'router',
+      'data',
     ];
     await esbuild.build({
       entryPoints: coreSubpaths.map((sub) => path.join(packagesDir, 'core', 'src', `${sub}.ts`)),

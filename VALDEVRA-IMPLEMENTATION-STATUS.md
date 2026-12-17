@@ -9,20 +9,20 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 
 | Package | Version | External Deps | Tarball Size (gzip / unpacked) | Status |
 | --- | --- | --- | --- | --- |
-| `@valdevra/types` | `1.0.0` | `0` | `72,957 B` / `354,138 B` | `VERIFIED` |
-| `@valdevra/core` | `1.0.0` | `0` | `396,930 B` / `1,738,629 B` | `VERIFIED` |
+| `@valdevra/types` | `1.0.0` | `0` | `79,383 B` / `388,886 B` | `VERIFIED` |
+| `@valdevra/core` | `1.0.0` | `0` | `510,700 B` / `2,310,585 B` | `VERIFIED` |
 | `@valdevra/ai-core` | `1.0.0` | `0` | `75,808 B` / `347,757 B` | `VERIFIED` |
 | `@valdevra/ai-models` | `1.0.0` | `0` | `68,896 B` / `363,652 B` | `VERIFIED` |
 | `@valdevra/ai-agents` | `1.0.0` | `0` | `66,944 B` / `340,472 B` | `VERIFIED` |
 | `@valdevra/ai-memory` | `1.0.0` | `0` | `44,314 B` / `202,660 B` | `VERIFIED` |
 | `@valdevra/ai-protocols` | `1.0.0` | `0` | `113,159 B` / `515,679 B` | `VERIFIED` |
 | `@valdevra/ai-evals` | `1.0.0` | `0` | `46,059 B` / `217,976 B` | `VERIFIED` |
-| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `46,595 B` / `207,408 B` | `VERIFIED` |
-| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `678,214 B` / `3,265,492 B` | `VERIFIED` |
-| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `96,387 B` / `429,148 B` | `VERIFIED` |
+| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `50,957 B` / `231,694 B` | `VERIFIED` |
+| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `667,810 B` / `3,213,685 B` | `VERIFIED` |
+| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `96,387 B` / `429,142 B` | `VERIFIED` |
 
 **Verified Measured `@valdevra/core` Browser Minified Weights (`esbuild --bundle --platform=browser --minify`)**:
-- Root barrel (`@valdevra/core`): `209.85 KB` (`214,891 B`)
+- Root barrel (`@valdevra/core`): `292.26 KB` (`299,279 B`, `97,567 B` gzip)
 - `@valdevra/core/di`: `2.57 KB` (`2,632 B`) | `@valdevra/core/telemetry`: `5.02 KB` (`5,138 B`)
 - `@valdevra/core/signals`: `5.03 KB` (`5,154 B`) | `@valdevra/core/store`: `20.76 KB` (`21,257 B`)
 - `@valdevra/core/adapters`: `10.86 KB` (`11,117 B`) | `@valdevra/core/i18n`: `7.43 KB` (`7,606 B`)
@@ -31,6 +31,7 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 - `@valdevra/core/security`: `12.42 KB` (`12,717 B`) | `@valdevra/core/view`: `14.19 KB` (`14,531 B`)
 - `@valdevra/core/compiler`: `14.94 KB` (`15,299 B`) | `@valdevra/core/config`: `15.75 KB` (`16,131 B`)
 - `@valdevra/core/form`: `18.58 KB` (`19,029 B`) | `@valdevra/core/testing`: `33.72 KB` (`34,530 B`)
+- `@valdevra/core/data`: `39.06 KB` (`40,000 B`, `13,410 B` gzip) | `@valdevra/core/router`: `47.24 KB` (`48,370 B`)
 - `@valdevra/core/runtime`: `55.07 KB` (`56,392 B`)
 
 ---
@@ -68,9 +69,11 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 | **Phase 32: Database Pools, Read/Write Replicas, Multi-DB Registry, Unit-of-Work & Resilience** | `VERIFIED` | `src/valdevra/{repository,adapters}.ts`, `packages/{server,types}` | Completed (`ADR-027`, `TDR-029`). Bounded `createConnectionPool()` (`min`/`max`, FIFO queue, timeouts, `AbortSignal`, idle/lifetime eviction, health validation, `drain()`, client pinning in `adaptSqlPool()`), safe retry policy (`isTransientDatabaseError()`, `withDatabaseRetry()`, `createRetryableDriver()`), `createInstrumentedDriver()` (bind-param redaction & slow-query hooks), `createReadWriteDatabase()` (round-robin/failover/cooldown/stickiness), `createDatabaseRegistry()`, atomic multi-repo `createUnitOfWork()`, and `checkDatabaseHealth()` / `createDatabaseHealthProbe()`. |
 | **Phase 33: Unified Object Storage, Local Disk Adapter, Signed URLs & Lifecycle** | `VERIFIED` | `src/valdevra/{storage,cloudArtifacts}.ts`, `packages/{server,types}` | Completed (`ADR-028`, `TDR-030`). `ObjectStorageAdapter`, `createMemoryStorageAdapter()`, lazy-Node atomic `createLocalStorageAdapter()`, `createStorageDisk()` (MIME magic-byte + size/quota validation, ACL/tenant isolation, single-use `jti` signed `GET`/`PUT` URLs, `200`/`304`/`206`/`416` HTTP range handler, `runLifecycle()`), `createArtifactStorageAdapter()` / `createArtifactBackendFromStorage()`, S3 `presignPutUrl()` + S3/GCS multi-page listing, `createStorageRegistry()`, and `checkStorageHealth()` / `createStorageHealthProbe()`. |
 | **Phase 34: Multi-Layer Caching Infrastructure, Tiered L1/L2, HTTP Vary/SWR & Render Cache** | `VERIFIED` | `src/valdevra/{adapters,store,edgeHttp,ssr,staticRender}.ts`, `packages/{core,server,types}` | Completed (`ADR-029`, `TDR-031`). True LRU + byte-bounded `createMemoryCacheAdapter()`, paginated `SCAN` Redis `adaptRedisLikeCache()`, deterministic `buildCacheKey()`, sliding/bounded `createTagCache()`, O(1) versioned tag/namespace `createDistributedCache()`, L1+L2 `createTieredCache()`, `createRequestCache()`, `createCacheRegistry()`, `checkCacheHealth()`, fail-closed `Vary`/`HEAD`/SWR `responseCache()`, `resolveStaticAssetCachePolicy()`/`createStaticAssetResponse()`, `createRenderCache()`, and byte-bounded `createIsrEngine()`. |
+| **Phase 35: Typed Routing, Browser History, Route Middleware, SWR Tag Cache & Fetch Dispatch** | `VERIFIED` | `src/valdevra/router.ts`, `packages/{core,server,types}`, `scripts/build-packages.mjs` | Completed (`ADR-030`, `TDR-032`). Moved portable `router.ts` to `@valdevra/core/router` (`47.24 KB` min, `18` total core subpaths); added `defineTypedRoute()`/`ExtractRouteParams`, `parseSearchParams()`/`setQuery()`/`patchQuery()`, `basePath` helpers, `generateRouteManifest()`, onion `middleware`, retryable `lazy` routes, `transition` phases, SWR/tag route cache + bounded LRU, optimistic `submitAction()` rollback + `redirectTo`, stateless `resolveRequest()`/`executeAction()`, structural `bindBrowserRouter()`, `createRouteRequestHandler()`, and `createRemoteRouteClient()`. |
+| **Phase 36: Data Loading, SafeWire Serialization, Deferred NDJSON & Server Actions** | `VERIFIED` | `src/valdevra/{data.ts,react.tsx}`, `packages/{core,server,react,types}`, `scripts/build-packages.mjs` | Completed (`ADR-031`, `TDR-033`). Added `@valdevra/core/data` (`39.06 KB` min, `19` core subpaths); `defineDataLoader()`, `loadParallel()`/`loadSequential()`, `deferData()` + NDJSON streaming, prototype-safe `$vwf: 1` `serializeWireData()`/`deserializeWireData()`, SWR/LRU `createDataClient()`, `createDataLoaderHandler()`, `defineAction()`, `createActionCsrfManager()`, `createActionRegistry()` (scoped DI + RBAC + safe redirects), `createActionHandler()`, `createActionClient()`, `toFormRouterAdapter()`, and `@valdevra/react` `useDataQuery()`/`useServerAction()`. |
 
 ---
 
 ## 3. Master Architecture Verification Summary
 
-All 34 completed roadmap phases (`Phase 1` through `Phase 34`, `ADR-001` through `ADR-029`, `TDR-001` through `TDR-031`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`24` compatibility tests, `78` workspace core/server/AI/CLI/types tests, `4` React/Studio/sandbox tests, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
+All 36 completed roadmap phases (`Phase 1` through `Phase 36`, `ADR-001` through `ADR-031`, `TDR-001` through `TDR-033`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`26` compatibility tests, `80` non-React + `5` React workspace tests across `19` `@valdevra/core/*` subpaths, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).

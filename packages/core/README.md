@@ -51,15 +51,15 @@ await app.stop();
 
 ## Modular Subpath Exports (Tree-Shakeable)
 
-Import the root `@valdevra/core` convenience barrel (`191.85 KB` minified) or pick granular subpaths sharing a single unified reactive signal graph:
+Import the root `@valdevra/core` convenience barrel (`292.26 KB` minified) or pick granular subpaths (`19` subpaths) sharing a single unified reactive signal graph:
 
 | Subpath | Contents | Minified (Browser ESM) |
 | --- | --- | --- |
 | `@valdevra/core/di` | Symbol tokens, scoped containers, cycle validation | `2.57 KB` |
 | `@valdevra/core/telemetry` | W3C `traceparent` spans, p50/p95/p99 histograms, error boundary | `5.02 KB` |
 | `@valdevra/core/signals` | `signal`, `computed`, `effect`, `batch`, `reactive`, `watch`, `createAsyncResource` | `5.03 KB` |
-| `@valdevra/core/store` | Reactive store, `createQueryClient`, `createScopedStateManager`, `createTagCache` | `6.28 KB` |
-| `@valdevra/core/adapters` | Standard Schema v1, logger/cache/SQL/secret/HTTP adapters | `7.32 KB` |
+| `@valdevra/core/store` | Reactive store, `createQueryClient`, `createScopedStateManager`, `createTagCache` | `20.76 KB` |
+| `@valdevra/core/adapters` | Standard Schema v1, logger/cache/SQL/secret/HTTP adapters | `10.86 KB` |
 | `@valdevra/core/i18n` | `createI18n`, `Intl.PluralRules`, RTL detection, request locale negotiation | `7.43 KB` |
 | `@valdevra/core/styles` | `scopeCss`, `compileCssModule`, critical CSS, `buildAssetManifest` | `8.99 KB` |
 | `@valdevra/core/governance` | Hash-chained `createAuditLog`, secret manager, typed capability registry | `9.91 KB` |
@@ -71,6 +71,8 @@ Import the root `@valdevra/core` convenience barrel (`191.85 KB` minified) or pi
 | `@valdevra/core/config` | `defineConfigSchema`, `createConfigStore`, `parseDotEnv`, `loadEnvHierarchy`, `pickClientEnv` | `15.75 KB` |
 | `@valdevra/core/form` | `createForm`, `fieldArray`, cross-field & `AbortController` async validation, ARIA | `18.58 KB` |
 | `@valdevra/core/testing` | Unified `expect()`, `createSpy()`/`spyOn()`, `createFakeClock()`, snapshots, `renderTestView()` | `33.72 KB` |
+| `@valdevra/core/data` | `defineDataLoader`, `deferData` NDJSON, SafeWire `$vwf`, `createDataClient`, `defineAction`, CSRF actions | `39.06 KB` |
+| `@valdevra/core/router` | `defineTypedRoute`, `createRouter`, `bindBrowserRouter`, `createRouteRequestHandler`, `createRemoteRouteClient` | `47.24 KB` |
 | `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, `defineConfig`, `defineEnv`, `createLogger` | `55.07 KB` |
 
 ## License

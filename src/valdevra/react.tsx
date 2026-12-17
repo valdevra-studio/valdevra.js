@@ -4,6 +4,8 @@ import {
   Suspense,
   useCallback,
   useContext,
+  useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -13,6 +15,20 @@ import {
 import type { Signal, ComputedSignal } from './signals.ts';
 import type { InjectionToken } from './di.ts';
 import type { VwfApplication, VwfLifecyclePhase } from './runtime.ts';
+import type {
+  ActionCallOptions,
+  ActionClient,
+  ActionClientRef,
+  ActionDefinition,
+  ActionExecutionResult,
+  ActionRunner,
+  ActionRunnerSnapshot,
+  DataClient,
+  DataLoaderDefinition,
+  DataQueryHandle,
+  DataQueryOptions,
+  DataQuerySnapshot,
+} from './data.ts';
 
 const ValdevraAppContext = createContext<VwfApplication | null>(null);
 
@@ -581,5 +597,171 @@ export function AiExecutionInspector({
   );
 }
 
-export * from './rscClient.tsx';
+// ============================================================================
+// Category 11 React Hooks: useDataQuery & useServerAction
+// ============================================================================
 
+export interface UseDataQueryResult<TOutput = unknown> extends DataQuerySnapshot<TOutput> {
+  refetch: (opts?: { force?: boolean }) => Promise<TOutput>;
+  mutate: (updater: TOutput | ((prev: TOutput | undefined) => TOutput)) => void;
+  abort: () => void;
+}
+
+function isDataQueryHandle<TOutput>(value: unknown): value is DataQueryHandle<TOutput> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'refetch' in value &&
+    'snapshot' in value &&
+    'subscribe' in value &&
+    'data' in value
+  );
+}
+
+export function useDataQuery<TOutput = unknown>(
+  handle: DataQueryHandle<TOutput>
+): UseDataQueryResult<TOutput>;
+export function useDataQuery<TInput = unknown, TOutput = unknown>(
+  client: DataClient,
+  loader: DataLoaderDefinition<TInput, TOutput>,
+  input?: TInput,
+  options?: DataQueryOptions<TInput>
+): UseDataQueryResult<TOutput>;
+export function useDataQuery<TInput = unknown, TOutput = unknown>(
+  handleOrClient: DataQueryHandle<TOutput> | DataClient,
+  loader?: DataLoaderDefinition<TInput, TOutput>,
+  input?: TInput,
+  options?: DataQueryOptions<TInput>
+): UseDataQueryResult<TOutput> {
+  const ownsHandle = !isDataQueryHandle<TOutput>(handleOrClient);
+  const serializedInput = useMemo(() => {
+    try {
+      return JSON.stringify(input ?? null);
+    } catch {
+      return String(input);
+    }
+  }, [input]);
+
+  const handle = useMemo<DataQueryHandle<TOutput>>(() => {
+    if (isDataQueryHandle<TOutput>(handleOrClient)) {
+      return handleOrClient;
+    }
+    if (!loader) {
+      throw new Error('useDataQuery(client, loader, ...) requires a loader definition');
+    }
+    return handleOrClient.query(loader, input, options);
+  }, [handleOrClient, loader, serializedInput, options?.key, options?.ttlMs, options?.staleWhileRevalidateMs, options?.immediate, options?.force]);
+
+  useEffect(() => {
+    if (!ownsHandle) return undefined;
+    return () => {
+      handle.dispose();
+    };
+  }, [ownsHandle, handle]);
+
+  const snapHandleRef = useRef<DataQueryHandle<TOutput> | null>(null);
+  const snapRef = useRef<DataQuerySnapshot<TOutput> | null>(null);
+  if (snapHandleRef.current !== handle || snapRef.current === null) {
+    snapHandleRef.current = handle;
+    snapRef.current = handle.snapshot();
+  }
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      let subscribed = false;
+      const unsub = handle.subscribe((nextSnap) => {
+        snapRef.current = nextSnap;
+        if (subscribed) onStoreChange();
+      });
+      subscribed = true;
+      return unsub;
+    },
+    [handle]
+  );
+
+  const getSnapshot = useCallback(() => snapRef.current!, [handle]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  return {
+    ...snapshot,
+    refetch: handle.refetch,
+    mutate: handle.mutate,
+    abort: handle.abort,
+  };
+}
+
+export interface UseServerActionResult<TInput = unknown, TOutput = unknown>
+  extends ActionRunnerSnapshot<TOutput> {
+  run: (input: TInput, opts?: ActionCallOptions) => Promise<ActionExecutionResult<TOutput>>;
+  abort: () => void;
+  reset: () => void;
+}
+
+function isActionRunner<TInput, TOutput>(
+  value: unknown
+): value is ActionRunner<TInput, TOutput> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'run' in value &&
+    'snapshot' in value &&
+    'subscribe' in value &&
+    'pendingCount' in value
+  );
+}
+
+export function useServerAction<TInput = unknown, TOutput = unknown>(
+  runner: ActionRunner<TInput, TOutput>
+): UseServerActionResult<TInput, TOutput>;
+export function useServerAction<TInput = unknown, TOutput = unknown>(
+  client: ActionClient,
+  action: string | ActionClientRef<TInput, TOutput> | ActionDefinition<TInput, TOutput, any>,
+  defaults?: ActionCallOptions
+): UseServerActionResult<TInput, TOutput>;
+export function useServerAction<TInput = unknown, TOutput = unknown>(
+  runnerOrClient: ActionRunner<TInput, TOutput> | ActionClient,
+  action?: string | ActionClientRef<TInput, TOutput> | ActionDefinition<TInput, TOutput, any>,
+  defaults?: ActionCallOptions
+): UseServerActionResult<TInput, TOutput> {
+  const runner = useMemo<ActionRunner<TInput, TOutput>>(() => {
+    if (isActionRunner<TInput, TOutput>(runnerOrClient)) {
+      return runnerOrClient;
+    }
+    if (!action) {
+      throw new Error('useServerAction(client, action, ...) requires an action target');
+    }
+    return runnerOrClient.createRunner(action, defaults);
+  }, [runnerOrClient, action, defaults]);
+
+  const snapRunnerRef = useRef<ActionRunner<TInput, TOutput> | null>(null);
+  const snapRef = useRef<ActionRunnerSnapshot<TOutput> | null>(null);
+  if (snapRunnerRef.current !== runner || snapRef.current === null) {
+    snapRunnerRef.current = runner;
+    snapRef.current = runner.snapshot();
+  }
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      let subscribed = false;
+      const unsub = runner.subscribe((nextSnap) => {
+        snapRef.current = nextSnap;
+        if (subscribed) onStoreChange();
+      });
+      subscribed = true;
+      return unsub;
+    },
+    [runner]
+  );
+
+  const getSnapshot = useCallback(() => snapRef.current!, [runner]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  return {
+    ...snapshot,
+    run: runner.run,
+    abort: runner.abort,
+    reset: runner.reset,
+  };
+}
+
+export * from './rscClient.tsx';

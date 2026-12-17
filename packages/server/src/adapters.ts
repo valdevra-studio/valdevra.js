@@ -212,5 +212,39 @@ export {
   type CacheHealthReport,
   type CacheRegistry,
 } from '../../../src/valdevra/store.ts';
+export {
+  createRouteRequestHandler,
+  createRemoteRouteClient,
+  bindBrowserRouter,
+  type CreateRouteRequestHandlerOptions,
+  type CreateRemoteRouteClientOptions,
+  type RemoteRoutePayload,
+  type RemoteRouteClient,
+  type BindBrowserRouterOptions,
+  type BrowserRouterBinding,
+} from '../../../src/valdevra/router.ts';
+export {
+  createActionCsrfManager,
+  createActionRegistry,
+  createActionHandler,
+  createDataLoaderHandler,
+  createDataClient,
+  createActionClient,
+  streamDeferredData,
+  consumeDeferredStream,
+  serializeWireData,
+  deserializeWireData,
+  type ActionCsrfManagerOptions,
+  type ActionCsrfManager,
+  type CreateActionRegistryOptions,
+  type ActionRegistry,
+  type CreateActionHandlerOptions,
+  type CreateDataLoaderHandlerOptions,
+  type CreateDataClientOptions,
+  type DataClient,
+  type CreateActionClientOptions,
+  type ActionClient,
+  type StreamDeferredDataOptions,
+} from '../../../src/valdevra/data.ts';
 
 

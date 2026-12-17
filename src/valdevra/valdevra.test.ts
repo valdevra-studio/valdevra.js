@@ -22,10 +22,17 @@ import {
   compileSqlQuery,
   compileUpdateSql,
   computed,
+  consumeDeferredStream,
   cookieCsrfGuard,
   cors,
+  createActionClient,
+  createActionCsrfManager,
+  createActionHandler,
+  createActionRegistry,
   createApiKeyStore,
   createContainer,
+  createDataClient,
+  createDataLoaderHandler,
   createEventBus,
   createFetchHandler,
   createJobQueue,
@@ -37,15 +44,20 @@ import {
   createNodeHttpRequestListener,
   createPipeline,
   createQueryClient,
+  createRemoteRouteClient,
   createRepository,
+  createRouteRequestHandler,
   createRouter,
   createScheduler,
   createSessionManager,
   createStore,
+  createTestHttpClient,
   createToken,
   createTracer,
   createValdevraApp,
+  defineAction,
   defineConfig,
+  defineDataLoader,
   defineEndpoint,
   defineEnv,
   defineExtensionPoint,
@@ -55,6 +67,9 @@ import {
   definePlugin,
   definePolicy,
   defineTable,
+  defineTypedRoute,
+  deferData,
+  deserializeWireData,
   effect,
   errorBoundary,
   escapeHtml,
@@ -62,6 +77,7 @@ import {
   generatePluginScaffold,
   generateProjectFiles,
   generateResourceScaffold,
+  generateRouteManifest,
   generateTypeScriptClient,
   getSignalSnapshots,
   getValdevraDefaultBundleReport,
@@ -1873,4 +1889,148 @@ test('Pro Completeness v4: Symbol DI cycle precision, Validator coerce/pick/omit
   });
   assert.equal(scopeDenied.response.status, 403);
 });
+
+test('Phase 35 End-to-End: defineTypedRoute, middleware, generateRouteManifest, createRouteRequestHandler & RemoteRouteClient', async () => {
+  const workspaceRoute = defineTypedRoute({
+    path: '/(console)/workspaces/:wsId',
+    name: 'workspace-home',
+    meta: { title: 'Workspace Home' },
+    middleware: [
+      async (ctx, next) => {
+        ctx.locals.tenant = ctx.params.wsId;
+        return next();
+      },
+    ],
+    loader: ({ params, locals }) => ({
+      wsId: params.wsId,
+      tenant: locals?.tenant,
+    }),
+    action: async ({ params, payload }) => ({
+      renamed: true,
+      wsId: params.wsId,
+      title: (payload as { title: string }).title,
+    }),
+    renderPage: ({ data }) => `<main><h1>${escapeHtml(String((data as { tenant: string }).tenant))}</h1></main>`,
+  });
+
+  const router = createRouter([workspaceRoute], { basePath: '/app' });
+  const manifest = generateRouteManifest([workspaceRoute], { basePath: '/app' });
+  assert.equal(manifest.routes[0]?.publicPath, '/app/workspaces/:wsId');
+  assert.equal(manifest.routes[0]?.hasMiddleware, true);
+
+  const routeFetch = createRouteRequestHandler(router);
+  const http = createTestHttpClient(routeFetch, { baseUrl: 'https://app.valdevra.test' });
+  const ssrRes = await http.get('/app/workspaces/acme');
+  ssrRes.expectStatus(200);
+  ssrRes.expectText(/<h1>acme<\/h1>/);
+
+  const remote = createRemoteRouteClient({
+    baseUrl: 'https://app.valdevra.test',
+    basePath: '/app',
+    fetch: (input, init) => routeFetch(new Request(input, init)),
+  });
+  const dataPayload = await remote.load<{ wsId: string; tenant: string }>('/workspaces/acme');
+  assert.equal(dataPayload.data.tenant, 'acme');
+  const actionRedir = await remote.submitAction<{ renamed: boolean; title: string }>(
+    workspaceRoute.href({ wsId: 'acme' }),
+    { title: 'Acme HQ' }
+  );
+  assert.equal(actionRedir.ok, true);
+  assert.equal(actionRedir.data?.title, 'Acme HQ');
+});
+
+test('Phase 36 End-to-End: createValdevraApp scoped DI, SafeWire Data Loaders, Deferred NDJSON Streaming, CSRF Actions & TestHttpClient', async () => {
+  const AuditStoreToken = createToken<{ entries: string[] }>('Phase36AuditStore');
+  let scopedCleanupCount = 0;
+  const app = createValdevraApp({ config: { appName: 'phase36-e2e' } });
+  const sharedEntries: string[] = [];
+  app.container.register(
+    AuditStoreToken,
+    () => ({
+      entries: sharedEntries,
+      dispose: () => {
+        scopedCleanupCount += 1;
+      },
+    }),
+    { lifetime: 'scoped' }
+  );
+  await app.start();
+
+  const workspaceSummaryLoader = defineDataLoader<void, ReturnType<typeof deferData>>({
+    id: 'workspace.summary',
+    run: () =>
+      deferData(
+        { workspace: 'valdevra-cloud', bootedAt: new Date('2026-12-17T09:00:00.000Z') },
+        {
+          activity: Promise.resolve(['deploy#1', 'deploy#2']),
+        }
+      ),
+  });
+
+  const renameWorkspaceAction = defineAction<{ name: string }, { name: string; updatedAt: Date }>({
+    id: 'workspace.rename',
+    inputSchema: v.object({ name: v.string().trim().min(3) }),
+    tags: ['workspace'],
+    handler: (input, ctx) => {
+      const store = ctx.container!.resolve(AuditStoreToken);
+      store.entries.push(input.name);
+      return { name: input.name, updatedAt: new Date('2026-12-17T09:05:00.000Z') };
+    },
+  });
+
+  const csrf = createActionCsrfManager({ secret: 'e2e-action-secret' });
+  const csrfToken = await csrf.issueToken('u_e2e');
+
+  const actReg = createActionRegistry({
+    actions: [renameWorkspaceAction],
+    createScope: () => app.container.createScope(),
+  });
+
+  const actHandler = createActionHandler(actReg, { csrfManager: csrf, requireCsrf: true });
+  const wireEchoLoader = defineDataLoader<void, { serverTime: Date }>({
+    id: 'workspace.clock',
+    run: () => ({ serverTime: new Date('2026-12-17T09:10:00.000Z') }),
+  });
+  const dataHandler = createDataLoaderHandler([workspaceSummaryLoader, wireEchoLoader]);
+
+  const dataClient = createDataClient();
+  const actionClient = createActionClient({
+    csrfToken,
+    dataClient,
+    useWireProtocol: true,
+    fetch: (u, i) => actHandler(new Request(u, i)),
+  });
+
+  const actionRes = await actionClient.call(renameWorkspaceAction, { name: 'Valdevra Enterprise' });
+  assert.equal(actionRes.ok, true);
+  assert.equal(actionRes.data?.name, 'Valdevra Enterprise');
+  assert.equal(actionRes.data?.updatedAt instanceof Date, true);
+  assert.deepEqual(sharedEntries, ['Valdevra Enterprise']);
+  assert.equal(scopedCleanupCount, 1);
+
+  const httpData = createTestHttpClient(dataHandler);
+  const wireClockRes = await httpData.get('/_valdevra/data/workspace.clock', {
+    headers: { accept: 'application/vnd.valdevra.wire+json' },
+  });
+  wireClockRes.expectStatus(200);
+  const wireClockPayload = deserializeWireData<{ ok: boolean; data: { serverTime: Date } }>(
+    await wireClockRes.text()
+  );
+  assert.equal(wireClockPayload.data.serverTime instanceof Date, true);
+
+  const ndjsonRes = await httpData.get('/_valdevra/data/workspace.summary');
+  ndjsonRes.expectStatus(200);
+  const consumed = await consumeDeferredStream<
+    { workspace: string; bootedAt: Date },
+    { activity: string[] }
+  >(ndjsonRes.raw);
+  await consumed.done;
+  assert.equal(consumed.critical.workspace, 'valdevra-cloud');
+  assert.equal(consumed.critical.bootedAt instanceof Date, true);
+  assert.deepEqual(consumed.slots.activity.get().data, ['deploy#1', 'deploy#2']);
+
+  await app.stop();
+});
+
+
 

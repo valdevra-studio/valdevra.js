@@ -77,4 +77,5 @@ export {
 } from '../../../src/valdevra/store.ts';
 export * from '../../../src/valdevra/testHttp.ts';
 export * from '../../../src/valdevra/storage.ts';
+export * from '../../../src/valdevra/data.ts';
 

@@ -2,14 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
   A11yAuditReport,
+  ActionClientRef,
+  ActionDefinition,
+  ActionExecutionResult,
+  ActionRunner,
   AuthProviderAdapter,
+  BrowserRouterBinding,
   CacheAdapter,
   CacheHealthReport,
   CspDirectives,
+  DataClient,
+  DataLoaderDefinition,
+  DataQueryHandle,
   DatabaseDriverAdapter,
+  DeferredDataEnvelope,
+  ExtractRouteParams,
   HttpServerAdapter,
   I18nCatalogDiagnostic,
+  NavigationTransitionState,
+  RemoteRoutePayload,
   ResponseCacheStats,
+  RouteManifest,
   ScopedCssResult,
   SecurityAuditReport,
   SeoAuditReport,
@@ -19,9 +32,11 @@ import type {
   StaticAssetCachePolicy,
   TagCacheStats,
   TestRunnerAdapter,
+  TypedRouteDefinition,
   ValdevraLoggerAdapter,
   VwfDiagnosticsReport,
   VwfSubsystemStatus,
+  WirePayloadEnvelope,
 } from './index.ts';
 
 test('@valdevra/types pure contract compatibility & zero-runtime overhead', async () => {
@@ -199,5 +214,88 @@ test('@valdevra/types pure contract compatibility & zero-runtime overhead', asyn
   assert.equal(csp.upgradeInsecureRequests, true);
   assert.equal(secReport.passed, true);
   assert.equal(i18nDiag.defaultLocale, 'en');
+
+  type _TeamParams = ExtractRouteParams<'/(app)/teams/:teamId/members/:memberId?'>;
+  const teamParams: _TeamParams = { teamId: 't_1' };
+  const typedDef: TypedRouteDefinition<'/teams/:teamId', { ok: boolean }> = {
+    path: '/teams/:teamId',
+    pattern: '/teams/:teamId',
+    href: (p) => `/teams/${p?.teamId ?? 'default'}`,
+  };
+  const navTransition: NavigationTransitionState = {
+    isNavigating: false,
+    isSubmitting: false,
+    phase: 'idle',
+    fromPath: '/',
+    targetPath: null,
+    startedAt: null,
+  };
+  const routeManifest: RouteManifest = {
+    version: 1,
+    basePath: '',
+    generatedAt: '2026-12-17T00:00:00.000Z',
+    routes: [],
+    notFoundDefined: false,
+    stats: { totalRoutes: 0, staticRoutes: 0, dynamicRoutes: 0, layoutsCount: 0, redirectsCount: 0 },
+  };
+  const remotePayload: RemoteRoutePayload<{ ok: boolean }> = {
+    status: 200,
+    path: '/teams/t_1',
+    params: { teamId: 't_1' },
+    query: {},
+    data: { ok: true },
+  };
+  const bindingCheck: Pick<BrowserRouterBinding, 'unbind'> = { unbind: () => {} };
+  assert.equal(teamParams.teamId, 't_1');
+  assert.equal(typedDef.href({ teamId: 't_2' }), '/teams/t_2');
+  assert.equal(navTransition.phase, 'idle');
+  assert.equal(routeManifest.version, 1);
+  assert.equal(remotePayload.data.ok, true);
+  assert.equal(typeof bindingCheck.unbind, 'function');
+
+  const wireEnv: WirePayloadEnvelope = { $vwf: 1, pool: [{ __vwfType: 'undefined' }] };
+  const loaderContract: DataLoaderDefinition<{ id: string }, { title: string }> = {
+    $$typeof: 'valdevra.data.loader',
+    id: 'contract.loader',
+    run: ({ input }) => ({ title: input.id }),
+  };
+  const deferContract: DeferredDataEnvelope<{ ok: boolean }, { stats: Promise<number> }> = {
+    $$typeof: 'valdevra.deferred.data',
+    critical: { ok: true },
+    deferred: { stats: Promise.resolve(42) },
+  };
+  const actionRefContract: ActionClientRef<{ name: string }, { id: string }> = {
+    $$typeof: 'valdevra.action.ref',
+    id: 'contract.act',
+    path: '/_valdevra/actions/contract.act',
+    method: 'POST',
+  };
+  const actionDefContract: ActionDefinition<{ name: string }, { id: string }> = {
+    $$typeof: 'valdevra.action.definition',
+    id: 'contract.act',
+    handler: (input) => ({ id: input.name }),
+  };
+  const actionResultContract: ActionExecutionResult<{ id: string }> = {
+    ok: true,
+    actionId: 'contract.act',
+    status: 200,
+    data: { id: '1' },
+    revalidatedTags: [],
+  };
+  type _DataClientMethod = DataClient['fetchLoader'];
+  type _QueryHandleKey = DataQueryHandle<string>['key'];
+  type _ActionRunnerId = ActionRunner<unknown, string>['actionId'];
+  const _handleKey: _QueryHandleKey = 'k';
+  const _runnerId: _ActionRunnerId = 'act';
+  const _hasFetch: boolean = (null as _DataClientMethod | null) === null;
+  assert.equal(wireEnv.$vwf, 1);
+  assert.equal(loaderContract.id, 'contract.loader');
+  assert.equal(deferContract.$$typeof, 'valdevra.deferred.data');
+  assert.equal(actionRefContract.method, 'POST');
+  assert.equal(actionDefContract.id, 'contract.act');
+  assert.equal(actionResultContract.ok, true);
+  assert.equal(_handleKey, 'k');
+  assert.equal(_runnerId, 'act');
+  assert.equal(_hasFetch, true);
 });
 

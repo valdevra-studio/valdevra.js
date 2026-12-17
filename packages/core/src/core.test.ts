@@ -158,6 +158,27 @@ import {
   ValdevraEnvError,
 } from './config.ts';
 import {
+  bindBrowserRouter,
+  buildHref,
+  createRemoteRouteClient,
+  createRouteRequestHandler,
+  createRouter,
+  defineTypedRoute,
+  flattenSearchParams,
+  generateRouteManifest,
+  isSafeRedirectTarget,
+  normalizeBasePath,
+  parseSearchParams,
+  resolveRouteHref,
+  serializeSearchParams,
+  stripBasePath,
+  withBasePath,
+  type BrowserElementLike,
+  type BrowserMouseEventLike,
+  type BrowserWindowLike,
+  type ExtractRouteParams,
+} from './router.ts';
+import {
   adaptTestSuite,
   createFakeClock,
   createSnapshotStore,
@@ -172,6 +193,27 @@ import {
   runTestSuites,
   spyOn,
 } from './testing.ts';
+import {
+  consumeDeferredStream,
+  createActionClient,
+  createActionCsrfManager,
+  createActionHandler,
+  createActionRef,
+  createActionRegistry,
+  createDataClient,
+  createDataLoaderHandler,
+  deferData,
+  defineAction,
+  defineDataLoader,
+  deserializeWireData,
+  isDeferredDataEnvelope,
+  loadParallel,
+  loadSequential,
+  serializeWireData,
+  serializeWireDataForHtml,
+  streamDeferredData,
+  ValdevraDataError,
+} from './data.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -1544,8 +1586,10 @@ test('@valdevra/core Modular Subpaths: granular tree-shakeable entrypoints share
   const telMod = await import('./telemetry.ts');
   const govMod = await import('./governance.ts');
   const rtMod = await import('./runtime.ts');
+  const routerMod = await import('./router.ts');
+  const dataMod = await import('./data.ts');
 
-  // Shared reactive signal created via ./signals must drive ./view and ./form reactivity
+  // Shared reactive signal created via ./signals must drive ./view, ./form, and ./router reactivity
   const count = sigMod.signal(2);
   const Card = viewMod.defineComponent(() => viewMod.h('span', null, () => `Sub:${count.get()}`));
   assert.equal(viewMod.renderViewToString(viewMod.h(Card, null)).html, '<span>Sub:2</span>');
@@ -1571,6 +1615,9 @@ test('@valdevra/core Modular Subpaths: granular tree-shakeable entrypoints share
   assert.equal(typeof telMod.createTracer, 'function');
   assert.equal(typeof govMod.createAuditLog, 'function');
   assert.equal(typeof rtMod.createValdevraApp, 'function');
+  assert.equal(typeof routerMod.createRouter, 'function');
+  assert.equal(typeof dataMod.createDataClient, 'function');
+  assert.equal(typeof dataMod.defineAction, 'function');
 });
 
 test('@valdevra/core view stream parity: renderViewToStream supports trustedHtml and sanitizedHtml', async () => {
@@ -2579,6 +2626,932 @@ test('@valdevra/core Phase 34: Caching Infrastructure (LRU memory adapter, Redis
   await registry.invalidateTagAll('any');
   await registry.closeAll();
 });
+
+test('@valdevra/core Phase 35: Typed routes, query state, middleware, lazy retry, SWR tag cache, optimistic rollback, bindBrowserRouter & Fetch dispatcher', async () => {
+  // 1. Typed route params extraction, basePath & search param engine
+  type ProjectRouteParams = ExtractRouteParams<'/(workspace)/orgs/:orgId/projects/:projectId/[[...slug]]'>;
+  type EditParams = ExtractRouteParams<'/(dashboard)/orgs/:orgId/items/:itemId?'>;
+  const _checkEdit: EditParams = { orgId: 'acme' };
+  assert.equal(_checkEdit.orgId, 'acme');
+  const _unusedSlugCheck: keyof ProjectRouteParams = 'orgId';
+  assert.equal(_unusedSlugCheck, 'orgId');
+
+  const userRoute = defineTypedRoute({
+    path: '/(admin)/users/:userId',
+    name: 'admin-user',
+    meta: { title: 'User Profile' },
+    loader: ({ params }) => ({ userId: params.userId }),
+  });
+  assert.equal(userRoute.pattern, '/(admin)/users/:userId');
+  assert.equal(userRoute.href({ userId: 'u 42' }, { tab: ['roles', 'audit'], page: 2 }), '/users/u%2042?tab=roles&tab=audit&page=2');
+  assert.equal(resolveRouteHref(userRoute, { userId: 'u7' }, { view: 'full' }, { basePath: '/console/' }), '/console/users/u7?view=full');
+
+  const parsedQs = parseSearchParams('?tag=alpha&tag=beta&q=hello+world');
+  assert.deepEqual(parsedQs, { tag: ['alpha', 'beta'], q: 'hello world' });
+  assert.deepEqual(flattenSearchParams(parsedQs), { tag: 'beta', q: 'hello world' });
+  assert.equal(serializeSearchParams({ b: 2, a: ['x', 'y'], skip: undefined }, { sort: true }), 'a=x&a=y&b=2');
+
+  assert.equal(normalizeBasePath('/app///'), '/app');
+  assert.deepEqual(stripBasePath('/app/users/1?x=1', '/app'), { path: '/users/1?x=1', matchedBasePath: true });
+  assert.equal(withBasePath('/users/1', '/app'), '/app/users/1');
+
+  assert.equal(isSafeRedirectTarget('/dashboard'), true);
+  assert.equal(isSafeRedirectTarget('//evil.example/phish'), false);
+  assert.equal(isSafeRedirectTarget('javascript:alert(1)'), false);
+  assert.equal(isSafeRedirectTarget('https://trusted.valdevra.dev/ok', { allowedOrigins: ['https://trusted.valdevra.dev'] }), true);
+  assert.equal(isSafeRedirectTarget('https://untrusted.example/x'), false);
+
+  // 2. Onion middleware, open redirect blocking, lazy route hydration retry, loader dedupe & retry, SWR + tags, optimistic rollback
+  let nowMs = 10_000;
+  let lazyAttempts = 0;
+  let itemLoaderCalls = 0;
+  let dashboardLoaderCalls = 0;
+  let serverTitle = 'Initial Title';
+
+  const mwEvents: string[] = [];
+  const dashboardRoute = defineTypedRoute({
+    path: '/dashboard',
+    name: 'dashboard',
+    meta: { title: 'Dashboard', tags: ['app'] },
+    middleware: [
+      async (ctx, next) => {
+        mwEvents.push('outer:before');
+        ctx.locals.role = 'admin';
+        const res = await next();
+        mwEvents.push('outer:after');
+        return res;
+      },
+      async (ctx, next) => {
+        if (ctx.query.block === '1') return ctx.block('Blocked by middleware');
+        if (ctx.query.redir === 'evil') return ctx.redirect('//evil.example');
+        if (ctx.query.redir === 'users') return ctx.redirect('/users/99', 302);
+        mwEvents.push('inner:run');
+        return next();
+      },
+    ],
+    loader: async ({ locals, query }) => {
+      dashboardLoaderCalls += 1;
+      await new Promise((r) => setTimeout(r, 8));
+      return { role: locals?.role, filter: query.filter ?? 'all', title: serverTitle, loads: dashboardLoaderCalls };
+    },
+    action: async ({ payload }) => {
+      const body = payload as { fail?: boolean; nextTitle?: string };
+      if (body.fail) {
+        throw new Error('Action persistence error');
+      }
+      if (body.nextTitle) serverTitle = body.nextTitle;
+      return { updated: true, title: serverTitle };
+    },
+  });
+
+  const retryItemRoute = defineTypedRoute({
+    path: '/items/:id',
+    name: 'item-detail',
+    cache: {
+      ttlMs: 100,
+      staleWhileRevalidateMs: 500,
+      tags: ({ params }) => ['items', `item:${params.id}`],
+    },
+    retry: { maxAttempts: 2, delayMs: 2 },
+    lazy: async () => {
+      lazyAttempts += 1;
+      if (lazyAttempts === 1) {
+        throw new Error('Transient chunk fetch failure');
+      }
+      return {
+        default: {
+          meta: { title: 'Item Detail' },
+          loader: async ({ params }) => {
+            itemLoaderCalls += 1;
+            if (itemLoaderCalls === 1) {
+              throw new Error('Transient backend hiccup');
+            }
+            return { id: params.id, rev: itemLoaderCalls };
+          },
+        },
+      };
+    },
+  });
+
+  const routes = [
+    dashboardRoute,
+    userRoute,
+    retryItemRoute,
+    defineTypedRoute({ path: '/old', name: 'old-alias', redirectTo: { to: '/dashboard', status: 301 } }),
+  ];
+
+  const manifest = generateRouteManifest(routes, { basePath: '/app' });
+  assert.equal(manifest.basePath, '/app');
+  assert.equal(manifest.stats.totalRoutes, 4);
+  assert.equal(manifest.stats.redirectsCount, 1);
+  assert.ok(manifest.routes.some((r) => r.name === 'item-detail' && r.hasLazy && r.publicPath === '/app/items/:id'));
+
+  const router = createRouter(routes, {
+    basePath: '/app',
+    maxPrefetchEntries: 3,
+    dedupeLoaders: true,
+    now: () => nowMs,
+  });
+
+  const phasesObserved: string[] = [];
+  const unsubTransition = router.onTransition((t) => phasesObserved.push(t.phase));
+
+  // Initial lazy load fails once, second call must retry lazy hydration cleanly and retry loader failure once
+  const firstLazyFail = await router.navigate('/items/7');
+  assert.equal(firstLazyFail.status, 'error');
+  assert.match(firstLazyFail.error ?? '', /Transient chunk fetch failure/);
+
+  const recoveredItem = await router.navigate('/items/7');
+  assert.equal(recoveredItem.status, 'matched');
+  assert.equal((recoveredItem.data as { rev: number }).rev, 2);
+  assert.equal(recoveredItem.metaTitle, 'Item Detail');
+  assert.ok(phasesObserved.includes('resolving'));
+  assert.ok(phasesObserved.includes('loading'));
+  assert.ok(phasesObserved.includes('idle'));
+
+  // SWR hit when elapsed between 100ms (ttl) and 600ms (ttl + swr), then background revalidation updates rev
+  nowMs += 150;
+  const swrHit = await router.navigate('/items/7');
+  assert.equal(swrHit.fromCache, true);
+  assert.equal((swrHit.data as { rev: number }).rev, 2);
+  await router.waitForBackgroundRevalidations();
+  const refreshedCache = await router.navigate('/items/7');
+  assert.equal((refreshedCache.data as { rev: number }).rev, 3);
+
+  // Tag invalidation purges tagged cache entries
+  assert.equal(router.invalidateTag('item:7'), 1);
+  const afterInvalidate = await router.navigate('/items/7');
+  assert.equal((afterInvalidate.data as { rev: number }).rev, 4);
+
+  // Bounded LRU cache eviction check (maxPrefetchEntries = 3)
+  await router.prefetch('/users/1');
+  await router.prefetch('/users/2');
+  await router.prefetch('/users/3');
+  assert.ok(router.getPrefetchStats().cachedEntries <= 3);
+  assert.ok(router.getPrefetchStats().evictions >= 1);
+
+  // Middleware locals, redirect, block, and open-redirect rejection
+  const dashState = await router.navigate('/dashboard?filter=active');
+  assert.equal(dashState.status, 'matched');
+  assert.equal((dashState.data as { role: string }).role, 'admin');
+  assert.deepEqual(mwEvents, ['outer:before', 'inner:run', 'outer:after']);
+
+  const mwRedirected = await router.navigate('/dashboard?redir=users');
+  assert.equal(mwRedirected.path, '/users/99');
+  assert.equal(mwRedirected.redirectStatus, 302);
+
+  const mwBlocked = await router.navigate('/dashboard?block=1');
+  assert.equal(mwBlocked.status, 'blocked');
+
+  const mwUnsafe = await router.navigate('/dashboard?redir=evil');
+  assert.equal(mwUnsafe.status, 'error');
+  assert.match(mwUnsafe.error ?? '', /unsafe/i);
+
+  // Reactive query updates
+  await router.navigate('/dashboard?filter=open');
+  await router.patchQuery({ page: 3, filter: 'closed' });
+  assert.equal(router.query.get().page, '3');
+  assert.equal(router.query.get().filter, 'closed');
+  await router.setQuery({ tab: 'metrics' }, { replace: true });
+  assert.deepEqual(router.query.get(), { tab: 'metrics' });
+
+  // Named route lookup + basePath href
+  assert.equal(router.findRoute('admin-user')?.name, 'admin-user');
+  assert.equal(router.href('admin-user', { userId: 'alice' }, { view: '1' }, { includeBasePath: true }), '/app/users/alice?view=1');
+
+  // Optimistic update + automatic rollback on failure
+  let rolledBackCalled = false;
+  const baselineTitle = (router.current.get().data as { title: string }).title;
+  const failedAction = await router.submitAction(
+    '/dashboard',
+    { fail: true },
+    {
+      optimistic: (curr) => ({ ...(curr.data as Record<string, unknown>), title: 'Optimistic Temp' }),
+      onRollback: () => {
+        rolledBackCalled = true;
+      },
+    }
+  );
+  assert.equal(failedAction.ok, false);
+  assert.equal(failedAction.rolledBack, true);
+  assert.equal(rolledBackCalled, true);
+  assert.equal((router.current.get().data as { title: string }).title, baselineTitle);
+
+  // Successful optimistic mutation + active route revalidation
+  const okAction = await router.submitAction('/dashboard', { nextTitle: 'Committed Title' });
+  assert.equal(okAction.ok, true);
+  assert.equal((router.current.get().data as { title: string }).title, 'Committed Title');
+  unsubTransition();
+
+  // 3. Browser History & Link Interception Adapter (`bindBrowserRouter`)
+  const winListeners = new Map<string, Set<(ev: any) => void>>();
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  const historyRecords: Array<{ mode: 'push' | 'replace'; state: unknown; url: string }> = [];
+  const scrollCalls: Array<{ x: number; y: number }> = [];
+  const mockLocation = { pathname: '/app/dashboard', search: '', hash: '', origin: 'https://valdevra.test' };
+  const mockHistory = {
+    state: null as unknown,
+    pushState(data: unknown, _u: string, url?: string | URL | null) {
+      this.state = data;
+      const u = String(url ?? '/');
+      const [pAndQ, hPart] = u.split('#');
+      const [pPart, qPart] = pAndQ.split('?');
+      mockLocation.pathname = pPart;
+      mockLocation.search = qPart ? `?${qPart}` : '';
+      mockLocation.hash = hPart ? `#${hPart}` : '';
+      historyRecords.push({ mode: 'push', state: data, url: u });
+    },
+    replaceState(data: unknown, _u: string, url?: string | URL | null) {
+      this.state = data;
+      const u = String(url ?? '/');
+      const [pAndQ, hPart] = u.split('#');
+      const [pPart, qPart] = pAndQ.split('?');
+      mockLocation.pathname = pPart;
+      mockLocation.search = qPart ? `?${qPart}` : '';
+      mockLocation.hash = hPart ? `#${hPart}` : '';
+      historyRecords.push({ mode: 'replace', state: data, url: u });
+    },
+    back() {},
+    forward() {},
+  };
+  const mockDoc = {
+    title: '',
+    addEventListener(type: string, fn: (ev: any) => void) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+  const mockWin: BrowserWindowLike = {
+    location: mockLocation,
+    history: mockHistory,
+    document: mockDoc,
+    navigator: { connection: { saveData: false } },
+    scrollX: 0,
+    scrollY: 240,
+    scrollTo(x: number, y: number) {
+      mockWin.scrollX = x;
+      mockWin.scrollY = y;
+      scrollCalls.push({ x, y });
+    },
+    addEventListener(type: string, fn: (ev: any) => void) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+
+  function makeAnchor(attrs: Record<string, string | null>): BrowserElementLike {
+    const el: BrowserElementLike = {
+      tagName: 'A',
+      getAttribute: (name) => (name in attrs ? attrs[name] : null),
+      hasAttribute: (name) => name in attrs && attrs[name] !== null,
+      closest: () => el,
+    };
+    return el;
+  }
+
+  const browserBinding = bindBrowserRouter(router, {
+    window: mockWin,
+    prefetchOn: 'intent',
+    scrollRestoration: 'auto',
+  });
+  const firstEntryState = mockHistory.state as { __vwfEntryId: number };
+  assert.equal(typeof firstEntryState.__vwfEntryId, 'number');
+
+  // Hovering link with data-valdevra-prefetch pre-warms route cache
+  const prefLink = makeAnchor({ href: '/app/users/501', 'data-valdevra-prefetch': '' });
+  for (const fn of docListeners.get('mouseover') ?? []) {
+    fn({ target: prefLink });
+  }
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(browserBinding.getStats().prefetches, 1);
+
+  // SaveData mode skips prefetching
+  mockWin.navigator!.connection!.saveData = true;
+  for (const fn of docListeners.get('mouseover') ?? []) {
+    fn({ target: makeAnchor({ href: '/app/users/502', 'data-valdevra-prefetch': '' }) });
+  }
+  assert.equal(browserBinding.getStats().prefetches, 1);
+
+  // Clicking internal link prevents default, navigates, pushes history & updates document.title
+  let prevented = false;
+  const clickEv: BrowserMouseEventLike = {
+    button: 0,
+    target: prefLink,
+    preventDefault() {
+      prevented = true;
+    },
+  };
+  for (const fn of docListeners.get('click') ?? []) fn(clickEv);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(prevented, true);
+  assert.equal(browserBinding.getStats().linkClicks, 1);
+  assert.equal(mockLocation.pathname, '/app/users/501');
+  assert.equal(mockDoc.title, 'User Profile');
+  assert.equal(browserBinding.getScrollPosition(firstEntryState.__vwfEntryId)?.y, 240);
+
+  // External / target=_blank / ctrl+click / download links must NOT be intercepted
+  for (const skipAnchor of [
+    makeAnchor({ href: 'https://other.example/out' }),
+    makeAnchor({ href: '/app/dashboard', target: '_blank' }),
+    makeAnchor({ href: '/app/dashboard', download: 'file.csv' }),
+    makeAnchor({ href: '/app/dashboard', rel: 'external' }),
+  ]) {
+    let skippedPrevented = false;
+    for (const fn of docListeners.get('click') ?? []) {
+      fn({ button: 0, target: skipAnchor, preventDefault: () => { skippedPrevented = true; } });
+    }
+    assert.equal(skippedPrevented, false);
+  }
+  let modPrevented = false;
+  for (const fn of docListeners.get('click') ?? []) {
+    fn({ button: 0, metaKey: true, target: prefLink, preventDefault: () => { modPrevented = true; } });
+  }
+  assert.equal(modPrevented, false);
+
+  // Popstate restores original scroll coordinate
+  mockLocation.pathname = '/app/dashboard';
+  for (const fn of winListeners.get('popstate') ?? []) {
+    fn({ state: firstEntryState });
+  }
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(scrollCalls.some((c) => c.y === 240));
+  assert.equal(browserBinding.getStats().popstates, 1);
+
+  browserBinding.unbind();
+  assert.equal(winListeners.get('popstate')?.size ?? 0, 0);
+
+  // 4. Web Fetch Route Request Handler & Concurrent Stateless Server Isolation + Remote Client
+  let concurrentPeak = 0;
+  let concurrentActive = 0;
+  const ssrRouter = createRouter(
+    [
+      defineTypedRoute({
+        path: '/ssr/:id',
+        meta: { title: 'SSR Page', cacheControl: 'public, max-age=60' },
+        loader: async ({ params }) => {
+          concurrentActive += 1;
+          concurrentPeak = Math.max(concurrentPeak, concurrentActive);
+          await new Promise((r) => setTimeout(r, 15));
+          concurrentActive -= 1;
+          return { id: params.id };
+        },
+        action: async ({ params, payload }) => {
+          const body = payload as { op?: string; to?: string };
+          if (body.op === 'go') {
+            return { redirectTo: body.to ?? `/ssr/${params.id}` } as unknown as { ok: boolean };
+          }
+          return { savedId: params.id, payload: body };
+        },
+        renderPage: ({ data }) => `<section>SSR:${(data as { id: string }).id}</section>`,
+      }),
+      defineTypedRoute({ path: '/legacy', redirectTo: { to: '/ssr/migrated', status: 301 } }),
+      defineTypedRoute({ path: '/locked', guard: () => ({ allow: false, reason: 'Forbidden area' }) }),
+    ],
+    { basePath: '/web' }
+  );
+
+  const handler = createRouteRequestHandler(ssrRouter);
+
+  // Concurrent SSR requests must both resolve cleanly without aborting each other
+  const [r1, r2] = await Promise.all([
+    handler(new Request('https://valdevra.test/web/ssr/one')),
+    handler(new Request('https://valdevra.test/web/ssr/two')),
+  ]);
+  assert.equal(concurrentPeak, 2);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(r1.headers.get('cache-control'), 'public, max-age=60');
+  const html1 = await r1.text();
+  const html2 = await r2.text();
+  assert.ok(html1.includes('<section>SSR:one</section>'));
+  assert.ok(html2.includes('<section>SSR:two</section>'));
+
+  // HEAD request preserves headers & empty body
+  const headRes = await handler(new Request('https://valdevra.test/web/ssr/one', { method: 'HEAD' }));
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), '');
+
+  // Redirect, 403 blocked, 404 not found, 405 unsupported method
+  const redirRes = await handler(new Request('https://valdevra.test/web/legacy'));
+  assert.equal(redirRes.status, 301);
+  assert.equal(redirRes.headers.get('location'), '/web/ssr/migrated');
+
+  assert.equal((await handler(new Request('https://valdevra.test/web/locked'))).status, 403);
+  assert.equal((await handler(new Request('https://valdevra.test/web/missing-route'))).status, 404);
+  assert.equal((await handler(new Request('https://valdevra.test/web/ssr/one', { method: 'OPTIONS' }))).status, 405);
+
+  const formActionRes = await handler(
+    new Request('https://valdevra.test/web/ssr/form-item', {
+      method: 'POST',
+      headers: {
+        origin: 'https://valdevra.test',
+        host: 'valdevra.test',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: 'op=formSave&note=hello',
+    })
+  );
+  assert.equal(formActionRes.status, 200);
+  const formActionJson = (await formActionRes.json()) as { ok: boolean; data: { payload: { op: string; note: string } } };
+  assert.equal(formActionJson.ok, true);
+  assert.equal(formActionJson.data.payload.note, 'hello');
+
+  const unsupportedRes = await handler(
+    new Request('https://valdevra.test/web/ssr/one', {
+      method: 'POST',
+      headers: {
+        origin: 'https://valdevra.test',
+        host: 'valdevra.test',
+        'content-type': 'application/xml',
+      },
+      body: '<xml />',
+    })
+  );
+  assert.equal(unsupportedRes.status, 415);
+
+  // CSRF rejects cross-site POST without same-origin or custom header
+  const crossOriginPost = await handler(
+    new Request('https://valdevra.test/web/ssr/one', {
+      method: 'POST',
+      headers: { origin: 'https://attacker.example', host: 'valdevra.test', 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'save' }),
+    })
+  );
+  assert.equal(crossOriginPost.status, 403);
+
+  // RemoteRouteClient performs deduped GET + CSRF-protected POST & JSON redirect handling
+  let fetchCount = 0;
+  const remoteClient = createRemoteRouteClient({
+    baseUrl: 'https://valdevra.test',
+    basePath: '/web',
+    fetch: (input, init) => {
+      fetchCount += 1;
+      return handler(new Request(input, init));
+    },
+  });
+
+  const [remA, remB] = await Promise.all([
+    remoteClient.load<{ id: string }>('/ssr/shared'),
+    remoteClient.load<{ id: string }>('/ssr/shared'),
+  ]);
+  assert.equal(fetchCount, 1);
+  assert.equal(remA.data.id, 'shared');
+  assert.equal(remB.data.id, 'shared');
+
+  const actionSave = await remoteClient.submitAction<{ savedId: string }>('/ssr/9', { op: 'save' });
+  assert.equal(actionSave.ok, true);
+  assert.equal(actionSave.data?.savedId, '9');
+
+  const actionRedir = await remoteClient.submitAction('/ssr/9', { op: 'go', to: '/ssr/next' });
+  assert.equal(actionRedir.redirectTo, '/web/ssr/next');
+});
+
+test('@valdevra/core Phase 36: SafeWire serialization, parallel/deferred loaders, SWR reactive DataClient, RBAC/CSRF Actions & Forms bridge', async () => {
+  // 1. SafeWire serialization + deserialization fidelity + security boundaries
+  const sharedObj = { tag: 'shared-ref' };
+  const cyclic: Record<string, unknown> = {
+    undef: undefined,
+    negZero: -0,
+    notANum: Number.NaN,
+    inf: Number.POSITIVE_INFINITY,
+    negInf: Number.NEGATIVE_INFINITY,
+    big: 90071992547409931234n,
+    dt: new Date('2026-12-17T08:30:00.000Z'),
+    url: new URL('https://valdevra.dev/docs?q=wire#top'),
+    regex: /valdevra-\d+/gi,
+    bytes: new Uint8Array([1, 2, 255]),
+    map: new Map<unknown, unknown>([['a', sharedObj], [123, 'num']]),
+    set: new Set<unknown>(['x', sharedObj]),
+    scriptAttack: '</script><script>alert(1)</script>',
+  };
+  cyclic.self = cyclic;
+
+  const wireStr = serializeWireData(cyclic);
+  const decoded = deserializeWireData<Record<string, unknown>>(wireStr);
+  assert.equal('undef' in decoded && decoded.undef, undefined);
+  assert.equal(Object.is(decoded.negZero, -0), true);
+  assert.equal(Number.isNaN(decoded.notANum as number), true);
+  assert.equal(decoded.inf, Number.POSITIVE_INFINITY);
+  assert.equal(decoded.negInf, Number.NEGATIVE_INFINITY);
+  assert.equal(decoded.big, 90071992547409931234n);
+  assert.equal((decoded.dt as Date).toISOString(), '2026-12-17T08:30:00.000Z');
+  assert.equal((decoded.url as URL).href, 'https://valdevra.dev/docs?q=wire#top');
+  assert.equal((decoded.regex as RegExp).source, 'valdevra-\\d+');
+  assert.equal((decoded.regex as RegExp).flags, 'gi');
+  assert.deepEqual(Array.from(decoded.bytes as Uint8Array), [1, 2, 255]);
+  assert.equal(decoded.self, decoded);
+  assert.equal((decoded.map as Map<unknown, unknown>).get(123), 'num');
+  const setRef = Array.from((decoded.set as Set<unknown>).values()).find(
+    (entry) => typeof entry === 'object' && entry !== null
+  );
+  assert.equal((decoded.map as Map<unknown, unknown>).get('a'), setRef);
+
+  const htmlSafeWire = serializeWireDataForHtml({ xss: '</script><img src=x onerror=alert(1)>' });
+  assert.equal(htmlSafeWire.includes('</script>'), false);
+  assert.ok(deserializeWireData<{ xss: string }>(htmlSafeWire).xss.includes('</script>'));
+
+  // Reject unserializable functions/symbols by default & block prototype pollution + depth/node bounds
+  assert.throws(() => serializeWireData({ bad: () => 1 }), ValdevraDataError);
+  assert.throws(
+    () => deserializeWireData('{"$vwf":1,"pool":[["$Obj",[["__proto__",1]]],["$Obj",[["polluted",2]]],true]}'),
+    /unsafe/i
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.throws(() => serializeWireData({ a: { b: { c: 1 } } }, { maxDepth: 2 }), /maxDepth/i);
+  assert.throws(() => serializeWireData([1, 2, 3, 4, 5], { maxNodes: 3 }), /maxNodes/i);
+
+  // 2. Typed Loaders: loadParallel with shared AbortController propagation + loadSequential waterfall
+  const outerAbort = new AbortController();
+  let abortedObserved = false;
+  await assert.rejects(
+    () =>
+      loadParallel(
+        {
+          fast: async () => 'ok',
+          slow: async ({ signal: loaderSig }) => {
+            loaderSig.addEventListener('abort', () => {
+              abortedObserved = true;
+            });
+            await new Promise((r) => setTimeout(r, 60));
+            return 'late';
+          },
+          boom: async () => {
+            await new Promise((r) => setTimeout(r, 10));
+            throw new Error('parallel-boom');
+          },
+        },
+        { signal: outerAbort.signal }
+      ),
+    /parallel-boom/
+  );
+  assert.equal(abortedObserved, true);
+
+  const waterfall = await loadSequential(
+    [
+      (acc) => ({ userId: `u_${acc.workspace}` }),
+      (acc) => ({ greeting: `Hi ${acc.userId} @ ${acc.workspace}` }),
+    ],
+    { initial: { workspace: 'acme' } }
+  );
+  assert.equal(waterfall.greeting, 'Hi u_acme @ acme');
+
+  // 3. Out-of-order Deferred Streaming (`deferData`, `streamDeferredData`, `consumeDeferredStream`)
+  const env = deferData(
+    { project: 'Valdevra Data', generatedAt: new Date('2026-12-17T00:00:00.000Z') },
+    {
+      slowOk: (async () => {
+        await new Promise((r) => setTimeout(r, 25));
+        return { score: 99, updated: new Date('2026-12-17T01:00:00.000Z') };
+      })(),
+      fastOk: (async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        return ['fast-item'];
+      })(),
+      chunkErr: (async () => {
+        await new Promise((r) => setTimeout(r, 12));
+        throw new Error('Sensitive DB password leak');
+      })(),
+    }
+  );
+  assert.equal(isDeferredDataEnvelope(env), true);
+
+  const streamedDef = streamDeferredData(env, { exposeErrors: false });
+  const arrivalOrder: string[] = [];
+  const consumed = await consumeDeferredStream<
+    { project: string; generatedAt: Date },
+    { slowOk: { score: number; updated: Date }; fastOk: string[]; chunkErr: unknown }
+  >(streamedDef.stream, {
+    onChunk: (key) => arrivalOrder.push(key),
+  });
+  assert.equal(consumed.critical.project, 'Valdevra Data');
+  assert.equal(consumed.critical.generatedAt instanceof Date, true);
+  assert.equal(consumed.slots.slowOk.get().status, 'pending');
+  const summary = await consumed.done;
+  assert.equal(arrivalOrder[0], 'fastOk'); // Fast finishes before slow!
+  assert.deepEqual(consumed.slots.fastOk.get().data, ['fast-item']);
+  assert.equal(consumed.slots.slowOk.get().status, 'resolved');
+  assert.equal(consumed.slots.slowOk.get().data?.score, 99);
+  assert.equal(consumed.slots.slowOk.get().data?.updated instanceof Date, true);
+  assert.equal(consumed.slots.chunkErr.get().status, 'error');
+  assert.equal(consumed.slots.chunkErr.get().error?.message.includes('password'), false);
+  assert.deepEqual(summary.failedKeys, ['chunkErr']);
+
+  // 4. Reactive DataClient: dedupe, retry, TTL+SWR, LRU cap, tag invalidation, optimistic rollback, SSR hydrate
+  let clockMs = 50_000;
+  let loaderHits = 0;
+  const projectLoader = defineDataLoader<{ id: string }, { id: string; rev: number; ts: Date }>({
+    id: 'project.detail',
+    inputSchema: v.object({ id: v.string().min(1) }),
+    cache: { ttlMs: 100, staleWhileRevalidateMs: 500 },
+    retry: { maxAttempts: 2, delayMs: 2 },
+    tags: (inp, out) => ['projects', `project:${inp.id}`, `rev:${out.rev}`],
+    run: async ({ input }) => {
+      loaderHits += 1;
+      if (loaderHits === 1) {
+        throw new Error('Transient read failure');
+      }
+      await new Promise((r) => setTimeout(r, 8));
+      return { id: input.id, rev: loaderHits, ts: new Date(clockMs) };
+    },
+  });
+
+  const dataClient = createDataClient({ maxEntries: 3, now: () => clockMs });
+  // In-flight deduplication + automatic retry recovery
+  const [f1, f2] = await Promise.all([
+    dataClient.fetchLoader(projectLoader, { id: 'p1' }),
+    dataClient.fetchLoader(projectLoader, { id: 'p1' }),
+  ]);
+  assert.equal(f1.data.rev, 2);
+  assert.equal(f2.source, 'deduped');
+
+  // Fresh cache hit
+  const hitRes = await dataClient.fetchLoader(projectLoader, { id: 'p1' });
+  assert.equal(hitRes.source, 'cache');
+
+  // SWR hit + background revalidation updates active reactive handle
+  const qHandle = dataClient.query(projectLoader, { id: 'p1' });
+  assert.equal(qHandle.data.get()?.rev, 2);
+  clockMs += 150;
+  const swrRes = await dataClient.fetchLoader(projectLoader, { id: 'p1' });
+  assert.equal(swrRes.source, 'swr');
+  await dataClient.waitForBackgroundRevalidations();
+  assert.equal(qHandle.data.get()?.rev, 3);
+  assert.equal(qHandle.isStale.get(), false);
+
+  // Optimistic update + rollback preserves snapshot cleanly
+  const opt = dataClient.optimisticUpdate(
+    projectLoader,
+    (prev) => ({ ...(prev!), rev: 999 }),
+    { input: { id: 'p1' } }
+  );
+  assert.equal(qHandle.data.get()?.rev, 999);
+  opt.rollback();
+  assert.equal(qHandle.data.get()?.rev, 3);
+
+  // Tag invalidation live-revalidates active query handles, and purges unmounted cache entries
+  assert.equal(await dataClient.invalidateTag('project:p1'), 1);
+  assert.equal(qHandle.data.get()?.rev, 4);
+  qHandle.dispose();
+  assert.equal(await dataClient.invalidateTag('project:p1'), 1);
+  assert.equal(dataClient.getQueryData(projectLoader, { id: 'p1' }), undefined);
+
+  // Bounded LRU eviction (maxEntries = 3)
+  const simpleLoader = defineDataLoader<{ k: string }, string>({
+    id: 'simple.kv',
+    cache: { ttlMs: 5000 },
+    run: ({ input }) => `val:${input.k}`,
+  });
+  await dataClient.fetchLoader(simpleLoader, { k: 'a' });
+  await dataClient.fetchLoader(simpleLoader, { k: 'b' });
+  await dataClient.fetchLoader(simpleLoader, { k: 'c' });
+  await dataClient.fetchLoader(simpleLoader, { k: 'd' });
+  assert.ok(dataClient.getStats().entries <= 3);
+  assert.ok(dataClient.getStats().evictions >= 1);
+
+  // SSR SafeWire dehydrate & hydrate into fresh client preserving Date instance
+  dataClient.setQueryData('hydrated:test', { when: new Date('2026-12-17T12:00:00.000Z') }, { tags: ['hyd'] });
+  const dehydrated = dataClient.dehydrate();
+  const browserDataClient = createDataClient({ now: () => clockMs });
+  assert.ok(browserDataClient.hydrate(dehydrated) >= 1);
+  const hydratedObj = browserDataClient.getQueryData<{ when: Date }>('hydrated:test');
+  assert.equal(hydratedObj?.when instanceof Date, true);
+  qHandle.dispose();
+
+  // 5. Server Actions: CSRF HMAC, Request-Scoped DI disposal, Auth/RBAC, Input/Output Schemas, Open-Redirect Defense
+  let actionScopeDisposed = false;
+  const DbRepoToken = createToken<{ save(name: string): { id: string; name: string } }>('DbRepo');
+  const app = createValdevraApp({ config: { appName: 'phase36-actions' } });
+  app.container.register(
+    DbRepoToken,
+    () => ({
+      save: (name: string) => ({ id: 'doc_1', name }),
+      dispose: () => {
+        actionScopeDisposed = true;
+      },
+    }),
+    { lifetime: 'scoped' }
+  );
+  await app.start();
+
+  const csrfMgr = createActionCsrfManager({ secret: 'phase36-csrf-secret', ttlSec: 60 });
+  const csrfToken = await csrfMgr.issueToken('u_admin');
+  assert.equal(await csrfMgr.verifyToken(csrfToken), true);
+  assert.equal(await csrfMgr.verifyToken(`${csrfToken}tamper`), false);
+
+  const createProjectRef = createActionRef<{ name: string; next?: string }, { id: string; name: string; savedAt: Date }>(
+    'projects.create'
+  );
+  const createProjectAction = defineAction<{ name: string; next?: string }, { id: string; name: string; savedAt: Date }>({
+    id: createProjectRef.id,
+    inputSchema: v.object({
+      name: v.string().trim().min(3),
+      next: v.string().optional(),
+    }),
+    outputSchema: v.object({
+      id: v.string(),
+      name: v.string(),
+      savedAt: v.date(),
+    }),
+    authRequired: true,
+    requiredPermissions: ['projects:write'],
+    tags: ['projects'],
+    handler: (input, ctx) => {
+      if (input.next) {
+        return ctx.redirect(input.next, 303);
+      }
+      const repo = ctx.container!.resolve(DbRepoToken);
+      const saved = repo.save(input.name);
+      return { ...saved, savedAt: new Date(clockMs) };
+    },
+  });
+
+  let currentUser: { id?: string; permissions?: string[] } | null = {
+    id: 'u_admin',
+    permissions: ['projects:write'],
+  };
+
+  const registry = createActionRegistry({
+    actions: [createProjectAction],
+    authenticate: () => currentUser,
+  });
+  // Direct registry execution verifies validation, auth, RBAC, and open-redirect defense
+  const invalidReg = await registry.execute('projects.create', { name: 'x' }, { user: currentUser ?? undefined });
+  assert.equal(invalidReg.ok, false);
+  assert.equal(invalidReg.status, 400);
+  assert.ok(typeof invalidReg.fieldErrors?.name === 'string');
+
+  currentUser = null;
+  assert.equal((await registry.execute('projects.create', { name: 'Valid' })).status, 401);
+
+  currentUser = { id: 'u_viewer', permissions: ['projects:read'] };
+  assert.equal((await registry.execute('projects.create', { name: 'Valid' })).status, 403);
+
+  currentUser = { id: 'u_admin', permissions: ['projects:write'] };
+  const openRedirBlocked = await registry.execute('projects.create', {
+    name: 'Valid',
+    next: '//attacker.example/steal',
+  });
+  assert.equal(openRedirBlocked.ok, false);
+  assert.equal(openRedirBlocked.status, 400);
+
+  // Scoped DI container attached & disposed cleanly through actionRegistry
+  const appScopedRegistry = createActionRegistry({
+    actions: [createProjectAction],
+    authenticate: () => currentUser,
+    createScope: () => app.container.createScope(),
+  });
+
+  const revalidated: string[] = [];
+  const actionHandler = createActionHandler(appScopedRegistry, {
+    basePath: '/_valdevra/actions',
+    csrfManager: csrfMgr,
+    requireCsrf: true,
+    onRevalidateTag: (tag) => {
+      revalidated.push(tag);
+    },
+  });
+
+  // Cross-origin + missing CSRF rejected with 403
+  const csrfReject = await actionHandler(
+    new Request('https://valdevra.test/_valdevra/actions/projects.create', {
+      method: 'POST',
+      headers: {
+        origin: 'https://evil.example',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    })
+  );
+  assert.equal(csrfReject.status, 403);
+
+  // Oversized body -> 413
+  const smallCapHandler = createActionHandler(appScopedRegistry, { maxBodyBytes: 16, requireCsrf: false });
+  const tooLargeRes = await smallCapHandler(
+    new Request('https://valdevra.test/_valdevra/actions/projects.create', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'WayTooLongPayloadBody' }),
+    })
+  );
+  assert.equal(tooLargeRes.status, 413);
+
+  // Unsupported content-type -> 415
+  const unsupCtRes = await smallCapHandler(
+    new Request('https://valdevra.test/_valdevra/actions/projects.create', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'text/plain' },
+      body: 'raw',
+    })
+  );
+  assert.equal(unsupCtRes.status, 415);
+
+  // Progressive non-JS HTML <form> POST without Accept: application/json -> 303 See Other redirect
+  const formBody = new URLSearchParams({
+    __valdevra_csrf: csrfToken,
+    name: 'Progressive Form Project',
+    next: '/projects/doc_1',
+  });
+  const progressiveFormRes = await actionHandler(
+    new Request('https://valdevra.test/_valdevra/actions/projects.create', {
+      method: 'POST',
+      headers: {
+        origin: 'https://valdevra.test',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: formBody.toString(),
+    })
+  );
+  assert.equal(progressiveFormRes.status, 303);
+  assert.equal(progressiveFormRes.headers.get('location'), '/projects/doc_1');
+
+  // ActionClient using SafeWire protocol + ActionRunner + DataClient tag invalidation + optimistic rollback + Forms bridge
+  await dataClient.fetchLoader(projectLoader, { id: 'p2' });
+  assert.ok(dataClient.getQueryData(projectLoader, { id: 'p2' }));
+
+  const actionClient = createActionClient({
+    baseOrigin: 'https://valdevra.test',
+    csrfToken,
+    dataClient,
+    useWireProtocol: true,
+    fetch: (url, init) => actionHandler(new Request(url, init)),
+  });
+
+  const runner = actionClient.createRunner(createProjectRef);
+  let rolledBack = false;
+  const failRun = await runner.run(
+    { name: 'no' }, // violates min(3)
+    {
+      onOptimistic: () => () => {
+        rolledBack = true;
+      },
+    }
+  );
+  assert.equal(failRun.ok, false);
+  assert.equal(rolledBack, true);
+  assert.equal(runner.status.get(), 'error');
+  assert.ok(typeof runner.fieldErrors.get().name === 'string');
+
+  const okRun = await runner.run({ name: 'Atlas Platform' });
+  assert.equal(okRun.ok, true);
+  assert.equal(okRun.data?.id, 'doc_1');
+  assert.equal(okRun.data?.savedAt instanceof Date, true);
+  assert.equal(runner.status.get(), 'success');
+  assert.equal(actionScopeDisposed, true);
+  assert.ok(revalidated.includes('projects'));
+  assert.equal(dataClient.getQueryData(projectLoader, { id: 'p2' }), undefined);
+
+  // Forms Engine bridge (`toFormRouterAdapter`) submits typed server action seamlessly
+  const form = createForm<{ name: string }>({
+    id: 'project-create-form',
+    action: '/_valdevra/actions/projects.create',
+    schema: v.object({ name: v.string().min(3) }),
+    router: actionClient.toFormRouterAdapter(),
+    initialValues: { name: 'Valdevra Bridge' },
+  });
+  const formSubRes = await form.handleSubmit();
+  assert.equal(formSubRes.ok, true);
+  form.destroy();
+
+  // 6. HTTP DataLoader Handler (SafeWire + Deferred NDJSON over Request/Response)
+  const deferredEndpointLoader = defineDataLoader<void, ReturnType<typeof deferData>>({
+    id: 'dashboard.summary',
+    run: () => deferData({ ready: true }, { metrics: Promise.resolve({ activeUsers: 42 }) }),
+  });
+  const dataHandler = createDataLoaderHandler([projectLoader, deferredEndpointLoader]);
+  const wireLoaderHttp = await dataHandler(
+    new Request('https://valdevra.test/_valdevra/data/project.detail?input=' + encodeURIComponent(JSON.stringify({ id: 'p9' })), {
+      headers: { accept: 'application/vnd.valdevra.wire+json' },
+    })
+  );
+  assert.equal(wireLoaderHttp.status, 200);
+  const wireHttpBody = deserializeWireData<{ ok: boolean; data: { id: string; ts: Date } }>(
+    await wireLoaderHttp.text()
+  );
+  assert.equal(wireHttpBody.data.id, 'p9');
+  assert.equal(wireHttpBody.data.ts instanceof Date, true);
+
+  const ndjsonHttp = await dataHandler(
+    new Request('https://valdevra.test/_valdevra/data/dashboard.summary')
+  );
+  assert.equal(ndjsonHttp.status, 200);
+  const streamedHttp = await consumeDeferredStream<{ ready: boolean }, { metrics: { activeUsers: number } }>(
+    ndjsonHttp
+  );
+  await streamedHttp.done;
+  assert.equal(streamedHttp.critical.ready, true);
+  assert.equal(streamedHttp.slots.metrics.get().data?.activeUsers, 42);
+
+  await app.stop();
+});
+
+
 
 
 

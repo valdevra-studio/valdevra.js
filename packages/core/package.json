@@ -147,6 +147,18 @@
       "browser": "./dist/config.js",
       "node": "./dist/config.js",
       "default": "./dist/config.js"
+    },
+    "./router": {
+      "types": "./dist/router.d.ts",
+      "browser": "./dist/router.js",
+      "node": "./dist/router.js",
+      "default": "./dist/router.js"
+    },
+    "./data": {
+      "types": "./dist/data.d.ts",
+      "browser": "./dist/data.js",
+      "node": "./dist/data.js",
+      "default": "./dist/data.js"
     }
   },
   "scripts": {

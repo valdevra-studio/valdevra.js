@@ -15,3 +15,5 @@ export * from '../../../src/valdevra/styles.ts';
 export * from '../../../src/valdevra/i18n.ts';
 export * from '../../../src/valdevra/seoA11y.ts';
 export * from '../../../src/valdevra/security.ts';
+export * from '../../../src/valdevra/router.ts';
+export * from '../../../src/valdevra/data.ts';

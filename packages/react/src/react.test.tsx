@@ -12,7 +12,9 @@ import {
   readValdevraSsrData,
   useAiAgentRun,
   useComputed,
+  useDataQuery,
   useOptionalService,
+  useServerAction,
   useService,
   useSignal,
   useStore,
@@ -24,6 +26,12 @@ import {
   VwfErrorBoundary,
   VwfSuspenseBoundary,
 } from './index.tsx';
+import {
+  createActionClient,
+  createDataClient,
+  defineAction,
+  defineDataLoader,
+} from '../../../src/valdevra/data.ts';
 import {
   defineClientReference,
   renderReactElementToSsrDocument,
@@ -308,4 +316,63 @@ test('Studio sandbox executes all presets including @valdevra/core/* subpath imp
     assert.equal(run.ok, true, `Preset ${presetId} failed: ${run.error ?? 'unknown error'}`);
   }
 });
+
+test('@valdevra/react Phase 36: useDataQuery & useServerAction hooks SSR and reactive runner integration', async () => {
+  const userLoader = defineDataLoader<void, { name: string }>({
+    id: 'react.user',
+    run: () => ({ name: 'Grace Hopper' }),
+  });
+  const saveAction = defineAction<{ title: string }, { saved: string }>({
+    id: 'react.save',
+    handler: (input) => ({ saved: input.title }),
+  });
+
+  const dataClient = createDataClient();
+  dataClient.setQueryData(userLoader, { name: 'Ada Lovelace' });
+  const queryHandle = dataClient.query(userLoader, undefined, { immediate: false });
+
+  const actionClient = createActionClient({
+    fetch: async (_url, init) =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          actionId: 'react.save',
+          status: 200,
+          data: { saved: JSON.parse(String(init?.body ?? '{}')).title },
+          revalidatedTags: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      ),
+  });
+  const runner = actionClient.createRunner(saveAction);
+
+  function DataPanel() {
+    const q = useDataQuery(queryHandle);
+    const qDirect = useDataQuery(dataClient, userLoader, undefined, { immediate: false });
+    const a = useServerAction(runner);
+    return (
+      <section data-query-status={q.status} data-action-status={a.status}>
+        <h1>{q.data?.name ?? 'empty'}</h1>
+        <span>{qDirect.data?.name ?? 'missing'}</span>
+        <span>{a.data?.saved ?? 'unsaved'}</span>
+      </section>
+    );
+  }
+
+  const preHtml = renderToStaticMarkup(<DataPanel />);
+  assert.ok(preHtml.includes('data-query-status="success"'));
+  assert.ok(preHtml.includes('data-action-status="idle"'));
+  assert.ok(preHtml.includes('Ada Lovelace'));
+
+  const runOut = await runner.run({ title: 'Valdevra 36' });
+  assert.equal(runOut.ok, true);
+  queryHandle.mutate({ name: 'Margaret Hamilton' });
+
+  const postHtml = renderToStaticMarkup(<DataPanel />);
+  assert.ok(postHtml.includes('data-action-status="success"'));
+  assert.ok(postHtml.includes('Margaret Hamilton'));
+  assert.ok(postHtml.includes('Valdevra 36'));
+  queryHandle.dispose();
+});
+
 

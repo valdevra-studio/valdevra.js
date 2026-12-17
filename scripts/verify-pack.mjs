@@ -74,6 +74,8 @@ async function main() {
         'security',
         'testing',
         'config',
+        'router',
+        'data',
       ]) {
         assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/core tarball missing dist/${sub}.js`);
         assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/core tarball missing dist/${sub}.d.ts`);
@@ -198,8 +200,10 @@ import { createTagCache as subCreateTagCache, buildCacheKey as subBuildCacheKey,
 import { createTracer as subCreateTracer } from '@valdevra/core/telemetry';
 import { createAuditLog as subCreateAuditLog } from '@valdevra/core/governance';
 import { defineConfig as subDefineConfig } from '@valdevra/core/runtime';
+import { defineTypedRoute as subDefineTypedRoute, createRouter as subCreateRouter, generateRouteManifest as subGenerateRouteManifest, createRouteRequestHandler as subCreateRouteRequestHandler, createRemoteRouteClient as subCreateRemoteRouteClient, bindBrowserRouter as subBindBrowserRouter, type TypedRouteDefinition, type RouteManifest, type NavigationTransitionState } from '@valdevra/core/router';
+import { serializeWireData as subSerializeWire, deserializeWireData as subDeserializeWire, defineDataLoader as subDefineDataLoader, createDataClient as subCreateDataClient, defineAction as subDefineAction, createActionRegistry as subCreateActionRegistry, createActionHandler as subCreateActionHandler, createActionClient as subCreateActionClient, deferData as subDeferData, streamDeferredData as subStreamDeferredData, consumeDeferredStream as subConsumeDeferredStream, type DataClient, type ActionRunner } from '@valdevra/core/data';
 import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner, createTestHttpClient, createConnectionPool, createReadWriteDatabase, createDatabaseRegistry, createUnitOfWork, checkDatabaseHealth, createStorageDisk, createStorageRegistry, checkStorageHealth, responseCache, createRenderCache, resolveStaticAssetCachePolicy } from '@valdevra/server';
-import { createMemoryArtifactBackend, createInstrumentedDriver, createRetryableDriver, createMemoryStorageAdapter, createArtifactStorageAdapter, createTieredCache as serverCreateTieredCache } from '@valdevra/server/adapters';
+import { createMemoryArtifactBackend, createInstrumentedDriver, createRetryableDriver, createMemoryStorageAdapter, createArtifactStorageAdapter, createTieredCache as serverCreateTieredCache, createActionHandler as serverCreateActionHandler, createDataLoaderHandler as serverCreateDataLoaderHandler } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
 import { createAgentTool, createApprovalManager, createApprovalTool, createToolExecutor } from '@valdevra/ai-core/tools';
 import type { AiModelAdapter } from '@valdevra/ai-core/contracts';
@@ -563,6 +567,74 @@ if (packEnvLoaded.env.URL !== 'hello/v1' || packClientEnv.SITE !== 'https://vald
   throw new Error('@valdevra/core/config pack smoke failed');
 }
 
+const packTypedRoute: TypedRouteDefinition<'/projects/:projectId', { title: string }> = subDefineTypedRoute({
+  path: '/projects/:projectId',
+  name: 'project-detail',
+  loader: ({ params }) => ({ title: 'Project ' + params.projectId }),
+});
+const packManifest: RouteManifest = subGenerateRouteManifest([packTypedRoute]);
+const packRouter = subCreateRouter([packTypedRoute]);
+const packTransition: NavigationTransitionState = packRouter.transition.get();
+const packNavState = await packRouter.navigate(packTypedRoute.href({ projectId: 'vwf' }, { tab: 'routes' }));
+const packRouteFetch = subCreateRouteRequestHandler(packRouter);
+const packRemoteClient = subCreateRemoteRouteClient({
+  fetch: (input, init) => packRouteFetch(new Request(input, init)),
+});
+const packRemoteRes = await packRemoteClient.load<{ title: string }>('/projects/alpha');
+if (
+  packManifest.stats.totalRoutes !== 1 ||
+  packTransition.phase !== 'idle' ||
+  packNavState.query.tab !== 'routes' ||
+  packRemoteRes.data.title !== 'Project alpha' ||
+  typeof subBindBrowserRouter !== 'function'
+) {
+  throw new Error('@valdevra/core/router pack smoke failed');
+}
+
+const wireEncoded = subSerializeWire({ when: new Date('2026-12-17T00:00:00.000Z'), count: 42n, missing: undefined });
+const wireDecoded = subDeserializeWire<{ when: Date; count: bigint; missing: undefined }>(wireEncoded);
+if (!(wireDecoded.when instanceof Date) || wireDecoded.count !== 42n) {
+  throw new Error('SafeWire pack smoke failed');
+}
+const packDataLoader = subDefineDataLoader({
+  id: 'pack.projects',
+  tags: ['projects'],
+  run: () => ({ items: ['Alpha'] }),
+});
+const packDataCli: DataClient = subCreateDataClient();
+const packLoaded = await packDataCli.fetchLoader(packDataLoader);
+const packDefer = subDeferData({ critical: 'ready' }, { details: Promise.resolve('streamed') });
+const packStreamed = subStreamDeferredData(packDefer);
+const packConsumed = await subConsumeDeferredStream(packStreamed.stream);
+await packConsumed.done;
+const packAct = subDefineAction<{ title: string }, { created: string }>({
+  id: 'pack.create',
+  inputSchema: subV.object({ title: subV.string().min(2) }),
+  tags: ['projects'],
+  handler: (input) => ({ created: input.title }),
+});
+const packActReg = subCreateActionRegistry({ actions: [packAct] });
+const packActHandler = subCreateActionHandler(packActReg, { requireCsrf: false });
+const packActClient = subCreateActionClient({
+  dataClient: packDataCli,
+  fetch: (u, i) => packActHandler(new Request(u, i)),
+});
+const packActRunner: ActionRunner<{ title: string }, { created: string }> = packActClient.createRunner(packAct);
+const packActRes = await packActRunner.run({ title: 'Valdevra Data' });
+const packLoaderSrv = serverCreateDataLoaderHandler([packDataLoader]);
+const packLoaderRes = await packLoaderSrv(new Request('https://example.test/_valdevra/data/pack.projects'));
+if (
+  packLoaded.data.items[0] !== 'Alpha' ||
+  packConsumed.critical.critical !== 'ready' ||
+  packConsumed.slots.details.get().data !== 'streamed' ||
+  !packActRes.ok ||
+  packActRes.data?.created !== 'Valdevra Data' ||
+  packLoaderRes.status !== 200 ||
+  typeof serverCreateActionHandler !== 'function'
+) {
+  throw new Error('@valdevra/core/data pack smoke failed');
+}
+
 await app.stop();
 console.log('PACK_SMOKE_OK');
 `,
@@ -572,18 +644,28 @@ console.log('PACK_SMOKE_OK');
   fs.writeFileSync(
     path.join(consumerDir, 'smoke-react.tsx'),
     `import React from 'react';
-import { ValdevraProvider, useService } from '@valdevra/react';
+import { ValdevraProvider, useService, useDataQuery, useServerAction } from '@valdevra/react';
 import { renderReactElementToSsrDocument } from '@valdevra/react/server';
 import { createValdevraApp, createToken } from '@valdevra/core';
+import { createDataClient, defineDataLoader, createActionClient, defineAction } from '@valdevra/core/data';
 
 const Label = createToken<string>('label');
 const app = createValdevraApp({ config: { appName: 'react-pack-smoke' } });
 app.container.registerValue(Label, 'Pro');
 await app.start();
 
+const pingLoader = defineDataLoader({ id: 'react.ping', run: () => ({ ok: true }) });
+const pingAction = defineAction({ id: 'react.act', handler: () => ({ done: true }) });
+const dataCli = createDataClient();
+dataCli.setQueryData(pingLoader, { ok: true });
+const dataHandle = dataCli.query(pingLoader, undefined, { immediate: false });
+const actionRunner = createActionClient().createRunner(pingAction);
+
 function Badge() {
   const txt = useService(Label);
-  return <span>{txt}</span>;
+  const q = useDataQuery(dataHandle);
+  const a = useServerAction(actionRunner);
+  return <span>{[txt, q.data?.ok ? 'loaded' : 'wait', a.status].join(':')}</span>;
 }
 
 const html = renderReactElementToSsrDocument({
@@ -594,7 +676,8 @@ const html = renderReactElementToSsrDocument({
     </ValdevraProvider>
   ),
 });
-if (!html.includes('<span>Pro</span>')) throw new Error('React SSR failed');
+if (!html.includes('<span>Pro:loaded:idle</span>')) throw new Error('React SSR failed');
+dataHandle.dispose();
 await app.stop();
 console.log('REACT_PACK_SMOKE_OK');
 `,
@@ -709,6 +792,8 @@ console.log('REACT_PACK_SMOKE_OK');
     'security',
     'testing',
     'config',
+    'router',
+    'data',
   ]) {
     const subOut = await esbuild.build({
       entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'core', 'dist', `${sub}.js`)],
@@ -847,7 +932,7 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const viewSub = r('@valdevra/core/view'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const viewSub = r('@valdevra/core/view'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );
