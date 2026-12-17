@@ -10,17 +10,21 @@ import {
   buildHref,
   buildHreflangAlternates,
   buildPreloadLinks,
+  buildSecurityHeaders,
   buildStaticSite,
   compileCssModule,
   compileFileRoutes,
   compileSqlQuery,
   compileValdevraProject,
   compileValdevraSource,
+  computed,
   createAccountLockoutManager,
   createApiKeyStore,
   createAsyncResource,
+  createSelector,
   createAwsV4PresignedUrl,
   createBreadcrumbJsonLd,
+  createCsrfTokenManager,
   createDataLoader,
   createDeploymentPlan,
   createI18n,
@@ -31,6 +35,7 @@ import {
   createPasswordHasher,
   createPipeline,
   createRepository,
+  createRequestSigner,
   createRouter,
   createStyleRegistry,
   createTagCache,
@@ -47,6 +52,8 @@ import {
   defineStaticRoute,
   defineTable,
   detectLocaleFromRequest,
+  effect,
+  effectScope,
   errorBoundary,
   escapeHtml,
   executeGraphql,
@@ -62,6 +69,7 @@ import {
   nextTick,
   normalizeCanonicalUrl,
   onReactiveTrace,
+  onScopeDispose,
   processCss,
   reactive,
   renderAssetPreloadTags,
@@ -74,6 +82,7 @@ import {
   rscSuspense,
   sanitizeFilename,
   sanitizeHtmlSubset,
+  sanitizeUrl,
   scopeCss,
   defineClientReference,
   defineComponent,
@@ -5162,8 +5171,20 @@ export function SecurityCacheWorkbench() {
     })
   );
   const [sanitizedHtml, setSanitizedHtml] = useState(() =>
-    sanitizeHtmlSubset('<p onclick="alert(1)">Hello <a href="javascript:steal()">link</a><script>evil()</script></p>')
+    sanitizeHtmlSubset(
+      '<scr<script>ipt>evil()</script><p title=">"><a href="javascript&#58;steal()" target="_blank">link</a></p>'
+    )
   );
+  const [hardenedHeaders] = useState(() =>
+    buildSecurityHeaders({
+      crossOriginOpenerPolicy: 'same-origin',
+      crossOriginResourcePolicy: 'same-origin',
+      strictTransportSecurity: { maxAgeSec: 31_536_000, includeSubDomains: true },
+      dnsPrefetchControl: 'off',
+      originAgentCluster: true,
+    })
+  );
+  const [webhookStatus, setWebhookStatus] = useState('Click Verify HMAC & CSRF to sign and verify a live payload');
   const [guardStatus, setGuardStatus] = useState('Core Local Runtime');
 
   // Tab 2: PBKDF2, Lockout, JWT jti Rotation/Revocation & Bounded Tag LRU Cache
@@ -5219,6 +5240,15 @@ export function SecurityCacheWorkbench() {
   const [watchHistory, setWatchHistory] = useState<string[]>([]);
   const [traceCount, setTraceCount] = useState(0);
   const [tickNote, setTickNote] = useState('Microtask batching idle');
+  const [dagReport, setDagReport] = useState<{
+    diamondValue: number;
+    diamondComputes: number;
+    effectRuns: number;
+    earlyCutoffSkipped: boolean;
+    mapKeyValue: number;
+    selectorNotifications: number;
+    scopeDisposed: boolean;
+  } | null>(null);
   const resourceRef = useRef<ReturnType<typeof createAsyncResource<{ query: string; fetchedAt: string; latencyMs: number }, string>> | null>(null);
   const querySigRef = useRef(signal('valdevra-edge', { name: 'workbench.resource.query' }));
   const [resourceView, setResourceView] = useState<{
@@ -5569,6 +5599,63 @@ export function SecurityCacheWorkbench() {
     setTickNote(`nextTick() settled · watchHistory=${watchHistory.length + 1} transitions`);
   };
 
+  const handleRunDagScopeCheck = () => {
+    const src = signal(2);
+    const left = computed(() => src.get() * 2);
+    const right = computed(() => src.get() + 10);
+    let diamondComputes = 0;
+    const sum = computed(() => {
+      diamondComputes += 1;
+      return left.get() + right.get();
+    });
+    const parity = computed(() => src.get() % 2);
+    let parityEffects = 0;
+    let effectRuns = 0;
+    let latestSum = 0;
+
+    const scope = effectScope();
+    const mapStore = reactive(new Map<string, number>([['selected', 1]]));
+    const isSelected = createSelector(() => mapStore.get('selected') ?? 0);
+    let selRuns = 0;
+    let cleanedUp = false;
+
+    scope.run(() => {
+      onScopeDispose(() => {
+        cleanedUp = true;
+      });
+      effect(() => {
+        effectRuns += 1;
+        latestSum = sum.get();
+      });
+      effect(() => {
+        parityEffects += 1;
+        void parity.get();
+      });
+      effect(() => {
+        if (isSelected(3)) {
+          selRuns += 1;
+        }
+      });
+    });
+
+    src.set(4); // parity stays 0 (2%2 === 4%2), so parityEffects stays 1! Diamond computes & effect run 2 times total.
+    mapStore.set('unrelated', 99);
+    mapStore.set('selected', 3);
+    const mapVal = mapStore.get('selected') ?? 0;
+    scope.stop();
+    src.set(6); // Must NOT increment effectRuns after scope.stop()
+
+    setDagReport({
+      diamondValue: latestSum,
+      diamondComputes,
+      effectRuns,
+      earlyCutoffSkipped: parityEffects === 1,
+      mapKeyValue: mapVal,
+      selectorNotifications: selRuns,
+      scopeDisposed: cleanedUp && !scope.active,
+    });
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
@@ -5853,8 +5940,37 @@ export function SecurityCacheWorkbench() {
                     <div className="mt-1 text-rose-700 dark:text-rose-400">{uploadResult.errors.join(' | ')}</div>
                   )}
                   <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 break-all">
-                    Sanitized HTML: {sanitizedHtml}
+                    Sanitized HTML (mXSS/entity-safe): {sanitizedHtml}
                   </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const signer = createRequestSigner({
+                        secret: 'valdevra_workbench_webhook_secret_32b',
+                        toleranceMs: 300_000,
+                      });
+                      const csrf = createCsrfTokenManager({
+                        secret: 'valdevra_workbench_csrf_secret_32bytes',
+                      });
+                      const payload = '{"event":"deploy.ready","id":"rel_41"}';
+                      const sig = await signer.sign(payload);
+                      const okVerify = await signer.verify({ payload, headerValue: sig.headerValue });
+                      const issuedCsrf = await csrf.issueToken('studio');
+                      const okCsrf = await csrf.verifyToken(issuedCsrf.token, issuedCsrf.token);
+                      const blockedUrl = sanitizeUrl('jav&#x09;ascript:alert(1)');
+                      setWebhookStatus(
+                        `HMAC=${okVerify.valid ? 'VALID' : 'FAIL'} · CSRF=${okCsrf.valid ? 'VALID' : 'FAIL'} · URL=${blockedUrl} · COOP=${hardenedHeaders['cross-origin-opener-policy']}`
+                      );
+                    }}
+                    className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Verify HMAC, CSRF &amp; COOP Headers
+                  </button>
+                  <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 break-all">
+                    {webhookStatus}
+                  </span>
                 </div>
               </div>
             </div>
@@ -6081,7 +6197,25 @@ export function SecurityCacheWorkbench() {
               >
                 Toggle Service Name
               </button>
+              <button
+                type="button"
+                onClick={handleRunDagScopeCheck}
+                className="whitespace-nowrap shrink-0 rounded border border-emerald-600 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500 dark:text-emerald-300 dark:hover:bg-emerald-950/30"
+              >
+                Verify Zero-Glitch DAG &amp; Map Scope
+              </button>
             </div>
+
+            {dagReport && (
+              <div className="rounded border border-emerald-200 bg-emerald-50 p-2.5 font-mono text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+                <div>
+                  Diamond A-&gt;B/C-&gt;D={dagReport.diamondValue} (computes={dagReport.diamondComputes}, effects={dagReport.effectRuns}, earlyCutoff={dagReport.earlyCutoffSkipped ? 'SKIPPED' : 'ran'})
+                </div>
+                <div className="mt-0.5">
+                  Map[selected]={dagReport.mapKeyValue} · selectorRuns={dagReport.selectorNotifications} · effectScope.disposed={dagReport.scopeDisposed ? 'true' : 'false'}
+                </div>
+              </div>
+            )}
 
             <div className="rounded border border-slate-200 bg-slate-50 p-2 font-mono text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
               {tickNote}

@@ -13,7 +13,7 @@ import { createEventBus, createJobQueue, createScheduler, matchesCronExpression 
 import { cors, createPipeline } from './middleware.ts';
 import { generateOpenApiSpec, generateTypeScriptClient } from './openapi.ts';
 import { createRouter } from './router.ts';
-import { signal, batch, computed, reactive, watch } from './signals.ts';
+import { signal, batch, computed, createSelector, effect, effectScope, reactive, watch } from './signals.ts';
 import { defineEndpoint, definePage, escapeHtml } from './ssr.ts';
 import { createQueryClient, createStore, createTagCache } from './store.ts';
 import { v } from './validator.ts';
@@ -41,7 +41,16 @@ import { compileValdevraSource } from './compiler.ts';
 import { scopeCss } from './styles.ts';
 import { createI18n } from './i18n.ts';
 import { auditAccessibilityHtml, auditSeoMetadata } from './seoA11y.ts';
-import { resolveSafePath, validateOutboundUrl, ValdevraSecurityError } from './security.ts';
+import {
+  buildSecurityHeaders,
+  constantTimeEqual,
+  resolveSafePath,
+  safeJsonParse,
+  sanitizeHtmlSubset,
+  sanitizeUrl,
+  validateOutboundUrl,
+  ValdevraSecurityError,
+} from './security.ts';
 
 export interface AuditCheckResult {
   id: string;
@@ -95,19 +104,49 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         id: 'signals-dag',
         category: 'core',
         target: runtime,
-        name: 'Signals DAG & Batched Updates',
+        name: 'Signals Zero-Glitch DAG, Scopes & Collections',
       },
       () => {
-        const a = signal(3);
-        const b = signal(4);
-        const prod = computed(() => a.get() * b.get());
-        if (prod.get() !== 12) throw new Error('Initial computed mismatch');
-        batch(() => {
-          a.set(5);
-          b.set(6);
+        const a = signal(1);
+        const b = computed(() => a.get() * 2);
+        const c = computed(() => a.get() + 10);
+        let diamondRuns = 0;
+        const d = computed(() => {
+          diamondRuns += 1;
+          return b.get() + c.get();
         });
-        if (prod.get() !== 30) throw new Error('Batched computed mismatch');
-        return 'signal -> computed -> batch verified cleanly';
+        let seen = 0;
+        let effectRuns = 0;
+        const stop = effect(() => {
+          effectRuns += 1;
+          seen = d.get();
+        });
+        a.set(5); // b=10, c=15, d=25 — must compute d & effect strictly ONCE without intermediate glitch
+        if (seen !== 25 || diamondRuns !== 2 || effectRuns !== 2) {
+          throw new Error(`Diamond glitch detected: seen=${seen}, diamondRuns=${diamondRuns}, effectRuns=${effectRuns}`);
+        }
+        stop();
+
+        // Early cutoff + effectScope + reactive Map
+        const scope = effectScope();
+        let scopedDisposed = false;
+        const mapProxy = reactive(new Map<string, number>([['k', 1]]));
+        let mapVal = 0;
+        scope.run(() => {
+          const sel = createSelector(() => mapProxy.get('k') ?? 0);
+          effect(() => {
+            mapVal = sel(2) ? 200 : 100;
+          });
+        });
+        mapProxy.set('k', 2);
+        scope.stop();
+        mapProxy.set('k', 3);
+        if (mapVal !== 200 || scopedDisposed) {
+          throw new Error('effectScope/createSelector/Map reactive check failed');
+        }
+        scopedDisposed = !scope.active;
+        if (!scopedDisposed) throw new Error('effectScope failed to deactivate');
+        return 'Zero-glitch Diamond DAG, early cutoff, effectScope, createSelector & reactive Map verified';
       }
     )
   );
@@ -171,14 +210,37 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         const di = createContainer();
         di.register(TokA, () => ({}), { dependencies: [TokB] });
         di.register(TokB, () => ({}), { dependencies: [TokA] });
-        let caught = false;
+        let caughtCycle = false;
         try {
           di.resolve(TokA);
         } catch (err) {
-          caught = err instanceof ValdevraDIError;
+          caughtCycle = err instanceof ValdevraDIError && err.code === 'CIRCULAR_DEPENDENCY';
         }
-        if (!caught) throw new Error('DI circular guard failed');
-        return 'Strict schemas, OpenAPI 3.1 SDK emission, and DI cycle guard passed';
+        if (!caughtCycle) throw new Error('DI circular guard failed');
+
+        const strictDi = createContainer({ strict: true });
+        const ReqTok = createToken('ReqCtx');
+        const SingletonLeaker = createToken('Leaker');
+        strictDi.register(ReqTok, () => ({}), { lifetime: 'scoped' });
+        strictDi.register(SingletonLeaker, () => ({}), { lifetime: 'singleton', dependencies: [ReqTok] });
+        let caughtCaptive = false;
+        try {
+          strictDi.validateGraph();
+        } catch (err) {
+          caughtCaptive = err instanceof ValdevraDIError && err.code === 'CAPTIVE_DEPENDENCY';
+        }
+        if (!caughtCaptive) throw new Error('Captive dependency guard failed');
+
+        const ChildTok = createToken<string>('PluginHook');
+        const baseDi = createContainer()
+          .registerValue(ChildTok, 'parent-v1', { tags: ['core'] })
+          .register(ChildTok, () => 'hook-a', { multi: true, tags: ['hook'] })
+          .register(ChildTok, () => 'hook-b', { multi: true, tags: ['hook'] });
+        const child = baseDi.createChildContainer();
+        if (child.resolveAll(ChildTok).length < 2 || baseDi.findByTag('hook').length !== 1) {
+          throw new Error('Child container or multi-binding/tag check failed');
+        }
+        return 'Strict schemas, OpenAPI 3.1 SDK emission, captive-DI & child container guards passed';
       }
     )
   );
@@ -845,6 +907,24 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         if (!traversalBlocked) {
           throw new Error('resolveSafePath failed to block directory traversal');
         }
+        const safeMarkup = sanitizeHtmlSubset(
+          '<scr<script>ipt>evil()</script><p title=">"><a href="javascript&#58;alert(1)">Link</a></p>'
+        );
+        if (
+          safeMarkup.includes('<script') ||
+          safeMarkup.includes('javascript:') ||
+          sanitizeUrl('javascript&#58;alert(1)') !== '#blocked'
+        ) {
+          throw new Error('Allowlist HTML/URL sanitizer failed entity or mXSS defense');
+        }
+        const safeObj = safeJsonParse<{ ok: number }>('{"__proto__":{"polluted":true},"ok":1}');
+        if (Object.prototype.hasOwnProperty.call(safeObj, '__proto__') || safeObj.ok !== 1) {
+          throw new Error('safeJsonParse failed prototype pollution guard');
+        }
+        const secHdrs = buildSecurityHeaders({ crossOriginOpenerPolicy: 'same-origin' });
+        if (secHdrs['cross-origin-opener-policy'] !== 'same-origin' || !constantTimeEqual('vwf', 'vwf')) {
+          throw new Error('Security headers builder or constantTimeEqual check failed');
+        }
 
         const tagCache = createTagCache({ maxEntries: 16 });
         tagCache.set('k1', { ok: true }, { tags: ['org:1'] });
@@ -868,7 +948,7 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         if (observed !== 7) {
           throw new Error('reactive() + watch() sync tracking failed');
         }
-        return 'SSRF metadata block, path traversal guard, TagCache invalidation & reactive/watch passed';
+        return 'SSRF metadata block, mXSS/entity sanitizer, safeJsonParse, headers, TagCache & reactive/watch passed';
       }
     )
   );

@@ -56,7 +56,7 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Multi-Scope State Isolation | Isolated session/app state scopes | `createScopedStateManager()` (`app`/`user`/`session`/`request`/`temp` + TTL) | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| Event History & Time-Travel Store | Undo/redo snapshots & deep proxy watch | `createStore()`, `reactive()`, `watch()`, `nextTick()`, `createAsyncResource()`, `onReactiveTrace()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Signals DAG, Effect Scopes, Proxy Collections & Store | Push-pull zero-glitch DAG, early cutoff, scopes, `O(1)` selector, Map/Set/Array proxies & snapshots | `signal()`, `computed()`/`writableComputed()`, `effectScope()`/`onScopeDispose()`, `createSelector()`, `reactive()` (`Map`/`Set`/batched `Array`), `shallowReactive()`, `readonly()`, `markRaw()`, `watch()`/`watchEffect()`, `createStore()`, `createAsyncResource()`, `onReactiveTrace()` | `@valdevra/core` (`./signals`, `./store`) | `PRODUCTION VERIFIED` |
 | Typed SQL Persistence & Migrations | Parameterized SQL CRUD & idempotent seeds | `defineTable()`, `createRepository()`, `compileSqlQuery()`, `migrateUpOn()`, `createSeedRunner()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Database Pools, Replicas & Unit-of-Work | Pooling, R/W routing, multi-DB, UoW, retries & health probes | `createConnectionPool()`, `createReadWriteDatabase()`, `createDatabaseRegistry()`, `createUnitOfWork()`, `createInstrumentedDriver()`, `createRetryableDriver()`, `checkDatabaseHealth()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Multi-Tenancy Isolation & Quotas | Tenant resolution & row scoping | `createTenantRegistry()`, `resolveTenantFromRequest()`, `tenantMiddleware()`, `scopeWhereByTenant()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
@@ -95,9 +95,9 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Authentication, Sessions, MFA & OAuth2/OIDC | Sessions, JWT rotation, TOTP, PBKDF2, OIDC/JWKS & RBAC | `createServerSessionStore()`, `sessionMiddleware()`, HS256 JWT (`jti`, `rotateToken()`, `revokeToken()`), `createTotpManager()`, `createOneTimeTokenStore()`, `createOAuth2Client()`, `createOidcClient()`, `verifyJwtWithJwks()`, `createPasswordHasher()`, `createAccountLockoutManager()`, `definePolicy()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Runtime & Boundary Guards | CSP nonces, SSRF fetch, path & upload MIME guards | `generateCspNonce()`, `buildCspHeader()`, `resolveSafePath()`, `validateOutboundUrl()`, `createSafeFetch()`, `validateUploadFile()`, `sanitizeHtmlSubset()`, `auditSecurityConfig()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| Secret Providers & Redaction | Credential isolation | `createSecretManager()`, `SecretEnvelope` (`[REDACTED]`), `redactText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| Tamper-Evident Security Audit Log | Hash-chained audit events | `createAuditLog()`, FNV-1a chain `verifyIntegrity()`, `query()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Runtime & Boundary Guards | Allowlist HTML/URL, headers, DNS-rebinding SSRF, prototype guards, CSRF & HMAC | `buildSecurityHeaders()`, `generateCspNonce()`, `buildCspHeader()`, `resolveSafePath()`, `validateOutboundUrl()`, `validateOutboundUrlAsync()`, `createSafeFetch()`, `validateUploadFile()`, `sanitizeUrl()`, `sanitizeHtmlSubset()`, `sanitizeObjectKeys()`, `safeJsonParse()`, `createCsrfTokenManager()`, `createRequestSigner()`, `createRateLimiter()`, `constantTimeEqual()`, `auditSecurityConfig()` | `@valdevra/core/security` | `PRODUCTION VERIFIED` |
+| Secret Providers & Redaction | Credential isolation | `createSecretManager()`, `SecretEnvelope` (`[REDACTED]`), `redactText()`, cyclic `redactObject()`, `rotateSecret()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Tamper-Evident Security Audit Log | Hash & HMAC audit chain | `createAuditLog()`, FNV-1a + eviction anchors `verifyIntegrity()`, HMAC-SHA256 `recordAsync()`/`verifyCryptographicIntegrity()`, `exportNdjson()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 
 ### Group 9 — Context & Execution Planning
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -108,8 +108,8 @@ Per VWF architectural boundaries:
 ### Group 10 — Retrieval & Isolated Execution
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
-| Request & State Sandbox Isolation | Deep-cloned state & DI scope | `createScopedStateManager()`, isolated DI scopes | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| Permission & Quota Gates | Controlled capability invocation | `createCapabilityRegistry()` quotas, timeouts & deterministic cleanup | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Request & State Sandbox Isolation | Deep-cloned state & DI scope | `createScopedStateManager()`, child/scoped DI + captive-dep & transient disposal guards | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Permission, Quotas & Rate Gates | Controlled capability invocation | `createCapabilityRegistry()` quotas, sliding-window `rateLimit`, hooks, timeouts & metrics | `@valdevra/core` | `PRODUCTION VERIFIED` |
 
 ### Group 11 — Testing & Observability
 | Capability | Pattern | VWF Implementation | Package | Status |

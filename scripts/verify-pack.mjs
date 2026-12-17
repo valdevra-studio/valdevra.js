@@ -181,10 +181,10 @@ async function main() {
 
   fs.writeFileSync(
     path.join(consumerDir, 'smoke.ts'),
-    `import type { VwfApplication, ScopedCssResult, SecurityAuditReport, I18nInstance, SeoAuditReport, DesignTokensResult, LocaleDetectionSource, FocusTrapOptions } from '@valdevra/types';
+    `import type { VwfApplication, ScopedCssResult, SecurityAuditReport, SecurityHeadersConfig, HtmlSanitizeOptions, CsrfVerifyResult, RequestVerifyResult, I18nInstance, SeoAuditReport, DesignTokensResult, LocaleDetectionSource, FocusTrapOptions, EffectScope, WritableComputedSignal } from '@valdevra/types';
 import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog, defineComponent, h, renderViewToString, createForm, compileValdevraSource, compileValdevraProject, scopeCss, compileCssModule, createI18n, generateSitemapXml, auditAccessibilityHtml, auditSecurityConfig, validateOutboundUrl, resolveSafePath, createTagCache, reactive, watch } from '@valdevra/core';
 import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/core/adapters';
-import { signal as coreSubSignal, computed as coreSubComputed, effect as coreSubEffect } from '@valdevra/core/signals';
+import { signal as coreSubSignal, computed as coreSubComputed, writableComputed as coreSubWritableComputed, effect as coreSubEffect, effectScope as coreSubEffectScope, onScopeDispose as coreSubOnScopeDispose, createSelector as coreSubCreateSelector, readonly as coreSubReadonly, shallowReactive as coreSubShallowReactive } from '@valdevra/core/signals';
 import { v as subV } from '@valdevra/core/validator';
 import { createToken as subCreateToken, createContainer as subCreateContainer } from '@valdevra/core/di';
 import { defineComponent as subDefineComponent, h as subH, renderViewToString as subRenderViewToString, renderValdevraPage as subRenderValdevraPage, Slot as subSlot, Portal as subPortal, memoComponent as subMemoComponent, useId as subUseId, hydrateView as subHydrateView, type HydrateViewOptions, type MountStats } from '@valdevra/core/view';
@@ -193,7 +193,7 @@ import { compileValdevraSource as subCompileSource, compileValdevraDualTarget as
 import { scopeCss as subScopeCss, defineDesignTokens as subDefineDesignTokens, processCss as subProcessCss, createStyleRegistry as subCreateStyleRegistry, buildAssetManifestAsync as subBuildAssetManifestAsync } from '@valdevra/core/styles';
 import { createI18n as subCreateI18n, buildHreflangAlternates as subBuildHreflangAlternates, detectLocaleFromRequest as subDetectLocale } from '@valdevra/core/i18n';
 import { auditSeoMetadata as subAuditSeo, createFocusTrap as subCreateFocusTrap, normalizeCanonicalUrl as subNormalizeCanonicalUrl, generateSitemapIndexXml as subGenerateSitemapIndexXml } from '@valdevra/core/seo';
-import { auditSecurityConfig as subAuditSec } from '@valdevra/core/security';
+import { auditSecurityConfig as subAuditSec, buildSecurityHeaders as subBuildSecHeaders, sanitizeUrl as subSanitizeUrl, sanitizeHtmlSubset as subSanitizeHtml, safeJsonParse as subSafeJsonParse, createCsrfTokenManager as subCreateCsrf, createRequestSigner as subCreateReqSigner, createRateLimiter as subCreateRateLimiter, validateOutboundUrlAsync as subValidateOutboundAsync, constantTimeEqual as subConstEq } from '@valdevra/core/security';
 import { createTestSuite as subCreateTestSuite, expect as subExpect, createSpy as subCreateSpy, createFakeClock as subCreateFakeClock, createSnapshotStore as subCreateSnapshotStore, renderTestView as subRenderTestView } from '@valdevra/core/testing';
 import { defineConfigSchema as subDefineConfigSchema, parseDotEnv as subParseDotEnv, loadEnvHierarchy as subLoadEnvHierarchy, pickClientEnv as subPickClientEnv } from '@valdevra/core/config';
 import { createTagCache as subCreateTagCache, buildCacheKey as subBuildCacheKey, createDistributedCache as subCreateDistributedCache, createTieredCache as subCreateTieredCache, createRequestCache as subCreateRequestCache, createCacheRegistry as subCreateCacheRegistry, checkCacheHealth as subCheckCacheHealth } from '@valdevra/core/store';
@@ -227,16 +227,26 @@ import { defineEvalDataset, runAgentEvaluation } from '@valdevra/ai-evals/eval';
 import { runValdevraCli, lintValdevraProject, inspectValdevraCache } from '@valdevra/cli';
 
 const Token = createToken<string>('greeting');
-const app: VwfApplication = createValdevraApp({ config: { appName: 'pack-smoke' } });
-app.container.registerValue(Token, 'hello-npm');
+const ExtSchemaPoint = subCreateContainer;
+void ExtSchemaPoint;
+const app: VwfApplication = createValdevraApp({ config: { appName: 'pack-smoke' }, strictDi: true });
+app.container.registerValue(Token, 'hello-npm', { tags: ['boot'] });
+const childDi = app.container.createChildContainer();
+if (childDi.resolve(Token) !== 'hello-npm' || !childDi.hasTag('boot')) {
+  throw new Error('Child DI resolution or tag lookup failed');
+}
 await app.start();
 if (app.resolve(Token) !== 'hello-npm') throw new Error('DI failed');
 
-const audit = createAuditLog();
+const audit = createAuditLog({ signingSecret: 'pack-hmac-secret' });
+await audit.recordAsync({ category: 'runtime', action: 'pack:boot', outcome: 'allowed' });
+const cryptoCheck = await audit.verifyCryptographicIntegrity();
+if (!cryptoCheck.valid || cryptoCheck.signedCount !== 1) throw new Error('HMAC audit check failed');
+
 const caps = createCapabilityRegistry({ auditLog: audit });
-caps.register(defineCapability({ id: 'smoke:ping', execute: () => ({ pong: true }) }));
+caps.register(defineCapability({ id: 'smoke:ping', rateLimit: { maxCalls: 5, windowMs: 10_000 }, execute: () => ({ pong: true }) }));
 const capRes = await caps.invoke('smoke:ping', {});
-if (!(capRes.output as { pong: boolean }).pong) throw new Error('Capability failed');
+if (!(capRes.output as { pong: boolean }).pong || caps.getMetrics().totalInvocations !== 1) throw new Error('Capability failed');
 const SmokeIsland = defineComponent<{ label: string }>(
   (props) => subH('span', { className: 'pack-badge', id: subUseId('pack') }, subH(subSlot, { fallback: props.label })),
   { name: 'SmokeIsland', island: true }
@@ -460,6 +470,32 @@ if (!packA11y.passed) throw new Error('auditAccessibilityHtml pack smoke failed'
 if (validateOutboundUrl('http://127.0.0.1', { allowHttp: true }).ok) throw new Error('validateOutboundUrl pack smoke failed');
 if (resolveSafePath('/srv', 'a/b.txt').safeRelativePath !== 'a/b.txt') throw new Error('resolveSafePath pack smoke failed');
 if (auditSecurityConfig({ corsOrigin: '*' }).passed) throw new Error('auditSecurityConfig pack smoke failed');
+const packSecHdrsCfg: SecurityHeadersConfig = { crossOriginOpenerPolicy: 'same-origin', crossOriginResourcePolicy: 'same-origin' };
+const packSecHdrs = subBuildSecHeaders(packSecHdrsCfg);
+const packSanOpts: HtmlSanitizeOptions = { allowDataImages: false };
+const packHtmlCleaned = subSanitizeHtml('<scr<script>ipt>evil()</script><a href="javascript&#58;alert(1)">ok</a>', packSanOpts);
+const packProtoObj = subSafeJsonParse<{ ok: number }>('{"__proto__":{"x":1},"ok":41}');
+const packCsrfMgr = subCreateCsrf({ secret: 'pack_csrf_secret_32_bytes_minimum_key' });
+const packCsrfIssued = await packCsrfMgr.issueToken('u1');
+const packCsrfCheck: CsrfVerifyResult = await packCsrfMgr.verifyToken(packCsrfIssued.token, packCsrfIssued.token);
+const packReqSigner = subCreateReqSigner({ secret: 'pack_hmac_secret_32_bytes_minimum' });
+const packSig = await packReqSigner.sign('{"v":41}');
+const packSigCheck: RequestVerifyResult = await packReqSigner.verify({ payload: '{"v":41}', headerValue: packSig.headerValue });
+const packRateLim = subCreateRateLimiter({ windowMs: 1000, max: 2 });
+const packDnsBlocked = await subValidateOutboundAsync('https://rebind.valdevra.dev', { resolveDns: async () => ['169.254.169.254'] });
+if (
+  packSecHdrs['cross-origin-opener-policy'] !== 'same-origin' ||
+  packHtmlCleaned.includes('<script') ||
+  subSanitizeUrl('javascript&#58;alert(1)') !== '#blocked' ||
+  Object.prototype.hasOwnProperty.call(packProtoObj, '__proto__') ||
+  !packCsrfCheck.valid ||
+  !packSigCheck.valid ||
+  !packRateLim.consume('k').allowed ||
+  packDnsBlocked.ok ||
+  !subConstEq('vwf41', 'vwf41')
+) {
+  throw new Error('Phase 41 @valdevra/core/security pack smoke failed');
+}
 const packTagCache = createTagCache({ maxEntries: 4 });
 packTagCache.set('k', 1, { tags: ['t'] });
 if (packTagCache.invalidateTag('t') !== 1) throw new Error('createTagCache pack smoke failed');
@@ -485,6 +521,47 @@ const stopSubEff = coreSubEffect(() => {
 subCount.set(5);
 stopSubEff();
 if (subObserved !== 10 || subV.string().safeParse('ok').success !== true) throw new Error('Core subpaths failed');
+
+// Phase 42 zero-glitch Diamond DAG, effectScope, writableComputed, createSelector, readonly & reactive Map smoke
+const dSrc = coreSubSignal(2);
+const dLeft = coreSubComputed(() => dSrc.get() * 2);
+const dRight = coreSubComputed(() => dSrc.get() + 10);
+let dRuns = 0;
+const dSum = coreSubComputed(() => {
+  dRuns += 1;
+  return dLeft.get() + dRight.get();
+});
+const rwNum: WritableComputedSignal<number> = coreSubWritableComputed({
+  get: () => dSrc.get() * 10,
+  set: (val) => dSrc.set(Math.floor(val / 10)),
+});
+let scopeCleanups = 0;
+const pkScope: EffectScope = coreSubEffectScope();
+const pkMap = reactive(new Map<string, number>([['active', 1]]));
+const pkSelector = coreSubCreateSelector(() => pkMap.get('active') ?? 0);
+let selHitRuns = 0;
+pkScope.run(() => {
+  coreSubOnScopeDispose(() => { scopeCleanups += 1; });
+  coreSubEffect(() => {
+    if (pkSelector(2)) selHitRuns += 1;
+  });
+});
+rwNum.set(40); // dSrc=4 -> dLeft=8, dRight=14 -> dSum=22 without glitch
+pkMap.set('active', 2);
+pkScope.stop();
+const roObj = coreSubReadonly({ nested: { v: 1 } });
+const shObj = coreSubShallowReactive({ nested: { v: 1 } });
+if (
+  dSum.get() !== 22 ||
+  dRuns !== 2 ||
+  scopeCleanups !== 1 ||
+  selHitRuns !== 1 ||
+  isNaN(roObj.nested.v) ||
+  shObj.nested.v !== 1
+) {
+  throw new Error('Phase 42 @valdevra/core/signals pack smoke failed');
+}
+
 const subAppView = subRenderViewToString(subH(subDefineComponent(() => subH('p', null, () => String(subCount.get()))), null));
 if (!subAppView.html.includes('5')) throw new Error('Cross-subpath view reactivity failed');
 const subCssRes: ScopedCssResult = subScopeCss('.x{color:red}', 'SubCard');

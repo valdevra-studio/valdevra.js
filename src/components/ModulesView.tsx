@@ -482,21 +482,25 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     graph: ServiceGraphNode[];
     logs: string[];
     cycleError: string | null;
+    captiveError: string | null;
   } | null>(null);
 
-  const runDiSimulation = (testCycle = false) => {
+  const runDiSimulation = async (mode: 'normal' | 'cycle' | 'captive' = 'normal') => {
     const ConfigToken = createToken<{ env: string; region: string }>('Config');
     const MetricsToken = createToken<{ record: (m: string) => string }>('Metrics');
     const WorkerToken = createToken<{ id: string; run: () => string }>('RequestWorker');
+    const PluginHookToken = createToken<string>('PluginHook');
+    let transientDisposed = false;
+    const TempHandleToken = createToken<{ id: string; dispose: () => void }>('TempHandle');
 
     const c = createContainer()
-      .registerValue(ConfigToken, { env: 'production', region: 'eu-west-2' })
+      .registerValue(ConfigToken, { env: 'production', region: 'eu-west-2' }, { tags: ['config', 'core'] })
       .register(
         MetricsToken,
         (cfg: { region: string }) => ({
           record: (m: string) => `[${cfg.region}] metric=${m}`,
         }),
-        { lifetime: 'singleton', dependencies: [ConfigToken] }
+        { lifetime: 'singleton', dependencies: [ConfigToken], tags: ['telemetry'] }
       )
       .register(
         WorkerToken,
@@ -504,22 +508,43 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
           const id = Math.random().toString(36).slice(2, 6);
           return { id, run: () => metrics.record(`worker_${id}`) };
         },
-        { lifetime: 'scoped', dependencies: [MetricsToken] }
-      );
+        { lifetime: 'scoped', dependencies: [MetricsToken], tags: ['request'] }
+      )
+      .register(
+        TempHandleToken,
+        () => ({
+          id: 'tmp_conn',
+          dispose: () => {
+            transientDisposed = true;
+          },
+        }),
+        { lifetime: 'transient', tags: ['ephemeral'] }
+      )
+      .register(PluginHookToken, () => 'audit-hook', { multi: true, tags: ['plugin'] })
+      .register(PluginHookToken, () => 'metrics-hook', { multi: true, tags: ['plugin'] });
 
     const scopeA = c.createScope();
     const scopeB = c.createScope();
     const wA1 = scopeA.resolve(WorkerToken);
     const wA2 = scopeA.resolve(WorkerToken);
     const wB1 = scopeB.resolve(WorkerToken);
+    scopeA.resolve(TempHandleToken);
+    await scopeA.dispose();
+    await scopeB.dispose();
+
+    const child = c.createChildContainer().registerValue(ConfigToken, { env: 'canary', region: 'us-east-1' });
+    const hooks = child.resolveAll(PluginHookToken);
+    const coreTags = c.findByTag('telemetry').map((n) => n.name);
 
     const logs = [
       `Scope A call 1: ${wA1.run()} (same instance in Scope A: ${wA1 === wA2})`,
       `Scope B call 1: ${wB1.run()} (isolated from Scope A: ${wA1 !== wB1})`,
+      `Child Container override Config.region=${child.resolve(ConfigToken).region} (parent stays=${c.resolve(ConfigToken).region})`,
+      `Multi-binding PluginHook=[${hooks.join(', ')}] · Tag[telemetry]=[${coreTags.join(', ')}] · TransientDisposed=${String(transientDisposed)}`,
     ];
 
     let cycleError: string | null = null;
-    if (testCycle) {
+    if (mode === 'cycle') {
       const Alpha = createToken('Alpha');
       const Beta = createToken('Beta');
       c.register(Alpha, () => ({}), { dependencies: [Beta] });
@@ -531,12 +556,23 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
       }
     }
 
-    setDiReport({ graph: c.inspectGraph(), logs, cycleError });
+    let captiveError: string | null = null;
+    if (mode === 'captive') {
+      const LeakingSingleton = createToken('LeakingSingleton');
+      c.register(LeakingSingleton, () => ({}), { lifetime: 'singleton', dependencies: [WorkerToken] });
+      try {
+        c.validateGraph({ checkCaptiveDependencies: true });
+      } catch (err) {
+        captiveError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    setDiReport({ graph: c.inspectGraph(), logs, cycleError, captiveError });
   };
 
   useEffect(() => {
     if (activeModule === 'di' && !diReport) {
-      runDiSimulation(false);
+      runDiSimulation('normal');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeModule]);
@@ -1624,20 +1660,27 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     Resolve typed tokens with singleton caching, per-request scopes, and automatic cycle detection.
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => runDiSimulation(false)}
+                    onClick={() => runDiSimulation('normal')}
                     className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
                   >
                     Resolve Scopes
                   </button>
                   <button
                     type="button"
-                    onClick={() => runDiSimulation(true)}
+                    onClick={() => runDiSimulation('cycle')}
                     className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     Test Cycle Guard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runDiSimulation('captive')}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    Test Captive Guard
                   </button>
                 </div>
               </div>
@@ -1650,6 +1693,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       className="rounded-lg border border-amber-300 bg-amber-50 p-3 font-mono text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200"
                     >
                       {diReport.cycleError}
+                    </div>
+                  )}
+                  {diReport.captiveError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-red-300 bg-red-50 p-3 font-mono text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200"
+                    >
+                      {diReport.captiveError}
                     </div>
                   )}
 

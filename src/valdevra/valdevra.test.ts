@@ -30,6 +30,8 @@ import {
   createActionHandler,
   createActionRegistry,
   createApiKeyStore,
+  createAuditLog,
+  createCapabilityRegistry,
   createContainer,
   createDataClient,
   createDataLoaderHandler,
@@ -39,6 +41,7 @@ import {
   createJwtManager,
   createLogger,
   createMemoryCacheAdapter,
+  createMemorySecretProvider,
   createMetricsRegistry,
   createMigrationRunner,
   createNodeHttpRequestListener,
@@ -49,6 +52,8 @@ import {
   createRouteRequestHandler,
   createRouter,
   createScheduler,
+  createSecretManager,
+  createSelector,
   createSessionManager,
   createStore,
   createTestHttpClient,
@@ -56,6 +61,7 @@ import {
   createTracer,
   createValdevraApp,
   defineAction,
+  defineCapability,
   defineConfig,
   defineDataLoader,
   defineEndpoint,
@@ -71,6 +77,7 @@ import {
   deferData,
   deserializeWireData,
   effect,
+  effectScope,
   errorBoundary,
   escapeHtml,
   generateOpenApiSpec,
@@ -85,10 +92,12 @@ import {
   LeaveMessageSchema,
   matchesCronExpression,
   mountEndpoints,
+  onScopeDispose,
   parseCookies,
   parseTraceparent,
   PublishMessageSchema,
   rateLimit,
+  reactive,
   renderStreamingSsr,
   requestId,
   requirePermission,
@@ -107,12 +116,14 @@ import {
   validateBody,
   validateQuery,
   VALDEVRA_SDK_VERSION,
+  ValdevraCapabilityError,
   ValdevraDIError,
   ValdevraEnvError,
   ValdevraHttpError,
   ValdevraRepositoryError,
   ValdevraValidationError,
   VwfLifecycleError,
+  writableComputed,
   type StandardSchemaV1,
 } from './index.ts';
 
@@ -2033,6 +2044,181 @@ test('Phase 36 End-to-End: createValdevraApp scoped DI, SafeWire Data Loaders, D
 
   await app.stop();
 });
+
+test('Phase 41 End-to-End: Hardened securityHeaders middleware, hidePoweredBy, rateLimit 429 & 15/15 Universal Core Audit', async () => {
+  const secPipe = createPipeline()
+    .use(
+      securityHeaders({
+        contentSecurityPolicy: { directives: { scriptSrc: ["'self'"] }, nonce: 'vwf41' },
+        strictTransportSecurity: { maxAgeSec: 31_536_000, includeSubDomains: true },
+        crossOriginOpenerPolicy: 'same-origin',
+        crossOriginResourcePolicy: 'same-origin',
+        hidePoweredBy: true,
+      })
+    )
+    .use(rateLimit({ windowMs: 10_000, max: 2, keyGenerator: (ctx) => ctx.req.ip ?? 'client-a' }));
+
+  const r1 = await secPipe.handle({ method: 'GET', path: '/health', ip: '10.0.0.5' }, (ctx) => {
+    ctx.res.body = { ok: true };
+  });
+  assert.equal(r1.response.status, 200);
+  assert.equal(r1.response.headers['x-powered-by'], undefined);
+  assert.equal(r1.response.headers['cross-origin-opener-policy'], 'same-origin');
+  assert.equal(r1.response.headers['cross-origin-resource-policy'], 'same-origin');
+  assert.equal(r1.response.headers['strict-transport-security'], 'max-age=31536000; includeSubDomains');
+  assert.ok(r1.response.headers['content-security-policy']?.includes("'nonce-vwf41'"));
+
+  const r2 = await secPipe.handle({ method: 'GET', path: '/health', ip: '10.0.0.5' });
+  assert.equal(r2.response.status, 200);
+
+  const r3 = await secPipe.handle({ method: 'GET', path: '/health', ip: '10.0.0.5' });
+  assert.equal(r3.response.status, 429);
+  assert.ok(Number(r3.response.headers['retry-after']) >= 1);
+
+  const audit = await runUniversalCoreAudit('node');
+  assert.equal(audit.failed, 0);
+  assert.equal(audit.passed, 15);
+  assert.equal(audit.checks.length, 15);
+  assert.equal(audit.checks.find((c) => c.id === 'security-tagcache-reactive')?.status, 'passed');
+});
+
+test('Phase 42 End-to-End: Signals Zero-Glitch DAG, EffectScope, createSelector, Benchmarks & 15/15 Core Audit', async () => {
+  const base = signal(2);
+  const doubled = writableComputed({
+    get: () => base.get() * 2,
+    set: (vNext) => base.set(vNext / 2),
+  });
+  const plusFive = computed(() => base.get() + 5);
+  let diamondComputes = 0;
+  const total = computed(() => {
+    diamondComputes += 1;
+    return doubled.get() + plusFive.get();
+  });
+
+  const storeMap = reactive(new Map<string, number>([['tab', 1]]));
+  const isTab = createSelector(() => storeMap.get('tab') ?? 0);
+  let tab1Runs = 0;
+  let tab2Checks = 0;
+  let tab2SelectedHits = 0;
+  let tab3Checks = 0;
+  let cleaned = false;
+
+  const scope = effectScope();
+  scope.run(() => {
+    onScopeDispose(() => {
+      cleaned = true;
+    });
+    effect(() => {
+      void total.get();
+    });
+    effect(() => {
+      if (isTab(1)) tab1Runs += 1;
+    });
+    effect(() => {
+      tab2Checks += 1;
+      if (isTab(2)) tab2SelectedHits += 1;
+    });
+    effect(() => {
+      tab3Checks += 1;
+      void isTab(3);
+    });
+  });
+
+  doubled.set(12); // base=6, doubled=12, plusFive=11 -> total=23 with strictly 1 recompute (total runs=2)
+  assert.equal(total.get(), 23);
+  assert.equal(diamondComputes, 2);
+
+  storeMap.set('tab', 2);
+  assert.equal(tab1Runs, 1);
+  assert.equal(tab2Checks, 2);
+  assert.equal(tab2SelectedHits, 1);
+  assert.equal(tab3Checks, 1); // O(1) selection: unselected key 3 was NEVER notified!
+  scope.stop();
+  assert.equal(cleaned, true);
+
+  const benchSuite = await runValdevraBenchmarks();
+  assert.ok(benchSuite.length >= 4);
+  const sigBench = benchSuite.find((r) => r.id === 'signals-propagation');
+  assert.ok(sigBench && sigBench.opsPerSec > 0);
+
+  const audit = await runUniversalCoreAudit('node');
+  assert.equal(audit.failed, 0);
+  assert.equal(audit.passed, 15);
+  assert.equal(audit.checks.find((c) => c.id === 'signals-dag')?.status, 'passed');
+});
+
+test('Phase 43 End-to-End: Child DI Tenant Isolation, Captive Guard, Signed Audit Chain, Rate-Limited Capabilities & 15/15 Core Audit', async () => {
+  const TenantCfgToken = createToken<{ tenant: string }>('TenantCfg');
+  const AsyncAdapterToken = createToken<{ connectedAt: string }>('AsyncAdapter');
+
+  const app = createValdevraApp({
+    config: { appName: 'phase43-e2e' },
+    strictDi: true,
+    healthCheckTimeoutMs: 50,
+  });
+
+  app.registerModule({
+    id: 'tenant-core',
+    version: '1.0.0',
+    provides: [TenantCfgToken],
+    onInit: (ctx) => {
+      ctx.container
+        .registerValue(TenantCfgToken, { tenant: 'default' }, { tags: ['tenant'] })
+        .registerAsync(AsyncAdapterToken, async () => ({
+          connectedAt: new Date().toISOString(),
+        }));
+    },
+  });
+
+  await app.start();
+  const childA = app.container.createChildContainer().registerValue(TenantCfgToken, { tenant: 'acme' });
+  const childB = app.container.createChildContainer().registerValue(TenantCfgToken, { tenant: 'northstar' });
+  assert.equal(childA.resolve(TenantCfgToken).tenant, 'acme');
+  assert.equal(childB.resolve(TenantCfgToken).tenant, 'northstar');
+  assert.equal((await childA.resolveAsync(AsyncAdapterToken)).connectedAt.length > 0, true);
+  await childA.dispose();
+  await childB.dispose();
+
+  const auditLog = createAuditLog({ maxEvents: 10, signingSecret: 'e2e-audit-secret' });
+  const secrets = createSecretManager({
+    providers: [createMemorySecretProvider({ API_TOKEN: 'tok_secret_e2e' })],
+    auditLog,
+  });
+  await secrets.requireSecret('API_TOKEN', { actorId: 'system' });
+  const scrubbed = secrets.redactObject({
+    error: 'Failed auth tok_secret_e2e',
+    password: 'hidden',
+  });
+  assert.equal(scrubbed.error, 'Failed auth [REDACTED]');
+  assert.equal(scrubbed.password, '[REDACTED]');
+
+  const caps = createCapabilityRegistry({ auditLog });
+  caps.register(
+    defineCapability({
+      id: 'tenant:ping',
+      rateLimit: { maxCalls: 1, windowMs: 10_000 },
+      execute: () => ({ ok: true }),
+    })
+  );
+  const okRes = await caps.invoke('tenant:ping', {}, { actorId: 't1' });
+  assert.equal((okRes.output as { ok: boolean }).ok, true);
+  await assert.rejects(
+    () => caps.invoke('tenant:ping', {}, { actorId: 't1' }),
+    (err: unknown) => err instanceof ValdevraCapabilityError && err.code === 'RATE_LIMIT_EXCEEDED'
+  );
+  await auditLog.recordAsync({ category: 'runtime', action: 'phase43:verify', outcome: 'allowed' });
+  assert.equal((await auditLog.verifyCryptographicIntegrity({ requireSignatures: false })).valid, true);
+
+  await app.stop();
+
+  const coreAudit = await runUniversalCoreAudit('node');
+  assert.equal(coreAudit.failed, 0);
+  assert.equal(coreAudit.passed, 15);
+  assert.equal(coreAudit.checks.find((c) => c.id === 'validator-di')?.status, 'passed');
+});
+
+
+
 
 
 

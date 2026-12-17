@@ -4,6 +4,11 @@ import {
   type StandardSchemaV1,
   type ZodLikeSchema,
 } from './adapters.ts';
+import {
+  buildSecurityHeaders,
+  createRateLimiter,
+  type SecurityHeadersConfig,
+} from './security.ts';
 
 export interface ValdevraRequest {
   method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -217,47 +222,30 @@ export interface RateLimitOptions {
 }
 
 export function rateLimit(options: RateLimitOptions): NamedMiddleware {
-  const buckets = new Map<string, { count: number; resetAt: number }>();
-  const maxEntries = options.maxEntries ?? 10_000;
+  const limiter = createRateLimiter({
+    windowMs: options.windowMs,
+    max: options.max,
+    maxEntries: options.maxEntries,
+  });
 
   return {
     name: 'rateLimit',
     handler: async (ctx, next) => {
       const key = options.keyGenerator ? options.keyGenerator(ctx) : (ctx.req.ip ?? '127.0.0.1');
-      const now = Date.now();
-      const existing = buckets.get(key);
-      ctx.res.headers['x-ratelimit-limit'] = String(options.max);
+      const decision = limiter.consume(key);
+      ctx.res.headers['x-ratelimit-limit'] = String(decision.limit);
+      ctx.res.headers['x-ratelimit-remaining'] = String(decision.remaining);
 
-      if (!existing || now >= existing.resetAt) {
-        if (!existing && buckets.size >= maxEntries) {
-          for (const [k, entry] of buckets.entries()) {
-            if (now >= entry.resetAt) buckets.delete(k);
-          }
-          if (buckets.size >= maxEntries) {
-            const oldest = buckets.keys().next().value;
-            if (oldest !== undefined) buckets.delete(oldest);
-          }
-        }
-        buckets.set(key, { count: 1, resetAt: now + options.windowMs });
-        ctx.res.headers['x-ratelimit-remaining'] = String(Math.max(0, options.max - 1));
-        await next();
-        return;
-      }
-
-      if (existing.count >= options.max) {
-        const retryAfterMs = Math.max(0, existing.resetAt - now);
+      if (!decision.allowed) {
         ctx.res.status = 429;
-        ctx.res.headers['x-ratelimit-remaining'] = '0';
-        ctx.res.headers['retry-after'] = String(Math.max(1, Math.ceil(retryAfterMs / 1000)));
+        ctx.res.headers['retry-after'] = String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000)));
         ctx.res.body = {
           error: 'Too many requests',
-          retryAfterMs,
+          retryAfterMs: decision.retryAfterMs,
         };
         return;
       }
 
-      existing.count += 1;
-      ctx.res.headers['x-ratelimit-remaining'] = String(Math.max(0, options.max - existing.count));
       await next();
     },
   };
@@ -353,34 +341,21 @@ export function requestId(headerName = 'x-request-id'): NamedMiddleware {
   };
 }
 
-export interface SecurityHeadersOptions {
-  contentSecurityPolicy?: string | false;
-  frameOptions?: 'DENY' | 'SAMEORIGIN' | false;
-  referrerPolicy?: string | false;
-  strictTransportSecurity?: string | false;
-  permissionsPolicy?: string | false;
+export interface SecurityHeadersOptions extends SecurityHeadersConfig {
+  hidePoweredBy?: boolean;
 }
 
 export function securityHeaders(options: SecurityHeadersOptions = {}): NamedMiddleware {
+  const staticHeaders = buildSecurityHeaders(options);
+
   return {
     name: 'securityHeaders',
     handler: async (ctx, next) => {
-      ctx.res.headers['x-content-type-options'] = 'nosniff';
-      if (options.frameOptions !== false) {
-        ctx.res.headers['x-frame-options'] = options.frameOptions ?? 'DENY';
+      for (const [headerName, headerValue] of Object.entries(staticHeaders)) {
+        ctx.res.headers[headerName] = headerValue;
       }
-      if (options.referrerPolicy !== false) {
-        ctx.res.headers['referrer-policy'] =
-          options.referrerPolicy ?? 'strict-origin-when-cross-origin';
-      }
-      if (options.contentSecurityPolicy) {
-        ctx.res.headers['content-security-policy'] = options.contentSecurityPolicy;
-      }
-      if (options.strictTransportSecurity) {
-        ctx.res.headers['strict-transport-security'] = options.strictTransportSecurity;
-      }
-      if (options.permissionsPolicy) {
-        ctx.res.headers['permissions-policy'] = options.permissionsPolicy;
+      if (options.hidePoweredBy) {
+        delete ctx.res.headers['x-powered-by'];
       }
       await next();
     },

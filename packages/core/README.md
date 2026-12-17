@@ -55,14 +55,14 @@ Import the root `@valdevra/core` convenience barrel (`330.50 KB` minified) or pi
 
 | Subpath | Contents | Minified (Browser ESM) |
 | --- | --- | --- |
-| `@valdevra/core/di` | Symbol tokens, scoped containers, cycle validation | `2.57 KB` |
+| `@valdevra/core/di` | Symbol tokens, captive-dep guards, child containers, async & multi-binding DI | `9.84 KB` |
 | `@valdevra/core/telemetry` | W3C `traceparent` spans, p50/p95/p99 histograms, error boundary | `5.02 KB` |
 | `@valdevra/core/signals` | `signal`, `computed`, `effect`, `batch`, `reactive`, `watch`, `createAsyncResource` | `5.03 KB` |
 | `@valdevra/core/store` | Reactive store, `createQueryClient`, `createScopedStateManager`, `createTagCache` | `20.76 KB` |
 | `@valdevra/core/adapters` | Standard Schema v1 (sync & async), logger/cache/SQL/secret/HTTP adapters | `10.96 KB` |
 | `@valdevra/core/i18n` | `createI18n`, `Intl.PluralRules`, RTL detection, request locale negotiation | `7.43 KB` |
 | `@valdevra/core/styles` | `scopeCss`, `compileCssModule`, critical CSS, `buildAssetManifest` | `8.99 KB` |
-| `@valdevra/core/governance` | Hash-chained `createAuditLog`, secret manager, typed capability registry | `9.91 KB` |
+| `@valdevra/core/governance` | Anchored HMAC-SHA256 `createAuditLog`, cyclic secret redaction, rate-limited capabilities | `15.46 KB` |
 | `@valdevra/core/validator` | Zero-dep `v.*` schema builder, `safeParseAsync`, `superRefine`, `discriminatedUnion`/`tuple`/`intersection`, `~standard` v1 | `22.97 KB` |
 | `@valdevra/core/seo` | `renderSeoHeadTags`, XSS-safe JSON-LD, sitemap/robots, WCAG A11y audit | `12.09 KB` |
 | `@valdevra/core/security` | CSP nonces, SSRF `createSafeFetch`, `resolveSafePath`, magic-byte upload & HTML sanitize | `12.42 KB` |
@@ -73,7 +73,7 @@ Import the root `@valdevra/core` convenience barrel (`330.50 KB` minified) or pi
 | `@valdevra/core/testing` | Unified `expect()`, `createSpy()`/`spyOn()`, `createFakeClock()`, snapshots, `renderTestView()` | `33.72 KB` |
 | `@valdevra/core/data` | `defineDataLoader`, `deferData` NDJSON, SafeWire `$vwf`, `createDataClient`, `defineAction`, CSRF actions | `39.06 KB` |
 | `@valdevra/core/router` | `defineTypedRoute`, `createRouter`, `bindBrowserRouter`, `createRouteRequestHandler`, `createRemoteRouteClient` | `47.24 KB` |
-| `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, `defineConfig`, `defineEnv`, `createLogger` | `55.07 KB` |
+| `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, parallel health checks, `defineConfig`, `defineEnv`, `createLogger` | `66.38 KB` |
 
 ## License
 

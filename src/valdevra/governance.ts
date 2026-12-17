@@ -6,7 +6,7 @@ import {
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
-// 1. Structured, Tamper-Evident Security Audit Log
+// 1. Structured, Tamper-Evident Security Audit Log (FNV-1a + Optional HMAC-SHA256)
 // ---------------------------------------------------------------------------
 
 export type AuditCategory =
@@ -34,7 +34,32 @@ export interface AuditEventRecord extends AuditEventInput {
   timestamp: string;
   previousHash: string;
   hash: string;
+  hmac?: string;
 }
+
+export interface AuditIntegrityResult {
+  valid: boolean;
+  checkedCount: number;
+  brokenAtSeq?: number;
+}
+
+export interface AuditCryptographicIntegrityResult extends AuditIntegrityResult {
+  signedCount: number;
+  prunedCount: number;
+  anchorHash: string;
+  reason?: 'hash_chain_mismatch' | 'anchor_mismatch' | 'missing_hmac' | 'invalid_hmac' | 'missing_secret';
+}
+
+export interface AuditChainStatus {
+  retainedCount: number;
+  totalRecorded: number;
+  prunedCount: number;
+  anchorHash: string;
+  headHash: string;
+  hasSigningSecret: boolean;
+}
+
+const GENESIS_HASH = '0000000000000000';
 
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;
@@ -45,13 +70,13 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-function computeAuditEventHash(
+function canonicalAuditPayload(
   seq: number,
   timestamp: string,
   input: AuditEventInput,
   previousHash: string
 ): string {
-  const payload = JSON.stringify({
+  return JSON.stringify({
     seq,
     timestamp,
     category: input.category,
@@ -63,30 +88,97 @@ function computeAuditEventHash(
     metadata: input.metadata ?? null,
     previousHash,
   });
+}
+
+function computeAuditEventHash(
+  seq: number,
+  timestamp: string,
+  input: AuditEventInput,
+  previousHash: string
+): string {
+  const payload = canonicalAuditPayload(seq, timestamp, input, previousHash);
   return `${fnv1aHex(payload)}${fnv1aHex(payload.split('').reverse().join(''))}`;
 }
 
-export function createAuditLog(options: { maxEvents?: number } = {}) {
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const len = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < len; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function sanitizeEventInput(input: AuditEventInput): AuditEventInput {
+  const sanitizedMetadata: Record<string, string | number | boolean> | undefined =
+    input.metadata ? { ...input.metadata } : undefined;
+  return {
+    category: input.category,
+    action: input.action,
+    outcome: input.outcome,
+    ...(input.actorId ? { actorId: input.actorId } : {}),
+    ...(input.resource ? { resource: input.resource } : {}),
+    ...(input.detail ? { detail: input.detail } : {}),
+    ...(sanitizedMetadata ? { metadata: sanitizedMetadata } : {}),
+  };
+}
+
+function cloneAuditRecord(e: AuditEventRecord): AuditEventRecord {
+  return {
+    ...e,
+    ...(e.metadata ? { metadata: { ...e.metadata } } : {}),
+  };
+}
+
+export function createAuditLog(options: { maxEvents?: number; signingSecret?: string } = {}) {
   const maxEvents = Math.max(10, options.maxEvents ?? 500);
+  const signingSecret = options.signingSecret;
   const events: AuditEventRecord[] = [];
   const listeners = new Set<(event: AuditEventRecord) => void>();
   let seq = 0;
-  let lastHash = '0000000000000000';
+  let prunedCount = 0;
+  let anchorHash = GENESIS_HASH;
+  let lastHash = GENESIS_HASH;
+
+  function appendEntry(entry: AuditEventRecord): AuditEventRecord {
+    events.push(entry);
+    if (events.length > maxEvents) {
+      const evicted = events.shift();
+      if (evicted) {
+        prunedCount += 1;
+        anchorHash = evicted.hash;
+      }
+    }
+
+    for (const listener of listeners) {
+      try {
+        listener(entry);
+      } catch {
+        // Sink listeners must never break audit recording
+      }
+    }
+    return cloneAuditRecord(entry);
+  }
 
   function record(input: AuditEventInput): AuditEventRecord {
     const nextSeq = ++seq;
     const timestamp = new Date().toISOString();
-    const sanitizedMetadata: Record<string, string | number | boolean> | undefined =
-      input.metadata ? { ...input.metadata } : undefined;
-    const cleanInput: AuditEventInput = {
-      category: input.category,
-      action: input.action,
-      outcome: input.outcome,
-      ...(input.actorId ? { actorId: input.actorId } : {}),
-      ...(input.resource ? { resource: input.resource } : {}),
-      ...(input.detail ? { detail: input.detail } : {}),
-      ...(sanitizedMetadata ? { metadata: sanitizedMetadata } : {}),
-    };
+    const cleanInput = sanitizeEventInput(input);
 
     const previousHash = lastHash;
     const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, previousHash);
@@ -100,19 +192,37 @@ export function createAuditLog(options: { maxEvents?: number } = {}) {
       hash,
     };
 
-    events.push(entry);
-    if (events.length > maxEvents) {
-      events.shift();
+    return appendEntry(entry);
+  }
+
+  async function recordAsync(
+    input: AuditEventInput,
+    recordOpts: { signingSecret?: string } = {}
+  ): Promise<AuditEventRecord> {
+    const nextSeq = ++seq;
+    const timestamp = new Date().toISOString();
+    const cleanInput = sanitizeEventInput(input);
+    const previousHash = lastHash;
+    const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, previousHash);
+    lastHash = hash;
+
+    const secret = recordOpts.signingSecret ?? signingSecret;
+    let hmac: string | undefined;
+    if (secret) {
+      const sigPayload = `${nextSeq}:${timestamp}:${previousHash}:${hash}`;
+      hmac = await computeHmacSha256Hex(secret, sigPayload);
     }
 
-    for (const listener of listeners) {
-      try {
-        listener(entry);
-      } catch {
-        // Sink listeners must never break audit recording
-      }
-    }
-    return entry;
+    const entry: AuditEventRecord = {
+      seq: nextSeq,
+      timestamp,
+      ...cleanInput,
+      previousHash,
+      hash,
+      ...(hmac ? { hmac } : {}),
+    };
+
+    return appendEntry(entry);
   }
 
   function query(filter: {
@@ -130,11 +240,14 @@ export function createAuditLog(options: { maxEvents?: number } = {}) {
     if (filter.limit !== undefined && filter.limit > 0) {
       matched = matched.slice(-filter.limit);
     }
-    return matched.map((e) => ({ ...e, ...(e.metadata ? { metadata: { ...e.metadata } } : {}) }));
+    return matched.map(cloneAuditRecord);
   }
 
-  function verifyIntegrity(): { valid: boolean; checkedCount: number; brokenAtSeq?: number } {
+  function verifyIntegrity(): AuditIntegrityResult {
     if (events.length === 0) return { valid: true, checkedCount: 0 };
+    if (events[0].previousHash !== anchorHash) {
+      return { valid: false, checkedCount: 1, brokenAtSeq: events[0].seq };
+    }
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (i > 0 && ev.previousHash !== events[i - 1].hash) {
@@ -161,6 +274,102 @@ export function createAuditLog(options: { maxEvents?: number } = {}) {
     return { valid: true, checkedCount: events.length };
   }
 
+  async function verifyCryptographicIntegrity(
+    verifyOpts: { signingSecret?: string; requireSignatures?: boolean } = {}
+  ): Promise<AuditCryptographicIntegrityResult> {
+    const chain = verifyIntegrity();
+    if (!chain.valid) {
+      return {
+        ...chain,
+        signedCount: 0,
+        prunedCount,
+        anchorHash,
+        reason:
+          chain.brokenAtSeq === events[0]?.seq && events[0]?.previousHash !== anchorHash
+            ? 'anchor_mismatch'
+            : 'hash_chain_mismatch',
+      };
+    }
+
+    const secret = verifyOpts.signingSecret ?? signingSecret;
+    const requireSignatures = verifyOpts.requireSignatures ?? Boolean(secret);
+    let signedCount = 0;
+
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (!ev.hmac) {
+        if (requireSignatures) {
+          return {
+            valid: false,
+            checkedCount: i + 1,
+            brokenAtSeq: ev.seq,
+            signedCount,
+            prunedCount,
+            anchorHash,
+            reason: 'missing_hmac',
+          };
+        }
+        continue;
+      }
+      if (!secret) {
+        return {
+          valid: false,
+          checkedCount: i + 1,
+          brokenAtSeq: ev.seq,
+          signedCount,
+          prunedCount,
+          anchorHash,
+          reason: 'missing_secret',
+        };
+      }
+      const expectedSig = await computeHmacSha256Hex(
+        secret,
+        `${ev.seq}:${ev.timestamp}:${ev.previousHash}:${ev.hash}`
+      );
+      if (!timingSafeEqualStr(ev.hmac, expectedSig)) {
+        return {
+          valid: false,
+          checkedCount: i + 1,
+          brokenAtSeq: ev.seq,
+          signedCount,
+          prunedCount,
+          anchorHash,
+          reason: 'invalid_hmac',
+        };
+      }
+      signedCount += 1;
+    }
+
+    return {
+      valid: true,
+      checkedCount: events.length,
+      signedCount,
+      prunedCount,
+      anchorHash,
+    };
+  }
+
+  function exportNdjson(filter: {
+    category?: AuditCategory;
+    outcome?: AuditOutcome;
+    actorId?: string;
+    limit?: number;
+  } = {}): string {
+    const matched = query(filter);
+    return matched.map((item) => JSON.stringify(item)).join('\n');
+  }
+
+  function getChainStatus(): AuditChainStatus {
+    return {
+      retainedCount: events.length,
+      totalRecorded: seq,
+      prunedCount,
+      anchorHash,
+      headHash: lastHash,
+      hasSigningSecret: Boolean(signingSecret),
+    };
+  }
+
   function onEvent(listener: (event: AuditEventRecord) => void): () => void {
     listeners.add(listener);
     return () => {
@@ -170,12 +379,18 @@ export function createAuditLog(options: { maxEvents?: number } = {}) {
 
   function clear(): void {
     events.length = 0;
+    prunedCount = 0;
+    anchorHash = lastHash;
   }
 
   return {
     record,
+    recordAsync,
     query,
     verifyIntegrity,
+    verifyCryptographicIntegrity,
+    exportNdjson,
+    getChainStatus,
     onEvent,
     clear,
     count: () => events.length,
@@ -253,13 +468,37 @@ export function createEnvSecretProvider(options: {
   };
 }
 
+const DEFAULT_SENSITIVE_KEYS = new Set([
+  'password',
+  'passwd',
+  'secret',
+  'token',
+  'apikey',
+  'api_key',
+  'authorization',
+  'privatekey',
+  'private_key',
+  'credential',
+  'credentials',
+  'cookie',
+  'set-cookie',
+]);
+
 export function createSecretManager(options: {
   providers?: SecretProvider[];
   defaultTtlSeconds?: number;
   auditLog?: AuditLog;
+  redactPatterns?: RegExp[];
+  sensitiveKeys?: string[];
 } = {}) {
   const providers = options.providers ?? [createEnvSecretProvider()];
   const defaultTtlSeconds = options.defaultTtlSeconds ?? 300;
+  const redactPatterns = [...(options.redactPatterns ?? [])];
+  const sensitiveKeySet = new Set(
+    options.sensitiveKeys
+      ? options.sensitiveKeys.map((k) => k.trim().toLowerCase()).filter(Boolean)
+      : Array.from(DEFAULT_SENSITIVE_KEYS)
+  );
   const cache = new Map<string, { value: string; provider: string; expiresAt: number | null }>();
   const knownSecrets = new Set<string>();
 
@@ -339,9 +578,63 @@ export function createSecretManager(options: {
     return env;
   }
 
+  async function rotateSecret(
+    key: string,
+    newValue: string,
+    opts: { actorId?: string; ttlSeconds?: number } = {}
+  ): Promise<SecretEnvelope> {
+    const cleanKey = key.trim();
+    if (!cleanKey) {
+      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key must be non-empty');
+    }
+    if (!newValue) {
+      throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Rotated secret value must be non-empty');
+    }
+
+    let updatedProvider: string | null = null;
+    for (const provider of providers) {
+      const candidate = provider as SecretProvider & {
+        setSecret?: (k: string, v: string) => Promise<void> | void;
+      };
+      if (typeof candidate.setSecret === 'function') {
+        await candidate.setSecret(cleanKey, newValue);
+        updatedProvider = provider.name;
+        break;
+      }
+    }
+
+    if (!updatedProvider) {
+      throw new ValdevraSecretError(
+        'PROVIDER_READ_ONLY',
+        `No mutable secret provider available to rotate "${cleanKey}"`
+      );
+    }
+
+    invalidate(cleanKey);
+    const ttl = opts.ttlSeconds ?? defaultTtlSeconds;
+    const expiresAt = ttl > 0 ? Date.now() + ttl * 1000 : null;
+    cache.set(cleanKey, { value: newValue, provider: updatedProvider, expiresAt });
+    if (newValue.length >= 4) knownSecrets.add(newValue);
+
+    options.auditLog?.record({
+      category: 'secret',
+      action: 'secret:rotate',
+      outcome: 'allowed',
+      actorId: opts.actorId,
+      resource: cleanKey,
+      metadata: { provider: updatedProvider },
+    });
+
+    return makeEnvelope(cleanKey, updatedProvider, newValue);
+  }
+
   function invalidate(key?: string): void {
     if (key) cache.delete(key.trim());
     else cache.clear();
+  }
+
+  function clearKnownSecrets(): void {
+    knownSecrets.clear();
   }
 
   function redactText(text: string): string {
@@ -351,20 +644,91 @@ export function createSecretManager(options: {
         out = out.split(secret).join('[REDACTED]');
       }
     }
+    for (const pattern of redactPatterns) {
+      const re = pattern.global ? pattern : new RegExp(pattern.source, `${pattern.flags}g`);
+      out = out.replace(re, '[REDACTED]');
+    }
     return out;
+  }
+
+  function isSensitiveFieldName(fieldName: string): boolean {
+    const normalized = fieldName.trim().toLowerCase();
+    if (!normalized) return false;
+    if (sensitiveKeySet.has(normalized)) return true;
+    for (const token of sensitiveKeySet) {
+      if (normalized.endsWith(`_${token}`) || normalized.endsWith(`.${token}`)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function redactObject<T>(value: T): T {
+    const seen = new WeakMap<object, unknown>();
+
+    function walk(curr: unknown, keyHint?: string): unknown {
+      if (keyHint && isSensitiveFieldName(keyHint) && curr !== null && curr !== undefined) {
+        return '[REDACTED]';
+      }
+      if (typeof curr === 'string') {
+        return redactText(curr);
+      }
+      if (curr === null || typeof curr !== 'object') {
+        return curr;
+      }
+      if (curr instanceof Date) {
+        return new Date(curr.getTime());
+      }
+      if (curr instanceof Error) {
+        const cloned = new Error(redactText(curr.message));
+        cloned.name = curr.name;
+        return cloned;
+      }
+      if (seen.has(curr)) {
+        return seen.get(curr);
+      }
+      if (Array.isArray(curr)) {
+        const out: unknown[] = [];
+        seen.set(curr, out);
+        for (let i = 0; i < curr.length; i++) {
+          out.push(walk(curr[i]));
+        }
+        return out;
+      }
+      const out: Record<string, unknown> = {};
+      seen.set(curr, out);
+      for (const [k, v] of Object.entries(curr)) {
+        out[k] = walk(v, k);
+      }
+      return out;
+    }
+
+    return walk(value) as T;
+  }
+
+  function getStats() {
+    return {
+      cachedCount: cache.size,
+      trackedSecretsCount: knownSecrets.size,
+      providers: providers.map((p) => p.name),
+    };
   }
 
   return {
     resolveSecret,
     requireSecret,
+    rotateSecret,
     invalidate,
+    clearKnownSecrets,
     redactText,
+    redactObject,
+    getStats,
     listProviders: () => providers.map((p) => p.name),
   };
 }
 
 // ---------------------------------------------------------------------------
-// 3. Typed Capabilities Registry (Schema IO, Progress, Permissions & Quotas)
+// 3. Typed Capabilities Registry (Schema IO, Progress, Permissions, Quotas & Rate Limits)
 // ---------------------------------------------------------------------------
 
 export class ValdevraCapabilityError extends Error {
@@ -397,6 +761,11 @@ export interface CapabilityExecutionContext {
   assertPermission(permission: string): void;
 }
 
+export interface CapabilityRateLimitPolicy {
+  maxCalls: number;
+  windowMs: number;
+}
+
 export interface CapabilityDefinition<TInput = unknown, TOutput = unknown> {
   id: string;
   namespace?: string;
@@ -407,6 +776,7 @@ export interface CapabilityDefinition<TInput = unknown, TOutput = unknown> {
   requiredPermissions?: string[];
   timeoutMs?: number;
   maxConcurrent?: number;
+  rateLimit?: CapabilityRateLimitPolicy;
   cleanup?: (ctx: CapabilityExecutionContext) => Promise<void> | void;
   execute: (input: TInput, ctx: CapabilityExecutionContext) => Promise<TOutput> | TOutput;
 }
@@ -423,12 +793,39 @@ export interface CapabilitySummary {
   totalInvocations: number;
 }
 
+export interface CapabilityMetricsEntry {
+  id: string;
+  activeInvocations: number;
+  totalInvocations: number;
+  errorCount: number;
+  avgDurationMs: number;
+}
+
 export interface CapabilityInvokeResult<TOutput> {
   invocationId: string;
   capabilityId: string;
   durationMs: number;
   output: TOutput;
   progressEvents: CapabilityProgressEvent[];
+}
+
+export interface CapabilityRegistryHooks {
+  beforeInvoke?: (meta: {
+    capabilityId: string;
+    actorId?: string;
+    input: unknown;
+  }) => Promise<void> | void;
+  afterInvoke?: (meta: {
+    capabilityId: string;
+    actorId?: string;
+    durationMs: number;
+    output: unknown;
+  }) => Promise<void> | void;
+  onError?: (meta: {
+    capabilityId: string;
+    actorId?: string;
+    error: unknown;
+  }) => Promise<void> | void;
 }
 
 export function defineCapability<TInput = unknown, TOutput = unknown>(
@@ -443,6 +840,7 @@ export function defineCapability<TInput = unknown, TOutput = unknown>(
 export function createCapabilityRegistry(options: {
   auditLog?: AuditLog;
   maxConcurrentTotal?: number;
+  hooks?: CapabilityRegistryHooks;
 } = {}) {
   const maxConcurrentTotal = Math.max(1, options.maxConcurrentTotal ?? 64);
   const entries = new Map<
@@ -451,8 +849,11 @@ export function createCapabilityRegistry(options: {
       def: CapabilityDefinition<unknown, unknown>;
       active: number;
       total: number;
+      errors: number;
+      totalDurationMs: number;
     }
   >();
+  const rateBuckets = new Map<string, number[]>();
   let totalActive = 0;
 
   function register<TInput, TOutput>(def: CapabilityDefinition<TInput, TOutput>) {
@@ -471,12 +872,18 @@ export function createCapabilityRegistry(options: {
       def: def as unknown as CapabilityDefinition<unknown, unknown>,
       active: 0,
       total: 0,
+      errors: 0,
+      totalDurationMs: 0,
     });
     return registry;
   }
 
   function unregister(id: string): boolean {
-    return entries.delete(id.trim());
+    const cleanId = id.trim();
+    for (const key of Array.from(rateBuckets.keys())) {
+      if (key.startsWith(`${cleanId}:`)) rateBuckets.delete(key);
+    }
+    return entries.delete(cleanId);
   }
 
   function list(namespace?: string): CapabilitySummary[] {
@@ -497,6 +904,57 @@ export function createCapabilityRegistry(options: {
       });
     }
     return out;
+  }
+
+  async function validateInput(
+    id: string,
+    rawInput: unknown
+  ): Promise<{ valid: boolean; data?: unknown; errors?: string[] }> {
+    const cleanId = id.trim();
+    const record = entries.get(cleanId);
+    if (!record) {
+      throw new ValdevraCapabilityError(
+        'CAPABILITY_NOT_FOUND',
+        `Capability "${cleanId}" is not registered`,
+        cleanId
+      );
+    }
+    if (!record.def.inputSchema) {
+      return { valid: true, data: rawInput };
+    }
+    const parsed = await adaptSchema(record.def.inputSchema).safeParseAsync(rawInput);
+    if (!parsed.success) {
+      return {
+        valid: false,
+        errors: parsed.errors.map((e) => `${e.path}: ${e.message}`),
+      };
+    }
+    return { valid: true, data: parsed.data };
+  }
+
+  function checkRateLimit(cleanId: string, policy: CapabilityRateLimitPolicy, actorId?: string): void {
+    const key = `${cleanId}:${actorId ?? 'anonymous'}`;
+    const now = Date.now();
+    const cutoff = now - Math.max(1, policy.windowMs);
+    const stamps = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (stamps.length >= policy.maxCalls) {
+      rateBuckets.set(key, stamps);
+      options.auditLog?.record({
+        category: 'capability',
+        action: 'capability:invoke',
+        outcome: 'denied',
+        actorId,
+        resource: cleanId,
+        detail: `Capability rate limit (${policy.maxCalls}/${policy.windowMs}ms) exceeded`,
+      });
+      throw new ValdevraCapabilityError(
+        'RATE_LIMIT_EXCEEDED',
+        `Capability "${cleanId}" rate limit (${policy.maxCalls} per ${policy.windowMs}ms) exceeded`,
+        cleanId
+      );
+    }
+    stamps.push(now);
+    rateBuckets.set(key, stamps);
   }
 
   async function invoke<TInput = unknown, TOutput = unknown>(
@@ -539,6 +997,10 @@ export function createCapabilityRegistry(options: {
           cleanId
         );
       }
+    }
+
+    if (def.rateLimit) {
+      checkRateLimit(cleanId, def.rateLimit, invokeOpts.actorId);
     }
 
     if (totalActive >= maxConcurrentTotal) {
@@ -649,6 +1111,14 @@ export function createCapabilityRegistry(options: {
     totalActive += 1;
 
     try {
+      if (options.hooks?.beforeInvoke) {
+        await options.hooks.beforeInvoke({
+          capabilityId: cleanId,
+          actorId: invokeOpts.actorId,
+          input: validatedInput,
+        });
+      }
+
       const execPromise = Promise.resolve(def.execute(validatedInput, ctx));
       const raceTarget = new Promise<unknown>((resolve, reject) => {
         const onAbort = () => {
@@ -699,6 +1169,17 @@ export function createCapabilityRegistry(options: {
       }
 
       const durationMs = Number((performance.now() - startPerf).toFixed(3));
+      record.totalDurationMs += durationMs;
+
+      if (options.hooks?.afterInvoke) {
+        await options.hooks.afterInvoke({
+          capabilityId: cleanId,
+          actorId: invokeOpts.actorId,
+          durationMs,
+          output: validatedOutput,
+        });
+      }
+
       options.auditLog?.record({
         category: 'capability',
         action: 'capability:invoke',
@@ -716,6 +1197,18 @@ export function createCapabilityRegistry(options: {
         progressEvents,
       };
     } catch (err) {
+      record.errors += 1;
+      if (options.hooks?.onError) {
+        try {
+          await options.hooks.onError({
+            capabilityId: cleanId,
+            actorId: invokeOpts.actorId,
+            error: err,
+          });
+        } catch {
+          // Hook failure must not mask primary error
+        }
+      }
       options.auditLog?.record({
         category: 'capability',
         action: 'capability:invoke',
@@ -740,12 +1233,43 @@ export function createCapabilityRegistry(options: {
     }
   }
 
+  function getMetrics(): {
+    totalActive: number;
+    totalInvocations: number;
+    totalErrors: number;
+    capabilities: CapabilityMetricsEntry[];
+  } {
+    let totalInvocations = 0;
+    let totalErrors = 0;
+    const capabilities: CapabilityMetricsEntry[] = [];
+    for (const rec of entries.values()) {
+      totalInvocations += rec.total;
+      totalErrors += rec.errors;
+      capabilities.push({
+        id: rec.def.id,
+        activeInvocations: rec.active,
+        totalInvocations: rec.total,
+        errorCount: rec.errors,
+        avgDurationMs:
+          rec.total > 0 ? Number((rec.totalDurationMs / rec.total).toFixed(3)) : 0,
+      });
+    }
+    return {
+      totalActive,
+      totalInvocations,
+      totalErrors,
+      capabilities,
+    };
+  }
+
   const registry = {
     register,
     unregister,
     get: (id: string) => entries.get(id.trim())?.def,
     list,
+    validateInput,
     invoke,
+    getMetrics,
   };
 
   return registry;

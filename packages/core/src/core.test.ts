@@ -47,6 +47,7 @@ import {
   createScopeId,
   createScopedStateManager,
   createSecretManager,
+  createSelector,
   createTagCache,
   createTieredCache,
   createToken,
@@ -62,6 +63,8 @@ import {
   detectLocaleFromRequest,
   detectRuntimeEnvironment,
   Dynamic,
+  effect,
+  effectScope,
   errorBoundary,
   ErrorBoundary,
   estimateCacheEntryBytes,
@@ -74,6 +77,7 @@ import {
   generateCspNonce,
   generateRobotsTxt,
   generateSitemapXml,
+  getCurrentScope,
   getFormPathValue,
   getLocaleDirection,
   h,
@@ -82,10 +86,14 @@ import {
   hydrateView,
   inferAssetMimeType,
   injectLiveReloadHtml,
+  isProxy,
   isReactive,
+  isReadonly,
   isRtlLocale,
+  isShallow,
   lazyComponent,
   localizePath,
+  markRaw,
   memoComponent,
   mergePageMetadata,
   minifyCss,
@@ -97,6 +105,7 @@ import {
   onErrorCaptured,
   onMount,
   onReactiveTrace,
+  onScopeDispose,
   orderStyleLayers,
   parseAcceptLanguageHeader,
   parseFormPath,
@@ -106,6 +115,7 @@ import {
   Portal,
   provideContext,
   reactive,
+  readonly,
   renderAssetPreloadTags,
   renderSeoHeadTags,
   renderValdevraPage,
@@ -119,6 +129,8 @@ import {
   scopeCss,
   setFormPathValue,
   shallowEqualProps,
+  shallowReactive,
+  shallowReadonly,
   Show,
   signal,
   Slot,
@@ -126,19 +138,26 @@ import {
   Suspense,
   toRaw,
   tracingMiddleware,
+  untrack,
   useComponentContext,
   useId,
   useSlots,
   v,
   ValdevraCapabilityError,
+  ValdevraDIError,
   ValdevraSecretError,
   ValdevraSecurityError,
+  ValdevraSignalError,
   ValdevraViewError,
   validateFormFiles,
   validateOutboundUrl,
   validateUploadFile,
   VALDEVRA_SDK_VERSION,
+  VwfLifecycleError,
   watch,
+  watchEffect,
+  writableComputed,
+  type ComputedSignal,
   type DomDocumentAdapter,
   type DomElementLike,
   type DomTextLike,
@@ -257,6 +276,18 @@ import {
   generateSitemapIndexXml,
   normalizeCanonicalUrl,
 } from './seo.ts';
+import {
+  buildSecurityHeaders,
+  constantTimeEqual,
+  createCsrfTokenManager,
+  createRateLimiter,
+  createRequestSigner,
+  detectMimeFromMagicBytes as detectSecurityMime,
+  safeJsonParse,
+  sanitizeObjectKeys,
+  sanitizeUrl,
+  validateOutboundUrlAsync,
+} from './security.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -4923,6 +4954,783 @@ test('@valdevra/core Phase 40C: SEO & A11y Hardening — quote/comment-safe DOM 
   assert.ok(seoCodes.has('SEO_DUPLICATE_DESCRIPTION'));
   assert.ok(seoCodes.has('SEO_NOINDEX_DIRECTIVE'));
 });
+
+test('Phase 41: Security Infrastructure Hardening (HTML/URL Allowlist, DNS-Rebinding SSRF, Prototype Guards, CSRF, HMAC & Headers)', async () => {
+  // 1. Constant-time comparison
+  assert.equal(constantTimeEqual('abc123', 'abc123'), true);
+  assert.equal(constantTimeEqual('abc123', 'abc124'), false);
+  assert.equal(constantTimeEqual('short', 'much-longer-string'), false);
+  assert.equal(constantTimeEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 2, 3])), true);
+
+  // 2. Entity/control-obfuscated URLs & quote/comment-safe allowlist HTML sanitization
+  assert.equal(sanitizeUrl('javascript&#58;alert(1)'), '#blocked');
+  assert.equal(sanitizeUrl('jav&#x09;ascript:alert(1)'), '#blocked');
+  assert.equal(sanitizeUrl('vbscript:msgbox(1)'), '#blocked');
+  assert.equal(sanitizeUrl('https://evil.test\\path'), '#blocked');
+  assert.equal(sanitizeUrl('//evil.test/steal'), '#blocked');
+  assert.equal(sanitizeUrl('//cdn.valdevra.dev/app.js', { allowProtocolRelative: true }), '//cdn.valdevra.dev/app.js');
+  assert.equal(sanitizeUrl('https://valdevra.dev/docs?q=1'), 'https://valdevra.dev/docs?q=1');
+  assert.equal(sanitizeUrl('/dashboard#overview'), '/dashboard#overview');
+
+  const mXssSample = [
+    '<p title="1 > 0" onclick="alert(1)">Hello <strong>World</strong></p>',
+    '<ScRiPt>evil()</ScRiPt>',
+    '<scr<script>ipt>mXssMarker()</script>',
+    '<svg><onload=alert(1)><circle /></svg>',
+    '<style>body{background:url(javascript:alert(1))}</style>',
+    '<textarea><script>bad()</script></textarea>',
+    '<a href="jav&#x09;ascript&#58;alert(1)" target="_blank">BadLink</a>',
+    '<a href="https://docs.valdevra.dev" target="_blank">SafeDocs</a>',
+    '<img src="https://cdn.valdevra.dev/a.png" srcset="javascript:alert(1) 1x, https://cdn.valdevra.dev/a@2x.png 2x" onerror="x()">',
+    '<!-- hidden comment -->',
+  ].join('');
+  const cleanHtml = sanitizeHtmlSubset(mXssSample);
+  assert.ok(cleanHtml.includes('<p title="1 &gt; 0">Hello <strong>World</strong></p>'));
+  assert.ok(!cleanHtml.includes('<script'));
+  assert.ok(!cleanHtml.toLowerCase().includes('<scr'));
+  assert.ok(!cleanHtml.includes('evil()'));
+  assert.ok(!cleanHtml.includes('<svg'));
+  assert.ok(!cleanHtml.includes('background:url'));
+  assert.ok(!cleanHtml.includes('<textarea'));
+  assert.ok(!cleanHtml.includes('onclick='));
+  assert.ok(!cleanHtml.includes('onerror='));
+  assert.ok(!cleanHtml.includes('hidden comment'));
+  assert.ok(cleanHtml.includes('href="#blocked"'));
+  assert.ok(cleanHtml.includes('<a href="https://docs.valdevra.dev/" target="_blank" rel="noopener noreferrer">SafeDocs</a>'));
+  assert.ok(!cleanHtml.includes('javascript:'));
+  assert.ok(cleanHtml.includes('srcset="https://cdn.valdevra.dev/a@2x.png 2x"'));
+
+  const withComments = sanitizeHtmlSubset('<p>Hi</p><!-- keep --!> me -->', { preserveComments: true });
+  assert.ok(withComments.includes('<p>Hi</p>'));
+  assert.ok(!withComments.includes('--!>'));
+
+  // 3. BOM-prefixed MIME detection & path traversal control char defense
+  const bomSvg = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')]);
+  assert.equal(detectSecurityMime(bomSvg), 'image/svg+xml');
+  assert.throws(() => resolveSafePath('/uploads', 'ok\x07bad.txt'), { code: 'PATH_NULL_BYTE' });
+
+  // 4. Extended IPv6/CGNAT SSRF, DNS-rebinding gate & cross-origin redirect credential stripping
+  for (const ssrfTarget of [
+    'https://[fd00:ec2::254]/latest/meta-data/',
+    'https://[fe80::1%25eth0]/admin',
+    'https://[64:ff9b::127.0.0.1]/metrics',
+    'https://[2002:7f00:0001::1]/internal',
+    'https://100.100.100.200/latest/meta-data',
+    'https://127.1/admin',
+    'https://metadata.goog/computeMetadata/v1/',
+    'https://api.example.com\\@127.0.0.1/',
+  ]) {
+    const blocked = validateOutboundUrl(ssrfTarget);
+    assert.equal(blocked.ok, false, `Expected SSRF block for ${ssrfTarget}`);
+  }
+
+  const rebindBlocked = await validateOutboundUrlAsync('https://rebind.valdevra.test/hook', {
+    resolveDns: async () => ['169.254.169.254'],
+  });
+  assert.equal(rebindBlocked.ok, false);
+  assert.equal(rebindBlocked.code, 'PRIVATE_NETWORK_BLOCKED');
+
+  const rebindEmpty = await validateOutboundUrlAsync('https://missing.valdevra.test/hook', {
+    resolveDns: async () => [],
+  });
+  assert.equal(rebindEmpty.ok, false);
+
+  const observedRedirectHeaders: Array<{ url: string; auth: string | null; cookie: string | null }> = [];
+  const redirectSafeFetch = createSafeFetch({
+    resolveDns: async () => ['93.184.216.34'],
+    fetchImpl: async (input, init) => {
+      const h = new Headers(init?.headers);
+      observedRedirectHeaders.push({
+        url: String(input),
+        auth: h.get('authorization'),
+        cookie: h.get('cookie'),
+      });
+      if (String(input).startsWith('https://origin-a.test')) {
+        return new Response(null, { status: 302, headers: { location: 'https://origin-b.test/final' } });
+      }
+      return new Response('ok', { status: 200 });
+    },
+  });
+  const redirectRes = await redirectSafeFetch('https://origin-a.test/start', {
+    headers: { authorization: 'Bearer super-secret', cookie: 'sid=abc' },
+  });
+  assert.equal(redirectRes.status, 200);
+  assert.equal(observedRedirectHeaders[0]?.auth, 'Bearer super-secret');
+  assert.equal(observedRedirectHeaders[0]?.cookie, 'sid=abc');
+  assert.equal(observedRedirectHeaders[1]?.auth, null);
+  assert.equal(observedRedirectHeaders[1]?.cookie, null);
+
+  // 5. Prototype-pollution-safe JSON parse & object sanitization
+  const maliciousJson = '{"user":{"name":"Ada"},"__proto__":{"polluted":true},"constructor":{"x":1},"prototype":{"y":2}}';
+  const cleanPayload = safeJsonParse<{ user: { name: string } }>(maliciousJson);
+  assert.equal(cleanPayload.user.name, 'Ada');
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanPayload, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanPayload, 'constructor'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.deepEqual(sanitizeObjectKeys({ keep: 1, __proto__: { bad: 2 }, stripMe: 3 } as Record<string, unknown>, { stripKeys: ['stripMe'] }), { keep: 1 });
+  assert.throws(() => safeJsonParse('{"a":{"b":{"c":1}}}', { maxDepth: 2 }), { code: 'MAX_DEPTH_EXCEEDED' });
+  assert.throws(() => safeJsonParse('{"a":"longpayload"}', { maxBytes: 8 }), { code: 'JSON_PAYLOAD_TOO_LARGE' });
+
+  // 6. Web Crypto double-submit CSRF & HMAC request/webhook signer
+  const csrf = createCsrfTokenManager({ secret: 'phase41-csrf-secret-key-min-32chars', ttlMs: 10_000 });
+  const issuedCsrf = await csrf.issueToken('u_41', 1_000);
+  assert.equal((await csrf.verifyToken(issuedCsrf.token, issuedCsrf.token, 5_000)).valid, true);
+  assert.equal((await csrf.verifyToken(issuedCsrf.token, 'wrong', 5_000)).valid, false);
+  assert.equal((await csrf.verifyToken(issuedCsrf.token, `${issuedCsrf.token}tamper`, 5_000)).valid, false);
+  assert.equal((await csrf.verifyToken(issuedCsrf.token, issuedCsrf.token, 20_000)).valid, false);
+  const csrfCookie = csrf.issueCookieHeader(issuedCsrf.token, { sameSite: 'Strict' });
+  assert.ok(csrfCookie.includes('vwf_csrf=') && csrfCookie.includes('SameSite=Strict') && csrfCookie.includes('Secure'));
+
+  const signer = createRequestSigner({ secret: 'webhook-signing-secret-phase41', toleranceMs: 60_000 });
+  const signed = await signer.sign('{"event":"deploy.done"}', 100_000);
+  assert.equal((await signer.verify({ payload: '{"event":"deploy.done"}', headerValue: signed.headerValue, nowMs: 120_000 })).valid, true);
+  assert.equal((await signer.verify({ payload: '{"event":"tampered"}', headerValue: signed.headerValue, nowMs: 120_000 })).valid, false);
+  assert.equal((await signer.verify({ payload: '{"event":"deploy.done"}', headerValue: signed.headerValue, nowMs: 200_000 })).valid, false);
+
+  // 7. Bounded rate limiter
+  const limiter = createRateLimiter({ windowMs: 1_000, max: 2, maxEntries: 16 });
+  assert.equal(limiter.consume('ip:1', 1, 100).allowed, true);
+  assert.equal(limiter.consume('ip:1', 1, 200).allowed, true);
+  const blockedRate = limiter.consume('ip:1', 1, 300);
+  assert.equal(blockedRate.allowed, false);
+  assert.equal(blockedRate.retryAfterMs, 800);
+  assert.equal(limiter.consume('ip:1', 1, 1_200).allowed, true);
+
+  // 8. Unified security headers builder + CRLF injection block + expanded auditSecurityConfig
+  const secHeaders = buildSecurityHeaders({
+    contentSecurityPolicy: { directives: { scriptSrc: ["'self'"] }, nonce: 'nonce41', reportOnly: true },
+    strictTransportSecurity: { maxAgeSec: 31_536_000, includeSubDomains: true, preload: true },
+    permissionsPolicy: { camera: [], geolocation: ['self'] },
+    crossOriginOpenerPolicy: 'same-origin',
+    crossOriginEmbedderPolicy: 'credentialless',
+    crossOriginResourcePolicy: 'same-origin',
+    dnsPrefetchControl: 'off',
+    originAgentCluster: true,
+    permittedCrossDomainPolicies: 'none',
+  });
+  assert.equal(secHeaders['x-content-type-options'], 'nosniff');
+  assert.equal(secHeaders['x-frame-options'], 'DENY');
+  assert.ok(secHeaders['content-security-policy-report-only']?.includes("'nonce-nonce41'"));
+  assert.equal(secHeaders['strict-transport-security'], 'max-age=31536000; includeSubDomains; preload');
+  assert.equal(secHeaders['permissions-policy'], 'camera=(), geolocation=(self)');
+  assert.equal(secHeaders['cross-origin-opener-policy'], 'same-origin');
+  assert.equal(secHeaders['cross-origin-embedder-policy'], 'credentialless');
+  assert.equal(secHeaders['cross-origin-resource-policy'], 'same-origin');
+  assert.equal(secHeaders['origin-agent-cluster'], '?1');
+  assert.throws(() => buildSecurityHeaders({ referrerPolicy: 'no-referrer\r\nx-injected: 1' }), { code: 'HEADER_INJECTION' });
+
+  const expandedAudit = auditSecurityConfig({
+    corsOrigin: ['https://valdevra.dev'],
+    sessionSecret: 'super-strong-session-secret-32chars!!',
+    jwtSecret: 'super-strong-jwt-secret-key-32chars!!',
+    cookieSecure: true,
+    cookieHttpOnly: true,
+    cookieSameSite: 'Lax',
+    csrfEnabled: true,
+    rateLimitEnabled: true,
+    cspEnabled: true,
+    cspDirectives: { scriptSrc: ["'self'", "'unsafe-eval'", "'unsafe-inline'"] },
+    exposeStackTraces: false,
+    httpsEnforced: true,
+    hstsMaxAge: 3600,
+    hidePoweredBy: false,
+    coop: false,
+    corp: false,
+    webhookSignatureRequired: false,
+  });
+  const secCodes = new Set(expandedAudit.issues.map((i) => i.code));
+  for (const code of [
+    'SEC_CSP_UNSAFE_EVAL',
+    'SEC_CSP_WEAK_SCRIPT_SRC',
+    'SEC_HSTS_SHORT_MAX_AGE',
+    'SEC_POWERED_BY_EXPOSED',
+    'SEC_COOP_DISABLED',
+    'SEC_CORP_DISABLED',
+    'SEC_WEBHOOK_UNSIGNED',
+  ]) {
+    assert.ok(secCodes.has(code), `Expected expanded security code ${code}`);
+  }
+});
+
+test('Phase 42: Reactive Signals Push-Pull Zero-Glitch DAG, EffectScope, createSelector, Collections & Watchers', async () => {
+  // 1. Zero-glitch Diamond DAG (A -> B & C -> D -> effect) & per-listener batched subscribe coalescing
+  const a = signal(1, { name: 'dag.a' });
+  const b = computed(() => a.get() * 2, { name: 'dag.b' });
+  const c = computed(() => a.get() + 10, { name: 'dag.c' });
+  let dComputes = 0;
+  const d = computed(
+    () => {
+      dComputes += 1;
+      return b.get() + c.get();
+    },
+    { name: 'dag.d' }
+  );
+  const observedD: number[] = [];
+  const stopDagEffect = effect(() => {
+    observedD.push(d.get());
+  });
+  const subValues: number[] = [];
+  const unsubA = a.subscribe((vNext) => subValues.push(vNext));
+
+  assert.deepEqual(observedD, [13]);
+  assert.equal(dComputes, 1);
+
+  a.set(5); // Must run d ONCE and effect ONCE with final coherent value 25 (no 21 or 17 intermediate glitch)
+  assert.deepEqual(observedD, [13, 25]);
+  assert.equal(dComputes, 2);
+
+  batch(() => {
+    a.set(6);
+    a.set(10);
+  });
+  assert.deepEqual(observedD, [13, 25, 40]);
+  assert.deepEqual(subValues, [1, 5, 10]);
+  unsubA();
+  stopDagEffect();
+  a.dispose();
+  b.dispose();
+  c.dispose();
+  d.dispose();
+
+  // 2. Early cutoff memoization & dynamic conditional branch tracking
+  const toggle = signal(true);
+  const hotBranch = signal('hot-1');
+  const coldBranch = signal('cold-1');
+  let dynEffectRuns = 0;
+  let lastBranchVal = '';
+  const stopDyn = effect(() => {
+    dynEffectRuns += 1;
+    lastBranchVal = toggle.get() ? hotBranch.get() : coldBranch.get();
+  });
+  assert.equal(lastBranchVal, 'hot-1');
+  coldBranch.set('cold-2'); // coldBranch not currently tracked -> must NOT re-run effect!
+  assert.equal(dynEffectRuns, 1);
+  toggle.set(false);
+  assert.equal(lastBranchVal, 'cold-2');
+  assert.equal(dynEffectRuns, 2);
+  hotBranch.set('hot-2'); // hotBranch now unsubscribed -> must NOT re-run effect!
+  assert.equal(dynEffectRuns, 2);
+  stopDyn();
+
+  const numSig = signal(1);
+  const isPositive = computed(() => numSig.get() > 0);
+  const labelFromSign = computed(() => (isPositive.get() ? 'pos' : 'neg'));
+  let cutoffEffectRuns = 0;
+  const stopCutoff = effect(() => {
+    cutoffEffectRuns += 1;
+    void labelFromSign.get();
+  });
+  assert.equal(cutoffEffectRuns, 1);
+  numSig.set(2);
+  numSig.set(99);
+  // isPositive remains true across 1 -> 2 -> 99, so labelFromSign & effect are skipped completely!
+  assert.equal(cutoffEffectRuns, 1);
+  numSig.set(-1);
+  assert.equal(cutoffEffectRuns, 2);
+  stopCutoff();
+
+  // 3. Lazy computed, writableComputed, circular computed & infinite effect loop guard
+  let lazyRuns = 0;
+  const baseCount = signal(3);
+  const lazyQuad = computed(
+    () => {
+      lazyRuns += 1;
+      return baseCount.get() * 4;
+    },
+    { lazy: true }
+  );
+  assert.equal(lazyRuns, 0);
+  assert.equal(lazyQuad.get(), 12);
+  assert.equal(lazyRuns, 1);
+
+  const rwPercent = writableComputed({
+    get: () => baseCount.get() * 10,
+    set: (pct) => baseCount.set(Math.floor(pct / 10)),
+  });
+  rwPercent.set(70);
+  assert.equal(baseCount.get(), 7);
+  assert.equal(rwPercent.get(), 70);
+
+  let selfRef!: ComputedSignal<number>;
+  selfRef = computed(() => selfRef.get() + 1, { lazy: true });
+  assert.throws(() => selfRef.get(), (err) => err instanceof ValdevraSignalError && err.code === 'CIRCULAR_DEPENDENCY');
+
+  const ping = signal(0);
+  const pong = signal(0);
+  const loopScope = effectScope();
+  assert.throws(
+    () => {
+      loopScope.run(() => {
+        effect(() => {
+          pong.set(ping.get() + 1);
+        });
+        effect(() => {
+          ping.set(pong.get() + 1);
+        });
+      });
+    },
+    (err) => err instanceof ValdevraSignalError && err.code === 'INFINITE_EFFECT_LOOP'
+  );
+  loopScope.stop();
+
+  // 4. effectScope (nested, detached, LIFO cleanups, pause/resume) & createSelector O(1)
+  const parentScope = effectScope();
+  const childScope = effectScope(); // detached or nested? Created outside right now; let's nest inside parentScope
+  void childScope.stop();
+  const cleanupOrder: string[] = [];
+  const scopedCount = signal(1);
+  let scopedObserved = 0;
+  let nestedChildScope!: ReturnType<typeof effectScope>;
+  let detachedScope!: ReturnType<typeof effectScope>;
+
+  parentScope.run(() => {
+    assert.equal(getCurrentScope(), parentScope);
+    onScopeDispose(() => cleanupOrder.push('parent-1'));
+    nestedChildScope = effectScope();
+    nestedChildScope.run(() => {
+      onScopeDispose(() => cleanupOrder.push('child-1'));
+      effect(() => {
+        scopedObserved = scopedCount.get() * 10;
+      });
+    });
+    detachedScope = effectScope(true);
+    detachedScope.run(() => {
+      onScopeDispose(() => cleanupOrder.push('detached-1'));
+    });
+    onScopeDispose(() => cleanupOrder.push('parent-2'));
+  });
+
+  assert.equal(scopedObserved, 10);
+  parentScope.pause();
+  assert.equal(parentScope.paused, true);
+  assert.equal(nestedChildScope.paused, true);
+  scopedCount.set(4);
+  assert.equal(scopedObserved, 10); // paused: deferred
+  parentScope.resume();
+  assert.equal(scopedObserved, 40); // resumed: flushed
+
+  parentScope.stop();
+  assert.equal(parentScope.active, false);
+  assert.equal(nestedChildScope.active, false);
+  assert.equal(detachedScope.active, true); // detached survives parent stop
+  scopedCount.set(9);
+  assert.equal(scopedObserved, 40); // stopped
+  // Children tear down first, followed by parent cleanups in strict LIFO order
+  assert.deepEqual(cleanupOrder, ['child-1', 'parent-2', 'parent-1']);
+  detachedScope.stop();
+  assert.deepEqual(cleanupOrder, ['child-1', 'parent-2', 'parent-1', 'detached-1']);
+
+  const selectedId = signal(1);
+  const isRowSelected = createSelector(() => selectedId.get());
+  const rowChecks = [0, 0, 0, 0];
+  const selScope = effectScope();
+  selScope.run(() => {
+    for (let id = 0; id < 4; id++) {
+      effect(() => {
+        rowChecks[id] += 1;
+        void isRowSelected(id);
+      });
+    }
+  });
+  assert.deepEqual(rowChecks, [1, 1, 1, 1]);
+  selectedId.set(3); // ONLY row 1 (deselected) and row 3 (selected) should re-run!
+  assert.deepEqual(rowChecks, [1, 2, 1, 2]);
+  selScope.stop();
+
+  // 5. Reactive Map, Set, Array batched mutators + toRaw identity, shallowReactive, readonly, shallowReadonly, markRaw
+  const rMap = reactive(new Map<string, { score: number }>([['alpha', { score: 10 }], ['beta', { score: 20 }]]));
+  let alphaRuns = 0;
+  let alphaScore = 0;
+  let mapSizeRuns = 0;
+  const stopMapEff = effect(() => {
+    alphaRuns += 1;
+    alphaScore = rMap.get('alpha')?.score ?? 0;
+  });
+  const stopMapSize = effect(() => {
+    mapSizeRuns += 1;
+    void rMap.size;
+  });
+  rMap.set('beta', { score: 25 }); // Same size & different key: must NOT re-run alphaRuns or mapSizeRuns!
+  assert.equal(alphaRuns, 1);
+  assert.equal(mapSizeRuns, 1);
+  rMap.get('alpha')!.score = 42;
+  assert.equal(alphaScore, 42);
+  assert.equal(alphaRuns, 2);
+  rMap.set('gamma', { score: 30 });
+  assert.equal(mapSizeRuns, 2);
+  stopMapEff();
+  stopMapSize();
+
+  const rSet = reactive(new Set<string>(['init']));
+  let hasProdRuns = 0;
+  let hasProdVal = false;
+  const stopSetEff = effect(() => {
+    hasProdRuns += 1;
+    hasProdVal = rSet.has('prod');
+  });
+  rSet.add('dev'); // unrelated item -> has('prod') effect should NOT re-run
+  assert.equal(hasProdRuns, 1);
+  rSet.add('prod');
+  assert.equal(hasProdRuns, 2);
+  assert.equal(hasProdVal, true);
+  stopSetEff();
+
+  const rawItem = { id: 'x' };
+  const rArr = reactive([rawItem]);
+  let arrPushRuns = 0;
+  const stopArrEff = effect(() => {
+    arrPushRuns += 1;
+    void rArr.length;
+  });
+  rArr.push({ id: 'y' }, { id: 'z' }); // batched -> only 1 effect re-run
+  assert.equal(arrPushRuns, 2);
+  assert.equal(rArr.includes(rawItem), true);
+  assert.equal(rArr.includes(rArr[0]), true);
+  assert.equal(rArr.indexOf(rawItem), 0);
+  stopArrEff();
+
+  const shState = shallowReactive({ top: 1, nested: { deep: 10 } });
+  assert.equal(isShallow(shState), true);
+  assert.equal(isReactive(shState.nested), false);
+  let shRuns = 0;
+  const stopShEff = effect(() => {
+    shRuns += 1;
+    void shState.top;
+    void shState.nested.deep;
+  });
+  shState.nested.deep = 20; // shallow: nested mutation is non-reactive
+  assert.equal(shRuns, 1);
+  shState.top = 2;
+  assert.equal(shRuns, 2);
+  stopShEff();
+
+  const roDeep = readonly({ cfg: { mode: 'strict' }, list: new Map([['a', 1]]) });
+  assert.equal(isReadonly(roDeep), true);
+  assert.equal(isReadonly(roDeep.cfg), true);
+  assert.equal(isProxy(roDeep), true);
+  assert.throws(() => {
+    (roDeep.cfg as { mode: string }).mode = 'loose';
+  });
+  assert.throws(() => {
+    (roDeep.list as Map<string, number>).set('a', 2);
+  }, { code: 'READONLY_MUTATION' });
+  const roShallow = shallowReadonly({ inner: { mutable: 1 } });
+  assert.equal(isReadonly(roShallow.inner), false);
+
+  const nonReactiveRaw = markRaw({ heavyBuffer: new Uint8Array([1, 2, 3]) });
+  const holder = reactive({ raw: nonReactiveRaw });
+  assert.equal(isReactive(holder.raw), false);
+  assert.equal(holder.raw, nonReactiveRaw);
+
+  // 6. Multi-source, deep (with cyclic safety), once, flush: 'microtask' watch() & watchEffect()
+  const wA = signal(1);
+  const wB = signal('a');
+  const multiLog: string[] = [];
+  const stopMulti = watch([wA, wB], ([na, nb], prevTuple) => {
+    multiLog.push(`${prevTuple?.[0] ?? 0}:${prevTuple?.[1] ?? 'init'}->${na}:${nb}`);
+  });
+  wA.set(2);
+  wB.set('b');
+  assert.deepEqual(multiLog, ['1:a->2:a', '2:a->2:b']);
+  stopMulti();
+
+  const cyclicObj: { count: number; self?: unknown } = { count: 1 };
+  cyclicObj.self = cyclicObj;
+  const rDeep = reactive(cyclicObj);
+  let deepHits = 0;
+  const stopDeepWatch = watch(
+    rDeep,
+    () => {
+      deepHits += 1;
+    },
+    { once: true, flush: 'microtask' }
+  );
+  rDeep.count = 2;
+  rDeep.count = 3; // Coalesced in microtask & triggered once with { once: true }
+  assert.equal(deepHits, 0);
+  await nextTick();
+  assert.equal(deepHits, 1);
+  rDeep.count = 4; // once: true disposed after firing once
+  await nextTick();
+  assert.equal(deepHits, 1);
+  stopDeepWatch();
+
+  const weSrc = signal(10);
+  const weLog: number[] = [];
+  const weCleanups: number[] = [];
+  const stopWe = watchEffect(
+    (onCleanupCb) => {
+      const snap = weSrc.get();
+      weLog.push(snap);
+      onCleanupCb(() => weCleanups.push(snap));
+    },
+    { flush: 'microtask' }
+  );
+  assert.deepEqual(weLog, [10]); // initial sync collection
+  weSrc.set(20);
+  weSrc.set(30);
+  assert.deepEqual(weLog, [10]); // deferred until microtask
+  await nextTick();
+  assert.deepEqual(weLog, [10, 30]);
+  assert.deepEqual(weCleanups, [10]);
+  stopWe();
+  assert.deepEqual(weCleanups, [10, 30]);
+});
+
+test('@valdevra/core Phase 43 DI: captive dependency guard, child containers, multi-binding, async factories, tags & transient disposal', async () => {
+  // 1. Conflict policies ('throw' | 'keep' | 'replace') + error codes
+  const CfgTok = createToken<string>('Cfg');
+  const dupDi = createContainer().registerValue(CfgTok, 'v1', { tags: ['config', 'boot'] });
+  assert.throws(
+    () => dupDi.registerValue(CfgTok, 'v2', { ifRegistered: 'throw' }),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'DUPLICATE_SERVICE'
+  );
+  dupDi.registerValue(CfgTok, 'v2', { ifRegistered: 'keep' });
+  assert.equal(dupDi.resolve(CfgTok), 'v1');
+  assert.equal(dupDi.hasTag('boot'), true);
+  assert.equal(dupDi.findByTag('config').length, 1);
+
+  // 2. Captive dependency detection (singleton -> scoped / transient)
+  const ScopedCtxTok = createToken<{ reqId: string }>('ReqCtx');
+  const TransientTok = createToken<{ tick: number }>('TransientTick');
+  const LeakySingleton = createToken('Leaky');
+  const strictDi = createContainer({ strict: true })
+    .register(ScopedCtxTok, () => ({ reqId: 'r1' }), { lifetime: 'scoped' })
+    .register(TransientTok, () => ({ tick: 1 }), { lifetime: 'transient' })
+    .register(LeakySingleton, () => ({}), {
+      lifetime: 'singleton',
+      dependencies: [ScopedCtxTok],
+    });
+  assert.equal(strictDi.detectCaptiveDependencies().length, 1);
+  assert.throws(
+    () => strictDi.validateGraph(),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CAPTIVE_DEPENDENCY'
+  );
+
+  // 3. Hierarchical child containers & isolated overrides + disposal
+  const ParentOnlyTok = createToken<string>('ParentSvc');
+  let parentDisposed = false;
+  let childDisposed = false;
+  const root = createContainer()
+    .registerValue(CfgTok, 'root-cfg')
+    .register(ParentOnlyTok, () => 'parent-inst')
+    .register(
+      createToken('DisposableRoot'),
+      () => ({
+        dispose: () => {
+          parentDisposed = true;
+        },
+      }),
+      { lifetime: 'singleton' }
+    );
+  const child = root.createChildContainer();
+  const ChildOnlyTok = createToken<{ dispose: () => void }>('ChildSvc');
+  child
+    .registerValue(CfgTok, 'child-cfg')
+    .register(
+      ChildOnlyTok,
+      () => ({
+        dispose: () => {
+          childDisposed = true;
+        },
+      }),
+      { lifetime: 'singleton' }
+    );
+  assert.equal(child.resolve(CfgTok), 'child-cfg');
+  assert.equal(root.resolve(CfgTok), 'root-cfg');
+  assert.equal(child.resolve(ParentOnlyTok), 'parent-inst');
+  child.resolve(ChildOnlyTok);
+  await child.dispose();
+  assert.equal(childDisposed, true);
+  assert.equal(parentDisposed, false);
+  assert.throws(
+    () => child.resolve(CfgTok),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CONTAINER_DISPOSED'
+  );
+
+  // 4. Multi-binding & async singleton coalescing + sync guard
+  const HookTok = createToken<string>('Hook');
+  const AsyncDbTok = createToken<{ connected: boolean }>('AsyncDb');
+  let asyncFactoryRuns = 0;
+  const appDi = createContainer()
+    .register(HookTok, () => 'first', { multi: true, tags: ['hook'] })
+    .register(HookTok, () => 'second', { multi: true, tags: ['hook'] })
+    .registerAsync(AsyncDbTok, async () => {
+      asyncFactoryRuns += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return { connected: true };
+    });
+  assert.deepEqual(appDi.resolveAll(HookTok), ['first', 'second']);
+  assert.throws(
+    () => appDi.resolve(AsyncDbTok),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'ASYNC_RESOLUTION_REQUIRED'
+  );
+  const [db1, db2] = await Promise.all([
+    appDi.resolveAsync(AsyncDbTok),
+    appDi.resolveAsync(AsyncDbTok),
+  ]);
+  assert.equal(db1 === db2, true);
+  assert.equal(asyncFactoryRuns, 1);
+
+  // 5. Transient disposable tracking & post-dispose scope safety
+  let transientDisposedCount = 0;
+  const TempResTok = createToken<{ dispose: () => void }>('TempRes');
+  appDi.register(
+    TempResTok,
+    () => ({
+      dispose: () => {
+        transientDisposedCount += 1;
+      },
+    }),
+    { lifetime: 'transient' }
+  );
+  const scope = appDi.createScope();
+  scope.resolve(TempResTok);
+  scope.resolve(TempResTok);
+  assert.equal(transientDisposedCount, 0);
+  await scope.dispose();
+  assert.equal(transientDisposedCount, 2);
+  assert.equal(scope.isDisposed(), true);
+  assert.throws(
+    () => scope.resolve(TempResTok),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CONTAINER_DISPOSED'
+  );
+  await appDi.dispose();
+  assert.equal(appDi.isDisposed(), true);
+});
+
+test('@valdevra/core Phase 43 Governance & Runtime: HMAC audit log anchors, deep secret redaction, rate-limited capabilities & parallel health timeouts', async () => {
+  // 1. Audit log ring-buffer eviction anchor & Web Crypto HMAC-SHA256 verification
+  const audit = createAuditLog({ maxEvents: 10, signingSecret: 'phase43-hmac-key' });
+  for (let i = 0; i < 14; i++) {
+    await audit.recordAsync({
+      category: 'auth',
+      action: `login:${i}`,
+      outcome: 'allowed',
+      actorId: `u_${i}`,
+    });
+  }
+  assert.equal(audit.count(), 10);
+  const status = audit.getChainStatus();
+  assert.equal(status.prunedCount, 4);
+  assert.equal(status.totalRecorded, 14);
+  assert.ok(status.anchorHash && status.anchorHash !== '0000000000000000');
+  assert.equal(audit.verifyIntegrity().valid, true);
+  const cryptoOk = await audit.verifyCryptographicIntegrity();
+  assert.equal(cryptoOk.valid, true);
+  assert.equal(cryptoOk.signedCount, 10);
+  assert.equal(cryptoOk.prunedCount, 4);
+  const ndjsonLines = audit.exportNdjson().trim().split('\n');
+  assert.equal(ndjsonLines.length, 10);
+  const wrongSecret = await audit.verifyCryptographicIntegrity({ signingSecret: 'wrong-key' });
+  assert.equal(wrongSecret.valid, false);
+  assert.equal(wrongSecret.reason, 'invalid_hmac');
+
+  // 2. Deep circular-safe redactObject, patterns & secret rotation
+  const memProvider = createMemorySecretProvider({ DB_PASS: 'ultra-secret-pw' });
+  const secrets = createSecretManager({
+    providers: [memProvider],
+    auditLog: audit,
+    redactPatterns: [/sk_live_[a-zA-Z0-9]+/],
+  });
+  await secrets.requireSecret('DB_PASS', { actorId: 'svc' });
+  const cyclicPayload: Record<string, unknown> = {
+    msg: 'Failed with ultra-secret-pw and sk_live_abc123XYZ',
+    nested: { apiKey: 'raw-key-value', err: new Error('leak ultra-secret-pw') },
+  };
+  cyclicPayload.self = cyclicPayload;
+  const redacted = secrets.redactObject(cyclicPayload) as Record<string, unknown>;
+  assert.equal(redacted.msg, 'Failed with [REDACTED] and [REDACTED]');
+  assert.equal((redacted.nested as { apiKey: string }).apiKey, '[REDACTED]');
+  assert.equal((redacted.nested as { err: Error }).err.message, 'leak [REDACTED]');
+  assert.equal(redacted.self, redacted);
+
+  const rotated = await secrets.rotateSecret('DB_PASS', 'rotated-pw-999', { actorId: 'admin' });
+  assert.equal(rotated.reveal(), 'rotated-pw-999');
+  assert.equal((await secrets.requireSecret('DB_PASS')).reveal(), 'rotated-pw-999');
+
+  // 3. Capability rate limiting, dry-run validateInput, hooks & metrics
+  const hookEvents: string[] = [];
+  const caps = createCapabilityRegistry({
+    auditLog: audit,
+    hooks: {
+      beforeInvoke: ({ capabilityId }) => {
+        hookEvents.push(`before:${capabilityId}`);
+      },
+      afterInvoke: ({ capabilityId }) => {
+        hookEvents.push(`after:${capabilityId}`);
+      },
+    },
+  });
+  caps.register(
+    defineCapability({
+      id: 'ai:summarize',
+      inputSchema: v.object({ text: v.string().min(3) }),
+      rateLimit: { maxCalls: 2, windowMs: 60_000 },
+      execute: ({ text }) => ({ len: text.length }),
+    })
+  );
+  const dryBad = await caps.validateInput('ai:summarize', { text: 'no' });
+  assert.equal(dryBad.valid, false);
+  await caps.invoke('ai:summarize', { text: 'hello' }, { actorId: 'u1' });
+  await caps.invoke('ai:summarize', { text: 'world' }, { actorId: 'u1' });
+  await assert.rejects(
+    () => caps.invoke('ai:summarize', { text: 'third' }, { actorId: 'u1' }),
+    (err: unknown) => err instanceof ValdevraCapabilityError && err.code === 'RATE_LIMIT_EXCEEDED'
+  );
+  assert.equal(caps.getMetrics().totalInvocations, 2);
+  assert.deepEqual(hookEvents, [
+    'before:ai:summarize',
+    'after:ai:summarize',
+    'before:ai:summarize',
+    'after:ai:summarize',
+  ]);
+
+  // 4. Runtime strictDi captive dep guard, schema extension points, timeout health checks, scope tracking & restart
+  const MenuItemExt = defineExtensionPoint<{ label: string; order: number }>('menu:items', {
+    description: 'Schema-validated navigation items',
+    schema: v.object({ label: v.string().min(2), order: v.number().int() }),
+  });
+  const app = createValdevraApp({
+    config: { appName: 'phase43-kernel' },
+    strictDi: true,
+    healthCheckTimeoutMs: 40,
+  });
+  app.registerExtensionPoint(MenuItemExt);
+  app.contributeExtension(MenuItemExt, { label: 'Home', order: 1 });
+  assert.throws(
+    () => app.contributeExtension(MenuItemExt, { label: '', order: 2 }),
+    (err: unknown) =>
+      err instanceof VwfLifecycleError && err.code === 'INVALID_EXTENSION_CONTRIBUTION'
+  );
+
+  app.registerHealthCheck('fast', () => true);
+  app.registerHealthCheck('slow', async () => {
+    await new Promise((r) => setTimeout(r, 200));
+    return true;
+  }, { critical: false, timeoutMs: 25 });
+
+  await app.start();
+  const health = await app.checkHealth();
+  assert.equal(health.status, 'degraded');
+  assert.equal(health.checks.fast.ok, true);
+  assert.equal(health.checks.slow.ok, false);
+  assert.equal(health.checks.slow.timedOut, true);
+
+  const danglingScope = app.createRequestScope({ requestId: 'req_dangling' });
+  assert.equal(app.getActiveRequestCount(), 1);
+  await app.stop();
+  assert.equal(app.getActiveRequestCount(), 0);
+  assert.equal(danglingScope.container.isDisposed(), true);
+
+  // Restartability check
+  await app.start();
+  assert.equal(app.getPhase(), 'ready');
+  await app.stop();
+});
+
+
+
 
 
 

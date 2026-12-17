@@ -1,4 +1,11 @@
-import { createContainer, type InjectionToken, type ServiceScope } from './di.ts';
+import {
+  createContainer,
+  type CaptiveDependencyIssue,
+  type InjectionToken,
+  type ServiceContainer,
+  type ServiceScope,
+  type ValidateGraphOptions,
+} from './di.ts';
 import { createEventBus } from './jobs.ts';
 import { createLogger, type LogLevel } from './env.ts';
 import { createPipeline, type NamedMiddleware } from './middleware.ts';
@@ -79,17 +86,26 @@ export type VwfHookName =
 export interface VwfExtensionPoint<TContribution = unknown> {
   readonly id: string;
   readonly description?: string;
+  readonly schema?: Schema<TContribution>;
   readonly _type?: TContribution;
 }
 
 export function defineExtensionPoint<TContribution = unknown>(
   id: string,
-  description?: string
+  descriptionOrOptions?: string | { description?: string; schema?: Schema<TContribution> }
 ): VwfExtensionPoint<TContribution> {
   if (!id.trim()) {
     throw new VwfLifecycleError('INVALID_EXTENSION_POINT', 'Extension point id must be non-empty');
   }
-  return { id: id.trim(), ...(description ? { description } : {}) };
+  const opts =
+    typeof descriptionOrOptions === 'string'
+      ? { description: descriptionOrOptions }
+      : descriptionOrOptions ?? {};
+  return {
+    id: id.trim(),
+    ...(opts.description ? { description: opts.description } : {}),
+    ...(opts.schema ? { schema: opts.schema } : {}),
+  };
 }
 
 export interface VwfDisposableResource {
@@ -109,12 +125,20 @@ export interface VwfHealthCheckResult {
   critical: boolean;
   latencyMs: number;
   detail?: string;
+  timedOut?: boolean;
 }
 
-export type VwfHealthProbeFn = () =>
+export type VwfHealthProbeFn = (
+  signal?: AbortSignal
+) =>
   | Promise<{ ok: boolean; detail?: string } | boolean>
   | { ok: boolean; detail?: string }
   | boolean;
+
+export interface VwfHealthCheckOptions {
+  timeoutMs?: number;
+  parallel?: boolean;
+}
 
 export interface VwfHealthReport {
   healthy: boolean;
@@ -194,7 +218,7 @@ export interface VwfRuntimeContext {
   readonly sdkVersion: string;
   readonly runtime: VwfRuntimeEnvironment;
   readonly config: ResolvedValdevraConfig;
-  readonly container: ReturnType<typeof createContainer>;
+  readonly container: ServiceContainer;
   readonly events: ReturnType<typeof createEventBus>;
   readonly logger: ValdevraLoggerAdapter;
   readonly cache: CacheAdapter;
@@ -211,7 +235,11 @@ export interface VwfRuntimeContext {
   ): void;
   hasCapability(id: string): boolean;
   getCapabilities(): VwfCapabilityRecord[];
-  registerHealthCheck(name: string, probe: VwfHealthProbeFn, options?: { critical?: boolean }): void;
+  registerHealthCheck(
+    name: string,
+    probe: VwfHealthProbeFn,
+    options?: { critical?: boolean; timeoutMs?: number }
+  ): void;
 }
 
 export interface VwfPluginContext extends VwfRuntimeContext {
@@ -441,13 +469,17 @@ export function createValdevraApp(options: {
   cache?: CacheAdapter;
   allowedPluginPermissions?: string[];
   sdkVersion?: string;
+  strictDi?: boolean;
+  healthCheckTimeoutMs?: number;
 } = {}) {
   const sdkVersion = options.sdkVersion ?? VALDEVRA_SDK_VERSION;
+  const strictDi = options.strictDi ?? false;
+  const defaultHealthTimeoutMs = Math.max(10, options.healthCheckTimeoutMs ?? 5000);
   const allowedPermissions = options.allowedPluginPermissions
     ? new Set(options.allowedPluginPermissions)
     : null;
   const config = defineConfig(options.config);
-  const container = createContainer();
+  const container = createContainer({ checkCaptiveDependencies: strictDi });
   const events = createEventBus<Record<string, unknown>>();
   const logger: ValdevraLoggerAdapter =
     options.logger ??
@@ -465,10 +497,17 @@ export function createValdevraApp(options: {
 
   const modules = new Map<string, { def: VwfModuleDefinition; status: VwfModuleRecord['status'] }>();
   const plugins = new Map<string, RegisteredPluginEntry>();
-  const extensionPoints = new Map<string, { description?: string; items: unknown[] }>();
+  const extensionPoints = new Map<
+    string,
+    { description?: string; schema?: Schema<unknown>; items: unknown[] }
+  >();
   const capabilities = new Map<string, VwfCapabilityRecord>();
-  const healthChecks = new Map<string, { probe: VwfHealthProbeFn; critical: boolean }>();
+  const healthChecks = new Map<
+    string,
+    { probe: VwfHealthProbeFn; critical: boolean; timeoutMs?: number }
+  >();
   const resources: VwfDisposableResource[] = [];
+  const activeScopes = new Set<VwfRequestScope>();
   let orderedModules: VwfModuleDefinition[] = [];
   let orderedPlugins: RegisteredPluginEntry[] = [];
   const hookListeners = new Map<
@@ -489,12 +528,22 @@ export function createValdevraApp(options: {
 
   function registerExtensionPoint<TContribution>(
     point: string | VwfExtensionPoint<TContribution>,
-    description?: string
+    descriptionOrOptions?: string | { description?: string; schema?: Schema<TContribution> }
   ) {
     const id = resolvePointId(point);
-    const desc = typeof point === 'string' ? description : point.description ?? description;
+    const opts =
+      typeof descriptionOrOptions === 'string'
+        ? { description: descriptionOrOptions }
+        : descriptionOrOptions ?? {};
+    const desc = typeof point === 'string' ? opts.description : point.description ?? opts.description;
+    const schema = (
+      typeof point === 'string' ? opts.schema : point.schema ?? opts.schema
+    ) as Schema<unknown> | undefined;
     if (!extensionPoints.has(id)) {
-      extensionPoints.set(id, { description: desc, items: [] });
+      extensionPoints.set(id, { description: desc, ...(schema ? { schema } : {}), items: [] });
+    } else if (schema) {
+      const existing = extensionPoints.get(id)!;
+      if (!existing.schema) existing.schema = schema;
     }
     return app;
   }
@@ -504,15 +553,31 @@ export function createValdevraApp(options: {
     item: TContribution
   ) {
     const id = resolvePointId(point);
+    const pointSchema =
+      typeof point === 'string' ? undefined : (point.schema as Schema<unknown> | undefined);
     let bucket = extensionPoints.get(id);
     if (!bucket) {
       bucket = {
         description: typeof point === 'string' ? undefined : point.description,
+        ...(pointSchema ? { schema: pointSchema } : {}),
         items: [],
       };
       extensionPoints.set(id, bucket);
     }
-    bucket.items.push(item);
+    const validator = bucket.schema ?? pointSchema;
+    let finalItem: unknown = item;
+    if (validator) {
+      const parsed = validator.safeParse(item);
+      if (!parsed.success) {
+        const msg = parsed.errors.map((e) => `${e.path}: ${e.message}`).join('; ');
+        throw new VwfLifecycleError(
+          'INVALID_EXTENSION_CONTRIBUTION',
+          `Invalid contribution to extension point "${id}": ${msg}`
+        );
+      }
+      finalItem = parsed.data;
+    }
+    bucket.items.push(finalItem);
     return app;
   }
 
@@ -551,7 +616,7 @@ export function createValdevraApp(options: {
   function registerHealthCheck(
     name: string,
     probe: VwfHealthProbeFn,
-    probeOptions: { critical?: boolean } = {}
+    probeOptions: { critical?: boolean; timeoutMs?: number } = {}
   ) {
     const normalized = name.trim();
     if (!normalized) {
@@ -560,6 +625,7 @@ export function createValdevraApp(options: {
     healthChecks.set(normalized, {
       probe,
       critical: probeOptions.critical ?? true,
+      ...(probeOptions.timeoutMs !== undefined ? { timeoutMs: probeOptions.timeoutMs } : {}),
     });
     return app;
   }
@@ -568,35 +634,74 @@ export function createValdevraApp(options: {
     return healthChecks.delete(name.trim());
   }
 
-  async function checkHealth(): Promise<VwfHealthReport> {
+  async function executeSingleProbe(
+    entry: { probe: VwfHealthProbeFn; critical: boolean; timeoutMs?: number },
+    globalTimeoutMs?: number
+  ): Promise<VwfHealthCheckResult> {
+    const start = performance.now();
+    const timeoutMs = globalTimeoutMs ?? entry.timeoutMs ?? defaultHealthTimeoutMs;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+
+    try {
+      const probePromise = Promise.resolve().then(() => entry.probe(controller.signal));
+      const racePromise = new Promise<{ ok: boolean; detail?: string } | boolean>((resolve, reject) => {
+        if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+          timer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            reject(new Error(`Health check timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        }
+        probePromise.then(resolve, reject);
+      });
+
+      const raw = await racePromise;
+      const ok = typeof raw === 'boolean' ? raw : raw.ok;
+      const detail = typeof raw === 'object' && raw !== null ? raw.detail : undefined;
+      return {
+        ok,
+        critical: entry.critical,
+        latencyMs: Number((performance.now() - start).toFixed(3)),
+        ...(detail ? { detail } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        critical: entry.critical,
+        latencyMs: Number((performance.now() - start).toFixed(3)),
+        detail: err instanceof Error ? err.message : String(err),
+        ...(timedOut ? { timedOut: true } : {}),
+      };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async function checkHealth(checkOpts: VwfHealthCheckOptions = {}): Promise<VwfHealthReport> {
     const checks: Record<string, VwfHealthCheckResult> = {};
     let anyCriticalFailed = phase === 'error' || phase === 'stopped';
     let anyNonCriticalFailed = false;
+    const entries = Array.from(healthChecks.entries());
 
-    for (const [name, entry] of healthChecks.entries()) {
-      const start = performance.now();
-      try {
-        const raw = await entry.probe();
-        const ok = typeof raw === 'boolean' ? raw : raw.ok;
-        const detail = typeof raw === 'object' && raw !== null ? raw.detail : undefined;
-        checks[name] = {
-          ok,
-          critical: entry.critical,
-          latencyMs: Number((performance.now() - start).toFixed(3)),
-          ...(detail ? { detail } : {}),
-        };
-        if (!ok) {
-          if (entry.critical) anyCriticalFailed = true;
-          else anyNonCriticalFailed = true;
-        }
-      } catch (err) {
-        checks[name] = {
-          ok: false,
-          critical: entry.critical,
-          latencyMs: Number((performance.now() - start).toFixed(3)),
-          detail: err instanceof Error ? err.message : String(err),
-        };
-        if (entry.critical) anyCriticalFailed = true;
+    if (checkOpts.parallel === false) {
+      for (const [name, entry] of entries) {
+        const res = await executeSingleProbe(entry, checkOpts.timeoutMs);
+        checks[name] = res;
+      }
+    } else {
+      const resolved = await Promise.all(
+        entries.map(async ([name, entry]) => [name, await executeSingleProbe(entry, checkOpts.timeoutMs)] as const)
+      );
+      for (const [name, res] of resolved) {
+        checks[name] = res;
+      }
+    }
+
+    for (const res of Object.values(checks)) {
+      if (!res.ok) {
+        if (res.critical) anyCriticalFailed = true;
         else anyNonCriticalFailed = true;
       }
     }
@@ -652,7 +757,7 @@ export function createValdevraApp(options: {
     const state: Record<string | symbol, unknown> = { ...(meta.state ?? {}) };
     let disposed = false;
 
-    return {
+    const scope: VwfRequestScope = {
       requestId,
       ...(meta.traceId ? { traceId: meta.traceId } : {}),
       container: scopedContainer,
@@ -673,6 +778,7 @@ export function createValdevraApp(options: {
       async dispose() {
         if (disposed) return;
         disposed = true;
+        activeScopes.delete(scope);
         while (scopeResources.length > 0) {
           const res = scopeResources.pop();
           if (!res) continue;
@@ -689,6 +795,9 @@ export function createValdevraApp(options: {
         }
       },
     };
+
+    activeScopes.add(scope);
+    return scope;
   }
 
   async function runInRequestScope<T>(
@@ -771,6 +880,16 @@ export function createValdevraApp(options: {
     return app;
   }
 
+  function unregisterModule(id: string): boolean {
+    if (phase === 'ready' || phase === 'initializing' || phase === 'booted' || phase === 'shutting_down') {
+      throw new VwfLifecycleError(
+        'INVALID_PHASE',
+        `Cannot unregister module "${id}" while application is in phase "${phase}"`
+      );
+    }
+    return modules.delete(id);
+  }
+
   function registerPlugin<TOptions extends Record<string, unknown> = Record<string, unknown>>(
     plugin: VwfPluginDefinition<TOptions>,
     pluginOptions?: Partial<TOptions>
@@ -824,6 +943,16 @@ export function createValdevraApp(options: {
       status: 'registered',
     });
     return app;
+  }
+
+  function unregisterPlugin(id: string): boolean {
+    if (phase === 'ready' || phase === 'initializing' || phase === 'booted' || phase === 'shutting_down') {
+      throw new VwfLifecycleError(
+        'INVALID_PHASE',
+        `Cannot unregister plugin "${id}" while application is in phase "${phase}"`
+      );
+    }
+    return plugins.delete(id);
   }
 
   function createPluginContext(
@@ -899,11 +1028,21 @@ export function createValdevraApp(options: {
       if (entry) entry.status = 'destroyed';
     }
     try {
-      await container.dispose();
+      await container.dispose({ keepAlive: true });
     } catch {
       // Best-effort singleton disposal
     }
     await disposeAllResources();
+  }
+
+  function validateContainer(validateOpts: ValidateGraphOptions = {}): CaptiveDependencyIssue[] {
+    const issues = container.detectCaptiveDependencies();
+    if (validateOpts.checkCaptiveDependencies ?? strictDi) {
+      container.validateGraph({ checkCaptiveDependencies: true });
+    } else {
+      container.validateGraph();
+    }
+    return issues;
   }
 
   async function start(): Promise<VwfDiagnosticsReport> {
@@ -950,7 +1089,7 @@ export function createValdevraApp(options: {
           activatedPlugins.push(pluginEntry);
         }
 
-        container.validateGraph();
+        container.validateGraph({ checkCaptiveDependencies: strictDi });
 
         phase = 'booted';
         await runHook('afterInit');
@@ -996,6 +1135,15 @@ export function createValdevraApp(options: {
         phase = 'shutting_down';
         await runHook('beforeStop');
 
+        for (const scope of Array.from(activeScopes)) {
+          try {
+            await scope.dispose();
+          } catch {
+            // Best-effort cleanup of dangling scopes during shutdown
+          }
+        }
+        activeScopes.clear();
+
         const pluginList = (orderedPlugins.length > 0 ? orderedPlugins : Array.from(plugins.values()))
           .slice()
           .reverse();
@@ -1015,7 +1163,7 @@ export function createValdevraApp(options: {
           if (entry) entry.status = 'destroyed';
         }
 
-        await container.dispose();
+        await container.dispose({ keepAlive: true });
         await disposeAllResources();
 
         phase = 'stopped';
@@ -1081,7 +1229,9 @@ export function createValdevraApp(options: {
     resolve: <T>(token: InjectionToken<T>) => container.resolve(token),
     tryResolve: <T>(token: InjectionToken<T>) => container.tryResolve(token),
     registerModule,
+    unregisterModule,
     registerPlugin,
+    unregisterPlugin,
     registerExtensionPoint,
     contributeExtension,
     getExtensions,
@@ -1095,6 +1245,8 @@ export function createValdevraApp(options: {
     createRequestScope,
     runInRequestScope,
     createRequestScopeMiddleware,
+    getActiveRequestCount: () => activeScopes.size,
+    validateContainer,
     useMiddleware,
     onHook,
     start,

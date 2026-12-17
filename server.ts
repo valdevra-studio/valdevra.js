@@ -11,6 +11,7 @@ import {
   buildAssetManifest,
   buildAssetManifestAsync,
   buildCspHeader,
+  buildSecurityHeaders,
   buildHreflangAlternates,
   buildStaticSite,
   captureBenchmarkSnapshot,
@@ -23,6 +24,7 @@ import {
   createBreadcrumbJsonLd,
   createCapabilityRegistry,
   createContainer,
+  createCsrfTokenManager,
   createDataLoader,
   createDeploymentPlan,
   createEnvSecretProvider,
@@ -33,7 +35,13 @@ import {
   createJobQueue,
   createLogger,
   createMetricsRegistry,
+  createMigrationRunner,
   createOrganizationJsonLd,
+  createPasswordHasher,
+  createPipeline,
+  createRepository,
+  createRequestSigner,
+  createRouter,
   createScheduler,
   createSecretManager,
   createStyleRegistry,
@@ -85,6 +93,9 @@ import {
   rscSuspense,
   runBuiltInFrameworkTests,
   runUniversalCoreAudit,
+  safeJsonParse,
+  sanitizeHtmlSubset,
+  sanitizeUrl,
   scopeCss,
   Show,
   validateOutboundUrl,
@@ -2072,6 +2083,9 @@ async function startServer() {
       cspEnabled: v.boolean().default(true),
       exposeStackTraces: v.boolean().default(false),
       httpsEnforced: v.boolean().default(true),
+      hidePoweredBy: v.boolean().optional(),
+      coop: v.boolean().optional(),
+      corp: v.boolean().optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -2079,15 +2093,23 @@ async function startServer() {
       return;
     }
     const nonce = generateCspNonce(16);
-    const cspHeader = buildCspHeader(
-      {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        connectSrc: ["'self'", 'https://api.valdevra.dev'],
-        imgSrc: ["'self'", 'data:', 'https:'],
-      },
-      nonce
-    );
+    const directives = {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      connectSrc: ["'self'", 'https://api.valdevra.dev'],
+      imgSrc: ["'self'", 'data:', 'https:'],
+    };
+    const cspHeader = buildCspHeader(directives, nonce);
+    const securityHeadersMap = buildSecurityHeaders({
+      contentSecurityPolicy: { directives, nonce },
+      strictTransportSecurity: parsed.data.httpsEnforced
+        ? { maxAgeSec: 31_536_000, includeSubDomains: true }
+        : false,
+      crossOriginOpenerPolicy: parsed.data.coop === false ? false : 'same-origin',
+      crossOriginResourcePolicy: parsed.data.corp === false ? false : 'same-origin',
+      dnsPrefetchControl: 'off',
+      originAgentCluster: true,
+    });
     const report = auditSecurityConfig({
       corsOrigin: parsed.data.corsOrigin === '*' ? '*' : [parsed.data.corsOrigin],
       sessionSecret: parsed.data.sessionSecret,
@@ -2098,9 +2120,77 @@ async function startServer() {
       cspEnabled: parsed.data.cspEnabled,
       exposeStackTraces: parsed.data.exposeStackTraces,
       httpsEnforced: parsed.data.httpsEnforced,
+      ...(parsed.data.hidePoweredBy !== undefined ? { hidePoweredBy: parsed.data.hidePoweredBy } : {}),
+      ...(parsed.data.coop === false ? { coop: false } : {}),
+      ...(parsed.data.corp === false ? { corp: false } : {}),
     });
     res.setHeader('cache-control', 'no-store');
-    res.status(200).json({ ok: true, nonce, cspHeader, report });
+    res.status(200).json({ ok: true, nonce, cspHeader, securityHeaders: securityHeadersMap, report });
+  });
+
+  app.post('/api/valdevra/security/sanitize', (req, res) => {
+    const schema = v.object({
+      html: v.string().max(50_000).default(''),
+      url: v.string().max(2_048).default('https://valdevra.dev'),
+      json: v.string().max(50_000).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid sanitize payload', issues: parsed.errors });
+      return;
+    }
+    const sanitizedHtml = sanitizeHtmlSubset(parsed.data.html);
+    const sanitizedUrl = sanitizeUrl(parsed.data.url);
+    let sanitizedJson: unknown = null;
+    if (parsed.data.json !== undefined) {
+      try {
+        sanitizedJson = safeJsonParse(parsed.data.json, { maxDepth: 16 });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Invalid JSON',
+          code: err instanceof ValdevraSecurityError ? err.code : 'JSON_ERROR',
+        });
+        return;
+      }
+    }
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({ ok: true, sanitizedHtml, sanitizedUrl, sanitizedJson });
+  });
+
+  const workbenchCsrf = createCsrfTokenManager({ secret: 'valdevra_workbench_csrf_secret_32bytes' });
+  const workbenchWebhookSigner = createRequestSigner({ secret: 'valdevra_workbench_webhook_secret_32b', toleranceMs: 300_000 });
+
+  app.post('/api/valdevra/security/webhook-verify', async (req, res) => {
+    const schema = v.object({
+      payload: v.string().min(1).max(20_000).default('{"event":"deploy.ready","id":"rel_41"}'),
+      subject: v.string().min(1).max(120).default('studio_user'),
+      tamper: v.boolean().default(false),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid webhook-verify payload', issues: parsed.errors });
+      return;
+    }
+    const signed = await workbenchWebhookSigner.sign(parsed.data.payload);
+    const candidatePayload = parsed.data.tamper ? `${parsed.data.payload} ` : parsed.data.payload;
+    const webhookVerify = await workbenchWebhookSigner.verify({
+      payload: candidatePayload,
+      headerValue: signed.headerValue,
+    });
+    const csrfIssued = await workbenchCsrf.issueToken(parsed.data.subject);
+    const csrfVerify = await workbenchCsrf.verifyToken(
+      csrfIssued.token,
+      parsed.data.tamper ? `${csrfIssued.token}x` : csrfIssued.token
+    );
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      headerValue: signed.headerValue,
+      webhookVerify,
+      csrfTokenPreview: `${csrfIssued.token.slice(0, 24)}...`,
+      csrfVerify,
+    });
   });
 
   app.post('/api/valdevra/security/ssrf-check', (req, res) => {
