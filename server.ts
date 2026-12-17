@@ -5,8 +5,14 @@ import express from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   attachGracefulShutdown,
+  auditAccessibilityHtml,
+  auditSecurityConfig,
+  auditSeoMetadata,
+  buildAssetManifest,
+  buildCspHeader,
   buildStaticSite,
   compileAppRoutes,
+  compileCssModule,
   compileFileRoutes,
   compileValdevraProject,
   compileValdevraSource,
@@ -18,12 +24,14 @@ import {
   createEnvSecretProvider,
   createEventBus,
   createForm,
+  createI18n,
   createIsrEngine,
   createJobQueue,
   createLogger,
   createMetricsRegistry,
   createScheduler,
   createSecretManager,
+  createTagCache,
   createTenantRegistry,
   createToken,
   createTracer,
@@ -39,27 +47,40 @@ import {
   definePage,
   defineServerAction,
   defineStaticRoute,
+  detectLocaleFromRequest,
   escapeHtml,
   executeGraphql,
+  extractCriticalCss,
   For,
+  generateCspNonce,
   generateOpenApiSpec,
+  generateRobotsTxt,
+  generateSitemapXml,
   generateTypeScriptClient,
   graphqlMutation,
   graphqlQuery,
   h,
+  mergePageMetadata,
   mountEndpoints,
+  renderAssetPreloadTags,
   renderRscFlightStream,
+  renderSeoHeadTags,
   renderStreamingSsr,
   renderValdevraPage,
   renderViewToString,
+  resolveSafePath,
   resolveTenantFromRequest,
   rscElement,
   rscSuspense,
   runBuiltInFrameworkTests,
   runUniversalCoreAudit,
+  scopeCss,
   Show,
+  validateOutboundUrl,
+  validateUploadFile,
   ValdevraCapabilityError,
   ValdevraHttpError,
+  ValdevraSecurityError,
   ValdevraTenantError,
   VALDEVRA_RELEASE,
   v,
@@ -151,6 +172,10 @@ vwfApp
   .registerCapability('routing:ssg-isr', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
   .registerCapability('forms:reactive', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerCapability('compiler:pipeline', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('styles:scoped-assets', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('i18n:localization', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('seo:a11y-diagnostics', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('security:core-engine', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerHealthCheck('kernel-lifecycle', () => ({
     ok: vwfApp.getPhase() === 'ready',
     detail: `phase=${vwfApp.getPhase()}`,
@@ -1650,6 +1675,405 @@ async function startServer() {
     });
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({ ok: true, ...bundle });
+  });
+
+  // 4f. Phase 16 Scoped CSS, Assets, i18n, SEO & A11y Endpoints
+  const serverI18nCatalog = {
+    en: {
+      brand: 'Valdevra.js Pro',
+      hero: {
+        title: 'Build with {{locale}} speed',
+        subtitle: 'Edge and Node.js TypeScript runtime',
+      },
+      deployments: {
+        zero: 'No active deployments',
+        one: '1 active deployment',
+        other: '{{count}} active deployments',
+      },
+    },
+    es: {
+      brand: 'Valdevra.js Pro',
+      hero: {
+        title: 'Construye con velocidad {{locale}}',
+        subtitle: 'Entorno TypeScript para Edge y Node.js',
+      },
+      deployments: {
+        zero: 'Sin despliegues activos',
+        one: '1 despliegue activo',
+        other: '{{count}} despliegues activos',
+      },
+    },
+    ar: {
+      brand: 'Valdevra.js Pro',
+      hero: {
+        title: 'ابنِ تطبيقاتك بسرعة {{locale}}',
+        subtitle: 'بيئة تشغيل تايب سكريبت للخادم والحافة',
+      },
+      deployments: {
+        zero: 'لا توجد عمليات نشر نشطة',
+        one: 'عملية نشر واحدة نشطة',
+        two: 'عمليتا نشر نشطتان',
+        few: '{{count}} عمليات نشر نشطة',
+        many: '{{count}} عملية نشر نشطة',
+        other: '{{count}} عملية نشر نشطة',
+      },
+    },
+    ja: {
+      brand: 'Valdevra.js Pro',
+      hero: {
+        title: '{{locale}} の高速ビルド',
+        subtitle: 'Edge と Node.js 向け TypeScript ランタイム',
+      },
+      deployments: {
+        other: '{{count}} 件のアクティブなデプロイ',
+      },
+    },
+  };
+
+  app.post('/api/valdevra/styles/scope', (req, res) => {
+    const schema = v.object({
+      componentName: v.string().trim().min(1).default('WorkspaceCard'),
+      css: v.string().min(1),
+      mode: v.enum(['attribute', 'class']).default('attribute'),
+      minify: v.boolean().default(false),
+      usedSelectors: v.array(v.string()).default(['.card', '.title']),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid styles request', issues: parsed.errors });
+      return;
+    }
+    const scoped = scopeCss(parsed.data.css, parsed.data.componentName, {
+      mode: parsed.data.mode,
+      minify: parsed.data.minify,
+    });
+    const cssModule = compileCssModule(parsed.data.css, `${parsed.data.componentName}.module.css`, {
+      minify: parsed.data.minify,
+    });
+    const critical = extractCriticalCss(scoped.css, parsed.data.usedSelectors);
+    const assets = buildAssetManifest([
+      { path: `${parsed.data.componentName}.css`, content: scoped.css, preload: true, preloadAs: 'style' },
+      { path: 'fonts/plus-jakarta-sans.woff2', content: 'woff2-font-binary-seed', preload: true, preloadAs: 'font' },
+      { path: 'images/hero-blocks.webp', content: 'webp-hero-image-seed', preload: true, preloadAs: 'image' },
+    ]);
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      scoped,
+      cssModule,
+      critical,
+      assetManifest: assets,
+      preloadTags: renderAssetPreloadTags(assets),
+    });
+  });
+
+  app.post('/api/valdevra/i18n/translate', (req, res) => {
+    const schema = v.object({
+      locale: v.string().trim().min(2).default('en'),
+      count: v.number().int().min(0).max(999999).default(3),
+      amount: v.number().min(0).default(1499.5),
+      currency: v.string().trim().min(3).max(3).default('USD'),
+      acceptLanguage: v.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid i18n request', issues: parsed.errors });
+      return;
+    }
+    const engine = createI18n({
+      defaultLocale: 'en',
+      supportedLocales: ['en', 'es', 'ar', 'ja'],
+      initialLocale: parsed.data.locale,
+      messages: serverI18nCatalog,
+    });
+    const negotiated = parsed.data.acceptLanguage
+      ? detectLocaleFromRequest(
+          { headers: { 'accept-language': parsed.data.acceptLanguage } },
+          { supportedLocales: ['en', 'es', 'ar', 'ja'], defaultLocale: 'en' }
+        )
+      : { locale: engine.locale.get(), source: 'query', direction: engine.direction.get() };
+
+    const active = parsed.data.locale;
+    engine.setLocale(active);
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      locale: engine.locale.get(),
+      direction: engine.direction.get(),
+      negotiated,
+      translations: {
+        title: engine.t('hero.title', { locale: active }),
+        subtitle: engine.t('hero.subtitle'),
+        deployments: engine.t('deployments', { count: parsed.data.count }),
+        formattedCurrency: engine.formatCurrency(parsed.data.amount, parsed.data.currency),
+        formattedDate: engine.formatDate(Date.UTC(2026, 11, 16), { dateStyle: 'long' }, undefined, 'UTC'),
+        relativeTime: engine.formatRelativeTime(-2, 'day'),
+      },
+      catalogDiagnostic: engine.validateCatalogCompleteness(),
+    });
+  });
+
+  app.post('/api/valdevra/seo/sitemap', (req, res) => {
+    const schema = v.object({
+      baseUrl: v.string().trim().min(8).default('https://valdevra.dev'),
+      title: v.string().trim().default('Valdevra.js Pro Architecture'),
+      description: v.string().trim().default('Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'),
+      canonical: v.string().trim().default('https://valdevra.dev/architecture'),
+      html: v.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid SEO request', issues: parsed.errors });
+      return;
+    }
+
+    const base = parsed.data.baseUrl.replace(/\/+$/, '');
+    const mergedMeta = mergePageMetadata(
+      {
+        titleTemplate: '%s | Valdevra.js',
+        keywords: ['Valdevra', 'TypeScript', 'Edge'],
+        openGraph: { siteName: 'Valdevra Framework', type: 'website', image: `${base}/og-card.png` },
+        twitter: { card: 'summary_large_image', site: '@valdevra' },
+      },
+      {
+        title: parsed.data.title,
+        description: parsed.data.description,
+        canonical: parsed.data.canonical,
+        alternates: [
+          { hreflang: 'en', href: `${base}/en/architecture` },
+          { hreflang: 'es', href: `${base}/es/architecture` },
+          { hreflang: 'ar', href: `${base}/ar/architecture` },
+        ],
+        jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'SoftwareApplication',
+            name: 'Valdevra.js',
+            applicationCategory: 'DeveloperApplication',
+          },
+        ],
+      }
+    );
+
+    const headTags = renderSeoHeadTags(mergedMeta);
+    const sitemapXml = generateSitemapXml([
+      {
+        loc: `${base}/`,
+        lastmod: '2026-12-16',
+        changefreq: 'daily',
+        priority: 1.0,
+        alternates: mergedMeta.alternates,
+      },
+      {
+        loc: `${base}/architecture`,
+        lastmod: '2026-12-16',
+        changefreq: 'weekly',
+        priority: 0.8,
+      },
+    ]);
+    const robotsTxt = generateRobotsTxt({
+      rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/internal'] }],
+      sitemaps: [`${base}/sitemap.xml`],
+    });
+    const seoAudit = auditSeoMetadata(mergedMeta, parsed.data.html);
+
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      headTags,
+      sitemapXml,
+      robotsTxt,
+      seoAudit,
+    });
+  });
+
+  app.post('/api/valdevra/a11y/audit', (req, res) => {
+    const schema = v.object({
+      html: v.string().min(1),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Missing HTML payload for accessibility audit' });
+      return;
+    }
+    const report = auditAccessibilityHtml(parsed.data.html);
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({ ok: true, report });
+  });
+
+  // 4g. Phase 17 Security Engine & Tag-Based Bounded LRU Cache Endpoints
+  const serverTagCache = createTagCache({ maxEntries: 6, defaultTtlMs: 30_000 });
+  serverTagCache.set('catalog:home', { items: 18, region: 'eu-west' }, { tags: ['catalog', 'home'], namespace: 'edge' });
+  serverTagCache.set('catalog:featured', { items: 4, promo: true }, { tags: ['catalog', 'promo'], namespace: 'edge' });
+  serverTagCache.set('profile:dev_1', { role: 'admin', plan: 'pro' }, { tags: ['user:dev_1'], namespace: 'auth' });
+
+  app.post('/api/valdevra/security/audit', (req, res) => {
+    const schema = v.object({
+      corsOrigin: v.string().default('https://valdevra.dev'),
+      sessionSecret: v.string().default('valdevra_super_secret_key_32_bytes_min'),
+      cookieSecure: v.boolean().default(true),
+      cookieHttpOnly: v.boolean().default(true),
+      csrfEnabled: v.boolean().default(true),
+      rateLimitEnabled: v.boolean().default(true),
+      cspEnabled: v.boolean().default(true),
+      exposeStackTraces: v.boolean().default(false),
+      httpsEnforced: v.boolean().default(true),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid security audit payload', issues: parsed.errors });
+      return;
+    }
+    const nonce = generateCspNonce(16);
+    const cspHeader = buildCspHeader(
+      {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://api.valdevra.dev'],
+        imgSrc: ["'self'", 'data:', 'https:'],
+      },
+      nonce
+    );
+    const report = auditSecurityConfig({
+      corsOrigin: parsed.data.corsOrigin === '*' ? '*' : [parsed.data.corsOrigin],
+      sessionSecret: parsed.data.sessionSecret,
+      cookieSecure: parsed.data.cookieSecure,
+      cookieHttpOnly: parsed.data.cookieHttpOnly,
+      csrfEnabled: parsed.data.csrfEnabled,
+      rateLimitEnabled: parsed.data.rateLimitEnabled,
+      cspEnabled: parsed.data.cspEnabled,
+      exposeStackTraces: parsed.data.exposeStackTraces,
+      httpsEnforced: parsed.data.httpsEnforced,
+    });
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({ ok: true, nonce, cspHeader, report });
+  });
+
+  app.post('/api/valdevra/security/ssrf-check', (req, res) => {
+    const schema = v.object({
+      url: v.string().min(1).max(500),
+      allowedHosts: v.array(v.string()).optional(),
+      allowHttp: v.boolean().default(false),
+      allowPrivateIps: v.boolean().default(false),
+      rootDir: v.string().default('/srv/uploads'),
+      untrustedPath: v.string().default('avatars/user-01.png'),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid SSRF/path payload', issues: parsed.errors });
+      return;
+    }
+    const urlCheck = validateOutboundUrl(parsed.data.url, {
+      allowedHosts: parsed.data.allowedHosts,
+      allowHttp: parsed.data.allowHttp,
+      allowPrivateIps: parsed.data.allowPrivateIps,
+    });
+    let pathCheck: { ok: boolean; safeRelativePath?: string; resolvedPath?: string; code?: string; error?: string };
+    try {
+      const resolved = resolveSafePath(parsed.data.rootDir, parsed.data.untrustedPath);
+      pathCheck = { ok: true, ...resolved };
+    } catch (err) {
+      pathCheck = {
+        ok: false,
+        code: err instanceof ValdevraSecurityError ? err.code : 'PATH_ERROR',
+        error: err instanceof Error ? err.message : 'Path rejected',
+      };
+    }
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({ ok: true, urlCheck, pathCheck });
+  });
+
+  app.post('/api/valdevra/security/upload-validate', (req, res) => {
+    const schema = v.object({
+      filename: v.string().min(1).max(200),
+      declaredMime: v.string().max(120).optional(),
+      base64Bytes: v.string().max(262_144),
+      maxBytes: v.number().int().min(1).max(10_485_760).default(1_048_576),
+      allowedMimes: v.array(v.string()).default(['image/png', 'image/jpeg', 'application/pdf', 'application/json']),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid upload validation payload', issues: parsed.errors });
+      return;
+    }
+    const rawBuf = Buffer.from(parsed.data.base64Bytes, 'base64');
+    const result = validateUploadFile({
+      filename: parsed.data.filename,
+      declaredMime: parsed.data.declaredMime,
+      bytes: new Uint8Array(rawBuf),
+      maxBytes: parsed.data.maxBytes,
+      allowedMimes: parsed.data.allowedMimes,
+    });
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({ ok: true, result });
+  });
+
+  app.post('/api/valdevra/cache/tag-demo', (req, res) => {
+    const schema = v.object({
+      action: v.enum(['inspect', 'set', 'get', 'invalidateTag', 'invalidateNamespace', 'reset']).default('inspect'),
+      key: v.string().default('catalog:home'),
+      namespace: v.string().default('edge'),
+      tag: v.string().default('catalog'),
+      tags: v.array(v.string()).optional(),
+      value: v.unknown().optional(),
+      ttlMs: v.number().int().min(100).max(3_600_000).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid cache action', issues: parsed.errors });
+      return;
+    }
+    let detail: unknown = null;
+    const d = parsed.data;
+    if (d.action === 'set') {
+      serverTagCache.set(d.key, d.value ?? { updatedAt: new Date().toISOString() }, {
+        namespace: d.namespace,
+        tags: d.tags ?? [d.tag],
+        ttlMs: d.ttlMs ?? 30_000,
+      });
+      detail = { stored: `${d.namespace}:${d.key}` };
+    } else if (d.action === 'get') {
+      detail = serverTagCache.get(d.key, { namespace: d.namespace });
+    } else if (d.action === 'invalidateTag') {
+      detail = { invalidatedCount: serverTagCache.invalidateTag(d.tag), tag: d.tag };
+    } else if (d.action === 'invalidateNamespace') {
+      detail = { invalidatedCount: serverTagCache.invalidateNamespace(d.namespace), namespace: d.namespace };
+    } else if (d.action === 'reset') {
+      serverTagCache.clear();
+      serverTagCache.set('catalog:home', { items: 18, region: 'eu-west' }, { tags: ['catalog', 'home'], namespace: 'edge' });
+      serverTagCache.set('catalog:featured', { items: 4, promo: true }, { tags: ['catalog', 'promo'], namespace: 'edge' });
+      detail = { reset: true };
+    }
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      detail,
+      stats: serverTagCache.getStats(),
+      keys: serverTagCache.listKeys(),
+    });
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const host = req.get('host') || `localhost:${PORT}`;
+    const protocol = req.protocol || 'http';
+    res.type('text/plain').send(
+      generateRobotsTxt({
+        rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/valdevra/secrets'] }],
+        sitemaps: [`${protocol}://${host}/sitemap.xml`],
+      })
+    );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const host = req.get('host') || `localhost:${PORT}`;
+    const protocol = req.protocol || 'http';
+    const base = `${protocol}://${host}`;
+    res.type('application/xml').send(
+      generateSitemapXml([
+        { loc: `${base}/`, lastmod: '2026-12-16', changefreq: 'daily', priority: 1.0 },
+        { loc: `${base}/api/valdevra/openapi.json`, lastmod: '2026-12-16', changefreq: 'weekly', priority: 0.5 },
+      ])
+    );
   });
 
   app.post('/api/valdevra/ai/mcp', async (req, res) => {

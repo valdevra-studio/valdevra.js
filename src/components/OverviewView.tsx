@@ -234,7 +234,23 @@ const CAPABILITIES: Array<{
     title: 'Reactive Form Engine & Standalone Compiler',
     summary: 'Signal-backed forms, AbortController async validation, template compiler & chunk DCE.',
     detail: 'Combines createForm() field arrays, file rules, and ARIA bindings with native <vwf-template> lowering, server stripping, Source Maps v3, and chunk manifests.',
-    span: 'lg:col-span-3',
+    span: 'lg:col-span-2',
+  },
+  {
+    num: '28',
+    moduleId: 'styles-i18n-seo',
+    title: 'Scoped CSS, i18n, SEO & A11y Diagnostics',
+    summary: 'Hashed style scoping, RTL localization, sitemaps & WCAG audits.',
+    detail: 'Provides scopeCss(), CSS modules, content-hashed asset manifests, createI18n() Intl plurals, sitemap XML, JSON-LD, and HTML accessibility linting.',
+    span: 'lg:col-span-1',
+  },
+  {
+    num: '29',
+    moduleId: 'security-cache',
+    title: 'Security Engine, Tag Cache & Reactive Watch',
+    summary: 'SSRF/path/CSP guards, PBKDF2, JWT rotation, bounded LRU tags & watch().',
+    detail: 'Adds zero-dep SSRF URL checks, magic-byte MIME validation, PBKDF2 hashing, account lockout, tag LRU eviction, idempotent seed runner, reactive proxies & AsyncResource.',
+    span: 'lg:col-span-2',
   },
 ];
 

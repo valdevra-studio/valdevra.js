@@ -22,6 +22,10 @@ const CORE_FILES = new Set([
   'view.ts',
   'form.ts',
   'compiler.ts',
+  'styles.ts',
+  'i18n.ts',
+  'seoA11y.ts',
+  'security.ts',
 ]);
 
 const AI_CORE_FILES = new Set([

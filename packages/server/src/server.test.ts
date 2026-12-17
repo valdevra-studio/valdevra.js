@@ -19,14 +19,18 @@ import {
   createGraphqlHandler,
   createIsrEngine,
   createJwtManager,
+  createAccountLockoutManager,
   createMemoryCheckpointStore,
   createMigrationRunner,
+  createPasswordHasher,
   createPipeline,
   createRepository,
   createRouter,
   createRscHandler,
   createS3ArtifactBackend,
+  createSeedRunner,
   createSseStream,
+  createTagCache,
   createTenantRegistry,
   createWorkflowEngine,
   defineClientReference,
@@ -73,8 +77,10 @@ import {
   Suspense,
   tenantMiddleware,
   ValdevraArtifactError,
+  ValdevraSecurityError,
   ValdevraTenantError,
   ValdevraWorkflowError,
+  validateOutboundUrl,
 } from './index.ts';
 import {
   createDataLoader as createAdapterDataLoader,
@@ -1368,6 +1374,70 @@ test('@valdevra/server Phase 14: Nested Layouts, Route Groups, Optional Params, 
   assert.equal(edgeRes.status, 200);
   assert.equal(edgeRes.headers.get('x-valdevra-cache'), 'HIT');
 });
+
+test('@valdevra/server Phase 17: PBKDF2 hashing, Account Lockout, JWT jti revocation/rotation & idempotent SeedRunner', async () => {
+  const hasher = createPasswordHasher({ iterations: 15_000 });
+  const hashed = await hasher.hashPassword('Valdevra#2026!');
+  assert.ok(hashed.startsWith('$valdevra-pbkdf2$sha256$15000$'));
+  assert.equal(await hasher.verifyPassword('Valdevra#2026!', hashed), true);
+  assert.equal(await hasher.verifyPassword('wrong-password', hashed), false);
+
+  const lockout = createAccountLockoutManager({ maxAttempts: 2, windowMs: 10_000, lockoutMs: 5_000 });
+  const t0 = 1_000_000;
+  assert.equal(lockout.isLocked('alice@valdevra.dev', t0), false);
+  const f1 = lockout.recordFailure('alice@valdevra.dev', t0 + 100);
+  assert.equal(f1.locked, false);
+  assert.equal(f1.attemptsRemaining, 1);
+  const f2 = lockout.recordFailure('alice@valdevra.dev', t0 + 200);
+  assert.equal(f2.locked, true);
+  assert.equal(lockout.isLocked('alice@valdevra.dev', t0 + 1000), true);
+  assert.equal(lockout.isLocked('alice@valdevra.dev', t0 + 6000), false); // lockout expired
+
+  const jwt = createJwtManager({ secret: 'server_phase17_jwt_secret_key_32bytes', defaultTtlSec: 120 });
+  const tok1 = await jwt.sign({ sub: 'usr_1', roles: ['admin'] });
+  const ver1 = await jwt.verify(tok1);
+  assert.equal(ver1.valid, true);
+  assert.ok(ver1.valid && ver1.claims.jti);
+
+  const rotated = await jwt.rotateToken(tok1, 120);
+  assert.equal(rotated.ok, true);
+  if (!rotated.ok) throw new Error('Rotation failed');
+  const checkOld = await jwt.verify(tok1);
+  assert.equal(checkOld.valid, false);
+  assert.equal(checkOld.valid ? '' : checkOld.reason, 'JWT token revoked');
+  const checkNew = await jwt.verify(rotated.token);
+  assert.equal(checkNew.valid, true);
+  jwt.revokeToken(rotated.token, 120);
+  assert.equal((await jwt.verify(rotated.token)).valid, false);
+
+  const seededRoles: string[] = [];
+  const runner = createSeedRunner([
+    {
+      id: '001_roles',
+      check: () => seededRoles.length > 0,
+      run: () => {
+        seededRoles.push('admin', 'editor');
+        return 2;
+      },
+    },
+  ]);
+  const run1 = await runner.run({});
+  assert.equal(run1[0].status, 'seeded');
+  assert.equal(run1[0].recordsAffected, 2);
+  const run2 = await runner.run({});
+  assert.equal(run2[0].status, 'skipped');
+  const forced = await runner.run({}, { force: true });
+  assert.equal(forced[0].status, 'seeded');
+  assert.equal(runner.status()[0].seeded, true);
+
+  // Confirm @valdevra/server re-exports security & cache cleanly
+  assert.equal(validateOutboundUrl('http://10.0.0.5', { allowHttp: true }).ok, false);
+  assert.equal(typeof ValdevraSecurityError, 'function');
+  const tagCache = createTagCache({ maxEntries: 8 });
+  tagCache.set('srv:1', { ok: true }, { tags: ['srv'] });
+  assert.equal(tagCache.invalidateTag('srv'), 1);
+});
+
 
 
 

@@ -12,6 +12,7 @@ import {
   generateEvalScaffold,
   generateFormScaffold,
   generateGraphqlScaffold,
+  generateI18nScaffold,
   generateMcpServerScaffold,
   generateMiddlewareScaffold,
   generatePluginScaffold,
@@ -28,6 +29,9 @@ import { defineConfig, generateProjectFiles, type RoutingMode, type RuntimeTarge
 import { createDeploymentPlan, type DeployPlatform } from './deployers.ts';
 import { compileFileRoutes } from './router.ts';
 import { VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
+import { auditSecurityConfig, type SecurityAuditIssue } from './security.ts';
+import { auditAccessibilityHtml, auditSeoMetadata } from './seoA11y.ts';
+import { buildAssetManifest, scopeCss, type AssetInputEntry } from './styles.ts';
 
 export interface ValdevraCliIO {
   cwd?: string;
@@ -95,6 +99,9 @@ Commands:
     --fields <name:type,...>
     --action <url>
     --out <dir>
+  generate i18n <name>        Generate createI18n() locale catalog & test
+    --locales <en,es,ar>
+    --out <dir>
 
   dev [dir]                   Start development runtime (--port <n>, --dry-run)
   start [dir]                 Start production runtime (--port <n>, --dry-run)
@@ -122,7 +129,9 @@ Commands:
     --json                    Output machine-readable deployment plan
   info                        Show SDK version, package architecture, and adapter support
   doctor                      Verify Node runtime, package boundaries & run Pro audit
-  audit                       Execute the 12-check Universal Node/Edge Pro Core Audit
+  audit [kind] [dir]          Execute universal, security, a11y, or seo audit
+    kind: universal | security | a11y | seo (default: universal)
+    --json                    Output machine-readable JSON audit report
   --version, -v               Print framework and SDK versions
   --help, -h                  Show this help message
 `;
@@ -644,7 +653,201 @@ export async function runValdevraCli(
   const [command, ...rest] = argv;
 
   if (command === 'audit') {
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const auditKind = (parsed.positionals[0] ?? 'universal').toLowerCase();
+    if (auditKind === 'a11y' || auditKind === 'seo') {
+      const targetDir = path.resolve(cwd, parsed.positionals[1] ?? '.');
+      const htmlFiles: string[] = [];
+      const walkHtml = (dir: string) => {
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          if (INSPECT_SKIP_DIRS.has(entry.name)) continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walkHtml(full);
+          else if (/\.html$/i.test(entry.name)) htmlFiles.push(full);
+        }
+      };
+      walkHtml(targetDir);
+      const sampleHtml =
+        htmlFiles.length > 0
+          ? fs.readFileSync(htmlFiles[0], 'utf8')
+          : '<html lang="en"><head><title>Valdevra App</title><meta name="description" content="Valdevra full-stack TypeScript application ready for production edge deployment." /></head><body><main><h1>Valdevra</h1></main></body></html>';
+
+      if (auditKind === 'a11y') {
+        const report = auditAccessibilityHtml(sampleHtml);
+        if (parsed.values.json) {
+          log(JSON.stringify({ kind: 'a11y', filesScanned: htmlFiles.length, report }, null, 2));
+        } else {
+          log(
+            `Valdevra A11y Audit (${htmlFiles.length} HTML file(s)): score=${report.score}/100 errors=${report.errorCount} warnings=${report.warningCount}`
+          );
+          for (const issue of report.issues) {
+            log(`  [${issue.level.toUpperCase()}] ${issue.code} (WCAG ${issue.wcag ?? 'n/a'}): ${issue.message}`);
+          }
+        }
+        return report.passed ? 0 : 1;
+      }
+
+      const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(sampleHtml);
+      const descMatch = /<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(sampleHtml);
+      const canonMatch = /<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']*)["']/i.exec(sampleHtml);
+      const seoReport = auditSeoMetadata(
+        {
+          title: titleMatch?.[1]?.trim(),
+          description: descMatch?.[1]?.trim(),
+          canonical: canonMatch?.[1]?.trim(),
+        },
+        sampleHtml
+      );
+      if (parsed.values.json) {
+        log(JSON.stringify({ kind: 'seo', filesScanned: htmlFiles.length, report: seoReport }, null, 2));
+      } else {
+        log(
+          `Valdevra SEO Audit (${htmlFiles.length} HTML file(s)): score=${seoReport.score}/100 errors=${seoReport.errorCount} warnings=${seoReport.warningCount}`
+        );
+        for (const issue of seoReport.issues) {
+          log(`  [${issue.level.toUpperCase()}] ${issue.code}: ${issue.message}`);
+        }
+      }
+      return seoReport.passed ? 0 : 1;
+    }
+
+    if (auditKind === 'security') {
+      const targetDir = path.resolve(cwd, parsed.positionals[1] ?? '.');
+      const sourceFiles = collectProjectSourceFiles(targetDir);
+      const staticFindings: Array<SecurityAuditIssue & { file: string; line?: number }> = [];
+      let detectedWildcardCors = false;
+      let detectedStackExposure = false;
+
+      const patterns: Array<{
+        code: string;
+        cwe: string;
+        level: 'error' | 'warning';
+        regex: RegExp;
+        message: string;
+        remediation: string;
+      }> = [
+        {
+          code: 'SEC_STATIC_EVAL',
+          cwe: 'CWE-95',
+          level: 'error',
+          regex: /\b(?:eval|new Function)\s*\(/,
+          message: 'Dynamic code evaluation (eval / new Function) detected.',
+          remediation: 'Remove eval() or new Function() and use static typed helpers.',
+        },
+        {
+          code: 'SEC_STATIC_DANGEROUS_HTML',
+          cwe: 'CWE-79',
+          level: 'warning',
+          regex: /\bdangerouslySetInnerHTML\b/,
+          message: 'Raw HTML injection surface (dangerouslySetInnerHTML) detected.',
+          remediation: 'Sanitize untrusted markup with sanitizeHtmlSubset() or escapeHtml().',
+        },
+        {
+          code: 'SEC_STATIC_HARDCODED_SECRET',
+          cwe: 'CWE-798',
+          level: 'error',
+          regex: /\b(?:apiKey|jwtSecret|sessionSecret|privateKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/,
+          message: 'Hardcoded live credential literal detected in source.',
+          remediation: 'Move credentials to environment variables or createSecretManager().',
+        },
+      ];
+
+      for (const absFile of sourceFiles) {
+        const rel = path.relative(targetDir, absFile).replace(/\\/g, '/');
+        let src = '';
+        try {
+          src = fs.readFileSync(absFile, 'utf8');
+        } catch {
+          continue;
+        }
+        const lines = src.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          const trimmed = line.trimStart();
+          if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
+            continue;
+          }
+          if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(line)) {
+            detectedWildcardCors = true;
+          }
+          if (/exposeInternalErrors\s*:\s*true/.test(line)) {
+            detectedStackExposure = true;
+          }
+          const codeOnlyLine = line
+            .replace(/\/(?:\\.|[^/\\])+\/[gimsuy]*/g, '//')
+            .replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
+            .replace(/\/\/.*$/, '');
+          for (const pat of patterns) {
+            const targetText = pat.code === 'SEC_STATIC_HARDCODED_SECRET' ? line : codeOnlyLine;
+            if (pat.regex.test(targetText)) {
+              staticFindings.push({
+                code: pat.code,
+                cwe: pat.cwe,
+                level: pat.level,
+                file: rel,
+                line: i + 1,
+                message: `${rel}:${i + 1} — ${pat.message}`,
+                remediation: pat.remediation,
+              });
+            }
+          }
+        }
+      }
+
+      const configReport = auditSecurityConfig({
+        ...(detectedWildcardCors ? { corsOrigin: '*' } : { corsOrigin: ['https://app.example.com'] }),
+        ...(detectedStackExposure ? { exposeStackTraces: true } : { exposeStackTraces: false }),
+        csrfEnabled: true,
+        cookieHttpOnly: true,
+        cookieSecure: true,
+        cspEnabled: true,
+        rateLimitEnabled: true,
+        httpsEnforced: true,
+      });
+
+      const mergedIssues = [...configReport.issues, ...staticFindings];
+      const errorCount = mergedIssues.filter((i) => i.level === 'error').length;
+      const warningCount = mergedIssues.filter((i) => i.level === 'warning').length;
+      const score = Math.max(0, 100 - errorCount * 20 - warningCount * 7);
+      const securityReport = {
+        passed: errorCount === 0,
+        score,
+        errorCount,
+        warningCount,
+        filesScanned: sourceFiles.length,
+        issues: mergedIssues,
+      };
+
+      if (parsed.values.json) {
+        log(JSON.stringify({ kind: 'security', ...securityReport }, null, 2));
+      } else {
+        log(
+          `Valdevra Security Audit (${sourceFiles.length} file(s)): score=${securityReport.score}/100 errors=${errorCount} warnings=${warningCount}`
+        );
+        for (const issue of mergedIssues) {
+          log(`  [${issue.level.toUpperCase()}] ${issue.code} (${issue.cwe ?? 'n/a'}): ${issue.message}`);
+        }
+      }
+      return securityReport.passed ? 0 : 1;
+    }
+
     const report = await runUniversalCoreAudit('node');
+    if (parsed.values.json) {
+      log(JSON.stringify(report, null, 2));
+      return report.failed === 0 ? 0 : 1;
+    }
     for (const chk of report.checks) {
       log(`[${chk.status.toUpperCase()}] ${chk.name} (${chk.durationMs}ms) — ${chk.detail}`);
     }
@@ -736,6 +939,34 @@ export async function runValdevraCli(
       sourceMaps: true,
     });
 
+    const assetInputs: AssetInputEntry[] = [];
+    const scopedStyleFiles: Array<{ path: string; content: string }> = [];
+    const walkCssFiles = (dir: string) => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (INSPECT_SKIP_DIRS.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkCssFiles(full);
+        else if (/\.css$/i.test(entry.name)) {
+          const rel = path.relative(targetDir, full).replace(/\\/g, '/');
+          const rawCss = fs.readFileSync(full, 'utf8');
+          const scoped = scopeCss(rawCss, rel, { minify: parsed.values.minify });
+          scopedStyleFiles.push({
+            path: `styles/${rel.replace(/\//g, '_')}`,
+            content: scoped.css + '\n',
+          });
+          assetInputs.push({ path: rel, content: scoped.css, preload: true, preloadAs: 'style' });
+        }
+      }
+    };
+    walkCssFiles(targetDir);
+    const assetManifest = buildAssetManifest(assetInputs);
+
     const outDir = parsed.values.out
       ? path.resolve(cwd, parsed.values.out)
       : path.join(targetDir, '.valdevra', 'dist');
@@ -744,6 +975,11 @@ export async function runValdevraCli(
         path: 'manifest.json',
         content: JSON.stringify(compiledProject.manifest, null, 2) + '\n',
       },
+      {
+        path: 'assets.manifest.json',
+        content: JSON.stringify(assetManifest, null, 2) + '\n',
+      },
+      ...scopedStyleFiles,
       ...compiledProject.assets.map((asset) => ({
         path: asset.fileName,
         content: asset.code + '\n',
@@ -759,7 +995,13 @@ export async function runValdevraCli(
 
     if (parsed.values['compile-only'] || modules.length === 0) {
       if (parsed.values.json) {
-        log(JSON.stringify({ manifest: compiledProject.manifest, outDir, writtenBuildFiles }, null, 2));
+        log(
+          JSON.stringify(
+            { manifest: compiledProject.manifest, assetManifest, outDir, writtenBuildFiles },
+            null,
+            2
+          )
+        );
       } else {
         log(
           `Compiled ${compiledProject.manifest.chunks.length} chunk(s) (${compiledProject.manifest.dceReport.reachableModules}/${compiledProject.manifest.dceReport.totalModules} modules, ${compiledProject.manifest.dceReport.savingsPct}% DCE savings) to ${outDir}`
@@ -1591,8 +1833,37 @@ export async function runValdevraCli(
       return 0;
     }
 
+    if (kind === 'i18n') {
+      const parsed = parseArgs({
+        args: genRest,
+        allowPositionals: true,
+        options: {
+          locales: { type: 'string' },
+          out: { type: 'string' },
+          core: { type: 'string' },
+        },
+      });
+      const catalogName = parsed.positionals[0]?.trim();
+      if (!catalogName) {
+        error('Missing catalog name. Example: valdevra generate i18n portal --locales en,es,ar');
+        return 1;
+      }
+      const outDir = path.resolve(cwd, parsed.values.out ?? '.');
+      const locales = parsed.values.locales
+        ? parsed.values.locales.split(',').map((l) => l.trim()).filter(Boolean)
+        : undefined;
+      const scaffold = generateI18nScaffold({
+        catalogName,
+        locales,
+        ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
+      });
+      const written = writeScaffoldFiles(outDir, scaffold, true);
+      for (const rel of written) log(`+ ${rel}`);
+      return 0;
+    }
+
     error(
-      `Unknown generator "${kind ?? ''}". Supported: resource, route, component, view, form, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
+      `Unknown generator "${kind ?? ''}". Supported: resource, route, component, view, form, i18n, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
     );
     return 1;
   }

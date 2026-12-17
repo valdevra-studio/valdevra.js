@@ -643,3 +643,85 @@ export function createMigrationRunner<TContext = unknown>(
     status,
   };
 }
+
+export interface SeedDefinition<TContext = unknown> {
+  id: string;
+  description?: string;
+  check?: (ctx: TContext) => Promise<boolean> | boolean;
+  run: (ctx: TContext) => Promise<number | void> | number | void;
+}
+
+export interface AppliedSeedRecord {
+  id: string;
+  status: 'seeded' | 'skipped';
+  recordsAffected: number;
+  appliedAt: string;
+  durationMs: number;
+}
+
+export function createSeedRunner<TContext = unknown>(seeds: Array<SeedDefinition<TContext>>) {
+  const executed = new Map<string, AppliedSeedRecord>();
+
+  async function run(
+    ctx: TContext,
+    options: { only?: string[]; force?: boolean } = {}
+  ): Promise<AppliedSeedRecord[]> {
+    const filterSet = options.only && options.only.length > 0 ? new Set(options.only) : null;
+    const results: AppliedSeedRecord[] = [];
+
+    for (const seed of seeds) {
+      if (filterSet && !filterSet.has(seed.id)) continue;
+
+      const start = performance.now();
+      const alreadyApplied = !options.force && (executed.has(seed.id) || (seed.check ? await seed.check(ctx) : false));
+      if (alreadyApplied) {
+        const skippedRec: AppliedSeedRecord = {
+          id: seed.id,
+          status: 'skipped',
+          recordsAffected: 0,
+          appliedAt: executed.get(seed.id)?.appliedAt ?? new Date().toISOString(),
+          durationMs: Number((performance.now() - start).toFixed(3)),
+        };
+        results.push(skippedRec);
+        continue;
+      }
+
+      const affected = (await seed.run(ctx)) ?? 0;
+      const seededRec: AppliedSeedRecord = {
+        id: seed.id,
+        status: 'seeded',
+        recordsAffected: Number(affected) || 0,
+        appliedAt: new Date().toISOString(),
+        durationMs: Number((performance.now() - start).toFixed(3)),
+      };
+      executed.set(seed.id, seededRec);
+      results.push(seededRec);
+    }
+
+    return results;
+  }
+
+  function reset(): void {
+    executed.clear();
+  }
+
+  function status() {
+    return seeds.map((s) => {
+      const rec = executed.get(s.id);
+      return {
+        id: s.id,
+        description: s.description ?? '',
+        seeded: Boolean(rec),
+        recordsAffected: rec?.recordsAffected ?? 0,
+        appliedAt: rec?.appliedAt ?? null,
+      };
+    });
+  }
+
+  return {
+    run,
+    reset,
+    status,
+  };
+}
+

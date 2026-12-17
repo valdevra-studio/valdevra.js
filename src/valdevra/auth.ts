@@ -52,6 +52,7 @@ async function sha256Hex(input: string): Promise<string> {
 
 export interface JwtClaims extends Record<string, unknown> {
   sub: string;
+  jti?: string;
   roles?: string[];
   scopes?: string[];
   iat?: number;
@@ -68,6 +69,7 @@ export interface JwtManagerOptions {
   audience?: string;
   defaultTtlSec?: number;
   clockToleranceSec?: number;
+  autoJti?: boolean;
 }
 
 export function createJwtManager(options: JwtManagerOptions = {}) {
@@ -78,6 +80,41 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
   ];
   const defaultTtlSec = options.defaultTtlSec ?? 3600;
   const clockToleranceSec = Math.max(0, options.clockToleranceSec ?? 0);
+  const autoJti = options.autoJti ?? true;
+  const revokedJtis = new Map<string, number>();
+
+  function pruneRevoked(nowMs = Date.now()): void {
+    for (const [jti, expMs] of revokedJtis.entries()) {
+      if (expMs <= nowMs) revokedJtis.delete(jti);
+    }
+  }
+
+  function isRevoked(jti: string, nowMs = Date.now()): boolean {
+    pruneRevoked(nowMs);
+    const expMs = revokedJtis.get(jti);
+    return expMs !== undefined && expMs > nowMs;
+  }
+
+  function revokeToken(tokenOrJti: string, ttlSec = defaultTtlSec, nowMs = Date.now()): string | null {
+    pruneRevoked(nowMs);
+    const trimmed = tokenOrJti.trim();
+    if (!trimmed) return null;
+    if (trimmed.split('.').length === 3) {
+      const payloadBytes = fromBase64Url(trimmed.split('.')[1]);
+      if (!payloadBytes) return null;
+      try {
+        const claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as Partial<JwtClaims>;
+        if (!claims.jti) return null;
+        const expMs = typeof claims.exp === 'number' ? claims.exp * 1000 : nowMs + ttlSec * 1000;
+        revokedJtis.set(claims.jti, Math.max(expMs, nowMs + 1000));
+        return claims.jti;
+      } catch {
+        return null;
+      }
+    }
+    revokedJtis.set(trimmed, nowMs + Math.max(1, ttlSec) * 1000);
+    return trimmed;
+  }
 
   async function importKey(rawSecret = secret): Promise<CryptoKey> {
     return globalThis.crypto.subtle.importKey(
@@ -96,8 +133,10 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
   ): Promise<string> {
     const iat = Math.floor(nowMs / 1000);
     const headerJson = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
+    const generatedJti = claims.jti ?? (autoJti ? `jti_${generateRandomSecret(12)}` : undefined);
     const payload: Record<string, unknown> = {
       ...claims,
+      ...(generatedJti ? { jti: generatedJti } : {}),
       iat,
       exp: iat + ttlSec,
       ...(options.issuer ? { iss: options.issuer } : {}),
@@ -175,13 +214,46 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     if (options.audience && claims.aud !== options.audience) {
       return { valid: false, reason: 'JWT audience mismatch' };
     }
+    if (typeof claims.jti === 'string' && isRevoked(claims.jti, nowMs)) {
+      return { valid: false, reason: 'JWT token revoked' };
+    }
 
     return { valid: true, claims, header };
+  }
+
+  async function rotateToken<TClaims extends JwtClaims = JwtClaims>(
+    token: string,
+    ttlSec = defaultTtlSec,
+    nowMs = Date.now()
+  ): Promise<
+    | { ok: true; token: string; revokedJti: string | null; claims: TClaims }
+    | { ok: false; reason: string }
+  > {
+    const verified = await verify<TClaims>(token, nowMs);
+    if (!verified.valid) {
+      return { ok: false, reason: verified.reason };
+    }
+    const revokedJti = verified.claims.jti ? revokeToken(token, ttlSec, nowMs) : null;
+    const { iat: _iat, exp: _exp, nbf: _nbf, jti: _oldJti, ...restClaims } = verified.claims;
+    const freshToken = await sign(
+      { ...restClaims, jti: `jti_${generateRandomSecret(12)}` } as unknown as TClaims,
+      ttlSec,
+      nowMs
+    );
+    return {
+      ok: true,
+      token: freshToken,
+      revokedJti,
+      claims: verified.claims,
+    };
   }
 
   return {
     sign,
     verify,
+    revokeToken,
+    isRevoked,
+    rotateToken,
   };
 }
 
@@ -486,5 +558,185 @@ export function requireScopes(
       }
       await next();
     },
+  };
+}
+
+export interface PasswordHasherOptions {
+  iterations?: number;
+  saltBytes?: number;
+  derivedKeyBytes?: number;
+}
+
+export function createPasswordHasher(options: PasswordHasherOptions = {}) {
+  const defaultIterations = Math.max(10_000, Math.floor(options.iterations ?? 100_000));
+  const saltBytes = Math.max(16, Math.floor(options.saltBytes ?? 16));
+  const derivedKeyBytes = Math.max(32, Math.floor(options.derivedKeyBytes ?? 32));
+
+  async function derive(password: string, salt: Uint8Array, iterations: number, dkLen: number): Promise<Uint8Array> {
+    const keyMaterial = await globalThis.crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const derived = await globalThis.crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        salt: salt as unknown as BufferSource,
+        iterations,
+      },
+      keyMaterial,
+      dkLen * 8
+    );
+    return new Uint8Array(derived);
+  }
+
+  async function hashPassword(password: string): Promise<string> {
+    if (!password || password.length === 0) {
+      throw new Error('Password must not be empty');
+    }
+    const salt = new Uint8Array(saltBytes);
+    globalThis.crypto.getRandomValues(salt);
+    const digest = await derive(password, salt, defaultIterations, derivedKeyBytes);
+    return `$valdevra-pbkdf2$sha256$${defaultIterations}$${toBase64Url(salt)}$${toBase64Url(digest)}`;
+  }
+
+  async function verifyPassword(password: string, encodedHash: string): Promise<boolean> {
+    if (!password || !encodedHash) return false;
+    const parts = encodedHash.split('$');
+    // Expected format: ["", "valdevra-pbkdf2", "sha256", "<iters>", "<saltB64>", "<hashB64>"]
+    if (parts.length !== 6 || parts[1] !== 'valdevra-pbkdf2' || parts[2] !== 'sha256') {
+      return false;
+    }
+    const iterations = Number(parts[3]);
+    if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 2_000_000) {
+      return false;
+    }
+    const salt = fromBase64Url(parts[4]);
+    const expectedDigest = fromBase64Url(parts[5]);
+    if (!salt || !expectedDigest || expectedDigest.length < 16) {
+      return false;
+    }
+    const actualDigest = await derive(password, salt, iterations, expectedDigest.length);
+    return timingSafeEqualBytes(actualDigest, expectedDigest);
+  }
+
+  return {
+    hashPassword,
+    verifyPassword,
+  };
+}
+
+export interface LockoutStatus {
+  key: string;
+  locked: boolean;
+  failures: number;
+  attemptsRemaining: number;
+  lockedUntil: number | null;
+  retryAfterMs: number;
+}
+
+export function createAccountLockoutManager(
+  options: { maxAttempts?: number; windowMs?: number; lockoutMs?: number } = {}
+) {
+  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 5));
+  const windowMs = Math.max(1000, Math.floor(options.windowMs ?? 15 * 60_000));
+  const lockoutMs = Math.max(1000, Math.floor(options.lockoutMs ?? 15 * 60_000));
+  const records = new Map<
+    string,
+    { failures: number; windowStartedAt: number; lockedUntil: number | null }
+  >();
+
+  function getStatus(key: string, nowMs = Date.now()): LockoutStatus {
+    const rec = records.get(key);
+    if (!rec) {
+      return {
+        key,
+        locked: false,
+        failures: 0,
+        attemptsRemaining: maxAttempts,
+        lockedUntil: null,
+        retryAfterMs: 0,
+      };
+    }
+    if (rec.lockedUntil !== null && nowMs < rec.lockedUntil) {
+      return {
+        key,
+        locked: true,
+        failures: rec.failures,
+        attemptsRemaining: 0,
+        lockedUntil: rec.lockedUntil,
+        retryAfterMs: rec.lockedUntil - nowMs,
+      };
+    }
+    if (rec.lockedUntil !== null && nowMs >= rec.lockedUntil) {
+      records.delete(key);
+      return {
+        key,
+        locked: false,
+        failures: 0,
+        attemptsRemaining: maxAttempts,
+        lockedUntil: null,
+        retryAfterMs: 0,
+      };
+    }
+    if (nowMs - rec.windowStartedAt >= windowMs) {
+      records.delete(key);
+      return {
+        key,
+        locked: false,
+        failures: 0,
+        attemptsRemaining: maxAttempts,
+        lockedUntil: null,
+        retryAfterMs: 0,
+      };
+    }
+    return {
+      key,
+      locked: false,
+      failures: rec.failures,
+      attemptsRemaining: Math.max(0, maxAttempts - rec.failures),
+      lockedUntil: null,
+      retryAfterMs: 0,
+    };
+  }
+
+  function recordFailure(key: string, nowMs = Date.now()): LockoutStatus {
+    const current = getStatus(key, nowMs);
+    if (current.locked) return current;
+
+    const existing = records.get(key);
+    const failures = (existing?.failures ?? 0) + 1;
+    const windowStartedAt = existing?.windowStartedAt ?? nowMs;
+    const lockedUntil = failures >= maxAttempts ? nowMs + lockoutMs : null;
+
+    records.set(key, { failures, windowStartedAt, lockedUntil });
+    return getStatus(key, nowMs);
+  }
+
+  function recordSuccess(key: string): void {
+    records.delete(key);
+  }
+
+  function isLocked(key: string, nowMs = Date.now()): boolean {
+    return getStatus(key, nowMs).locked;
+  }
+
+  function reset(key?: string): void {
+    if (key === undefined) {
+      records.clear();
+    } else {
+      records.delete(key);
+    }
+  }
+
+  return {
+    getStatus,
+    recordFailure,
+    recordSuccess,
+    isLocked,
+    reset,
   };
 }

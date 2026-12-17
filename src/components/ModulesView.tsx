@@ -54,7 +54,9 @@ import {
   NativeViewWorkbench,
   RepositoryWorkbench,
   RuntimeLifecycleWorkbench,
+  SecurityCacheWorkbench,
   StreamingWorkbench,
+  StylesI18nSeoWorkbench,
   TelemetryWorkbench,
 } from './ProWorkbenches';
 
@@ -83,7 +85,9 @@ export type ModuleId =
   | 'graphql-rsc'
   | 'native-view'
   | 'layouts-ssg'
-  | 'forms-compiler';
+  | 'forms-compiler'
+  | 'styles-i18n-seo'
+  | 'security-cache';
 
 interface ModulesViewProps {
   initialModule?: ModuleId;
@@ -115,6 +119,8 @@ const MODULES: Array<{ id: ModuleId; name: string; summary: string }> = [
   { id: 'native-view', name: '23. Native View Engine', summary: 'Independent signals DOM, islands & SSR engine' },
   { id: 'layouts-ssg', name: '24. Layouts, Routing & SSG/ISR', summary: 'Route groups, actions, prefetch & ISR cache' },
   { id: 'forms-compiler', name: '25. Forms & Compiler', summary: 'Reactive forms engine, template compiler & chunks' },
+  { id: 'styles-i18n-seo', name: '26. CSS, i18n, SEO & A11y', summary: 'Scoped CSS, assets, RTL locales, sitemaps & WCAG' },
+  { id: 'security-cache', name: '27. Security, Cache & Async Signals', summary: 'SSRF/path/CSP guards, PBKDF2, LRU tags & watch()' },
 ];
 
 const DemoUserSchema = v
@@ -2328,6 +2334,8 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
           {activeModule === 'native-view' && <NativeViewWorkbench />}
           {activeModule === 'layouts-ssg' && <LayoutsSsgWorkbench />}
           {activeModule === 'forms-compiler' && <FormsCompilerWorkbench />}
+          {activeModule === 'styles-i18n-seo' && <StylesI18nSeoWorkbench />}
+          {activeModule === 'security-cache' && <SecurityCacheWorkbench />}
         </section>
       </div>
     </div>

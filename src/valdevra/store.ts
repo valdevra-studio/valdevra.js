@@ -1,3 +1,4 @@
+import type { CacheAdapter } from './adapters.ts';
 import { signal, type Signal } from './signals.ts';
 
 export interface StorageAdapter {
@@ -326,3 +327,276 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
   };
 }
 
+export interface TagCacheSetOptions {
+  ttlMs?: number;
+  swrMs?: number;
+  tags?: string[];
+  namespace?: string;
+}
+
+export interface TagCacheGetResult<T> {
+  hit: boolean;
+  value?: T;
+  stale: boolean;
+  tags: string[];
+}
+
+export interface TagCacheStats {
+  entries: number;
+  maxEntries: number;
+  hits: number;
+  misses: number;
+  staleHits: number;
+  evictions: number;
+  tagInvalidations: number;
+  tagsTracked: number;
+}
+
+interface TagCacheRecord<T> {
+  fullKey: string;
+  namespace: string;
+  value: T;
+  tags: string[];
+  createdAt: number;
+  expiresAt: number | null;
+  swrUntil: number | null;
+}
+
+export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: number } = {}) {
+  const maxEntries = Math.max(4, Math.floor(options.maxEntries ?? 500));
+  const defaultTtlMs = options.defaultTtlMs ?? 60_000;
+
+  const entries = new Map<string, TagCacheRecord<unknown>>();
+  const tagIndex = new Map<string, Set<string>>();
+  const inflight = new Map<string, Promise<unknown>>();
+
+  let hits = 0;
+  let misses = 0;
+  let staleHits = 0;
+  let evictions = 0;
+  let tagInvalidations = 0;
+
+  const buildFullKey = (key: string, namespace = 'default') => `${namespace}:${key}`;
+
+  function detachTags(fullKey: string, tags: string[]): void {
+    for (const tag of tags) {
+      const bucket = tagIndex.get(tag);
+      if (!bucket) continue;
+      bucket.delete(fullKey);
+      if (bucket.size === 0) {
+        tagIndex.delete(tag);
+      }
+    }
+  }
+
+  function deleteInternal(fullKey: string): boolean {
+    const existing = entries.get(fullKey);
+    if (!existing) return false;
+    detachTags(fullKey, existing.tags);
+    entries.delete(fullKey);
+    return true;
+  }
+
+  function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
+    const namespace = setOpts.namespace ?? 'default';
+    const fullKey = buildFullKey(key, namespace);
+    const now = Date.now();
+    const ttlMs = setOpts.ttlMs ?? defaultTtlMs;
+    const swrMs = Math.max(0, setOpts.swrMs ?? 0);
+    const expiresAt = ttlMs > 0 ? now + ttlMs : null;
+    const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
+    const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+
+    if (entries.has(fullKey)) {
+      deleteInternal(fullKey);
+    } else if (entries.size >= maxEntries) {
+      const lruKey = entries.keys().next().value;
+      if (lruKey !== undefined) {
+        deleteInternal(lruKey);
+        evictions += 1;
+      }
+    }
+
+    entries.set(fullKey, {
+      fullKey,
+      namespace,
+      value,
+      tags,
+      createdAt: now,
+      expiresAt,
+      swrUntil,
+    });
+
+    for (const tag of tags) {
+      let bucket = tagIndex.get(tag);
+      if (!bucket) {
+        bucket = new Set();
+        tagIndex.set(tag, bucket);
+      }
+      bucket.add(fullKey);
+    }
+  }
+
+  function get<T = unknown>(
+    key: string,
+    getOpts: { namespace?: string; allowStale?: boolean; nowMs?: number } = {}
+  ): TagCacheGetResult<T> {
+    const namespace = getOpts.namespace ?? 'default';
+    const fullKey = buildFullKey(key, namespace);
+    const rec = entries.get(fullKey) as TagCacheRecord<T> | undefined;
+    if (!rec) {
+      misses += 1;
+      return { hit: false, stale: false, tags: [] };
+    }
+
+    const now = getOpts.nowMs ?? Date.now();
+    const expired = rec.expiresAt !== null && now >= rec.expiresAt;
+    if (expired) {
+      const withinSwr = Boolean(getOpts.allowStale && rec.swrUntil !== null && now < rec.swrUntil);
+      if (!withinSwr) {
+        deleteInternal(fullKey);
+        misses += 1;
+        return { hit: false, stale: false, tags: [] };
+      }
+      // LRU promote on read
+      entries.delete(fullKey);
+      entries.set(fullKey, rec);
+      hits += 1;
+      staleHits += 1;
+      return { hit: true, value: rec.value, stale: true, tags: [...rec.tags] };
+    }
+
+    // LRU promote on read
+    entries.delete(fullKey);
+    entries.set(fullKey, rec);
+    hits += 1;
+    return { hit: true, value: rec.value, stale: false, tags: [...rec.tags] };
+  }
+
+  async function getOrSet<T>(
+    key: string,
+    fetcher: () => Promise<T>,
+    opts: TagCacheSetOptions = {}
+  ): Promise<{ value: T; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
+    const namespace = opts.namespace ?? 'default';
+    const fullKey = buildFullKey(key, namespace);
+    const cached = get<T>(key, { namespace, allowStale: (opts.swrMs ?? 0) > 0 });
+
+    const refresh = () => {
+      const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
+      if (existingFlight) return { promise: existingFlight, deduped: true };
+      const promise = fetcher()
+        .then((val) => {
+          set(key, val, opts);
+          inflight.delete(fullKey);
+          return val;
+        })
+        .catch((err) => {
+          inflight.delete(fullKey);
+          throw err;
+        });
+      inflight.set(fullKey, promise);
+      return { promise, deduped: false };
+    };
+
+    if (cached.hit && !cached.stale) {
+      return { value: cached.value as T, source: 'hit' };
+    }
+    if (cached.hit && cached.stale) {
+      // Trigger background revalidation without blocking caller
+      void refresh().promise.catch(() => {});
+      return { value: cached.value as T, source: 'swr' };
+    }
+
+    const { promise, deduped } = refresh();
+    const value = await promise;
+    return { value, source: deduped ? 'deduped' : 'miss' };
+  }
+
+  function invalidateTag(tag: string): number {
+    const bucket = tagIndex.get(tag);
+    if (!bucket) return 0;
+    const keysToRemove = Array.from(bucket);
+    for (const fullKey of keysToRemove) {
+      deleteInternal(fullKey);
+    }
+    tagInvalidations += keysToRemove.length;
+    return keysToRemove.length;
+  }
+
+  function invalidateNamespace(namespace: string): number {
+    let removed = 0;
+    for (const [fullKey, rec] of Array.from(entries.entries())) {
+      if (rec.namespace === namespace) {
+        if (deleteInternal(fullKey)) removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  function del(key: string, namespace = 'default'): boolean {
+    return deleteInternal(buildFullKey(key, namespace));
+  }
+
+  function clear(): void {
+    entries.clear();
+    tagIndex.clear();
+  }
+
+  function getStats(): TagCacheStats {
+    return {
+      entries: entries.size,
+      maxEntries,
+      hits,
+      misses,
+      staleHits,
+      evictions,
+      tagInvalidations,
+      tagsTracked: tagIndex.size,
+    };
+  }
+
+  function asCacheAdapter(namespace = 'default'): CacheAdapter {
+    return {
+      provider: 'valdevra-tag-lru',
+      async get<T = unknown>(key: string): Promise<T | null> {
+        const res = get<T>(key, { namespace });
+        return res.hit ? (res.value as T) : null;
+      },
+      async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+        set(key, value, {
+          namespace,
+          ttlMs: ttlSeconds !== undefined ? ttlSeconds * 1000 : defaultTtlMs,
+        });
+      },
+      async del(key: string): Promise<boolean> {
+        return del(key, namespace);
+      },
+      async has(key: string): Promise<boolean> {
+        return get(key, { namespace }).hit;
+      },
+      async clear(): Promise<void> {
+        invalidateNamespace(namespace);
+      },
+    };
+  }
+
+  return {
+    set,
+    get,
+    getOrSet,
+    delete: del,
+    invalidateTag,
+    invalidateNamespace,
+    clear,
+    getStats,
+    asCacheAdapter,
+    listKeys: () =>
+      Array.from(entries.values()).map((e) => ({
+        key: e.fullKey,
+        namespace: e.namespace,
+        tags: [...e.tags],
+        expiresAt: e.expiresAt,
+      })),
+  };
+}

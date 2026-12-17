@@ -381,8 +381,120 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist/manifest.json')));
     assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist', buildOut.manifest.chunks[0].fileName)));
     assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist', `${buildOut.manifest.chunks[0].fileName}.map`)));
+
+    // Phase 16: Scoped CSS asset manifest in build, generate i18n & audit a11y/seo
+    fs.mkdirSync(path.join(projectDir, 'src/styles'), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, 'src/styles/card.css'),
+      '@keyframes fadeCard { from { opacity: 0; } to { opacity: 1; } }\n.card { animation: fadeCard 0.2s; color: #1e293b; }\n',
+      'utf8'
+    );
+    const buildCssLogs: string[] = [];
+    const buildCssCode = await runValdevraCli(
+      ['build', projectDir, '--target', 'client', '--compile-only', '--json'],
+      { cwd: tmpRoot, log: (l) => buildCssLogs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(buildCssCode, 0);
+    assert.ok(fs.existsSync(path.join(projectDir, '.valdevra/dist/assets.manifest.json')));
+    const assetManifestJson = JSON.parse(
+      fs.readFileSync(path.join(projectDir, '.valdevra/dist/assets.manifest.json'), 'utf8')
+    ) as { entries: Record<string, { hashedPath: string }> };
+    assert.ok(assetManifestJson.entries['src/styles/card.css']?.hashedPath.includes('/assets/src/styles/card.'));
+
+    const genI18nCode = await runValdevraCli(
+      ['generate', 'i18n', 'portal', '--locales', 'en,es,ar', '--out', projectDir],
+      { cwd: tmpRoot, log: (l) => logs.push(l), error: (e) => errors.push(e) }
+    );
+    assert.equal(genI18nCode, 0);
+    const i18nFile = path.join(projectDir, 'src/i18n/portal.i18n.ts');
+    const i18nTestFile = path.join(projectDir, 'src/tests/portal.i18n.test.ts');
+    assert.ok(fs.existsSync(i18nFile));
+    assert.ok(fs.existsSync(i18nTestFile));
+    assert.ok(fs.readFileSync(i18nFile, 'utf8').includes('createI18n'));
+
+    const auditDir = path.join(projectDir, 'audit-html');
+    fs.mkdirSync(auditDir, { recursive: true });
+    const badHtmlPath = path.join(auditDir, 'index.html');
+    fs.writeFileSync(badHtmlPath, '<html><body><img src="/logo.png" /><button></button></body></html>', 'utf8');
+    const a11yFailLogs: string[] = [];
+    const a11yFailCode = await runValdevraCli(['audit', 'a11y', auditDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => a11yFailLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(a11yFailCode, 1);
+    const a11yFailReport = JSON.parse(a11yFailLogs.join('\n')) as {
+      report: { passed: boolean; issues: Array<{ code: string }> };
+    };
+    assert.equal(a11yFailReport.report.passed, false);
+    assert.ok(a11yFailReport.report.issues.some((i) => i.code === 'A11Y_IMG_MISSING_ALT'));
+
+    fs.writeFileSync(
+      badHtmlPath,
+      '<html lang="en"><head><title>Portal Ready | Valdevra</title><meta name="description" content="Valdevra full-stack TypeScript application ready for accessible production deployments." /><link rel="canonical" href="https://valdevra.dev/" /></head><body><main><h1>Portal</h1><img src="/logo.png" alt="Logo" /><button type="button">Open</button></main></body></html>',
+      'utf8'
+    );
+    const a11yPassLogs: string[] = [];
+    const a11yPassCode = await runValdevraCli(['audit', 'a11y', auditDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => a11yPassLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(a11yPassCode, 0);
+
+    const seoPassLogs: string[] = [];
+    const seoPassCode = await runValdevraCli(['audit', 'seo', auditDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => seoPassLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(seoPassCode, 0);
+    const seoPassOut = JSON.parse(seoPassLogs.join('\n')) as { report: { passed: boolean } };
+    assert.equal(seoPassOut.report.passed, true);
+
+    // Phase 17: valdevra audit security
+    const secDir = path.join(projectDir, 'audit-sec');
+    fs.mkdirSync(secDir, { recursive: true });
+    const secFile = path.join(secDir, 'handler.ts');
+    fs.writeFileSync(
+      secFile,
+      `export const corsCfg = cors({ origin: '*' });\nexport function run(code: string) { return eval(code); }\n`,
+      'utf8'
+    );
+    const secFailLogs: string[] = [];
+    const secFailCode = await runValdevraCli(['audit', 'security', secDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => secFailLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(secFailCode, 1);
+    const secFailOut = JSON.parse(secFailLogs.join('\n')) as {
+      kind: string;
+      passed: boolean;
+      issues: Array<{ code: string }>;
+    };
+    assert.equal(secFailOut.kind, 'security');
+    assert.equal(secFailOut.passed, false);
+    assert.ok(secFailOut.issues.some((i) => i.code === 'SEC_STATIC_EVAL'));
+    assert.ok(secFailOut.issues.some((i) => i.code === 'SEC_CORS_WILDCARD'));
+
+    fs.writeFileSync(
+      secFile,
+      `export const corsCfg = cors({ origin: ['https://app.valdevra.dev'] });\nexport function run() { return 'safe'; }\n`,
+      'utf8'
+    );
+    const secPassLogs: string[] = [];
+    const secPassCode = await runValdevraCli(['audit', 'security', secDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => secPassLogs.push(l),
+      error: (e) => errors.push(e),
+    });
+    assert.equal(secPassCode, 0);
+    const secPassOut = JSON.parse(secPassLogs.join('\n')) as { passed: boolean };
+    assert.equal(secPassOut.passed, true);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
 

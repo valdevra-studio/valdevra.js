@@ -4,12 +4,21 @@ import {
   adaptLogger,
   adaptSchema,
   analyzeValdevraSource,
+  auditAccessibilityHtml,
+  auditSecurityConfig,
+  auditSeoMetadata,
   batch,
+  buildAssetManifest,
+  buildCspHeader,
+  buildJsonLdScript,
+  buildResponsiveSrcSet,
   buildSourceMapV3,
+  compileCssModule,
   compileValdevraProject,
   compileValdevraSource,
   computed,
   createAuditLog,
+  createAsyncResource,
   createCapabilityRegistry,
   createCompilerCache,
   createComponentContext,
@@ -17,12 +26,17 @@ import {
   createContextKey,
   createEnvSecretProvider,
   createForm,
+  createI18n,
   createMemoryCacheAdapter,
   createMemorySecretProvider,
   createMetricsRegistry,
   createRef,
+  createRovingTabindex,
+  createSafeFetch,
+  createScopeId,
   createScopedStateManager,
   createSecretManager,
+  createTagCache,
   createToken,
   createTracer,
   createValdevraApp,
@@ -31,36 +45,68 @@ import {
   defineExtensionPoint,
   definePlugin,
   detectCircularModuleDependencies,
+  detectLocaleFromRequest,
   detectRuntimeEnvironment,
   Dynamic,
   ErrorBoundary,
+  extractCriticalCss,
   For,
+  formatAriaLiveRegion,
   formatFormPath,
   Fragment,
+  generateCspNonce,
+  generateRobotsTxt,
+  generateSitemapXml,
   getFormPathValue,
+  getLocaleDirection,
   h,
   hydrateIslands,
+  inferAssetMimeType,
+  isReactive,
+  isRtlLocale,
   lazyComponent,
+  localizePath,
+  mergePageMetadata,
+  minifyCss,
   mountView,
+  nextTick,
+  normalizeLocale,
   onCleanup,
   onMount,
+  onReactiveTrace,
+  orderStyleLayers,
+  parseAcceptLanguageHeader,
   parseFormPath,
   provideContext,
+  reactive,
+  renderAssetPreloadTags,
+  renderSeoHeadTags,
   renderValdevraPage,
   renderViewToStream,
   renderViewToString,
+  resolveAssetUrl,
+  resolveSafePath,
+  sanitizeFilename,
+  sanitizeHtmlSubset,
   satisfiesSemver,
+  scopeCss,
   setFormPathValue,
   Show,
   signal,
+  stripLocalePrefix,
   Suspense,
+  toRaw,
   useComponentContext,
   v,
   ValdevraCapabilityError,
   ValdevraSecretError,
+  ValdevraSecurityError,
   ValdevraViewError,
   validateFormFiles,
+  validateOutboundUrl,
+  validateUploadFile,
   VALDEVRA_SDK_VERSION,
+  watch,
   type DomDocumentAdapter,
   type DomElementLike,
   type DomTextLike,
@@ -1044,5 +1090,385 @@ export async function persistWorkspace(input: { id: string; force?: boolean }) {
   });
   assert.ok(secondBuild.cacheStats.hits >= 4);
 });
+
+test('@valdevra/core Phase 16A: Scoped CSS, CSS Modules, critical extraction, style layers & hashed asset manifests', () => {
+  const seed = createScopeId('HeroCard');
+  assert.match(seed, /^vwf-[0-9a-f]{8}$/);
+
+  const rawCss = `@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+.card:hover { color: red; animation: fadeIn 0.2s ease; }
+:global(.dark) .badge { background: black; }
+:host(.panel) > .title { font-weight: 700; }
+@media (min-width: 768px) { .card { padding: 16px; } }`;
+
+  const attrScoped = scopeCss(rawCss, 'HeroCard', { mode: 'attribute', minify: false });
+  assert.ok(attrScoped.scopeAttr.startsWith('data-vwf-'));
+  assert.ok(attrScoped.css.includes(`.card[${attrScoped.scopeAttr}]:hover`));
+  assert.ok(attrScoped.css.includes(`.dark .badge[${attrScoped.scopeAttr}]`));
+  assert.ok(attrScoped.css.includes(`.panel[${attrScoped.scopeAttr}] > .title[${attrScoped.scopeAttr}]`));
+  assert.ok(attrScoped.css.includes(`animation: ${attrScoped.keyframesMap.fadeIn}`));
+  assert.equal(attrScoped.diagnostics.length, 0);
+
+  const classScoped = scopeCss('.btn { display: flex; }', 'HeroBtn', { mode: 'class', minify: true });
+  assert.ok(classScoped.css.includes(`.btn.${classScoped.scopeId}{display:flex}`));
+  assert.equal(minifyCss('.a { color: red; } /* strip */'), '.a{color:red}');
+
+  const unclosed = scopeCss('.broken { color: red;', 'BrokenCss');
+  assert.ok(unclosed.diagnostics.some((d) => d.code === 'CSS_UNCLOSED_BLOCK'));
+
+  const mod = compileCssModule('.pill { border-radius: 4px; } .muted { opacity: 0.6; }', 'Card.module.css');
+  assert.ok(mod.classes.pill?.startsWith('pill__'));
+  assert.ok(mod.css.includes(`.${mod.classes.pill}`));
+
+  const crit = extractCriticalCss('.hero { color: navy; } .footer { color: gray; }', ['.hero']);
+  assert.equal(crit.matchedRules, 1);
+  assert.equal(crit.totalRules, 2);
+  assert.ok(crit.css.includes('.hero'));
+  assert.equal(crit.css.includes('.footer'), false);
+
+  const layered = orderStyleLayers([
+    { id: 'override', layer: 'override', css: '.x { color: red; }' },
+    { id: 'base', layer: 'base', css: 'body { margin: 0; }' },
+    { id: 'tokens', layer: 'tokens', css: ':root { --accent: blue; }' },
+  ]);
+  assert.ok(layered.indexOf('layer:base') < layered.indexOf('layer:tokens'));
+  assert.ok(layered.indexOf('layer:tokens') < layered.indexOf('layer:override'));
+
+  assert.equal(inferAssetMimeType('font.woff2'), 'font/woff2');
+  assert.throws(() => buildAssetManifest([{ path: '../secret.txt', content: 'nope' }]), /traversal/i);
+
+  const manifest = buildAssetManifest([
+    { path: 'app.css', content: classScoped.css, preload: true, preloadAs: 'style' },
+    { path: 'fonts/inter.woff2', content: 'font-bytes', preload: true },
+  ]);
+  assert.ok(resolveAssetUrl(manifest, 'app.css').startsWith('/assets/app.'));
+  assert.ok(renderAssetPreloadTags(manifest).includes('crossorigin="anonymous"'));
+
+  const srcset = buildResponsiveSrcSet('/images/banner.png', [1280, 640], { format: 'webp' });
+  assert.equal(srcset.srcSet, '/images/banner-640w.webp 640w, /images/banner-1280w.webp 1280w');
+});
+
+test('@valdevra/core Phase 16B: Reactive i18n, plurals, RTL, request negotiation, async loader & catalog parity', async () => {
+  assert.equal(normalizeLocale('en_us'), 'en-US');
+  assert.equal(isRtlLocale('ar-EG'), true);
+  assert.equal(getLocaleDirection('ar'), 'rtl');
+  assert.equal(getLocaleDirection('en-US'), 'ltr');
+
+  const weighted = parseAcceptLanguageHeader('fr-CH, fr;q=0.8, ar;q=0.9');
+  assert.equal(weighted[0]?.locale, 'fr-CH');
+  assert.equal(weighted[1]?.locale, 'ar');
+
+  const detectedHeader = detectLocaleFromRequest(
+    { headers: { 'accept-language': 'es-MX;q=0.9, en;q=0.5' } },
+    { supportedLocales: ['en', 'es', 'ar'], defaultLocale: 'en' }
+  );
+  assert.deepEqual(detectedHeader, { locale: 'es', source: 'header', direction: 'ltr' });
+
+  const detectedQuery = detectLocaleFromRequest(
+    { url: 'https://valdevra.dev/docs?locale=ar', headers: { cookie: 'vwf_locale=es' } },
+    { supportedLocales: ['en', 'es', 'ar'], defaultLocale: 'en' }
+  );
+  assert.deepEqual(detectedQuery, { locale: 'ar', source: 'query', direction: 'rtl' });
+
+  assert.equal(localizePath('/pricing', 'en', 'en', 'prefix-except-default'), '/pricing');
+  assert.equal(localizePath('/pricing', 'ar', 'en', 'prefix-except-default'), '/ar/pricing');
+  assert.deepEqual(stripLocalePrefix('/ar/pricing', ['en', 'es', 'ar']), { locale: 'ar', path: '/pricing' });
+
+  const missingEvents: string[] = [];
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    fallbackLocale: 'en',
+    supportedLocales: ['en', 'es', 'ar'],
+    messages: {
+      en: {
+        hero: { title: 'Hello {{name}}' },
+        items: { zero: 'No items', one: '1 item', other: '{{count}} items' },
+      },
+      es: {
+        hero: { title: 'Hola {{name}}' },
+      },
+    },
+    onMissingTranslation: (ev) => missingEvents.push(`${ev.locale}:${ev.key}`),
+  });
+
+  assert.equal(i18n.t('hero.title', { name: 'Ada' }), 'Hello Ada');
+  assert.equal(i18n.t('items', { count: 0 }), 'No items');
+  assert.equal(i18n.t('items', { count: 1 }), '1 item');
+  assert.equal(i18n.t('items', { count: 5 }), '5 items');
+  assert.equal(i18n.t('__proto__.polluted'), '__proto__.polluted');
+  assert.ok(missingEvents.includes('en:__proto__.polluted'));
+
+  i18n.setLocale('es');
+  assert.equal(i18n.t('hero.title', { name: 'Ada' }), 'Hola Ada');
+  assert.equal(i18n.t('items', { count: 2 }), '2 items'); // falls back to en
+
+  let loaderCalls = 0;
+  await Promise.all([
+    i18n.loadLocale('ar', async () => {
+      loaderCalls += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return {
+        hero: { title: 'مرحباً {{name}}' },
+        items: { zero: 'لا عناصر', one: 'عنصر واحد', two: 'عنصران', few: '{{count}} عناصر', many: '{{count}} عنصراً', other: '{{count}} عنصر' },
+      };
+    }),
+    i18n.loadLocale('ar', async () => {
+      loaderCalls += 1;
+      return {};
+    }),
+  ]);
+  assert.equal(loaderCalls, 1);
+
+  i18n.setLocale('ar');
+  assert.equal(i18n.direction.get(), 'rtl');
+  assert.equal(i18n.t('items', { count: 2 }), 'عنصران');
+  assert.ok(i18n.formatCurrency(1200, 'USD', 'en-US').includes('1,200'));
+  assert.ok(i18n.formatDate(Date.UTC(2026, 0, 5), { dateStyle: 'short' }, 'en-US', 'UTC').length > 0);
+  assert.ok(i18n.formatRelativeTime(-1, 'day', 'en').toLowerCase().includes('yesterday'));
+
+  const parity = i18n.validateCatalogCompleteness();
+  assert.ok(parity.locales.es.missingKeys.includes('items'));
+  assert.equal(parity.locales.ar.direction, 'rtl');
+});
+
+test('@valdevra/core Phase 16C: SEO metadata merge, XSS-safe JSON-LD, sitemap/robots, WCAG A11y audit & roving tabindex', () => {
+  const merged = mergePageMetadata(
+    { titleTemplate: '%s | Valdevra', keywords: ['VWF'], openGraph: { siteName: 'Valdevra', image: 'https://valdevra.dev/og.png' } },
+    {
+      title: 'Docs',
+      description: 'Complete Valdevra.js documentation covering routing, components, and security.',
+      canonical: 'https://valdevra.dev/docs',
+      jsonLd: [{ '@context': 'https://schema.org', '@type': 'WebPage', name: '</script><script>alert(1)</script>' }],
+    }
+  );
+  assert.equal(merged.title, 'Docs | Valdevra');
+
+  const jsonLdTag = buildJsonLdScript({ name: '</script><alert>&' });
+  assert.equal(jsonLdTag.includes('</script><alert>'), false);
+  assert.ok(jsonLdTag.includes('\\u003c/script\\u003e'));
+
+  const headTags = renderSeoHeadTags({
+    ...merged,
+    alternates: [
+      { hreflang: 'en', href: 'https://valdevra.dev/en/docs' },
+      { hreflang: 'bad', href: 'javascript:alert(1)' },
+    ],
+  });
+  assert.ok(headTags.includes('<title>Docs | Valdevra</title>'));
+  assert.ok(headTags.includes('hreflang="en"'));
+  assert.equal(headTags.includes('javascript:alert(1)'), false);
+
+  assert.throws(() => generateSitemapXml([{ loc: 'javascript:alert(1)' }]), /http/i);
+  const sitemap = generateSitemapXml([
+    { loc: 'https://valdevra.dev/', priority: 1.5, alternates: [{ hreflang: 'ar', href: 'https://valdevra.dev/ar' }] },
+  ]);
+  assert.ok(sitemap.includes('xmlns:xhtml="http://www.w3.org/1999/xhtml"'));
+  assert.ok(sitemap.includes('<priority>1.0</priority>'));
+
+  const robots = generateRobotsTxt({
+    rules: [{ userAgent: '*', allow: ['/'], disallow: ['/admin'] }],
+    sitemaps: ['https://valdevra.dev/sitemap.xml'],
+  });
+  assert.ok(robots.includes('Disallow: /admin'));
+  assert.ok(robots.includes('Sitemap: https://valdevra.dev/sitemap.xml'));
+
+  const seoOk = auditSeoMetadata(merged, '<main><h1>Docs</h1></main>');
+  assert.equal(seoOk.passed, true);
+
+  const a11yGood = auditAccessibilityHtml(
+    '<html lang="en"><body><main><h1>Title</h1><img src="/a.png" alt="Hero" /><label for="n">Name</label><input id="n" /><button type="button">Save</button></main></body></html>'
+  );
+  assert.equal(a11yGood.passed, true);
+  assert.equal(a11yGood.errorCount, 0);
+
+  const a11yBad = auditAccessibilityHtml(
+    '<html><body><h1>One</h1><h3>Skipped</h3><img src="/x.png" /><input id="d" /><div id="d" onclick="x()" tabindex="3">Click</div><button></button></body></html>'
+  );
+  assert.equal(a11yBad.passed, false);
+  const codes = new Set(a11yBad.issues.map((i) => i.code));
+  for (const expectedCode of [
+    'A11Y_IMG_MISSING_ALT',
+    'A11Y_BUTTON_NAME',
+    'A11Y_FORM_LABEL',
+    'A11Y_HEADING_ORDER',
+    'A11Y_HTML_LANG',
+    'A11Y_LANDMARK_MAIN',
+    'A11Y_CLICKABLE_NON_SEMANTIC',
+    'A11Y_POSITIVE_TABINDEX',
+    'A11Y_DUPLICATE_ID',
+  ]) {
+    assert.ok(codes.has(expectedCode), `Expected WCAG code ${expectedCode}`);
+  }
+
+  const roving = createRovingTabindex(3, 0);
+  assert.equal(roving.onKeyDown('ArrowRight'), 1);
+  assert.equal(roving.getTabIndex(1), 0);
+  assert.equal(roving.getTabIndex(0), -1);
+  assert.equal(roving.onKeyDown('End'), 2);
+  assert.equal(roving.onKeyDown('Home'), 0);
+
+  const live = formatAriaLiveRegion('Saved', 'assertive');
+  assert.equal(live.role, 'alert');
+  assert.equal(live['aria-live'], 'assertive');
+});
+
+test('@valdevra/core Phase 17A: Security Engine (CSP nonce, path traversal, SSRF, safeFetch, magic-byte upload, HTML sanitize & config audit)', async () => {
+  const nonce = generateCspNonce(16);
+  assert.ok(nonce.length >= 16);
+  const csp = buildCspHeader({ scriptSrc: ["'self'"], connectSrc: ["'self'", 'https://api.valdevra.dev'] }, nonce);
+  assert.ok(csp.includes(`'nonce-${nonce}'`));
+  assert.ok(csp.includes("object-src 'none'"));
+  assert.throws(() => buildCspHeader({ scriptSrc: ["'self'; evil"] }), ValdevraSecurityError);
+
+  const safePath = resolveSafePath('/srv/uploads', 'team/avatars/photo_01.png');
+  assert.equal(safePath.safeRelativePath, 'team/avatars/photo_01.png');
+  assert.equal(safePath.resolvedPath, '/srv/uploads/team/avatars/photo_01.png');
+  assert.throws(() => resolveSafePath('/srv/uploads', '%2e%2e/%2e%2e/etc/passwd'), ValdevraSecurityError);
+  assert.throws(() => resolveSafePath('/srv/uploads', 'avatar.png%00.jpg'), ValdevraSecurityError);
+  assert.throws(() => resolveSafePath('/srv/uploads', '\\\\server\\share\\secret'), ValdevraSecurityError);
+
+  assert.equal(validateOutboundUrl('http://127.0.0.1:8080/admin', { allowHttp: true }).ok, false);
+  assert.equal(validateOutboundUrl('http://169.254.169.254/latest/meta-data/', { allowHttp: true }).code, 'PRIVATE_NETWORK_BLOCKED');
+  assert.equal(validateOutboundUrl('http://[::1]:3000/', { allowHttp: true }).ok, false);
+  assert.equal(validateOutboundUrl('https://user:pass@api.valdevra.dev/').code, 'CREDENTIALS_FORBIDDEN');
+  assert.equal(validateOutboundUrl('https://api.valdevra.dev/v1/hooks', { allowedHosts: ['*.valdevra.dev'] }).ok, true);
+
+  const safeFetch = createSafeFetch({
+    fetchImpl: async (url) => {
+      if (String(url).startsWith('https://public.valdevra.dev/redirect-ssrf')) {
+        return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } });
+      }
+      return new Response('ok', { status: 200 });
+    },
+  });
+  const okResp = await safeFetch('https://public.valdevra.dev/ping');
+  assert.equal(okResp.status, 200);
+  await assert.rejects(() => safeFetch('https://public.valdevra.dev/redirect-ssrf'), ValdevraSecurityError);
+
+  assert.equal(sanitizeFilename('../../my report?.png'), 'my_report_.png');
+  const validPng = validateUploadFile({
+    filename: 'avatar.png',
+    declaredMime: 'image/png',
+    bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]),
+    allowedMimes: ['image/png'],
+  });
+  assert.equal(validPng.valid, true);
+  assert.equal(validPng.detectedMime, 'image/png');
+
+  const spoofedExe = validateUploadFile({
+    filename: '../../evil.png',
+    declaredMime: 'image/png',
+    bytes: new Uint8Array([0x4d, 0x5a, 0x90, 0x00]),
+    allowedMimes: ['image/png'],
+  });
+  assert.equal(spoofedExe.valid, false);
+  assert.equal(spoofedExe.detectedMime, 'application/x-msdownload');
+
+  const cleanedHtml = sanitizeHtmlSubset('<p onclick="alert(1)"><a href="javascript:steal()">go</a><script>xss()</script>OK</p>');
+  assert.equal(cleanedHtml.includes('<script'), false);
+  assert.equal(cleanedHtml.includes('onclick'), false);
+  assert.equal(cleanedHtml.includes('javascript:'), false);
+
+  const badAudit = auditSecurityConfig({ corsOrigin: '*', sessionSecret: 'tiny', cookieHttpOnly: false, csrfEnabled: false, exposeStackTraces: true });
+  assert.equal(badAudit.passed, false);
+  assert.ok(badAudit.errorCount >= 4);
+  const goodAudit = auditSecurityConfig({
+    corsOrigin: ['https://valdevra.dev'],
+    sessionSecret: 'valdevra_super_secret_key_32_bytes_min',
+    cookieHttpOnly: true,
+    cookieSecure: true,
+    csrfEnabled: true,
+    rateLimitEnabled: true,
+    cspEnabled: true,
+    exposeStackTraces: false,
+    httpsEnforced: true,
+  });
+  assert.equal(goodAudit.passed, true);
+  assert.equal(goodAudit.score, 100);
+});
+
+test('@valdevra/core Phase 17B: Tag LRU Cache, Reactive Proxy, watch(), nextTick() & AsyncResource cancellation', async () => {
+  const cache = createTagCache({ maxEntries: 4, defaultTtlMs: 1000 });
+  cache.set('k1', 'v1', { namespace: 'n1', tags: ['t1'] });
+  cache.set('k2', 'v2', { namespace: 'n1', tags: ['t1', 't2'] });
+  cache.set('k3', 'v3', { namespace: 'n2', tags: ['t2'] });
+  cache.set('k4', 'v4', { namespace: 'n1', tags: ['t3'] });
+  assert.equal(cache.get('k1', { namespace: 'n1' }).hit, true); // k1 becomes MRU; k2 is LRU
+  cache.set('k5', 'v5', { namespace: 'n1', tags: ['t4'] });
+  assert.equal(cache.get('k2', { namespace: 'n1' }).hit, false); // evicted LRU
+  assert.equal(cache.get('k1', { namespace: 'n1' }).hit, true);
+
+  let loads = 0;
+  const swrRes = await Promise.all([
+    cache.getOrSet('inflight', async () => {
+      loads += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return { n: loads };
+    }, { tags: ['batch'] }),
+    cache.getOrSet('inflight', async () => {
+      loads += 1;
+      return { n: loads };
+    }, { tags: ['batch'] }),
+  ]);
+  assert.equal(loads, 1);
+  assert.ok(swrRes.some((r) => r.source === 'deduped'));
+
+  const invalidated = cache.invalidateTag('t1');
+  assert.equal(invalidated, 1); // only k1 remains with t1
+  const adapter = cache.asCacheAdapter('adapted');
+  await adapter.set('hello', 42, 10);
+  assert.equal(await adapter.get<number>('hello'), 42);
+  assert.ok(cache.getStats().evictions >= 1);
+
+  const traceEvents: string[] = [];
+  const stopTrace = onReactiveTrace((ev) => traceEvents.push(`${ev.type}:${ev.name}`));
+  const state = reactive({ count: 1, nested: { label: 'init' } });
+  assert.equal(isReactive(state), true);
+  assert.equal((toRaw(state) as { count: number }).count, 1);
+
+  const transitions: string[] = [];
+  let cleanupRuns = 0;
+  const stopWatch = watch(
+    () => `${state.count}-${state.nested.label}`,
+    (next, prev, onCleanupCb) => {
+      transitions.push(`${prev ?? 'start'}->${next}`);
+      onCleanupCb(() => {
+        cleanupRuns += 1;
+      });
+    },
+    { immediate: true }
+  );
+  state.count = 2;
+  state.nested.label = 'ready';
+  await nextTick();
+  assert.ok(transitions.length >= 2);
+  assert.ok(cleanupRuns >= 1);
+  assert.ok(traceEvents.length >= 2);
+  stopWatch();
+  stopTrace();
+
+  const query = signal('first');
+  let abortedCount = 0;
+  const resource = createAsyncResource(
+    (key, { signal: abortSig }) =>
+      new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(`resolved:${key}`), 20);
+        abortSig.addEventListener('abort', () => {
+          abortedCount += 1;
+          clearTimeout(timer);
+          reject(new Error('aborted'));
+        });
+      }),
+    { source: () => query.get() }
+  );
+  query.set('second');
+  query.set('third');
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(resource.data.get(), 'resolved:third');
+  assert.ok(abortedCount >= 1);
+  resource.dispose();
+});
+
+
 
 

@@ -1453,3 +1453,87 @@ test('${pascal} form validates fields, manages arrays, and submits cleanly', asy
     { path: `src/tests/${slug}.form.test.ts`, title: 'Valdevra Reactive Form Test', content: testFile },
   ];
 }
+
+export interface I18nScaffoldSpec {
+  catalogName: string;
+  locales?: readonly string[];
+  coreImportPath?: string;
+}
+
+export function generateI18nScaffold(spec: I18nScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.catalogName);
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const locales =
+    spec.locales && spec.locales.length > 0
+      ? Array.from(new Set(spec.locales.map((l) => l.trim()).filter(Boolean)))
+      : ['en', 'es', 'ar'];
+  const defaultLocale = locales[0] ?? 'en';
+
+  const localeEntries = locales
+    .map((loc) => {
+      if (loc.startsWith('es')) {
+        return `    '${loc}': {
+      hero: { title: 'Bienvenido a {{app}}', subtitle: 'Listo para borde y Node.js' },
+      deployments: { zero: 'Sin despliegues', one: '1 despliegue activo', other: '{{count}} despliegues activos' },
+    },`;
+      }
+      if (loc.startsWith('ar')) {
+        return `    '${loc}': {
+      hero: { title: 'مرحباً بك في {{app}}', subtitle: 'جاهز للعمل بسرعة عالية' },
+      deployments: { zero: 'لا توجد عمليات نشر', one: 'عملية نشر واحدة', two: 'عمليتا نشر', few: '{{count}} عمليات نشر', many: '{{count}} عملية نشر', other: '{{count}} نشر' },
+    },`;
+      }
+      return `    '${loc}': {
+      hero: { title: 'Welcome to {{app}}', subtitle: 'Built for Edge and Node.js' },
+      deployments: { zero: 'No deployments', one: '1 active deployment', other: '{{count}} active deployments' },
+    },`;
+    })
+    .join('\n');
+
+  const catalogFile = `import { createI18n, detectLocaleFromRequest } from '${coreImport}';
+
+export function create${pascal}I18n(initialLocale = '${defaultLocale}') {
+  return createI18n({
+    defaultLocale: '${defaultLocale}',
+    initialLocale,
+    supportedLocales: ${JSON.stringify(locales)},
+    messages: {
+${localeEntries}
+    },
+  });
+}
+
+export function negotiate${pascal}Locale(requestOrHeaders: Parameters<typeof detectLocaleFromRequest>[0]) {
+  return detectLocaleFromRequest(requestOrHeaders, {
+    supportedLocales: ${JSON.stringify(locales)},
+    defaultLocale: '${defaultLocale}',
+  });
+}
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { create${pascal}I18n, negotiate${pascal}Locale } from '../i18n/${slug}.i18n.ts';
+
+test('${pascal} i18n translates, pluralizes, detects RTL, and validates catalog parity', () => {
+  const ${camel} = create${pascal}I18n();
+  assert.equal(${camel}.t('hero.title', { app: 'Valdevra' }), 'Welcome to Valdevra');
+  assert.equal(${camel}.t('deployments', { count: 3 }), '3 active deployments');
+  assert.equal(${camel}.direction.get(), 'ltr');
+
+  const audit = ${camel}.validateCatalogCompleteness();
+  assert.equal(audit.defaultLocale, '${defaultLocale}');
+
+  const neg = negotiate${pascal}Locale({ headers: { 'accept-language': '${locales[locales.length - 1] ?? defaultLocale};q=0.9,en;q=0.5' } });
+  assert.ok(neg.locale.length > 0);
+});
+`;
+
+  return [
+    { path: `src/i18n/${slug}.i18n.ts`, title: 'Valdevra i18n Catalog Module', content: catalogFile },
+    { path: `src/tests/${slug}.i18n.test.ts`, title: 'Valdevra i18n Test', content: testFile },
+  ];
+}
+

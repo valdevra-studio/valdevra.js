@@ -20,6 +20,10 @@ export * from '../../../src/valdevra/rsc.ts';
 export * from '../../../src/valdevra/staticRender.ts';
 export * from '../../../src/valdevra/form.ts';
 export * from '../../../src/valdevra/compiler.ts';
+export * from '../../../src/valdevra/styles.ts';
+export * from '../../../src/valdevra/i18n.ts';
+export * from '../../../src/valdevra/seoA11y.ts';
+export * from '../../../src/valdevra/security.ts';
 export {
   h,
   Fragment,
@@ -37,3 +41,9 @@ export {
   renderViewToStream,
   renderValdevraPage,
 } from '../../../src/valdevra/view.ts';
+export {
+  createTagCache,
+  type TagCacheSetOptions,
+  type TagCacheGetResult,
+  type TagCacheStats,
+} from '../../../src/valdevra/store.ts';

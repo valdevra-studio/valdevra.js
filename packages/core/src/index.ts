@@ -11,4 +11,7 @@ export * from '../../../src/valdevra/governance.ts';
 export * from '../../../src/valdevra/view.ts';
 export * from '../../../src/valdevra/form.ts';
 export * from '../../../src/valdevra/compiler.ts';
-
+export * from '../../../src/valdevra/styles.ts';
+export * from '../../../src/valdevra/i18n.ts';
+export * from '../../../src/valdevra/seoA11y.ts';
+export * from '../../../src/valdevra/security.ts';

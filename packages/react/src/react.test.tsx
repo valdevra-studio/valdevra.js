@@ -42,6 +42,8 @@ import {
   LayoutsSsgWorkbench,
   MultiTenancyCloudWorkbench,
   NativeViewWorkbench,
+  SecurityCacheWorkbench,
+  StylesI18nSeoWorkbench,
 } from '../../../src/components/ProWorkbenches.tsx';
 
 test('@valdevra/react: Provider, DI service hooks, concurrent signal/store hooks, ErrorBoundary, Island & React SSR', async () => {
@@ -152,6 +154,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(overviewHtml.includes('Independent Component &amp; Rendering Engine'));
   assert.ok(overviewHtml.includes('Nested Layouts, Route Groups &amp; SSG/ISR'));
   assert.ok(overviewHtml.includes('Reactive Form Engine &amp; Standalone Compiler'));
+  assert.ok(overviewHtml.includes('Scoped CSS, i18n, SEO &amp; A11y Diagnostics'));
+  assert.ok(overviewHtml.includes('Security Engine, Tag Cache &amp; Reactive Watch'));
 
   const cliHtml = renderToStaticMarkup(<CliView />);
   assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
@@ -184,6 +188,18 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(formsCompilerHtml.includes('Reactive Forms Engine'));
   assert.ok(formsCompilerHtml.includes('Compiler &amp; Bundle Pipeline'));
   assert.ok(formsCompilerHtml.includes('Submit to Node Server'));
+
+  const stylesI18nSeoHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench />);
+  assert.ok(stylesI18nSeoHtml.includes('Scoped CSS, Assets, i18n, SEO &amp; Accessibility'));
+  assert.ok(stylesI18nSeoHtml.includes('Scoped CSS &amp; Assets'));
+  assert.ok(stylesI18nSeoHtml.includes('i18n &amp; RTL Engine'));
+  assert.ok(stylesI18nSeoHtml.includes('SEO &amp; A11y Diagnostics'));
+
+  const securityCacheHtml = renderToStaticMarkup(<SecurityCacheWorkbench />);
+  assert.ok(securityCacheHtml.includes('Security Engine, Auth Hardening, Bounded Tag Cache'));
+  assert.ok(securityCacheHtml.includes('Security Engine &amp; Guards'));
+  assert.ok(securityCacheHtml.includes('Auth Hardening &amp; Tag LRU Cache'));
+  assert.ok(securityCacheHtml.includes('Reactive Proxy, Watch &amp; AsyncResource'));
 
   const inspectorHtml = renderToStaticMarkup(
     <AiExecutionInspector

@@ -34,4 +34,7 @@ export * from './view.ts';
 export * from './staticRender.ts';
 export * from './form.ts';
 export * from './compiler.ts';
-
+export * from './styles.ts';
+export * from './i18n.ts';
+export * from './seoA11y.ts';
+export * from './security.ts';

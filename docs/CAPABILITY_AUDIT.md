@@ -34,6 +34,8 @@ Per VWF architectural boundaries:
 | Runtime Discovery & Diagnostics | Service / capability introspection | `diagnose()`, `getCapabilities()`, `registerHealthCheck()`, `checkHealth()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Independent Component System | Zero-React UI primitives & validation | `defineComponent()`, `h()`, `Show`, `For`, `Dynamic`, `ErrorBoundary`, `provideContext()`, `onMount()`/`onCleanup()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Reactive Form Engine | Signals, async AbortController, arrays, files & ARIA | `createForm()`, `register()`, `fieldArray()`, `validateFormFiles()`, `getA11yProps()`, `formProps` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Scoped CSS & Content-Hashed Assets | Attribute/class scoping, CSS Modules, critical CSS & manifests | `scopeCss()`, `compileCssModule()`, `extractCriticalCss()`, `orderStyleLayers()`, `buildAssetManifest()`, `renderAssetPreloadTags()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Internationalization (i18n) & RTL | Signal locales, Intl plurals, request negotiation & parity audit | `createI18n()`, `detectLocaleFromRequest()`, `localizePath()`, `stripLocalePrefix()`, `validateCatalogCompleteness()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 
 ### Group 2 — Execution & Orchestration
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -53,10 +55,10 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Multi-Scope State Isolation | Isolated session/app state scopes | `createScopedStateManager()` (`app`/`user`/`session`/`request`/`temp` + TTL) | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| Event History & Time-Travel Store | Undo/redo state snapshots | `ScopedStateChangeEvent` log, `createStore()` undo/redo, SWR query cache | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| Typed SQL Persistence & Migrations | Parameterized SQL CRUD | `defineTable()`, `createRepository()`, `compileSqlQuery()`, `migrateUpOn()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Event History & Time-Travel Store | Undo/redo snapshots & deep proxy watch | `createStore()`, `reactive()`, `watch()`, `nextTick()`, `createAsyncResource()`, `onReactiveTrace()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Typed SQL Persistence & Migrations | Parameterized SQL CRUD & idempotent seeds | `defineTable()`, `createRepository()`, `compileSqlQuery()`, `migrateUpOn()`, `createSeedRunner()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Multi-Tenancy Isolation & Quotas | Tenant resolution & row scoping | `createTenantRegistry()`, `resolveTenantFromRequest()`, `tenantMiddleware()`, `scopeWhereByTenant()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Pluggable Cache Adapter | Memory + Redis contract | `createMemoryCacheAdapter()`, `adaptRedisLikeCache()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Pluggable & Bounded Tag LRU Cache | Memory LRU, tags, SWR & Redis contract | `createTagCache()`, `invalidateTag()`, `createMemoryCacheAdapter()`, `adaptRedisLikeCache()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 
 ### Group 5 — Events, Callbacks & Plugins
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -87,7 +89,8 @@ Per VWF architectural boundaries:
 ### Group 8 — Security Architecture
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
-| Authentication & Authorization | JWT, API keys & RBAC/ABAC | Web Crypto HS256 JWT (`rotatedSecrets`), SHA-256 API keys, `definePolicy()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Authentication, Hashing & Hardening | JWT rotation/revocation, PBKDF2, API keys & lockout | HS256 JWT (`jti`, `rotateToken()`, `revokeToken()`), `createPasswordHasher()`, `createAccountLockoutManager()`, `definePolicy()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Runtime & Boundary Guards | CSP nonces, SSRF fetch, path & upload MIME guards | `generateCspNonce()`, `buildCspHeader()`, `resolveSafePath()`, `validateOutboundUrl()`, `createSafeFetch()`, `validateUploadFile()`, `sanitizeHtmlSubset()`, `auditSecurityConfig()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Secret Providers & Redaction | Credential isolation | `createSecretManager()`, `SecretEnvelope` (`[REDACTED]`), `redactText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Tamper-Evident Security Audit Log | Hash-chained audit events | `createAuditLog()`, FNV-1a chain `verifyIntegrity()`, `query()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 
@@ -107,15 +110,16 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Distributed Tracing & Metrics | W3C Traceparent & Prometheus | `createTracer()`, `createMetricsRegistry()`, p50/p95/p99, `toPrometheusText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| SEO & WCAG Accessibility Diagnostics | XSS-safe JSON-LD, sitemap/robots, WCAG HTML & roving focus | `mergePageMetadata()`, `renderSeoHeadTags()`, `generateSitemapXml()`, `generateRobotsTxt()`, `auditSeoMetadata()`, `auditAccessibilityHtml()`, `createRovingTabindex()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Conformance & Packaging Harness | Multi-target test verification | 11 workspace `.test.ts/.tsx` suites + `test:compatibility` + `pack:check` | Root / All | `PRODUCTION VERIFIED` |
 
 ### Group 12 — CLI & Developer Experience
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
-| Zero-Dep CLI & AI Inspection | Project CLI & static AI scanner | `valdevra create\|dev\|start\|build\|inspect [all\|ai]\|deploy\|generate\|migrate\|doctor\|audit` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
+| Zero-Dep CLI & AI Inspection | Project CLI & static AI/security scanner | `valdevra create\|dev\|start\|build\|inspect [all\|ai]\|deploy\|generate\|migrate\|doctor\|audit [universal\|a11y\|seo\|security]` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
 | Edge & Cloud Platform Deployers | Multi-target deploy compiler | `generateDeployBundle()`, `createDeploymentPlan()` (Cloudflare, Vercel, Deno, Fly, Docker) | `@valdevra/cli` / `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Studio Runtime & AI Inspector UI | Live Studio workbenches | `RuntimeInspectorPanel`, `AiAgentInspectorPanel`, `MultiTenancyCloudWorkbench`, `GraphqlRscWorkbench`, `NativeViewWorkbench`, `LayoutsSsgWorkbench`, `FormsCompilerWorkbench` | App / `@valdevra/react` | `PRODUCTION VERIFIED` |
-| Full-Stack & AI Generators | Typed module/test codegen | Scaffolds for `form`, `view`, `resource`, `route` (`--layout`/`--action`/`--isr`/`--group`), `component`, `api`, `schema`, `middleware`, `plugin`, `graphql`, `rsc`, `agent`, `tool`, `workflow`, `eval`, `mcp-server` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
+| Studio Runtime & AI Inspector UI | Live Studio workbenches | `RuntimeInspectorPanel`, `AiAgentInspectorPanel`, `MultiTenancyCloudWorkbench`, `GraphqlRscWorkbench`, `NativeViewWorkbench`, `LayoutsSsgWorkbench`, `FormsCompilerWorkbench`, `StylesI18nSeoWorkbench`, `SecurityCacheWorkbench` | App / `@valdevra/react` | `PRODUCTION VERIFIED` |
+| Full-Stack & AI Generators | Typed module/test codegen | Scaffolds for `form`, `i18n`, `view`, `resource`, `route` (`--layout`/`--action`/`--isr`/`--group`), `component`, `api`, `schema`, `middleware`, `plugin`, `graphql`, `rsc`, `agent`, `tool`, `workflow`, `eval`, `mcp-server` | `@valdevra/cli` | `PRODUCTION VERIFIED` |
 
 ### Group 13 — Ecosystem Interoperability
 | Capability | Pattern | VWF Implementation | Package | Status |

@@ -148,9 +148,9 @@ async function main() {
   fs.writeFileSync(
     path.join(consumerDir, 'smoke.ts'),
     `import type { VwfApplication } from '@valdevra/types';
-import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog, defineComponent, h, renderViewToString, createForm, compileValdevraSource, compileValdevraProject } from '@valdevra/core';
+import { createValdevraApp, createToken, v, ValdevraValidationError, createCapabilityRegistry, defineCapability, createAuditLog, defineComponent, h, renderViewToString, createForm, compileValdevraSource, compileValdevraProject, scopeCss, compileCssModule, createI18n, generateSitemapXml, auditAccessibilityHtml, auditSecurityConfig, validateOutboundUrl, resolveSafePath, createTagCache, reactive, watch } from '@valdevra/core';
 import { createMemoryCacheAdapter, createMemorySecretProvider } from '@valdevra/core/adapters';
-import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine } from '@valdevra/server';
+import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner } from '@valdevra/server';
 import { createMemoryArtifactBackend } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
 import { createAgentTool, createApprovalManager, createApprovalTool, createToolExecutor } from '@valdevra/ai-core/tools';
@@ -339,6 +339,40 @@ const packBundle = compileValdevraProject({
   modules: [{ file: 'src/main.ts', source: 'export const ok = 1 + 2;' }],
 });
 if (packBundle.manifest.chunks.length !== 1) throw new Error('compileValdevraProject pack smoke failed');
+
+const packScopedCss = scopeCss('.box { color: blue; }', 'PackCard');
+if (!packScopedCss.css.includes(packScopedCss.scopeAttr)) throw new Error('scopeCss pack smoke failed');
+const packCssMod = compileCssModule('.pill { padding: 4px; }', 'Pack.module.css');
+if (!packCssMod.classes.pill?.startsWith('pill__')) throw new Error('compileCssModule pack smoke failed');
+const packI18n = createI18n({
+  defaultLocale: 'en',
+  supportedLocales: ['en', 'ar'],
+  initialLocale: 'ar',
+  messages: { en: { hi: 'Hi' }, ar: { hi: 'مرحباً' } },
+});
+if (packI18n.direction.get() !== 'rtl' || packI18n.t('hi') !== 'مرحباً') throw new Error('createI18n pack smoke failed');
+const packSitemap = generateSitemapXml([{ loc: 'https://valdevra.dev/' }]);
+if (!packSitemap.includes('<loc>https://valdevra.dev/</loc>')) throw new Error('generateSitemapXml pack smoke failed');
+const packA11y = auditAccessibilityHtml('<html lang="en"><body><main><h1>OK</h1></main></body></html>');
+if (!packA11y.passed) throw new Error('auditAccessibilityHtml pack smoke failed');
+
+if (validateOutboundUrl('http://127.0.0.1', { allowHttp: true }).ok) throw new Error('validateOutboundUrl pack smoke failed');
+if (resolveSafePath('/srv', 'a/b.txt').safeRelativePath !== 'a/b.txt') throw new Error('resolveSafePath pack smoke failed');
+if (auditSecurityConfig({ corsOrigin: '*' }).passed) throw new Error('auditSecurityConfig pack smoke failed');
+const packTagCache = createTagCache({ maxEntries: 4 });
+packTagCache.set('k', 1, { tags: ['t'] });
+if (packTagCache.invalidateTag('t') !== 1) throw new Error('createTagCache pack smoke failed');
+const packProxy = reactive({ n: 1 });
+let packWatched = 0;
+const stopPackWatch = watch(() => packProxy.n, (vNext) => { packWatched = vNext; });
+packProxy.n = 7;
+stopPackWatch();
+if (packWatched !== 7) throw new Error('reactive/watch pack smoke failed');
+const packHasher = createPasswordHasher({ iterations: 10_000 });
+const packHash = await packHasher.hashPassword('ValdevraPack#1');
+if (!(await packHasher.verifyPassword('ValdevraPack#1', packHash))) throw new Error('createPasswordHasher pack smoke failed');
+const packSeeds = createSeedRunner([{ id: 's1', run: () => 1 }]);
+if ((await packSeeds.run({}))[0]?.status !== 'seeded') throw new Error('createSeedRunner pack smoke failed');
 
 await app.stop();
 console.log('PACK_SMOKE_OK');

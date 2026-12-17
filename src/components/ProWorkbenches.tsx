@@ -1,24 +1,35 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
+  auditAccessibilityHtml,
+  auditSecurityConfig,
+  auditSeoMetadata,
   authenticateJwtOrApiKey,
+  buildAssetManifest,
+  buildCspHeader,
   buildHref,
   buildPreloadLinks,
   buildStaticSite,
+  compileCssModule,
   compileFileRoutes,
   compileSqlQuery,
   compileValdevraProject,
   compileValdevraSource,
+  createAccountLockoutManager,
   createApiKeyStore,
+  createAsyncResource,
   createAwsV4PresignedUrl,
   createDataLoader,
   createDeploymentPlan,
   createForm,
+  createI18n,
   createJwtManager,
   createMetricsRegistry,
   createMigrationRunner,
+  createPasswordHasher,
   createPipeline,
   createRepository,
   createRouter,
+  createTagCache,
   createTenantRegistry,
   createTracer,
   createValdevraApp,
@@ -29,17 +40,32 @@ import {
   defineRoute,
   defineStaticRoute,
   defineTable,
+  detectLocaleFromRequest,
   errorBoundary,
   escapeHtml,
   executeGraphql,
+  extractCriticalCss,
+  generateCspNonce,
   generatePluginScaffold,
   generateResourceScaffold,
+  generateRobotsTxt,
+  generateSitemapXml,
   graphqlQuery,
+  mergePageMetadata,
+  nextTick,
+  onReactiveTrace,
+  reactive,
+  renderAssetPreloadTags,
   renderRscFlightStream,
+  renderSeoHeadTags,
   renderStreamingSsr,
   requirePermission,
+  resolveSafePath,
   rscElement,
   rscSuspense,
+  sanitizeFilename,
+  sanitizeHtmlSubset,
+  scopeCss,
   defineClientReference,
   defineComponent,
   ErrorBoundary,
@@ -57,24 +83,40 @@ import {
   useComponentContext,
   createComponentContext,
   v,
+  validateOutboundUrl,
+  validateUploadFile,
   ValdevraHttpError,
+  ValdevraSecurityError,
+  watch,
+  type A11yAuditReport,
   type ApiKeyPublicRecord,
+  type AssetManifest,
   type CompilerTarget,
   type CompileProjectResult,
   type CompileSourceResult,
+  type CriticalCssResult,
+  type CssModuleResult,
   type DeployPlatform,
   type DeploymentPlan,
   type FileRouteEntry,
   type FormSnapshot,
   type GeneratedScaffoldFile,
+  type I18nCatalogDiagnostic,
   type LatencyHistogram,
+  type LockoutStatus,
+  type OutboundUrlValidationResult,
   type ProjectModuleInput,
   type RouterState,
+  type ScopedCssResult,
+  type SecurityAuditReport,
+  type SeoAuditReport,
   type SqlDialect,
   type StaticBuildManifest,
   type StreamChunkTrace,
+  type TagCacheStats,
   type TenantRecord,
   type TraceRecord,
+  type UploadValidationResult,
   type ValdevraForm,
   type VwfDiagnosticsReport,
 } from '../valdevra';
@@ -3595,6 +3637,2201 @@ export function FormsCompilerWorkbench() {
     </div>
   );
 }
+
+const DEFAULT_SCOPED_CSS = `@keyframes pulseGlow {
+  0% { opacity: 0.85; }
+  100% { opacity: 1; }
+}
+
+.card {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid #e2e8f0;
+  animation: pulseGlow 1.5s ease-in-out infinite alternate;
+}
+
+.card .title:hover {
+  color: #4f46e5;
+}
+
+:global(.vwf-theme-dark) .badge {
+  background: #1e293b;
+}
+
+@media (min-width: 768px) {
+  .card {
+    padding: 1.5rem;
+  }
+}`;
+
+const ACCESSIBLE_SAMPLE_HTML = `<html lang="en">
+  <head>
+    <title>Valdevra.js Edge Commerce</title>
+    <meta name="description" content="High-speed scoped CSS, multi-locale routing, and accessible storefronts on Valdevra.js." />
+  </head>
+  <body>
+    <main>
+      <h1>Edge Storefront</h1>
+      <img src="/hero.webp" alt="Valdevra architecture overview" />
+      <label for="email">Work Email</label>
+      <input id="email" type="email" />
+      <button type="submit">Deploy Storefront</button>
+    </main>
+  </body>
+</html>`;
+
+const BROKEN_SAMPLE_HTML = `<html>
+  <body>
+    <h1>Broken Audit Fixture</h1>
+    <h4>Skipped Heading Level</h4>
+    <img src="/missing-alt.png" />
+    <input id="dup" type="text" />
+    <div id="dup" onclick="handleClick()" tabindex="4">Non-semantic clickable</div>
+    <button type="button"></button>
+  </body>
+</html>`;
+
+const LOCAL_I18N_MESSAGES = {
+  en: {
+    brand: 'Valdevra.js Pro',
+    hero: {
+      title: 'Build fast with {{locale}}',
+      subtitle: 'Edge and Node.js TypeScript runtime',
+    },
+    deployments: {
+      zero: 'No active deployments',
+      one: '1 active deployment',
+      other: '{{count}} active deployments',
+    },
+  },
+  es: {
+    brand: 'Valdevra.js Pro',
+    hero: {
+      title: 'Construye rápido con {{locale}}',
+      subtitle: 'Entorno TypeScript para Edge y Node.js',
+    },
+    deployments: {
+      zero: 'Sin despliegues activos',
+      one: '1 despliegue activo',
+      other: '{{count}} despliegues activos',
+    },
+  },
+  ar: {
+    brand: 'Valdevra.js Pro',
+    hero: {
+      title: 'ابنِ تطبيقاتك بسرعة {{locale}}',
+      subtitle: 'بيئة تشغيل تايب سكريبت للخادم والحافة',
+    },
+    deployments: {
+      zero: 'لا توجد عمليات نشر نشطة',
+      one: 'عملية نشر واحدة نشطة',
+      two: 'عمليتا نشر نشطتان',
+      few: '{{count}} عمليات نشر نشطة',
+      many: '{{count}} عملية نشر نشطة',
+      other: '{{count}} عملية نشر نشطة',
+    },
+  },
+  ja: {
+    brand: 'Valdevra.js Pro',
+    hero: {
+      title: '{{locale}} の高速ビルド',
+      subtitle: 'Edge と Node.js 向け TypeScript ランタイム',
+    },
+    deployments: {
+      other: '{{count}} 件のアクティブなデプロイ',
+    },
+  },
+};
+
+export function StylesI18nSeoWorkbench() {
+  const [activeTab, setActiveTab] = useState<'styles' | 'i18n' | 'seo-a11y'>('styles');
+
+  // Tab 1: Scoped CSS & Assets state
+  const [componentName, setComponentName] = useState('WorkspaceCard');
+  const [scopeMode, setScopeMode] = useState<'attribute' | 'class'>('attribute');
+  const [minifyOutput, setMinifyOutput] = useState(false);
+  const [cssInput, setCssInput] = useState(DEFAULT_SCOPED_CSS);
+  const [scopedResult, setScopedResult] = useState<ScopedCssResult>(() =>
+    scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard', { mode: 'attribute', minify: false })
+  );
+  const [cssModuleResult, setCssModuleResult] = useState<CssModuleResult>(() =>
+    compileCssModule(DEFAULT_SCOPED_CSS, 'WorkspaceCard.module.css', { minify: false })
+  );
+  const [criticalResult, setCriticalResult] = useState<CriticalCssResult>(() =>
+    extractCriticalCss(
+      scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard', { mode: 'attribute', minify: false }).css,
+      ['.card', '.title']
+    )
+  );
+  const [assetManifest, setAssetManifest] = useState<AssetManifest>(() =>
+    buildAssetManifest([
+      {
+        path: 'WorkspaceCard.css',
+        content: scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard').css,
+        preload: true,
+        preloadAs: 'style',
+      },
+      {
+        path: 'fonts/plus-jakarta-sans.woff2',
+        content: 'woff2-font-binary-seed',
+        preload: true,
+        preloadAs: 'font',
+      },
+      {
+        path: 'images/hero-blocks.webp',
+        content: 'webp-hero-image-seed',
+        preload: true,
+        preloadAs: 'image',
+      },
+    ])
+  );
+  const [preloadTagsText, setPreloadTagsText] = useState<string>(() =>
+    renderAssetPreloadTags(
+      buildAssetManifest([
+        {
+          path: 'WorkspaceCard.css',
+          content: scopeCss(DEFAULT_SCOPED_CSS, 'WorkspaceCard').css,
+          preload: true,
+          preloadAs: 'style',
+        },
+        {
+          path: 'fonts/plus-jakarta-sans.woff2',
+          content: 'woff2-font-binary-seed',
+          preload: true,
+          preloadAs: 'font',
+        },
+      ])
+    )
+  );
+  const [stylesStatus, setStylesStatus] = useState('Local Core Preview');
+  const [stylesBusy, setStylesBusy] = useState(false);
+
+  // Tab 2: i18n & RTL state
+  const [activeLocale, setActiveLocale] = useState<'en' | 'es' | 'ar' | 'ja'>('en');
+  const [pluralCount, setPluralCount] = useState(3);
+  const [currencyAmount, setCurrencyAmount] = useState(1499.5);
+  const [currencyCode, setCurrencyCode] = useState('USD');
+  const [acceptHeader, setAcceptHeader] = useState('ar-EG,ar;q=0.9,es;q=0.7,en;q=0.5');
+  const [i18nSourceLabel, setI18nSourceLabel] = useState('Local Core Preview');
+  const [i18nBusy, setI18nBusy] = useState(false);
+
+  const computeLocalI18n = (
+    loc: 'en' | 'es' | 'ar' | 'ja',
+    cnt: number,
+    amt: number,
+    cur: string,
+    acceptHdr: string
+  ) => {
+    const engine = createI18n({
+      defaultLocale: 'en',
+      supportedLocales: ['en', 'es', 'ar', 'ja'],
+      initialLocale: loc,
+      messages: LOCAL_I18N_MESSAGES,
+    });
+    const negotiated = detectLocaleFromRequest(
+      { headers: { 'accept-language': acceptHdr } },
+      { supportedLocales: ['en', 'es', 'ar', 'ja'], defaultLocale: 'en' }
+    );
+    return {
+      locale: engine.locale.get(),
+      direction: engine.direction.get(),
+      negotiated,
+      translations: {
+        title: engine.t('hero.title', { locale: loc }),
+        subtitle: engine.t('hero.subtitle'),
+        deployments: engine.t('deployments', { count: cnt }),
+        formattedCurrency: engine.formatCurrency(amt, cur),
+        formattedDate: engine.formatDate(Date.UTC(2026, 11, 16), { dateStyle: 'long' }, undefined, 'UTC'),
+        relativeTime: engine.formatRelativeTime(-2, 'day'),
+      },
+      catalogDiagnostic: engine.validateCatalogCompleteness(),
+    };
+  };
+
+  const [i18nOutput, setI18nOutput] = useState(() =>
+    computeLocalI18n('en', 3, 1499.5, 'USD', 'ar-EG,ar;q=0.9,es;q=0.7,en;q=0.5')
+  );
+
+  // Tab 3: SEO & A11y Diagnostics state
+  const [seoTitle, setSeoTitle] = useState('Valdevra.js Pro Architecture');
+  const [seoDesc, setSeoDesc] = useState(
+    'Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'
+  );
+  const [seoCanonical, setSeoCanonical] = useState('https://valdevra.dev/architecture');
+  const [auditHtml, setAuditHtml] = useState(ACCESSIBLE_SAMPLE_HTML);
+  const [headTagsOut, setHeadTagsOut] = useState(() => {
+    const meta = mergePageMetadata(
+      {
+        titleTemplate: '%s | Valdevra.js',
+        keywords: ['Valdevra', 'TypeScript', 'Edge'],
+        openGraph: { siteName: 'Valdevra Framework', type: 'website', image: 'https://valdevra.dev/og-card.png' },
+        twitter: { card: 'summary_large_image', site: '@valdevra' },
+      },
+      {
+        title: 'Valdevra.js Pro Architecture',
+        description: 'Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.',
+        canonical: 'https://valdevra.dev/architecture',
+        alternates: [
+          { hreflang: 'en', href: 'https://valdevra.dev/en/architecture' },
+          { hreflang: 'es', href: 'https://valdevra.dev/es/architecture' },
+          { hreflang: 'ar', href: 'https://valdevra.dev/ar/architecture' },
+        ],
+        jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'SoftwareApplication',
+            name: 'Valdevra.js',
+            applicationCategory: 'DeveloperApplication',
+          },
+        ],
+      }
+    );
+    return renderSeoHeadTags(meta);
+  });
+  const [sitemapOut, setSitemapOut] = useState(() =>
+    generateSitemapXml([
+      {
+        loc: 'https://valdevra.dev/',
+        lastmod: '2026-12-16',
+        changefreq: 'daily',
+        priority: 1.0,
+        alternates: [
+          { hreflang: 'en', href: 'https://valdevra.dev/en' },
+          { hreflang: 'ar', href: 'https://valdevra.dev/ar' },
+        ],
+      },
+      { loc: 'https://valdevra.dev/architecture', lastmod: '2026-12-16', changefreq: 'weekly', priority: 0.8 },
+    ])
+  );
+  const [robotsOut, setRobotsOut] = useState(() =>
+    generateRobotsTxt({
+      rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/internal'] }],
+      sitemaps: ['https://valdevra.dev/sitemap.xml'],
+    })
+  );
+  const [seoAudit, setSeoAudit] = useState<SeoAuditReport>(() =>
+    auditSeoMetadata(
+      {
+        title: 'Valdevra.js Pro Architecture | Valdevra.js',
+        description: 'Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.',
+        canonical: 'https://valdevra.dev/architecture',
+        openGraph: { image: 'https://valdevra.dev/og-card.png' },
+      },
+      ACCESSIBLE_SAMPLE_HTML
+    )
+  );
+  const [a11yReport, setA11yReport] = useState<A11yAuditReport>(() =>
+    auditAccessibilityHtml(ACCESSIBLE_SAMPLE_HTML)
+  );
+  const [seoStatus, setSeoStatus] = useState('Local Core Preview');
+  const [seoBusy, setSeoBusy] = useState(false);
+
+  const runStylesCompile = async (
+    nextMode: 'attribute' | 'class' = scopeMode,
+    nextMinify: boolean = minifyOutput,
+    useServer = true
+  ) => {
+    const localScoped = scopeCss(cssInput, componentName, { mode: nextMode, minify: nextMinify });
+    const localMod = compileCssModule(cssInput, `${componentName}.module.css`, { minify: nextMinify });
+    const localCrit = extractCriticalCss(localScoped.css, ['.card', '.title']);
+    const localManifest = buildAssetManifest([
+      { path: `${componentName}.css`, content: localScoped.css, preload: true, preloadAs: 'style' },
+      { path: 'fonts/plus-jakarta-sans.woff2', content: 'woff2-font-binary-seed', preload: true, preloadAs: 'font' },
+      { path: 'images/hero-blocks.webp', content: 'webp-hero-image-seed', preload: true, preloadAs: 'image' },
+    ]);
+    setScopedResult(localScoped);
+    setCssModuleResult(localMod);
+    setCriticalResult(localCrit);
+    setAssetManifest(localManifest);
+    setPreloadTagsText(renderAssetPreloadTags(localManifest));
+
+    if (!useServer) {
+      setStylesStatus('Local Core Compiled');
+      return;
+    }
+
+    setStylesBusy(true);
+    try {
+      const resp = await fetch('/api/valdevra/styles/scope', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          componentName,
+          css: cssInput,
+          mode: nextMode,
+          minify: nextMinify,
+          usedSelectors: ['.card', '.title'],
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as {
+        ok: boolean;
+        scoped: ScopedCssResult;
+        cssModule: CssModuleResult;
+        critical: CriticalCssResult;
+        assetManifest: AssetManifest;
+        preloadTags: string;
+      };
+      if (data.ok) {
+        setScopedResult(data.scoped);
+        setCssModuleResult(data.cssModule);
+        setCriticalResult(data.critical);
+        setAssetManifest(data.assetManifest);
+        setPreloadTagsText(data.preloadTags);
+        setStylesStatus('Verified on Node Server');
+      }
+    } catch {
+      setStylesStatus('Compiled locally (server offline)');
+    } finally {
+      setStylesBusy(false);
+    }
+  };
+
+  const applyLocaleAndEvaluate = async (
+    nextLocale: 'en' | 'es' | 'ar' | 'ja',
+    useServer = false
+  ) => {
+    setActiveLocale(nextLocale);
+    setI18nOutput(
+      computeLocalI18n(nextLocale, pluralCount, currencyAmount, currencyCode, acceptHeader)
+    );
+    if (!useServer) {
+      setI18nSourceLabel('Local Core Engine');
+      return;
+    }
+    setI18nBusy(true);
+    try {
+      const resp = await fetch('/api/valdevra/i18n/translate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          locale: nextLocale,
+          count: pluralCount,
+          amount: currencyAmount,
+          currency: currencyCode,
+          acceptLanguage: acceptHeader,
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as {
+        ok: boolean;
+        locale: string;
+        direction: 'ltr' | 'rtl';
+        negotiated: { locale: string; source: 'query' | 'cookie' | 'header' | 'default'; direction: 'ltr' | 'rtl' };
+        translations: {
+          title: string;
+          subtitle: string;
+          deployments: string;
+          formattedCurrency: string;
+          formattedDate: string;
+          relativeTime: string;
+        };
+        catalogDiagnostic: I18nCatalogDiagnostic;
+      };
+      if (data.ok) {
+        setI18nOutput({
+          locale: data.locale,
+          direction: data.direction,
+          negotiated: data.negotiated,
+          translations: data.translations,
+          catalogDiagnostic: data.catalogDiagnostic,
+        });
+        setI18nSourceLabel('Verified on Node Server');
+      }
+    } catch {
+      setI18nSourceLabel('Evaluated locally');
+    } finally {
+      setI18nBusy(false);
+    }
+  };
+
+  const runSeoAndA11yDiagnostics = async (targetHtml: string = auditHtml, useServer = true) => {
+    const mergedMeta = mergePageMetadata(
+      {
+        titleTemplate: '%s | Valdevra.js',
+        keywords: ['Valdevra', 'TypeScript', 'Edge'],
+        openGraph: { siteName: 'Valdevra Framework', type: 'website', image: 'https://valdevra.dev/og-card.png' },
+        twitter: { card: 'summary_large_image', site: '@valdevra' },
+      },
+      {
+        title: seoTitle,
+        description: seoDesc,
+        canonical: seoCanonical,
+        alternates: [
+          { hreflang: 'en', href: 'https://valdevra.dev/en/architecture' },
+          { hreflang: 'es', href: 'https://valdevra.dev/es/architecture' },
+          { hreflang: 'ar', href: 'https://valdevra.dev/ar/architecture' },
+        ],
+      }
+    );
+    setHeadTagsOut(renderSeoHeadTags(mergedMeta));
+    setSeoAudit(auditSeoMetadata(mergedMeta, targetHtml));
+    setA11yReport(auditAccessibilityHtml(targetHtml));
+
+    if (!useServer) {
+      setSeoStatus('Audited Locally');
+      return;
+    }
+
+    setSeoBusy(true);
+    try {
+      const [seoRes, a11yRes] = await Promise.all([
+        fetch('/api/valdevra/seo/sitemap', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            baseUrl: 'https://valdevra.dev',
+            title: seoTitle,
+            description: seoDesc,
+            canonical: seoCanonical,
+            html: targetHtml,
+          }),
+        }),
+        fetch('/api/valdevra/a11y/audit', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ html: targetHtml }),
+        }),
+      ]);
+      if (seoRes.ok) {
+        const seoJson = (await seoRes.json()) as {
+          ok: boolean;
+          headTags: string;
+          sitemapXml: string;
+          robotsTxt: string;
+          seoAudit: SeoAuditReport;
+        };
+        if (seoJson.ok) {
+          setHeadTagsOut(seoJson.headTags);
+          setSitemapOut(seoJson.sitemapXml);
+          setRobotsOut(seoJson.robotsTxt);
+          setSeoAudit(seoJson.seoAudit);
+        }
+      }
+      if (a11yRes.ok) {
+        const a11yJson = (await a11yRes.json()) as { ok: boolean; report: A11yAuditReport };
+        if (a11yJson.ok) {
+          setA11yReport(a11yJson.report);
+        }
+      }
+      setSeoStatus('Verified on Node Server');
+    } catch {
+      setSeoStatus('Audited locally (server offline)');
+    } finally {
+      setSeoBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+              Scoped CSS, Assets, i18n, SEO &amp; Accessibility
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+              Browser/Edge-portable style scoping, content-hashed asset manifests, reactive plural/RTL i18n, sitemap/JSON-LD builders, and WCAG diagnostics.
+            </p>
+          </div>
+          <span className="font-mono text-xs px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300">
+            @valdevra/core · zero deps
+          </span>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="CSS, i18n, and SEO tabs">
+          {(
+            [
+              { id: 'styles', label: 'Scoped CSS & Assets' },
+              { id: 'i18n', label: 'i18n & RTL Engine' },
+              { id: 'seo-a11y', label: 'SEO & A11y Diagnostics' },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
+              onClick={() => setActiveTab(t.id)}
+              className={`whitespace-nowrap shrink-0 px-3.5 py-1.5 text-sm font-medium rounded-md border transition-colors ${
+                activeTab === t.id
+                  ? 'bg-blue-700 border-blue-700 text-white dark:bg-blue-600 dark:border-blue-600'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {activeTab === 'styles' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label
+                  htmlFor="vwf-style-comp"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Component Seed
+                </label>
+                <input
+                  id="vwf-style-comp"
+                  type="text"
+                  value={componentName}
+                  onChange={(e) => setComponentName(e.target.value)}
+                  className="px-3 py-1.5 text-sm rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Scoping Mode
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScopeMode('attribute');
+                      void runStylesCompile('attribute', minifyOutput, true);
+                    }}
+                    className={`whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border ${
+                      scopeMode === 'attribute'
+                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    mode=attribute
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScopeMode('class');
+                      void runStylesCompile('class', minifyOutput, true);
+                    }}
+                    className={`whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border ${
+                      scopeMode === 'class'
+                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    mode=class
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 pb-1.5">
+                <input
+                  type="checkbox"
+                  checked={minifyOutput}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setMinifyOutput(next);
+                    void runStylesCompile(scopeMode, next, true);
+                  }}
+                />
+                Minify CSS
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400">
+                {stylesStatus}
+              </span>
+              <button
+                type="button"
+                disabled={stylesBusy}
+                onClick={() => void runStylesCompile(scopeMode, minifyOutput, true)}
+                className="whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-60"
+              >
+                {stylesBusy ? 'Compiling...' : 'Compile & Hash Assets'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Scope Token</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {scopedResult.scopeSelector}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Selectors Rewritten</div>
+              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {scopedResult.selectorsRewritten}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Critical CSS Savings</div>
+              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {criticalResult.savingsPct}% ({criticalResult.criticalBytes} B)
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Hashed Assets</div>
+              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {Object.keys(assetManifest.entries).length} files ({assetManifest.totalBytes} B)
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <label
+                htmlFor="vwf-css-input"
+                className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400"
+              >
+                Source Component CSS
+              </label>
+              <textarea
+                id="vwf-css-input"
+                rows={12}
+                value={cssInput}
+                onChange={(e) => setCssInput(e.target.value)}
+                className="w-full p-3 font-mono text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                Scoped Output &amp; Keyframes Rewrite
+              </div>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-72">
+                {scopedResult.css}
+              </pre>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                CSS Modules Class Map ({cssModuleResult.moduleName})
+              </div>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto">
+                {JSON.stringify(cssModuleResult.classes, null, 2)}
+              </pre>
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400 pt-2">
+                Preload Link Hints
+              </div>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto">
+                {preloadTagsText}
+              </pre>
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                Content-Hashed Asset Manifest
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                      <th className="py-2 pr-2 font-medium">Logical Path</th>
+                      <th className="py-2 pr-2 font-medium">Hashed URL</th>
+                      <th className="py-2 text-right font-medium whitespace-nowrap">Bytes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {Object.values(assetManifest.entries).map((entry) => (
+                      <tr key={entry.logicalPath}>
+                        <td className="py-2 pr-2 font-mono text-[11px] break-all text-slate-900 dark:text-slate-100">
+                          {entry.logicalPath}
+                        </td>
+                        <td className="py-2 pr-2 font-mono text-[11px] break-all text-blue-700 dark:text-blue-400">
+                          {entry.hashedPath}
+                        </td>
+                        <td className="py-2 text-right font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300">
+                          {entry.bytes} B
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'i18n' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  Active Locale
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'en', label: 'en (LTR)' },
+                      { id: 'es', label: 'es (LTR)' },
+                      { id: 'ar', label: 'ar (RTL)' },
+                      { id: 'ja', label: 'ja (LTR)' },
+                    ] as const
+                  ).map((loc) => (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      onClick={() => void applyLocaleAndEvaluate(loc.id, true)}
+                      className={`whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border ${
+                        activeLocale === loc.id
+                          ? 'bg-blue-700 border-blue-700 text-white dark:bg-blue-600 dark:border-blue-600'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {loc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="vwf-i18n-count"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Plural Count
+                </label>
+                <input
+                  id="vwf-i18n-count"
+                  type="number"
+                  min={0}
+                  max={999}
+                  value={pluralCount}
+                  onChange={(e) => {
+                    const next = Number(e.target.value) || 0;
+                    setPluralCount(next);
+                    setI18nOutput(
+                      computeLocalI18n(activeLocale, next, currencyAmount, currencyCode, acceptHeader)
+                    );
+                  }}
+                  className="w-20 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="vwf-i18n-amount"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Amount
+                </label>
+                <input
+                  id="vwf-i18n-amount"
+                  type="number"
+                  value={currencyAmount}
+                  onChange={(e) => {
+                    const next = Number(e.target.value) || 0;
+                    setCurrencyAmount(next);
+                    setI18nOutput(
+                      computeLocalI18n(activeLocale, pluralCount, next, currencyCode, acceptHeader)
+                    );
+                  }}
+                  className="w-28 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="vwf-i18n-currency"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Currency
+                </label>
+                <select
+                  id="vwf-i18n-currency"
+                  value={currencyCode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCurrencyCode(next);
+                    setI18nOutput(
+                      computeLocalI18n(activeLocale, pluralCount, currencyAmount, next, acceptHeader)
+                    );
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                >
+                  <option value="USD">USD</option>
+                  <option value="EUR">EUR</option>
+                  <option value="SAR">SAR</option>
+                  <option value="JPY">JPY</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400">
+                {i18nSourceLabel}
+              </span>
+              <button
+                type="button"
+                disabled={i18nBusy}
+                onClick={() => void applyLocaleAndEvaluate(activeLocale, true)}
+                className="whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-60"
+              >
+                {i18nBusy ? 'Negotiating...' : 'Evaluate on Node Server'}
+              </button>
+            </div>
+          </div>
+
+          <div
+            dir={i18nOutput.direction}
+            data-testid="vwf-i18n-preview-card"
+            className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+              <span dir="ltr" className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                locale={i18nOutput.locale} · dir=&quot;{i18nOutput.direction}&quot;
+              </span>
+              <span dir="ltr" className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                Accept-Language -&gt; {i18nOutput.negotiated.locale} ({i18nOutput.negotiated.source})
+              </span>
+            </div>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              {i18nOutput.translations.title}
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {i18nOutput.translations.subtitle}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Plural Rule Output</div>
+                <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {i18nOutput.translations.deployments}
+                </div>
+              </div>
+              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Currency Format</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {i18nOutput.translations.formattedCurrency}
+                </div>
+              </div>
+              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Localized Date</div>
+                <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {i18nOutput.translations.formattedDate}
+                </div>
+              </div>
+              <div className="p-3 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Relative Time</div>
+                <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {i18nOutput.translations.relativeTime}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                Catalog Completeness &amp; Missing-Key Parity Audit
+              </div>
+              <input
+                aria-label="Accept-Language Header"
+                type="text"
+                value={acceptHeader}
+                onChange={(e) => setAcceptHeader(e.target.value)}
+                className="px-2.5 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 w-72 max-w-full"
+              />
+            </div>
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                    <th className="py-2 pr-3 font-medium">Locale</th>
+                    <th className="py-2 pr-3 font-medium">Direction</th>
+                    <th className="py-2 pr-3 font-medium text-right">Keys</th>
+                    <th className="py-2 pr-3 font-medium text-right">Coverage</th>
+                    <th className="py-2 font-medium">Missing Keys</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {Object.entries(i18nOutput.catalogDiagnostic.locales).map(([loc, info]) => (
+                    <tr key={loc}>
+                      <td className="py-2 pr-3 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                        {loc}
+                      </td>
+                      <td className="py-2 pr-3 font-mono uppercase text-slate-600 dark:text-slate-400">
+                        {info.direction}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                        {info.presentKeys}/{i18nOutput.catalogDiagnostic.defaultKeyCount}
+                      </td>
+                      <td className="py-2 pr-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                        {info.coveragePct}%
+                      </td>
+                      <td className="py-2 font-mono text-slate-600 dark:text-slate-400">
+                        {info.missingKeys.length > 0 ? info.missingKeys.join(', ') : 'None (100% parity)'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'seo-a11y' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuditHtml(ACCESSIBLE_SAMPLE_HTML);
+                  void runSeoAndA11yDiagnostics(ACCESSIBLE_SAMPLE_HTML, true);
+                }}
+                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              >
+                Load Accessible Page
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuditHtml(BROKEN_SAMPLE_HTML);
+                  void runSeoAndA11yDiagnostics(BROKEN_SAMPLE_HTML, true);
+                }}
+                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-rose-600 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+              >
+                Load Broken Markup
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400">
+                {seoStatus}
+              </span>
+              <button
+                type="button"
+                disabled={seoBusy}
+                onClick={() => void runSeoAndA11yDiagnostics(auditHtml, true)}
+                className="whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-60"
+              >
+                {seoBusy ? 'Auditing...' : 'Run Server SEO & A11y Audit'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">A11y WCAG Status</div>
+              <div
+                className={`mt-1 font-mono text-sm font-bold tabular-nums ${
+                  a11yReport.passed
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {a11yReport.passed ? 'PASS' : 'FAIL'} · {a11yReport.score}/100
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">A11y Errors / Warnings</div>
+              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {a11yReport.errorCount} err / {a11yReport.warningCount} warn
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">SEO Audit Score</div>
+              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {seoAudit.passed ? 'PASS' : 'FAIL'} · {seoAudit.score}/100
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Scanned DOM Nodes</div>
+              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                {a11yReport.checkedElements} elements
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="vwf-seo-title"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Page Title
+                  </label>
+                  <input
+                    id="vwf-seo-title"
+                    type="text"
+                    value={seoTitle}
+                    onChange={(e) => setSeoTitle(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="vwf-seo-canonical"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Canonical URL
+                  </label>
+                  <input
+                    id="vwf-seo-canonical"
+                    type="text"
+                    value={seoCanonical}
+                    onChange={(e) => setSeoCanonical(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="vwf-seo-desc"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Meta Description
+                </label>
+                <input
+                  id="vwf-seo-desc"
+                  type="text"
+                  value={seoDesc}
+                  onChange={(e) => setSeoDesc(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="vwf-a11y-html"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  HTML Markup Under WCAG Audit
+                </label>
+                <textarea
+                  id="vwf-a11y-html"
+                  rows={8}
+                  value={auditHtml}
+                  onChange={(e) => setAuditHtml(e.target.value)}
+                  className="w-full p-2.5 font-mono text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                WCAG &amp; SEO Findings ({a11yReport.issues.length + seoAudit.issues.length})
+              </div>
+              {a11yReport.issues.length === 0 && seoAudit.issues.length === 0 ? (
+                <div className="p-4 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-300">
+                  Zero accessibility or SEO defects detected. Semantic landmarks, alt attributes, heading hierarchy, and labels pass WCAG inspection.
+                </div>
+              ) : (
+                <ul className="space-y-2 max-h-72 overflow-y-auto">
+                  {[...a11yReport.issues, ...seoAudit.issues].map((issue, idx) => (
+                    <li
+                      key={`${issue.code}-${idx}`}
+                      className={`p-2.5 rounded border text-xs ${
+                        issue.level === 'error'
+                          ? 'border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 text-rose-900 dark:text-rose-200'
+                          : 'border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold">
+                        <span>{issue.code}</span>
+                        <span>
+                          {issue.level.toUpperCase()}
+                          {issue.wcag ? ` · WCAG ${issue.wcag}` : ''}
+                          {issue.line ? ` · L${issue.line}` : ''}
+                        </span>
+                      </div>
+                      <div className="mt-1">{issue.message}</div>
+                      <div className="mt-0.5 text-[11px] opacity-85">
+                        Fix: {issue.remediation}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                Generated Head Tags, Open Graph &amp; JSON-LD
+              </div>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-56">
+                {headTagsOut}
+              </pre>
+            </div>
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                sitemap.xml &amp; robots.txt Output
+              </div>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto max-h-36">
+                {sitemapOut}
+              </pre>
+              <pre className="p-3 font-mono text-xs rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200 overflow-x-auto">
+                {robotsOut}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const PNG_MAGIC_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+const EXE_MAGIC_BYTES = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]);
+
+function bytesToBase64Ui(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+export function SecurityCacheWorkbench() {
+  const [activeTab, setActiveTab] = useState<'security' | 'auth-cache' | 'reactivity'>('security');
+  const [serverSecurityReady, setServerSecurityReady] = useState(false);
+
+  // Tab 1: CSP, SSRF, Path Traversal, Upload Spoofing & Security Audit
+  const [cspNonce, setCspNonce] = useState(() => generateCspNonce(16));
+  const [cspHeader, setCspHeader] = useState(() =>
+    buildCspHeader(
+      {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://api.valdevra.dev'],
+        imgSrc: ["'self'", 'data:', 'https:'],
+      },
+      'demo-initial-nonce'
+    )
+  );
+  const [corsOrigin, setCorsOrigin] = useState('https://valdevra.dev');
+  const [sessionSecret, setSessionSecret] = useState('valdevra_super_secret_key_32_bytes_min');
+  const [cookieSecure, setCookieSecure] = useState(true);
+  const [cookieHttpOnly, setCookieHttpOnly] = useState(true);
+  const [csrfEnabled, setCsrfEnabled] = useState(true);
+  const [exposeStackTraces, setExposeStackTraces] = useState(false);
+  const [auditReport, setAuditReport] = useState<SecurityAuditReport>(() =>
+    auditSecurityConfig({
+      corsOrigin: ['https://valdevra.dev'],
+      sessionSecret: 'valdevra_super_secret_key_32_bytes_min',
+      cookieSecure: true,
+      cookieHttpOnly: true,
+      csrfEnabled: true,
+      rateLimitEnabled: true,
+      cspEnabled: true,
+      exposeStackTraces: false,
+      httpsEnforced: true,
+    })
+  );
+
+  const [ssrfUrl, setSsrfUrl] = useState('http://169.254.169.254/latest/meta-data/');
+  const [ssrfResult, setSsrfResult] = useState<OutboundUrlValidationResult>(() =>
+    validateOutboundUrl('http://169.254.169.254/latest/meta-data/')
+  );
+  const [untrustedPath, setUntrustedPath] = useState('avatars/user-01.png');
+  const [pathOutcome, setPathOutcome] = useState<{ ok: boolean; detail: string }>(() => {
+    const res = resolveSafePath('/srv/uploads', 'avatars/user-01.png');
+    return { ok: true, detail: res.resolvedPath };
+  });
+
+  const [uploadScenario, setUploadScenario] = useState<'valid-png' | 'spoofed-exe' | 'html-xss'>('spoofed-exe');
+  const [uploadResult, setUploadResult] = useState<UploadValidationResult>(() =>
+    validateUploadFile({
+      filename: '../../avatar.png',
+      declaredMime: 'image/png',
+      bytes: EXE_MAGIC_BYTES,
+      allowedMimes: ['image/png', 'image/jpeg', 'application/pdf'],
+    })
+  );
+  const [sanitizedHtml, setSanitizedHtml] = useState(() =>
+    sanitizeHtmlSubset('<p onclick="alert(1)">Hello <a href="javascript:steal()">link</a><script>evil()</script></p>')
+  );
+  const [guardStatus, setGuardStatus] = useState('Core Local Runtime');
+
+  // Tab 2: PBKDF2, Lockout, JWT jti Rotation/Revocation & Bounded Tag LRU Cache
+  const [hasher] = useState(() => createPasswordHasher({ iterations: 50_000 }));
+  const [lockoutMgr] = useState(() =>
+    createAccountLockoutManager({ maxAttempts: 3, windowMs: 60_000, lockoutMs: 120_000 })
+  );
+  const [jwtMgr] = useState(() =>
+    createJwtManager({
+      secret: 'valdevra_workbench_jwt_secret_32bytes',
+      issuer: 'valdevra.dev',
+      audience: 'studio',
+      defaultTtlSec: 300,
+    })
+  );
+  const [passwordInput, setPasswordInput] = useState('Vwf#Secure2026!');
+  const [passwordHash, setPasswordHash] = useState('');
+  const [passwordVerifyLabel, setPasswordVerifyLabel] = useState('Click Hash & Verify');
+  const [lockoutStatus, setLockoutStatus] = useState<LockoutStatus>(() =>
+    lockoutMgr.getStatus('dev_user@valdevra.dev')
+  );
+  const [jwtState, setJwtState] = useState<{
+    token: string;
+    jti: string;
+    status: string;
+  }>({
+    token: '',
+    jti: 'not-issued',
+    status: 'Issue a signed JWT to inspect jti rotation & revocation',
+  });
+
+  const [tagCache] = useState(() => {
+    const cache = createTagCache({ maxEntries: 4, defaultTtlMs: 30_000 });
+    cache.set('catalog:home', { items: 18, region: 'eu-west' }, { namespace: 'edge', tags: ['catalog', 'home'] });
+    cache.set('catalog:promo', { banner: 'Spring' }, { namespace: 'edge', tags: ['catalog', 'promo'] });
+    cache.set('session:u1', { role: 'admin' }, { namespace: 'auth', tags: ['user:1'] });
+    return cache;
+  });
+  const [cacheStats, setCacheStats] = useState<TagCacheStats>(() => tagCache.getStats());
+  const [cacheKeys, setCacheKeys] = useState(() => tagCache.listKeys());
+  const [cacheLog, setCacheLog] = useState('Initialized bounded LRU cache (maxEntries: 4)');
+  const [cacheCounter, setCacheCounter] = useState(1);
+
+  // Tab 3: Reactive Proxy, watch(), nextTick & AsyncResource cancellation
+  const [reactiveState] = useState(() =>
+    reactive({ service: 'edge-gateway', replicas: 2, flags: { canary: false } })
+  );
+  const [reactiveSnapshot, setReactiveSnapshot] = useState(() => ({
+    service: 'edge-gateway',
+    replicas: 2,
+    canary: false,
+  }));
+  const [watchHistory, setWatchHistory] = useState<string[]>([]);
+  const [traceCount, setTraceCount] = useState(0);
+  const [tickNote, setTickNote] = useState('Microtask batching idle');
+  const resourceRef = useRef<ReturnType<typeof createAsyncResource<{ query: string; fetchedAt: string; latencyMs: number }, string>> | null>(null);
+  const querySigRef = useRef(signal('valdevra-edge', { name: 'workbench.resource.query' }));
+  const [resourceView, setResourceView] = useState<{
+    status: string;
+    loading: boolean;
+    data: string;
+    abortCount: number;
+  }>({
+    status: 'idle',
+    loading: false,
+    data: 'Click "Trigger Rapid Switch" to test AbortController superseding.',
+    abortCount: 0,
+  });
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/valdevra/health', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { capabilities?: string[] } | null) => {
+        if (!active || !payload?.capabilities) return;
+        const ready = payload.capabilities.includes('security:core-engine');
+        setServerSecurityReady(ready);
+        if (ready) {
+          setGuardStatus('Live Server + Core Parity Ready');
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to browser-local core execution
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const stopTrace = onReactiveTrace(() => {
+      setTraceCount((n) => n + 1);
+    });
+    const stopWatch = watch(
+      () => `${reactiveState.service}#${reactiveState.replicas}:${reactiveState.flags.canary ? 'canary' : 'stable'}`,
+      (nextVal, prevVal) => {
+        setWatchHistory((prev) => [`${prevVal ?? 'init'} -> ${nextVal}`, ...prev].slice(0, 6));
+        setReactiveSnapshot({
+          service: reactiveState.service,
+          replicas: reactiveState.replicas,
+          canary: reactiveState.flags.canary,
+        });
+      },
+      { immediate: true }
+    );
+
+    const res = createAsyncResource(
+      (queryKey, { signal: abortSignal }) =>
+        new Promise<{ query: string; fetchedAt: string; latencyMs: number }>((resolve, reject) => {
+          const started = performance.now();
+          const timer = setTimeout(() => {
+            if (abortSignal.aborted) return;
+            resolve({
+              query: queryKey,
+              fetchedAt: new Date().toISOString(),
+              latencyMs: Math.round(performance.now() - started),
+            });
+          }, 120);
+          abortSignal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              setResourceView((prev) => ({ ...prev, abortCount: prev.abortCount + 1 }));
+              reject(new DOMException('Superseded fetch aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }),
+      { source: () => querySigRef.current.get(), immediate: true }
+    );
+    resourceRef.current = res;
+
+    const uStatus = res.status.subscribe((st) => {
+      setResourceView((prev) => ({
+        ...prev,
+        status: st,
+        loading: res.loading.peek(),
+        data: res.data.peek() ? `${res.data.peek()!.query} (${res.data.peek()!.latencyMs}ms)` : prev.data,
+      }));
+    });
+    const uData = res.data.subscribe((d) => {
+      if (!d) return;
+      setResourceView((prev) => ({
+        ...prev,
+        status: res.status.peek(),
+        loading: res.loading.peek(),
+        data: `${d.query} (${d.latencyMs}ms @ ${d.fetchedAt.slice(11, 19)})`,
+      }));
+    });
+
+    return () => {
+      stopTrace();
+      stopWatch();
+      uStatus();
+      uData();
+      res.dispose();
+    };
+  }, [reactiveState]);
+
+  const runSecurityAuditAndGuards = async (overrides?: {
+    url?: string;
+    path?: string;
+    cors?: string;
+    secret?: string;
+    httpOnly?: boolean;
+    csrf?: boolean;
+    stack?: boolean;
+  }) => {
+    const nextUrl = overrides?.url ?? ssrfUrl;
+    const nextPath = overrides?.path ?? untrustedPath;
+    const nextCors = overrides?.cors ?? corsOrigin;
+    const nextSecret = overrides?.secret ?? sessionSecret;
+    const nextHttpOnly = overrides?.httpOnly ?? cookieHttpOnly;
+    const nextCsrf = overrides?.csrf ?? csrfEnabled;
+    const nextStack = overrides?.stack ?? exposeStackTraces;
+
+    const nonce = generateCspNonce(16);
+    const header = buildCspHeader(
+      {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://api.valdevra.dev'],
+        imgSrc: ["'self'", 'data:', 'https:'],
+      },
+      nonce
+    );
+    setCspNonce(nonce);
+    setCspHeader(header);
+
+    const localReport = auditSecurityConfig({
+      corsOrigin: nextCors === '*' ? '*' : [nextCors],
+      sessionSecret: nextSecret,
+      cookieSecure,
+      cookieHttpOnly: nextHttpOnly,
+      csrfEnabled: nextCsrf,
+      rateLimitEnabled: true,
+      cspEnabled: true,
+      exposeStackTraces: nextStack,
+      httpsEnforced: true,
+    });
+    setAuditReport(localReport);
+    setSsrfResult(validateOutboundUrl(nextUrl));
+
+    try {
+      const safe = resolveSafePath('/srv/uploads', nextPath);
+      setPathOutcome({ ok: true, detail: safe.resolvedPath });
+    } catch (err) {
+      setPathOutcome({
+        ok: false,
+        detail: `${err instanceof ValdevraSecurityError ? err.code : 'ERR'}: ${err instanceof Error ? err.message : 'Rejected'}`,
+      });
+    }
+
+    if (serverSecurityReady) {
+      try {
+        const [auditRes, ssrfRes] = await Promise.all([
+          fetch('/api/valdevra/security/audit', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              corsOrigin: nextCors,
+              sessionSecret: nextSecret,
+              cookieSecure,
+              cookieHttpOnly: nextHttpOnly,
+              csrfEnabled: nextCsrf,
+              exposeStackTraces: nextStack,
+            }),
+          }),
+          fetch('/api/valdevra/security/ssrf-check', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              url: nextUrl,
+              rootDir: '/srv/uploads',
+              untrustedPath: nextPath,
+            }),
+          }),
+        ]);
+        if (auditRes.ok && ssrfRes.ok) {
+          const aJson = (await auditRes.json()) as { nonce: string; cspHeader: string; report: SecurityAuditReport };
+          const sJson = (await ssrfRes.json()) as {
+            urlCheck: OutboundUrlValidationResult;
+            pathCheck: { ok: boolean; resolvedPath?: string; code?: string; error?: string };
+          };
+          setCspNonce(aJson.nonce);
+          setCspHeader(aJson.cspHeader);
+          setAuditReport(aJson.report);
+          setSsrfResult(sJson.urlCheck);
+          setPathOutcome({
+            ok: sJson.pathCheck.ok,
+            detail: sJson.pathCheck.ok
+              ? sJson.pathCheck.resolvedPath ?? ''
+              : `${sJson.pathCheck.code ?? 'BLOCKED'}: ${sJson.pathCheck.error ?? 'Rejected'}`,
+          });
+          setGuardStatus('Verified Live via Server Security Engine');
+          return;
+        }
+      } catch {
+        // Fallback to local result already set
+      }
+    }
+    setGuardStatus('Verified via @valdevra/core Browser Security Engine');
+  };
+
+  const runUploadScenario = async (scenario: 'valid-png' | 'spoofed-exe' | 'html-xss') => {
+    setUploadScenario(scenario);
+    const payload =
+      scenario === 'valid-png'
+        ? { filename: 'team/avatar_01.png', declaredMime: 'image/png', bytes: PNG_MAGIC_BYTES }
+        : scenario === 'spoofed-exe'
+        ? { filename: '../../evil.png', declaredMime: 'image/png', bytes: EXE_MAGIC_BYTES }
+        : {
+            filename: 'note.html',
+            declaredMime: 'text/html',
+            bytes: new TextEncoder().encode('<script>alert(1)</script><p>Hi</p>'),
+          };
+
+    const local = validateUploadFile({
+      ...payload,
+      allowedMimes: ['image/png', 'image/jpeg', 'application/pdf'],
+    });
+    setUploadResult(local);
+    setSanitizedHtml(
+      sanitizeHtmlSubset('<div onclick="pwn()">Safe text <a href="javascript:alert(1)">Link</a><script>xss()</script></div>')
+    );
+
+    if (serverSecurityReady) {
+      try {
+        const res = await fetch('/api/valdevra/security/upload-validate', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            filename: payload.filename,
+            declaredMime: payload.declaredMime,
+            base64Bytes: bytesToBase64Ui(payload.bytes),
+            allowedMimes: ['image/png', 'image/jpeg', 'application/pdf'],
+          }),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { result: UploadValidationResult };
+          setUploadResult(json.result);
+        }
+      } catch {
+        // Keep local result
+      }
+    }
+  };
+
+  const handleHashAndVerify = async () => {
+    const encoded = await hasher.hashPassword(passwordInput);
+    const okMatch = await hasher.verifyPassword(passwordInput, encoded);
+    const okWrong = await hasher.verifyPassword(`${passwordInput}_wrong`, encoded);
+    setPasswordHash(encoded);
+    setPasswordVerifyLabel(
+      okMatch && !okWrong
+        ? 'PASS · Correct password verified & wrong password rejected'
+        : 'FAIL'
+    );
+  };
+
+  const handleJwtIssue = async () => {
+    const token = await jwtMgr.sign({ sub: 'usr_901', role: 'admin' }, 300);
+    const verified = await jwtMgr.verify(token);
+    setJwtState({
+      token,
+      jti: verified.valid ? verified.claims.jti ?? 'none' : 'err',
+      status: verified.valid ? `Issued active JWT (jti=${verified.claims.jti})` : 'Failed',
+    });
+  };
+
+  const handleJwtRotate = async () => {
+    if (!jwtState.token) return;
+    const rotated = await jwtMgr.rotateToken(jwtState.token, 300);
+    if (!rotated.ok) {
+      setJwtState((s) => ({ ...s, status: `Rotation blocked: ${rotated.reason}` }));
+      return;
+    }
+    const oldCheck = await jwtMgr.verify(jwtState.token);
+    const newCheck = await jwtMgr.verify(rotated.token);
+    setJwtState({
+      token: rotated.token,
+      jti: newCheck.valid ? newCheck.claims.jti ?? 'none' : 'err',
+      status: `Rotated! Old jti check=${oldCheck.valid ? 'valid' : oldCheck.reason}; new jti active=${newCheck.valid}`,
+    });
+  };
+
+  const handleJwtRevoke = async () => {
+    if (!jwtState.token) return;
+    const revokedJti = jwtMgr.revokeToken(jwtState.token, 300);
+    const check = await jwtMgr.verify(jwtState.token);
+    setJwtState((s) => ({
+      ...s,
+      status: `Revoked ${revokedJti ?? 'token'} · verify() => ${check.valid ? 'valid' : check.reason}`,
+    }));
+  };
+
+  const syncTagCacheUi = (msg: string) => {
+    setCacheStats(tagCache.getStats());
+    setCacheKeys(tagCache.listKeys());
+    setCacheLog(msg);
+  };
+
+  const handleCacheInsertNew = async () => {
+    const nextNum = cacheCounter;
+    setCacheCounter((n) => n + 1);
+    const key = `product:${nextNum}`;
+    tagCache.set(key, { id: nextNum, sku: `VWF-${nextNum}` }, { namespace: 'edge', tags: ['catalog', `item:${nextNum}`] });
+    if (serverSecurityReady) {
+      await fetch('/api/valdevra/cache/tag-demo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'set', key, namespace: 'edge', tags: ['catalog', `item:${nextNum}`] }),
+      }).catch(() => {});
+    }
+    syncTagCacheUi(`Inserted edge:${key} (tags: catalog, item:${nextNum}) · LRU capacity=4`);
+  };
+
+  const handleCacheInvalidateCatalog = async () => {
+    const count = tagCache.invalidateTag('catalog');
+    if (serverSecurityReady) {
+      await fetch('/api/valdevra/cache/tag-demo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'invalidateTag', tag: 'catalog' }),
+      }).catch(() => {});
+    }
+    syncTagCacheUi(`Invalidated tag "catalog" -> purged ${count} entries across namespaces`);
+  };
+
+  const handleTriggerRapidSwitch = async () => {
+    querySigRef.current.set('alpha-fast');
+    await Promise.resolve();
+    querySigRef.current.set('beta-superseded');
+    await Promise.resolve();
+    querySigRef.current.set(`gamma-final-${Math.floor(Math.random() * 90 + 10)}`);
+  };
+
+  const handleNextTickDemo = async () => {
+    reactiveState.replicas += 1;
+    reactiveState.flags.canary = !reactiveState.flags.canary;
+    setTickNote(`Mutated before tick -> replicas=${reactiveState.replicas}`);
+    await nextTick();
+    setTickNote(`nextTick() settled · watchHistory=${watchHistory.length + 1} transitions`);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div>
+          <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
+            27. Security Engine, Auth Hardening, Bounded Tag Cache &amp; Watch Primitives
+          </h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            Zero-dependency SSRF, path traversal, magic-byte MIME, CSP nonces, PBKDF2 hashing, lockout, JWT jti revocation, LRU tag cache, and reactive proxy/watch controls.
+          </p>
+        </div>
+        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">{guardStatus}</span>
+      </div>
+
+      {/* Sub-Tabs */}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ['security', 'Security Engine & Guards'],
+            ['auth-cache', 'Auth Hardening & Tag LRU Cache'],
+            ['reactivity', 'Reactive Proxy, Watch & AsyncResource'],
+          ] as const
+        ).map(([tabId, label]) => (
+          <button
+            key={tabId}
+            type="button"
+            onClick={() => setActiveTab(tabId)}
+            className={`whitespace-nowrap shrink-0 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
+              activeTab === tabId
+                ? 'border-blue-700 bg-blue-700 text-white dark:border-blue-600 dark:bg-blue-600'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'security' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* CSP + Security Config Audit */}
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                  CSP Nonce &amp; Hardening Audit
+                </span>
+                <span
+                  className={`font-mono text-xs font-bold tabular-nums ${
+                    auditReport.passed ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {auditReport.passed ? 'PASS' : 'FAIL'} · {auditReport.score}/100
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-xs text-slate-600 dark:text-slate-400">
+                  CORS Origin
+                  <input
+                    type="text"
+                    value={corsOrigin}
+                    onChange={(e) => setCorsOrigin(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <label className="block text-xs text-slate-600 dark:text-slate-400">
+                  Session Secret ({sessionSecret.length} chars)
+                  <input
+                    type="text"
+                    value={sessionSecret}
+                    onChange={(e) => setSessionSecret(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-3 text-xs text-slate-700 dark:text-slate-300">
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={cookieHttpOnly} onChange={(e) => setCookieHttpOnly(e.target.checked)} />
+                  HttpOnly
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={cookieSecure} onChange={(e) => setCookieSecure(e.target.checked)} />
+                  Secure
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={csrfEnabled} onChange={(e) => setCsrfEnabled(e.target.checked)} />
+                  CSRF Guard
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <input type="checkbox" checked={exposeStackTraces} onChange={(e) => setExposeStackTraces(e.target.checked)} />
+                  Expose Stack Traces
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void runSecurityAuditAndGuards()}
+                  className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                >
+                  Audit &amp; Rotate Nonce
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCorsOrigin('*');
+                    setSessionSecret('short');
+                    setCookieHttpOnly(false);
+                    setCsrfEnabled(false);
+                    setExposeStackTraces(true);
+                    void runSecurityAuditAndGuards({
+                      cors: '*',
+                      secret: 'short',
+                      httpOnly: false,
+                      csrf: false,
+                      stack: true,
+                    });
+                  }}
+                  className="whitespace-nowrap shrink-0 rounded border border-rose-600 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                >
+                  Simulate Insecure Config
+                </button>
+              </div>
+
+              <div className="rounded border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] break-all text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                <div>Nonce: {cspNonce}</div>
+                <div className="mt-1">CSP: {cspHeader}</div>
+              </div>
+
+              {auditReport.issues.length > 0 && (
+                <ul className="space-y-1.5 text-xs">
+                  {auditReport.issues.map((issue) => (
+                    <li
+                      key={issue.code}
+                      className="rounded border border-rose-200 bg-rose-50 p-2 text-rose-900 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200"
+                    >
+                      <span className="font-mono font-semibold">{issue.code}</span> · {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* SSRF, Path Traversal & Magic Byte Upload Guard */}
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                SSRF, Path Traversal &amp; Upload Magic-Byte Inspector
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs text-slate-600 dark:text-slate-400">
+                  Outbound Fetch URL (SSRF Validator)
+                  <input
+                    type="text"
+                    value={ssrfUrl}
+                    onChange={(e) => setSsrfUrl(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = 'http://169.254.169.254/latest/meta-data/';
+                      setSsrfUrl(u);
+                      void runSecurityAuditAndGuards({ url: u });
+                    }}
+                    className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Test Cloud Metadata SSRF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const u = 'https://api.valdevra.dev/v1/webhooks';
+                      setSsrfUrl(u);
+                      void runSecurityAuditAndGuards({ url: u });
+                    }}
+                    className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Test Safe HTTPS URL
+                  </button>
+                </div>
+                <div
+                  className={`rounded border p-2 font-mono text-xs break-all ${
+                    ssrfResult.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200'
+                      : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200'
+                  }`}
+                >
+                  {ssrfResult.ok
+                    ? `ALLOWED: ${ssrfResult.normalizedUrl}`
+                    : `BLOCKED (${ssrfResult.code}): ${ssrfResult.reason}`}
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <label className="block text-xs text-slate-600 dark:text-slate-400">
+                  Untrusted Storage Path (Root: /srv/uploads)
+                  <input
+                    type="text"
+                    value={untrustedPath}
+                    onChange={(e) => setUntrustedPath(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = '%2e%2e/%2e%2e/etc/passwd';
+                      setUntrustedPath(p);
+                      void runSecurityAuditAndGuards({ path: p });
+                    }}
+                    className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    Test Encoded Traversal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runSecurityAuditAndGuards()}
+                    className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                  >
+                    Resolve Safe Path
+                  </button>
+                </div>
+                <div
+                  className={`rounded border p-2 font-mono text-xs break-all ${
+                    pathOutcome.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200'
+                      : 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200'
+                  }`}
+                >
+                  {pathOutcome.ok ? `RESOLVED: ${pathOutcome.detail}` : pathOutcome.detail}
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void runUploadScenario('valid-png')}
+                    className={`whitespace-nowrap shrink-0 rounded border px-2.5 py-1 text-xs font-medium ${
+                      uploadScenario === 'valid-png'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    Valid PNG Bytes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runUploadScenario('spoofed-exe')}
+                    className={`whitespace-nowrap shrink-0 rounded border px-2.5 py-1 text-xs font-medium ${
+                      uploadScenario === 'spoofed-exe'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    Spoofed MZ EXE
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runUploadScenario('html-xss')}
+                    className={`whitespace-nowrap shrink-0 rounded border px-2.5 py-1 text-xs font-medium ${
+                      uploadScenario === 'html-xss'
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    HTML/XSS Payload
+                  </button>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                  <div>
+                    Upload: {uploadResult.valid ? 'VALID' : 'REJECTED'} · file="{uploadResult.sanitizedFilename}" · magic=
+                    {uploadResult.detectedMime ?? 'unknown'}
+                  </div>
+                  {uploadResult.errors.length > 0 && (
+                    <div className="mt-1 text-rose-700 dark:text-rose-400">{uploadResult.errors.join(' | ')}</div>
+                  )}
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 break-all">
+                    Sanitized HTML: {sanitizedHtml}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'auth-cache' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* PBKDF2 + Lockout + JWT jti */}
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+              Web Crypto PBKDF2, Account Lockout &amp; JWT Rotation
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                aria-label="Password Input"
+                type="text"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                className="min-w-0 flex-1 rounded border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => void handleHashAndVerify()}
+                className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+              >
+                Hash &amp; Verify PBKDF2
+              </button>
+            </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] break-all text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+              <div>Status: {passwordVerifyLabel}</div>
+              {passwordHash && <div className="mt-1">Digest: {passwordHash}</div>}
+            </div>
+
+            <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-xs text-slate-700 dark:text-slate-300">
+                  Lockout: {lockoutStatus.locked ? 'LOCKED' : 'OPEN'} · failures={lockoutStatus.failures}/3 · remaining=
+                  {lockoutStatus.attemptsRemaining}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLockoutStatus(lockoutMgr.recordFailure('dev_user@valdevra.dev'))}
+                    className="whitespace-nowrap shrink-0 rounded border border-rose-600 px-2.5 py-1 text-xs font-medium text-rose-700 dark:text-rose-400"
+                  >
+                    Record Failed Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      lockoutMgr.reset('dev_user@valdevra.dev');
+                      setLockoutStatus(lockoutMgr.getStatus('dev_user@valdevra.dev'));
+                    }}
+                    className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                  >
+                    Reset Lockout
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleJwtIssue()}
+                  className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                >
+                  Issue JWT (auto jti)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleJwtRotate()}
+                  className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+                >
+                  Rotate Token
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleJwtRevoke()}
+                  className="whitespace-nowrap shrink-0 rounded border border-rose-600 px-3 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400"
+                >
+                  Revoke Token
+                </button>
+              </div>
+              <div className="rounded border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs break-all text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                <div>jti: {jwtState.jti}</div>
+                <div className="mt-1">{jwtState.status}</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bounded Tag LRU Cache */}
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                Bounded Tag-Indexed LRU Cache (max 4)
+              </span>
+              <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                {cacheStats.entries}/{cacheStats.maxEntries} · evicted {cacheStats.evictions}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCacheInsertNew()}
+                className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+              >
+                Set Tagged Entry
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = tagCache.get('catalog:home', { namespace: 'edge' });
+                  syncTagCacheUi(res.hit ? 'Hit edge:catalog:home (promoted to MRU)' : 'Miss on edge:catalog:home');
+                }}
+                className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                Promote catalog:home
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCacheInvalidateCatalog()}
+                className="whitespace-nowrap shrink-0 rounded border border-rose-600 px-3 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-400"
+              >
+                Invalidate Tag "catalog"
+              </button>
+            </div>
+
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+              {cacheLog}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Hits / Misses</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {cacheStats.hits} / {cacheStats.misses}
+                </div>
+              </div>
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">LRU Evictions</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">{cacheStats.evictions}</div>
+              </div>
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Tag Invalidations</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">{cacheStats.tagInvalidations}</div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              {cacheKeys.length === 0 ? (
+                <div className="rounded border border-slate-200 p-3 text-xs text-slate-500 dark:border-slate-800">
+                  Cache empty. Click "Set Tagged Entry" to populate.
+                </div>
+              ) : (
+                cacheKeys.map((entry) => (
+                  <div
+                    key={entry.key}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">{entry.key}</span>
+                    <span className="text-slate-600 dark:text-slate-400">
+                      tags: [{entry.tags.join(', ')}]
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'reactivity' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+                reactive() Proxy, watch() &amp; nextTick()
+              </span>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                traces: {traceCount}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Service</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">{reactiveSnapshot.service}</div>
+              </div>
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Replicas</div>
+                <div className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                  {reactiveSnapshot.replicas}
+                </div>
+              </div>
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Canary</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {reactiveSnapshot.canary ? 'ON' : 'OFF'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleNextTickDemo()}
+                className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+              >
+                Mutate Proxy &amp; Await nextTick()
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  reactiveState.service =
+                    reactiveState.service === 'edge-gateway' ? 'billing-api' : 'edge-gateway';
+                }}
+                className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                Toggle Service Name
+              </button>
+            </div>
+
+            <div className="rounded border border-slate-200 bg-slate-50 p-2 font-mono text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+              {tickNote}
+            </div>
+
+            <ul className="space-y-1 font-mono text-xs text-slate-700 dark:text-slate-300">
+              {watchHistory.map((item, idx) => (
+                <li
+                  key={`${item}-${idx}`}
+                  className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 dark:border-slate-800 dark:bg-slate-900"
+                >
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">
+              createAsyncResource() with AbortController Deduplication
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void handleTriggerRapidSwitch()}
+                className="whitespace-nowrap shrink-0 rounded bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+              >
+                Trigger Rapid 3-Query Switch
+              </button>
+              <button
+                type="button"
+                onClick={() => resourceRef.current?.refetch('manual-refresh')}
+                className="whitespace-nowrap shrink-0 rounded border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                Refetch
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Status</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">{resourceView.status}</div>
+              </div>
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Loading</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {resourceView.loading ? 'true' : 'false'}
+                </div>
+              </div>
+              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="text-slate-500">Aborted Stale</div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">{resourceView.abortCount}</div>
+              </div>
+            </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-3 font-mono text-xs break-all text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+              Latest Resolved Payload: {resourceView.data}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 
 
 
