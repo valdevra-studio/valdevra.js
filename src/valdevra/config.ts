@@ -1,77 +1,22 @@
-export type RuntimeTarget = 'edge' | 'node' | 'static';
-export type RoutingMode = 'file-based' | 'declarative';
+import {
+  defineConfig,
+  type ResolvedValdevraConfig,
+  type RoutingMode,
+  type RuntimeTarget,
+  type ValdevraBuildConfig,
+  type ValdevraPluginConfig,
+  type ValdevraUserConfig,
+} from './env.ts';
 
-export interface ValdevraPluginConfig {
-  auth: boolean;
-  cache: boolean;
-  validation: boolean;
-  telemetry: boolean;
-  compression: boolean;
-  realtime: boolean;
-  openapi: boolean;
-  di: boolean;
-}
-
-export interface ValdevraBuildConfig {
-  minify: boolean;
-  splitting: boolean;
-  sourcemap: boolean;
-  treeShake: boolean;
-}
-
-export interface ValdevraUserConfig {
-  appName?: string;
-  entry?: string;
-  target?: RuntimeTarget;
-  port?: number;
-  routing?: RoutingMode;
-  plugins?: Partial<ValdevraPluginConfig>;
-  build?: Partial<ValdevraBuildConfig>;
-}
-
-export interface ResolvedValdevraConfig {
-  appName: string;
-  entry: string;
-  target: RuntimeTarget;
-  port: number;
-  routing: RoutingMode;
-  reactivity: 'signals';
-  plugins: ValdevraPluginConfig;
-  build: ValdevraBuildConfig;
-}
-
-export function defineConfig(userConfig: ValdevraUserConfig = {}): ResolvedValdevraConfig {
-  const sanitizedName =
-    (userConfig.appName ?? 'valdevra-app')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-_]/g, '-') || 'valdevra-app';
-
-  return {
-    appName: sanitizedName,
-    entry: userConfig.entry?.trim() || 'src/main.ts',
-    target: userConfig.target ?? 'edge',
-    port: userConfig.port && userConfig.port > 0 ? Math.floor(userConfig.port) : 3000,
-    routing: userConfig.routing ?? 'file-based',
-    reactivity: 'signals',
-    plugins: {
-      auth: userConfig.plugins?.auth ?? false,
-      cache: userConfig.plugins?.cache ?? true,
-      validation: userConfig.plugins?.validation ?? true,
-      telemetry: userConfig.plugins?.telemetry ?? true,
-      compression: userConfig.plugins?.compression ?? true,
-      realtime: userConfig.plugins?.realtime ?? true,
-      openapi: userConfig.plugins?.openapi ?? true,
-      di: userConfig.plugins?.di ?? true,
-    },
-    build: {
-      minify: userConfig.build?.minify ?? true,
-      splitting: userConfig.build?.splitting ?? true,
-      sourcemap: userConfig.build?.sourcemap ?? false,
-      treeShake: userConfig.build?.treeShake ?? true,
-    },
-  };
-}
+export {
+  defineConfig,
+  type ResolvedValdevraConfig,
+  type RoutingMode,
+  type RuntimeTarget,
+  type ValdevraBuildConfig,
+  type ValdevraPluginConfig,
+  type ValdevraUserConfig,
+};
 
 export interface GeneratedProjectFile {
   path: string;

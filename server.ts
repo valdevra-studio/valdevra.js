@@ -2,7 +2,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { WebSocketServer, type WebSocket } from 'ws';
+import { WebSocketServer } from 'ws';
 import {
   attachGracefulShutdown,
   auditAccessibilityHtml,
@@ -86,18 +86,13 @@ import {
   VALDEVRA_RELEASE,
   v,
   validateFormFiles,
-  type ChannelEventRecord,
-  type ChannelMember,
+  createRealtimeHub,
   type CompilerTarget,
   type DataLoader,
   type DeployPlatform,
   type FormFileInputLike,
-  type OutboundWsMessage,
   type ProjectModuleInput,
   type TenantRecord,
-  JoinMessageSchema,
-  LeaveMessageSchema,
-  PublishMessageSchema,
 } from './src/valdevra/index.ts';
 import { createServerAiPlatform } from './src/valdevra/aiServerRuntime.ts';
 
@@ -185,10 +180,13 @@ vwfApp
     ok: true,
     detail: `traces=${serverTracer.getTraces().length}`,
   }))
-  .registerHealthCheck('ws-realtime-hub', () => ({
-    ok: true,
-    detail: `rooms=${rooms.size}`,
-  }), { critical: false })
+  .registerHealthCheck('ws-realtime-hub', () => {
+    const rt = realtimeHub.getStats();
+    return {
+      ok: true,
+      detail: `rooms=${rt.activeRooms},connections=${rt.activeConnections},sse=${rt.sseSubscribers}`,
+    };
+  }, { critical: false })
   .registerModule({ id: 'core-kernel', version: VALDEVRA_RELEASE, sdkVersion: '^1.0.0' })
   .registerModule({ id: 'telemetry-engine', version: VALDEVRA_RELEASE, sdkVersion: '^1.0.0', dependencies: ['core-kernel'] })
   .registerPlugin({
@@ -400,16 +398,14 @@ const provisionedProjects: ProvisionedProject[] = [
   },
 ];
 
-// Declare room & socket tracking ahead of endpoint definitions so getHealth reads live counts
-interface RoomState {
-  members: Map<string, ChannelMember>;
-  sockets: Map<WebSocket, string>;
-  events: ChannelEventRecord[];
-  seenIds: Set<string>;
-}
-
-const rooms = new Map<string, RoomState>();
-const socketMeta = new Map<WebSocket, { clientId: string; room: string }>();
+const realtimeHub = createRealtimeHub({
+  maxRooms: 200,
+  maxMembersPerRoom: 250,
+  maxHistoryPerRoom: 50,
+  maxSeenIdsPerRoom: 500,
+  heartbeatTimeoutMs: 60_000,
+});
+realtimeHub.startHeartbeatMonitor(30_000);
 
 const serverAi = createServerAiPlatform({
   release: VALDEVRA_RELEASE,
@@ -424,7 +420,7 @@ const serverAi = createServerAiPlatform({
       status: health.status,
       uptimeSec: telemetry.getUptimeSec(),
       requestsServed: telemetry.getRequestCount(),
-      wsClients: socketMeta.size,
+      wsClients: realtimeHub.getStats().activeConnections,
     };
   },
 });
@@ -442,14 +438,15 @@ const endpoints = [
       const telemetry = container.resolve(TelemetryToken);
       const meta = container.resolve(RegistryMetaToken);
       const health = await vwfApp.checkHealth();
+      const rt = realtimeHub.getStats();
       return {
         ok: health.healthy,
         status: health.status,
         framework: meta.framework,
         uptimeSec: telemetry.getUptimeSec(),
         requestsServed: telemetry.getRequestCount(),
-        wsClients: socketMeta.size,
-        activeRooms: rooms.size,
+        wsClients: rt.activeConnections,
+        activeRooms: rt.activeRooms,
         capabilities: vwfApp.getCapabilities().map((c) => c.id),
         checks: health.checks,
       };
@@ -556,7 +553,7 @@ const endpoints = [
           scheduledTasks: serverScheduler.listTasks(),
           eventBusEmissions: serverEventBus.getEmittedCount(),
           diServices: container.inspectGraph().length,
-          wsClients: socketMeta.size,
+          wsClients: realtimeHub.getStats().activeConnections,
           vwfPhase: vwfApp.getPhase(),
           metrics: serverMetrics.snapshot(),
         },
@@ -862,51 +859,7 @@ const ssrPages = [
 
 const appCompiler = compileAppRoutes(ssrPages, endpoints);
 
-// 3. Authoritative Real-Time WebSocket Pub-Sub Hub
-function getOrCreateRoom(roomName: string): RoomState {
-  let state = rooms.get(roomName);
-  if (!state) {
-    state = {
-      members: new Map(),
-      sockets: new Map(),
-      events: [],
-      seenIds: new Set(),
-    };
-    rooms.set(roomName, state);
-  }
-  return state;
-}
-
-function broadcastToRoom(roomName: string, message: OutboundWsMessage) {
-  const room = rooms.get(roomName);
-  if (!room) return;
-  const serialized = JSON.stringify(message);
-  for (const sock of room.sockets.keys()) {
-    if (sock.readyState === sock.OPEN) {
-      sock.send(serialized);
-    }
-  }
-}
-
-function removeSocketFromCurrentRoom(sock: WebSocket) {
-  const meta = socketMeta.get(sock);
-  if (!meta) return;
-  const room = rooms.get(meta.room);
-  if (room) {
-    room.sockets.delete(sock);
-    // Keep member only if another socket for same clientId isn't in room
-    const stillConnected = Array.from(room.sockets.values()).includes(meta.clientId);
-    if (!stillConnected) {
-      room.members.delete(meta.clientId);
-    }
-    broadcastToRoom(meta.room, {
-      type: 'channel:presence',
-      room: meta.room,
-      members: Array.from(room.members.values()),
-    });
-  }
-  socketMeta.delete(sock);
-}
+// 3. Authoritative Real-Time Pub-Sub Hub powered by @valdevra/server createRealtimeHub()
 
 // 4. Express App & API Routes
 async function startServer() {
@@ -967,6 +920,56 @@ async function startServer() {
       nodeVersion: process.version,
       ...snapshot,
     });
+  });
+
+  app.get('/api/valdevra/realtime/stats', (_req, res) => {
+    res.setHeader('cache-control', 'no-store');
+    res.json({
+      ok: true,
+      stats: realtimeHub.getStats(),
+      rooms: realtimeHub.listRooms(),
+    });
+  });
+
+  app.get('/api/valdevra/channels/:room/events', async (req, res) => {
+    const roomName = String(req.params.room ?? '').trim();
+    if (!roomName || roomName.length > 64) {
+      res.status(400).json({ ok: false, error: 'Invalid room name' });
+      return;
+    }
+    const ac = new AbortController();
+    res.on('close', () => ac.abort());
+
+    const sub = await realtimeHub.createSseSubscription(roomName, {
+      signal: ac.signal,
+      heartbeatMs: 15_000,
+      headers: Object.fromEntries(
+        Object.entries(req.headers).flatMap(([k, val]) =>
+          typeof val === 'string' ? [[k, val]] : []
+        )
+      ),
+      url: req.originalUrl,
+    });
+    if (!sub.ok) {
+      res.status(sub.status).json({ ok: false, error: sub.error });
+      return;
+    }
+
+    res.status(200);
+    for (const [k, val] of Object.entries(sub.headers)) {
+      res.setHeader(k, val);
+    }
+    const reader = sub.stream.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+    } finally {
+      sub.close();
+      res.end();
+    }
   });
 
   app.get('/api/valdevra/runtime', (_req, res) => {
@@ -2182,113 +2185,29 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // 5. Mount Real-Time WebSocket Server on same HTTP port 3000
+  // 5. Mount Real-Time WebSocket Server on same HTTP port 3000 via createRealtimeHub()
   const wss = new WebSocketServer({ server, path: '/ws/channels' });
-  wss.on('connection', (sock) => {
-    sock.on('message', (raw) => {
-      let data: unknown;
-      try {
-        data = JSON.parse(raw.toString('utf8'));
-      } catch {
-        sock.send(JSON.stringify({ type: 'channel:error', message: 'Invalid JSON frame' }));
-        return;
-      }
-
-      if (typeof data !== 'object' || data === null || !('type' in data)) {
-        sock.send(JSON.stringify({ type: 'channel:error', message: 'Missing message type' }));
-        return;
-      }
-
-      const msgType = (data as { type: unknown }).type;
-
-      if (msgType === 'channel:join') {
-        const parsed = JoinMessageSchema.safeParse(data);
-        if (!parsed.success) {
-          sock.send(JSON.stringify({ type: 'channel:error', message: 'Invalid join payload' }));
-          return;
-        }
-        removeSocketFromCurrentRoom(sock);
-
-        const room = getOrCreateRoom(parsed.data.room);
-        const member: ChannelMember = {
-          clientId: parsed.data.clientId,
-          displayName: parsed.data.displayName,
-          joinedAt: Date.now(),
-        };
-        room.members.set(parsed.data.clientId, member);
-        room.sockets.set(sock, parsed.data.clientId);
-        socketMeta.set(sock, { clientId: parsed.data.clientId, room: parsed.data.room });
-
-        // Send initial full room state to joining client
-        sock.send(
-          JSON.stringify({
-            type: 'channel:state',
-            room: parsed.data.room,
-            members: Array.from(room.members.values()),
-            events: room.events,
-          } satisfies OutboundWsMessage)
-        );
-
-        // Broadcast updated presence to room
-        broadcastToRoom(parsed.data.room, {
-          type: 'channel:presence',
-          room: parsed.data.room,
-          members: Array.from(room.members.values()),
-        });
-        return;
-      }
-
-      if (msgType === 'channel:leave') {
-        const parsed = LeaveMessageSchema.safeParse(data);
-        if (!parsed.success) return;
-        removeSocketFromCurrentRoom(sock);
-        return;
-      }
-
-      if (msgType === 'channel:publish') {
-        const parsed = PublishMessageSchema.safeParse(data);
-        if (!parsed.success) {
-          sock.send(JSON.stringify({ type: 'channel:error', message: 'Invalid publish payload' }));
-          return;
-        }
-        const room = getOrCreateRoom(parsed.data.room);
-        // Idempotent event deduplication
-        if (room.seenIds.has(parsed.data.id)) {
-          return;
-        }
-        room.seenIds.add(parsed.data.id);
-
-        const record: ChannelEventRecord = {
-          id: parsed.data.id,
-          room: parsed.data.room,
-          event: parsed.data.event,
-          payload: parsed.data.payload ?? null,
-          senderId: parsed.data.clientId,
-          senderName: parsed.data.displayName,
-          timestamp: Date.now(),
-        };
-        room.events.push(record);
-        if (room.events.length > 50) {
-          const evicted = room.events.shift();
-          if (evicted) room.seenIds.delete(evicted.id);
-        }
-
-        broadcastToRoom(parsed.data.room, {
-          type: 'channel:event',
-          room: parsed.data.room,
-          record,
-        });
-      }
+  wss.on('connection', (sock, req) => {
+    const headers: Record<string, string> = {};
+    for (const [k, val] of Object.entries(req.headers)) {
+      if (typeof val === 'string') headers[k] = val;
+    }
+    const conn = realtimeHub.attachConnection(sock, {
+      headers,
+      url: req.url,
     });
-
+    sock.on('message', (raw) => {
+      void conn.handleMessage(raw);
+    });
     sock.on('close', () => {
-      removeSocketFromCurrentRoom(sock);
+      conn.detach();
     });
   });
 
   attachGracefulShutdown(server, {
     wsServer: wss,
     hooks: [
+      () => realtimeHub.close(),
       () => serverScheduler.stop(),
       () => serverJobQueue.stop(),
       () => serverAi.mcpServer.close(),

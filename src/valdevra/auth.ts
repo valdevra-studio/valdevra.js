@@ -1,4 +1,9 @@
 import type { NamedMiddleware } from './middleware.ts';
+import {
+  parseCookies,
+  serializeCookie,
+  type CookieSerializeOptions,
+} from './edgeHttp.ts';
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -1236,4 +1241,1649 @@ export function createOneTimeTokenStore<
     pruneExpired,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Authentication Lifecycle Events
+// ---------------------------------------------------------------------------
+
+export type AuthEventType =
+  | 'session:created'
+  | 'session:rotated'
+  | 'session:revoked'
+  | 'session:expired'
+  | 'oauth:authorize'
+  | 'oauth:callback_success'
+  | 'oauth:callback_failed'
+  | 'oauth:token_refreshed';
+
+export interface AuthEvent {
+  type: AuthEventType;
+  timestamp: string;
+  subjectId?: string;
+  sessionId?: string;
+  provider?: string;
+  reason?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export type AuthEventListener = (event: AuthEvent) => void | Promise<void>;
+
+function emitAuthEventSafe(
+  listener: AuthEventListener | undefined,
+  event: AuthEvent
+): void {
+  if (!listener) return;
+  try {
+    const maybePromise = listener(event);
+    if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+      void (maybePromise as Promise<void>).catch(() => {
+        // Isolate auth telemetry listeners so failures never break auth flows
+      });
+    }
+  } catch {
+    // Isolate sync auth telemetry errors
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Server-Side Session Store & Session Middleware
+// ---------------------------------------------------------------------------
+
+export interface SessionPublicRecord<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+> {
+  publicId: string;
+  subjectId: string;
+  roles: string[];
+  scopes: string[];
+  data: TData;
+  createdAt: string;
+  lastAccessedAt: string;
+  idleExpiresAt: string;
+  absoluteExpiresAt: string;
+  expiresAtMs: number;
+  absoluteExpiresAtMs: number;
+}
+
+export interface StoredSessionRecord<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+> extends SessionPublicRecord<TData> {
+  tokenHash: string;
+}
+
+export interface SessionStorageBackend<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+> {
+  getByHash(tokenHash: string): Promise<StoredSessionRecord<TData> | null>;
+  getByPublicId?(publicId: string): Promise<StoredSessionRecord<TData> | null>;
+  setByHash(tokenHash: string, record: StoredSessionRecord<TData>): Promise<void>;
+  deleteByHash(tokenHash: string): Promise<boolean>;
+  listBySubject(subjectId: string): Promise<Array<StoredSessionRecord<TData>>>;
+  deleteBySubject(subjectId: string, exceptPublicId?: string): Promise<number>;
+  pruneExpired(nowMs?: number): Promise<number>;
+}
+
+export function createMemorySessionBackend<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+>(options: { maxEntries?: number } = {}): SessionStorageBackend<TData> {
+  const maxEntries = Math.max(16, Math.floor(options.maxEntries ?? 10_000));
+  const byHash = new Map<string, StoredSessionRecord<TData>>();
+  const hashByPublicId = new Map<string, string>();
+
+  function deleteHashInternal(tokenHash: string): boolean {
+    const rec = byHash.get(tokenHash);
+    if (!rec) return false;
+    byHash.delete(tokenHash);
+    hashByPublicId.delete(rec.publicId);
+    return true;
+  }
+
+  function cloneRecord(rec: StoredSessionRecord<TData>): StoredSessionRecord<TData> {
+    return {
+      ...rec,
+      roles: [...rec.roles],
+      scopes: [...rec.scopes],
+      data: { ...rec.data },
+    };
+  }
+
+  async function pruneExpired(nowMs = Date.now()): Promise<number> {
+    let removed = 0;
+    for (const [hash, rec] of byHash.entries()) {
+      if (nowMs >= rec.expiresAtMs || nowMs >= rec.absoluteExpiresAtMs) {
+        deleteHashInternal(hash);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  return {
+    async getByHash(tokenHash) {
+      const rec = byHash.get(tokenHash);
+      return rec ? cloneRecord(rec) : null;
+    },
+    async getByPublicId(publicId) {
+      const hash = hashByPublicId.get(publicId);
+      if (!hash) return null;
+      const rec = byHash.get(hash);
+      return rec ? cloneRecord(rec) : null;
+    },
+    async setByHash(tokenHash, record) {
+      if (!byHash.has(tokenHash) && byHash.size >= maxEntries) {
+        await pruneExpired();
+        while (byHash.size >= maxEntries) {
+          const oldest = byHash.keys().next().value;
+          if (oldest === undefined) break;
+          deleteHashInternal(oldest);
+        }
+      }
+      const cloned = cloneRecord(record);
+      byHash.set(tokenHash, cloned);
+      hashByPublicId.set(cloned.publicId, tokenHash);
+    },
+    async deleteByHash(tokenHash) {
+      return deleteHashInternal(tokenHash);
+    },
+    async listBySubject(subjectId) {
+      const out: Array<StoredSessionRecord<TData>> = [];
+      for (const rec of byHash.values()) {
+        if (rec.subjectId === subjectId) {
+          out.push(cloneRecord(rec));
+        }
+      }
+      return out;
+    },
+    async deleteBySubject(subjectId, exceptPublicId) {
+      let count = 0;
+      for (const [hash, rec] of Array.from(byHash.entries())) {
+        if (rec.subjectId === subjectId && rec.publicId !== exceptPublicId) {
+          if (deleteHashInternal(hash)) count += 1;
+        }
+      }
+      return count;
+    },
+    pruneExpired,
+  };
+}
+
+export interface ServerSessionStoreOptions<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+> {
+  backend?: SessionStorageBackend<TData>;
+  cookieName?: string;
+  idleTimeoutSec?: number;
+  absoluteTtlSec?: number;
+  sliding?: boolean;
+  maxEntries?: number;
+  crossOriginPreview?: boolean;
+  cookieOptions?: CookieSerializeOptions;
+  now?: () => number;
+  onAuthEvent?: AuthEventListener;
+}
+
+export function createServerSessionStore<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+>(options: ServerSessionStoreOptions<TData> = {}) {
+  const backend = options.backend ?? createMemorySessionBackend<TData>({ maxEntries: options.maxEntries });
+  const cookieName = options.cookieName?.trim() || 'valdevra_sid';
+  const defaultIdleTimeoutSec = Math.max(5, Math.floor(options.idleTimeoutSec ?? 1800));
+  const defaultAbsoluteTtlSec = Math.max(defaultIdleTimeoutSec, Math.floor(options.absoluteTtlSec ?? 86_400));
+  const sliding = options.sliding ?? true;
+  const crossOriginPreview = options.crossOriginPreview ?? false;
+  const nowFn = options.now ?? (() => Date.now());
+  let seq = 0;
+
+  function toPublic(rec: StoredSessionRecord<TData>): SessionPublicRecord<TData> {
+    const { tokenHash: _redacted, ...pub } = rec;
+    return pub;
+  }
+
+  function effectiveExpiryMs(rec: StoredSessionRecord<TData>): number {
+    return Math.min(rec.expiresAtMs, rec.absoluteExpiresAtMs);
+  }
+
+  async function resolveStoredByRawToken(
+    rawToken: string
+  ): Promise<{ tokenHash: string; stored: StoredSessionRecord<TData> } | null> {
+    const trimmed = rawToken.trim();
+    if (!trimmed || !trimmed.startsWith('vses_')) return null;
+    const candidateHash = await sha256Hex(trimmed);
+    const stored = await backend.getByHash(candidateHash);
+    if (!stored) return null;
+    const enc = new TextEncoder();
+    if (!timingSafeEqualBytes(enc.encode(candidateHash), enc.encode(stored.tokenHash))) {
+      return null;
+    }
+    return { tokenHash: candidateHash, stored };
+  }
+
+  async function create(input: {
+    subjectId: string;
+    roles?: string[];
+    scopes?: string[];
+    data?: TData;
+    idleTimeoutSec?: number;
+    absoluteTtlSec?: number;
+    nowMs?: number;
+  }): Promise<{ sessionId: string; record: SessionPublicRecord<TData> }> {
+    const subjectId = input.subjectId.trim();
+    if (!subjectId) {
+      throw new Error('Server session requires a non-empty subjectId');
+    }
+    const nowMs = input.nowMs ?? nowFn();
+    const idleSec = Math.max(5, Math.floor(input.idleTimeoutSec ?? defaultIdleTimeoutSec));
+    const absSec = Math.max(idleSec, Math.floor(input.absoluteTtlSec ?? defaultAbsoluteTtlSec));
+    const absExpMs = nowMs + absSec * 1000;
+    const idleExpMs = Math.min(absExpMs, nowMs + idleSec * 1000);
+
+    const rawToken = `vses_${generateRandomSecret(32)}`;
+    const tokenHash = await sha256Hex(rawToken);
+    const publicId = `sess_${++seq}_${nowMs.toString(36)}_${generateRandomSecret(4)}`;
+
+    const stored: StoredSessionRecord<TData> = {
+      publicId,
+      tokenHash,
+      subjectId,
+      roles: [...(input.roles ?? [])],
+      scopes: [...(input.scopes ?? [])],
+      data: { ...((input.data ?? {}) as TData) },
+      createdAt: new Date(nowMs).toISOString(),
+      lastAccessedAt: new Date(nowMs).toISOString(),
+      idleExpiresAt: new Date(idleExpMs).toISOString(),
+      absoluteExpiresAt: new Date(absExpMs).toISOString(),
+      expiresAtMs: idleExpMs,
+      absoluteExpiresAtMs: absExpMs,
+    };
+
+    await backend.setByHash(tokenHash, stored);
+    emitAuthEventSafe(options.onAuthEvent, {
+      type: 'session:created',
+      timestamp: stored.createdAt,
+      subjectId,
+      sessionId: publicId,
+    });
+
+    return { sessionId: rawToken, record: toPublic(stored) };
+  }
+
+  async function get(
+    rawToken: string,
+    getOptions: { touch?: boolean; nowMs?: number } = {}
+  ): Promise<SessionPublicRecord<TData> | null> {
+    const nowMs = getOptions.nowMs ?? nowFn();
+    const resolved = await resolveStoredByRawToken(rawToken);
+    if (!resolved) return null;
+
+    const { tokenHash, stored } = resolved;
+    if (nowMs >= effectiveExpiryMs(stored)) {
+      await backend.deleteByHash(tokenHash);
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'session:expired',
+        timestamp: new Date(nowMs).toISOString(),
+        subjectId: stored.subjectId,
+        sessionId: stored.publicId,
+      });
+      return null;
+    }
+
+    const shouldTouch = getOptions.touch ?? sliding;
+    if (shouldTouch) {
+      const nextIdleMs = Math.min(stored.absoluteExpiresAtMs, nowMs + defaultIdleTimeoutSec * 1000);
+      stored.lastAccessedAt = new Date(nowMs).toISOString();
+      stored.expiresAtMs = nextIdleMs;
+      stored.idleExpiresAt = new Date(nextIdleMs).toISOString();
+      await backend.setByHash(tokenHash, stored);
+    }
+
+    return toPublic(stored);
+  }
+
+  async function updateData(
+    rawToken: string,
+    updater: Partial<TData> | ((current: TData) => TData),
+    nowMs = nowFn()
+  ): Promise<SessionPublicRecord<TData> | null> {
+    const resolved = await resolveStoredByRawToken(rawToken);
+    if (!resolved) return null;
+    const { tokenHash, stored } = resolved;
+    if (nowMs >= effectiveExpiryMs(stored)) {
+      await backend.deleteByHash(tokenHash);
+      return null;
+    }
+
+    const nextData =
+      typeof updater === 'function'
+        ? updater({ ...stored.data })
+        : ({ ...stored.data, ...updater } as TData);
+    stored.data = nextData;
+    stored.lastAccessedAt = new Date(nowMs).toISOString();
+    if (sliding) {
+      const nextIdleMs = Math.min(stored.absoluteExpiresAtMs, nowMs + defaultIdleTimeoutSec * 1000);
+      stored.expiresAtMs = nextIdleMs;
+      stored.idleExpiresAt = new Date(nextIdleMs).toISOString();
+    }
+    await backend.setByHash(tokenHash, stored);
+    return toPublic(stored);
+  }
+
+  async function rotate(
+    rawToken: string,
+    rotateOptions: {
+      roles?: string[];
+      scopes?: string[];
+      data?: TData;
+      preserveAbsoluteExpiry?: boolean;
+      nowMs?: number;
+    } = {}
+  ): Promise<{ sessionId: string; record: SessionPublicRecord<TData> } | null> {
+    const nowMs = rotateOptions.nowMs ?? nowFn();
+    const resolved = await resolveStoredByRawToken(rawToken);
+    if (!resolved) return null;
+    const { tokenHash: oldHash, stored: oldStored } = resolved;
+    await backend.deleteByHash(oldHash);
+
+    if (nowMs >= effectiveExpiryMs(oldStored)) {
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'session:expired',
+        timestamp: new Date(nowMs).toISOString(),
+        subjectId: oldStored.subjectId,
+        sessionId: oldStored.publicId,
+      });
+      return null;
+    }
+
+    const preserveAbs = rotateOptions.preserveAbsoluteExpiry ?? true;
+    const nextAbsMs = preserveAbs
+      ? oldStored.absoluteExpiresAtMs
+      : nowMs + defaultAbsoluteTtlSec * 1000;
+    const nextIdleMs = Math.min(nextAbsMs, nowMs + defaultIdleTimeoutSec * 1000);
+
+    const newRawToken = `vses_${generateRandomSecret(32)}`;
+    const newHash = await sha256Hex(newRawToken);
+    const newPublicId = `sess_${++seq}_${nowMs.toString(36)}_${generateRandomSecret(4)}`;
+
+    const nextStored: StoredSessionRecord<TData> = {
+      publicId: newPublicId,
+      tokenHash: newHash,
+      subjectId: oldStored.subjectId,
+      roles: [...(rotateOptions.roles ?? oldStored.roles)],
+      scopes: [...(rotateOptions.scopes ?? oldStored.scopes)],
+      data: { ...(rotateOptions.data ?? oldStored.data) },
+      createdAt: oldStored.createdAt,
+      lastAccessedAt: new Date(nowMs).toISOString(),
+      idleExpiresAt: new Date(nextIdleMs).toISOString(),
+      absoluteExpiresAt: new Date(nextAbsMs).toISOString(),
+      expiresAtMs: nextIdleMs,
+      absoluteExpiresAtMs: nextAbsMs,
+    };
+
+    await backend.setByHash(newHash, nextStored);
+    emitAuthEventSafe(options.onAuthEvent, {
+      type: 'session:rotated',
+      timestamp: nextStored.lastAccessedAt,
+      subjectId: nextStored.subjectId,
+      sessionId: newPublicId,
+      metadata: { previousSessionId: oldStored.publicId },
+    });
+
+    return { sessionId: newRawToken, record: toPublic(nextStored) };
+  }
+
+  async function revoke(rawToken: string, nowMs = nowFn()): Promise<boolean> {
+    const resolved = await resolveStoredByRawToken(rawToken);
+    if (!resolved) return false;
+    const deleted = await backend.deleteByHash(resolved.tokenHash);
+    if (deleted) {
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'session:revoked',
+        timestamp: new Date(nowMs).toISOString(),
+        subjectId: resolved.stored.subjectId,
+        sessionId: resolved.stored.publicId,
+      });
+    }
+    return deleted;
+  }
+
+  async function revokeByPublicId(publicId: string, nowMs = nowFn()): Promise<boolean> {
+    if (!backend.getByPublicId) return false;
+    const stored = await backend.getByPublicId(publicId);
+    if (!stored) return false;
+    const deleted = await backend.deleteByHash(stored.tokenHash);
+    if (deleted) {
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'session:revoked',
+        timestamp: new Date(nowMs).toISOString(),
+        subjectId: stored.subjectId,
+        sessionId: stored.publicId,
+      });
+    }
+    return deleted;
+  }
+
+  async function listSubjectSessions(
+    subjectId: string,
+    nowMs = nowFn()
+  ): Promise<Array<SessionPublicRecord<TData>>> {
+    const list = await backend.listBySubject(subjectId);
+    const active: Array<SessionPublicRecord<TData>> = [];
+    for (const rec of list) {
+      if (nowMs >= effectiveExpiryMs(rec)) {
+        await backend.deleteByHash(rec.tokenHash);
+      } else {
+        active.push(toPublic(rec));
+      }
+    }
+    return active;
+  }
+
+  async function revokeSubjectSessions(
+    subjectId: string,
+    opts: { exceptPublicId?: string; nowMs?: number } = {}
+  ): Promise<number> {
+    const nowMs = opts.nowMs ?? nowFn();
+    const count = await backend.deleteBySubject(subjectId, opts.exceptPublicId);
+    if (count > 0) {
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'session:revoked',
+        timestamp: new Date(nowMs).toISOString(),
+        subjectId,
+        metadata: { revokedCount: count, exceptSessionId: opts.exceptPublicId ?? null },
+      });
+    }
+    return count;
+  }
+
+  async function pruneExpired(nowMs = nowFn()): Promise<number> {
+    return backend.pruneExpired(nowMs);
+  }
+
+  function buildSetCookieHeader(
+    rawToken: string,
+    recordOrMaxAgeSec?: SessionPublicRecord<TData> | number,
+    overrideOptions?: CookieSerializeOptions
+  ): string {
+    const maxAgeSec =
+      typeof recordOrMaxAgeSec === 'number'
+        ? Math.max(0, Math.floor(recordOrMaxAgeSec))
+        : recordOrMaxAgeSec
+          ? Math.max(0, Math.floor((effectiveExpiryMs({ ...recordOrMaxAgeSec, tokenHash: '' }) - nowFn()) / 1000))
+          : defaultIdleTimeoutSec;
+
+    return serializeCookie(cookieName, rawToken, {
+      httpOnly: true,
+      secure: crossOriginPreview || (options.cookieOptions?.secure ?? false),
+      sameSite: crossOriginPreview ? 'None' : (options.cookieOptions?.sameSite ?? 'Lax'),
+      partitioned: crossOriginPreview || options.cookieOptions?.partitioned,
+      path: '/',
+      maxAge: maxAgeSec,
+      ...(options.cookieOptions ?? {}),
+      ...(overrideOptions ?? {}),
+    });
+  }
+
+  function buildClearCookieHeader(overrideOptions?: CookieSerializeOptions): string {
+    return serializeCookie(cookieName, '', {
+      httpOnly: true,
+      secure: crossOriginPreview || (options.cookieOptions?.secure ?? false),
+      sameSite: crossOriginPreview ? 'None' : (options.cookieOptions?.sameSite ?? 'Lax'),
+      partitioned: crossOriginPreview || options.cookieOptions?.partitioned,
+      path: '/',
+      maxAge: 0,
+      expires: new Date(0),
+      ...(options.cookieOptions ?? {}),
+      ...(overrideOptions ?? {}),
+    });
+  }
+
+  return {
+    cookieName,
+    idleTimeoutSec: defaultIdleTimeoutSec,
+    absoluteTtlSec: defaultAbsoluteTtlSec,
+    create,
+    get,
+    updateData,
+    rotate,
+    revoke,
+    revokeByPublicId,
+    listSubjectSessions,
+    revokeSubjectSessions,
+    pruneExpired,
+    buildSetCookieHeader,
+    buildClearCookieHeader,
+  };
+}
+
+export interface SessionMiddlewareOptions {
+  cookieName?: string;
+  allowBearer?: boolean;
+  touch?: boolean;
+  refreshCookieOnTouch?: boolean;
+  requireAuth?: boolean;
+}
+
+function readHeaderCaseInsensitive(
+  headers: Record<string, string> | undefined,
+  targetName: string
+): string | undefined {
+  if (!headers) return undefined;
+  const lower = targetName.toLowerCase();
+  if (headers[lower] !== undefined) return headers[lower];
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
+
+export function sessionMiddleware<
+  TData extends Record<string, unknown> = Record<string, unknown>,
+>(
+  store: ReturnType<typeof createServerSessionStore<TData>>,
+  options: SessionMiddlewareOptions = {}
+): NamedMiddleware {
+  const cookieName = options.cookieName ?? store.cookieName;
+  const allowBearer = options.allowBearer ?? true;
+  const refreshCookieOnTouch = options.refreshCookieOnTouch ?? true;
+  const requireAuth = options.requireAuth ?? false;
+
+  return {
+    name: `sessionMiddleware(${cookieName})`,
+    handler: async (ctx, next) => {
+      const cookieHeader = readHeaderCaseInsensitive(ctx.req.headers, 'cookie');
+      const cookies = parseCookies(cookieHeader);
+      let rawToken = cookies[cookieName];
+
+      if (!rawToken && allowBearer) {
+        const authHeader = readHeaderCaseInsensitive(ctx.req.headers, 'authorization');
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+          const candidate = authHeader.slice(7).trim();
+          if (candidate.startsWith('vses_')) {
+            rawToken = candidate;
+          }
+        }
+      }
+
+      if (rawToken) {
+        const session = await store.get(rawToken, { touch: options.touch });
+        if (session) {
+          ctx.state.session = session;
+          ctx.state.sessionToken = rawToken;
+          ctx.state.user = {
+            id: session.subjectId,
+            roles: session.roles,
+            scopes: session.scopes,
+            authType: 'session',
+            sessionPublicId: session.publicId,
+          } satisfies PolicySubject & { authType: string; sessionPublicId: string };
+
+          if (refreshCookieOnTouch && cookies[cookieName]) {
+            ctx.res.headers['set-cookie'] = store.buildSetCookieHeader(rawToken, session);
+          }
+
+          await next();
+          return;
+        }
+      }
+
+      if (requireAuth) {
+        ctx.res.status = 401;
+        ctx.res.body = { error: 'Valid session required' };
+        return;
+      }
+
+      await next();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// External Identity-Provider OAuth 2.0 / OIDC & JWKS Adapters
+// ---------------------------------------------------------------------------
+
+export type OAuthFetchFn = (
+  input: string | URL | Request,
+  init?: RequestInit
+) => Promise<Response>;
+
+export interface JsonWebKeyLike {
+  kty: string;
+  kid?: string;
+  alg?: string;
+  use?: string;
+  n?: string;
+  e?: string;
+  crv?: string;
+  x?: string;
+  y?: string;
+  key_ops?: string[];
+  ext?: boolean;
+}
+
+export interface JsonWebKeySetLike {
+  keys: JsonWebKeyLike[];
+}
+
+export type OAuthErrorCode =
+  | 'INVALID_PROVIDER_URL'
+  | 'OAUTH_PROVIDER_ERROR'
+  | 'INVALID_STATE'
+  | 'STATE_EXPIRED'
+  | 'MISSING_CODE'
+  | 'TOKEN_EXCHANGE_FAILED'
+  | 'TOKEN_REFRESH_FAILED'
+  | 'INVALID_ID_TOKEN'
+  | 'ID_TOKEN_SIGNATURE_INVALID'
+  | 'NONCE_MISMATCH'
+  | 'ISSUER_MISMATCH'
+  | 'AUDIENCE_MISMATCH'
+  | 'ID_TOKEN_EXPIRED'
+  | 'USERINFO_FAILED';
+
+export class ValdevraOAuthError extends Error {
+  readonly code: OAuthErrorCode;
+  readonly status?: number;
+
+  constructor(code: OAuthErrorCode, message: string, status?: number) {
+    super(message);
+    this.name = 'ValdevraOAuthError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${rawUrl}"`);
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === 'https:') return parsed;
+  if (
+    allowInsecureLocalhost &&
+    protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+  ) {
+    return parsed;
+  }
+  throw new ValdevraOAuthError(
+    'INVALID_PROVIDER_URL',
+    `Unsafe OAuth endpoint scheme "${parsed.protocol}" for "${rawUrl}"`
+  );
+}
+
+export type SupportedJwksAlg = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384';
+
+export interface VerifyJwtWithJwksOptions {
+  jwks?: JsonWebKeySetLike;
+  jwksUri?: string;
+  fetchFn?: OAuthFetchFn;
+  allowedAlgs?: SupportedJwksAlg[];
+  allowInsecureLocalhost?: boolean;
+}
+
+export interface VerifiedJwksJwtResult<TClaims extends Record<string, unknown> = Record<string, unknown>> {
+  valid: boolean;
+  header?: { alg?: string; kid?: string; typ?: string };
+  claims?: TClaims;
+  reason?: string;
+}
+
+const DEFAULT_ALLOWED_JWKS_ALGS: SupportedJwksAlg[] = ['RS256', 'RS384', 'RS512', 'ES256', 'ES384'];
+
+function mapJwksAlgToWebCrypto(
+  alg: string,
+  jwk: JsonWebKeyLike
+): { importParams: RsaHashedImportParams | EcKeyImportParams; verifyParams: AlgorithmIdentifier | EcdsaParams } | null {
+  if (alg === 'RS256' && jwk.kty === 'RSA') {
+    return {
+      importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      verifyParams: 'RSASSA-PKCS1-v1_5',
+    };
+  }
+  if (alg === 'RS384' && jwk.kty === 'RSA') {
+    return {
+      importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-384' },
+      verifyParams: 'RSASSA-PKCS1-v1_5',
+    };
+  }
+  if (alg === 'RS512' && jwk.kty === 'RSA') {
+    return {
+      importParams: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-512' },
+      verifyParams: 'RSASSA-PKCS1-v1_5',
+    };
+  }
+  if (alg === 'ES256' && jwk.kty === 'EC' && (!jwk.crv || jwk.crv === 'P-256')) {
+    return {
+      importParams: { name: 'ECDSA', namedCurve: 'P-256' },
+      verifyParams: { name: 'ECDSA', hash: 'SHA-256' },
+    };
+  }
+  if (alg === 'ES384' && jwk.kty === 'EC' && (!jwk.crv || jwk.crv === 'P-384')) {
+    return {
+      importParams: { name: 'ECDSA', namedCurve: 'P-384' },
+      verifyParams: { name: 'ECDSA', hash: 'SHA-384' },
+    };
+  }
+  return null;
+}
+
+export async function verifyJwtWithJwks<
+  TClaims extends Record<string, unknown> = Record<string, unknown>,
+>(
+  jwt: string,
+  options: VerifyJwtWithJwksOptions
+): Promise<VerifiedJwksJwtResult<TClaims>> {
+  const parts = jwt.trim().split('.');
+  if (parts.length !== 3) {
+    return { valid: false, reason: 'Malformed JWT structure' };
+  }
+  const [encodedHeader, encodedPayload, encodedSig] = parts;
+  const headerBytes = fromBase64Url(encodedHeader);
+  const payloadBytes = fromBase64Url(encodedPayload);
+  const sigBytes = fromBase64Url(encodedSig);
+  if (!headerBytes || !payloadBytes || !sigBytes) {
+    return { valid: false, reason: 'Invalid JWT Base64URL encoding' };
+  }
+
+  let header: { alg?: string; kid?: string; typ?: string };
+  let claims: TClaims;
+  try {
+    header = JSON.parse(new TextDecoder().decode(headerBytes)) as {
+      alg?: string;
+      kid?: string;
+      typ?: string;
+    };
+    claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as TClaims;
+  } catch {
+    return { valid: false, reason: 'Corrupt JWT JSON payload' };
+  }
+
+  const alg = header.alg;
+  const allowedAlgs = options.allowedAlgs ?? DEFAULT_ALLOWED_JWKS_ALGS;
+  if (!alg || alg.toLowerCase() === 'none' || !allowedAlgs.includes(alg as SupportedJwksAlg)) {
+    return {
+      valid: false,
+      header,
+      reason: `Unsupported or disallowed JWT algorithm "${String(alg)}"`,
+    };
+  }
+
+  let keySet = options.jwks;
+  if (!keySet && options.jwksUri) {
+    const fetchFn = options.fetchFn ?? globalThis.fetch;
+    const safeUrl = assertSafeEndpointUrl(options.jwksUri, options.allowInsecureLocalhost ?? false);
+    const res = await fetchFn(safeUrl.toString(), {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return { valid: false, header, reason: `JWKS fetch failed (${res.status})` };
+    }
+    keySet = (await res.json()) as JsonWebKeySetLike;
+  }
+
+  if (!keySet || !Array.isArray(keySet.keys) || keySet.keys.length === 0) {
+    return { valid: false, header, reason: 'No JWKS keys available for signature verification' };
+  }
+
+  const candidates = keySet.keys.filter((jwk) => {
+    if (jwk.use && jwk.use !== 'sig') return false;
+    if (header.kid && jwk.kid !== header.kid) return false;
+    if (jwk.alg && jwk.alg !== alg) return false;
+    return mapJwksAlgToWebCrypto(alg, jwk) !== null;
+  });
+
+  if (candidates.length === 0) {
+    return {
+      valid: false,
+      header,
+      reason: header.kid
+        ? `No matching JWK found for kid "${header.kid}" and alg "${alg}"`
+        : `No matching JWK found for alg "${alg}"`,
+    };
+  }
+
+  const signingBytes = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+  for (const jwk of candidates) {
+    const mapped = mapJwksAlgToWebCrypto(alg, jwk);
+    if (!mapped) continue;
+    try {
+      const cryptoKey = await globalThis.crypto.subtle.importKey(
+        'jwk',
+        jwk as JsonWebKey,
+        mapped.importParams,
+        false,
+        ['verify']
+      );
+      const verified = await globalThis.crypto.subtle.verify(
+        mapped.verifyParams,
+        cryptoKey,
+        sigBytes as unknown as BufferSource,
+        signingBytes as unknown as BufferSource
+      );
+      if (verified) {
+        return { valid: true, header, claims };
+      }
+    } catch {
+      // Try next candidate JWK
+    }
+  }
+
+  return { valid: false, header, reason: 'JWT cryptographic signature verification failed' };
+}
+
+export interface OidcDiscoveryDocument {
+  issuer: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  userInfoEndpoint?: string;
+  jwksUri?: string;
+  revocationEndpoint?: string;
+  scopesSupported?: string[];
+  raw: Record<string, unknown>;
+}
+
+export async function fetchOidcDiscovery(
+  issuerUrl: string,
+  options: { fetchFn?: OAuthFetchFn; allowInsecureLocalhost?: boolean } = {}
+): Promise<OidcDiscoveryDocument> {
+  const allowInsecure = options.allowInsecureLocalhost ?? false;
+  const base = assertSafeEndpointUrl(issuerUrl, allowInsecure);
+  const wellKnownUrl = new URL(
+    base.pathname.endsWith('/.well-known/openid-configuration')
+      ? base.toString()
+      : `${base.toString().replace(/\/+$/, '')}/.well-known/openid-configuration`
+  );
+  assertSafeEndpointUrl(wellKnownUrl.toString(), allowInsecure);
+
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  const res = await fetchFn(wellKnownUrl.toString(), {
+    method: 'GET',
+    headers: { accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new ValdevraOAuthError(
+      'INVALID_PROVIDER_URL',
+      `Failed to fetch OIDC discovery document (${res.status})`,
+      res.status
+    );
+  }
+  const raw = (await res.json()) as Record<string, unknown>;
+  const issuer = typeof raw.issuer === 'string' ? raw.issuer : '';
+  const authorizationEndpoint =
+    typeof raw.authorization_endpoint === 'string' ? raw.authorization_endpoint : '';
+  const tokenEndpoint = typeof raw.token_endpoint === 'string' ? raw.token_endpoint : '';
+  if (!issuer || !authorizationEndpoint || !tokenEndpoint) {
+    throw new ValdevraOAuthError(
+      'INVALID_PROVIDER_URL',
+      'OIDC discovery document missing required issuer/authorization_endpoint/token_endpoint'
+    );
+  }
+
+  assertSafeEndpointUrl(authorizationEndpoint, allowInsecure);
+  assertSafeEndpointUrl(tokenEndpoint, allowInsecure);
+  const userInfoEndpoint =
+    typeof raw.userinfo_endpoint === 'string'
+      ? assertSafeEndpointUrl(raw.userinfo_endpoint, allowInsecure).toString()
+      : undefined;
+  const jwksUri =
+    typeof raw.jwks_uri === 'string'
+      ? assertSafeEndpointUrl(raw.jwks_uri, allowInsecure).toString()
+      : undefined;
+  const revocationEndpoint =
+    typeof raw.revocation_endpoint === 'string'
+      ? assertSafeEndpointUrl(raw.revocation_endpoint, allowInsecure).toString()
+      : undefined;
+
+  return {
+    issuer,
+    authorizationEndpoint,
+    tokenEndpoint,
+    userInfoEndpoint,
+    jwksUri,
+    revocationEndpoint,
+    scopesSupported: Array.isArray(raw.scopes_supported)
+      ? raw.scopes_supported.filter((s): s is string => typeof s === 'string')
+      : undefined,
+    raw,
+  };
+}
+
+export interface ExternalIdentityProfile {
+  provider: string;
+  providerAccountId: string;
+  email: string | null;
+  emailVerified: boolean;
+  name: string | null;
+  avatarUrl: string | null;
+  rawProfile: Record<string, unknown>;
+}
+
+export interface OAuthTokenSet {
+  accessToken: string;
+  tokenType: string;
+  expiresIn?: number;
+  refreshToken?: string;
+  scope?: string;
+  idToken?: string;
+  raw: Record<string, unknown>;
+}
+
+export interface OidcIdTokenClaims extends Record<string, unknown> {
+  iss: string;
+  sub: string;
+  aud: string | string[];
+  exp: number;
+  iat?: number;
+  nbf?: number;
+  nonce?: string;
+  azp?: string;
+  email?: string;
+  email_verified?: boolean;
+  name?: string;
+  picture?: string;
+}
+
+export interface StoredOAuthPendingState {
+  stateHash: string;
+  codeVerifier?: string;
+  nonce?: string;
+  redirectUri: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface OAuthStateStore {
+  get(stateHash: string): Promise<StoredOAuthPendingState | null>;
+  set(stateHash: string, entry: StoredOAuthPendingState): Promise<void>;
+  delete(stateHash: string): Promise<boolean>;
+  pruneExpired?(nowMs?: number): Promise<number>;
+}
+
+function createMemoryOAuthStateStore(maxEntries = 10_000): OAuthStateStore {
+  const entries = new Map<string, StoredOAuthPendingState>();
+
+  async function pruneExpired(nowMs = Date.now()): Promise<number> {
+    let removed = 0;
+    for (const [hash, rec] of entries.entries()) {
+      if (nowMs >= rec.expiresAtMs) {
+        entries.delete(hash);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  return {
+    async get(stateHash) {
+      return entries.get(stateHash) ?? null;
+    },
+    async set(stateHash, entry) {
+      if (entries.size >= maxEntries) {
+        await pruneExpired();
+        while (entries.size >= maxEntries) {
+          const oldest = entries.keys().next().value;
+          if (oldest === undefined) break;
+          entries.delete(oldest);
+        }
+      }
+      entries.set(stateHash, entry);
+    },
+    async delete(stateHash) {
+      return entries.delete(stateHash);
+    },
+    pruneExpired,
+  };
+}
+
+export interface OAuthProviderConfig {
+  provider: string;
+  clientId: string;
+  clientSecret?: string;
+  redirectUri: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  userInfoEndpoint?: string;
+  revocationEndpoint?: string;
+  issuer?: string;
+  allowedIssuers?: string[];
+  jwksUri?: string;
+  jwks?: JsonWebKeySetLike;
+  scopes?: string[];
+  usePkce?: boolean;
+  oidc?: boolean;
+  tokenAuthMethod?: 'client_secret_post' | 'client_secret_basic';
+  extraAuthParams?: Record<string, string>;
+  mapProfile?: (
+    rawUserInfo: Record<string, unknown>,
+    idClaims?: OidcIdTokenClaims
+  ) => ExternalIdentityProfile;
+}
+
+export interface OAuthClientOptions {
+  fetchFn?: OAuthFetchFn;
+  stateStore?: OAuthStateStore;
+  stateTtlSec?: number;
+  clockToleranceSec?: number;
+  allowInsecureLocalhost?: boolean;
+  requireIdTokenSignature?: boolean;
+  verifyIdTokenSignature?: (
+    idToken: string,
+    config: OAuthProviderConfig
+  ) => Promise<boolean>;
+  now?: () => number;
+  onAuthEvent?: AuthEventListener;
+}
+
+export interface OAuthAuthorizeResult {
+  url: string;
+  state: string;
+  codeVerifier?: string;
+  nonce?: string;
+  expiresAt: string;
+}
+
+export interface OAuthCallbackInput {
+  url?: string;
+  code?: string;
+  state?: string;
+  error?: string;
+  errorDescription?: string;
+}
+
+export interface OAuthCallbackOverrideContext {
+  expectedState: string;
+  codeVerifier?: string;
+  expectedNonce?: string;
+  redirectUri?: string;
+}
+
+export interface OAuthCallbackResult {
+  provider: string;
+  tokens: OAuthTokenSet;
+  idClaims?: OidcIdTokenClaims;
+  profile: ExternalIdentityProfile;
+  metadata?: Record<string, unknown>;
+}
+
+function defaultMapProfile(
+  provider: string,
+  rawUserInfo: Record<string, unknown>,
+  idClaims?: OidcIdTokenClaims
+): ExternalIdentityProfile {
+  const merged = { ...(idClaims ?? {}), ...rawUserInfo };
+  const idCandidate =
+    merged.sub ?? merged.id ?? merged.user_id ?? merged.uid ?? '';
+  const email = typeof merged.email === 'string' ? merged.email : null;
+  const emailVerified = Boolean(merged.email_verified ?? merged.verified_email ?? false);
+  const name =
+    typeof merged.name === 'string'
+      ? merged.name
+      : typeof merged.login === 'string'
+        ? merged.login
+        : typeof merged.preferred_username === 'string'
+          ? merged.preferred_username
+          : null;
+  const avatarUrl =
+    typeof merged.picture === 'string'
+      ? merged.picture
+      : typeof merged.avatar_url === 'string'
+        ? merged.avatar_url
+        : null;
+
+  return {
+    provider,
+    providerAccountId: String(idCandidate),
+    email,
+    emailVerified,
+    name,
+    avatarUrl,
+    rawProfile: merged,
+  };
+}
+
+export function createGenericOAuthConfig(config: OAuthProviderConfig): OAuthProviderConfig {
+  return {
+    usePkce: true,
+    tokenAuthMethod: 'client_secret_post',
+    ...config,
+    scopes: config.scopes ? [...config.scopes] : [],
+  };
+}
+
+export function createGoogleOidcConfig(options: {
+  clientId: string;
+  clientSecret?: string;
+  redirectUri: string;
+  scopes?: string[];
+  jwks?: JsonWebKeySetLike;
+  accessType?: 'online' | 'offline';
+  prompt?: string;
+}): OAuthProviderConfig {
+  return {
+    provider: 'google',
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    redirectUri: options.redirectUri,
+    authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenEndpoint: 'https://oauth2.googleapis.com/token',
+    userInfoEndpoint: 'https://openidconnect.googleapis.com/v1/userinfo',
+    revocationEndpoint: 'https://oauth2.googleapis.com/revoke',
+    jwksUri: 'https://www.googleapis.com/oauth2/v3/certs',
+    jwks: options.jwks,
+    issuer: 'https://accounts.google.com',
+    allowedIssuers: ['https://accounts.google.com', 'accounts.google.com'],
+    scopes: options.scopes ?? ['openid', 'email', 'profile'],
+    usePkce: true,
+    oidc: true,
+    tokenAuthMethod: 'client_secret_post',
+    extraAuthParams: {
+      ...(options.accessType ? { access_type: options.accessType } : {}),
+      ...(options.prompt ? { prompt: options.prompt } : {}),
+    },
+  };
+}
+
+export function createGitHubOAuthConfig(options: {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  scopes?: string[];
+}): OAuthProviderConfig {
+  return {
+    provider: 'github',
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    redirectUri: options.redirectUri,
+    authorizationEndpoint: 'https://github.com/login/oauth/authorize',
+    tokenEndpoint: 'https://github.com/login/oauth/access_token',
+    userInfoEndpoint: 'https://api.github.com/user',
+    scopes: options.scopes ?? ['read:user', 'user:email'],
+    usePkce: true,
+    oidc: false,
+    tokenAuthMethod: 'client_secret_post',
+  };
+}
+
+export function createOAuth2Client(
+  config: OAuthProviderConfig,
+  options: OAuthClientOptions = {}
+) {
+  const allowInsecureLocalhost = options.allowInsecureLocalhost ?? false;
+  assertSafeEndpointUrl(config.authorizationEndpoint, allowInsecureLocalhost);
+  assertSafeEndpointUrl(config.tokenEndpoint, allowInsecureLocalhost);
+  if (config.userInfoEndpoint) assertSafeEndpointUrl(config.userInfoEndpoint, allowInsecureLocalhost);
+  if (config.jwksUri) assertSafeEndpointUrl(config.jwksUri, allowInsecureLocalhost);
+  if (config.revocationEndpoint) {
+    assertSafeEndpointUrl(config.revocationEndpoint, allowInsecureLocalhost);
+  }
+
+  const fetchFn: OAuthFetchFn = options.fetchFn ?? globalThis.fetch;
+  const stateStore = options.stateStore ?? createMemoryOAuthStateStore();
+  const stateTtlSec = Math.max(30, Math.floor(options.stateTtlSec ?? 600));
+  const clockToleranceSec = Math.max(0, Math.floor(options.clockToleranceSec ?? 30));
+  const nowFn = options.now ?? (() => Date.now());
+  const usePkce = config.usePkce ?? true;
+  const isOidc = config.oidc ?? (config.scopes ?? []).includes('openid');
+  const requireIdTokenSignature =
+    options.requireIdTokenSignature ??
+    Boolean(options.verifyIdTokenSignature || config.jwks || config.jwksUri);
+
+  async function createAuthorizationUrl(authorizeOptions: {
+    scopes?: string[];
+    redirectUri?: string;
+    state?: string;
+    nonce?: string;
+    loginHint?: string;
+    metadata?: Record<string, unknown>;
+    extraParams?: Record<string, string>;
+  } = {}): Promise<OAuthAuthorizeResult> {
+    const nowMs = nowFn();
+    const state = authorizeOptions.state?.trim() || generateRandomSecret(24);
+    const redirectUri = authorizeOptions.redirectUri ?? config.redirectUri;
+    const scopes = authorizeOptions.scopes ?? config.scopes ?? [];
+    const codeVerifier = usePkce ? generateRandomSecret(32) : undefined;
+    const nonce = isOidc ? authorizeOptions.nonce?.trim() || generateRandomSecret(16) : undefined;
+
+    const url = new URL(assertSafeEndpointUrl(config.authorizationEndpoint, allowInsecureLocalhost).toString());
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', config.clientId);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('state', state);
+    if (scopes.length > 0) {
+      url.searchParams.set('scope', scopes.join(' '));
+    }
+    if (codeVerifier) {
+      const challengeBuf = await globalThis.crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(codeVerifier)
+      );
+      url.searchParams.set('code_challenge', toBase64Url(new Uint8Array(challengeBuf)));
+      url.searchParams.set('code_challenge_method', 'S256');
+    }
+    if (nonce) {
+      url.searchParams.set('nonce', nonce);
+    }
+    if (authorizeOptions.loginHint) {
+      url.searchParams.set('login_hint', authorizeOptions.loginHint);
+    }
+    for (const [k, val] of Object.entries(config.extraAuthParams ?? {})) {
+      url.searchParams.set(k, val);
+    }
+    for (const [k, val] of Object.entries(authorizeOptions.extraParams ?? {})) {
+      url.searchParams.set(k, val);
+    }
+
+    const expiresAtMs = nowMs + stateTtlSec * 1000;
+    const stateHash = await sha256Hex(state);
+    await stateStore.set(stateHash, {
+      stateHash,
+      codeVerifier,
+      nonce,
+      redirectUri,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      metadata: authorizeOptions.metadata,
+    });
+
+    emitAuthEventSafe(options.onAuthEvent, {
+      type: 'oauth:authorize',
+      timestamp: new Date(nowMs).toISOString(),
+      provider: config.provider,
+    });
+
+    return {
+      url: url.toString(),
+      state,
+      codeVerifier,
+      nonce,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  function parseTokenPayload(raw: Record<string, unknown>): OAuthTokenSet {
+    const accessToken = typeof raw.access_token === 'string' ? raw.access_token : '';
+    if (!accessToken) {
+      throw new ValdevraOAuthError(
+        'TOKEN_EXCHANGE_FAILED',
+        'OAuth token response missing access_token'
+      );
+    }
+    return {
+      accessToken,
+      tokenType: typeof raw.token_type === 'string' ? raw.token_type : 'Bearer',
+      expiresIn: typeof raw.expires_in === 'number' ? raw.expires_in : undefined,
+      refreshToken: typeof raw.refresh_token === 'string' ? raw.refresh_token : undefined,
+      scope: typeof raw.scope === 'string' ? raw.scope : undefined,
+      idToken: typeof raw.id_token === 'string' ? raw.id_token : undefined,
+      raw,
+    };
+  }
+
+  async function postTokenEndpoint(params: URLSearchParams, errorCode: OAuthErrorCode): Promise<OAuthTokenSet> {
+    const endpoint = assertSafeEndpointUrl(config.tokenEndpoint, allowInsecureLocalhost).toString();
+    const headers: Record<string, string> = {
+      'content-type': 'application/x-www-form-urlencoded',
+      accept: 'application/json',
+    };
+
+    if (config.clientSecret) {
+      if ((config.tokenAuthMethod ?? 'client_secret_post') === 'client_secret_basic') {
+        const creds = btoa(`${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`);
+        headers['authorization'] = `Basic ${creds}`;
+      } else {
+        params.set('client_id', config.clientId);
+        params.set('client_secret', config.clientSecret);
+      }
+    } else {
+      params.set('client_id', config.clientId);
+    }
+
+    const res = await fetchFn(endpoint, {
+      method: 'POST',
+      headers,
+      body: params.toString(),
+    });
+    const text = await res.text();
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      const qs = new URLSearchParams(text);
+      parsed = Object.fromEntries(qs.entries());
+    }
+
+    if (!res.ok || typeof parsed.error === 'string') {
+      const desc =
+        typeof parsed.error_description === 'string'
+          ? parsed.error_description
+          : typeof parsed.error === 'string'
+            ? parsed.error
+            : `Token endpoint failed (${res.status})`;
+      throw new ValdevraOAuthError(errorCode, desc, res.status);
+    }
+
+    return parseTokenPayload(parsed);
+  }
+
+  async function verifyAndDecodeIdToken(
+    idToken: string,
+    expectedNonce?: string,
+    nowMs = nowFn()
+  ): Promise<OidcIdTokenClaims> {
+    const parts = idToken.trim().split('.');
+    if (parts.length !== 3) {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Malformed OIDC id_token');
+    }
+    const payloadBytes = fromBase64Url(parts[1]);
+    if (!payloadBytes) {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Invalid Base64URL encoding in id_token');
+    }
+    let claims: OidcIdTokenClaims;
+    try {
+      claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as OidcIdTokenClaims;
+    } catch {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Corrupt OIDC id_token JSON payload');
+    }
+
+    if (options.verifyIdTokenSignature) {
+      const sigOk = await options.verifyIdTokenSignature(idToken, config);
+      if (!sigOk) {
+        throw new ValdevraOAuthError('ID_TOKEN_SIGNATURE_INVALID', 'OIDC id_token signature rejected');
+      }
+    } else if (requireIdTokenSignature) {
+      const jwksCheck = await verifyJwtWithJwks<OidcIdTokenClaims>(idToken, {
+        jwks: config.jwks,
+        jwksUri: config.jwksUri,
+        fetchFn,
+        allowInsecureLocalhost,
+      });
+      if (!jwksCheck.valid) {
+        throw new ValdevraOAuthError(
+          'ID_TOKEN_SIGNATURE_INVALID',
+          jwksCheck.reason ?? 'OIDC id_token JWKS verification failed'
+        );
+      }
+    }
+
+    const nowSec = Math.floor(nowMs / 1000);
+    if (typeof claims.exp !== 'number' || nowSec - clockToleranceSec >= claims.exp) {
+      throw new ValdevraOAuthError('ID_TOKEN_EXPIRED', 'OIDC id_token expired');
+    }
+    if (typeof claims.nbf === 'number' && nowSec + clockToleranceSec < claims.nbf) {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'OIDC id_token not yet active');
+    }
+    if (typeof claims.sub !== 'string' || !claims.sub.trim()) {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'OIDC id_token missing sub claim');
+    }
+
+    const allowedIssuers = config.allowedIssuers ?? (config.issuer ? [config.issuer] : undefined);
+    if (allowedIssuers && allowedIssuers.length > 0 && !allowedIssuers.includes(claims.iss)) {
+      throw new ValdevraOAuthError(
+        'ISSUER_MISMATCH',
+        `OIDC issuer "${String(claims.iss)}" not in allowed issuers`
+      );
+    }
+
+    const audMatches = Array.isArray(claims.aud)
+      ? claims.aud.includes(config.clientId) &&
+        (claims.aud.length <= 1 || claims.azp === config.clientId)
+      : claims.aud === config.clientId;
+    if (!audMatches) {
+      throw new ValdevraOAuthError(
+        'AUDIENCE_MISMATCH',
+        `OIDC audience mismatch for client "${config.clientId}"`
+      );
+    }
+
+    if (expectedNonce !== undefined) {
+      const enc = new TextEncoder();
+      const claimNonce = typeof claims.nonce === 'string' ? claims.nonce : '';
+      if (!claimNonce || !timingSafeEqualBytes(enc.encode(claimNonce), enc.encode(expectedNonce))) {
+        throw new ValdevraOAuthError('NONCE_MISMATCH', 'OIDC id_token nonce mismatch');
+      }
+    }
+
+    return claims;
+  }
+
+  async function fetchUserProfile(
+    accessToken: string,
+    idClaims?: OidcIdTokenClaims
+  ): Promise<ExternalIdentityProfile> {
+    let rawProfile: Record<string, unknown> = {};
+    if (config.userInfoEndpoint) {
+      const url = assertSafeEndpointUrl(config.userInfoEndpoint, allowInsecureLocalhost).toString();
+      const res = await fetchFn(url, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          accept: 'application/json',
+        },
+      });
+      if (!res.ok) {
+        throw new ValdevraOAuthError(
+          'USERINFO_FAILED',
+          `OAuth userinfo request failed (${res.status})`,
+          res.status
+        );
+      }
+      rawProfile = (await res.json()) as Record<string, unknown>;
+    }
+
+    return config.mapProfile
+      ? config.mapProfile(rawProfile, idClaims)
+      : defaultMapProfile(config.provider, rawProfile, idClaims);
+  }
+
+  async function handleCallback(
+    input: OAuthCallbackInput | string,
+    overrideContext?: OAuthCallbackOverrideContext
+  ): Promise<OAuthCallbackResult> {
+    const nowMs = nowFn();
+    let code: string | undefined;
+    let state: string | undefined;
+    let error: string | undefined;
+    let errorDescription: string | undefined;
+
+    if (typeof input === 'string') {
+      const parsedUrl = new URL(input, 'https://callback.local');
+      code = parsedUrl.searchParams.get('code') ?? undefined;
+      state = parsedUrl.searchParams.get('state') ?? undefined;
+      error = parsedUrl.searchParams.get('error') ?? undefined;
+      errorDescription = parsedUrl.searchParams.get('error_description') ?? undefined;
+    } else if (input.url) {
+      const parsedUrl = new URL(input.url, 'https://callback.local');
+      code = input.code ?? parsedUrl.searchParams.get('code') ?? undefined;
+      state = input.state ?? parsedUrl.searchParams.get('state') ?? undefined;
+      error = input.error ?? parsedUrl.searchParams.get('error') ?? undefined;
+      errorDescription =
+        input.errorDescription ?? parsedUrl.searchParams.get('error_description') ?? undefined;
+    } else {
+      code = input.code;
+      state = input.state;
+      error = input.error;
+      errorDescription = input.errorDescription;
+    }
+
+    try {
+      if (state) {
+        // Best-effort single-use cleanup even when provider reports error
+        if (error) {
+          const errHash = await sha256Hex(state);
+          await stateStore.delete(errHash);
+        }
+      }
+
+      if (error) {
+        throw new ValdevraOAuthError(
+          'OAUTH_PROVIDER_ERROR',
+          errorDescription ? `${error}: ${errorDescription}` : `OAuth provider error: ${error}`
+        );
+      }
+
+      if (!state || !state.trim()) {
+        throw new ValdevraOAuthError('INVALID_STATE', 'Missing OAuth state parameter');
+      }
+
+      let codeVerifier: string | undefined;
+      let expectedNonce: string | undefined;
+      let redirectUri = config.redirectUri;
+      let metadata: Record<string, unknown> | undefined;
+
+      if (overrideContext) {
+        const enc = new TextEncoder();
+        if (
+          !timingSafeEqualBytes(
+            enc.encode(state),
+            enc.encode(overrideContext.expectedState)
+          )
+        ) {
+          throw new ValdevraOAuthError('INVALID_STATE', 'OAuth state mismatch');
+        }
+        codeVerifier = overrideContext.codeVerifier;
+        expectedNonce = overrideContext.expectedNonce;
+        redirectUri = overrideContext.redirectUri ?? config.redirectUri;
+      } else {
+        const stateHash = await sha256Hex(state);
+        const pending = await stateStore.get(stateHash);
+        if (!pending) {
+          throw new ValdevraOAuthError('INVALID_STATE', 'Unknown or already-consumed OAuth state');
+        }
+        // Single-use: consume immediately before outbound token exchange
+        await stateStore.delete(stateHash);
+        if (nowMs >= pending.expiresAtMs) {
+          throw new ValdevraOAuthError('STATE_EXPIRED', 'OAuth authorization state expired');
+        }
+        codeVerifier = pending.codeVerifier;
+        expectedNonce = pending.nonce;
+        redirectUri = pending.redirectUri;
+        metadata = pending.metadata;
+      }
+
+      if (!code || !code.trim()) {
+        throw new ValdevraOAuthError('MISSING_CODE', 'Missing OAuth authorization code');
+      }
+
+      const tokenParams = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: code.trim(),
+        redirect_uri: redirectUri,
+      });
+      if (codeVerifier) {
+        tokenParams.set('code_verifier', codeVerifier);
+      }
+
+      const tokens = await postTokenEndpoint(tokenParams, 'TOKEN_EXCHANGE_FAILED');
+
+      let idClaims: OidcIdTokenClaims | undefined;
+      if (isOidc) {
+        if (!tokens.idToken) {
+          throw new ValdevraOAuthError(
+            'INVALID_ID_TOKEN',
+            'OIDC token response missing required id_token'
+          );
+        }
+        idClaims = await verifyAndDecodeIdToken(tokens.idToken, expectedNonce, nowMs);
+      } else if (tokens.idToken) {
+        idClaims = await verifyAndDecodeIdToken(tokens.idToken, expectedNonce, nowMs);
+      }
+
+      const profile = await fetchUserProfile(tokens.accessToken, idClaims);
+
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'oauth:callback_success',
+        timestamp: new Date(nowMs).toISOString(),
+        provider: config.provider,
+        subjectId: profile.providerAccountId,
+      });
+
+      return {
+        provider: config.provider,
+        tokens,
+        idClaims,
+        profile,
+        metadata,
+      };
+    } catch (err) {
+      emitAuthEventSafe(options.onAuthEvent, {
+        type: 'oauth:callback_failed',
+        timestamp: new Date(nowMs).toISOString(),
+        provider: config.provider,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  }
+
+  async function refreshAccessToken(
+    refreshToken: string,
+    extraParams: Record<string, string> = {}
+  ): Promise<OAuthTokenSet> {
+    const clean = refreshToken.trim();
+    if (!clean) {
+      throw new ValdevraOAuthError('TOKEN_REFRESH_FAILED', 'Refresh token must not be empty');
+    }
+    const params = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: clean,
+    });
+    for (const [k, val] of Object.entries(extraParams)) {
+      params.set(k, val);
+    }
+    const tokens = await postTokenEndpoint(params, 'TOKEN_REFRESH_FAILED');
+    emitAuthEventSafe(options.onAuthEvent, {
+      type: 'oauth:token_refreshed',
+      timestamp: new Date(nowFn()).toISOString(),
+      provider: config.provider,
+    });
+    return tokens;
+  }
+
+  async function revokeToken(
+    token: string,
+    tokenTypeHint?: 'access_token' | 'refresh_token'
+  ): Promise<boolean> {
+    if (!config.revocationEndpoint) return false;
+    const url = assertSafeEndpointUrl(config.revocationEndpoint, allowInsecureLocalhost).toString();
+    const params = new URLSearchParams({ token });
+    if (tokenTypeHint) params.set('token_type_hint', tokenTypeHint);
+    if (config.clientId) params.set('client_id', config.clientId);
+    if (config.clientSecret) params.set('client_secret', config.clientSecret);
+    const res = await fetchFn(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    return res.ok;
+  }
+
+  return {
+    provider: config.provider,
+    createAuthorizationUrl,
+    handleCallback,
+    verifyAndDecodeIdToken,
+    fetchUserProfile,
+    refreshAccessToken,
+    revokeToken,
+  };
+}
+
+export function createOidcClient(
+  config: Omit<OAuthProviderConfig, 'oidc'>,
+  options: OAuthClientOptions = {}
+) {
+  return createOAuth2Client(
+    {
+      ...config,
+      oidc: true,
+      scopes: config.scopes?.includes('openid') ? config.scopes : ['openid', ...(config.scopes ?? [])],
+    },
+    options
+  );
+}
+
 

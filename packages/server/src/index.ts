@@ -47,3 +47,5 @@ export {
   type TagCacheGetResult,
   type TagCacheStats,
 } from '../../../src/valdevra/store.ts';
+export * from '../../../src/valdevra/testHttp.ts';
+

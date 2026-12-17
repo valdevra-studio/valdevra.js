@@ -124,6 +124,45 @@ import {
   type DomTextLike,
 } from './index.ts';
 import { createMemorySecretProvider as createAdapterMemorySecretProvider } from './adapters.ts';
+import {
+  auditEnvParity,
+  createConfigStore,
+  defineConfig,
+  defineConfigSchema,
+  defineEnv,
+  detectAppEnvironment,
+  diffConfig,
+  interpolateEnv,
+  isDevelopmentEnv,
+  isProductionEnv,
+  isSensitiveEnvKey,
+  isStagingEnv,
+  isTestEnv,
+  loadEnvHierarchy,
+  mergeConfigLayers,
+  parseDotEnv,
+  parseDotEnvDetailed,
+  pickClientEnv,
+  redactEnvValues,
+  resolveEnvFilesForMode,
+  ValdevraConfigError,
+  ValdevraEnvError,
+} from './config.ts';
+import {
+  adaptTestSuite,
+  createFakeClock,
+  createSnapshotStore,
+  createSpy,
+  createTestDom,
+  createTestFixture,
+  createTestSuite,
+  deepEqual,
+  expect,
+  formatTestReport,
+  renderTestView,
+  runTestSuites,
+  spyOn,
+} from './testing.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -1787,6 +1826,496 @@ test('@valdevra/core Phase 27: Observability OTLP export, trace.end() idempotenc
   assert.equal(caughtErrors.length, 1);
   assert.ok(caughtErrors[0].includes('secret-db-password-leak'));
 });
+
+test('@valdevra/core Phase 30: Unified testing engine, rich sync/async matchers, spies, fake clock, snapshots, fixtures & View test harness', async () => {
+  // 1. Deep equality & rich sync/negated/async matchers
+  const circularA: Record<string, unknown> = { a: 1 };
+  circularA.self = circularA;
+  const circularB: Record<string, unknown> = { a: 1 };
+  circularB.self = circularB;
+  assert.equal(deepEqual(circularA, circularB), true);
+
+  expect({ b: 2, a: 1, dt: new Date(1000), tags: new Set(['x', 'y']) }).toEqual({
+    a: 1,
+    b: 2,
+    dt: new Date(1000),
+    tags: new Set(['y', 'x']),
+  });
+  expect({ a: 1, opt: undefined }).toEqual({ a: 1 });
+  expect(() => expect({ a: 1, opt: undefined }).toStrictEqual({ a: 1 })).toThrow();
+  expect(0.1 + 0.2).toBeCloseTo(0.3, 5);
+  expect({ nested: { list: [{ code: 'VWF-1' }] } }).toHaveProperty('nested.list[0].code', 'VWF-1');
+  expect({ id: 7, role: 'admin', extra: true }).toMatchObject({ id: 7, role: 'admin' });
+  expect([{ id: 1 }, { id: 2 }]).toContainEqual({ id: 2 });
+  expect(new Set(['alpha', 'beta'])).toContain('alpha');
+  expect('valdevra-pro').toMatch(/^valdevra-/);
+  expect(null).toBeNull();
+  expect(undefined).toBeUndefined();
+  expect(Number.NaN).toBeNaN();
+  expect(42).not.toBe(99);
+  expect([1, 2]).toHaveLength(2);
+  expect(() => {
+    throw new TypeError('invalid payload');
+  }).toThrow(TypeError);
+
+  await expect(Promise.resolve({ ok: true, count: 3 })).resolves.toMatchObject({ ok: true });
+  await expect(Promise.resolve('hello')).resolves.not.toBe('world');
+  await expect(Promise.reject(new RangeError('out of bounds'))).rejects.toThrow(/bounds/);
+  await expect(Promise.reject(new Error('boom'))).rejects.not.toThrow('different');
+
+  // 2. Spies & spyOn with restore
+  const calc = {
+    multiply(a: number, b: number) {
+      return a * b;
+    },
+  };
+  const mulSpy = spyOn(calc, 'multiply');
+  mulSpy.mockImplementationOnce((a, b) => a + b);
+  expect(calc.multiply(2, 3)).toBe(5);
+  expect(calc.multiply(2, 3)).toBe(6);
+  expect(mulSpy).toHaveBeenCalled();
+  expect(mulSpy).toHaveBeenCalledTimes(2);
+  expect(mulSpy).toHaveBeenCalledWith(2, 3);
+  expect(mulSpy).toHaveLastCalledWith(2, 3);
+  expect(mulSpy).toHaveReturnedWith(5);
+  expect(mulSpy).toHaveReturnedWith(6);
+  mulSpy.mockRestore();
+  expect(calc.multiply(4, 5)).toBe(20);
+
+  const standalone = createSpy<[string], Promise<string>>().mockResolvedValue('async-ok');
+  await expect(standalone('q')).resolves.toBe('async-ok');
+  standalone.mockRejectedValue(new Error('async-fail'));
+  await expect(standalone('q')).rejects.toThrow('async-fail');
+
+  // 3. Deterministic FakeClock
+  const clock = createFakeClock(Date.UTC(2026, 5, 1, 0, 0, 0));
+  clock.install();
+  try {
+    const events: string[] = [];
+    const tId = setTimeout(() => events.push('timeout'), 150);
+    const iId = setInterval(() => events.push('interval'), 100);
+    expect(clock.pendingTimersCount()).toBe(2);
+    await clock.tickAsync(250);
+    expect(events).toEqual(['interval', 'timeout', 'interval']);
+    clearTimeout(tId);
+    clearInterval(iId);
+    expect(clock.pendingTimersCount()).toBe(0);
+    expect(Date.now()).toBe(Date.UTC(2026, 5, 1, 0, 0, 0) + 250);
+  } finally {
+    clock.uninstall();
+  }
+
+  // 4. Portable SnapshotStore
+  const snapStore = createSnapshotStore();
+  expect({ z: 2, a: 1 }).toMatchSnapshot('sorted-obj', snapStore);
+  expect({ a: 1, z: 2 }).toMatchSnapshot('sorted-obj', snapStore);
+  expect(() => expect({ a: 1, z: 999 }).toMatchSnapshot('sorted-obj', snapStore)).toThrow(/mismatch/i);
+  const exported = snapStore.exportJson();
+  const rehydrated = createSnapshotStore({ updateSnapshots: true });
+  rehydrated.importJson(exported);
+  expect({ a: 1, z: 999 }).toMatchSnapshot('sorted-obj', rehydrated);
+  expect(rehydrated.getStats().updated).toBe(1);
+
+  // 5. Fixtures with guaranteed teardown even on error
+  let fixtureCleaned = false;
+  const dbFixture = createTestFixture({
+    setup: () => ({ conn: 'mem-db' }),
+    teardown: () => {
+      fixtureCleaned = true;
+    },
+  });
+  await expect(
+    dbFixture.use((db) => {
+      expect(db.conn).toBe('mem-db');
+      throw new Error('use-failure');
+    })
+  ).rejects.toThrow('use-failure');
+  expect(fixtureCleaned).toBe(true);
+
+  // 6. TestSuite lifecycle, nested describe, onTestFinished, .skip/.todo/.each/.only & timeouts
+  const log: string[] = [];
+  const suite = createTestSuite('Phase 30 Suite', { snapshotStore: rehydrated });
+  suite.beforeAll(() => {
+    log.push('beforeAll');
+  });
+  suite.afterAll(() => {
+    log.push('afterAll');
+  });
+  suite.describe('math', () => {
+    suite.beforeEach(() => {
+      log.push('beforeEach:math');
+    });
+    suite.afterEach(() => {
+      log.push('afterEach:math');
+    });
+    suite.it.each([
+      { a: 1, b: 2, sum: 3 },
+      { a: 4, b: 5, sum: 9 },
+    ])('adds $a + $b = $sum', (row, ctx) => {
+      ctx.onTestFinished(() => {
+        log.push(`cleanup:${row.sum}`);
+      });
+      expect(row.a + row.b).toBe(row.sum);
+    });
+    suite.it.skip('skipped test', () => {
+      throw new Error('must not run');
+    });
+    suite.it.todo('pending feature');
+    suite.it(
+      'times out cleanly',
+      async () => {
+        await new Promise((r) => setTimeout(r, 120));
+      },
+      { timeoutMs: 20 }
+    );
+  });
+
+  const report = await suite.run();
+  expect(report.passed).toBe(2);
+  expect(report.failed).toBe(1);
+  expect(report.skipped).toBe(1);
+  expect(report.todo).toBe(1);
+  expect(log[0]).toBe('beforeAll');
+  expect(log[log.length - 1]).toBe('afterAll');
+  expect(log).toContain('cleanup:3');
+  expect(formatTestReport(report)).toContain('[PASS]');
+
+  // Only mode + TestRunnerAdapter + batch runner
+  const onlySuite = createTestSuite('Only Filter Suite');
+  onlySuite.it('ignored', () => {
+    throw new Error('should be skipped by .only');
+  });
+  onlySuite.it.only('focused', () => {
+    expect(1 + 1).toBe(2);
+  });
+  const batch = await runTestSuites([onlySuite]);
+  expect(batch.totalPassed).toBe(1);
+  expect(batch.totalSkipped).toBe(1);
+
+  const adapterSuite = createTestSuite('Adapter Bridge');
+  const bridged = adaptTestSuite(adapterSuite);
+  bridged.test('adapter-case', () => {
+    expect('vwf').toBe('vwf');
+  });
+  const adaptedOut = await bridged.runAll();
+  expect(adaptedOut).toHaveLength(1);
+  expect(adaptedOut[0]?.passed).toBe(true);
+
+  // 7. Native View test harness (zero jsdom)
+  const testDom = createTestDom();
+  expect(testDom.root.tagName).toBe('DIV');
+
+  const Counter = defineComponent<{ initial: number }>(
+    (props) => {
+      const count = signal(props.initial);
+      const text = signal('');
+      return h(
+        'section',
+        { 'data-testid': 'card' },
+        h('span', { 'data-testid': 'val' }, () => `Count:${count.get()}`),
+        h(
+          'button',
+          {
+            'data-testid': 'inc',
+            onClick: () => count.set((n) => n + 1),
+          },
+          '+'
+        ),
+        h('input', {
+          'data-testid': 'note',
+          onInput: (ev: { target?: { value?: string } }) => text.set(String(ev?.target?.value ?? '')),
+        }),
+        h('em', { 'data-testid': 'echo' }, () => text.get())
+      );
+    },
+    { name: 'TestCounter' }
+  );
+
+  const view = renderTestView(Counter, { initial: 10 });
+  expect(view.ssrHtml).toContain('Count:10');
+  expect(view.getByTestId('val').textContent).toBe('Count:10');
+  view.click('[data-testid="inc"]');
+  expect(view.getByTestId('val').textContent).toBe('Count:11');
+  view.input('[data-testid="note"]', 'ready');
+  expect(view.queryByText('ready')?.textContent).toBe('ready');
+  view.unmount();
+});
+
+test('Phase 31 Configuration & Environment Management: DotEnv parser, interpolation, mode hierarchy, pickClientEnv, schema config layers, atomic overrides, freeze & redacted diagnostics', () => {
+  // 1. Backward-compatible defineConfig + detectAppEnvironment helpers
+  const baseZeroCfg = defineConfig({ appName: 'VWF App' });
+  expect(baseZeroCfg.appName).toBe('vwf-app');
+  expect(baseZeroCfg.port).toBe(3000);
+  expect(detectAppEnvironment({ VALDEVRA_ENV: 'prod' })).toBe('production');
+  expect(detectAppEnvironment({ NODE_ENV: 'stage' })).toBe('staging');
+  expect(detectAppEnvironment({ NODE_ENV: 'dev' })).toBe('development');
+  expect(isDevelopmentEnv('development')).toBe(true);
+  expect(isTestEnv('test')).toBe(true);
+  expect(isStagingEnv('staging')).toBe(true);
+  expect(isProductionEnv('production')).toBe(true);
+
+  // 2. DotEnv parsing: comments, export prefix, single/double/backtick quotes, multiline, escape sequences, __proto__ defense
+  const dotEnvRaw = [
+    '# Lead comment',
+    'export HOST=api.valdevra.dev # inline comment',
+    'QUOTED="line1\\nline2 # preserved"',
+    "SINGLE_LITERAL='raw ${HOST} not expanded'",
+    'BACKTICK=`multi',
+    'line`',
+    '__proto__=polluted',
+    'PORT=8080',
+  ].join('\n');
+  const detailed = parseDotEnvDetailed(dotEnvRaw);
+  expect(detailed.values.HOST).toBe('api.valdevra.dev');
+  expect(detailed.values.QUOTED).toBe('line1\nline2 # preserved');
+  expect(detailed.values.SINGLE_LITERAL).toBe('raw ${HOST} not expanded');
+  expect(detailed.values.BACKTICK).toBe('multi\nline');
+  expect(Object.prototype.hasOwnProperty.call(detailed.values, '__proto__')).toBe(false);
+  expect(detailed.meta.SINGLE_LITERAL?.quoted).toBe('single');
+
+  // 3. Variable interpolation (${VAR}, :-, -, :?, escaped \$) + cycle detection
+  const interpolated = interpolateEnv(
+    {
+      HOST: 'valdevra.dev',
+      EMPTY: '',
+      API_URL: 'https://${HOST}/v1',
+      FALLBACK_EMPTY: '${EMPTY:-default-val}',
+      UNSET_DASH: '${MISSING-none}',
+      ESCAPED: '\\$literal',
+      SINGLE_LITERAL: detailed.values.SINGLE_LITERAL,
+    },
+    { meta: detailed.meta }
+  );
+  expect(interpolated.API_URL).toBe('https://valdevra.dev/v1');
+  expect(interpolated.FALLBACK_EMPTY).toBe('default-val');
+  expect(interpolated.UNSET_DASH).toBe('none');
+  expect(interpolated.ESCAPED).toBe('$literal');
+  expect(interpolated.SINGLE_LITERAL).toBe('raw ${HOST} not expanded');
+
+  expect(() => interpolateEnv({ REQ: '${MISSING_VAR:?must set MISSING_VAR}' })).toThrow(ValdevraEnvError);
+  expect(() => interpolateEnv({ A: '${B}', B: '${A}' })).toThrow('Circular environment variable interpolation');
+
+  // 4. Multi-environment file hierarchy & test isolation (.env.local skipped in test by default)
+  expect(resolveEnvFilesForMode('test')).toEqual(['.env', '.env.test', '.env.test.local']);
+  expect(resolveEnvFilesForMode('staging')).toEqual(['.env', '.env.local', '.env.staging', '.env.staging.local']);
+
+  const envFiles = {
+    '.env': 'APP=core\nDB_URL=postgres://base\nGREET="hi ${APP}"',
+    '.env.local': 'DB_URL=postgres://local-override',
+    '.env.test': 'APP=core-test\nDB_URL=postgres://test',
+    '.env.staging': 'APP=core-staging',
+    '.env.production': 'APP=core-prod',
+  };
+  const testHierarchy = loadEnvHierarchy(envFiles, { mode: 'test', processEnv: { RUNTIME_FLAG: '1' } });
+  expect(testHierarchy.loadedFiles).toEqual(['.env', '.env.test']);
+  expect(testHierarchy.env.DB_URL).toBe('postgres://test');
+  expect(testHierarchy.env.GREET).toBe('hi core-test');
+  expect(testHierarchy.provenance.RUNTIME_FLAG).toBe('process.env');
+
+  const prodHierarchy = loadEnvHierarchy(envFiles, { mode: 'production' });
+  expect(prodHierarchy.warnings.length).toBe(1);
+  expect(prodHierarchy.env.APP).toBe('core-prod');
+
+  // 5. Client/public env prefix guard, redaction & parity check + enhanced defineEnv array/object coercion
+  expect(isSensitiveEnvKey('JWT_SECRET')).toBe(true);
+  expect(isSensitiveEnvKey('APP_TITLE')).toBe(false);
+  const redacted = redactEnvValues({ APP_TITLE: 'Studio', DATABASE_URL: 'pg://user:pass@h', API_TOKEN: 'abc' });
+  expect(redacted.APP_TITLE).toBe('Studio');
+  expect(redacted.API_TOKEN).toBe('[REDACTED]');
+
+  const safeClient = pickClientEnv(
+    { VALDEVRA_PUBLIC_API_URL: 'https://api.valdevra.dev', SERVER_SECRET: 'xyz' },
+    { stripPrefix: true }
+  );
+  expect(safeClient).toEqual({ API_URL: 'https://api.valdevra.dev' });
+  expect(() => pickClientEnv({ VALDEVRA_PUBLIC_API_SECRET: 'oops' })).toThrow(ValdevraEnvError);
+
+  const parity = auditEnvParity(['PORT', 'API_KEY', 'OPTIONAL_FLAG'], { PORT: '3000', API_KEY: '' });
+  expect(parity.valid).toBe(false);
+  expect(parity.missingKeys).toEqual(['OPTIONAL_FLAG']);
+  expect(parity.emptyKeys).toEqual(['API_KEY']);
+
+  const parsedEnv = defineEnv(
+    {
+      PORT: v.number().int().min(1),
+      DEBUG: v.boolean(),
+      ORIGINS: v.array(v.string()),
+      LIMITS: v.object({ rpm: v.number().int() }),
+    },
+    {
+      PORT: '4200',
+      DEBUG: 'yes',
+      ORIGINS: 'https://a.dev, https://b.dev',
+      LIMITS: '{"rpm":120}',
+    }
+  );
+  expect(parsedEnv).toEqual({
+    PORT: 4200,
+    DEBUG: true,
+    ORIGINS: ['https://a.dev', 'https://b.dev'],
+    LIMITS: { rpm: 120 },
+  });
+
+  // 6. Schema-validated ConfigStore: inheritance, environment layers, envBindings, public/build/server split, atomic overrides, freeze & provenance
+  const AppSchema = v.object({
+    appName: v.string().min(2),
+    server: v.object({
+      port: v.number().int().min(1000).max(65535),
+      corsOrigins: v.array(v.string()),
+    }),
+    public: v.object({
+      siteName: v.string(),
+      analyticsEnabled: v.boolean(),
+    }),
+    auth: v.object({
+      jwtSecret: v.string().min(8),
+      tokenTtlSec: v.number().int().default(3600),
+    }),
+    flags: v.record(v.boolean()),
+  });
+
+  const configDef = defineConfigSchema(AppSchema, {
+    appName: 'valdevra-default',
+    server: { port: 3000, corsOrigins: ['http://localhost:3000'] },
+    public: { siteName: 'Valdevra Default', analyticsEnabled: false },
+    auth: { jwtSecret: 'default_secret_123', tokenTtlSec: 1800 },
+    flags: { darkMode: true },
+  });
+
+  const envUpdates: number[] = [];
+  const store = configDef.createStore({
+    environment: 'staging',
+    extends: [{ public: { siteName: 'Valdevra Preset' }, flags: { betaNav: false } }],
+    base: { appName: 'valdevra-cloud' },
+    build: { public: { analyticsEnabled: true } },
+    environments: {
+      staging: {
+        server: { port: 4000, corsOrigins: ['https://staging.valdevra.dev'] },
+        flags: { betaNav: true },
+      },
+      production: {
+        server: { port: 8443, corsOrigins: ['https://valdevra.dev'] },
+      },
+    },
+    envBindings: {
+      'server.port': { env: 'PORT', parser: 'integer' },
+      'server.corsOrigins': { env: 'CORS_ORIGINS', parser: 'csv' },
+      'auth.jwtSecret': { env: 'JWT_SECRET', secret: true },
+    },
+    envSource: {
+      PORT: '4500',
+      JWT_SECRET: 'staging_super_secret_key',
+    },
+    publicPaths: ['appName'],
+  });
+
+  const stopSub = store.subscribe((next) => {
+    envUpdates.push(next.server.port);
+  });
+
+  expect(store.environment).toBe('staging');
+  expect(store.get().server.port).toBe(4500);
+  expect(store.get().flags).toEqual({ darkMode: true, betaNav: true });
+  expect(store.getAt<string>('appName')).toBe('valdevra-cloud');
+
+  // Public vs build vs secret redaction
+  const pubCfg = store.getPublicConfig() as { appName: string; public: { siteName: string; analyticsEnabled: boolean }; auth?: unknown };
+  expect(pubCfg.appName).toBe('valdevra-cloud');
+  expect(pubCfg.public.siteName).toBe('Valdevra Preset');
+  expect(pubCfg.public.analyticsEnabled).toBe(true);
+  expect(pubCfg.auth).toBeUndefined();
+  expect(store.getBuildConfig()).toEqual({ public: { analyticsEnabled: true } });
+
+  const safeSnapshot = store.toSafeJson() as { auth: { jwtSecret: string; tokenTtlSec: number } };
+  expect(safeSnapshot.auth.jwtSecret).toBe('[REDACTED]');
+  expect(safeSnapshot.auth.tokenTtlSec).toBe(1800);
+
+  // Layer provenance explanation
+  const portExplain = store.explain('server.port');
+  expect(portExplain?.source).toBe('env-var');
+  expect(portExplain?.envVar).toBe('PORT');
+  expect(portExplain?.value).toBe(4500);
+  const secretExplain = store.explain('auth.jwtSecret');
+  expect(secretExplain?.secret).toBe(true);
+  expect(secretExplain?.value).toBe('[REDACTED]');
+
+  // Atomic validation rollback on invalid override
+  expect(() => store.setOverride('server.port', 80)).toThrow(ValdevraConfigError);
+  expect(store.get().server.port).toBe(4500);
+
+  // Valid runtime override + diffConfig redaction + reload + reset + freeze
+  const beforeCfg = store.get();
+  const afterOverride = store.setOverride('server.port', 4600);
+  expect(afterOverride.server.port).toBe(4600);
+  expect(envUpdates).toEqual([4600]);
+
+  const diffs = diffConfig(beforeCfg, { ...afterOverride, auth: { ...afterOverride.auth, jwtSecret: 'rotated_secret_999' } }, ['auth.jwtSecret']);
+  expect(diffs).toHaveLength(2);
+  const secDiff = diffs.find((d) => d.path === 'auth.jwtSecret');
+  expect(secDiff?.secret).toBe(true);
+  expect(secDiff?.after).toBe('[REDACTED]');
+
+  store.resetOverrides();
+  expect(store.get().server.port).toBe(4500);
+
+  store.reload({ PORT: '4700', CORS_ORIGINS: 'https://edge1.dev, https://edge2.dev', JWT_SECRET: 'reloaded_secret_key' });
+  expect(store.get().server.port).toBe(4700);
+  expect(store.get().server.corsOrigins).toEqual(['https://edge1.dev', 'https://edge2.dev']);
+  stopSub();
+
+  const diag = store.diagnose();
+  expect(diag.valid).toBe(true);
+  expect(diag.secretPaths).toContain('auth.jwtSecret');
+  expect(diag.publicPaths).toContain('appName');
+
+  // Freeze blocks subsequent mutations
+  store.freeze();
+  expect(store.isFrozen()).toBe(true);
+  expect(() => store.setOverride('server.port', 5000)).toThrow(ValdevraConfigError);
+
+  // Public secret-leak barrier
+  const leakyStore = createConfigStore({
+    schema: v.object({ apiSecret: v.string() }),
+    base: { apiSecret: 'topsecret' },
+    publicPaths: ['apiSecret'],
+    secretPaths: ['apiSecret'],
+  });
+  expect(leakyStore.diagnose().warningCount).toBe(1);
+  expect(() => leakyStore.getPublicConfig()).toThrow(ValdevraConfigError);
+
+  // Production unfrozen warning & prototype-pollution safe mergeConfigLayers
+  const prodStore = createConfigStore({
+    schema: v.object({ name: v.string() }),
+    environment: 'production',
+    base: { name: 'prod-service' },
+  });
+  expect(prodStore.diagnose().warnings.some((w) => w.code === 'CFG_UNFROZEN_IN_PROD')).toBe(true);
+  const merged = mergeConfigLayers({ a: { x: 1 }, list: [1, 2] }, JSON.parse('{"a":{"y":2},"__proto__":{"evil":true},"list":[3]}'));
+  expect(merged).toEqual({ a: { x: 1, y: 2 }, list: [3] });
+  expect(({} as Record<string, unknown>).evil).toBeUndefined();
+
+  // StandardSchemaV1 compatibility check
+  const stdSchema = {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'custom-standard',
+      validate: (raw: unknown) => {
+        const obj = raw as { port?: number; envName?: string } | null;
+        if (!obj || typeof obj.port !== 'number' || typeof obj.envName !== 'string') {
+          return { issues: [{ message: 'Expected { port, envName }', path: ['port'] }] };
+        }
+        return { value: { port: obj.port, envName: obj.envName } };
+      },
+    },
+  };
+  const stdStore = createConfigStore({
+    schema: stdSchema,
+    base: { port: 3001, envName: 'std' },
+  });
+  expect(stdStore.get()).toEqual({ port: 3001, envName: 'std' });
+});
+
+
 
 
 

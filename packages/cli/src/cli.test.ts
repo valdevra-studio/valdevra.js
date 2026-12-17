@@ -924,4 +924,39 @@ test('@valdevra/cli Phase 23: native compiler watch mode, SSE live reload, error
   }
 });
 
+test('Phase 31 CLI inspect env scans .env hierarchy, checks .env.example parity, and redacts secrets', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-env-'));
+  try {
+    fs.writeFileSync(path.join(tmpRoot, '.env'), 'PUBLIC_NAME=ValdevraStudio\nAPI_SECRET=super-secret-value\n', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, '.env.example'), 'PUBLIC_NAME=\nAPI_SECRET=\nDATABASE_URL=\n', 'utf8');
+
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const code = await runValdevraCli(['inspect', 'env', tmpRoot, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => logs.push(l),
+      error: (e) => errs.push(e),
+    });
+    assert.equal(code, 0);
+    assert.equal(errs.length, 0);
+
+    const parsed = JSON.parse(logs.join('\n')) as {
+      target: string;
+      env: {
+        envFiles: string[];
+        missingFromExample: string[];
+        redactedVariables: Record<string, string>;
+      };
+    };
+    assert.equal(parsed.target, 'env');
+    assert.ok(parsed.env.envFiles.includes('.env'));
+    assert.ok(parsed.env.missingFromExample.includes('DATABASE_URL'));
+    assert.equal(parsed.env.redactedVariables.PUBLIC_NAME, 'ValdevraStudio');
+    assert.equal(parsed.env.redactedVariables.API_SECRET, '[REDACTED]');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+
 

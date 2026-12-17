@@ -36,6 +36,7 @@ Per VWF architectural boundaries:
 | Reactive Form Engine | Signals, async AbortController, arrays, files & ARIA | `createForm()`, `register()`, `fieldArray()`, `validateFormFiles()`, `getA11yProps()`, `formProps` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Scoped CSS & Content-Hashed Assets | Attribute/class scoping, CSS Modules, critical CSS & manifests | `scopeCss()`, `compileCssModule()`, `extractCriticalCss()`, `orderStyleLayers()`, `buildAssetManifest()`, `renderAssetPreloadTags()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Internationalization (i18n) & RTL | Signal locales, Intl plurals, request negotiation & parity audit | `createI18n()`, `detectLocaleFromRequest()`, `localizePath()`, `stripLocalePrefix()`, `validateCatalogCompleteness()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Configuration & Environment Management | Multi-env layers, `.env` interpolation, atomic overrides & redaction | `defineConfigSchema()`, `createConfigStore()`, `parseDotEnv()`, `loadEnvHierarchy()`, `pickClientEnv()`, `getPublicConfig()`, `toSafeJson()`, `explain()`, `diagnose()` | `@valdevra/core/config` | `PRODUCTION VERIFIED` |
 
 ### Group 2 — Execution & Orchestration
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -73,7 +74,7 @@ Per VWF architectural boundaries:
 | HTTP Streaming & Chunked SSR | Incremental HTML & React SSR | `renderStreamingSsr()` `ReadableStream`, async `<template>` islands, `@valdevra/react/server` | `@valdevra/server` / `@valdevra/react` | `PRODUCTION VERIFIED` |
 | React Server Components (Flight Wire) | Chunked server/client wire trees | `renderRscFlightStream()`, `defineClientReference()`, `ValdevraRscOutlet`, `callRscAction()` | `@valdevra/server` / `@valdevra/react` | `PRODUCTION VERIFIED` |
 | GraphQL API Engine & DataLoader | Zero-dep GraphQL parser & batching | `defineGraphqlSchema()`, `executeGraphql()`, `createGraphqlHandler()`, `createDataLoader()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
-| WebSocket Real-Time Channels | Multi-room pub-sub hub | `createRealtimeHub()` + live `/ws/channels` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| WebSocket & SSE Real-Time Channels | Multi-room hub, RBAC, heartbeats & SSE bridge | `createRealtimeHub()`, `createMemoryRealtimeAdapter()`, `createSseSubscription()`, `createChannelClient()`, live `/ws/channels` & `/api/valdevra/channels/:room/events` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Checkpointed Workflow & SSE | Durable resume & SSE frames | `WorkflowCheckpointStore.resume()`, `createSseStream()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Native DOM Engine & View SSR Streaming | Fine-grained O(1) DOM & streaming SSR | `mountView()`, `hydrateIslands()`, `renderViewToString()`, `renderViewToStream()`, `renderValdevraPage()` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Nested Layouts, Route Groups & SSG/ISR | File-route compiler, actions, prefetch & ISR | `compileFileRoutes()`, `createRouter()`, `buildStaticSite()`, `createIsrEngine()`, `revalidateTag()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
@@ -89,7 +90,7 @@ Per VWF architectural boundaries:
 ### Group 8 — Security Architecture
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
-| Authentication, Hashing & Hardening | JWT rotation/revocation, PBKDF2, API keys & lockout | HS256 JWT (`jti`, `rotateToken()`, `revokeToken()`), `createPasswordHasher()`, `createAccountLockoutManager()`, `definePolicy()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Authentication, Sessions, MFA & OAuth2/OIDC | Sessions, JWT rotation, TOTP, PBKDF2, OIDC/JWKS & RBAC | `createServerSessionStore()`, `sessionMiddleware()`, HS256 JWT (`jti`, `rotateToken()`, `revokeToken()`), `createTotpManager()`, `createOneTimeTokenStore()`, `createOAuth2Client()`, `createOidcClient()`, `verifyJwtWithJwks()`, `createPasswordHasher()`, `createAccountLockoutManager()`, `definePolicy()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Runtime & Boundary Guards | CSP nonces, SSRF fetch, path & upload MIME guards | `generateCspNonce()`, `buildCspHeader()`, `resolveSafePath()`, `validateOutboundUrl()`, `createSafeFetch()`, `validateUploadFile()`, `sanitizeHtmlSubset()`, `auditSecurityConfig()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Secret Providers & Redaction | Credential isolation | `createSecretManager()`, `SecretEnvelope` (`[REDACTED]`), `redactText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Tamper-Evident Security Audit Log | Hash-chained audit events | `createAuditLog()`, FNV-1a chain `verifyIntegrity()`, `query()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
@@ -111,6 +112,7 @@ Per VWF architectural boundaries:
 | --- | --- | --- | --- | --- |
 | Distributed Tracing & Metrics | W3C Traceparent & Prometheus | `createTracer()`, `createMetricsRegistry()`, p50/p95/p99, `toPrometheusText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | SEO & WCAG Accessibility Diagnostics | XSS-safe JSON-LD, sitemap/robots, WCAG HTML & roving focus | `mergePageMetadata()`, `renderSeoHeadTags()`, `generateSitemapXml()`, `generateRobotsTxt()`, `auditSeoMetadata()`, `auditAccessibilityHtml()`, `createRovingTabindex()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Unified Testing Engine & Integration Harnesses | Matchers, spies, fake clocks, snapshots, View DOM & HTTP test client | `expect()` (`.not`/`.resolves`/`.rejects`), `createTestSuite()` (`describe`/hooks/`.each`/timeouts), `createSpy()`/`spyOn()`, `createFakeClock()`, `createSnapshotStore()`, `createTestFixture()`, `renderTestView()`, `createTestHttpClient()` | `@valdevra/core/testing` / `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Conformance & Packaging Harness | Multi-target test verification | 11 workspace `.test.ts/.tsx` suites + `test:compatibility` + `pack:check` | Root / All | `PRODUCTION VERIFIED` |
 
 ### Group 12 — CLI & Developer Experience

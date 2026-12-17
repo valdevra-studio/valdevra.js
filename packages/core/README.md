@@ -51,7 +51,7 @@ await app.stop();
 
 ## Modular Subpath Exports (Tree-Shakeable)
 
-Import the root `@valdevra/core` convenience barrel (`165.07 KB` minified) or pick granular subpaths sharing a single unified reactive signal graph:
+Import the root `@valdevra/core` convenience barrel (`191.85 KB` minified) or pick granular subpaths sharing a single unified reactive signal graph:
 
 | Subpath | Contents | Minified (Browser ESM) |
 | --- | --- | --- |
@@ -68,8 +68,10 @@ Import the root `@valdevra/core` convenience barrel (`165.07 KB` minified) or pi
 | `@valdevra/core/security` | CSP nonces, SSRF `createSafeFetch`, `resolveSafePath`, magic-byte upload & HTML sanitize | `12.42 KB` |
 | `@valdevra/core/view` | Zero-React `defineComponent`, `h`, O(1) `mountView`, `hydrateIslands`, SSR streaming | `14.19 KB` |
 | `@valdevra/core/compiler` | `<vwf-template>` lowering, static hoist, `'use server'` strip, Source Map v3, DCE | `14.94 KB` |
+| `@valdevra/core/config` | `defineConfigSchema`, `createConfigStore`, `parseDotEnv`, `loadEnvHierarchy`, `pickClientEnv` | `15.75 KB` |
 | `@valdevra/core/form` | `createForm`, `fieldArray`, cross-field & `AbortController` async validation, ARIA | `18.58 KB` |
-| `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, `defineConfig`, `defineEnv`, `createLogger` | `40.94 KB` |
+| `@valdevra/core/testing` | Unified `expect()`, `createSpy()`/`spyOn()`, `createFakeClock()`, snapshots, `renderTestView()` | `33.72 KB` |
+| `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, `defineConfig`, `defineEnv`, `createLogger` | `55.07 KB` |
 
 ## License
 

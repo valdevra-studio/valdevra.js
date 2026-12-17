@@ -10,6 +10,7 @@ export * from './ssr.ts';
 export * from './openapi.ts';
 export * from './analyzer.ts';
 export * from './testRunner.ts';
+export * from './testHttp.ts';
 export * from './realtime.ts';
 export * from './env.ts';
 export * from './edgeHttp.ts';

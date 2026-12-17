@@ -61,6 +61,7 @@ const SERVER_FILES = new Set([
   'graphql.ts',
   'rsc.ts',
   'staticRender.ts',
+  'testHttp.ts',
 ]);
 
 function cleanDir(dir) {
@@ -191,6 +192,8 @@ async function main() {
       'i18n',
       'seo',
       'security',
+      'testing',
+      'config',
     ];
     await esbuild.build({
       entryPoints: coreSubpaths.map((sub) => path.join(packagesDir, 'core', 'src', `${sub}.ts`)),

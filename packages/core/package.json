@@ -135,6 +135,18 @@
       "browser": "./dist/security.js",
       "node": "./dist/security.js",
       "default": "./dist/security.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "browser": "./dist/testing.js",
+      "node": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "browser": "./dist/config.js",
+      "node": "./dist/config.js",
+      "default": "./dist/config.js"
     }
   },
   "scripts": {

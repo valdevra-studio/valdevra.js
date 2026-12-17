@@ -51,3 +51,30 @@ export {
   type CreateRscHandlerOptions,
   type RscRenderStreamResult,
 } from '../../../src/valdevra/rsc.ts';
+export {
+  createMemorySessionBackend,
+  createServerSessionStore,
+  sessionMiddleware,
+  verifyJwtWithJwks,
+  fetchOidcDiscovery,
+  createGenericOAuthConfig,
+  createGoogleOidcConfig,
+  createGitHubOAuthConfig,
+  createOAuth2Client,
+  createOidcClient,
+  type SessionStorageBackend,
+  type OAuthStateStore,
+  type OAuthProviderConfig,
+  type OAuthFetchFn,
+} from '../../../src/valdevra/auth.ts';
+export {
+  createTestHttpClient,
+  type PipelineLike,
+  type TestHttpMethod,
+  type TestHttpTarget,
+  type TestHttpClientOptions,
+  type TestHttpRequestOptions,
+  type TestHttpResponse,
+  type TestHttpClient,
+} from '../../../src/valdevra/testHttp.ts';
+

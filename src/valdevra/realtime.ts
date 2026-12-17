@@ -1,3 +1,4 @@
+import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
 
 export interface ChannelMember {
@@ -17,7 +18,7 @@ export interface ChannelEventRecord {
 }
 
 export type InboundWsMessage =
-  | { type: 'channel:join'; room: string; clientId: string; displayName: string }
+  | { type: 'channel:join'; room: string; clientId: string; displayName: string; token?: string }
   | { type: 'channel:leave'; room: string; clientId: string }
   | {
       type: 'channel:publish';
@@ -27,7 +28,8 @@ export type InboundWsMessage =
       payload: unknown;
       clientId: string;
       displayName: string;
-    };
+    }
+  | { type: 'channel:ping'; ts?: number };
 
 export type OutboundWsMessage =
   | {
@@ -47,8 +49,14 @@ export type OutboundWsMessage =
       members: ChannelMember[];
     }
   | {
+      type: 'channel:pong';
+      ts: number;
+      serverTime: number;
+    }
+  | {
       type: 'channel:error';
       message: string;
+      code?: string;
     };
 
 export const JoinMessageSchema = v.object({
@@ -56,6 +64,7 @@ export const JoinMessageSchema = v.object({
   room: v.string().trim().min(1).max(64),
   clientId: v.string().trim().min(1).max(64),
   displayName: v.string().trim().min(1).max(40),
+  token: v.string().max(4096).optional(),
 });
 
 export const LeaveMessageSchema = v.object({
@@ -74,6 +83,11 @@ export const PublishMessageSchema = v.object({
   displayName: v.string().trim().min(1).max(40),
 });
 
+export const PingMessageSchema = v.object({
+  type: v.literal('channel:ping'),
+  ts: v.number().min(0).optional(),
+});
+
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
 export interface ChannelClientOptions {
@@ -81,6 +95,8 @@ export interface ChannelClientOptions {
   room: string;
   clientId: string;
   displayName: string;
+  token?: string;
+  heartbeatIntervalMs?: number;
   maxPendingQueue?: number;
   maxBufferedAmountBytes?: number;
   maxSeenEvents?: number;
@@ -90,6 +106,7 @@ export interface ChannelClientOptions {
   onState?: (state: { members: ChannelMember[]; events: ChannelEventRecord[] }) => void;
   onEvent?: (record: ChannelEventRecord) => void;
   onPresence?: (members: ChannelMember[]) => void;
+  onPong?: (info: { ts: number; serverTime: number }) => void;
   onError?: (message: string) => void;
   onBackpressureDrop?: (droppedSerialized: string) => void;
 }
@@ -100,17 +117,38 @@ export function createChannelClient(options: ChannelClientOptions) {
   let closedManually = false;
   let reconnectAttempts = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let currentStatus: ConnectionStatus = 'disconnected';
   let droppedMessages = 0;
+  let lastPongAt: number | null = null;
 
   const maxPendingQueue = Math.max(1, Math.floor(options.maxPendingQueue ?? 256));
   const maxBufferedAmountBytes = Math.max(1024, Math.floor(options.maxBufferedAmountBytes ?? 1_048_576));
   const maxSeenEvents = Math.max(16, Math.floor(options.maxSeenEvents ?? 1000));
   const reconnectBaseDelayMs = Math.max(1, Math.floor(options.reconnectBaseDelayMs ?? 400));
   const reconnectMaxDelayMs = Math.max(reconnectBaseDelayMs, Math.floor(options.reconnectMaxDelayMs ?? 5000));
+  const heartbeatIntervalMs =
+    options.heartbeatIntervalMs !== undefined && options.heartbeatIntervalMs > 0
+      ? Math.max(250, Math.floor(options.heartbeatIntervalMs))
+      : 0;
 
   const pendingQueue: string[] = [];
   const seenEventIds = new Set<string>();
+
+  function stopHeartbeat() {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat();
+    if (heartbeatIntervalMs <= 0) return;
+    heartbeatTimer = setInterval(() => {
+      ping();
+    }, heartbeatIntervalMs);
+  }
 
   function recordSeenEvent(id: string) {
     if (seenEventIds.has(id)) return;
@@ -161,6 +199,12 @@ export function createChannelClient(options: ChannelClientOptions) {
     }
   }
 
+  function ping(): boolean {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify({ type: 'channel:ping', ts: Date.now() } satisfies InboundWsMessage));
+    return true;
+  }
+
   function connect() {
     if (typeof WebSocket === 'undefined') return;
     if (reconnectTimer) {
@@ -186,9 +230,11 @@ export function createChannelClient(options: ChannelClientOptions) {
           room: activeRoom,
           clientId: options.clientId,
           displayName: options.displayName,
+          ...(options.token ? { token: options.token } : {}),
         } satisfies InboundWsMessage)
       );
       flushQueue();
+      startHeartbeat();
     };
 
     nextSocket.onmessage = (evt) => {
@@ -206,6 +252,9 @@ export function createChannelClient(options: ChannelClientOptions) {
           options.onEvent?.(msg.record);
         } else if (msg.type === 'channel:presence') {
           options.onPresence?.(msg.members);
+        } else if (msg.type === 'channel:pong') {
+          lastPongAt = msg.serverTime;
+          options.onPong?.({ ts: msg.ts, serverTime: msg.serverTime });
         } else if (msg.type === 'channel:error') {
           options.onError?.(msg.message);
         }
@@ -215,7 +264,10 @@ export function createChannelClient(options: ChannelClientOptions) {
     };
 
     nextSocket.onclose = () => {
-      if (socket === nextSocket) socket = null;
+      if (socket === nextSocket) {
+        socket = null;
+        stopHeartbeat();
+      }
       if (closedManually) {
         setStatus('disconnected');
         return;
@@ -251,6 +303,7 @@ export function createChannelClient(options: ChannelClientOptions) {
         room: activeRoom,
         clientId: options.clientId,
         displayName: options.displayName,
+        ...(options.token ? { token: options.token } : {}),
       });
     }
   }
@@ -271,6 +324,7 @@ export function createChannelClient(options: ChannelClientOptions) {
 
   function disconnect() {
     closedManually = true;
+    stopHeartbeat();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -295,6 +349,7 @@ export function createChannelClient(options: ChannelClientOptions) {
     connect,
     switchRoom,
     publish,
+    ping,
     flushQueue,
     disconnect,
     getRoom: () => activeRoom,
@@ -304,7 +359,1047 @@ export function createChannelClient(options: ChannelClientOptions) {
       droppedMessages,
       reconnectAttempts,
       seenEventsCount: seenEventIds.size,
+      lastPongAt,
     }),
   };
 }
 
+// ---------------------------------------------------------------------------
+// Server-Side Multi-Room Realtime Hub, Scaling Adapter & SSE Channel Bridge
+// ---------------------------------------------------------------------------
+
+const WS_OPEN_READY_STATE = 1;
+
+export interface RealtimeSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close?(code?: number, reason?: string): void;
+}
+
+export interface RealtimePrincipal {
+  id: string;
+  displayName?: string;
+  roles?: string[];
+  scopes?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface RealtimeAuthContext {
+  connectionId: string;
+  headers?: Record<string, string>;
+  url?: string;
+  token?: string;
+}
+
+export interface RealtimeRoomAuthContext {
+  room: string;
+  action: 'join' | 'publish' | 'subscribe';
+  clientId?: string;
+  displayName?: string;
+  principal: RealtimePrincipal | null;
+  token?: string;
+}
+
+export type RealtimeAuthorizeDecision =
+  | boolean
+  | {
+      allow: boolean;
+      reason?: string;
+    };
+
+export interface RealtimeScalingMessage {
+  originInstanceId: string;
+  room: string;
+  message: OutboundWsMessage;
+}
+
+export interface RealtimeScalingAdapter {
+  publish(envelope: RealtimeScalingMessage): Promise<void> | void;
+  subscribe(
+    handler: (envelope: RealtimeScalingMessage) => void
+  ): (() => void) | Promise<() => void>;
+  close?(): Promise<void> | void;
+}
+
+export function createMemoryRealtimeAdapter(): RealtimeScalingAdapter {
+  const subscribers = new Set<(envelope: RealtimeScalingMessage) => void>();
+
+  return {
+    publish(envelope) {
+      for (const handler of Array.from(subscribers)) {
+        try {
+          handler(envelope);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
+    },
+    subscribe(handler) {
+      subscribers.add(handler);
+      return () => {
+        subscribers.delete(handler);
+      };
+    },
+    close() {
+      subscribers.clear();
+    },
+  };
+}
+
+export interface RealtimePublishRateLimitOptions {
+  windowMs: number;
+  maxMessages: number;
+}
+
+export interface RealtimeHubOptions {
+  instanceId?: string;
+  maxRooms?: number;
+  maxMembersPerRoom?: number;
+  maxHistoryPerRoom?: number;
+  maxSeenIdsPerRoom?: number;
+  maxPayloadBytes?: number;
+  heartbeatTimeoutMs?: number;
+  heartbeatSweepIntervalMs?: number;
+  requireAuth?: boolean;
+  authenticateConnection?: (
+    ctx: RealtimeAuthContext
+  ) => Promise<RealtimePrincipal | null> | RealtimePrincipal | null;
+  authorizeRoom?: (
+    ctx: RealtimeRoomAuthContext
+  ) => Promise<RealtimeAuthorizeDecision> | RealtimeAuthorizeDecision;
+  publishRateLimit?: RealtimePublishRateLimitOptions;
+  scalingAdapter?: RealtimeScalingAdapter;
+  now?: () => number;
+}
+
+export interface RealtimeHubStats {
+  instanceId: string;
+  activeConnections: number;
+  activeRooms: number;
+  totalMembers: number;
+  sseSubscribers: number;
+  messagesPublished: number;
+  messagesDropped: number;
+  unauthorizedAttempts: number;
+  rateLimitedCount: number;
+  heartbeatsPruned: number;
+}
+
+export interface RealtimeRoomSnapshot {
+  room: string;
+  members: ChannelMember[];
+  events: ChannelEventRecord[];
+  sseSubscribers: number;
+}
+
+export interface RealtimeConnectionHandle {
+  readonly connectionId: string;
+  getPrincipal(): RealtimePrincipal | null;
+  handleMessage(raw: unknown): Promise<void>;
+  detach(): void;
+}
+
+export interface RealtimeSseSubscriptionOptions {
+  signal?: AbortSignal;
+  heartbeatMs?: number;
+  retryMs?: number;
+  headers?: Record<string, string>;
+  url?: string;
+  token?: string;
+  principal?: RealtimePrincipal | null;
+}
+
+interface InternalSseSubscriber {
+  id: string;
+  send: (payload: { id?: string; event?: string; data: unknown }) => boolean;
+  close: () => void;
+}
+
+interface InternalRoomState {
+  members: Map<string, ChannelMember>;
+  sockets: Map<RealtimeSocketLike, string>;
+  sseSubscribers: Map<string, InternalSseSubscriber>;
+  events: ChannelEventRecord[];
+  seenIds: Set<string>;
+}
+
+interface InternalConnectionState {
+  connectionId: string;
+  socket: RealtimeSocketLike;
+  room: string | null;
+  clientId: string | null;
+  principal: RealtimePrincipal | null;
+  authReady: Promise<void>;
+  authFailed: boolean;
+  lastSeenAt: number;
+  rateWindowStart: number;
+  rateWindowCount: number;
+  detached: boolean;
+}
+
+function makeInstanceId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `hub_${globalThis.crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `hub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeHeaders(headers?: Record<string, string>): Record<string, string> {
+  if (!headers) return {};
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(headers)) {
+    out[k.toLowerCase()] = val;
+  }
+  return out;
+}
+
+function extractRawText(raw: unknown): { ok: true; text: string; bytes: number } | { ok: false } {
+  if (typeof raw === 'string') {
+    return { ok: true, text: raw, bytes: new TextEncoder().encode(raw).byteLength };
+  }
+  if (raw instanceof Uint8Array) {
+    return { ok: true, text: new TextDecoder().decode(raw), bytes: raw.byteLength };
+  }
+  if (raw instanceof ArrayBuffer) {
+    const view = new Uint8Array(raw);
+    return { ok: true, text: new TextDecoder().decode(view), bytes: view.byteLength };
+  }
+  if (ArrayBuffer.isView(raw)) {
+    const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    return { ok: true, text: new TextDecoder().decode(view), bytes: view.byteLength };
+  }
+  if (typeof raw === 'object' && raw !== null && 'toString' in raw) {
+    const text = String(raw);
+    return { ok: true, text, bytes: new TextEncoder().encode(text).byteLength };
+  }
+  return { ok: false };
+}
+
+function sendSocketMessage(socket: RealtimeSocketLike, msg: OutboundWsMessage): void {
+  if (socket.readyState !== WS_OPEN_READY_STATE) return;
+  try {
+    socket.send(JSON.stringify(msg));
+  } catch {
+    // Socket closed mid-send
+  }
+}
+
+export function createRealtimeHub(options: RealtimeHubOptions = {}) {
+  const instanceId = options.instanceId?.trim() || makeInstanceId();
+  const maxRooms = Math.max(1, Math.floor(options.maxRooms ?? 500));
+  const maxMembersPerRoom = Math.max(1, Math.floor(options.maxMembersPerRoom ?? 250));
+  const maxHistoryPerRoom = Math.max(0, Math.floor(options.maxHistoryPerRoom ?? 50));
+  const maxSeenIdsPerRoom = Math.max(16, Math.floor(options.maxSeenIdsPerRoom ?? 500));
+  const maxPayloadBytes = Math.max(512, Math.floor(options.maxPayloadBytes ?? 65_536));
+  const heartbeatTimeoutMs = Math.max(100, Math.floor(options.heartbeatTimeoutMs ?? 30_000));
+  const requireAuth = options.requireAuth ?? false;
+  const nowFn = options.now ?? (() => Date.now());
+
+  const rooms = new Map<string, InternalRoomState>();
+  const connections = new Map<RealtimeSocketLike, InternalConnectionState>();
+  let connSeq = 0;
+  let sseSeq = 0;
+  let messagesPublished = 0;
+  let messagesDropped = 0;
+  let unauthorizedAttempts = 0;
+  let rateLimitedCount = 0;
+  let heartbeatsPruned = 0;
+  let heartbeatSweepTimer: ReturnType<typeof setInterval> | null = null;
+  let unsubscribeAdapter: (() => void) | null = null;
+
+  if (options.scalingAdapter) {
+    const maybeUnsub = options.scalingAdapter.subscribe((envelope) => {
+      if (envelope.originInstanceId === instanceId) return;
+      applyRemoteScalingEnvelope(envelope);
+    });
+    if (typeof maybeUnsub === 'function') {
+      unsubscribeAdapter = maybeUnsub;
+    } else if (maybeUnsub && typeof (maybeUnsub as Promise<() => void>).then === 'function') {
+      void (maybeUnsub as Promise<() => void>).then((fn) => {
+        unsubscribeAdapter = fn;
+      });
+    }
+  }
+
+  function evictOldestEmptyRoomIfNeeded(): void {
+    if (rooms.size < maxRooms) return;
+    for (const [name, state] of rooms.entries()) {
+      if (state.sockets.size === 0 && state.sseSubscribers.size === 0) {
+        rooms.delete(name);
+        if (rooms.size < maxRooms) return;
+      }
+    }
+  }
+
+  function getOrCreateRoom(roomName: string): InternalRoomState | null {
+    let state = rooms.get(roomName);
+    if (state) return state;
+    if (rooms.size >= maxRooms) {
+      evictOldestEmptyRoomIfNeeded();
+      if (rooms.size >= maxRooms) return null;
+    }
+    state = {
+      members: new Map(),
+      sockets: new Map(),
+      sseSubscribers: new Map(),
+      events: [],
+      seenIds: new Set(),
+    };
+    rooms.set(roomName, state);
+    return state;
+  }
+
+  function recordSeenId(room: InternalRoomState, id: string): void {
+    if (room.seenIds.has(id)) return;
+    if (room.seenIds.size >= maxSeenIdsPerRoom) {
+      const oldest = room.seenIds.values().next().value;
+      if (oldest !== undefined) room.seenIds.delete(oldest);
+    }
+    room.seenIds.add(id);
+  }
+
+  function broadcastLocal(roomName: string, message: OutboundWsMessage): void {
+    const room = rooms.get(roomName);
+    if (!room) return;
+    const serialized = JSON.stringify(message);
+    for (const sock of room.sockets.keys()) {
+      if (sock.readyState === WS_OPEN_READY_STATE) {
+        try {
+          sock.send(serialized);
+        } catch {
+          // Ignore broken socket
+        }
+      }
+    }
+    for (const sub of room.sseSubscribers.values()) {
+      if (message.type === 'channel:event') {
+        sub.send({ id: message.record.id, event: 'channel:event', data: message });
+      } else if (message.type === 'channel:presence') {
+        sub.send({ event: 'channel:presence', data: message });
+      }
+    }
+  }
+
+  function fanoutMessage(roomName: string, message: OutboundWsMessage): void {
+    broadcastLocal(roomName, message);
+    if (options.scalingAdapter) {
+      try {
+        void Promise.resolve(
+          options.scalingAdapter.publish({
+            originInstanceId: instanceId,
+            room: roomName,
+            message,
+          })
+        ).catch(() => {});
+      } catch {
+        // Isolate adapter failures
+      }
+    }
+  }
+
+  function applyRemoteScalingEnvelope(envelope: RealtimeScalingMessage): void {
+    const room = getOrCreateRoom(envelope.room);
+    if (!room) return;
+    if (envelope.message.type === 'channel:event') {
+      const rec = envelope.message.record;
+      if (room.seenIds.has(rec.id)) return;
+      recordSeenId(room, rec.id);
+      if (maxHistoryPerRoom > 0) {
+        room.events.push(rec);
+        while (room.events.length > maxHistoryPerRoom) {
+          room.events.shift();
+        }
+      }
+    }
+    broadcastLocal(envelope.room, envelope.message);
+  }
+
+  function removeConnectionFromCurrentRoom(conn: InternalConnectionState): void {
+    if (!conn.room || !conn.clientId) return;
+    const roomName = conn.room;
+    const clientId = conn.clientId;
+    conn.room = null;
+    conn.clientId = null;
+
+    const room = rooms.get(roomName);
+    if (!room) return;
+    room.sockets.delete(conn.socket);
+    const stillConnected = Array.from(room.sockets.values()).includes(clientId);
+    if (!stillConnected) {
+      room.members.delete(clientId);
+    }
+
+    const presenceMsg: OutboundWsMessage = {
+      type: 'channel:presence',
+      room: roomName,
+      members: Array.from(room.members.values()),
+    };
+    fanoutMessage(roomName, presenceMsg);
+  }
+
+  async function checkRoomAuthorization(ctx: RealtimeRoomAuthContext): Promise<{ allow: boolean; reason?: string }> {
+    if (requireAuth && !ctx.principal) {
+      return { allow: false, reason: 'Authentication required' };
+    }
+    if (!options.authorizeRoom) {
+      return { allow: true };
+    }
+    const decision = await options.authorizeRoom(ctx);
+    if (typeof decision === 'boolean') {
+      return { allow: decision, reason: decision ? undefined : 'Access to room denied' };
+    }
+    return decision;
+  }
+
+  function attachConnection(
+    socket: RealtimeSocketLike,
+    ctx: { headers?: Record<string, string>; url?: string; token?: string } = {}
+  ): RealtimeConnectionHandle {
+    const existing = connections.get(socket);
+    if (existing) {
+      return {
+        connectionId: existing.connectionId,
+        getPrincipal: () => existing.principal,
+        handleMessage: (raw) => handleRawMessage(socket, raw),
+        detach: () => detachConnection(socket),
+      };
+    }
+
+    const connectionId = `conn_${++connSeq}_${nowFn().toString(36)}`;
+    const normalizedHeaders = normalizeHeaders(ctx.headers);
+    const bearer = normalizedHeaders['authorization']?.startsWith('Bearer ')
+      ? normalizedHeaders['authorization'].slice(7).trim()
+      : undefined;
+    const token = ctx.token?.trim() || bearer;
+
+    const conn: InternalConnectionState = {
+      connectionId,
+      socket,
+      room: null,
+      clientId: null,
+      principal: null,
+      authReady: Promise.resolve(),
+      authFailed: false,
+      lastSeenAt: nowFn(),
+      rateWindowStart: nowFn(),
+      rateWindowCount: 0,
+      detached: false,
+    };
+
+    connections.set(socket, conn);
+
+    if (options.authenticateConnection) {
+      conn.authReady = Promise.resolve()
+        .then(() =>
+          options.authenticateConnection!({
+            connectionId,
+            headers: normalizedHeaders,
+            url: ctx.url,
+            token,
+          })
+        )
+        .then((principal) => {
+          conn.principal = principal;
+          if (requireAuth && !principal) {
+            conn.authFailed = true;
+            unauthorizedAttempts += 1;
+            sendSocketMessage(socket, {
+              type: 'channel:error',
+              code: 'UNAUTHORIZED',
+              message: 'Unauthorized WebSocket connection',
+            });
+            detachConnection(socket);
+            socket.close?.(4001, 'Unauthorized');
+          }
+        })
+        .catch(() => {
+          conn.authFailed = true;
+          unauthorizedAttempts += 1;
+          sendSocketMessage(socket, {
+            type: 'channel:error',
+            code: 'UNAUTHORIZED',
+            message: 'Authentication failed',
+          });
+          detachConnection(socket);
+          socket.close?.(4001, 'Unauthorized');
+        });
+    } else if (requireAuth) {
+      conn.authFailed = true;
+      unauthorizedAttempts += 1;
+      sendSocketMessage(socket, {
+        type: 'channel:error',
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+      });
+      detachConnection(socket);
+      socket.close?.(4001, 'Unauthorized');
+    }
+
+    return {
+      connectionId,
+      getPrincipal: () => conn.principal,
+      handleMessage: async (raw) => {
+        if (conn.detached || conn.authFailed) return;
+        return handleRawMessage(socket, raw);
+      },
+      detach: () => detachConnection(socket),
+    };
+  }
+
+  function detachConnection(socket: RealtimeSocketLike): void {
+    const conn = connections.get(socket);
+    if (!conn || conn.detached) return;
+    conn.detached = true;
+    removeConnectionFromCurrentRoom(conn);
+    connections.delete(socket);
+  }
+
+  async function handleRawMessage(socket: RealtimeSocketLike, raw: unknown): Promise<void> {
+    let conn = connections.get(socket);
+    if (!conn) {
+      if (socket.readyState !== undefined && socket.readyState !== WS_OPEN_READY_STATE) {
+        return;
+      }
+      attachConnection(socket);
+      conn = connections.get(socket);
+    }
+    if (!conn || conn.detached) return;
+
+    await conn.authReady;
+    if (conn.detached || conn.authFailed) return;
+
+    conn.lastSeenAt = nowFn();
+
+    const extracted = extractRawText(raw);
+    if (!extracted.ok) {
+      messagesDropped += 1;
+      sendSocketMessage(socket, {
+        type: 'channel:error',
+        code: 'INVALID_FRAME',
+        message: 'Unsupported message frame',
+      });
+      return;
+    }
+
+    if (extracted.bytes > maxPayloadBytes) {
+      messagesDropped += 1;
+      sendSocketMessage(socket, {
+        type: 'channel:error',
+        code: 'PAYLOAD_TOO_LARGE',
+        message: `Payload exceeds maximum size (${maxPayloadBytes} bytes)`,
+      });
+      return;
+    }
+
+    let data: unknown;
+    try {
+      data = JSON.parse(extracted.text);
+    } catch {
+      messagesDropped += 1;
+      sendSocketMessage(socket, {
+        type: 'channel:error',
+        code: 'INVALID_JSON',
+        message: 'Invalid JSON frame',
+      });
+      return;
+    }
+
+    if (typeof data !== 'object' || data === null || !('type' in data)) {
+      messagesDropped += 1;
+      sendSocketMessage(socket, {
+        type: 'channel:error',
+        code: 'INVALID_PAYLOAD',
+        message: 'Missing message type',
+      });
+      return;
+    }
+
+    const msgType = (data as { type: unknown }).type;
+
+    if (msgType === 'channel:ping') {
+      const parsed = PingMessageSchema.safeParse(data);
+      const serverTime = nowFn();
+      sendSocketMessage(socket, {
+        type: 'channel:pong',
+        ts: parsed.success && parsed.data.ts !== undefined ? parsed.data.ts : serverTime,
+        serverTime,
+      });
+      return;
+    }
+
+    if (msgType === 'channel:join') {
+      const parsed = JoinMessageSchema.safeParse(data);
+      if (!parsed.success) {
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: 'INVALID_PAYLOAD',
+          message: 'Invalid join payload',
+        });
+        return;
+      }
+
+      const authz = await checkRoomAuthorization({
+        room: parsed.data.room,
+        action: 'join',
+        clientId: parsed.data.clientId,
+        displayName: parsed.data.displayName,
+        principal: conn.principal,
+        token: parsed.data.token,
+      });
+      if (!authz.allow) {
+        unauthorizedAttempts += 1;
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: conn.principal ? 'FORBIDDEN' : 'UNAUTHORIZED',
+          message: authz.reason ?? 'Forbidden from joining room',
+        });
+        return;
+      }
+
+      const targetRoom = getOrCreateRoom(parsed.data.room);
+      if (!targetRoom) {
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: 'MAX_ROOMS_REACHED',
+          message: 'Server room capacity reached',
+        });
+        return;
+      }
+
+      const isExistingMember = targetRoom.members.has(parsed.data.clientId);
+      if (!isExistingMember && targetRoom.members.size >= maxMembersPerRoom) {
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: 'ROOM_FULL',
+          message: `Room "${parsed.data.room}" is at capacity (${maxMembersPerRoom})`,
+        });
+        return;
+      }
+
+      removeConnectionFromCurrentRoom(conn);
+
+      const member: ChannelMember = {
+        clientId: parsed.data.clientId,
+        displayName: parsed.data.displayName,
+        joinedAt: nowFn(),
+      };
+      targetRoom.members.set(parsed.data.clientId, member);
+      targetRoom.sockets.set(socket, parsed.data.clientId);
+      conn.room = parsed.data.room;
+      conn.clientId = parsed.data.clientId;
+
+      sendSocketMessage(socket, {
+        type: 'channel:state',
+        room: parsed.data.room,
+        members: Array.from(targetRoom.members.values()),
+        events: [...targetRoom.events],
+      });
+
+      fanoutMessage(parsed.data.room, {
+        type: 'channel:presence',
+        room: parsed.data.room,
+        members: Array.from(targetRoom.members.values()),
+      });
+      return;
+    }
+
+    if (msgType === 'channel:leave') {
+      const parsed = LeaveMessageSchema.safeParse(data);
+      if (!parsed.success) {
+        messagesDropped += 1;
+        return;
+      }
+      if (conn.room === parsed.data.room) {
+        removeConnectionFromCurrentRoom(conn);
+      }
+      return;
+    }
+
+    if (msgType === 'channel:publish') {
+      const parsed = PublishMessageSchema.safeParse(data);
+      if (!parsed.success) {
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: 'INVALID_PAYLOAD',
+          message: 'Invalid publish payload',
+        });
+        return;
+      }
+
+      if (options.publishRateLimit) {
+        const now = nowFn();
+        const winMs = Math.max(100, options.publishRateLimit.windowMs);
+        const maxMsgs = Math.max(1, options.publishRateLimit.maxMessages);
+        if (now - conn.rateWindowStart >= winMs) {
+          conn.rateWindowStart = now;
+          conn.rateWindowCount = 0;
+        }
+        if (conn.rateWindowCount >= maxMsgs) {
+          rateLimitedCount += 1;
+          messagesDropped += 1;
+          sendSocketMessage(socket, {
+            type: 'channel:error',
+            code: 'RATE_LIMITED',
+            message: 'Publish rate limit exceeded',
+          });
+          return;
+        }
+        conn.rateWindowCount += 1;
+      }
+
+      const authz = await checkRoomAuthorization({
+        room: parsed.data.room,
+        action: 'publish',
+        clientId: parsed.data.clientId,
+        displayName: parsed.data.displayName,
+        principal: conn.principal,
+      });
+      if (!authz.allow) {
+        unauthorizedAttempts += 1;
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: conn.principal ? 'FORBIDDEN' : 'UNAUTHORIZED',
+          message: authz.reason ?? 'Forbidden from publishing to room',
+        });
+        return;
+      }
+
+      const room = getOrCreateRoom(parsed.data.room);
+      if (!room) {
+        messagesDropped += 1;
+        sendSocketMessage(socket, {
+          type: 'channel:error',
+          code: 'MAX_ROOMS_REACHED',
+          message: 'Server room capacity reached',
+        });
+        return;
+      }
+
+      if (room.seenIds.has(parsed.data.id)) {
+        return;
+      }
+      recordSeenId(room, parsed.data.id);
+
+      const record: ChannelEventRecord = {
+        id: parsed.data.id,
+        room: parsed.data.room,
+        event: parsed.data.event,
+        payload: parsed.data.payload ?? null,
+        senderId: parsed.data.clientId,
+        senderName: parsed.data.displayName,
+        timestamp: nowFn(),
+      };
+      if (maxHistoryPerRoom > 0) {
+        room.events.push(record);
+        while (room.events.length > maxHistoryPerRoom) {
+          room.events.shift();
+        }
+      }
+
+      messagesPublished += 1;
+      fanoutMessage(parsed.data.room, {
+        type: 'channel:event',
+        room: parsed.data.room,
+        record,
+      });
+      return;
+    }
+
+    messagesDropped += 1;
+    sendSocketMessage(socket, {
+      type: 'channel:error',
+      code: 'UNKNOWN_MESSAGE_TYPE',
+      message: `Unsupported message type "${String(msgType)}"`,
+    });
+  }
+
+  function publishToRoom(
+    roomName: string,
+    input: {
+      event: string;
+      payload?: unknown;
+      senderId?: string;
+      senderName?: string;
+      id?: string;
+    }
+  ): ChannelEventRecord | null {
+    const cleanRoom = roomName.trim();
+    const cleanEvent = input.event.trim();
+    if (!cleanRoom || !cleanEvent) return null;
+
+    const room = getOrCreateRoom(cleanRoom);
+    if (!room) return null;
+
+    const id = input.id?.trim() || `evt_${nowFn()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (room.seenIds.has(id)) {
+      return room.events.find((e) => e.id === id) ?? null;
+    }
+    recordSeenId(room, id);
+
+    const record: ChannelEventRecord = {
+      id,
+      room: cleanRoom,
+      event: cleanEvent,
+      payload: input.payload ?? null,
+      senderId: input.senderId?.trim() || 'system',
+      senderName: input.senderName?.trim() || 'Valdevra Server',
+      timestamp: nowFn(),
+    };
+    if (maxHistoryPerRoom > 0) {
+      room.events.push(record);
+      while (room.events.length > maxHistoryPerRoom) {
+        room.events.shift();
+      }
+    }
+
+    messagesPublished += 1;
+    fanoutMessage(cleanRoom, {
+      type: 'channel:event',
+      room: cleanRoom,
+      record,
+    });
+    return record;
+  }
+
+  async function createSseSubscription(
+    roomName: string,
+    subOptions: RealtimeSseSubscriptionOptions = {}
+  ): Promise<{
+    ok: true;
+    stream: ReadableStream<Uint8Array>;
+    headers: Record<string, string>;
+    toResponse: (init?: { status?: number; headers?: Record<string, string> }) => Response;
+    close: () => void;
+  } | {
+    ok: false;
+    status: 401 | 403 | 503;
+    error: string;
+    toResponse: () => Response;
+  }> {
+    const cleanRoom = roomName.trim();
+    let principal = subOptions.principal ?? null;
+    const normalizedHeaders = normalizeHeaders(subOptions.headers);
+    const bearer = normalizedHeaders['authorization']?.startsWith('Bearer ')
+      ? normalizedHeaders['authorization'].slice(7).trim()
+      : undefined;
+    const token = subOptions.token?.trim() || bearer;
+
+    if (!principal && options.authenticateConnection) {
+      try {
+        principal = await options.authenticateConnection({
+          connectionId: `sse_auth_${nowFn().toString(36)}`,
+          headers: normalizedHeaders,
+          url: subOptions.url,
+          token,
+        });
+      } catch {
+        principal = null;
+      }
+    }
+
+    const authz = await checkRoomAuthorization({
+      room: cleanRoom,
+      action: 'subscribe',
+      principal,
+      token,
+    });
+    if (!authz.allow) {
+      unauthorizedAttempts += 1;
+      const status = principal ? 403 : 401;
+      const error = authz.reason ?? (status === 401 ? 'Unauthorized' : 'Forbidden');
+      return {
+        ok: false,
+        status,
+        error,
+        toResponse: () =>
+          new Response(JSON.stringify({ error }), {
+            status,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          }),
+      };
+    }
+
+    const room = getOrCreateRoom(cleanRoom);
+    if (!room) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Server room capacity reached',
+        toResponse: () =>
+          new Response(JSON.stringify({ error: 'Server room capacity reached' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          }),
+      };
+    }
+
+    const subId = `sse_${++sseSeq}_${nowFn().toString(36)}`;
+    const sse = createSseStream({
+      signal: subOptions.signal,
+      heartbeatMs: subOptions.heartbeatMs,
+      retryMs: subOptions.retryMs ?? 2000,
+    });
+
+    const cleanup = () => {
+      room.sseSubscribers.delete(subId);
+      sse.close();
+    };
+
+    if (subOptions.signal) {
+      if (subOptions.signal.aborted) {
+        cleanup();
+      } else {
+        subOptions.signal.addEventListener('abort', cleanup, { once: true });
+      }
+    }
+
+    room.sseSubscribers.set(subId, {
+      id: subId,
+      send: (payload) => {
+        const ok = sse.send(payload);
+        if (!ok) {
+          room.sseSubscribers.delete(subId);
+        }
+        return ok;
+      },
+      close: cleanup,
+    });
+
+    sse.send({
+      event: 'channel:state',
+      data: {
+        type: 'channel:state',
+        room: cleanRoom,
+        members: Array.from(room.members.values()),
+        events: [...room.events],
+      } satisfies OutboundWsMessage,
+    });
+
+    return {
+      ok: true,
+      stream: sse.stream,
+      headers: sse.headers,
+      toResponse: sse.toResponse,
+      close: cleanup,
+    };
+  }
+
+  function pruneStaleConnections(nowMs = nowFn()): number {
+    let pruned = 0;
+    for (const [sock, conn] of Array.from(connections.entries())) {
+      if (sock.readyState !== WS_OPEN_READY_STATE || nowMs - conn.lastSeenAt >= heartbeatTimeoutMs) {
+        pruned += 1;
+        heartbeatsPruned += 1;
+        sendSocketMessage(sock, {
+          type: 'channel:error',
+          code: 'HEARTBEAT_TIMEOUT',
+          message: 'Connection closed due to heartbeat inactivity',
+        });
+        detachConnection(sock);
+        try {
+          sock.close?.(4000, 'Heartbeat timeout');
+        } catch {
+          // Ignore socket close error
+        }
+      }
+    }
+    return pruned;
+  }
+
+  function startHeartbeatMonitor(intervalMs = options.heartbeatSweepIntervalMs ?? Math.max(250, Math.floor(heartbeatTimeoutMs / 2))) {
+    stopHeartbeatMonitor();
+    heartbeatSweepTimer = setInterval(() => {
+      pruneStaleConnections();
+    }, Math.max(50, Math.floor(intervalMs)));
+  }
+
+  function stopHeartbeatMonitor() {
+    if (heartbeatSweepTimer !== null) {
+      clearInterval(heartbeatSweepTimer);
+      heartbeatSweepTimer = null;
+    }
+  }
+
+  function getRoomSnapshot(roomName: string): RealtimeRoomSnapshot | null {
+    const room = rooms.get(roomName);
+    if (!room) return null;
+    return {
+      room: roomName,
+      members: Array.from(room.members.values()),
+      events: [...room.events],
+      sseSubscribers: room.sseSubscribers.size,
+    };
+  }
+
+  function listRooms(): string[] {
+    return Array.from(rooms.keys());
+  }
+
+  function getStats(): RealtimeHubStats {
+    let totalMembers = 0;
+    let sseSubscribers = 0;
+    for (const room of rooms.values()) {
+      totalMembers += room.members.size;
+      sseSubscribers += room.sseSubscribers.size;
+    }
+    return {
+      instanceId,
+      activeConnections: connections.size,
+      activeRooms: rooms.size,
+      totalMembers,
+      sseSubscribers,
+      messagesPublished,
+      messagesDropped,
+      unauthorizedAttempts,
+      rateLimitedCount,
+      heartbeatsPruned,
+    };
+  }
+
+  async function close(): Promise<void> {
+    stopHeartbeatMonitor();
+    if (unsubscribeAdapter) {
+      unsubscribeAdapter();
+      unsubscribeAdapter = null;
+    }
+    if (options.scalingAdapter?.close) {
+      await options.scalingAdapter.close();
+    }
+    for (const sock of Array.from(connections.keys())) {
+      detachConnection(sock);
+      try {
+        sock.close?.(1001, 'Server shutting down');
+      } catch {
+        // Ignore
+      }
+    }
+    for (const room of rooms.values()) {
+      for (const sub of Array.from(room.sseSubscribers.values())) {
+        sub.close();
+      }
+    }
+    rooms.clear();
+  }
+
+  return {
+    instanceId,
+    attachConnection,
+    detachConnection,
+    handleMessage: handleRawMessage,
+    publishToRoom,
+    createSseSubscription,
+    pruneStaleConnections,
+    startHeartbeatMonitor,
+    stopHeartbeatMonitor,
+    getRoomSnapshot,
+    listRooms,
+    getStats,
+    close,
+  };
+}

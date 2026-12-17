@@ -38,6 +38,13 @@ import {
 } from './compiler.ts';
 import { defineConfig, generateProjectFiles, type RoutingMode, type RuntimeTarget } from './config.ts';
 import { createDeploymentPlan, type DeployPlatform } from './deployers.ts';
+import {
+  auditEnvParity,
+  detectAppEnvironment,
+  loadEnvHierarchy,
+  parseDotEnv,
+  redactEnvValues,
+} from './env.ts';
 import { compileFileRoutes } from './router.ts';
 import { VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
 import { auditSecurityConfig, resolveSafePath, type SecurityAuditIssue } from './security.ts';
@@ -203,7 +210,7 @@ function parseFieldSpecs(rawFields?: string): ScaffoldFieldSpec[] {
     });
 }
 
-export type InspectTarget = 'all' | 'routes' | 'modules' | 'plugins' | 'capabilities' | 'ai' | 'config';
+export type InspectTarget = 'all' | 'routes' | 'modules' | 'plugins' | 'capabilities' | 'ai' | 'config' | 'env';
 
 export interface InspectedRouteItem {
   kind: 'endpoint' | 'page' | 'express' | 'file-route';
@@ -242,6 +249,15 @@ export interface ValdevraInspectReport {
     runtimeTarget?: string;
     routingMode?: string;
     port?: number;
+  };
+  env: {
+    mode: string;
+    envFiles: string[];
+    exampleKeys: string[];
+    missingFromExample: string[];
+    redactedVariables: Record<string, string | undefined>;
+    provenance: Record<string, string>;
+    warnings: string[];
   };
   routes: InspectedRouteItem[];
   modules: InspectedSymbolItem[];
@@ -657,12 +673,51 @@ export function inspectValdevraProject(
     }
   }
 
+  const envMode = detectAppEnvironment(process.env);
+  const envFileSources: Record<string, string | undefined> = {};
+  const candidateEnvFiles = [
+    '.env',
+    '.env.local',
+    `.env.${envMode}`,
+    `.env.${envMode}.local`,
+  ];
+  for (const name of candidateEnvFiles) {
+    const absEnv = path.join(rootDir, name);
+    if (fs.existsSync(absEnv)) {
+      try {
+        envFileSources[name] = fs.readFileSync(absEnv, 'utf8');
+      } catch {
+        // Ignore unreadable env file
+      }
+    }
+  }
+  const hierarchy = loadEnvHierarchy(envFileSources, { mode: envMode, interpolate: true });
+  const envExamplePath = path.join(rootDir, '.env.example');
+  let exampleKeys: string[] = [];
+  if (fs.existsSync(envExamplePath)) {
+    try {
+      exampleKeys = Object.keys(parseDotEnv(fs.readFileSync(envExamplePath, 'utf8')));
+    } catch {
+      exampleKeys = [];
+    }
+  }
+  const parity = auditEnvParity(exampleKeys, hierarchy.env);
+
   return {
     target,
     rootDir,
     release: VALDEVRA_RELEASE,
     sdkVersion: VALDEVRA_SDK_VERSION,
     config,
+    env: {
+      mode: hierarchy.mode,
+      envFiles: hierarchy.loadedFiles,
+      exampleKeys,
+      missingFromExample: parity.missingKeys,
+      redactedVariables: redactEnvValues(hierarchy.env),
+      provenance: hierarchy.provenance,
+      warnings: hierarchy.warnings,
+    },
     routes,
     modules,
     plugins,
@@ -1628,6 +1683,7 @@ export async function runValdevraCli(
       'capabilities',
       'ai',
       'config',
+      'env',
     ]);
     const firstPos = parsed.positionals[0];
     let target: InspectTarget = 'all';
@@ -1646,9 +1702,12 @@ export async function runValdevraCli(
     }
 
     log(`Valdevra Inspect (${report.target}) — ${report.rootDir} (${report.scannedFiles} files scanned)`);
-    if (target === 'all' || target === 'config') {
+    if (target === 'all' || target === 'config' || target === 'env') {
       log(
         `Config: app=${report.config.appName ?? report.config.packageName ?? 'unknown'} · target=${report.config.runtimeTarget ?? 'n/a'} · routing=${report.config.routingMode ?? 'n/a'} · file=${report.config.configFile ?? 'none'}`
+      );
+      log(
+        `Env (${report.env.mode}): files=[${report.env.envFiles.join(', ') || 'none'}] · vars=${Object.keys(report.env.redactedVariables).length} · missingFromExample=${report.env.missingFromExample.length}`
       );
     }
     if (target === 'all' || target === 'routes') {

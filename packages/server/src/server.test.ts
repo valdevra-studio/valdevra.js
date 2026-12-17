@@ -31,21 +31,30 @@ import {
   createJwtManager,
   createAccountLockoutManager,
   createMemoryCheckpointStore,
+  createMemoryRealtimeAdapter,
+  createMemorySessionBackend,
   createMigrationRunner,
+  createOAuth2Client,
+  createOidcClient,
   createOneTimeTokenStore,
   createPasswordHasher,
   createPipeline,
+  createRealtimeHub,
   createRepository,
   createRouter,
   createRscHandler,
   createS3ArtifactBackend,
   createScheduler,
   createSeedRunner,
+  createServerSessionStore,
   createSseStream,
   createTagCache,
   createTenantRegistry,
   createTotpManager,
   createWorkflowEngine,
+  createGenericOAuthConfig,
+  createGitHubOAuthConfig,
+  createGoogleOidcConfig,
   defineClientReference,
   defineComponent,
   defineEndpoint,
@@ -59,6 +68,7 @@ import {
   defineWorkflowStep,
   Dynamic,
   ErrorBoundary,
+  fetchOidcDiscovery,
   For,
   formatSseFrame,
   Fragment,
@@ -76,6 +86,7 @@ import {
   negotiateEncoding,
   negotiateLanguage,
   negotiateResponse,
+  parseCookies,
   parseRequestBody,
   rateLimit,
   renderRscFlightStream,
@@ -95,16 +106,22 @@ import {
   schemaToGraphqlFields,
   scopeArtifactKeyForTenant,
   scopeWhereByTenant,
+  sessionMiddleware,
   Show,
   signAwsV4Request,
   Suspense,
   tenantMiddleware,
   timeout,
   ValdevraArtifactError,
+  ValdevraOAuthError,
   ValdevraSecurityError,
   ValdevraTenantError,
   ValdevraWorkflowError,
+  validateBody,
   validateOutboundUrl,
+  verifyJwtWithJwks,
+  createTestHttpClient,
+  type AuthEvent,
 } from './index.ts';
 import {
   createDataLoader as createAdapterDataLoader,
@@ -115,6 +132,7 @@ import {
   createMemoryCacheAdapter as createAdapterCache,
   createRscHandler as createAdapterRscHandler,
   createS3ArtifactBackend as createAdapterS3Backend,
+  createTestHttpClient as createAdapterTestHttpClient,
   renderRscFlightStream as renderAdapterRscFlightStream,
 } from './adapters.ts';
 import { defineConfig } from '../../../src/valdevra/config.ts';
@@ -1509,12 +1527,14 @@ test('@valdevra/server Phase 18C: WS reconnect/backpressure, ISR thundering-herd
     const statuses: string[] = [];
     const dropped: string[] = [];
     const receivedEvents: string[] = [];
+    const pongs: Array<{ ts: number; serverTime: number }> = [];
 
     const client = createChannelClient({
       url: 'wss://valdevra.test/ws/channels',
       room: 'room-a',
       clientId: 'cli_stress',
       displayName: 'StressUser',
+      token: 'client-jwt-token',
       maxPendingQueue: 4,
       maxBufferedAmountBytes: 2048,
       maxSeenEvents: 16,
@@ -1522,6 +1542,7 @@ test('@valdevra/server Phase 18C: WS reconnect/backpressure, ISR thundering-herd
       reconnectMaxDelayMs: 40,
       onStatusChange: (s) => statuses.push(s),
       onEvent: (rec) => receivedEvents.push(rec.id),
+      onPong: (info) => pongs.push(info),
       onBackpressureDrop: (raw) => dropped.push(raw),
     });
 
@@ -1545,12 +1566,21 @@ test('@valdevra/server Phase 18C: WS reconnect/backpressure, ISR thundering-herd
     sock1.onopen?.();
     assert.equal(sock1.sent.length, 1);
     assert.equal(JSON.parse(sock1.sent[0]).room, 'room-b');
+    assert.equal(JSON.parse(sock1.sent[0]).token, 'client-jwt-token');
     assert.equal(client.getStats().pendingQueueSize, 4);
+
+    // Client ping & server channel:pong handling
+    assert.equal(client.ping(), true);
+    assert.equal(JSON.parse(sock1.sent[1]).type, 'channel:ping');
+    sock1.onmessage?.({ data: JSON.stringify({ type: 'channel:pong', ts: 777, serverTime: 1700000001234 }) });
+    assert.equal(pongs.length, 1);
+    assert.equal(pongs[0]?.serverTime, 1700000001234);
+    assert.equal(client.getStats().lastPongAt, 1700000001234);
 
     // Drain once socket buffer clears
     sock1.bufferedAmount = 0;
     client.flushQueue();
-    assert.equal(sock1.sent.length, 5);
+    assert.equal(sock1.sent.length, 6);
     assert.equal(client.getStats().pendingQueueSize, 0);
 
     // Verify bounded seenEventIds eviction (16 cap across 24 distinct inbound events + duplicate rejection)
@@ -2876,3 +2906,704 @@ test('@valdevra/server Phase 26: SQL Repository aggregates, batch insertMany, up
   assert.equal(delWhereSql.sql, 'DELETE FROM invoices WHERE region = ?');
   assert.ok(executedSql.some((e) => e.sql.includes('ON CONFLICT (id) DO UPDATE SET')));
 });
+
+test('@valdevra/server Phase 28: createRealtimeHub auth/RBAC, ping/pong heartbeats, rate limits, scaling adapter & SSE channel bridge', async () => {
+  interface FakeHubSocket {
+    readyState: number;
+    sent: string[];
+    closedWith: Array<{ code?: number; reason?: string }>;
+    send(data: string): void;
+    close(code?: number, reason?: string): void;
+  }
+
+  function makeSocket(): FakeHubSocket {
+    const sock: FakeHubSocket = {
+      readyState: 1,
+      sent: [],
+      closedWith: [],
+      send(data: string) {
+        this.sent.push(data);
+      },
+      close(code?: number, reason?: string) {
+        this.readyState = 3;
+        this.closedWith.push({ code, reason });
+      },
+    };
+    return sock;
+  }
+
+  let clock = 1_700_000_000_000;
+  const scalingAdapter = createMemoryRealtimeAdapter();
+
+  const hubA = createRealtimeHub({
+    instanceId: 'node_a',
+    maxRooms: 8,
+    maxMembersPerRoom: 2,
+    maxHistoryPerRoom: 5,
+    maxSeenIdsPerRoom: 32,
+    maxPayloadBytes: 2048,
+    heartbeatTimeoutMs: 5_000,
+    requireAuth: true,
+    publishRateLimit: { windowMs: 1_000, maxMessages: 3 },
+    scalingAdapter,
+    now: () => clock,
+    authenticateConnection: async ({ token }) => {
+      await new Promise((r) => setTimeout(r, 5));
+      if (token === 'alice-token') return { id: 'usr_alice', roles: ['editor'] };
+      if (token === 'bob-token') return { id: 'usr_bob', roles: ['viewer'] };
+      if (token === 'carol-token') return { id: 'usr_carol', roles: ['editor'] };
+      return null;
+    },
+    authorizeRoom: ({ room, action, principal }) => {
+      if (!principal) return false;
+      if (room === 'admin-only' && !principal.roles?.includes('admin')) {
+        return { allow: false, reason: 'Admin role required' };
+      }
+      if (action === 'publish' && !principal.roles?.includes('editor')) {
+        return { allow: false, reason: 'Read-only viewer cannot publish' };
+      }
+      return true;
+    },
+  });
+
+  const hubB = createRealtimeHub({
+    instanceId: 'node_b',
+    scalingAdapter,
+    now: () => clock,
+  });
+
+  // 1. Unauthenticated connection fails closed with UNAUTHORIZED + 4001
+  const unauthSock = makeSocket();
+  const unauthConn = hubA.attachConnection(unauthSock, { headers: {} });
+  await unauthConn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'general', clientId: 'c0', displayName: 'Anon' })
+  );
+  assert.equal(unauthSock.readyState, 3);
+  assert.equal(unauthSock.closedWith[0]?.code, 4001);
+  assert.equal(JSON.parse(unauthSock.sent[0]).code, 'UNAUTHORIZED');
+
+  // 2. Async auth gate orders before immediate channel:join, plus room authorization & publish ACL
+  const aliceSock = makeSocket();
+  const aliceConn = hubA.attachConnection(aliceSock, {
+    headers: { Authorization: 'Bearer alice-token' },
+  });
+  // Send join immediately while async authenticateConnection is still pending
+  await aliceConn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'admin-only', clientId: 'c_alice', displayName: 'Alice' })
+  );
+  assert.equal(JSON.parse(aliceSock.sent[0]).code, 'FORBIDDEN');
+  assert.equal(JSON.parse(aliceSock.sent[0]).message, 'Admin role required');
+
+  await aliceConn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'deployments', clientId: 'c_alice', displayName: 'Alice' })
+  );
+  assert.equal(JSON.parse(aliceSock.sent[1]).type, 'channel:state');
+  assert.equal(JSON.parse(aliceSock.sent[2]).type, 'channel:presence');
+
+  const bobSock = makeSocket();
+  const bobConn = hubA.attachConnection(bobSock, { token: 'bob-token' });
+  await bobConn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'deployments', clientId: 'c_bob', displayName: 'Bob' })
+  );
+  // Bob is viewer -> publish denied
+  await bobConn.handleMessage(
+    JSON.stringify({
+      type: 'channel:publish',
+      id: 'evt_denied',
+      room: 'deployments',
+      event: 'deploy:kick',
+      payload: {},
+      clientId: 'c_bob',
+      displayName: 'Bob',
+    })
+  );
+  assert.equal(JSON.parse(bobSock.sent.at(-1)!).code, 'FORBIDDEN');
+
+  // 3. Room member capacity guard (maxMembersPerRoom = 2)
+  const carolSock = makeSocket();
+  const carolConn = hubA.attachConnection(carolSock, { token: 'carol-token' });
+  await carolConn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'deployments', clientId: 'c_carol', displayName: 'Carol' })
+  );
+  assert.equal(JSON.parse(carolSock.sent[0]).code, 'ROOM_FULL');
+
+  // 4. Cross-instance fanout (hubA -> scalingAdapter -> hubB) + SSE subscriber + idempotency + rate limit
+  const hubBSock = makeSocket();
+  const hubBConn = hubB.attachConnection(hubBSock);
+  await hubBConn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'deployments', clientId: 'c_edge_b', displayName: 'EdgeB' })
+  );
+
+  const sseAc = new AbortController();
+  const sseSub = await hubA.createSseSubscription('deployments', {
+    signal: sseAc.signal,
+    token: 'bob-token',
+  });
+  assert.equal(sseSub.ok, true);
+  if (!sseSub.ok) throw new Error('Expected SSE subscription to succeed');
+  const sseReader = sseSub.stream.getReader();
+  const sseRetryFrame = new TextDecoder().decode((await sseReader.read()).value);
+  assert.ok(sseRetryFrame.includes('retry:'));
+  const firstSseFrame = new TextDecoder().decode((await sseReader.read()).value);
+  assert.ok(firstSseFrame.includes('event: channel:state'));
+
+  // Alice publishes valid event (1/3 in window) + duplicate idempotency check (2/3)
+  const pubFrame = JSON.stringify({
+    type: 'channel:publish',
+    id: 'evt_dep_1',
+    room: 'deployments',
+    event: 'deploy:started',
+    payload: { sha: 'abc123' },
+    clientId: 'c_alice',
+    displayName: 'Alice',
+  });
+  await aliceConn.handleMessage(pubFrame);
+  await aliceConn.handleMessage(pubFrame); // duplicate id ignored
+  assert.equal(hubA.getRoomSnapshot('deployments')?.events.length, 1);
+
+  // SSE stream receives channel:event
+  const sseEventChunk = new TextDecoder().decode((await sseReader.read()).value);
+  assert.ok(sseEventChunk.includes('event: channel:event'));
+  assert.ok(sseEventChunk.includes('evt_dep_1'));
+
+  // HubB receives replicated event via scalingAdapter (without duplicating back to HubA)
+  const hubBReceived = hubBSock.sent.map((raw) => JSON.parse(raw) as { type: string; record?: { id: string } });
+  assert.ok(hubBReceived.some((m) => m.type === 'channel:event' && m.record?.id === 'evt_dep_1'));
+
+  // Second distinct publish succeeds (3/3 in window), third triggers RATE_LIMITED
+  await aliceConn.handleMessage(
+    JSON.stringify({
+      type: 'channel:publish',
+      id: 'evt_dep_2',
+      room: 'deployments',
+      event: 'deploy:done',
+      payload: { ok: true },
+      clientId: 'c_alice',
+      displayName: 'Alice',
+    })
+  );
+  assert.equal(hubA.getRoomSnapshot('deployments')?.events.length, 2);
+  await aliceConn.handleMessage(
+    JSON.stringify({
+      type: 'channel:publish',
+      id: 'evt_dep_3',
+      room: 'deployments',
+      event: 'deploy:extra',
+      payload: {},
+      clientId: 'c_alice',
+      displayName: 'Alice',
+    })
+  );
+  assert.equal(JSON.parse(aliceSock.sent.at(-1)!).code, 'RATE_LIMITED');
+
+  // Oversized frame rejected before JSON parse
+  await aliceConn.handleMessage('x'.repeat(3000));
+  assert.equal(JSON.parse(aliceSock.sent.at(-1)!).code, 'PAYLOAD_TOO_LARGE');
+
+  // 5. Heartbeat channel:ping -> channel:pong and stale connection pruning
+  await aliceConn.handleMessage(JSON.stringify({ type: 'channel:ping', ts: 12345 }));
+  const pongFrame = JSON.parse(aliceSock.sent.at(-1)!) as { type: string; ts: number; serverTime: number };
+  assert.equal(pongFrame.type, 'channel:pong');
+  assert.equal(pongFrame.ts, 12345);
+  assert.equal(pongFrame.serverTime, clock);
+
+  // Advance clock past heartbeatTimeoutMs (5000ms) -> Alice, Bob, Carol sockets pruned cleanly
+  clock += 6_000;
+  const pruned = hubA.pruneStaleConnections(clock);
+  assert.equal(pruned, 3);
+  assert.equal(hubA.getStats().activeConnections, 0);
+  assert.equal(hubA.getStats().heartbeatsPruned, 3);
+  assert.equal(hubA.getStats().rateLimitedCount, 1);
+
+  sseAc.abort();
+  await hubA.close();
+  await hubB.close();
+});
+
+test('@valdevra/server Phase 29: server session store, rotation/revocation, middleware & auth events', async () => {
+  let clock = 1_700_000_000_000;
+  const events: AuthEvent[] = [];
+  const backend = createMemorySessionBackend<{ theme: string; mfaVerified?: boolean }>({ maxEntries: 64 });
+  const store = createServerSessionStore<{ theme: string; mfaVerified?: boolean }>({
+    backend,
+    cookieName: 'vwf_sid',
+    idleTimeoutSec: 30,
+    absoluteTtlSec: 90,
+    sliding: true,
+    crossOriginPreview: true,
+    now: () => clock,
+    onAuthEvent: (ev) => {
+      events.push(ev);
+    },
+  });
+
+  // 1. Create session: raw vses_* token is NOT stored in backend (SHA-256 digest only)
+  const s1 = await store.create({
+    subjectId: 'usr_101',
+    roles: ['member'],
+    scopes: ['projects:read'],
+    data: { theme: 'dark' },
+  });
+  assert.ok(s1.sessionId.startsWith('vses_'));
+  assert.equal(await backend.getByHash(s1.sessionId), null);
+  assert.equal((s1.record as unknown as { tokenHash?: string }).tokenHash, undefined);
+  assert.equal(events.at(-1)?.type, 'session:created');
+
+  // 2. Sliding idle expiration advances, capped strictly at absoluteTtlSec (90s)
+  clock += 20_000; // +20s -> still active, idle advances to +50s
+  const touched = await store.get(s1.sessionId);
+  assert.ok(touched);
+  assert.equal(touched.expiresAtMs, 1_700_000_050_000);
+
+  clock += 25_000; // +45s total -> within +50s idle, idle advances to +75s
+  const touched2 = await store.get(s1.sessionId);
+  assert.ok(touched2);
+  assert.equal(touched2.expiresAtMs, 1_700_000_075_000);
+
+  clock += 25_000; // +70s total -> within +75s idle, idle capped at +90s absolute deadline
+  const capped = await store.get(s1.sessionId);
+  assert.ok(capped);
+  assert.equal(capped.expiresAtMs, capped.absoluteExpiresAtMs);
+
+  // 3. Rotation prevents session fixation & invalidates previous token
+  const rotated = await store.rotate(s1.sessionId, {
+    roles: ['admin'],
+    data: { theme: 'dark', mfaVerified: true },
+  });
+  assert.ok(rotated);
+  assert.notEqual(rotated.sessionId, s1.sessionId);
+  assert.equal(await store.get(s1.sessionId), null);
+  assert.equal(rotated.record.data.mfaVerified, true);
+  assert.deepEqual(rotated.record.roles, ['admin']);
+  assert.equal(events.at(-1)?.type, 'session:rotated');
+
+  // 4. Multi-device listing and "sign out other devices" revocation
+  const s2 = await store.create({ subjectId: 'usr_101', roles: ['member'], data: { theme: 'light' } });
+  const activeSessions = await store.listSubjectSessions('usr_101');
+  assert.equal(activeSessions.length, 2);
+
+  const revokedOthers = await store.revokeSubjectSessions('usr_101', {
+    exceptPublicId: rotated.record.publicId,
+  });
+  assert.equal(revokedOthers, 1);
+  assert.equal(await store.get(s2.sessionId), null);
+  assert.ok(await store.get(rotated.sessionId));
+
+  // 5. sessionMiddleware integrates with Cookie + Bearer and cross-origin attributes
+  const pipeline = createPipeline()
+    .use(sessionMiddleware(store, { requireAuth: true }))
+    .use('profile', async (ctx) => {
+      ctx.res.status = 200;
+      ctx.res.body = { user: ctx.state.user, session: ctx.state.session };
+    });
+
+  const unauthRes = await pipeline.handle({
+    method: 'GET',
+    path: '/me',
+    headers: {},
+  });
+  assert.equal(unauthRes.response.status, 401);
+
+  const cookieRes = await pipeline.handle({
+    method: 'GET',
+    path: '/me',
+    headers: { Cookie: `vwf_sid=${encodeURIComponent(rotated.sessionId)}` },
+  });
+  assert.equal(cookieRes.response.status, 200);
+  assert.equal((cookieRes.response.body as { user: { id: string } }).user.id, 'usr_101');
+  assert.ok(cookieRes.response.headers['set-cookie'].includes('HttpOnly'));
+  assert.ok(cookieRes.response.headers['set-cookie'].includes('SameSite=None'));
+  assert.ok(cookieRes.response.headers['set-cookie'].includes('Partitioned'));
+
+  const bearerRes = await pipeline.handle({
+    method: 'GET',
+    path: '/me',
+    headers: { authorization: `Bearer ${rotated.sessionId}` },
+  });
+  assert.equal(bearerRes.response.status, 200);
+  assert.equal((bearerRes.response.body as { user: { id: string } }).user.id, 'usr_101');
+
+  // 6. Expiry after absolute TTL emits session:expired
+  clock += 25_000; // +95s -> past +90s absolute deadline
+  assert.equal(await store.get(rotated.sessionId), null);
+  assert.equal(events.at(-1)?.type, 'session:expired');
+});
+
+test('@valdevra/server Phase 29: OAuth2 / OIDC PKCE adapters, RS256 JWKS verification & replay guards', async () => {
+  function b64u(bytes: Uint8Array): string {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  // Generate real RS256 keypair for deterministic offline OIDC id_token signing + JWKS verification
+  const kp = await globalThis.crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify']
+  );
+  const pubJwk = (await globalThis.crypto.subtle.exportKey('jwk', kp.publicKey)) as Record<string, unknown>;
+  const jwks = {
+    keys: [
+      {
+        ...(pubJwk as { kty: string; n?: string; e?: string }),
+        kid: 'key-2026-01',
+        alg: 'RS256',
+        use: 'sig',
+      },
+    ],
+  };
+
+  async function signRs256Jwt(claims: Record<string, unknown>, headerOverrides?: Record<string, unknown>): Promise<string> {
+    const header = { alg: 'RS256', typ: 'JWT', kid: 'key-2026-01', ...(headerOverrides ?? {}) };
+    const signingInput = `${b64u(new TextEncoder().encode(JSON.stringify(header)))}.${b64u(
+      new TextEncoder().encode(JSON.stringify(claims))
+    )}`;
+    const sig = await globalThis.crypto.subtle.sign(
+      'RSASSA-PKCS1-v1_5',
+      kp.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    return `${signingInput}.${b64u(new Uint8Array(sig))}`;
+  }
+
+  // Reject unsafe non-HTTPS provider URLs
+  assert.throws(
+    () =>
+      createOAuth2Client(
+        createGenericOAuthConfig({
+          provider: 'bad',
+          clientId: 'c1',
+          redirectUri: 'https://app.test/cb',
+          authorizationEndpoint: 'http://insecure.example.com/auth',
+          tokenEndpoint: 'https://secure.example.com/token',
+        })
+      ),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_PROVIDER_URL'
+  );
+
+  // Reject alg: 'none' downgrade attacks in verifyJwtWithJwks
+  const algNoneToken = `${b64u(new TextEncoder().encode(JSON.stringify({ alg: 'none', typ: 'JWT' })))}.${b64u(
+    new TextEncoder().encode(JSON.stringify({ sub: 'attacker' }))
+  )}.`;
+  const algNoneResult = await verifyJwtWithJwks(algNoneToken, { jwks });
+  assert.equal(algNoneResult.valid, false);
+
+  // OIDC Discovery + Google OIDC PKCE + RS256 JWKS verification + UserInfo + Refresh + Revoke
+  let clock = 1_700_000_000_000;
+  let capturedNonce = '';
+  let capturedCodeVerifier = '';
+  const authEvents: AuthEvent[] = [];
+
+  const mockFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (urlStr.endsWith('/.well-known/openid-configuration')) {
+      return new Response(
+        JSON.stringify({
+          issuer: 'https://accounts.google.com',
+          authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+          token_endpoint: 'https://oauth2.googleapis.com/token',
+          userinfo_endpoint: 'https://openidconnect.googleapis.com/v1/userinfo',
+          jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs',
+          revocation_endpoint: 'https://oauth2.googleapis.com/revoke',
+          scopes_supported: ['openid', 'email', 'profile'],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (urlStr === 'https://www.googleapis.com/oauth2/v3/certs') {
+      return new Response(JSON.stringify(jwks), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    if (urlStr === 'https://oauth2.googleapis.com/token') {
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('grant_type') === 'authorization_code') {
+        capturedCodeVerifier = form.get('code_verifier') ?? '';
+        const idToken = await signRs256Jwt({
+          iss: 'https://accounts.google.com',
+          sub: 'google-sub-999',
+          aud: 'google-client-id',
+          exp: Math.floor(clock / 1000) + 3600,
+          iat: Math.floor(clock / 1000),
+          nonce: capturedNonce,
+          email: 'ada@valdevra.dev',
+          email_verified: true,
+        });
+        return new Response(
+          JSON.stringify({
+            access_token: 'ya29.mock-access',
+            refresh_token: '1//mock-refresh',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            id_token: idToken,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (form.get('grant_type') === 'refresh_token') {
+        return new Response(
+          JSON.stringify({
+            access_token: 'ya29.refreshed-access',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+    }
+
+    if (urlStr === 'https://openidconnect.googleapis.com/v1/userinfo') {
+      return new Response(
+        JSON.stringify({
+          sub: 'google-sub-999',
+          email: 'ada@valdevra.dev',
+          email_verified: true,
+          name: 'Ada Lovelace',
+          picture: 'https://cdn.valdevra.dev/ada.png',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (urlStr === 'https://oauth2.googleapis.com/revoke') {
+      return new Response('', { status: 200 });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const discovery = await fetchOidcDiscovery('https://accounts.google.com', { fetchFn: mockFetch });
+  assert.equal(discovery.issuer, 'https://accounts.google.com');
+
+  const googleCfg = createGoogleOidcConfig({
+    clientId: 'google-client-id',
+    clientSecret: 'google-client-secret',
+    redirectUri: 'https://app.valdevra.dev/auth/google/callback',
+  });
+  const oidcClient = createOidcClient(googleCfg, {
+    fetchFn: mockFetch,
+    now: () => clock,
+    onAuthEvent: (ev) => {
+      authEvents.push(ev);
+    },
+  });
+
+  const authz = await oidcClient.createAuthorizationUrl({
+    loginHint: 'ada@valdevra.dev',
+    metadata: { returnTo: '/studio' },
+  });
+  const authUrl = new URL(authz.url);
+  assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(authUrl.searchParams.get('code_challenge'));
+  assert.ok(authz.codeVerifier);
+  assert.ok(authz.nonce);
+  capturedNonce = authz.nonce;
+
+  // Verify PKCE S256 challenge matches verifier
+  const expectedChallengeBuf = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(authz.codeVerifier)
+  );
+  assert.equal(authUrl.searchParams.get('code_challenge'), b64u(new Uint8Array(expectedChallengeBuf)));
+
+  const callbackResult = await oidcClient.handleCallback(
+    `https://app.valdevra.dev/auth/google/callback?code=auth_code_1&state=${encodeURIComponent(authz.state)}`
+  );
+  assert.equal(capturedCodeVerifier, authz.codeVerifier);
+  assert.equal(callbackResult.profile.provider, 'google');
+  assert.equal(callbackResult.profile.providerAccountId, 'google-sub-999');
+  assert.equal(callbackResult.profile.email, 'ada@valdevra.dev');
+  assert.equal(callbackResult.profile.emailVerified, true);
+  assert.equal(callbackResult.profile.name, 'Ada Lovelace');
+  assert.deepEqual(callbackResult.metadata, { returnTo: '/studio' });
+
+  // Single-use state replay must fail closed
+  await assert.rejects(
+    () =>
+      oidcClient.handleCallback(
+        `https://app.valdevra.dev/auth/google/callback?code=auth_code_1&state=${encodeURIComponent(authz.state)}`
+      ),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_STATE'
+  );
+
+  // Wrong nonce in stateless overrideContext mode must fail with NONCE_MISMATCH
+  const authz2 = await oidcClient.createAuthorizationUrl();
+  capturedNonce = authz2.nonce!;
+  await assert.rejects(
+    () =>
+      oidcClient.handleCallback(
+        { code: 'auth_code_2', state: authz2.state },
+        {
+          expectedState: authz2.state,
+          codeVerifier: authz2.codeVerifier,
+          expectedNonce: 'tampered-nonce',
+        }
+      ),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'NONCE_MISMATCH'
+  );
+
+  // Refresh & revoke token
+  const refreshed = await oidcClient.refreshAccessToken(callbackResult.tokens.refreshToken!);
+  assert.equal(refreshed.accessToken, 'ya29.refreshed-access');
+  assert.equal(await oidcClient.revokeToken(refreshed.accessToken, 'access_token'), true);
+  assert.ok(authEvents.some((e) => e.type === 'oauth:callback_success'));
+  assert.ok(authEvents.some((e) => e.type === 'oauth:callback_failed'));
+  assert.ok(authEvents.some((e) => e.type === 'oauth:token_refreshed'));
+
+  // GitHub OAuth2 preset (non-OIDC + URL-encoded or JSON token payload)
+  const githubClient = createOAuth2Client(
+    createGitHubOAuthConfig({
+      clientId: 'gh-client',
+      clientSecret: 'gh-secret',
+      redirectUri: 'https://app.valdevra.dev/auth/github/callback',
+    }),
+    {
+      fetchFn: async (input) => {
+        const u = String(input);
+        if (u === 'https://github.com/login/oauth/access_token') {
+          return new Response(JSON.stringify({ access_token: 'gho_123', token_type: 'bearer' }), {
+            status: 200,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 42,
+            login: 'octocat',
+            email: 'octo@github.com',
+            avatar_url: 'https://avatars.githubusercontent.com/u/42',
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  const ghAuth = await githubClient.createAuthorizationUrl();
+  const ghRes = await githubClient.handleCallback({ code: 'gh_code', state: ghAuth.state });
+  assert.equal(ghRes.profile.provider, 'github');
+  assert.equal(ghRes.profile.providerAccountId, '42');
+  assert.equal(ghRes.profile.name, 'octocat');
+});
+
+test('@valdevra/server Phase 30: createTestHttpClient endpoint, cookie jar & pipeline integration harness', async () => {
+  const sessions = createServerSessionStore<{ tier: string }>({
+    cookieName: 'vwf_test_sid',
+    idleTimeoutSec: 600,
+    absoluteTtlSec: 3600,
+  });
+
+  const echoEndpoint = defineEndpoint({
+    id: 'testEcho',
+    method: 'GET',
+    path: '/api/echo',
+    summary: 'Echo query and header',
+    querySchema: v.object({ tag: v.string().min(2) }),
+    handler: ({ query }) => ({ ok: true, tag: query.tag }),
+  });
+
+  // 1. Direct Fetch handler target + cookie jar & logout deletion
+  const authApiHandler = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    const cookies = parseCookies(req.headers.get('cookie'));
+    const sid = cookies.vwf_test_sid;
+
+    if (req.method === 'POST' && url.pathname === '/auth/login') {
+      const body = (await req.json()) as { user: string };
+      const issued = await sessions.create({ subjectId: body.user, data: { tier: 'pro' } });
+      return new Response(JSON.stringify({ signedIn: body.user }), {
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          'set-cookie': sessions.buildSetCookieHeader(issued.sessionId),
+          'x-auth-flow': 'issued',
+        },
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/auth/me') {
+      const record = sid ? await sessions.get(sid) : null;
+      if (!record) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ subjectId: record.subjectId, data: record.data }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/auth/logout') {
+      if (sid) await sessions.revoke(sid);
+      return new Response(JSON.stringify({ loggedOut: true }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'set-cookie': sessions.buildClearCookieHeader(),
+        },
+      });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  const client = createTestHttpClient(authApiHandler);
+  const unauthRes = await client.get('/auth/me');
+  unauthRes.expectStatus(401);
+
+  const loginRes = await client.post('/auth/login', { json: { user: 'usr_tester' } });
+  loginRes
+    .expectStatus(201)
+    .expectHeader('x-auth-flow', 'issued')
+    .expectCookie('vwf_test_sid');
+  await loginRes.expectJson({ signedIn: 'usr_tester' });
+  assert.ok(client.getCookies().vwf_test_sid);
+
+  const meRes = await client.get('/auth/me');
+  meRes.expectStatus(200);
+  await meRes.expectJson((data: { subjectId: string; data: { tier: string } }) => {
+    assert.equal(data.subjectId, 'usr_tester');
+    assert.equal(data.data.tier, 'pro');
+  });
+
+  const logoutRes = await client.post('/auth/logout');
+  logoutRes.expectStatus(200);
+  assert.equal(client.getCookies().vwf_test_sid, undefined);
+  (await client.get('/auth/me')).expectStatus(401);
+
+  // 2. FetchHandlerOptions target
+  const epClient = createAdapterTestHttpClient({ endpoints: [echoEndpoint] });
+  const echoRes = await epClient.get('/api/echo', { query: { tag: 'v1.0' } });
+  echoRes.expectStatus(200);
+  await echoRes.expectJson({ ok: true, tag: 'v1.0' });
+
+  // 3. MiddlewarePipeline target
+  const pipe = createPipeline().use(validateBody(v.object({ name: v.string().trim().min(2) })));
+  const pipeClient = createTestHttpClient({
+    pipeline: pipe,
+    finalHandler: (ctx) => {
+      ctx.res.status = 201;
+      ctx.res.body = { created: ctx.state.validatedBody };
+    },
+  });
+  const pipeOk = await pipeClient.post('/items', {
+    json: { name: '  Widget  ' },
+    bearerToken: 'tok_demo',
+  });
+  pipeOk.expectStatus(201);
+  await pipeOk.expectJson({ created: { name: 'Widget' } });
+
+  const pipeBad = await pipeClient.post('/items', { json: { name: 'x' } });
+  pipeBad.expectStatus(400);
+  await pipeBad.expectText('Validation failed');
+});
+
+
+

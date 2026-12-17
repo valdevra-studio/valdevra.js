@@ -72,6 +72,8 @@ async function main() {
         'i18n',
         'seo',
         'security',
+        'testing',
+        'config',
       ]) {
         assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/core tarball missing dist/${sub}.js`);
         assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/core tarball missing dist/${sub}.d.ts`);
@@ -190,11 +192,13 @@ import { scopeCss as subScopeCss } from '@valdevra/core/styles';
 import { createI18n as subCreateI18n } from '@valdevra/core/i18n';
 import { auditSeoMetadata as subAuditSeo } from '@valdevra/core/seo';
 import { auditSecurityConfig as subAuditSec } from '@valdevra/core/security';
+import { createTestSuite as subCreateTestSuite, expect as subExpect, createSpy as subCreateSpy, createFakeClock as subCreateFakeClock, createSnapshotStore as subCreateSnapshotStore, renderTestView as subRenderTestView } from '@valdevra/core/testing';
+import { defineConfigSchema as subDefineConfigSchema, parseDotEnv as subParseDotEnv, loadEnvHierarchy as subLoadEnvHierarchy, pickClientEnv as subPickClientEnv } from '@valdevra/core/config';
 import { createTagCache as subCreateTagCache } from '@valdevra/core/store';
 import { createTracer as subCreateTracer } from '@valdevra/core/telemetry';
 import { createAuditLog as subCreateAuditLog } from '@valdevra/core/governance';
 import { defineConfig as subDefineConfig } from '@valdevra/core/runtime';
-import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner } from '@valdevra/server';
+import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner, createTestHttpClient } from '@valdevra/server';
 import { createMemoryArtifactBackend } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
 import { createAgentTool, createApprovalManager, createApprovalTool, createToolExecutor } from '@valdevra/ai-core/tools';
@@ -450,6 +454,45 @@ if (cliCacheCheck.totalFiles !== 0) {
   throw new Error('inspectValdevraCache pack smoke failed');
 }
 
+const testPackSuite = subCreateTestSuite('Pack Testing Smoke');
+const packSnapStore = subCreateSnapshotStore();
+testPackSuite.it('verifies spies, fake clock, snapshots, and Native View testing', () => {
+  const clock = subCreateFakeClock(1000);
+  const fn = subCreateSpy((n: number) => n * 2);
+  subExpect(fn(4)).toBe(8);
+  subExpect(fn).toHaveBeenCalledWith(4);
+  clock.tick(250);
+  subExpect(clock.now()).toBe(1250);
+  subExpect({ ok: true, at: 1250 }).toMatchSnapshot('pack-snap', packSnapStore);
+  const viewRes = subRenderTestView(subH(SmokeIsland, { label: 'ViewTest' }));
+  subExpect(viewRes.text()).toContain('ViewTest');
+  viewRes.unmount();
+});
+const testPackRep = await testPackSuite.run({ snapshotStore: packSnapStore });
+if (testPackRep.passed !== 1 || testPackRep.failed !== 0) {
+  throw new Error('@valdevra/core/testing pack smoke failed');
+}
+const httpPackClient = createTestHttpClient(handler);
+const httpPackRes = await httpPackClient.post('/api/hello', { json: { name: 'Tester' } });
+httpPackRes.expectStatus(201);
+await httpPackRes.expectJson({ ok: true, name: 'Tester' });
+
+const packEnvParsed = subParseDotEnv('PORT=4100\\nVALDEVRA_PUBLIC_SITE=https://valdevra.dev\\nAPI_SECRET=topsecret');
+const packEnvLoaded = subLoadEnvHierarchy({ '.env': 'BASE=hello\\nURL=\${BASE}/v1' }, { mode: 'production' });
+const packClientEnv = subPickClientEnv(packEnvParsed, { stripPrefix: true });
+const packCfgDef = subDefineConfigSchema(subV.object({ port: subV.number().int(), public: subV.object({ site: subV.string() }), secretKey: subV.string() }), {
+  port: 3000,
+  public: { site: 'http://localhost' },
+  secretKey: 'dev-secret',
+});
+const packCfgStore = packCfgDef.createStore({
+  envBindings: { port: { env: 'PORT', parser: 'integer' } },
+  envSource: packEnvParsed,
+});
+if (packEnvLoaded.env.URL !== 'hello/v1' || packClientEnv.SITE !== 'https://valdevra.dev' || packCfgStore.get().port !== 4100 || packCfgStore.toSafeJson().secretKey !== '[REDACTED]') {
+  throw new Error('@valdevra/core/config pack smoke failed');
+}
+
 await app.stop();
 console.log('PACK_SMOKE_OK');
 `,
@@ -594,6 +637,8 @@ console.log('REACT_PACK_SMOKE_OK');
     'i18n',
     'seo',
     'security',
+    'testing',
+    'config',
   ]) {
     const subOut = await esbuild.build({
       entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'core', 'dist', `${sub}.js`)],
@@ -732,7 +777,7 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const viewSub = r('@valdevra/core/view'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const viewSub = r('@valdevra/core/view'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );

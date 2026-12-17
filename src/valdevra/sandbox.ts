@@ -763,6 +763,18 @@ export async function executeValdevraSnippet(code: string): Promise<SandboxExecu
       'generateCspNonce',
       'reactive',
       'watch',
+      'createSpy',
+      'spyOn',
+      'createFakeClock',
+      'createSnapshotStore',
+      'createTestFixture',
+      'renderTestView',
+      'createTestHttpClient',
+      'parseDotEnv',
+      'loadEnvHierarchy',
+      'pickClientEnv',
+      'defineConfigSchema',
+      'createConfigStore',
       'console',
       body
     );
@@ -845,6 +857,18 @@ export async function executeValdevraSnippet(code: string): Promise<SandboxExecu
       valdevraCore.generateCspNonce,
       valdevraCore.reactive,
       valdevraCore.watch,
+      valdevraCore.createSpy,
+      valdevraCore.spyOn,
+      valdevraCore.createFakeClock,
+      valdevraCore.createSnapshotStore,
+      valdevraCore.createTestFixture,
+      valdevraCore.renderTestView,
+      valdevraCore.createTestHttpClient,
+      valdevraCore.parseDotEnv,
+      valdevraCore.loadEnvHierarchy,
+      valdevraCore.pickClientEnv,
+      valdevraCore.defineConfigSchema,
+      valdevraCore.createConfigStore,
       customConsole
     );
 
