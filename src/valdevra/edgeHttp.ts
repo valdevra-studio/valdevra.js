@@ -14,6 +14,11 @@ import { adaptSchema } from './adapters.ts';
 import { ValdevraHttpError } from './telemetry.ts';
 import { ValdevraValidationError } from './validator.ts';
 import { validateUploadFile, type UploadValidationResult } from './security.ts';
+import {
+  estimateCacheEntryBytes,
+  type CacheInspectEntry,
+  type CacheInspectReport,
+} from './store.ts';
 
 export interface CookieSerializeOptions {
   domain?: string;
@@ -296,109 +301,662 @@ export interface ResponseCacheOptions {
   ttlMs?: number;
   staleWhileRevalidateMs?: number;
   maxEntries?: number;
+  maxMemoryBytes?: number;
+  varyHeaders?: string[];
+  tags?: string[] | ((req: ValdevraRequest) => string[]);
+  ignoreQuery?: boolean;
+  allowCookies?: boolean;
+  allowAuthorization?: boolean;
+  respectCacheControl?: boolean;
+  cacheControl?: string;
   keyFn?: (req: ValdevraRequest) => string;
+  now?: () => number;
+}
+
+export interface ResponseCacheStats {
+  entries: number;
+  maxEntries: number;
+  memoryBytes: number;
+  maxMemoryBytes: number | null;
+  hits: number;
+  staleHits: number;
+  misses: number;
+  bypasses: number;
+  evictions: number;
+  tagInvalidations: number;
+  revalidations: number;
+  revalidationErrors: number;
+  inflightRevalidations: number;
+}
+
+export interface ResponseCacheMiddleware extends NamedMiddleware {
+  invalidate(key: string): boolean;
+  invalidatePrefix(prefix: string): number;
+  invalidateTag(tag: string): number;
+  pruneExpired(nowMs?: number): number;
+  clear(): void;
+  waitForRevalidations(): Promise<void>;
+  getStats(): ResponseCacheStats;
+  inspect(limit?: number): CacheInspectReport;
 }
 
 interface CachedHttpEntry {
+  cacheKey: string;
+  baseKey: string;
+  varyHeaders: string[];
+  varyFingerprint: string;
   status: number;
   headers: Record<string, string>;
   body: unknown;
   etag: string;
+  tags: string[];
+  approxBytes: number;
   storedAt: number;
 }
 
-export function responseCache(options: ResponseCacheOptions = {}): NamedMiddleware {
-  const ttlMs = options.ttlMs ?? 15_000;
-  const swrMs = options.staleWhileRevalidateMs ?? 0;
-  const maxEntries = options.maxEntries ?? 100;
-  const store = new Map<string, CachedHttpEntry>();
+function parseCacheControlDirectives(header: string | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!header) return out;
+  for (const part of header.toLowerCase().split(',')) {
+    const token = part.trim();
+    if (token) out.add(token);
+  }
+  return out;
+}
 
-  const defaultKeyFn = (req: ValdevraRequest) => `${req.method}:${req.path}`;
+function normalizeRequestHeaders(headers: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  for (const [k, v] of Object.entries(headers)) {
+    if (v !== undefined) out[k.toLowerCase()] = String(v);
+  }
+  return out;
+}
+
+function computeVaryFingerprint(
+  reqHeaders: Record<string, string>,
+  varyHeaders: readonly string[]
+): string {
+  if (varyHeaders.length === 0) return '';
+  const sorted = Array.from(new Set(varyHeaders.map((h) => h.trim().toLowerCase()).filter(Boolean))).sort();
+  return sorted.map((h) => `${h}=${reqHeaders[h] ?? ''}`).join('&');
+}
+
+function isResponseCacheable(
+  status: number,
+  headers: Record<string, string>,
+  respectCacheControl: boolean
+): boolean {
+  if (status < 200 || status >= 300 || status === 206) return false;
+  if (headers['set-cookie']) return false;
+  const varyRaw = (headers['vary'] ?? '').trim();
+  if (varyRaw === '*') return false;
+  if (respectCacheControl) {
+    const cc = parseCacheControlDirectives(headers['cache-control']);
+    if (cc.has('no-store') || cc.has('private') || cc.has('no-cache') || cc.has('max-age=0')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function responseCache(options: ResponseCacheOptions = {}): ResponseCacheMiddleware {
+  const ttlMs = options.ttlMs ?? 15_000;
+  const swrMs = Math.max(0, options.staleWhileRevalidateMs ?? 0);
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 100));
+  const maxMemoryBytes =
+    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
+      ? Math.floor(options.maxMemoryBytes)
+      : null;
+  const configuredVary = (options.varyHeaders ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
+  const respectCacheControl = options.respectCacheControl ?? true;
+  const getNow = options.now ?? (() => Date.now());
+
+  const store = new Map<string, CachedHttpEntry>();
+  const baseVariants = new Map<string, Set<string>>();
+  const tagIndex = new Map<string, Set<string>>();
+  const inflight = new Map<string, Promise<void>>();
+  const pendingRevalidations = new Set<Promise<void>>();
+  const keyEpochs = new Map<string, number>();
+
+  let totalBytes = 0;
+  let hits = 0;
+  let staleHits = 0;
+  let misses = 0;
+  let bypasses = 0;
+  let evictions = 0;
+  let tagInvalidations = 0;
+  let revalidations = 0;
+  let revalidationErrors = 0;
+
+  const defaultKeyFn = (req: ValdevraRequest) => {
+    const normalizedMethod = req.method === 'HEAD' ? 'GET' : req.method;
+    const rawPath = req.path;
+    const qIdx = rawPath.indexOf('?');
+    const basePath = qIdx >= 0 ? rawPath.slice(0, qIdx) : rawPath;
+    if (options.ignoreQuery) {
+      return `${normalizedMethod}:${basePath}`;
+    }
+    const mergedQuery: Record<string, string> = {};
+    if (qIdx >= 0) {
+      const sp = new URLSearchParams(rawPath.slice(qIdx + 1));
+      for (const [k, v] of sp.entries()) mergedQuery[k] = v;
+    }
+    const reqQuery = req.query ?? {};
+    for (const [k, v] of Object.entries(reqQuery)) {
+      if (v !== undefined) mergedQuery[k] = String(v);
+    }
+    const queryKeys = Object.keys(mergedQuery).sort();
+    if (queryKeys.length === 0) {
+      return `${normalizedMethod}:${basePath}`;
+    }
+    const qs = queryKeys
+      .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(mergedQuery[k] ?? '')}`)
+      .join('&');
+    return `${normalizedMethod}:${basePath}?${qs}`;
+  };
+
+  function removeEntry(cacheKey: string): boolean {
+    const existing = store.get(cacheKey);
+    if (!existing) return false;
+    totalBytes = Math.max(0, totalBytes - existing.approxBytes);
+    store.delete(cacheKey);
+
+    const variantBucket = baseVariants.get(existing.baseKey);
+    if (variantBucket) {
+      variantBucket.delete(cacheKey);
+      if (variantBucket.size === 0) baseVariants.delete(existing.baseKey);
+    }
+
+    for (const tag of existing.tags) {
+      const bucket = tagIndex.get(tag);
+      if (!bucket) continue;
+      bucket.delete(cacheKey);
+      if (bucket.size === 0) tagIndex.delete(tag);
+    }
+    keyEpochs.set(cacheKey, (keyEpochs.get(cacheKey) ?? 0) + 1);
+    return true;
+  }
+
+  function pruneExpired(nowMs = getNow()): number {
+    let removed = 0;
+    for (const [k, entry] of Array.from(store.entries())) {
+      const ageMs = nowMs - entry.storedAt;
+      if (ageMs > ttlMs + swrMs) {
+        if (removeEntry(k)) removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  function findMatchingEntry(
+    baseKey: string,
+    reqHeaders: Record<string, string>
+  ): CachedHttpEntry | undefined {
+    const candidates = baseVariants.get(baseKey);
+    if (!candidates || candidates.size === 0) return undefined;
+    for (const candidateKey of candidates) {
+      const entry = store.get(candidateKey);
+      if (!entry) continue;
+      const incomingFingerprint = computeVaryFingerprint(reqHeaders, entry.varyHeaders);
+      if (incomingFingerprint === entry.varyFingerprint) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  function storeResponse(
+    baseKey: string,
+    req: ValdevraRequest,
+    reqHeaders: Record<string, string>,
+    status: number,
+    resHeaders: Record<string, string>,
+    body: unknown,
+    nowMs: number
+  ): { etag: string; stored: boolean } {
+    const normalizedResHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(resHeaders)) {
+      if (v !== undefined) normalizedResHeaders[k.toLowerCase()] = String(v);
+    }
+    const responseVary = (normalizedResHeaders['vary'] ?? '')
+      .split(',')
+      .map((v) => v.trim().toLowerCase())
+      .filter((v) => Boolean(v) && v !== '*');
+    const varyHeaders = Array.from(new Set([...configuredVary, ...responseVary])).sort();
+    const varyFingerprint = computeVaryFingerprint(reqHeaders, varyHeaders);
+    const fullCacheKey = varyFingerprint ? `${baseKey}::vary[${varyFingerprint}]` : baseKey;
+
+    const etag = normalizedResHeaders['etag'] || computeWeakEtag(body);
+    const resolvedTags =
+      typeof options.tags === 'function'
+        ? options.tags(req)
+        : Array.isArray(options.tags)
+        ? options.tags
+        : [];
+    const tags = Array.from(new Set(resolvedTags.map((t) => t.trim()).filter(Boolean)));
+
+    const cachedHeaders: Record<string, string> = {
+      ...normalizedResHeaders,
+      etag,
+      'cache-control': options.cacheControl ?? `public, max-age=${Math.max(0, Math.floor(ttlMs / 1000))}`,
+    };
+    if (varyHeaders.length > 0 && !cachedHeaders['vary']) {
+      cachedHeaders['vary'] = varyHeaders.join(', ');
+    }
+
+    const approxBytes = fullCacheKey.length * 2 + estimateCacheEntryBytes(body) + 128;
+    if (maxMemoryBytes !== null && approxBytes > maxMemoryBytes) {
+      removeEntry(fullCacheKey);
+      evictions += 1;
+      return { etag, stored: false };
+    }
+
+    if (store.has(fullCacheKey)) {
+      removeEntry(fullCacheKey);
+    }
+
+    if (store.size >= maxEntries || (maxMemoryBytes !== null && totalBytes + approxBytes > maxMemoryBytes)) {
+      pruneExpired(nowMs);
+    }
+
+    while (
+      store.size >= maxEntries ||
+      (maxMemoryBytes !== null && store.size > 0 && totalBytes + approxBytes > maxMemoryBytes)
+    ) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey === undefined) break;
+      removeEntry(oldestKey);
+      evictions += 1;
+    }
+
+    const entry: CachedHttpEntry = {
+      cacheKey: fullCacheKey,
+      baseKey,
+      varyHeaders,
+      varyFingerprint,
+      status,
+      headers: cachedHeaders,
+      body,
+      etag,
+      tags,
+      approxBytes,
+      storedAt: nowMs,
+    };
+
+    store.set(fullCacheKey, entry);
+    totalBytes += approxBytes;
+
+    let vBucket = baseVariants.get(baseKey);
+    if (!vBucket) {
+      vBucket = new Set();
+      baseVariants.set(baseKey, vBucket);
+    }
+    vBucket.add(fullCacheKey);
+
+    for (const tag of tags) {
+      let tBucket = tagIndex.get(tag);
+      if (!tBucket) {
+        tBucket = new Set();
+        tagIndex.set(tag, tBucket);
+      }
+      tBucket.add(fullCacheKey);
+    }
+
+    return { etag, stored: true };
+  }
 
   return {
     name: 'responseCache',
     handler: async (ctx, next) => {
-      if (ctx.req.method !== 'GET') {
+      const method = ctx.req.method.toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') {
         ctx.res.headers['x-valdevra-cache'] = 'BYPASS';
         await next();
         return;
       }
 
-      const reqHeaders = ctx.req.headers ?? {};
-      if (reqHeaders['authorization'] || reqHeaders['cache-control']?.includes('no-store')) {
+      const reqHeaders = normalizeRequestHeaders(ctx.req.headers);
+      const reqCc = parseCacheControlDirectives(reqHeaders['cache-control']);
+      const hasAuth = !options.allowAuthorization && Boolean(reqHeaders['authorization']);
+      const hasCookie = !options.allowCookies && Boolean(reqHeaders['cookie']);
+      if (hasAuth || hasCookie || (respectCacheControl && reqCc.has('no-store'))) {
         ctx.res.headers['x-valdevra-cache'] = 'BYPASS';
         await next();
         return;
       }
 
-      const cacheKey = (options.keyFn ?? defaultKeyFn)(ctx.req);
-      const now = Date.now();
-      const existing = store.get(cacheKey);
+      const forceRevalidate =
+        respectCacheControl && (reqCc.has('no-cache') || reqCc.has('max-age=0'));
+      const baseKey = (options.keyFn ?? defaultKeyFn)(ctx.req);
+      const now = getNow();
+      const existing = forceRevalidate ? undefined : findMatchingEntry(baseKey, reqHeaders);
 
       if (existing) {
-        const ageMs = now - existing.storedAt;
+        const ageMs = Math.max(0, now - existing.storedAt);
+        const ageSec = Math.floor(ageMs / 1000);
+
         if (ageMs <= ttlMs) {
+          // LRU promote
+          store.delete(existing.cacheKey);
+          store.set(existing.cacheKey, existing);
+          hits += 1;
+
           ctx.res.status = existing.status;
           ctx.res.headers = {
             ...existing.headers,
             etag: existing.etag,
-            'cache-control': `public, max-age=${Math.max(0, Math.floor((ttlMs - ageMs) / 1000))}`,
+            age: String(ageSec),
+            'cache-control':
+              options.cacheControl ?? `public, max-age=${Math.max(0, Math.floor((ttlMs - ageMs) / 1000))}`,
             'x-valdevra-cache': 'HIT',
           };
-          if (reqHeaders['if-none-match'] === existing.etag) {
-            ctx.res.status = 304;
+          if (method === 'HEAD' || reqHeaders['if-none-match'] === existing.etag) {
+            if (reqHeaders['if-none-match'] === existing.etag) ctx.res.status = 304;
             ctx.res.body = null;
           } else {
             ctx.res.body = existing.body;
           }
           return;
         }
+
         if (swrMs > 0 && ageMs <= ttlMs + swrMs) {
-          ctx.res.status = existing.status;
-          ctx.res.headers = {
+          store.delete(existing.cacheKey);
+          store.set(existing.cacheKey, existing);
+          staleHits += 1;
+
+          const staleStatus = existing.status;
+          const staleHeaders: Record<string, string> = {
             ...existing.headers,
             etag: existing.etag,
+            age: String(ageSec),
             'x-valdevra-cache': 'STALE',
           };
-          ctx.res.body = existing.body;
+          const staleBody = existing.body;
+
+          // Capture a fresh downstream response in the background without racing caller ctx.res
+          const bgStartEpoch = keyEpochs.get(existing.cacheKey) ?? 0;
+          if (!inflight.has(existing.cacheKey)) {
+            let bgTask!: Promise<void>;
+            bgTask = Promise.resolve()
+              .then(() => Promise.resolve())
+              .then(async () => {
+                const savedRes = ctx.res;
+                const bgRes = { status: 200, headers: {} as Record<string, string>, body: null as unknown };
+                ctx.res = bgRes;
+                try {
+                  await next();
+                  const bgHeaders = normalizeRequestHeaders(bgRes.headers);
+                  if (
+                    (keyEpochs.get(existing.cacheKey) ?? 0) === bgStartEpoch &&
+                    isResponseCacheable(bgRes.status, bgHeaders, respectCacheControl)
+                  ) {
+                    storeResponse(baseKey, ctx.req, reqHeaders, bgRes.status, bgHeaders, bgRes.body, getNow());
+                  }
+                  revalidations += 1;
+                } catch {
+                  revalidationErrors += 1;
+                } finally {
+                  ctx.res = savedRes;
+                  if (inflight.get(existing.cacheKey) === bgTask) {
+                    inflight.delete(existing.cacheKey);
+                  }
+                }
+              });
+            inflight.set(existing.cacheKey, bgTask);
+            pendingRevalidations.add(bgTask);
+            void bgTask.finally(() => pendingRevalidations.delete(bgTask));
+          }
+
+          ctx.res.status = staleStatus;
+          ctx.res.headers = staleHeaders;
+          ctx.res.body = method === 'HEAD' ? null : staleBody;
           return;
         }
-        store.delete(cacheKey);
+
+        removeEntry(existing.cacheKey);
       }
 
+      misses += 1;
       await next();
 
-      if (
-        ctx.res.status >= 200 &&
-        ctx.res.status < 300 &&
-        !ctx.res.headers['set-cookie']
-      ) {
-        const etag = computeWeakEtag(ctx.res.body);
+      const resHeaders = normalizeRequestHeaders(ctx.res.headers);
+      if (isResponseCacheable(ctx.res.status, resHeaders, respectCacheControl)) {
+        const { etag } = storeResponse(baseKey, ctx.req, reqHeaders, ctx.res.status, resHeaders, ctx.res.body, getNow());
         ctx.res.headers['etag'] = etag;
-        ctx.res.headers['cache-control'] = `public, max-age=${Math.floor(ttlMs / 1000)}`;
+        ctx.res.headers['cache-control'] =
+          options.cacheControl ?? `public, max-age=${Math.max(0, Math.floor(ttlMs / 1000))}`;
         ctx.res.headers['x-valdevra-cache'] = 'MISS';
-
-        if (store.size >= maxEntries) {
-          const oldestKey = store.keys().next().value;
-          if (oldestKey) store.delete(oldestKey);
-        }
-        store.set(cacheKey, {
-          status: ctx.res.status,
-          headers: { ...ctx.res.headers },
-          body: ctx.res.body,
-          etag,
-          storedAt: now,
-        });
+        if (resHeaders['vary']) ctx.res.headers['vary'] = resHeaders['vary'];
 
         if (reqHeaders['if-none-match'] === etag) {
           ctx.res.status = 304;
           ctx.res.body = null;
+        } else if (method === 'HEAD') {
+          ctx.res.body = null;
         }
       } else {
+        bypasses += 1;
         ctx.res.headers['x-valdevra-cache'] = 'BYPASS';
       }
     },
+    invalidate(key: string): boolean {
+      let removed = false;
+      if (removeEntry(key)) removed = true;
+      const variants = baseVariants.get(key);
+      if (variants) {
+        for (const vk of Array.from(variants)) {
+          if (removeEntry(vk)) removed = true;
+        }
+      }
+      return removed;
+    },
+    invalidatePrefix(prefix: string): number {
+      let count = 0;
+      for (const entry of Array.from(store.values())) {
+        if (entry.baseKey.startsWith(prefix) || entry.cacheKey.startsWith(prefix)) {
+          if (removeEntry(entry.cacheKey)) count += 1;
+        }
+      }
+      return count;
+    },
+    invalidateTag(tag: string): number {
+      const bucket = tagIndex.get(tag);
+      if (!bucket) return 0;
+      const keys = Array.from(bucket);
+      let count = 0;
+      for (const k of keys) {
+        if (removeEntry(k)) count += 1;
+      }
+      tagInvalidations += count;
+      return count;
+    },
+    pruneExpired,
+    clear(): void {
+      for (const k of store.keys()) {
+        keyEpochs.set(k, (keyEpochs.get(k) ?? 0) + 1);
+      }
+      store.clear();
+      baseVariants.clear();
+      tagIndex.clear();
+      inflight.clear();
+      totalBytes = 0;
+    },
+    async waitForRevalidations(): Promise<void> {
+      while (pendingRevalidations.size > 0) {
+        await Promise.all([...pendingRevalidations]);
+      }
+    },
+    getStats(): ResponseCacheStats {
+      return {
+        entries: store.size,
+        maxEntries,
+        memoryBytes: totalBytes,
+        maxMemoryBytes,
+        hits,
+        staleHits,
+        misses,
+        bypasses,
+        evictions,
+        tagInvalidations,
+        revalidations,
+        revalidationErrors,
+        inflightRevalidations: inflight.size,
+      };
+    },
+    inspect(limit = 50): CacheInspectReport {
+      const now = getNow();
+      const entriesList: CacheInspectEntry[] = [];
+      for (const entry of store.values()) {
+        if (entriesList.length >= limit) break;
+        const ageMs = Math.max(0, now - entry.storedAt);
+        entriesList.push({
+          key: entry.cacheKey,
+          namespace: 'http',
+          tags: [...entry.tags],
+          approxBytes: entry.approxBytes,
+          ageMs,
+          expiresAt: new Date(entry.storedAt + ttlMs).toISOString(),
+          stale: ageMs > ttlMs,
+        });
+      }
+      const topTags = Array.from(tagIndex.entries())
+        .map(([tag, setBucket]) => ({ tag, count: setBucket.size }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 20);
+      return {
+        kind: 'response',
+        stats: this.getStats() as unknown as Record<string, unknown>,
+        namespaces: { http: store.size },
+        topTags,
+        entries: entriesList,
+      };
+    },
   };
+}
+
+export interface StaticAssetCachePolicyOptions {
+  immutableMaxAgeSec?: number;
+  mutableMaxAgeSec?: number;
+  sMaxAgeSec?: number;
+  staleWhileRevalidateSec?: number;
+  isImmutable?: boolean;
+  lastModified?: Date | string;
+}
+
+export interface StaticAssetCachePolicy {
+  immutable: boolean;
+  cacheControl: string;
+  vary: string;
+  etag: string;
+  lastModified?: string;
+}
+
+export function isImmutableAssetPath(assetPath: string): boolean {
+  const clean = assetPath.split('?')[0].toLowerCase();
+  const base = clean.slice(clean.lastIndexOf('/') + 1);
+  if (
+    base.endsWith('.html') ||
+    base === 'manifest.json' ||
+    base === 'asset-manifest.json' ||
+    base === 'sw.js' ||
+    base === 'service-worker.js' ||
+    base === 'robots.txt' ||
+    base === 'sitemap.xml'
+  ) {
+    return false;
+  }
+  return /[.-][0-9a-z_-]{6,32}\.(?:m?js|css|woff2?|ttf|otf|svg|png|jpe?g|webp|avif|wasm)$/i.test(
+    base
+  );
+}
+
+export function resolveStaticAssetCachePolicy(
+  assetPath: string,
+  contentOrEtagInput: string | Uint8Array,
+  options: StaticAssetCachePolicyOptions = {}
+): StaticAssetCachePolicy {
+  const immutable = options.isImmutable ?? isImmutableAssetPath(assetPath);
+  const immutableMaxAgeSec = Math.max(60, Math.floor(options.immutableMaxAgeSec ?? 31_536_000));
+  const mutableMaxAgeSec = Math.max(0, Math.floor(options.mutableMaxAgeSec ?? 0));
+
+  let cacheControl: string;
+  if (immutable) {
+    cacheControl = `public, max-age=${immutableMaxAgeSec}, immutable`;
+  } else {
+    const parts = [`public`, `max-age=${mutableMaxAgeSec}`];
+    if (mutableMaxAgeSec === 0) parts.push('must-revalidate');
+    if (options.sMaxAgeSec !== undefined && options.sMaxAgeSec > 0) {
+      parts.push(`s-maxage=${Math.floor(options.sMaxAgeSec)}`);
+    }
+    if (options.staleWhileRevalidateSec !== undefined && options.staleWhileRevalidateSec > 0) {
+      parts.push(`stale-while-revalidate=${Math.floor(options.staleWhileRevalidateSec)}`);
+    }
+    cacheControl = parts.join(', ');
+  }
+
+  let etag: string;
+  if (typeof contentOrEtagInput === 'string') {
+    etag = contentOrEtagInput.startsWith('W/"') || contentOrEtagInput.startsWith('"')
+      ? contentOrEtagInput
+      : computeWeakEtag(contentOrEtagInput);
+  } else {
+    let hash = 2166136261;
+    for (let i = 0; i < contentOrEtagInput.byteLength; i++) {
+      hash ^= contentOrEtagInput[i];
+      hash = Math.imul(hash, 16777619);
+    }
+    etag = `W/"${contentOrEtagInput.byteLength}-${(hash >>> 0).toString(16)}"`;
+  }
+
+  const lastModified =
+    options.lastModified instanceof Date
+      ? options.lastModified.toUTCString()
+      : options.lastModified;
+
+  return {
+    immutable,
+    cacheControl,
+    vary: 'Accept-Encoding',
+    etag,
+    ...(lastModified ? { lastModified } : {}),
+  };
+}
+
+export function createStaticAssetResponse(
+  request: Request,
+  assetPath: string,
+  body: string | Uint8Array,
+  options: StaticAssetCachePolicyOptions & { contentType?: string } = {}
+): Response {
+  const policy = resolveStaticAssetCachePolicy(assetPath, body, options);
+  const headers = new Headers();
+  headers.set('content-type', options.contentType ?? 'application/octet-stream');
+  headers.set('cache-control', policy.cacheControl);
+  headers.set('etag', policy.etag);
+  headers.set('vary', policy.vary);
+  headers.set('x-content-type-options', 'nosniff');
+  if (policy.lastModified) {
+    headers.set('last-modified', policy.lastModified);
+  }
+
+  const ifNoneMatch = request.headers.get('if-none-match');
+  if (ifNoneMatch && ifNoneMatch.split(',').some((t) => t.trim() === policy.etag || t.trim() === '*')) {
+    return new Response(null, { status: 304, headers });
+  }
+
+  if (request.method.toUpperCase() === 'HEAD') {
+    return new Response(null, { status: 200, headers });
+  }
+
+  const payload: BodyInit =
+    typeof body === 'string'
+      ? body
+      : body.buffer instanceof ArrayBuffer
+      ? (body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) as ArrayBuffer)
+      : new Uint8Array(body).buffer;
+
+  return new Response(payload, { status: 200, headers });
 }
 
 function matchPathPattern(

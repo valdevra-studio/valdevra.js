@@ -4,6 +4,8 @@ import {
   type StandardSchemaV1,
   type ZodLikeSchema,
 } from './adapters.ts';
+import { createTagCache, type TagCacheOptions, type TagCacheSetOptions } from './store.ts';
+import { renderViewToString, type ViewChild } from './view.ts';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -433,3 +435,121 @@ export function mountEndpoints(
 
   return mounted;
 }
+
+export interface RenderCacheOptions extends TagCacheOptions {
+  namespace?: string;
+}
+
+export interface CachedRenderArtifact {
+  html: string;
+  etag: string;
+  tags: string[];
+  renderedAt: number;
+  byteSize: number;
+}
+
+function weakHtmlEtag(html: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < html.length; i++) {
+    hash ^= html.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `W/"${html.length}-${(hash >>> 0).toString(16)}"`;
+}
+
+export function createRenderCache(options: RenderCacheOptions = {}) {
+  const defaultNamespace = options.namespace ?? 'render';
+  const cache = createTagCache(options);
+  const encoder = new TextEncoder();
+
+  async function getOrRenderHtml(
+    key: string,
+    renderFn: () => Promise<string> | string,
+    opts: TagCacheSetOptions = {}
+  ): Promise<{ artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
+    const namespace = opts.namespace ?? defaultNamespace;
+    const tags = Array.from(new Set((opts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+    const { value, source } = await cache.getOrSet<CachedRenderArtifact>(
+      key,
+      async () => {
+        const html = await renderFn();
+        return {
+          html,
+          etag: weakHtmlEtag(html),
+          tags,
+          renderedAt: (options.now ?? Date.now)(),
+          byteSize: encoder.encode(html).byteLength,
+        };
+      },
+      { ...opts, namespace, tags }
+    );
+    return { artifact: value, source };
+  }
+
+  async function getOrRenderView(
+    key: string,
+    viewFactory: () => Promise<ViewChild> | ViewChild,
+    opts: TagCacheSetOptions = {}
+  ): Promise<{ artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
+    return getOrRenderHtml(
+      key,
+      async () => {
+        const node = await viewFactory();
+        return renderViewToString(node).html;
+      },
+      opts
+    );
+  }
+
+  function toResponse(
+    request: Request,
+    result: { artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' },
+    optionsOut: { status?: number; cacheControl?: string; contentType?: string } = {}
+  ): Response {
+    const headers = new Headers();
+    headers.set('content-type', optionsOut.contentType ?? 'text/html; charset=utf-8');
+    headers.set('etag', result.artifact.etag);
+    headers.set(
+      'x-valdevra-cache',
+      result.source === 'hit'
+        ? 'HIT'
+        : result.source === 'swr'
+        ? 'STALE'
+        : 'MISS'
+    );
+    if (optionsOut.cacheControl) {
+      headers.set('cache-control', optionsOut.cacheControl);
+    }
+    if (result.artifact.tags.length > 0) {
+      headers.set('x-valdevra-tags', result.artifact.tags.join(','));
+    }
+
+    const ifNoneMatch = request.headers.get('if-none-match');
+    if (ifNoneMatch && ifNoneMatch === result.artifact.etag) {
+      return new Response(null, { status: 304, headers });
+    }
+    if (request.method.toUpperCase() === 'HEAD') {
+      return new Response(null, { status: optionsOut.status ?? 200, headers });
+    }
+    return new Response(result.artifact.html, { status: optionsOut.status ?? 200, headers });
+  }
+
+  return {
+    getOrRenderHtml,
+    getOrRenderView,
+    toResponse,
+    invalidateTag: (tag: string) => cache.invalidateTag(tag),
+    invalidateNamespace: (ns = defaultNamespace) => cache.invalidateNamespace(ns),
+    delete: (key: string, ns = defaultNamespace) => cache.delete(key, ns),
+    pruneExpired: (nowMs?: number) => cache.pruneExpired(nowMs),
+    waitForRevalidations: () => cache.waitForRevalidations(),
+    clear: () => cache.clear(),
+    close: () => cache.close(),
+    dispose: () => cache.close(),
+    getStats: () => cache.getStats(),
+    inspect: (limit?: number) => cache.inspect(limit),
+  };
+}
+
+export type RenderCache = ReturnType<typeof createRenderCache>;
+

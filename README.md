@@ -9,7 +9,7 @@ Repository: [`https://github.com/valdevra/valdevra.js`](https://github.com/valde
 | Package | Purpose | Runtime Deps |
 | --- | --- | --- |
 | [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
-| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security Engine, Governance, Signals, Validator, DI, Telemetry & **16 subpath exports** (`./signals`, `./validator`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./adapters`, etc.) | `0` |
+| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), Multi-Layer Caching (`createTagCache`, `createDistributedCache`, `createTieredCache`, `createRequestCache`, `createCacheRegistry`, `checkCacheHealth`), Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security Engine, Governance, Signals, Validator, DI, Telemetry, Testing, Config & **17 subpath exports** (`./signals`, `./validator`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, `./adapters`, etc.) | `0` |
 | [`@valdevra/ai-core`](./packages/ai-core) | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
 | [`@valdevra/ai-models`](./packages/ai-models) | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
 | [`@valdevra/ai-agents`](./packages/ai-agents) | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
@@ -17,7 +17,7 @@ Repository: [`https://github.com/valdevra/valdevra.js`](https://github.com/valde
 | [`@valdevra/ai-protocols`](./packages/ai-protocols) | Model Context Protocol (`createMcpServer`, `createMcpClient`), OpenAPI toolsets (`createOpenApiToolset`), and A2A (`createA2aServer`, `createRemoteA2aAgent`) | `0` |
 | [`@valdevra/ai-evals`](./packages/ai-evals) | W3C AI observability (`createAiObservabilityPlugin`), PII/injection guardrails (`composeGuardrails`), offline trace replay, and trajectory evaluation | `0` |
 | [`@valdevra/react`](./packages/react) | Optional React 18/19 integration bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`, `./server`) | `0` (`react` peer) |
-| [`@valdevra/server`](./packages/server) | Router, Middleware, GraphQL + DataLoader, RSC Flight Wire, Native View SSR (`renderViewToString`, `renderViewToStream`, `renderValdevraPage`), SSG & Epoch-Fenced ISR (`createIsrEngine`), Multi-Tenancy, Edge Fetch, Workflows, Artifacts (S3/R2 & GCS), Edge Deployers, SQL + Transactional Rollback, JWT/RBAC, SSR, `./adapters` | `0` (`express`/`ws` optional) |
+| [`@valdevra/server`](./packages/server) | Router, Middleware (`responseCache` with `Vary`/SWR/`HEAD`), Static Asset Cache Policies (`resolveStaticAssetCachePolicy`), Render Cache (`createRenderCache`), GraphQL + DataLoader, RSC Flight Wire, Native View SSR (`renderViewToString`, `renderViewToStream`, `renderValdevraPage`), SSG & Epoch-Fenced Byte-Bounded ISR (`createIsrEngine`), Multi-Tenancy, Edge Fetch, Workflows, Unified Object Storage (`createStorageDisk`, `createLocalStorageAdapter`, `createStorageRegistry`, `checkStorageHealth`, S3/R2 & GCS), Edge Deployers, SQL + Connection Pools + Read/Write Replicas + Multi-DB Registry + Unit-of-Work + Safe Retries + Transactional Rollback, JWT/OAuth2/OIDC/RBAC, SSR, `./adapters` | `0` (`express`/`ws` optional) |
 | [`@valdevra/cli`](./packages/cli) | Zero-dep CLI (`create`, `dev`, `build`, `preview`, `start`, `deploy`, `inspect`, `generate [form\|i18n\|view\|graphql\|rsc\|...]`, `migrate`, `cache`, `bench`, `lint`, `typecheck`, `doctor`, `audit`) | `0` (`core`/`server` peer) |
 
 ## Quick Install
@@ -67,9 +67,9 @@ node scripts/publish-packages.mjs --dry-run
 ## Architecture & Documentation
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
-- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.0.0 SDK contract specification (`16` modular subpaths)
+- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.0.0 SDK contract specification (`17` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
-- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-016)
+- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-031)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
 - [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)

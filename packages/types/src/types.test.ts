@@ -4,16 +4,19 @@ import type {
   A11yAuditReport,
   AuthProviderAdapter,
   CacheAdapter,
+  CacheHealthReport,
   CspDirectives,
   DatabaseDriverAdapter,
   HttpServerAdapter,
   I18nCatalogDiagnostic,
+  ResponseCacheStats,
   ScopedCssResult,
   SecurityAuditReport,
   SeoAuditReport,
   SeoPageMetadata,
   SignalSnapshot,
   StandardSchemaV1,
+  StaticAssetCachePolicy,
   TagCacheStats,
   TestRunnerAdapter,
   ValdevraLoggerAdapter,
@@ -127,7 +130,43 @@ test('@valdevra/types pure contract compatibility & zero-runtime overhead', asyn
   assert.equal(report.phase, 'ready');
 
   const sigSnap: SignalSnapshot = { id: 'sig-1', name: 'count', value: 1, subscribers: 0, updates: 1, kind: 'signal' };
-  const tagStats: TagCacheStats = { entries: 1, maxEntries: 10, tagsTracked: 1, hits: 1, misses: 0, staleHits: 0, evictions: 0, tagInvalidations: 0 };
+  const tagStats: TagCacheStats = {
+    entries: 1,
+    maxEntries: 10,
+    tagsTracked: 1,
+    hits: 1,
+    misses: 0,
+    staleHits: 0,
+    evictions: 0,
+    tagInvalidations: 0,
+    memoryBytes: 64,
+    maxMemoryBytes: 1024,
+    hitRate: 1,
+    revalidations: 0,
+    revalidationErrors: 0,
+    inflight: 0,
+    lastPrunedAt: null,
+  };
+  const cacheHealth: CacheHealthReport = { name: 'primary', provider: 'tiered', status: 'healthy', ok: true, latencyMs: 0.4 };
+  const respCacheStats: ResponseCacheStats = {
+    entries: 0,
+    maxEntries: 100,
+    memoryBytes: 0,
+    maxMemoryBytes: null,
+    hits: 0,
+    staleHits: 0,
+    misses: 0,
+    bypasses: 0,
+    evictions: 0,
+    tagInvalidations: 0,
+    revalidations: 0,
+    revalidationErrors: 0,
+    inflightRevalidations: 0,
+  };
+  const assetPolicy: StaticAssetCachePolicy = { immutable: true, cacheControl: 'public, max-age=31536000, immutable', vary: 'Accept-Encoding', etag: 'W/"1-1"' };
+  assert.equal(cacheHealth.ok, true);
+  assert.equal(respCacheStats.maxEntries, 100);
+  assert.equal(assetPolicy.immutable, true);
   const cssRes: ScopedCssResult = {
     scopeId: 'vwf-12345678',
     scopeAttr: 'data-vwf-12345678',

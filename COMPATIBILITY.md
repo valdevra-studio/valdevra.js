@@ -19,7 +19,7 @@ Every environment, package boundary, and adapter contract listed below records o
 | Package | Runtime Dependencies | Peer Dependencies | Boundary Rule |
 | --- | --- | --- | --- |
 | `@valdevra/types` | None (`0`) | None (`0`) | Pure TypeScript declarations only |
-| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports; 16 shared-chunk ESM subpaths (`./signals`, `./validator`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, etc.) |
+| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports; 17 shared-chunk ESM subpaths (`./signals`, `./validator`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, etc.) |
 | `@valdevra/ai-core` | None (`0`) | `@valdevra/core`, `@valdevra/types` (optional) | Portable contracts, tool registry, HITL approvals, `./contracts` & `./tools` |
 | `@valdevra/ai-models` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core` | Web `fetch` provider adapters (`./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router`) |
 | `@valdevra/ai-agents` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models` (optional) | Stateful runner, sessions, planners & workflow sub-agents (`./session`, `./planner`, `./runner`, `./orchestration`) |
@@ -27,7 +27,7 @@ Every environment, package boundary, and adapter contract listed below records o
 | `@valdevra/ai-protocols` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | Browser/Edge-safe MCP, OpenAPI toolsets & A2A (`./mcp`, `./openapi`, `./a2a`) |
 | `@valdevra/ai-evals` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | W3C spans, PII/injection guardrails, replay & evals (`./observability`, `./guardrails`, `./replay`, `./eval`) |
 | `@valdevra/react` | None (`0`) | `@valdevra/core`, `react` (`^18 \|\| ^19`), `react-dom` (`^18 \|\| ^19`) | Browser-safe hooks (`useSignal`, `useAiAgentRun`, `AiExecutionInspector`); SSR isolated in `./server` |
-| `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL + transactional rollback, auth, jobs, workflows, artifacts, streaming SSR, SSG/ISR, OpenAPI & codegen |
+| `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL pools, R/W replicas, multi-DB registry, Unit-of-Work, transactional rollback, auth/OAuth2/OIDC, jobs, workflows, unified object storage & local disk/S3/GCS adapters, streaming SSR, SSG/ISR, OpenAPI & codegen |
 | `@valdevra/cli` | None (`0`) | `@valdevra/core`, `@valdevra/server` | Zero-dependency Node CLI (`create`, `dev`, `build`, `preview`, `cache`, `bench`, `lint`, `generate`, `migrate`, `doctor`, `audit`) |
 
 ## 3. Ecosystem Adapter Contracts (`src/valdevra/adapters.ts`)
@@ -36,11 +36,12 @@ Every environment, package boundary, and adapter contract listed below records o
 | --- | --- | --- | --- |
 | **Logging** | `ValdevraLoggerAdapter` | Built-in `createLogger`, Pino (`pino`), Winston (`winston`), `console` | `TESTED` |
 | **Validation** | `ValidationAdapter<T>` | Built-in `v.*` (`~standard` v1), Standard Schema v1 (Zod 3.24+/4, Valibot 1+, ArkType), Zod `.safeParse()` | `TESTED` |
-| **Cache** | `CacheAdapter` | Built-in TTL memory cache (`createMemoryCacheAdapter`), Redis (`ioredis`, `node-redis` via `adaptRedisLikeCache`) | `TESTED` |
-| **Database** | `DatabaseDriverAdapter` | Built-in `createRepository` (`insertOn`/`executeOn`) + `adaptSqlPool` for parameterized `pg` / SQLite pools | `TESTED` |
+| **Cache** | `CacheAdapter` | Built-in true-LRU byte-bounded memory cache (`createMemoryCacheAdapter`), paginated `SCAN` Redis (`ioredis`, `node-redis` via `adaptRedisLikeCache`), plus `createTagCache`, O(1)-tag `createDistributedCache`, L1+L2 `createTieredCache`, `createRequestCache`, `createCacheRegistry`, and `checkCacheHealth` | `TESTED` |
+| **Database** | `DatabaseDriverAdapter` | Built-in `createRepository` (`insertOn`/`executeOn`), `createConnectionPool`, `createReadWriteDatabase`, `createDatabaseRegistry`, `createUnitOfWork`, safe retries & `adaptSqlPool` with client pinning for `pg` / SQLite pools | `TESTED` |
 | **Authentication** | `AuthProviderAdapter` | Built-in HS256 JWT + API keys, or external OIDC/OAuth/session verifiers via `authenticateWithProvider` | `TESTED` |
 | **HTTP Server** | `HttpServerAdapter` | Portable `Request -> Response` (`createFetchHandler`), `createNodeHttpRequestListener`, optional Express `mountEndpoints` | `TESTED` |
 | **Testing** | `TestRunnerAdapter` | Built-in `createTestSuite`, `node:test`; Vitest/Jest adapter contract | `TESTED` |
+| **Storage** | `ObjectStorageAdapter` | Built-in memory (`createMemoryStorageAdapter`), Node local disk (`createLocalStorageAdapter`), versioned artifact/S3/R2/GCS bridges (`createArtifactStorageAdapter`) | `TESTED` |
 
 ## 4. Automated Verification Commands
 

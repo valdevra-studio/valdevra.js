@@ -58,8 +58,9 @@ Per VWF architectural boundaries:
 | Multi-Scope State Isolation | Isolated session/app state scopes | `createScopedStateManager()` (`app`/`user`/`session`/`request`/`temp` + TTL) | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Event History & Time-Travel Store | Undo/redo snapshots & deep proxy watch | `createStore()`, `reactive()`, `watch()`, `nextTick()`, `createAsyncResource()`, `onReactiveTrace()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
 | Typed SQL Persistence & Migrations | Parameterized SQL CRUD & idempotent seeds | `defineTable()`, `createRepository()`, `compileSqlQuery()`, `migrateUpOn()`, `createSeedRunner()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Database Pools, Replicas & Unit-of-Work | Pooling, R/W routing, multi-DB, UoW, retries & health probes | `createConnectionPool()`, `createReadWriteDatabase()`, `createDatabaseRegistry()`, `createUnitOfWork()`, `createInstrumentedDriver()`, `createRetryableDriver()`, `checkDatabaseHealth()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Multi-Tenancy Isolation & Quotas | Tenant resolution & row scoping | `createTenantRegistry()`, `resolveTenantFromRequest()`, `tenantMiddleware()`, `scopeWhereByTenant()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Pluggable & Bounded Tag LRU Cache | Memory LRU, tags, SWR & Redis contract | `createTagCache()`, `invalidateTag()`, `createMemoryCacheAdapter()`, `adaptRedisLikeCache()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
+| Pluggable, Tiered, Distributed & Tag LRU Cache | Deterministic keys, L1+L2, O(1) distributed tags, SWR, Redis SCAN, registry & health | `buildCacheKey()`, `createTagCache()`, `createDistributedCache()`, `createTieredCache()`, `createRequestCache()`, `createCacheRegistry()`, `checkCacheHealth()`, `createMemoryCacheAdapter()`, `adaptRedisLikeCache()` | `@valdevra/core` (`./store`, `./adapters`) | `PRODUCTION VERIFIED` |
 
 ### Group 5 — Events, Callbacks & Plugins
 | Capability | Pattern | VWF Implementation | Package | Status |
@@ -76,16 +77,18 @@ Per VWF architectural boundaries:
 | GraphQL API Engine & DataLoader | Zero-dep GraphQL parser & batching | `defineGraphqlSchema()`, `executeGraphql()`, `createGraphqlHandler()`, `createDataLoader()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | WebSocket & SSE Real-Time Channels | Multi-room hub, RBAC, heartbeats & SSE bridge | `createRealtimeHub()`, `createMemoryRealtimeAdapter()`, `createSseSubscription()`, `createChannelClient()`, live `/ws/channels` & `/api/valdevra/channels/:room/events` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Checkpointed Workflow & SSE | Durable resume & SSE frames | `WorkflowCheckpointStore.resume()`, `createSseStream()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| HTTP Response Cache, Render Cache & Static Assets | `Vary`/SWR/`Set-Cookie` fail-closed caching & immutable asset policies | `responseCache()`, `createRenderCache()`, `resolveStaticAssetCachePolicy()`, `createStaticAssetResponse()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Native DOM Engine & View SSR Streaming | Fine-grained O(1) DOM & streaming SSR | `mountView()`, `hydrateIslands()`, `renderViewToString()`, `renderViewToStream()`, `renderValdevraPage()` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Nested Layouts, Route Groups & SSG/ISR | File-route compiler, actions, prefetch & ISR | `compileFileRoutes()`, `createRouter()`, `buildStaticSite()`, `createIsrEngine()`, `revalidateTag()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| Nested Layouts, Route Groups & SSG/ISR | File-route compiler, actions, prefetch & bounded ISR | `compileFileRoutes()`, `createRouter()`, `buildStaticSite()`, `createIsrEngine()` (`maxMemoryBytes`/`pruneExpired`), `revalidateTag()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Standalone Compiler & Chunk Pipeline | `<vwf-template>` lowering, server strip, VLQ maps & DCE | `compileValdevraSource()`, `compileValdevraProject()`, `buildSourceMapV3()`, `createCompilerCache()` | `@valdevra/core` / `@valdevra/cli` | `PRODUCTION VERIFIED` |
 
 ### Group 7 — Artifact & File Infrastructure
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
+| Unified Object Storage, Local Disk & Lifecycle | Streaming, quotas, MIME magic-byte, ACLs, HTTP range, lifecycle & health | `createStorageDisk()`, `createLocalStorageAdapter()`, `createMemoryStorageAdapter()`, `createArtifactStorageAdapter()`, `createStorageRegistry()`, `checkStorageHealth()` | `@valdevra/server` (`./adapters`) | `PRODUCTION VERIFIED` |
 | Versioned Artifact Store | Versioning + SHA-256 + quotas | `createArtifactStore()`, `openReadStream()`, `purgeExpired()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
-| Signed Artifact Access URLs | Scoped download tokens | `createSignedAccessUrl()`, `loadWithToken()` (HMAC-SHA256) | `@valdevra/server` | `PRODUCTION VERIFIED` |
-| S3 / R2 & GCS Cloud Object Backends | Zero-dep cloud storage adapters | `createS3ArtifactBackend()`, `signAwsV4Request()`, `createGcsArtifactBackend()` | `@valdevra/server` (`./adapters`) | `PRODUCTION VERIFIED` |
+| Signed Artifact & Storage URLs | Scoped & single-use tokens | `createSignedAccessUrl()`, `loadWithToken()`, `disk.createSignedUrl()`, `S3ArtifactBackend.presignPutUrl()` | `@valdevra/server` | `PRODUCTION VERIFIED` |
+| S3 / R2 & GCS Cloud Object Backends | Zero-dep paginated cloud adapters | `createS3ArtifactBackend()`, `signAwsV4Request()`, `createGcsArtifactBackend()` (multi-page listing + presign PUT/GET) | `@valdevra/server` (`./adapters`) | `PRODUCTION VERIFIED` |
 
 ### Group 8 — Security Architecture
 | Capability | Pattern | VWF Implementation | Package | Status |

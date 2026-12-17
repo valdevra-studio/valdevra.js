@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsPromises from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { v } from '../../../src/valdevra/validator.ts';
 import { adaptSqlPool } from '../../../src/valdevra/adapters.ts';
 import { ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
@@ -121,7 +124,40 @@ import {
   validateOutboundUrl,
   verifyJwtWithJwks,
   createTestHttpClient,
+  ValdevraDatabaseError,
+  createConnectionPool,
+  isTransientDatabaseError,
+  withDatabaseRetry,
+  createRetryableDriver,
+  createInstrumentedDriver,
+  createReadWriteDatabase,
+  createDatabaseRegistry,
+  createUnitOfWork,
+  checkDatabaseHealth,
+  createDatabaseHealthProbe,
+  ValdevraStorageError,
+  normalizeStorageKey,
+  createMemoryStorageAdapter,
+  createLocalStorageAdapter,
+  createArtifactStorageAdapter,
+  createArtifactBackendFromStorage,
+  createStorageDisk,
+  checkStorageHealth,
+  createStorageHealthProbe,
+  createStorageRegistry,
+  responseCache,
+  isImmutableAssetPath,
+  resolveStaticAssetCachePolicy,
+  createStaticAssetResponse,
+  createRenderCache,
+  buildCacheKey,
+  createDistributedCache,
+  createTieredCache,
+  createRequestCache,
+  createCacheRegistry,
+  checkCacheHealth,
   type AuthEvent,
+  type DatabaseLogEvent,
 } from './index.ts';
 import {
   createDataLoader as createAdapterDataLoader,
@@ -134,6 +170,17 @@ import {
   createS3ArtifactBackend as createAdapterS3Backend,
   createTestHttpClient as createAdapterTestHttpClient,
   renderRscFlightStream as renderAdapterRscFlightStream,
+  createConnectionPool as createAdapterConnectionPool,
+  createReadWriteDatabase as createAdapterReadWriteDatabase,
+  createUnitOfWork as createAdapterUnitOfWork,
+  createMemoryStorageAdapter as createAdapterMemoryStorage,
+  createLocalStorageAdapter as createAdapterLocalStorage,
+  createStorageDisk as createAdapterStorageDisk,
+  createStorageRegistry as createAdapterStorageRegistry,
+  createTieredCache as createAdapterTieredCache,
+  createRenderCache as createAdapterRenderCache,
+  responseCache as adapterResponseCache,
+  type DatabaseDriverAdapter,
 } from './adapters.ts';
 import { defineConfig } from '../../../src/valdevra/config.ts';
 
@@ -3604,6 +3651,1176 @@ test('@valdevra/server Phase 30: createTestHttpClient endpoint, cookie jar & pip
   pipeBad.expectStatus(400);
   await pipeBad.expectText('Validation failed');
 });
+
+test('@valdevra/server Phase 32: Connection Pool concurrency, timeouts, idle eviction, validation, drain & adaptSqlPool client pinning', async () => {
+  assert.equal(typeof createAdapterConnectionPool, 'function');
+  assert.equal(typeof createAdapterReadWriteDatabase, 'function');
+  assert.equal(typeof createAdapterUnitOfWork, 'function');
+
+  // 1. adaptSqlPool client pinning via pool.connect()
+  const pinnedLog: string[] = [];
+  let clientSeq = 0;
+  const pinnedPoolDriver = adaptSqlPool(
+    {
+      query: async (sql) => {
+        pinnedLog.push(`pool:${sql}`);
+        return { rows: [], rowCount: 1 };
+      },
+      connect: async () => {
+        const cid = ++clientSeq;
+        return {
+          query: async (sql) => {
+            pinnedLog.push(`c${cid}:${sql}`);
+            return { rows: [{ id: '1' }], rowCount: 1 };
+          },
+          release: () => {
+            pinnedLog.push(`c${cid}:release`);
+          },
+        };
+      },
+    },
+    'postgres'
+  );
+  await pinnedPoolDriver.transaction(async (tx) => {
+    await tx.execute('INSERT INTO logs VALUES ($1)', ['ok']);
+  });
+  assert.deepEqual(pinnedLog, [
+    'c1:BEGIN',
+    'c1:INSERT INTO logs VALUES ($1)',
+    'c1:COMMIT',
+    'c1:release',
+  ]);
+
+  // 2. Pooled concurrency, FIFO queueing, validation on acquire, idle eviction & drain
+  let clock = 1000;
+  let created = 0;
+  let destroyed = 0;
+  const brokenConnIds = new Set<string>();
+  const pool = createConnectionPool(
+    {
+      dialect: 'postgres',
+      createConnection: async () => {
+        created += 1;
+        const connNum = created;
+        const idToken = `conn-${connNum}`;
+        const conn: DatabaseDriverAdapter = {
+          dialect: 'postgres',
+          async query<Row extends Record<string, unknown>>(sql: string) {
+            if (brokenConnIds.has(idToken)) {
+              throw new Error('ECONNRESET: broken socket');
+            }
+            return { rows: [{ connNum, sql } as unknown as Row], rowCount: 1 };
+          },
+          async execute() {
+            return { affectedRows: 1 };
+          },
+          async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
+            return fn(conn);
+          },
+        };
+        return conn;
+      },
+      validateConnection: async (conn) => {
+        await conn.query('SELECT 1');
+        return true;
+      },
+      destroyConnection: async () => {
+        destroyed += 1;
+      },
+    },
+    {
+      min: 1,
+      max: 2,
+      acquireTimeoutMs: 60,
+      idleTimeoutMs: 500,
+      validateOnAcquire: true,
+      now: () => clock,
+    }
+  );
+
+  const warmed = await pool.warmUp();
+  assert.equal(warmed, 1);
+  assert.equal(pool.getStats().idle, 1);
+
+  // Hold both max=2 connections; 3rd & 4th queue cleanly, 4th times out if held too long
+  const c1 = await pool.acquire();
+  const c2 = await pool.acquire();
+  assert.equal(pool.getStats().active, 2);
+  assert.equal(pool.getStats().total, 2);
+
+  let c3Resolved = false;
+  const c3Promise = pool.acquire({ timeoutMs: 250 }).then((c) => {
+    c3Resolved = true;
+    return c;
+  });
+  await assert.rejects(
+    () => pool.acquire({ timeoutMs: 20 }),
+    (err: unknown) => err instanceof ValdevraDatabaseError && err.code === 'POOL_TIMEOUT'
+  );
+  assert.equal(pool.getStats().timeoutCount, 1);
+  assert.equal(c3Resolved, false);
+
+  c1.release();
+  // Use-after-release must fail closed, and double release must be idempotent
+  c1.release();
+  await assert.rejects(
+    () => c1.query('SELECT 1'),
+    (err: unknown) => err instanceof ValdevraDatabaseError && err.code === 'CONNECTION_FAILED'
+  );
+
+  const c3 = await c3Promise;
+  assert.equal(c3Resolved, true);
+  c2.release();
+  c3.release();
+
+  // Idle eviction respects min=1
+  assert.equal(pool.getStats().idle, 2);
+  clock += 600;
+  const evictedCount = await pool.evictIdle();
+  assert.equal(evictedCount, 1);
+  assert.equal(pool.getStats().idle, 1);
+  assert.equal(destroyed, 1);
+
+  // validateOnAcquire replaces broken idle connection seamlessly
+  brokenConnIds.add('conn-1');
+  brokenConnIds.add('conn-2');
+  const healthyRes = await pool.query<{ connNum: number }>('SELECT 42');
+  assert.equal(healthyRes.rows[0]?.connNum, 3);
+
+  // Graceful drain waits for active lease, rejects waiting callers, closes cleanly
+  const activeForDrain = await pool.acquire();
+  const drainPromise = pool.drain();
+  await assert.rejects(
+    () => pool.acquire(),
+    (err: unknown) => err instanceof ValdevraDatabaseError && err.code === 'POOL_CLOSED'
+  );
+  assert.equal(pool.getStats().draining, true);
+  assert.equal(typeof (activeForDrain as unknown as Record<symbol, unknown>)[(Symbol as unknown as { asyncDispose: symbol }).asyncDispose], 'function');
+  await activeForDrain.dispose();
+  await drainPromise;
+  assert.equal(pool.getStats().closed, true);
+  assert.equal(pool.getStats().total, 0);
+});
+
+test('@valdevra/server Phase 32: Safe Retry Policies, Instrumented Query Logging & Read/Write Replicas', async () => {
+  // 1. Retry classification & safe mutation guard
+  assert.equal(isTransientDatabaseError({ code: '40001', message: 'could not serialize' }), true);
+  assert.equal(isTransientDatabaseError({ code: 'SQLITE_BUSY', message: 'database is locked' }), true);
+  assert.equal(isTransientDatabaseError({ code: '23505', message: 'duplicate key' }), false);
+  assert.equal(isTransientDatabaseError({ code: 'VALIDATION_ERROR', message: 'bad input' }), false);
+
+  let readAttempts = 0;
+  const retryDelays: number[] = [];
+  const val = await withDatabaseRetry(
+    () => {
+      readAttempts += 1;
+      if (readAttempts < 3) {
+        throw Object.assign(new Error('Deadlock detected'), { code: '40P01' });
+      }
+      return 'recovered';
+    },
+    {
+      maxAttempts: 4,
+      baseDelayMs: 10,
+      jitterRatio: 0,
+      delayFn: async (ms) => {
+        retryDelays.push(ms);
+      },
+    }
+  );
+  assert.equal(val, 'recovered');
+  assert.equal(readAttempts, 3);
+  assert.deepEqual(retryDelays, [10, 20]);
+
+  // Retryable driver does NOT retry unsafe mutations by default, DOES retry reads
+  let execCalls = 0;
+  let qCalls = 0;
+  const rawFlaky: DatabaseDriverAdapter = {
+    dialect: 'postgres',
+    async query<Row extends Record<string, unknown>>() {
+      qCalls += 1;
+      if (qCalls === 1) throw Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+      return { rows: [{ ok: true } as unknown as Row], rowCount: 1 };
+    },
+    async execute() {
+      execCalls += 1;
+      throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    },
+    async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>) {
+      return fn(rawFlaky);
+    },
+  };
+  const flakyDriver = createRetryableDriver(
+    rawFlaky,
+    { maxAttempts: 3, baseDelayMs: 1, delayFn: async () => {} }
+  );
+  assert.equal((await flakyDriver.query('SELECT 1')).rowCount, 1);
+  assert.equal(qCalls, 2);
+  await assert.rejects(() => flakyDriver.execute('INSERT INTO x VALUES (1)'));
+  assert.equal(execCalls, 1); // safety invariant: mutation NOT retried without explicit opt-in
+
+  // 2. Instrumented driver redacts params by default & flags slow queries
+  let metricClock = 0;
+  const events: DatabaseLogEvent[] = [];
+  const slowEvents: DatabaseLogEvent[] = [];
+  const rawInstrTarget: DatabaseDriverAdapter = {
+    dialect: 'postgres',
+    async query<Row extends Record<string, unknown>>() {
+      metricClock += 250; // triggers slowQueryMs >= 200
+      return { rows: [{ id: 'u1' } as unknown as Row], rowCount: 1 };
+    },
+    async execute() {
+      metricClock += 15;
+      return { affectedRows: 1 };
+    },
+    async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>) {
+      return fn(rawInstrTarget);
+    },
+  };
+  const instrumented = createInstrumentedDriver(
+    rawInstrTarget,
+    {
+      slowQueryMs: 200,
+      now: () => metricClock,
+      onLog: (ev) => events.push(ev),
+      onSlowQuery: (ev) => slowEvents.push(ev),
+    }
+  );
+  await instrumented.transaction(async (tx) => {
+    await tx.query('SELECT * FROM users WHERE email = $1 AND password = $2', [
+      'alice@valdevra.dev',
+      'SuperSecret#123',
+    ]);
+    await tx.execute('UPDATE users SET last_seen = NOW() WHERE id = $1', ['u1']);
+  });
+  assert.equal(events.length, 3); // query, execute, outer transaction
+  assert.equal(slowEvents.length, 2); // query (250ms) and wrapping transaction (265ms)
+  assert.equal(events[0].paramsSummary, '[REDACTED x2]');
+  assert.equal(JSON.stringify(events).includes('SuperSecret#123'), false);
+  const metrics = instrumented.getMetrics();
+  assert.equal(metrics.totalQueries, 1);
+  assert.equal(metrics.totalExecutes, 1);
+  assert.equal(metrics.totalTransactions, 1);
+  assert.equal(metrics.slowCount, 2);
+
+  // 3. Read/Write replica routing, failover, cooldown recovery & read-your-own-writes stickiness
+  let rwClock = 10_000;
+  let replica1Fail = false;
+  let replica2Fail = false;
+  const routeHits: string[] = [];
+
+  const mkTarget = (tag: string, shouldFail?: () => boolean) => ({
+    dialect: 'postgres' as const,
+    async query<Row extends Record<string, unknown>>(): Promise<{ rows: Row[]; rowCount: number }> {
+      if (shouldFail?.()) throw new Error(`${tag} offline`);
+      routeHits.push(`read:${tag}`);
+      return { rows: [{ node: tag } as unknown as Row], rowCount: 1 };
+    },
+    async execute() {
+      routeHits.push(`write:${tag}`);
+      return { affectedRows: 1 };
+    },
+    async transaction<T>(fn: (tx: typeof this) => Promise<T>): Promise<T> {
+      routeHits.push(`tx:${tag}`);
+      return fn(this);
+    },
+  });
+
+  const rw = createReadWriteDatabase({
+    primary: mkTarget('primary'),
+    replicas: [mkTarget('rep-0', () => replica1Fail), mkTarget('rep-1', () => replica2Fail)],
+    strategy: 'round-robin',
+    stickToPrimaryMs: 500,
+    replicaCooldownMs: 2000,
+    now: () => rwClock,
+  });
+
+  await rw.query('SELECT 1');
+  await rw.query('SELECT 2');
+  assert.deepEqual(routeHits, ['read:rep-0', 'read:rep-1']);
+
+  // Strong consistency override & sticky primary read-your-own-writes after execute()
+  await rw.query('SELECT 3', [], { consistency: 'strong' });
+  assert.equal(routeHits[routeHits.length - 1], 'read:primary');
+
+  await rw.execute('UPDATE orders SET status = $1', ['paid']);
+  rwClock += 100; // within stickToPrimaryMs (500ms)
+  await rw.query('SELECT * FROM orders');
+  assert.deepEqual(routeHits.slice(-2), ['write:primary', 'read:primary']);
+
+  // Past stick window -> replica failover to primary when both replicas fail, then auto-recovery after cooldown
+  rwClock += 600;
+  replica1Fail = true;
+  replica2Fail = true;
+  const fallbackRes = await rw.query<{ node: string }>('SELECT 4');
+  assert.equal(fallbackRes.rows[0]?.node, 'primary');
+  assert.equal(rw.getReplicaStatus().every((r) => !r.healthy), true);
+
+  replica1Fail = false;
+  replica2Fail = false;
+  rwClock += 2100; // past replicaCooldownMs (2000ms)
+  const recoveredRes = await rw.query<{ node: string }>('SELECT 5');
+  assert.ok(recoveredRes.rows[0]?.node.startsWith('rep-'));
+  assert.equal(rw.getReplicaStatus().every((r) => r.healthy), true);
+});
+
+test('@valdevra/server Phase 32: Multi-DB Registry, Unit-of-Work atomic rollback & Database Health Probes', async () => {
+  // 1. UnitOfWork in-memory atomic commit & multi-repo rollback
+  const Accounts = defineTable<{ id: string; balance: number }>({
+    name: 'accounts',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), balance: v.number().min(0) }),
+  });
+  const Ledger = defineTable<{ id: string; accountId: string; amount: number }>({
+    name: 'ledger',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), accountId: v.string(), amount: v.number() }),
+  });
+
+  const accRepo = createRepository(Accounts, {
+    initialRows: [{ id: 'a_1', balance: 100 }],
+  });
+  const ledgerRepo = createRepository(Ledger);
+
+  const memUow = createUnitOfWork();
+  let rollbackTriggered = 0;
+  memUow.onRollback(() => {
+    rollbackTriggered += 1;
+  });
+
+  memUow
+    .registerDirty(accRepo, 'a_1', { balance: 25 })
+    .registerNew(ledgerRepo, { id: 'l_1', accountId: 'a_1', amount: -75 });
+  assert.equal(memUow.getPendingCount(), 2);
+  const okCommit = await memUow.commit();
+  assert.equal(okCommit.operationsCommitted, 2);
+  assert.equal(accRepo.findById('a_1')?.balance, 25);
+  assert.equal(ledgerRepo.count(), 1);
+
+  memUow.reset();
+  // Stage valid ledger insert BEFORE invalid account negative balance -> whole UoW must roll back!
+  memUow
+    .registerNew(ledgerRepo, { id: 'l_bad', accountId: 'a_1', amount: -50 })
+    .registerDirty(accRepo, 'a_1', { balance: -25 });
+  await assert.rejects(() => memUow.commit());
+  assert.equal(rollbackTriggered, 1);
+  assert.equal(memUow.getStatus(), 'rolled_back');
+  assert.equal(accRepo.findById('a_1')?.balance, 25);
+  assert.equal(ledgerRepo.findById('l_bad'), null); // rolled back cleanly!
+
+  // 2. SQL-backed UnitOfWork runs all staged repo & custom ops inside one driver.transaction
+  const txOps: string[] = [];
+  const sqlDriver = adaptSqlPool(
+    {
+      query: async (sql) => {
+        txOps.push(sql);
+        if (sql.startsWith('SELECT * FROM accounts')) {
+          return { rows: [{ id: 'a_1', balance: 25 }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 1 };
+      },
+    },
+    'postgres'
+  );
+  const sqlUow = createUnitOfWork(sqlDriver);
+  sqlUow
+    .registerDirty(accRepo, 'a_1', { balance: 40 })
+    .registerNew(ledgerRepo, { id: 'l_2', accountId: 'a_1', amount: 15 })
+    .addOperation(async (tx) => {
+      await tx?.execute('INSERT INTO audit VALUES ($1)', ['uow-ok']);
+    }, 'audit-insert');
+  const sqlRes = await sqlUow.commit();
+  assert.equal(sqlRes.operationsCommitted, 3);
+  assert.equal(txOps[0], 'BEGIN');
+  assert.equal(txOps[txOps.length - 1], 'COMMIT');
+  assert.ok(txOps.some((s) => s.startsWith('INSERT INTO ledger')));
+  assert.ok(txOps.includes('INSERT INTO audit VALUES ($1)'));
+
+  // 3. DatabaseRegistry + Health Checks (healthy, degraded, unhealthy timeout)
+  let primaryHealthy = true;
+  let replicaHealthy = false;
+  const rep0: DatabaseDriverAdapter = {
+    dialect: 'postgres',
+    async query() {
+      throw new Error('replica lag timeout');
+    },
+    async execute() {
+      return { affectedRows: 0 };
+    },
+    async transaction(fn) {
+      return fn(rep0);
+    },
+  };
+  const primaryAdapter: DatabaseDriverAdapter = {
+    dialect: 'postgres',
+    async query<Row extends Record<string, unknown>>() {
+      if (!primaryHealthy) throw new Error('primary unreachable');
+      return { rows: [{ ok: 1 } as unknown as Row], rowCount: 1 };
+    },
+    async execute() {
+      return { affectedRows: 1 };
+    },
+    async transaction(fn) {
+      return fn(primaryAdapter);
+    },
+  };
+  const rwCluster = createReadWriteDatabase({
+    primary: primaryAdapter,
+    replicas: [rep0],
+  });
+  // Trigger replica failure once so status marks replica unhealthy while primary remains up
+  if (!replicaHealthy) {
+    await rwCluster.query('SELECT 1');
+  }
+
+  let closedNames: string[] = [];
+  const analyticsPool = createConnectionPool(
+    {
+      dialect: 'sqlite',
+      createConnection: () => {
+        const conn: DatabaseDriverAdapter = {
+          dialect: 'sqlite',
+          query: async <Row extends Record<string, unknown>>() => ({
+            rows: [{ ok: 1 } as unknown as Row],
+            rowCount: 1,
+          }),
+          execute: async () => ({ affectedRows: 1 }),
+          transaction: async (fn) => fn(conn),
+        };
+        return conn;
+      },
+      destroyConnection: () => {
+        closedNames.push('analytics');
+      },
+    },
+    { min: 1, max: 2 }
+  );
+  await analyticsPool.warmUp();
+
+  const slowHangingDriver: DatabaseDriverAdapter = {
+    dialect: 'postgres',
+    query: () => new Promise(() => {}),
+    execute: async () => ({ affectedRows: 0 }),
+    transaction: async (fn) => fn(slowHangingDriver),
+  };
+
+  const dbRegistry = createDatabaseRegistry()
+    .register('main', rwCluster, { role: 'oltp' })
+    .register('analytics', analyticsPool, { role: 'olap' });
+  assert.equal(dbRegistry.list().length, 2);
+  assert.equal(dbRegistry.require('main'), rwCluster);
+  assert.throws(
+    () => dbRegistry.require('nonexistent'),
+    (err: unknown) => err instanceof ValdevraDatabaseError && err.code === 'CONNECTION_NOT_FOUND'
+  );
+
+  const healthAll = await dbRegistry.checkAllHealth();
+  assert.equal(healthAll.status, 'degraded'); // main replica degraded, analytics healthy
+  assert.equal(healthAll.connections.analytics.status, 'healthy');
+  assert.equal(healthAll.connections.main.status, 'degraded');
+
+  // Timeout check on unresponsive driver + telemetry health probe adapter
+  const probe = createDatabaseHealthProbe(slowHangingDriver, { timeoutMs: 25 });
+  const probeRes = await probe();
+  assert.equal(probeRes.status, 'unhealthy');
+  assert.ok(probeRes.message.includes('timed out'));
+
+  const directReport = await checkDatabaseHealth(analyticsPool);
+  assert.equal(directReport.status, 'healthy');
+  assert.equal(directReport.pool?.idle, 1);
+
+  await dbRegistry.closeAll();
+  assert.deepEqual(closedNames, ['analytics']);
+  assert.equal(dbRegistry.list().length, 0);
+});
+
+test('@valdevra/server Phase 33: Storage Disk validation, MIME magic-bytes, traversal rejection, quotas & real Local FS adapter', async () => {
+  assert.equal(typeof createAdapterMemoryStorage, 'function');
+  assert.equal(typeof createAdapterLocalStorage, 'function');
+  assert.equal(typeof createAdapterStorageDisk, 'function');
+  assert.equal(typeof createAdapterStorageRegistry, 'function');
+
+  // 1. Key normalization & path traversal protection
+  assert.equal(normalizeStorageKey('/avatars//user-1/pic.png/'), 'avatars/user-1/pic.png');
+  for (const bad of ['../secret.txt', 'a/../b', 'a\\b', 'C:\\Windows\\win.ini', '.valdevra-meta/x', 'bad%00.png', 'bad%ZZ', '']) {
+    assert.throws(
+      () => normalizeStorageKey(bad),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'INVALID_KEY'
+    );
+  }
+
+  // 2. Real Node.js local disk adapter (atomic write, stream, range, copy, move, delete)
+  const tempRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'valdevra-storage-'));
+  try {
+    const localAdapter = createLocalStorageAdapter({ rootDir: tempRoot, chunkSizeBytes: 5 });
+    const localDisk = createStorageDisk({
+      name: 'local-uploads',
+      adapter: localAdapter,
+      validation: {
+        maxFileSizeBytes: 128,
+        maxTotalBytes: 256,
+        allowedMimeTypes: ['text/plain', 'image/png', 'application/json'],
+      },
+    });
+
+    const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const uploaded = await localDisk.uploadFile({
+      prefix: 'avatars',
+      filename: '../../evil/avatar.png',
+      bytes: pngHeader,
+      declaredMime: 'image/png',
+      ownerId: 'u_alice',
+      acl: 'owner-only',
+    });
+    assert.ok(uploaded.key.startsWith('avatars/'));
+    assert.ok(uploaded.key.endsWith('-avatar.png'));
+    assert.equal(uploaded.contentType, 'image/png');
+
+    // Stream write & range stream read on real local disk
+    const payload = '0123456789abcdefghij';
+    const incomingStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload.slice(0, 8)));
+        controller.enqueue(new TextEncoder().encode(payload.slice(8)));
+        controller.close();
+      },
+    });
+    const streamedMeta = await localDisk.putStream('logs/run-1.txt', incomingStream, {
+      contentType: 'text/plain',
+      ownerId: 'u_alice',
+    });
+    assert.equal(streamedMeta.sizeBytes, 20);
+
+    const rangeRead = await localDisk.getStream('logs/run-1.txt', {
+      actorId: 'u_alice',
+      range: { start: 4, end: 11 },
+    });
+    assert.ok(rangeRead);
+    assert.deepEqual(rangeRead.range, { start: 4, end: 11, total: 20 });
+    assert.equal(await new Response(rangeRead.stream).text(), '456789ab');
+
+    // Paginated listing, copy, move, updateMetadata, delete
+    const page1 = await localDisk.list({ limit: 1, context: { actorId: 'u_alice' } });
+    assert.equal(page1.objects.length, 1);
+    assert.equal(page1.truncated, true);
+    assert.ok(page1.cursor);
+    const page2 = await localDisk.list({ cursor: page1.cursor, limit: 1, context: { actorId: 'u_alice' } });
+    assert.equal(page2.objects.length, 1);
+
+    await localDisk.copy('logs/run-1.txt', 'logs/run-1-copy.txt', { context: { actorId: 'u_alice' } });
+    await localDisk.move('logs/run-1-copy.txt', 'archive/run-1.txt', { context: { actorId: 'u_alice' } });
+    assert.equal(await localDisk.exists('logs/run-1-copy.txt', { actorId: 'u_alice' }), false);
+    assert.equal(await localDisk.exists('archive/run-1.txt', { actorId: 'u_alice' }), true);
+
+    const updatedMeta = await localDisk.updateMetadata(
+      'archive/run-1.txt',
+      { metadata: { stage: 'archived' }, acl: 'public-read' },
+      { actorId: 'u_alice' }
+    );
+    assert.equal(updatedMeta?.acl, 'public-read');
+    assert.equal(updatedMeta?.customMetadata.stage, 'archived');
+
+    // 3. Security validations: spoofed MIME, executable signature, dangerous extension, size & quota limits
+    await assert.rejects(
+      () =>
+        localDisk.uploadFile({
+          filename: 'shell.php',
+          bytes: new TextEncoder().encode('<?php echo 1; ?>'),
+          declaredMime: 'text/plain',
+          ownerId: 'u_alice',
+        }),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'VALIDATION_FAILED'
+    );
+    await assert.rejects(
+      () =>
+        localDisk.uploadFile({
+          filename: 'fake.png',
+          bytes: new Uint8Array([0x4d, 0x5a, 0x90, 0x00]), // MZ binary
+          declaredMime: 'image/png',
+          ownerId: 'u_alice',
+        }),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'VALIDATION_FAILED'
+    );
+    await assert.rejects(
+      () =>
+        localDisk.put({
+          key: 'docs/spoof.png',
+          data: 'just plain text',
+          contentType: 'image/png',
+          ownerId: 'u_alice',
+        }),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'MIME_REJECTED'
+    );
+    await assert.rejects(
+      () =>
+        localDisk.put({
+          key: 'docs/too-big.txt',
+          data: new Uint8Array(129),
+          contentType: 'text/plain',
+          ownerId: 'u_alice',
+        }),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'SIZE_LIMIT_EXCEEDED'
+    );
+
+    // Exhaust total quota (256B; currently holding ~11 + 20 + 20 = 51B; 2x120B exceeds 256B)
+    await localDisk.put({ key: 'q/a.txt', data: new Uint8Array(110).fill(65), contentType: 'text/plain', ownerId: 'u_alice' });
+    await assert.rejects(
+      () => localDisk.put({ key: 'q/b.txt', data: new Uint8Array(120).fill(66), contentType: 'text/plain', ownerId: 'u_alice' }),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'QUOTA_EXCEEDED'
+    );
+
+    await localDisk.close();
+  } finally {
+    await fsPromises.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('@valdevra/server Phase 33: Storage ACLs, single-use Signed URLs, HTTP 206/304/416 & Fetch Upload/Download handler', async () => {
+  const disk = createStorageDisk({
+    name: 'edge-assets',
+    adapter: createMemoryStorageAdapter(),
+    signingSecret: 'storage-hmac-secret-v1',
+    defaultAcl: 'private',
+  });
+
+  await disk.put({
+    key: 'public/logo.txt',
+    data: 'VALDEVRA-LOGO',
+    contentType: 'text/plain',
+    acl: 'public-read',
+    ownerId: 'u_alice',
+  });
+  await disk.put({
+    key: 'private/payroll.json',
+    data: '{"total":9900}',
+    contentType: 'application/json',
+    acl: 'owner-only',
+    ownerId: 'u_alice',
+    tenantId: 't_acme',
+    allowedActors: ['u_auditor'],
+  });
+
+  // Public read allowed without actor; private/tenant blocked for unauthorized actor
+  const pubObj = await disk.get('public/logo.txt');
+  assert.equal(new TextDecoder().decode(pubObj?.data), 'VALDEVRA-LOGO');
+
+  await assert.rejects(
+    () => disk.get('private/payroll.json', { actorId: 'u_bob', tenantId: 't_acme' }),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'FORBIDDEN'
+  );
+  await assert.rejects(
+    () => disk.get('private/payroll.json', { actorId: 'u_alice', tenantId: 't_other' }),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'FORBIDDEN'
+  );
+  const auditorObj = await disk.get('private/payroll.json', { actorId: 'u_auditor', tenantId: 't_acme' });
+  assert.ok(auditorObj);
+
+  // HTTP download serving: 200, HEAD, 304 ETag, 206 Partial Content, 416 Bad Range
+  const fullRes = await disk.serveDownloadResponse(
+    new Request('https://cdn.valdevra.dev/files/public/logo.txt'),
+    'public/logo.txt',
+    { disposition: 'inline' }
+  );
+  assert.equal(fullRes.status, 200);
+  assert.equal(fullRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(fullRes.headers.get('accept-ranges'), 'bytes');
+  const etag = fullRes.headers.get('etag')!;
+  assert.equal(await fullRes.text(), 'VALDEVRA-LOGO');
+
+  const notModRes = await disk.serveDownloadResponse(
+    new Request('https://cdn.valdevra.dev/files/public/logo.txt', { headers: { 'if-none-match': etag } }),
+    'public/logo.txt'
+  );
+  assert.equal(notModRes.status, 304);
+
+  const rangeRes = await disk.serveDownloadResponse(
+    new Request('https://cdn.valdevra.dev/files/public/logo.txt', { headers: { range: 'bytes=0-7' } }),
+    'public/logo.txt'
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get('content-range'), 'bytes 0-7/13');
+  assert.equal(await rangeRes.text(), 'VALDEVRA');
+
+  const badRangeRes = await disk.serveDownloadResponse(
+    new Request('https://cdn.valdevra.dev/files/public/logo.txt', { headers: { range: 'bytes=999-1000' } }),
+    'public/logo.txt'
+  );
+  assert.equal(badRangeRes.status, 416);
+
+  // Signed upload URL (single-use + maxBytes + contentType) & Signed download URL via HTTP Fetch Handler
+  const httpHandler = disk.createHttpHandler({
+    basePath: '/api/storage',
+    resolveActor: (req) => ({
+      actorId: req.headers.get('x-actor') ?? undefined,
+      tenantId: req.headers.get('x-tenant') ?? undefined,
+    }),
+  });
+
+  const signedUpload = await disk.createSignedUrl({
+    key: 'uploads/u_bob/note.txt',
+    baseUrl: 'https://edge.valdevra.dev/api/storage',
+    action: 'write',
+    actorId: 'u_bob',
+    tenantId: 't_acme',
+    maxBytes: 32,
+    contentType: 'text/plain',
+    singleUse: true,
+    ttlSeconds: 60,
+  });
+
+  // Wrong key query fails closed
+  const tamperedUrl = new URL(signedUpload.url);
+  tamperedUrl.searchParams.set('key', 'uploads/u_bob/other.txt');
+  const tamperedRes = await httpHandler(
+    new Request(tamperedUrl.toString(), {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: 'hi',
+    })
+  );
+  assert.equal(tamperedRes.status, 403);
+
+  // Oversized upload rejected against signed maxBytes
+  const oversizedRes = await httpHandler(
+    new Request(signedUpload.url, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: 'x'.repeat(40),
+    })
+  );
+  // Note: token wasn't marked replayed before? Wait: verifySignedToken marks singleUse on check -> let's test fresh single-use PUT!
+  assert.equal(oversizedRes.status, 413);
+
+  const signedUpload2 = await disk.createSignedUrl({
+    key: 'uploads/u_bob/note2.txt',
+    baseUrl: 'https://edge.valdevra.dev/api/storage',
+    action: 'write',
+    actorId: 'u_bob',
+    tenantId: 't_acme',
+    maxBytes: 64,
+    contentType: 'text/plain',
+    singleUse: true,
+  });
+  const uploadOk = await httpHandler(
+    new Request(signedUpload2.url, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: 'signed upload ok!',
+    })
+  );
+  assert.equal(uploadOk.status, 201);
+
+  // Replaying single-use signed token fails with 403 TOKEN_REPLAYED
+  const replayRes = await httpHandler(
+    new Request(signedUpload2.url, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: 'replay',
+    })
+  );
+  assert.equal(replayRes.status, 403);
+  const replayJson = (await replayRes.json()) as { code?: string };
+  assert.equal(replayJson.code, 'TOKEN_REPLAYED');
+
+  // Signed download URL reads private tenant object cleanly
+  const signedDownload = await disk.createSignedUrl({
+    key: 'uploads/u_bob/note2.txt',
+    baseUrl: 'https://edge.valdevra.dev/api/storage',
+    action: 'read',
+    actorId: 'u_bob',
+    tenantId: 't_acme',
+  });
+  const downloadRes = await httpHandler(new Request(signedDownload.url));
+  assert.equal(downloadRes.status, 200);
+  assert.equal(await downloadRes.text(), 'signed upload ok!');
+
+  await disk.close();
+});
+
+test('@valdevra/server Phase 33: Storage Lifecycle, Diagnostics, Health Probes, Registry & S3/GCS/Artifact Bridges', async () => {
+  // 1. Lifecycle TTL & prefix rules + diagnostics + health probes + registry
+  const primaryMem = createMemoryStorageAdapter({ name: 'primary-disk' });
+  const primaryDisk = createStorageDisk({
+    name: 'primary-disk',
+    adapter: primaryMem,
+    validation: { maxTotalBytes: 100 },
+    lifecycleRules: [{ id: 'expire-tmp', prefix: 'tmp', maxAgeSeconds: 0.01, action: 'delete' }],
+  });
+
+  await primaryDisk.put({ key: 'tmp/scratch.txt', data: '1234567890', contentType: 'text/plain' });
+  await primaryDisk.put({ key: 'keep/data.txt', data: new Uint8Array(90).fill(65), contentType: 'text/plain' });
+  await new Promise((r) => setTimeout(r, 20));
+  const lifecycle = await primaryDisk.runLifecycle();
+  assert.equal(lifecycle.ruleDeleted, 1);
+  assert.equal(lifecycle.freedBytes, 10);
+
+  // Utilization >= 90% triggers degraded health status
+  const diag = await primaryDisk.getDiagnostics();
+  assert.equal(diag.objectCount, 1);
+  assert.equal(diag.totalBytes, 90);
+  assert.ok((diag.utilizationRatio ?? 0) >= 0.9);
+  assert.equal(diag.lifecycleRuns, 1);
+
+  const probe = createStorageHealthProbe(primaryDisk, { roundtripTest: true, degradedUtilizationThreshold: 0.9 });
+  const probeRes = await probe();
+  assert.equal(probeRes.status, 'degraded');
+
+  // Timeout check for unresponsive storage adapter
+  const slowAdapter = createMemoryStorageAdapter({ name: 'slow' });
+  slowAdapter.ping = () => new Promise(() => {});
+  const slowDisk = createStorageDisk({ name: 'slow', adapter: slowAdapter });
+
+  const storageReg = createStorageRegistry()
+    .register('primary', primaryDisk, { default: true })
+    .register('slow', slowDisk);
+  assert.equal(storageReg.require(), primaryDisk);
+  assert.throws(
+    () => storageReg.require('missing'),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'DISK_NOT_FOUND'
+  );
+  const allHealth = await storageReg.checkAllHealth({ timeoutMs: 25 });
+  assert.equal(allHealth.status, 'unhealthy');
+  assert.equal(allHealth.disks.primary.status, 'degraded');
+  assert.equal(allHealth.disks.slow.status, 'unhealthy');
+
+  // 2. S3 presignPutUrl + ArtifactStorageAdapter bridge + Storage->ArtifactBackend reverse bridge
+  const s3Objects = new Map<string, { body: Uint8Array; headers: Record<string, string> }>();
+  const mockS3: typeof globalThis.fetch = async (input, init) => {
+    const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const key = u.pathname.replace(/^\/+/, '');
+    if (method === 'GET' && u.searchParams.get('list-type') === '2') {
+      const pfx = u.searchParams.get('prefix') ?? '';
+      const keys = Array.from(s3Objects.entries())
+        .filter(([k]) => !pfx || k.startsWith(pfx))
+        .sort(([a], [b]) => a.localeCompare(b));
+      // Simulate 2-page ListObjectsV2 pagination when >1 items & no continuation-token
+      const token = u.searchParams.get('continuation-token');
+      const slice = !token && keys.length > 1 ? keys.slice(0, 1) : token ? keys.slice(1) : keys;
+      const truncated = !token && keys.length > 1;
+      const xml =
+        `<ListBucketResult><IsTruncated>${truncated}</IsTruncated>` +
+        (truncated ? '<NextContinuationToken>page2</NextContinuationToken>' : '') +
+        slice
+          .map(([k, v]) => `<Contents><Key>${k}</Key><Size>${v.body.byteLength}</Size><LastModified>2026-01-15T12:00:00Z</LastModified></Contents>`)
+          .join('') +
+        `</ListBucketResult>`;
+      return new Response(xml, { status: 200 });
+    }
+    if (method === 'PUT') {
+      const raw = init?.body instanceof Uint8Array ? init.body : new TextEncoder().encode(String(init?.body ?? ''));
+      const hdrs: Record<string, string> = {};
+      for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
+        if (k.startsWith('x-amz-meta-') || k === 'content-type') hdrs[k] = v;
+      }
+      s3Objects.set(key, { body: raw, headers: hdrs });
+      return new Response('', { status: 200 });
+    }
+    if (method === 'HEAD') {
+      const item = s3Objects.get(key);
+      return item ? new Response(null, { status: 200, headers: item.headers }) : new Response(null, { status: 404 });
+    }
+    if (method === 'GET') {
+      const item = s3Objects.get(key);
+      return item ? new Response(new Uint8Array(item.body), { status: 200, headers: item.headers }) : new Response('', { status: 404 });
+    }
+    if (method === 'DELETE') {
+      s3Objects.delete(key);
+      return new Response('', { status: 204 });
+    }
+    return new Response('', { status: 400 });
+  };
+
+  const s3Backend = createS3ArtifactBackend({
+    bucket: 'vwf-storage-bucket',
+    region: 'eu-west-2',
+    accessKeyId: 'AKIATEST',
+    secretAccessKey: 'SECRETKEY',
+    fetch: mockS3,
+  });
+  const presignedPut = await s3Backend.presignPutUrl('media/video.txt', {
+    version: 1,
+    expiresSeconds: 300,
+    contentType: 'text/plain',
+  });
+  assert.ok(presignedPut.includes('X-Amz-Algorithm=AWS4-HMAC-SHA256'));
+  assert.ok(presignedPut.includes('X-Amz-SignedHeaders=content-type%3Bhost'));
+
+  const s3Disk = createStorageDisk({
+    name: 's3-disk',
+    adapter: createArtifactStorageAdapter(s3Backend, { kind: 's3' }),
+  });
+  await s3Disk.put({ key: 'a/one.txt', data: 'page-one', contentType: 'text/plain', ownerId: 'u_1' });
+  await s3Disk.put({ key: 'a/two.txt', data: 'page-two', contentType: 'text/plain', ownerId: 'u_1' });
+  const listedS3 = await s3Disk.list({ prefix: 'a' });
+  assert.equal(listedS3.objects.length, 2);
+  const nativePutSigned = await s3Disk.createSignedUrl({
+    key: 'a/one.txt',
+    action: 'write',
+    actorId: 'u_1',
+    native: true,
+    contentType: 'text/plain',
+  });
+  assert.equal(nativePutSigned.native, true);
+  assert.ok(nativePutSigned.url.includes('X-Amz-Signature='));
+
+  // Reverse bridge: StorageAdapter -> ArtifactStorageBackend
+  const reverseBackend = createArtifactBackendFromStorage(createMemoryStorageAdapter({ name: 'backing' }));
+  const bridgedArtifactStore = createArtifactStore({ backend: reverseBackend });
+  const savedV1 = await bridgedArtifactStore.save({ key: 'reports/q1.txt', ownerId: 'u_1', data: 'v1-data' });
+  const savedV2 = await bridgedArtifactStore.save({ key: 'reports/q1.txt', ownerId: 'u_1', data: 'v2-data' });
+  assert.equal(savedV1.version, 1);
+  assert.equal(savedV2.version, 2);
+  const loadedV1 = await bridgedArtifactStore.load('reports/q1.txt', { version: 1, actorId: 'u_1' });
+  assert.equal(new TextDecoder().decode(loadedV1?.data), 'v1-data');
+
+  await storageReg.closeAll();
+  await s3Disk.close();
+});
+
+test('@valdevra/server Phase 34: HTTP Response Cache (Vary/HEAD/Private/SWR/LRU), Static Asset Policies, RenderCache & ISR Bounds', async () => {
+  assert.equal(typeof createAdapterTieredCache, 'function');
+  assert.equal(typeof createAdapterRenderCache, 'function');
+  assert.equal(typeof adapterResponseCache, 'function');
+
+  // 1. responseCache: sorted query keys, HEAD strip, Vary variants, fail-closed private/Set-Cookie bypass, SWR, tags & LRU
+  let httpNow = 10_000_000;
+  let originCalls = 0;
+  let originPayloadRev = 1;
+  const httpCache = responseCache({
+    ttlMs: 1_000,
+    staleWhileRevalidateMs: 2_000,
+    maxEntries: 4,
+    maxMemoryBytes: 4096,
+    varyHeaders: ['accept-encoding'],
+    tags: (req) => [`path:${req.path.split('?')[0]}`, 'api'],
+    now: () => httpNow,
+  });
+
+  const pipe = createPipeline().use(httpCache);
+  const runOrigin = (req: { method: 'GET' | 'HEAD'; path: string; headers?: Record<string, string> }) =>
+    pipe.handle(req, async (ctx) => {
+      originCalls += 1;
+      if (req.path === '/private') {
+        ctx.res.headers['cache-control'] = 'private, max-age=60';
+        ctx.res.body = { secret: true };
+        return;
+      }
+      if (req.path === '/cookie') {
+        ctx.res.headers['set-cookie'] = 'sid=abc; HttpOnly';
+        ctx.res.body = { session: 'abc' };
+        return;
+      }
+      const enc = req.headers?.['accept-encoding'] ?? 'identity';
+      ctx.res.headers['vary'] = 'Accept-Encoding, Accept-Language';
+      ctx.res.body = {
+        rev: originPayloadRev,
+        enc,
+        lang: req.headers?.['accept-language'] ?? 'en',
+      };
+    });
+
+  // Sorted query normalization (?b=2&a=1 shares key with ?a=1&b=2) + Vary isolation
+  const missRes = await runOrigin({
+    method: 'GET',
+    path: '/catalog?b=2&a=1',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'en' },
+  });
+  assert.equal(missRes.response.headers['x-valdevra-cache'], 'MISS');
+  assert.ok(missRes.response.headers['etag']);
+
+  const hitRes = await runOrigin({
+    method: 'GET',
+    path: '/catalog?a=1&b=2',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'en' },
+  });
+  assert.equal(hitRes.response.headers['x-valdevra-cache'], 'HIT');
+  assert.equal(originCalls, 1);
+
+  // Different Accept-Language must miss & cache distinct variant
+  const esRes = await runOrigin({
+    method: 'GET',
+    path: '/catalog?a=1&b=2',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'es' },
+  });
+  assert.equal(esRes.response.headers['x-valdevra-cache'], 'MISS');
+  assert.equal((esRes.response.body as { lang: string }).lang, 'es');
+  assert.equal(originCalls, 2);
+
+  // HEAD shares GET cache & strips body; If-None-Match yields 304
+  const headRes = await runOrigin({
+    method: 'HEAD',
+    path: '/catalog?a=1&b=2',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'en' },
+  });
+  assert.equal(headRes.response.status, 200);
+  assert.equal(headRes.response.body, null);
+  assert.equal(headRes.response.headers['x-valdevra-cache'], 'HIT');
+
+  const etag304 = await runOrigin({
+    method: 'GET',
+    path: '/catalog?a=1&b=2',
+    headers: {
+      'accept-encoding': 'gzip',
+      'accept-language': 'en',
+      'if-none-match': hitRes.response.headers['etag'],
+    },
+  });
+  assert.equal(etag304.response.status, 304);
+  assert.equal(etag304.response.body, null);
+
+  // Fail-closed private & Set-Cookie bypass (never stored!)
+  const privRes = await runOrigin({ method: 'GET', path: '/private' });
+  assert.equal(privRes.response.headers['x-valdevra-cache'], 'BYPASS');
+  const cookieRes = await runOrigin({ method: 'GET', path: '/cookie' });
+  assert.equal(cookieRes.response.headers['x-valdevra-cache'], 'BYPASS');
+
+  // Request Cache-Control: no-cache forces origin refresh; SWR background refresh updates stored payload
+  const noCacheRes = await runOrigin({
+    method: 'GET',
+    path: '/catalog?a=1&b=2',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'en', 'cache-control': 'no-cache' },
+  });
+  assert.equal(noCacheRes.response.headers['x-valdevra-cache'], 'MISS');
+
+  httpNow += 1_500; // stale window (ttl 1000ms + swr 2000ms)
+  originPayloadRev = 2;
+  const staleRes = await runOrigin({
+    method: 'GET',
+    path: '/catalog?a=1&b=2',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'en' },
+  });
+  assert.equal(staleRes.response.headers['x-valdevra-cache'], 'STALE');
+  assert.equal((staleRes.response.body as { rev: number }).rev, 1);
+  await httpCache.waitForRevalidations();
+
+  const postSwrHit = await runOrigin({
+    method: 'GET',
+    path: '/catalog?a=1&b=2',
+    headers: { 'accept-encoding': 'gzip', 'accept-language': 'en' },
+  });
+  assert.equal(postSwrHit.response.headers['x-valdevra-cache'], 'HIT');
+  assert.equal((postSwrHit.response.body as { rev: number }).rev, 2);
+
+  assert.ok(httpCache.inspect().topTags.some((t) => t.tag === 'api'));
+  assert.ok(httpCache.invalidateTag('api') >= 1);
+  assert.equal(httpCache.getStats().entries, 0);
+
+  // 2. Static Asset Cache Policy & HTTP Response
+  assert.equal(isImmutableAssetPath('/assets/main.a1b2c3d4.js'), true);
+  assert.equal(isImmutableAssetPath('/assets/logo.png'), false);
+  assert.equal(isImmutableAssetPath('/index.html'), false);
+  assert.equal(isImmutableAssetPath('/sw.js'), false);
+
+  const hashedPolicy = resolveStaticAssetCachePolicy('/assets/app.9f8e7d6c.css', 'body{color:#000}');
+  assert.equal(hashedPolicy.immutable, true);
+  assert.equal(hashedPolicy.cacheControl, 'public, max-age=31536000, immutable');
+
+  const htmlPolicy = resolveStaticAssetCachePolicy('/index.html', '<h1>Hi</h1>', {
+    sMaxAgeSec: 60,
+    staleWhileRevalidateSec: 300,
+  });
+  assert.equal(htmlPolicy.immutable, false);
+  assert.equal(htmlPolicy.cacheControl, 'public, max-age=0, must-revalidate, s-maxage=60, stale-while-revalidate=300');
+
+  const assetRes = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/assets/app.9f8e7d6c.css'),
+    '/assets/app.9f8e7d6c.css',
+    'body{color:#000}',
+    { contentType: 'text/css; charset=utf-8' }
+  );
+  assert.equal(assetRes.status, 200);
+  assert.equal(assetRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(assetRes.headers.get('vary'), 'Accept-Encoding');
+
+  const asset304 = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/assets/app.9f8e7d6c.css', {
+      headers: { 'if-none-match': assetRes.headers.get('etag')! },
+    }),
+    '/assets/app.9f8e7d6c.css',
+    'body{color:#000}'
+  );
+  assert.equal(asset304.status, 304);
+
+  // 3. RenderCache (HTML + Native ViewChild fragment caching, 304/HEAD/tags)
+  let viewRenders = 0;
+  const FragmentBadge = defineComponent<{ title: string }>(
+    (props) => {
+      viewRenders += 1;
+      return h('section', { className: 'cached-view' }, props.title);
+    },
+    { name: 'FragmentBadge' }
+  );
+  const renderCache = createRenderCache({ maxEntries: 10, maxMemoryBytes: 8192 });
+  const r1 = await renderCache.getOrRenderView(
+    'hero:home',
+    () => h(FragmentBadge, { title: 'Fast Edge' }),
+    { tags: ['home'] }
+  );
+  const r2 = await renderCache.getOrRenderView(
+    'hero:home',
+    () => h(FragmentBadge, { title: 'ShouldNotRun' }),
+    { tags: ['home'] }
+  );
+  assert.equal(viewRenders, 1);
+  assert.equal(r1.source, 'miss');
+  assert.equal(r2.source, 'hit');
+  assert.ok(r2.artifact.html.includes('Fast Edge'));
+
+  const webHtmlRes = renderCache.toResponse(
+    new Request('https://edge.valdevra.dev/'),
+    r2,
+    { cacheControl: 'public, max-age=30' }
+  );
+  assert.equal(webHtmlRes.headers.get('x-valdevra-cache'), 'HIT');
+  assert.equal(webHtmlRes.headers.get('x-valdevra-tags'), 'home');
+  const web304 = renderCache.toResponse(
+    new Request('https://edge.valdevra.dev/', { headers: { 'if-none-match': r2.artifact.etag } }),
+    r2
+  );
+  assert.equal(web304.status, 304);
+  assert.equal(renderCache.invalidateTag('home'), 1);
+  renderCache.dispose();
+
+  // 4. ISR Engine memory & entry capacity bounds + pruneExpired
+  let isrClock = 2_000_000;
+  const boundedIsr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/docs/:slug',
+        mode: 'isr',
+        revalidateSeconds: 5,
+        staleWhileRevalidateSeconds: 0,
+        title: (d) => `Doc ${d.slug}`,
+        loader: ({ params }) => ({ slug: params.slug }),
+        render: (d) => `<article>${d.slug}</article>`,
+      }),
+    ],
+    maxCachedPages: 2,
+    now: () => isrClock,
+  });
+  await boundedIsr.resolve('/docs/one');
+  await boundedIsr.resolve('/docs/two');
+  await boundedIsr.resolve('/docs/three');
+  const isrStats = boundedIsr.getStats();
+  assert.equal(isrStats.cachedPages, 2);
+  assert.ok(isrStats.evictions >= 1);
+  assert.ok(isrStats.memoryBytes > 0);
+  isrClock += 20_000;
+  assert.equal(boundedIsr.pruneExpired(isrClock), 2);
+
+  // Confirm request + cache registry + distributed/tiered re-exports from @valdevra/server work seamlessly
+  const srvReqCache = createRequestCache();
+  assert.equal((await srvReqCache.getOrCompute(buildCacheKey(['k', 1]), () => 'ok')).value, 'ok');
+  const srvDist = createDistributedCache({ adapter: createAdapterCache() });
+  const srvTiered = createTieredCache({ l2: srvDist });
+  const srvReg = createCacheRegistry().register('main', srvTiered);
+  assert.equal((await checkCacheHealth(srvReg.require('main'))).status, 'healthy');
+  await srvReg.closeAll();
+  srvReqCache.dispose();
+});
+
+
 
 
 

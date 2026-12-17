@@ -34,11 +34,11 @@
 ## 5. Reactivity, State, Validation, Telemetry & Bounded Caching
 
 - **Signals & Proxy Reactivity (`signals.ts`)**: `signal()`, `computed()`, `effect()`, `batch()`, `untrack()`, `reactive()`, `watch()`, `nextTick()`, `createAsyncResource()`, and `onReactiveTrace()`.
-- **Store, SWR & Bounded Tag LRU (`store.ts`)**: Action stores with undo/redo time-travel, stale-while-revalidate query caching, and epoch-fenced LRU `createTagCache()` (`getOrSet()`, `invalidateTag()`, `invalidateNamespace()`).
+- **Store, SWR & Multi-Layer Caching (`store.ts`, `adapters.ts`)**: Action stores with undo/redo time-travel, stale-while-revalidate query caching, deterministic `buildCacheKey()`, fixed/sliding byte-bounded LRU `createTagCache()` (`getOrSet()`, `pruneExpired()`, `inspect()`), O(1)-tag `createDistributedCache()`, L1+L2 `createTieredCache()`, per-request `createRequestCache()`, `createCacheRegistry()`, `checkCacheHealth()`, `createMemoryCacheAdapter()`, and paginated `SCAN` `adaptRedisLikeCache()`.
 - **Validator (`validator.ts`)**: Fluent schemas (`v.string`, `v.number`, `v.boolean`, `v.date`, `v.enum`, `v.array`, `v.object` with `.pick`/`.omit`/`.extend`/`.refine`, and `v.coerce.*`), JSON Schema emission, and native `~standard` v1 compliance.
 - **Telemetry (`telemetry.ts`)**: W3C `traceparent` parser (`createTracer`), bounded latency histograms + Prometheus export (`createMetricsRegistry`), `ValdevraHttpError`, and `errorBoundary`.
 
-## 6. Modular Subpaths (`@valdevra/core/*` — 16 Entrypoints)
+## 6. Modular Subpaths (`@valdevra/core/*` — 17 Entrypoints)
 
 All subpaths build with shared ESM chunks (`splitting: true`) so multiple subpath imports share one reactive graph and DI runtime without duplication:
-`.`, `./adapters`, `./signals`, `./validator`, `./di`, `./runtime`, `./store`, `./telemetry`, `./governance`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`.
+`.`, `./adapters`, `./signals`, `./validator`, `./di`, `./runtime`, `./store`, `./telemetry`, `./governance`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`.

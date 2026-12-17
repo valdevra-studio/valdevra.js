@@ -7,7 +7,7 @@ Per VWF architectural policy, framework packages classify dependencies strictly 
 | Package | Core Deps | Optional Deps | Peer Deps | Notes |
 | --- | --- | --- | --- | --- |
 | `@valdevra/types` | `0` | None | None | Pure `.d.ts` contracts only |
-| `@valdevra/core` | `0` | None | `@valdevra/types` (`^1.0.0`, optional) | Zero `react` or `node:*` imports; 16 shared-chunk ESM subpaths |
+| `@valdevra/core` | `0` | None | `@valdevra/types` (`^1.0.0`, optional) | Zero `react` or `node:*` imports; 17 shared-chunk ESM subpaths |
 | `@valdevra/ai-core` | `0` | None | `@valdevra/core` (`^1.0.0`), `@valdevra/types` (`^1.0.0`, optional) | Zero external runtime deps; `./contracts`, `./tools` |
 | `@valdevra/ai-models` | `0` | None | `@valdevra/core` (`^1.0.0`), `@valdevra/ai-core` (`^1.0.0`) | Built on native Web `fetch`; `./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router` |
 | `@valdevra/ai-agents` | `0` | None | `@valdevra/core` (`^1.0.0`), `@valdevra/ai-core` (`^1.0.0`), `@valdevra/ai-models` (`^1.0.0`, optional) | `./session`, `./planner`, `./runner`, `./orchestration` |

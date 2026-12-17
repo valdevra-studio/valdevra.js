@@ -194,12 +194,12 @@ import { auditSeoMetadata as subAuditSeo } from '@valdevra/core/seo';
 import { auditSecurityConfig as subAuditSec } from '@valdevra/core/security';
 import { createTestSuite as subCreateTestSuite, expect as subExpect, createSpy as subCreateSpy, createFakeClock as subCreateFakeClock, createSnapshotStore as subCreateSnapshotStore, renderTestView as subRenderTestView } from '@valdevra/core/testing';
 import { defineConfigSchema as subDefineConfigSchema, parseDotEnv as subParseDotEnv, loadEnvHierarchy as subLoadEnvHierarchy, pickClientEnv as subPickClientEnv } from '@valdevra/core/config';
-import { createTagCache as subCreateTagCache } from '@valdevra/core/store';
+import { createTagCache as subCreateTagCache, buildCacheKey as subBuildCacheKey, createDistributedCache as subCreateDistributedCache, createTieredCache as subCreateTieredCache, createRequestCache as subCreateRequestCache, createCacheRegistry as subCreateCacheRegistry, checkCacheHealth as subCheckCacheHealth } from '@valdevra/core/store';
 import { createTracer as subCreateTracer } from '@valdevra/core/telemetry';
 import { createAuditLog as subCreateAuditLog } from '@valdevra/core/governance';
 import { defineConfig as subDefineConfig } from '@valdevra/core/runtime';
-import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner, createTestHttpClient } from '@valdevra/server';
-import { createMemoryArtifactBackend } from '@valdevra/server/adapters';
+import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner, createTestHttpClient, createConnectionPool, createReadWriteDatabase, createDatabaseRegistry, createUnitOfWork, checkDatabaseHealth, createStorageDisk, createStorageRegistry, checkStorageHealth, responseCache, createRenderCache, resolveStaticAssetCachePolicy } from '@valdevra/server';
+import { createMemoryArtifactBackend, createInstrumentedDriver, createRetryableDriver, createMemoryStorageAdapter, createArtifactStorageAdapter, createTieredCache as serverCreateTieredCache } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
 import { createAgentTool, createApprovalManager, createApprovalTool, createToolExecutor } from '@valdevra/ai-core/tools';
 import type { AiModelAdapter } from '@valdevra/ai-core/contracts';
@@ -476,6 +476,76 @@ const httpPackClient = createTestHttpClient(handler);
 const httpPackRes = await httpPackClient.post('/api/hello', { json: { name: 'Tester' } });
 httpPackRes.expectStatus(201);
 await httpPackRes.expectJson({ ok: true, name: 'Tester' });
+
+const packDbPool = createConnectionPool({
+  dialect: 'postgres',
+  createConnection: () => ({
+    dialect: 'postgres',
+    query: async <Row extends Record<string, unknown> = Record<string, unknown>>() => ({
+      rows: [{ ok: 1 }] as unknown as Row[],
+      rowCount: 1,
+    }),
+    execute: async () => ({ affectedRows: 1 }),
+    transaction: async (fn) => fn(packDbPool),
+  }),
+}, { min: 1, max: 2 });
+await packDbPool.warmUp();
+const packInstrDb = createInstrumentedDriver(createRetryableDriver(packDbPool));
+const packRwDb = createReadWriteDatabase({ primary: packInstrDb });
+const packDbReg = createDatabaseRegistry().register('primary', packRwDb);
+const packUow = createUnitOfWork();
+const packHealth = await checkDatabaseHealth(packDbReg.require('primary'));
+if (packHealth.status !== 'healthy' || packUow.getPendingCount() !== 0) {
+  throw new Error('Phase 32 DB infrastructure pack smoke failed');
+}
+await packDbReg.closeAll();
+
+const packDisk = createStorageDisk({
+  name: 'pack-uploads',
+  adapter: createMemoryStorageAdapter(),
+  signingSecret: 'pack-storage-secret',
+});
+const packStoredObj = await packDisk.put({
+  key: 'docs/hello.txt',
+  data: 'hello storage!',
+  contentType: 'text/plain',
+  ownerId: 'u_pack',
+});
+const packSignedUrl = await packDisk.createSignedUrl({
+  key: 'docs/hello.txt',
+  baseUrl: 'https://cdn.valdevra.dev/storage',
+  actorId: 'u_pack',
+});
+const packSignedClaims = await packDisk.verifySignedUrl(packSignedUrl.url);
+const packStorageReg = createStorageRegistry().register('uploads', packDisk, { default: true });
+const packStorageHealth = await checkStorageHealth(packStorageReg.require());
+const packBridge = createArtifactStorageAdapter(createMemoryArtifactBackend());
+if (!packStoredObj.etag || packSignedClaims?.key !== 'docs/hello.txt' || packStorageHealth.status !== 'healthy' || packBridge.kind !== 'artifact-bridge') {
+  throw new Error('Phase 33 Storage Infrastructure pack smoke failed');
+}
+await packStorageReg.closeAll();
+
+const packCacheKey = subBuildCacheKey(['user', { b: 2, a: 1 }], { namespace: 'api', version: '1' });
+const packMemAdapter = createMemoryCacheAdapter({ maxEntries: 16, maxMemoryBytes: 32_768 });
+const packDistCache = subCreateDistributedCache({ adapter: packMemAdapter, namespace: 'dist' });
+const packTieredCache = serverCreateTieredCache({ l2: packDistCache, namespace: 'tiered' });
+await packTieredCache.set(packCacheKey, { ok: true }, { tags: ['profile:1'] });
+const packTierHit = await packTieredCache.get<{ ok: boolean }>(packCacheKey);
+const packReqCache = subCreateRequestCache();
+const packReqComputed = await packReqCache.getOrCompute('req:k', () => 99);
+const packCacheReg = subCreateCacheRegistry().register('tiered', packTieredCache);
+const packCacheHealth = await subCheckCacheHealth(packCacheReg.require('tiered'));
+const packHttpCache = responseCache({ ttlMs: 5000, varyHeaders: ['accept-encoding'] });
+const packRenderCache = createRenderCache({ maxEntries: 8 });
+const packRenderRes = await packRenderCache.getOrRenderHtml('/frag', () => '<p>Cached</p>', { tags: ['frag'] });
+const packAssetPolicy = resolveStaticAssetCachePolicy('/assets/app.a1b2c3d4.js', 'console.log(1);');
+if (!packTierHit.hit || packReqComputed.value !== 99 || packCacheHealth.status !== 'healthy' || typeof packHttpCache.inspect !== 'function' || packRenderRes.artifact.etag === '' || !packAssetPolicy.immutable) {
+  throw new Error('Phase 34 Caching Infrastructure pack smoke failed');
+}
+packReqCache.dispose();
+packRenderCache.dispose();
+await packCacheReg.closeAll();
+if (typeof subCreateTieredCache !== 'function') throw new Error('subCreateTieredCache missing');
 
 const packEnvParsed = subParseDotEnv('PORT=4100\\nVALDEVRA_PUBLIC_SITE=https://valdevra.dev\\nAPI_SECRET=topsecret');
 const packEnvLoaded = subLoadEnvHierarchy({ '.env': 'BASE=hello\\nURL=\${BASE}/v1' }, { mode: 'production' });

@@ -327,6 +327,123 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
   };
 }
 
+export type CacheKeyPart =
+  | string
+  | number
+  | boolean
+  | null
+  | undefined
+  | Date
+  | Uint8Array
+  | ReadonlyArray<unknown>
+  | { readonly [key: string]: unknown };
+
+function canonicalSerializePart(part: unknown, seen = new WeakSet<object>()): string {
+  if (part === null) return 'null';
+  if (part === undefined) return 'undefined';
+  if (typeof part === 'string' || typeof part === 'number' || typeof part === 'boolean') {
+    return JSON.stringify(part);
+  }
+  if (part instanceof Date) {
+    return `Date(${Number.isFinite(part.getTime()) ? part.toISOString() : 'invalid'})`;
+  }
+  if (part instanceof Uint8Array) {
+    let h = 2166136261;
+    for (let i = 0; i < part.byteLength; i++) {
+      h ^= part[i];
+      h = Math.imul(h, 16777619);
+    }
+    return `Bytes(${part.byteLength}:${(h >>> 0).toString(16)})`;
+  }
+  if (Array.isArray(part)) {
+    if (seen.has(part)) return '[Circular]';
+    seen.add(part);
+    const out = `[${part.map((item) => canonicalSerializePart(item, seen)).join(',')}]`;
+    seen.delete(part);
+    return out;
+  }
+  if (typeof part === 'object') {
+    if (seen.has(part)) return '[Circular]';
+    seen.add(part);
+    const entries = Object.entries(part as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const out = `{${entries
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerializePart(v, seen)}`)
+      .join(',')}}`;
+    seen.delete(part);
+    return out;
+  }
+  return String(part);
+}
+
+export function buildCacheKey(
+  parts: ReadonlyArray<CacheKeyPart>,
+  options: { namespace?: string; version?: string; separator?: string } = {}
+): string {
+  const sep = options.separator ?? ':';
+  const encodedParts = parts.map((part) => {
+    if (typeof part === 'string') return part;
+    if (typeof part === 'number' || typeof part === 'boolean') return String(part);
+    if (part === null || part === undefined) return '';
+    return canonicalSerializePart(part);
+  });
+  const prefix: string[] = [];
+  if (options.namespace) prefix.push(options.namespace);
+  if (options.version) prefix.push(`v${options.version}`);
+  return [...prefix, ...encodedParts].join(sep);
+}
+
+export function estimateCacheEntryBytes(value: unknown, seen = new WeakSet<object>()): number {
+  if (value === null || value === undefined) return 8;
+  const t = typeof value;
+  if (t === 'boolean') return 4;
+  if (t === 'number') return 8;
+  if (t === 'string') return (value as string).length * 2 + 16;
+  if (t === 'bigint') return 16;
+  if (value instanceof Uint8Array) return value.byteLength + 16;
+  if (value instanceof ArrayBuffer) return value.byteLength + 16;
+  if (value instanceof Date) return 32;
+  if (t === 'object') {
+    const obj = value as object;
+    if (seen.has(obj)) return 8;
+    seen.add(obj);
+    let total = 32;
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length; i++) {
+        total += 8 + estimateCacheEntryBytes(obj[i], seen);
+      }
+      return total;
+    }
+    if (obj instanceof Map) {
+      for (const [k, v] of obj.entries()) {
+        total += estimateCacheEntryBytes(k, seen) + estimateCacheEntryBytes(v, seen) + 16;
+      }
+      return total;
+    }
+    if (obj instanceof Set) {
+      for (const v of obj.values()) {
+        total += estimateCacheEntryBytes(v, seen) + 8;
+      }
+      return total;
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      total += k.length * 2 + 16 + estimateCacheEntryBytes(v, seen);
+    }
+    return total;
+  }
+  return 64;
+}
+
+function safeCloneCacheValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
 export interface TagCacheSetOptions {
   ttlMs?: number;
   swrMs?: number;
@@ -350,6 +467,54 @@ export interface TagCacheStats {
   evictions: number;
   tagInvalidations: number;
   tagsTracked: number;
+  memoryBytes: number;
+  maxMemoryBytes: number | null;
+  hitRate: number;
+  revalidations: number;
+  revalidationErrors: number;
+  inflight: number;
+  lastPrunedAt: string | null;
+}
+
+export type TagCacheEvictionReason =
+  | 'lru'
+  | 'memory'
+  | 'expired'
+  | 'tag'
+  | 'namespace'
+  | 'manual';
+
+export interface TagCacheOptions {
+  maxEntries?: number;
+  maxMemoryBytes?: number;
+  defaultTtlMs?: number;
+  ttlStrategy?: 'fixed' | 'sliding';
+  cloneOnRead?: boolean;
+  cloneOnWrite?: boolean;
+  now?: () => number;
+  onEvict?: (info: {
+    key: string;
+    namespace: string;
+    reason: TagCacheEvictionReason;
+  }) => void;
+}
+
+export interface CacheInspectEntry {
+  key: string;
+  namespace: string;
+  tags: string[];
+  approxBytes: number;
+  ageMs: number;
+  expiresAt: string | null;
+  stale: boolean;
+}
+
+export interface CacheInspectReport {
+  kind: 'tag-lru' | 'distributed' | 'tiered' | 'adapter' | 'response';
+  stats: Record<string, unknown>;
+  namespaces: Record<string, number>;
+  topTags: Array<{ tag: string; count: number }>;
+  entries: CacheInspectEntry[];
 }
 
 interface TagCacheRecord<T> {
@@ -357,26 +522,42 @@ interface TagCacheRecord<T> {
   namespace: string;
   value: T;
   tags: string[];
+  ttlMs: number;
+  swrMs: number;
+  approxBytes: number;
   createdAt: number;
   expiresAt: number | null;
   swrUntil: number | null;
 }
 
-export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: number } = {}) {
+export function createTagCache(options: TagCacheOptions = {}) {
   const maxEntries = Math.max(4, Math.floor(options.maxEntries ?? 500));
+  const maxMemoryBytes =
+    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
+      ? Math.floor(options.maxMemoryBytes)
+      : null;
   const defaultTtlMs = options.defaultTtlMs ?? 60_000;
+  const ttlStrategy = options.ttlStrategy ?? 'fixed';
+  const cloneOnRead = options.cloneOnRead ?? false;
+  const cloneOnWrite = options.cloneOnWrite ?? false;
+  const getNow = options.now ?? (() => Date.now());
 
   const entries = new Map<string, TagCacheRecord<unknown>>();
   const tagIndex = new Map<string, Set<string>>();
   const inflight = new Map<string, Promise<unknown>>();
+  const pendingRevalidations = new Set<Promise<void>>();
   const keyEpochs = new Map<string, number>();
   let globalEpoch = 0;
 
+  let totalBytes = 0;
   let hits = 0;
   let misses = 0;
   let staleHits = 0;
   let evictions = 0;
   let tagInvalidations = 0;
+  let revalidations = 0;
+  let revalidationErrors = 0;
+  let lastPrunedAt: string | null = null;
 
   function bumpKeyEpoch(fullKey: string): void {
     keyEpochs.set(fullKey, (keyEpochs.get(fullKey) ?? 0) + 1);
@@ -396,43 +577,89 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     }
   }
 
-  function deleteInternal(fullKey: string): boolean {
+  function deleteInternal(fullKey: string, reason?: TagCacheEvictionReason): boolean {
     const existing = entries.get(fullKey);
     if (!existing) return false;
     detachTags(fullKey, existing.tags);
+    totalBytes = Math.max(0, totalBytes - existing.approxBytes);
     entries.delete(fullKey);
+    if (reason && options.onEvict) {
+      try {
+        options.onEvict({ key: fullKey, namespace: existing.namespace, reason });
+      } catch {
+        // Ignore observer errors
+      }
+    }
     return true;
+  }
+
+  function pruneExpired(nowMs = getNow()): number {
+    let removed = 0;
+    for (const [fullKey, rec] of Array.from(entries.entries())) {
+      const expired = rec.expiresAt !== null && nowMs >= rec.expiresAt;
+      const withinSwr = rec.swrUntil !== null && nowMs < rec.swrUntil;
+      if (expired && !withinSwr) {
+        if (deleteInternal(fullKey, 'expired')) removed += 1;
+      }
+    }
+    lastPrunedAt = new Date(nowMs).toISOString();
+    return removed;
   }
 
   function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
     const namespace = setOpts.namespace ?? 'default';
     const fullKey = buildFullKey(key, namespace);
-    const now = Date.now();
+    const now = getNow();
     const ttlMs = setOpts.ttlMs ?? defaultTtlMs;
     const swrMs = Math.max(0, setOpts.swrMs ?? 0);
     const expiresAt = ttlMs > 0 ? now + ttlMs : null;
     const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
     const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+    const storedValue = cloneOnWrite ? safeCloneCacheValue(value) : value;
+    const approxBytes =
+      fullKey.length * 2 +
+      tags.reduce((acc, t) => acc + t.length * 2 + 8, 32) +
+      estimateCacheEntryBytes(storedValue);
+
+    if (maxMemoryBytes !== null && approxBytes > maxMemoryBytes) {
+      deleteInternal(fullKey, 'memory');
+      evictions += 1;
+      return;
+    }
 
     if (entries.has(fullKey)) {
       deleteInternal(fullKey);
-    } else if (entries.size >= maxEntries) {
+    }
+
+    if (entries.size >= maxEntries || (maxMemoryBytes !== null && totalBytes + approxBytes > maxMemoryBytes)) {
+      pruneExpired(now);
+    }
+
+    while (
+      entries.size >= maxEntries ||
+      (maxMemoryBytes !== null && entries.size > 0 && totalBytes + approxBytes > maxMemoryBytes)
+    ) {
+      const reason: TagCacheEvictionReason =
+        maxMemoryBytes !== null && totalBytes + approxBytes > maxMemoryBytes ? 'memory' : 'lru';
       const lruKey = entries.keys().next().value;
-      if (lruKey !== undefined) {
-        deleteInternal(lruKey);
-        evictions += 1;
-      }
+      if (lruKey === undefined) break;
+      deleteInternal(lruKey, reason);
+      evictions += 1;
     }
 
     entries.set(fullKey, {
       fullKey,
       namespace,
-      value,
+      value: storedValue,
       tags,
+      ttlMs,
+      swrMs,
+      approxBytes,
       createdAt: now,
       expiresAt,
       swrUntil,
     });
+    totalBytes += approxBytes;
 
     for (const tag of tags) {
       let bucket = tagIndex.get(tag);
@@ -456,12 +683,12 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
       return { hit: false, stale: false, tags: [] };
     }
 
-    const now = getOpts.nowMs ?? Date.now();
+    const now = getOpts.nowMs ?? getNow();
     const expired = rec.expiresAt !== null && now >= rec.expiresAt;
     if (expired) {
       const withinSwr = Boolean(getOpts.allowStale && rec.swrUntil !== null && now < rec.swrUntil);
       if (!withinSwr) {
-        deleteInternal(fullKey);
+        deleteInternal(fullKey, 'expired');
         misses += 1;
         return { hit: false, stale: false, tags: [] };
       }
@@ -470,14 +697,21 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
       entries.set(fullKey, rec);
       hits += 1;
       staleHits += 1;
-      return { hit: true, value: rec.value, stale: true, tags: [...rec.tags] };
+      const outVal = cloneOnRead ? safeCloneCacheValue(rec.value) : rec.value;
+      return { hit: true, value: outVal, stale: true, tags: [...rec.tags] };
+    }
+
+    if (ttlStrategy === 'sliding' && rec.ttlMs > 0) {
+      rec.expiresAt = now + rec.ttlMs;
+      rec.swrUntil = rec.swrMs > 0 ? rec.expiresAt + rec.swrMs : null;
     }
 
     // LRU promote on read
     entries.delete(fullKey);
     entries.set(fullKey, rec);
     hits += 1;
-    return { hit: true, value: rec.value, stale: false, tags: [...rec.tags] };
+    const outVal = cloneOnRead ? safeCloneCacheValue(rec.value) : rec.value;
+    return { hit: true, value: outVal, stale: false, tags: [...rec.tags] };
   }
 
   async function getOrSet<T>(
@@ -489,7 +723,7 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     const fullKey = buildFullKey(key, namespace);
     const cached = get<T>(key, { namespace, allowStale: (opts.swrMs ?? 0) > 0 });
 
-    const refresh = () => {
+    const refresh = (isBackground: boolean) => {
       const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
       if (existingFlight) return { promise: existingFlight, deduped: true };
       const startGlobal = globalEpoch;
@@ -500,12 +734,14 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
           if (globalEpoch === startGlobal && (keyEpochs.get(fullKey) ?? 0) === startKeyEpoch) {
             set(key, val, opts);
           }
+          if (isBackground) revalidations += 1;
           if (inflight.get(fullKey) === promise) {
             inflight.delete(fullKey);
           }
-          return val;
+          return cloneOnRead ? safeCloneCacheValue(val) : val;
         })
         .catch((err) => {
+          if (isBackground) revalidationErrors += 1;
           if (inflight.get(fullKey) === promise) {
             inflight.delete(fullKey);
           }
@@ -520,11 +756,16 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     }
     if (cached.hit && cached.stale) {
       // Trigger background revalidation without blocking caller
-      void refresh().promise.catch(() => {});
+      const bg = refresh(true).promise.then(
+        () => undefined,
+        () => undefined
+      );
+      pendingRevalidations.add(bg);
+      void bg.finally(() => pendingRevalidations.delete(bg));
       return { value: cached.value as T, source: 'swr' };
     }
 
-    const { promise, deduped } = refresh();
+    const { promise, deduped } = refresh(false);
     const value = await promise;
     return { value, source: deduped ? 'deduped' : 'miss' };
   }
@@ -534,7 +775,7 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     if (!bucket) return 0;
     const keysToRemove = Array.from(bucket);
     for (const fullKey of keysToRemove) {
-      deleteInternal(fullKey);
+      deleteInternal(fullKey, 'tag');
       bumpKeyEpoch(fullKey);
     }
     tagInvalidations += keysToRemove.length;
@@ -545,7 +786,7 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     let removed = 0;
     for (const [fullKey, rec] of Array.from(entries.entries())) {
       if (rec.namespace === namespace) {
-        if (deleteInternal(fullKey)) removed += 1;
+        if (deleteInternal(fullKey, 'namespace')) removed += 1;
         bumpKeyEpoch(fullKey);
       }
     }
@@ -555,7 +796,7 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
   function del(key: string, namespace = 'default'): boolean {
     const fullKey = buildFullKey(key, namespace);
     bumpKeyEpoch(fullKey);
-    return deleteInternal(fullKey);
+    return deleteInternal(fullKey, 'manual');
   }
 
   function clear(): void {
@@ -563,9 +804,17 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     inflight.clear();
     entries.clear();
     tagIndex.clear();
+    totalBytes = 0;
+  }
+
+  async function waitForRevalidations(): Promise<void> {
+    while (pendingRevalidations.size > 0) {
+      await Promise.all([...pendingRevalidations]);
+    }
   }
 
   function getStats(): TagCacheStats {
+    const totalLookups = hits + misses;
     return {
       entries: entries.size,
       maxEntries,
@@ -575,6 +824,44 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
       evictions,
       tagInvalidations,
       tagsTracked: tagIndex.size,
+      memoryBytes: totalBytes,
+      maxMemoryBytes,
+      hitRate: totalLookups > 0 ? Number((hits / totalLookups).toFixed(4)) : 0,
+      revalidations,
+      revalidationErrors,
+      inflight: inflight.size,
+      lastPrunedAt,
+    };
+  }
+
+  function inspect(limit = 50): CacheInspectReport {
+    const now = getNow();
+    const namespaces: Record<string, number> = {};
+    const inspectedEntries: CacheInspectEntry[] = [];
+    for (const rec of entries.values()) {
+      namespaces[rec.namespace] = (namespaces[rec.namespace] ?? 0) + 1;
+      if (inspectedEntries.length < limit) {
+        inspectedEntries.push({
+          key: rec.fullKey,
+          namespace: rec.namespace,
+          tags: [...rec.tags],
+          approxBytes: rec.approxBytes,
+          ageMs: Math.max(0, now - rec.createdAt),
+          expiresAt: rec.expiresAt !== null ? new Date(rec.expiresAt).toISOString() : null,
+          stale: rec.expiresAt !== null && now >= rec.expiresAt,
+        });
+      }
+    }
+    const topTags = Array.from(tagIndex.entries())
+      .map(([tag, setBucket]) => ({ tag, count: setBucket.size }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 20);
+    return {
+      kind: 'tag-lru',
+      stats: getStats() as unknown as Record<string, unknown>,
+      namespaces,
+      topTags,
+      entries: inspectedEntries,
     };
   }
 
@@ -597,10 +884,51 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
       async has(key: string): Promise<boolean> {
         return get(key, { namespace }).hit;
       },
+      async delByPrefix(prefix: string): Promise<number> {
+        let removed = 0;
+        const fullPrefix = buildFullKey(prefix, namespace);
+        for (const fullKey of Array.from(entries.keys())) {
+          if (fullKey.startsWith(fullPrefix)) {
+            if (deleteInternal(fullKey, 'manual')) removed += 1;
+            bumpKeyEpoch(fullKey);
+          }
+        }
+        return removed;
+      },
+      async keys(pattern = '*'): Promise<string[]> {
+        const nsPrefix = `${namespace}:`;
+        return Array.from(entries.keys())
+          .filter((k) => k.startsWith(nsPrefix))
+          .map((k) => k.slice(nsPrefix.length))
+          .filter((k) => (pattern === '*' ? true : k.startsWith(pattern.replace(/\*+$/, ''))));
+      },
+      async ping(): Promise<boolean> {
+        return true;
+      },
+      getStats() {
+        const s = getStats();
+        return {
+          provider: 'valdevra-tag-lru',
+          entries: s.entries,
+          hits: s.hits,
+          misses: s.misses,
+          evictions: s.evictions,
+          memoryBytes: s.memoryBytes,
+          maxEntries: s.maxEntries,
+          ...(s.maxMemoryBytes !== null ? { maxMemoryBytes: s.maxMemoryBytes } : {}),
+        };
+      },
       async clear(): Promise<void> {
         invalidateNamespace(namespace);
       },
+      close(): void {
+        clear();
+      },
     };
+  }
+
+  function close(): void {
+    clear();
   }
 
   return {
@@ -610,8 +938,13 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
     delete: del,
     invalidateTag,
     invalidateNamespace,
+    pruneExpired,
+    waitForRevalidations,
     clear,
+    close,
+    dispose: close,
     getStats,
+    inspect,
     asCacheAdapter,
     listKeys: () =>
       Array.from(entries.values()).map((e) => ({
@@ -621,4 +954,909 @@ export function createTagCache(options: { maxEntries?: number; defaultTtlMs?: nu
         expiresAt: e.expiresAt,
       })),
   };
+}
+
+export type TagCache = ReturnType<typeof createTagCache>;
+
+interface DistributedCacheEnvelope<T> {
+  __vwfCache: 1;
+  value: T;
+  tags: string[];
+  tagVersions: Record<string, number>;
+  nsVersion: number;
+  createdAt: number;
+  expiresAt: number | null;
+  swrUntil: number | null;
+}
+
+export interface DistributedCacheOptions {
+  adapter: CacheAdapter;
+  namespace?: string;
+  defaultTtlMs?: number;
+  defaultSwrMs?: number;
+  now?: () => number;
+}
+
+export interface DistributedCacheStats {
+  provider: string;
+  namespace: string;
+  hits: number;
+  misses: number;
+  staleHits: number;
+  writes: number;
+  deletes: number;
+  tagInvalidations: number;
+  revalidations: number;
+  revalidationErrors: number;
+  inflight: number;
+}
+
+export function createDistributedCache(options: DistributedCacheOptions) {
+  const adapter = options.adapter;
+  const defaultNamespace = options.namespace ?? 'default';
+  const defaultTtlMs = options.defaultTtlMs ?? 60_000;
+  const defaultSwrMs = Math.max(0, options.defaultSwrMs ?? 0);
+  const getNow = options.now ?? (() => Date.now());
+
+  const inflight = new Map<string, Promise<unknown>>();
+  const pendingRevalidations = new Set<Promise<void>>();
+  const keyEpochs = new Map<string, number>();
+
+  let hits = 0;
+  let misses = 0;
+  let staleHits = 0;
+  let writes = 0;
+  let deletes = 0;
+  let tagInvalidations = 0;
+  let revalidations = 0;
+  let revalidationErrors = 0;
+
+  const entryKey = (namespace: string, key: string) => `entry:${namespace}:${key}`;
+  const tagVerKey = (tag: string) => `__vwf_tag_ver__:${tag}`;
+  const nsVerKey = (namespace: string) => `__vwf_ns_ver__:${namespace}`;
+
+  async function readVersionNumbers(keys: string[]): Promise<number[]> {
+    if (keys.length === 0) return [];
+    if (typeof adapter.mget === 'function') {
+      const vals = await adapter.mget<number>(keys);
+      return vals.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+    }
+    const vals = await Promise.all(keys.map((k) => adapter.get<number>(k)));
+    return vals.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+  }
+
+  async function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): Promise<void> {
+    const namespace = setOpts.namespace ?? defaultNamespace;
+    const ttlMs = setOpts.ttlMs ?? defaultTtlMs;
+    const swrMs = Math.max(0, setOpts.swrMs ?? defaultSwrMs);
+    const now = getNow();
+    const expiresAt = ttlMs > 0 ? now + ttlMs : null;
+    const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
+    const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+
+    const verKeys = [nsVerKey(namespace), ...tags.map(tagVerKey)];
+    const versions = await readVersionNumbers(verKeys);
+    const nsVersion = versions[0] ?? 0;
+    const tagVersions: Record<string, number> = {};
+    tags.forEach((tag, idx) => {
+      tagVersions[tag] = versions[idx + 1] ?? 0;
+    });
+
+    const envelope: DistributedCacheEnvelope<T> = {
+      __vwfCache: 1,
+      value,
+      tags,
+      tagVersions,
+      nsVersion,
+      createdAt: now,
+      expiresAt,
+      swrUntil,
+    };
+
+    const totalRetentionSec =
+      expiresAt !== null
+        ? Math.max(1, Math.ceil(((swrUntil ?? expiresAt) - now) / 1000))
+        : undefined;
+    await adapter.set(entryKey(namespace, key), envelope, totalRetentionSec);
+    writes += 1;
+  }
+
+  async function get<T = unknown>(
+    key: string,
+    getOpts: { namespace?: string; allowStale?: boolean; nowMs?: number } = {}
+  ): Promise<TagCacheGetResult<T>> {
+    const namespace = getOpts.namespace ?? defaultNamespace;
+    const fullKey = entryKey(namespace, key);
+    const env = await adapter.get<DistributedCacheEnvelope<T>>(fullKey);
+    if (!env || env.__vwfCache !== 1) {
+      misses += 1;
+      return { hit: false, stale: false, tags: [] };
+    }
+
+    const verKeys = [nsVerKey(namespace), ...env.tags.map(tagVerKey)];
+    const currentVersions = await readVersionNumbers(verKeys);
+    const currentNsVer = currentVersions[0] ?? 0;
+    if (currentNsVer !== env.nsVersion) {
+      await adapter.del(fullKey);
+      misses += 1;
+      return { hit: false, stale: false, tags: [] };
+    }
+    for (let i = 0; i < env.tags.length; i++) {
+      const tag = env.tags[i];
+      if ((currentVersions[i + 1] ?? 0) !== (env.tagVersions[tag] ?? 0)) {
+        await adapter.del(fullKey);
+        misses += 1;
+        return { hit: false, stale: false, tags: [] };
+      }
+    }
+
+    const now = getOpts.nowMs ?? getNow();
+    const expired = env.expiresAt !== null && now >= env.expiresAt;
+    if (expired) {
+      const withinSwr = Boolean(getOpts.allowStale && env.swrUntil !== null && now < env.swrUntil);
+      if (!withinSwr) {
+        await adapter.del(fullKey);
+        misses += 1;
+        return { hit: false, stale: false, tags: [] };
+      }
+      hits += 1;
+      staleHits += 1;
+      return { hit: true, value: env.value, stale: true, tags: [...env.tags] };
+    }
+
+    hits += 1;
+    return { hit: true, value: env.value, stale: false, tags: [...env.tags] };
+  }
+
+  async function getOrSet<T>(
+    key: string,
+    fetcher: () => Promise<T>,
+    opts: TagCacheSetOptions = {}
+  ): Promise<{ value: T; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
+    const namespace = opts.namespace ?? defaultNamespace;
+    const fullKey = entryKey(namespace, key);
+    const cached = await get<T>(key, {
+      namespace,
+      allowStale: (opts.swrMs ?? defaultSwrMs) > 0,
+    });
+
+    const refresh = (isBackground: boolean) => {
+      const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
+      if (existingFlight) return { promise: existingFlight, deduped: true };
+      const startEpoch = keyEpochs.get(fullKey) ?? 0;
+      let promise: Promise<T>;
+      promise = fetcher()
+        .then(async (val) => {
+          if ((keyEpochs.get(fullKey) ?? 0) === startEpoch) {
+            await set(key, val, opts);
+          }
+          if (isBackground) revalidations += 1;
+          if (inflight.get(fullKey) === promise) inflight.delete(fullKey);
+          return val;
+        })
+        .catch((err) => {
+          if (isBackground) revalidationErrors += 1;
+          if (inflight.get(fullKey) === promise) inflight.delete(fullKey);
+          throw err;
+        });
+      inflight.set(fullKey, promise);
+      return { promise, deduped: false };
+    };
+
+    if (cached.hit && !cached.stale) {
+      return { value: cached.value as T, source: 'hit' };
+    }
+    if (cached.hit && cached.stale) {
+      const bg = refresh(true).promise.then(
+        () => undefined,
+        () => undefined
+      );
+      pendingRevalidations.add(bg);
+      void bg.finally(() => pendingRevalidations.delete(bg));
+      return { value: cached.value as T, source: 'swr' };
+    }
+
+    const { promise, deduped } = refresh(false);
+    const value = await promise;
+    return { value, source: deduped ? 'deduped' : 'miss' };
+  }
+
+  async function del(key: string, namespace = defaultNamespace): Promise<boolean> {
+    const fullKey = entryKey(namespace, key);
+    keyEpochs.set(fullKey, (keyEpochs.get(fullKey) ?? 0) + 1);
+    inflight.delete(fullKey);
+    const removed = await adapter.del(fullKey);
+    if (removed) deletes += 1;
+    return removed;
+  }
+
+  async function invalidateTag(tag: string): Promise<number> {
+    const clean = tag.trim();
+    if (!clean) return 0;
+    const vk = tagVerKey(clean);
+    const cur = (await adapter.get<number>(vk)) ?? 0;
+    await adapter.set(vk, cur + 1);
+    tagInvalidations += 1;
+    return cur + 1;
+  }
+
+  async function invalidateNamespace(namespace = defaultNamespace): Promise<number> {
+    const nvk = nsVerKey(namespace);
+    const cur = (await adapter.get<number>(nvk)) ?? 0;
+    await adapter.set(nvk, cur + 1);
+    if (typeof adapter.delByPrefix === 'function') {
+      return await adapter.delByPrefix(`entry:${namespace}:`);
+    }
+    return 1;
+  }
+
+  async function clear(): Promise<void> {
+    inflight.clear();
+    if (typeof adapter.clear === 'function') {
+      await adapter.clear();
+    } else if (typeof adapter.delByPrefix === 'function') {
+      await adapter.delByPrefix('entry:');
+    }
+  }
+
+  async function waitForRevalidations(): Promise<void> {
+    while (pendingRevalidations.size > 0) {
+      await Promise.all([...pendingRevalidations]);
+    }
+  }
+
+  function getStats(): DistributedCacheStats {
+    return {
+      provider: adapter.provider,
+      namespace: defaultNamespace,
+      hits,
+      misses,
+      staleHits,
+      writes,
+      deletes,
+      tagInvalidations,
+      revalidations,
+      revalidationErrors,
+      inflight: inflight.size,
+    };
+  }
+
+  async function inspect(): Promise<CacheInspectReport> {
+    const adapterKeys =
+      typeof adapter.keys === 'function' ? await adapter.keys('entry:*') : [];
+    const namespaces: Record<string, number> = {};
+    for (const k of adapterKeys) {
+      const rest = k.startsWith('entry:') ? k.slice(6) : k;
+      const ns = rest.split(':')[0] || 'default';
+      namespaces[ns] = (namespaces[ns] ?? 0) + 1;
+    }
+    return {
+      kind: 'distributed',
+      stats: {
+        ...getStats(),
+        ...(typeof adapter.getStats === 'function' ? { backend: adapter.getStats() } : {}),
+      },
+      namespaces,
+      topTags: [],
+      entries: adapterKeys.slice(0, 50).map((k) => {
+        const rest = k.startsWith('entry:') ? k.slice(6) : k;
+        const ns = rest.split(':')[0] || 'default';
+        return {
+          key: k,
+          namespace: ns,
+          tags: [],
+          approxBytes: 0,
+          ageMs: 0,
+          expiresAt: null,
+          stale: false,
+        };
+      }),
+    };
+  }
+
+  async function ping(): Promise<boolean> {
+    if (typeof adapter.ping === 'function') {
+      return await adapter.ping();
+    }
+    const probeKey = `__vwf_ping_${Date.now()}`;
+    await adapter.set(probeKey, 1, 5);
+    await adapter.del(probeKey);
+    return true;
+  }
+
+  async function close(): Promise<void> {
+    inflight.clear();
+    if (typeof adapter.close === 'function') {
+      await adapter.close();
+    }
+  }
+
+  return {
+    provider: adapter.provider,
+    set,
+    get,
+    getOrSet,
+    delete: del,
+    invalidateTag,
+    invalidateNamespace,
+    waitForRevalidations,
+    clear,
+    ping,
+    close,
+    dispose: close,
+    getStats,
+    inspect,
+  };
+}
+
+export type DistributedCache = ReturnType<typeof createDistributedCache>;
+
+export interface TieredCacheOptions {
+  l1?: TagCache;
+  l1Options?: TagCacheOptions;
+  l2: CacheAdapter | DistributedCache;
+  l1TtlMs?: number;
+  namespace?: string;
+}
+
+export interface TieredCacheStats {
+  l1Hits: number;
+  l2Hits: number;
+  misses: number;
+  writes: number;
+  invalidations: number;
+  l1: TagCacheStats;
+  l2: Record<string, unknown>;
+}
+
+function isDistributedCacheInstance(
+  target: CacheAdapter | DistributedCache
+): target is DistributedCache {
+  return 'getOrSet' in target && 'invalidateTag' in target;
+}
+
+export function createTieredCache(options: TieredCacheOptions) {
+  const l1 = options.l1 ?? createTagCache(options.l1Options);
+  const ownsL1 = !options.l1;
+  const l2 = isDistributedCacheInstance(options.l2)
+    ? options.l2
+    : createDistributedCache({ adapter: options.l2, namespace: options.namespace });
+  const defaultNamespace = options.namespace ?? 'default';
+  const defaultL1TtlMs = options.l1TtlMs;
+
+  const inflight = new Map<string, Promise<unknown>>();
+  let l1Hits = 0;
+  let l2Hits = 0;
+  let misses = 0;
+  let writes = 0;
+  let invalidations = 0;
+
+  async function set<T>(key: string, value: T, opts: TagCacheSetOptions = {}): Promise<void> {
+    const namespace = opts.namespace ?? defaultNamespace;
+    const l1Opts: TagCacheSetOptions = {
+      ...opts,
+      namespace,
+      ...(defaultL1TtlMs !== undefined
+        ? { ttlMs: Math.min(opts.ttlMs ?? defaultL1TtlMs, defaultL1TtlMs) }
+        : {}),
+    };
+    l1.set(key, value, l1Opts);
+    await l2.set(key, value, { ...opts, namespace });
+    writes += 1;
+  }
+
+  async function get<T = unknown>(
+    key: string,
+    opts: { namespace?: string; allowStale?: boolean } = {}
+  ): Promise<{ hit: boolean; value?: T; tier?: 'l1' | 'l2'; stale: boolean; tags: string[] }> {
+    const namespace = opts.namespace ?? defaultNamespace;
+    const res1 = l1.get<T>(key, { namespace, allowStale: opts.allowStale });
+    if (res1.hit && !res1.stale) {
+      l1Hits += 1;
+      return { hit: true, value: res1.value, tier: 'l1', stale: false, tags: res1.tags };
+    }
+
+    const res2 = await l2.get<T>(key, { namespace, allowStale: opts.allowStale });
+    if (res2.hit) {
+      l2Hits += 1;
+      l1.set(key, res2.value, {
+        namespace,
+        tags: res2.tags,
+        ...(defaultL1TtlMs !== undefined ? { ttlMs: defaultL1TtlMs } : {}),
+      });
+      return { hit: true, value: res2.value, tier: 'l2', stale: res2.stale, tags: res2.tags };
+    }
+
+    if (res1.hit && res1.stale) {
+      l1Hits += 1;
+      return { hit: true, value: res1.value, tier: 'l1', stale: true, tags: res1.tags };
+    }
+
+    misses += 1;
+    return { hit: false, stale: false, tags: [] };
+  }
+
+  async function getOrSet<T>(
+    key: string,
+    fetcher: () => Promise<T>,
+    opts: TagCacheSetOptions = {}
+  ): Promise<{ value: T; source: 'l1' | 'l2' | 'miss' | 'deduped' }> {
+    const namespace = opts.namespace ?? defaultNamespace;
+    const res = await get<T>(key, { namespace, allowStale: (opts.swrMs ?? 0) > 0 });
+    if (res.hit && !res.stale) {
+      return { value: res.value as T, source: res.tier ?? 'l1' };
+    }
+
+    const flightKey = `${namespace}:${key}`;
+    const existing = inflight.get(flightKey) as Promise<T> | undefined;
+    if (existing) {
+      const value = await existing;
+      return { value, source: 'deduped' };
+    }
+
+    const task = fetcher()
+      .then(async (val) => {
+        await set(key, val, { ...opts, namespace });
+        if (inflight.get(flightKey) === task) inflight.delete(flightKey);
+        return val;
+      })
+      .catch((err) => {
+        if (inflight.get(flightKey) === task) inflight.delete(flightKey);
+        throw err;
+      });
+    inflight.set(flightKey, task);
+    const value = await task;
+    return { value, source: 'miss' };
+  }
+
+  async function del(key: string, namespace = defaultNamespace): Promise<boolean> {
+    const r1 = l1.delete(key, namespace);
+    const r2 = await l2.delete(key, namespace);
+    invalidations += 1;
+    return r1 || r2;
+  }
+
+  async function invalidateTag(tag: string): Promise<{ l1Count: number; l2Version: number }> {
+    const l1Count = l1.invalidateTag(tag);
+    const l2Version = await l2.invalidateTag(tag);
+    invalidations += 1;
+    return { l1Count, l2Version };
+  }
+
+  async function invalidateNamespace(namespace = defaultNamespace): Promise<void> {
+    l1.invalidateNamespace(namespace);
+    await l2.invalidateNamespace(namespace);
+    invalidations += 1;
+  }
+
+  async function clear(): Promise<void> {
+    inflight.clear();
+    l1.clear();
+    await l2.clear();
+  }
+
+  function getStats(): TieredCacheStats {
+    return {
+      l1Hits,
+      l2Hits,
+      misses,
+      writes,
+      invalidations,
+      l1: l1.getStats(),
+      l2: l2.getStats() as unknown as Record<string, unknown>,
+    };
+  }
+
+  async function inspect(): Promise<CacheInspectReport> {
+    const l1Report = l1.inspect();
+    return {
+      kind: 'tiered',
+      stats: getStats() as unknown as Record<string, unknown>,
+      namespaces: l1Report.namespaces,
+      topTags: l1Report.topTags,
+      entries: l1Report.entries,
+    };
+  }
+
+  async function ping(): Promise<boolean> {
+    return await l2.ping();
+  }
+
+  async function close(): Promise<void> {
+    inflight.clear();
+    if (ownsL1) l1.close();
+    await l2.close();
+  }
+
+  return {
+    l1,
+    l2,
+    set,
+    get,
+    getOrSet,
+    delete: del,
+    invalidateTag,
+    invalidateNamespace,
+    clear,
+    ping,
+    close,
+    dispose: close,
+    getStats,
+    inspect,
+  };
+}
+
+export type TieredCache = ReturnType<typeof createTieredCache>;
+
+export interface RequestCacheOptions {
+  maxEntries?: number;
+  cloneValues?: boolean;
+}
+
+export interface RequestCacheStats {
+  entries: number;
+  hits: number;
+  misses: number;
+  deduped: number;
+  inflight: number;
+}
+
+export function createRequestCache(options: RequestCacheOptions = {}) {
+  const maxEntries = Math.max(10, Math.floor(options.maxEntries ?? 250));
+  const cloneValues = options.cloneValues ?? false;
+  const cache = new Map<string, unknown>();
+  const inflight = new Map<string, Promise<unknown>>();
+  let hits = 0;
+  let misses = 0;
+  let deduped = 0;
+
+  const normalizeKey = (keyOrParts: string | ReadonlyArray<CacheKeyPart>): string =>
+    typeof keyOrParts === 'string' ? keyOrParts : buildCacheKey(keyOrParts);
+
+  const deliver = <T>(val: T): T => (cloneValues ? safeCloneCacheValue(val) : val);
+
+  function set<T>(keyOrParts: string | ReadonlyArray<CacheKeyPart>, value: T): void {
+    const key = normalizeKey(keyOrParts);
+    if (!cache.has(key) && cache.size >= maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, deliver(value));
+  }
+
+  function get<T = unknown>(keyOrParts: string | ReadonlyArray<CacheKeyPart>): T | undefined {
+    const key = normalizeKey(keyOrParts);
+    if (!cache.has(key)) {
+      misses += 1;
+      return undefined;
+    }
+    hits += 1;
+    return deliver(cache.get(key) as T);
+  }
+
+  function has(keyOrParts: string | ReadonlyArray<CacheKeyPart>): boolean {
+    return cache.has(normalizeKey(keyOrParts));
+  }
+
+  function del(keyOrParts: string | ReadonlyArray<CacheKeyPart>): boolean {
+    const key = normalizeKey(keyOrParts);
+    inflight.delete(key);
+    return cache.delete(key);
+  }
+
+  async function getOrCompute<T>(
+    keyOrParts: string | ReadonlyArray<CacheKeyPart>,
+    loader: () => Promise<T> | T
+  ): Promise<{ value: T; source: 'hit' | 'deduped' | 'miss' }> {
+    const key = normalizeKey(keyOrParts);
+    if (cache.has(key)) {
+      hits += 1;
+      return { value: deliver(cache.get(key) as T), source: 'hit' };
+    }
+    const existing = inflight.get(key) as Promise<T> | undefined;
+    if (existing) {
+      deduped += 1;
+      return { value: deliver(await existing), source: 'deduped' };
+    }
+    misses += 1;
+    const promise = Promise.resolve()
+      .then(() => loader())
+      .then((val) => {
+        set(key, val);
+        if (inflight.get(key) === promise) inflight.delete(key);
+        return deliver(val);
+      })
+      .catch((err) => {
+        if (inflight.get(key) === promise) inflight.delete(key);
+        throw err;
+      });
+    inflight.set(key, promise);
+    return { value: await promise, source: 'miss' };
+  }
+
+  function clear(): void {
+    inflight.clear();
+    cache.clear();
+  }
+
+  return {
+    get,
+    set,
+    has,
+    delete: del,
+    getOrCompute,
+    clear,
+    dispose: clear,
+    getStats: (): RequestCacheStats => ({
+      entries: cache.size,
+      hits,
+      misses,
+      deduped,
+      inflight: inflight.size,
+    }),
+  };
+}
+
+export type RequestCache = ReturnType<typeof createRequestCache>;
+
+export type CacheRegistryTarget = TagCache | DistributedCache | TieredCache | CacheAdapter;
+
+export type CacheHealthStatus = 'healthy' | 'degraded' | 'unhealthy';
+
+export interface CacheHealthOptions {
+  name?: string;
+  pingTimeoutMs?: number;
+  maxMemoryRatio?: number;
+  maxEntryRatio?: number;
+}
+
+export interface CacheHealthReport {
+  name: string;
+  provider: string;
+  status: CacheHealthStatus;
+  ok: boolean;
+  latencyMs: number;
+  entries?: number;
+  memoryBytes?: number;
+  hitRate?: number;
+  detail?: string;
+}
+
+export async function checkCacheHealth(
+  target: CacheRegistryTarget,
+  options: CacheHealthOptions = {}
+): Promise<CacheHealthReport> {
+  const name = options.name ?? 'cache';
+  const pingTimeoutMs = Math.max(10, options.pingTimeoutMs ?? 2000);
+  const maxMemoryRatio = options.maxMemoryRatio ?? 0.9;
+  const maxEntryRatio = options.maxEntryRatio ?? 0.95;
+
+  const start = performance.now();
+  const provider =
+    'provider' in target && typeof target.provider === 'string'
+      ? target.provider
+      : 'asCacheAdapter' in target
+      ? 'valdevra-tag-lru'
+      : 'l1' in target
+      ? 'tiered'
+      : 'custom';
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const pingPromise =
+      'ping' in target && typeof target.ping === 'function'
+        ? target.ping()
+        : Promise.resolve(true);
+
+    const alive = await Promise.race<boolean>([
+      Promise.resolve(pingPromise),
+      new Promise<boolean>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Cache ping timed out after ${pingTimeoutMs}ms`)), pingTimeoutMs);
+      }),
+    ]);
+
+    if (!alive) {
+      return {
+        name,
+        provider,
+        status: 'unhealthy',
+        ok: false,
+        latencyMs: Number((performance.now() - start).toFixed(2)),
+        detail: 'Cache backend ping returned false',
+      };
+    }
+
+    const stats =
+      'getStats' in target && typeof target.getStats === 'function'
+        ? (target.getStats() as unknown as Record<string, unknown>)
+        : {};
+
+    const entries = typeof stats.entries === 'number' ? stats.entries : undefined;
+    const maxEntries = typeof stats.maxEntries === 'number' ? stats.maxEntries : undefined;
+    const memoryBytes = typeof stats.memoryBytes === 'number' ? stats.memoryBytes : undefined;
+    const maxMemoryBytes =
+      typeof stats.maxMemoryBytes === 'number' ? stats.maxMemoryBytes : undefined;
+    const hitRate = typeof stats.hitRate === 'number' ? stats.hitRate : undefined;
+
+    let status: CacheHealthStatus = 'healthy';
+    let detail = 'Cache nominal';
+
+    if (
+      memoryBytes !== undefined &&
+      maxMemoryBytes !== undefined &&
+      maxMemoryBytes > 0 &&
+      memoryBytes / maxMemoryBytes >= maxMemoryRatio
+    ) {
+      status = 'degraded';
+      detail = `Memory saturation ${(memoryBytes / maxMemoryBytes * 100).toFixed(1)}%`;
+    } else if (
+      entries !== undefined &&
+      maxEntries !== undefined &&
+      maxEntries > 0 &&
+      entries / maxEntries >= maxEntryRatio
+    ) {
+      status = 'degraded';
+      detail = `Entry saturation ${(entries / maxEntries * 100).toFixed(1)}%`;
+    }
+
+    return {
+      name,
+      provider,
+      status,
+      ok: true,
+      latencyMs: Number((performance.now() - start).toFixed(2)),
+      ...(entries !== undefined ? { entries } : {}),
+      ...(memoryBytes !== undefined ? { memoryBytes } : {}),
+      ...(hitRate !== undefined ? { hitRate } : {}),
+      detail,
+    };
+  } catch (err) {
+    return {
+      name,
+      provider,
+      status: 'unhealthy',
+      ok: false,
+      latencyMs: Number((performance.now() - start).toFixed(2)),
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function createCacheHealthProbe(
+  target: CacheRegistryTarget,
+  options: CacheHealthOptions = {}
+) {
+  return async () => {
+    const report = await checkCacheHealth(target, options);
+    return {
+      ok: report.ok,
+      detail: `${report.status}: ${report.detail ?? report.provider} (${report.latencyMs}ms)`,
+    };
+  };
+}
+
+export interface CacheRegistry {
+  register<T extends CacheRegistryTarget>(name: string, cache: T): CacheRegistry;
+  get<T extends CacheRegistryTarget = CacheRegistryTarget>(name?: string): T | undefined;
+  require<T extends CacheRegistryTarget = CacheRegistryTarget>(name?: string): T;
+  has(name: string): boolean;
+  list(): string[];
+  setDefault(name: string): void;
+  unregister(name: string): boolean;
+  invalidateTagAll(tag: string): Promise<Record<string, unknown>>;
+  pruneAll(nowMs?: number): number;
+  inspectAll(): Promise<Record<string, unknown>>;
+  checkAllHealth(options?: Omit<CacheHealthOptions, 'name'>): Promise<{
+    status: CacheHealthStatus;
+    ok: boolean;
+    caches: Record<string, CacheHealthReport>;
+  }>;
+  closeAll(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export function createCacheRegistry(): CacheRegistry {
+  const caches = new Map<string, CacheRegistryTarget>();
+  let defaultName: string | undefined;
+
+  const resolveKey = (name?: string) => name ?? defaultName;
+
+  async function closeAll(): Promise<void> {
+    const list = Array.from(caches.values());
+    caches.clear();
+    defaultName = undefined;
+    for (const c of list) {
+      if ('close' in c && typeof c.close === 'function') {
+        await c.close();
+      }
+    }
+  }
+
+  const registry: CacheRegistry = {
+    register<T extends CacheRegistryTarget>(name: string, cache: T): CacheRegistry {
+      const clean = name.trim();
+      if (!clean) throw new Error('Cache name must be non-empty');
+      caches.set(clean, cache);
+      if (!defaultName) defaultName = clean;
+      return registry;
+    },
+    get<T extends CacheRegistryTarget = CacheRegistryTarget>(name?: string): T | undefined {
+      const resolved = resolveKey(name);
+      return resolved ? (caches.get(resolved) as T | undefined) : undefined;
+    },
+    require<T extends CacheRegistryTarget = CacheRegistryTarget>(name?: string): T {
+      const resolved = resolveKey(name);
+      const found = resolved ? caches.get(resolved) : undefined;
+      if (!found) {
+        throw new Error(`Cache "${resolved ?? '(none)'}" is not registered`);
+      }
+      return found as T;
+    },
+    has: (name: string) => caches.has(name),
+    list: () => Array.from(caches.keys()),
+    setDefault: (name: string) => {
+      if (!caches.has(name)) {
+        throw new Error(`Cannot set default cache "${name}": not registered`);
+      }
+      defaultName = name;
+    },
+    unregister: (name: string) => {
+      const existed = caches.delete(name);
+      if (defaultName === name) {
+        defaultName = caches.keys().next().value;
+      }
+      return existed;
+    },
+    async invalidateTagAll(tag: string): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      for (const [name, c] of caches.entries()) {
+        if ('invalidateTag' in c && typeof c.invalidateTag === 'function') {
+          out[name] = await c.invalidateTag(tag);
+        }
+      }
+      return out;
+    },
+    pruneAll(nowMs?: number): number {
+      let total = 0;
+      for (const c of caches.values()) {
+        if ('pruneExpired' in c && typeof c.pruneExpired === 'function') {
+          total += c.pruneExpired(nowMs);
+        }
+      }
+      return total;
+    },
+    async inspectAll(): Promise<Record<string, unknown>> {
+      const out: Record<string, unknown> = {};
+      for (const [name, c] of caches.entries()) {
+        if ('inspect' in c && typeof c.inspect === 'function') {
+          out[name] = await c.inspect();
+        } else if ('getStats' in c && typeof c.getStats === 'function') {
+          out[name] = c.getStats();
+        } else {
+          out[name] = { provider: 'provider' in c ? c.provider : 'custom' };
+        }
+      }
+      return out;
+    },
+    async checkAllHealth(options: Omit<CacheHealthOptions, 'name'> = {}) {
+      const reportMap: Record<string, CacheHealthReport> = {};
+      let overall: CacheHealthStatus = 'healthy';
+      for (const [name, c] of caches.entries()) {
+        const rep = await checkCacheHealth(c, { ...options, name });
+        reportMap[name] = rep;
+        if (rep.status === 'unhealthy') overall = 'unhealthy';
+        else if (rep.status === 'degraded' && overall === 'healthy') overall = 'degraded';
+      }
+      return {
+        status: overall,
+        ok: overall !== 'unhealthy',
+        caches: reportMap,
+      };
+    },
+    closeAll,
+    dispose: closeAll,
+  };
+  return registry;
 }

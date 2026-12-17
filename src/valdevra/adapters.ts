@@ -249,8 +249,19 @@ export function adaptSchema<T>(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Cache Adapter (In-Memory + Redis / External Key-Value Client Bridge)
+// 3. Cache Adapter (In-Memory LRU + Redis / External Key-Value Client Bridge)
 // ---------------------------------------------------------------------------
+
+export interface CacheAdapterStats {
+  provider: string;
+  entries: number;
+  hits: number;
+  misses: number;
+  evictions: number;
+  memoryBytes?: number;
+  maxEntries?: number;
+  maxMemoryBytes?: number;
+}
 
 export interface CacheAdapter {
   readonly provider: string;
@@ -259,57 +270,257 @@ export interface CacheAdapter {
   del(key: string): Promise<boolean>;
   has(key: string): Promise<boolean>;
   clear?(): Promise<void>;
+  mget?<T = unknown>(keys: readonly string[]): Promise<Array<T | null>>;
+  mset?<T = unknown>(
+    entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>
+  ): Promise<void>;
+  delByPrefix?(prefix: string): Promise<number>;
+  keys?(pattern?: string): Promise<string[]>;
+  ttl?(key: string): Promise<number | null>;
+  ping?(): Promise<boolean>;
+  getStats?(): CacheAdapterStats;
+  close?(): Promise<void> | void;
 }
 
 export interface RedisLikeClient {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ...args: unknown[]): Promise<unknown>;
-  del(key: string): Promise<number>;
+  del(...keys: string[]): Promise<number>;
   exists?(key: string): Promise<number>;
+  mget?(...keys: string[]): Promise<Array<string | null>>;
+  keys?(pattern: string): Promise<string[]>;
+  scan?(
+    cursor: string | number,
+    ...args: unknown[]
+  ): Promise<[string | number, string[]] | { cursor: string | number; keys: string[] }>;
+  ttl?(key: string): Promise<number>;
+  ping?(): Promise<string>;
+  quit?(): Promise<unknown>;
 }
 
-export function createMemoryCacheAdapter(options: { maxEntries?: number } = {}): CacheAdapter {
-  const maxEntries = Math.max(10, options.maxEntries ?? 1000);
-  const store = new Map<string, { value: unknown; expiresAt: number | null }>();
+export interface MemoryCacheAdapterOptions {
+  maxEntries?: number;
+  maxMemoryBytes?: number;
+  cloneValues?: boolean;
+  now?: () => number;
+}
 
-  function isExpired(entry: { expiresAt: number | null }): boolean {
-    return entry.expiresAt !== null && Date.now() >= entry.expiresAt;
+function approxAdapterValueBytes(value: unknown): number {
+  if (value === null || value === undefined) return 8;
+  if (typeof value === 'boolean') return 4;
+  if (typeof value === 'number') return 8;
+  if (typeof value === 'string') return value.length * 2 + 16;
+  if (value instanceof Uint8Array) return value.byteLength + 16;
+  if (value instanceof ArrayBuffer) return value.byteLength + 16;
+  try {
+    return JSON.stringify(value).length * 2 + 32;
+  } catch {
+    return 128;
+  }
+}
+
+function matchWildcardPattern(value: string, pattern: string): boolean {
+  if (pattern === '*' || pattern === '') return true;
+  if (!pattern.includes('*')) return value === pattern;
+  const parts = pattern.split('*');
+  let cursor = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '') continue;
+    if (i === 0) {
+      if (!value.startsWith(part)) return false;
+      cursor = part.length;
+    } else if (i === parts.length - 1) {
+      return value.indexOf(part, cursor) !== -1 && value.endsWith(part);
+    } else {
+      const idx = value.indexOf(part, cursor);
+      if (idx === -1) return false;
+      cursor = idx + part.length;
+    }
+  }
+  return true;
+}
+
+export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}): CacheAdapter {
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 1000));
+  const maxMemoryBytes =
+    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
+      ? Math.floor(options.maxMemoryBytes)
+      : undefined;
+  const cloneValues = options.cloneValues ?? false;
+  const getNow = options.now ?? (() => Date.now());
+
+  const store = new Map<string, { value: unknown; expiresAt: number | null; bytes: number }>();
+  let totalBytes = 0;
+  let hits = 0;
+  let misses = 0;
+  let evictions = 0;
+
+  const isExpired = (entry: { expiresAt: number | null }, nowMs: number): boolean =>
+    entry.expiresAt !== null && nowMs >= entry.expiresAt;
+
+  const maybeClone = <T>(val: T): T => {
+    if (!cloneValues || val === null || typeof val !== 'object') return val;
+    try {
+      return structuredClone(val);
+    } catch {
+      return val;
+    }
+  };
+
+  function removeEntry(key: string): boolean {
+    const existing = store.get(key);
+    if (!existing) return false;
+    totalBytes = Math.max(0, totalBytes - existing.bytes);
+    return store.delete(key);
+  }
+
+  function pruneExpiredInternal(nowMs = getNow()): number {
+    let removed = 0;
+    for (const [k, entry] of Array.from(store.entries())) {
+      if (isExpired(entry, nowMs)) {
+        removeEntry(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  async function get<T = unknown>(key: string): Promise<T | null> {
+    const nowMs = getNow();
+    const entry = store.get(key);
+    if (!entry) {
+      misses += 1;
+      return null;
+    }
+    if (isExpired(entry, nowMs)) {
+      removeEntry(key);
+      misses += 1;
+      return null;
+    }
+    // LRU promotion on read
+    store.delete(key);
+    store.set(key, entry);
+    hits += 1;
+    return maybeClone(entry.value as T);
+  }
+
+  async function set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    const storedVal = maybeClone(value);
+    const bytes = key.length * 2 + approxAdapterValueBytes(storedVal);
+    if (maxMemoryBytes !== undefined && bytes > maxMemoryBytes) {
+      removeEntry(key);
+      evictions += 1;
+      return;
+    }
+
+    if (store.has(key)) {
+      removeEntry(key);
+    }
+
+    const nowMs = getNow();
+    if (store.size >= maxEntries || (maxMemoryBytes !== undefined && totalBytes + bytes > maxMemoryBytes)) {
+      pruneExpiredInternal(nowMs);
+    }
+
+    while (
+      store.size >= maxEntries ||
+      (maxMemoryBytes !== undefined && store.size > 0 && totalBytes + bytes > maxMemoryBytes)
+    ) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey === undefined) break;
+      removeEntry(oldestKey);
+      evictions += 1;
+    }
+
+    const expiresAt =
+      ttlSeconds !== undefined && ttlSeconds > 0 ? nowMs + ttlSeconds * 1000 : null;
+    store.set(key, { value: storedVal, expiresAt, bytes });
+    totalBytes += bytes;
+  }
+
+  async function del(key: string): Promise<boolean> {
+    return removeEntry(key);
+  }
+
+  async function has(key: string): Promise<boolean> {
+    const nowMs = getNow();
+    const entry = store.get(key);
+    if (!entry) return false;
+    if (isExpired(entry, nowMs)) {
+      removeEntry(key);
+      return false;
+    }
+    return true;
   }
 
   return {
     provider: 'memory',
-    async get<T = unknown>(key: string): Promise<T | null> {
+    get,
+    set,
+    del,
+    has,
+    async mget<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+      const out: Array<T | null> = [];
+      for (const k of keys) {
+        out.push(await get<T>(k));
+      }
+      return out;
+    },
+    async mset<T = unknown>(
+      entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>
+    ): Promise<void> {
+      for (const entry of entries) {
+        await set(entry.key, entry.value, entry.ttlSeconds);
+      }
+    },
+    async delByPrefix(prefix: string): Promise<number> {
+      let removed = 0;
+      for (const k of Array.from(store.keys())) {
+        if (k.startsWith(prefix)) {
+          if (removeEntry(k)) removed += 1;
+        }
+      }
+      return removed;
+    },
+    async keys(pattern = '*'): Promise<string[]> {
+      pruneExpiredInternal();
+      return Array.from(store.keys()).filter((k) => matchWildcardPattern(k, pattern));
+    },
+    async ttl(key: string): Promise<number | null> {
+      const nowMs = getNow();
       const entry = store.get(key);
       if (!entry) return null;
-      if (isExpired(entry)) {
-        store.delete(key);
+      if (isExpired(entry, nowMs)) {
+        removeEntry(key);
         return null;
       }
-      return entry.value as T;
+      if (entry.expiresAt === null) return -1;
+      return Math.max(0, Math.ceil((entry.expiresAt - nowMs) / 1000));
     },
-    async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-      if (!store.has(key) && store.size >= maxEntries) {
-        const oldestKey = store.keys().next().value;
-        if (oldestKey !== undefined) store.delete(oldestKey);
-      }
-      const expiresAt =
-        ttlSeconds !== undefined && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : null;
-      store.set(key, { value, expiresAt });
-    },
-    async del(key: string): Promise<boolean> {
-      return store.delete(key);
-    },
-    async has(key: string): Promise<boolean> {
-      const entry = store.get(key);
-      if (!entry) return false;
-      if (isExpired(entry)) {
-        store.delete(key);
-        return false;
-      }
+    async ping(): Promise<boolean> {
       return true;
+    },
+    getStats(): CacheAdapterStats {
+      pruneExpiredInternal();
+      return {
+        provider: 'memory',
+        entries: store.size,
+        hits,
+        misses,
+        evictions,
+        memoryBytes: totalBytes,
+        maxEntries,
+        ...(maxMemoryBytes !== undefined ? { maxMemoryBytes } : {}),
+      };
     },
     async clear(): Promise<void> {
       store.clear();
+      totalBytes = 0;
+    },
+    close(): void {
+      store.clear();
+      totalBytes = 0;
     },
   };
 }
@@ -321,31 +532,77 @@ export function adaptRedisLikeCache(
   const prefix = options.prefix ?? 'valdevra:';
   const mode = options.mode ?? 'ioredis';
   const qualify = (key: string) => `${prefix}${key}`;
+  const stripPrefix = (fullKey: string) =>
+    fullKey.startsWith(prefix) ? fullKey.slice(prefix.length) : fullKey;
+
+  let hits = 0;
+  let misses = 0;
+
+  const parseRaw = <T>(raw: string | null): T | null => {
+    if (raw === null || raw === undefined) return null;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return raw as unknown as T;
+    }
+  };
+
+  async function scanKeysByPattern(qualifiedPattern: string): Promise<string[]> {
+    if (typeof client.scan === 'function') {
+      const found: string[] = [];
+      let cursor: string | number = '0';
+      let guard = 0;
+      do {
+        const res: [string | number, string[]] | { cursor: string | number; keys: string[] } =
+          mode === 'node-redis'
+            ? await client.scan(cursor, { MATCH: qualifiedPattern, COUNT: 100 })
+            : await client.scan(cursor, 'MATCH', qualifiedPattern, 'COUNT', 100);
+        const nextCursor: string | number = Array.isArray(res) ? res[0] : res.cursor;
+        const batch: string[] = Array.isArray(res) ? res[1] : res.keys;
+        if (Array.isArray(batch)) found.push(...batch);
+        cursor = nextCursor;
+        guard += 1;
+      } while (String(cursor) !== '0' && guard < 1000);
+      return Array.from(new Set(found));
+    }
+    if (typeof client.keys === 'function') {
+      return await client.keys(qualifiedPattern);
+    }
+    return [];
+  }
+
+  async function set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    const payload = JSON.stringify(value);
+    const qk = qualify(key);
+    if (ttlSeconds !== undefined && ttlSeconds > 0) {
+      if (mode === 'node-redis') {
+        await client.set(qk, payload, { EX: Math.ceil(ttlSeconds) });
+      } else {
+        await client.set(qk, payload, 'EX', Math.ceil(ttlSeconds));
+      }
+      return;
+    }
+    await client.set(qk, payload);
+  }
+
+  async function delByPrefix(keyPrefix: string): Promise<number> {
+    const matched = await scanKeysByPattern(`${qualify(keyPrefix)}*`);
+    if (matched.length === 0) return 0;
+    return await client.del(...matched);
+  }
 
   return {
     provider: `redis:${mode}`,
     async get<T = unknown>(key: string): Promise<T | null> {
       const raw = await client.get(qualify(key));
-      if (raw === null) return null;
-      try {
-        return JSON.parse(raw) as T;
-      } catch {
-        return raw as unknown as T;
+      if (raw === null || raw === undefined) {
+        misses += 1;
+        return null;
       }
+      hits += 1;
+      return parseRaw<T>(raw);
     },
-    async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-      const payload = JSON.stringify(value);
-      const qk = qualify(key);
-      if (ttlSeconds !== undefined && ttlSeconds > 0) {
-        if (mode === 'node-redis') {
-          await client.set(qk, payload, { EX: Math.ceil(ttlSeconds) });
-        } else {
-          await client.set(qk, payload, 'EX', Math.ceil(ttlSeconds));
-        }
-        return;
-      }
-      await client.set(qk, payload);
-    },
+    set,
     async del(key: string): Promise<boolean> {
       const removed = await client.del(qualify(key));
       return removed > 0;
@@ -355,6 +612,73 @@ export function adaptRedisLikeCache(
         return (await client.exists(qualify(key))) > 0;
       }
       return (await client.get(qualify(key))) !== null;
+    },
+    async mget<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+      if (keys.length === 0) return [];
+      const qualified = keys.map(qualify);
+      if (typeof client.mget === 'function') {
+        const rawList = await client.mget(...qualified);
+        return rawList.map((raw) => {
+          if (raw === null || raw === undefined) {
+            misses += 1;
+            return null;
+          }
+          hits += 1;
+          return parseRaw<T>(raw);
+        });
+      }
+      return await Promise.all(
+        qualified.map(async (qk) => {
+          const raw = await client.get(qk);
+          if (raw === null || raw === undefined) {
+            misses += 1;
+            return null;
+          }
+          hits += 1;
+          return parseRaw<T>(raw);
+        })
+      );
+    },
+    async mset<T = unknown>(
+      entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>
+    ): Promise<void> {
+      await Promise.all(entries.map((entry) => set(entry.key, entry.value, entry.ttlSeconds)));
+    },
+    delByPrefix,
+    async keys(pattern = '*'): Promise<string[]> {
+      const matched = await scanKeysByPattern(`${prefix}${pattern}`);
+      return matched.map(stripPrefix);
+    },
+    async ttl(key: string): Promise<number | null> {
+      if (typeof client.ttl !== 'function') return null;
+      const val = await client.ttl(qualify(key));
+      if (val === -2) return null;
+      return val;
+    },
+    async ping(): Promise<boolean> {
+      if (typeof client.ping === 'function') {
+        const pong = await client.ping();
+        return String(pong).toUpperCase() === 'PONG' || Boolean(pong);
+      }
+      await client.get(qualify('__health__'));
+      return true;
+    },
+    async clear(): Promise<void> {
+      await delByPrefix('');
+    },
+    getStats(): CacheAdapterStats {
+      return {
+        provider: `redis:${mode}`,
+        entries: -1,
+        hits,
+        misses,
+        evictions: 0,
+      };
+    },
+    async close(): Promise<void> {
+      if (typeof client.quit === 'function') {
+        await client.quit();
+      }
     },
   };
 }
@@ -378,16 +702,30 @@ export interface DatabaseDriverAdapter {
   transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T>;
 }
 
+export interface SqlPoolClientLike {
+  query(
+    sql: string,
+    params?: readonly unknown[]
+  ): Promise<{ rows?: Array<Record<string, unknown>>; rowCount?: number }>;
+  release?: () => Promise<void> | void;
+}
+
 export interface SqlPoolLike {
   query(
     sql: string,
     params?: readonly unknown[]
   ): Promise<{ rows?: Array<Record<string, unknown>>; rowCount?: number }>;
+  connect?: () => Promise<SqlPoolClientLike>;
 }
 
-export function adaptSqlPool(
-  pool: SqlPoolLike,
-  dialect: DatabaseDriverAdapter['dialect'] = 'postgres'
+function wrapQueryExecutor(
+  executor: {
+    query(
+      sql: string,
+      params?: readonly unknown[]
+    ): Promise<{ rows?: Array<Record<string, unknown>>; rowCount?: number }>;
+  },
+  dialect: DatabaseDriverAdapter['dialect']
 ): DatabaseDriverAdapter {
   const adapter: DatabaseDriverAdapter = {
     dialect,
@@ -395,27 +733,62 @@ export function adaptSqlPool(
       sql: string,
       params: readonly unknown[] = []
     ): Promise<DatabaseQueryResult<Row>> {
-      const result = await pool.query(sql, params);
+      const result = await executor.query(sql, params);
       const rows = (result.rows ?? []) as Row[];
       return { rows, rowCount: result.rowCount ?? rows.length };
     },
     async execute(sql: string, params: readonly unknown[] = []): Promise<{ affectedRows: number }> {
-      const result = await pool.query(sql, params);
+      const result = await executor.query(sql, params);
       return { affectedRows: result.rowCount ?? result.rows?.length ?? 0 };
     },
     async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
-      await pool.query('BEGIN');
+      await executor.query('BEGIN');
       try {
         const result = await fn(adapter);
-        await pool.query('COMMIT');
+        await executor.query('COMMIT');
         return result;
       } catch (err) {
-        await pool.query('ROLLBACK');
+        await executor.query('ROLLBACK');
         throw err;
       }
     },
   };
   return adapter;
+}
+
+export function adaptSqlPool(
+  pool: SqlPoolLike,
+  dialect: DatabaseDriverAdapter['dialect'] = 'postgres'
+): DatabaseDriverAdapter {
+  const base = wrapQueryExecutor(pool, dialect);
+  if (typeof pool.connect !== 'function') {
+    return base;
+  }
+  const connectFn = pool.connect.bind(pool);
+  return {
+    dialect,
+    query: base.query,
+    execute: base.execute,
+    async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
+      const client = await connectFn();
+      const txAdapter = wrapQueryExecutor(client, dialect);
+      await client.query('BEGIN');
+      try {
+        const result = await fn(txAdapter);
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          // Preserve original transaction failure error
+        }
+        throw err;
+      } finally {
+        await client.release?.();
+      }
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------

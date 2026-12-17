@@ -62,6 +62,7 @@ const SERVER_FILES = new Set([
   'rsc.ts',
   'staticRender.ts',
   'testHttp.ts',
+  'storage.ts',
 ]);
 
 function cleanDir(dir) {

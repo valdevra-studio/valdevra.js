@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   adaptLogger,
+  adaptRedisLikeCache,
   adaptSchema,
   analyzeValdevraSource,
   auditAccessibilityHtml,
@@ -9,21 +10,26 @@ import {
   auditSeoMetadata,
   batch,
   buildAssetManifest,
+  buildCacheKey,
   buildCspHeader,
   buildJsonLdScript,
   buildResponsiveSrcSet,
   buildSourceMapV3,
+  checkCacheHealth,
   compileCssModule,
   compileValdevraProject,
   compileValdevraSource,
   computed,
   createAuditLog,
   createAsyncResource,
+  createCacheHealthProbe,
+  createCacheRegistry,
   createCapabilityRegistry,
   createCompilerCache,
   createComponentContext,
   createContainer,
   createContextKey,
+  createDistributedCache,
   createEnvSecretProvider,
   createForm,
   createHealthRegistry,
@@ -34,12 +40,14 @@ import {
   createMemorySecretProvider,
   createMetricsRegistry,
   createRef,
+  createRequestCache,
   createRovingTabindex,
   createSafeFetch,
   createScopeId,
   createScopedStateManager,
   createSecretManager,
   createTagCache,
+  createTieredCache,
   createToken,
   createTraceparent,
   createTracer,
@@ -54,6 +62,7 @@ import {
   Dynamic,
   errorBoundary,
   ErrorBoundary,
+  estimateCacheEntryBytes,
   extractCriticalCss,
   For,
   formatAriaLiveRegion,
@@ -2313,6 +2322,262 @@ test('Phase 31 Configuration & Environment Management: DotEnv parser, interpolat
     base: { port: 3001, envName: 'std' },
   });
   expect(stdStore.get()).toEqual({ port: 3001, envName: 'std' });
+});
+
+test('@valdevra/core Phase 34: Caching Infrastructure (LRU memory adapter, Redis scan/O(1) tags, tiered L1/L2, sliding TTL, request memoization, registry & health)', async () => {
+  // 1. Memory CacheAdapter: true LRU promotion, maxMemoryBytes cap, clone isolation, mget/mset/keys/delByPrefix/ttl
+  let clockMs = 100_000;
+  const mem = createMemoryCacheAdapter({
+    maxEntries: 3,
+    maxMemoryBytes: 512,
+    cloneValues: true,
+    now: () => clockMs,
+  });
+  await mem.set('a', { count: 1 }, 10);
+  await mem.set('b', { count: 2 }, 10);
+  await mem.set('c', { count: 3 }, 10);
+
+  // Access 'a' -> promotes to MRU so 'b' becomes LRU
+  const gotA = await mem.get<{ count: number }>('a');
+  assert.deepEqual(gotA, { count: 1 });
+  gotA!.count = 999; // cloneValues protects stored entry
+  assert.equal((await mem.get<{ count: number }>('a'))?.count, 1);
+
+  await mem.set('d', { count: 4 }, 10);
+  assert.equal(await mem.has('b'), false); // LRU evicted
+  assert.equal(await mem.has('a'), true);
+
+  // Oversized single entry skips storage without polluting or breaking cache
+  await mem.set('huge', 'x'.repeat(1000));
+  assert.equal(await mem.has('huge'), false);
+
+  await mem.mset?.([
+    { key: 'user:1', value: 'Ada', ttlSeconds: 5 },
+    { key: 'user:2', value: 'Grace', ttlSeconds: 15 },
+  ]);
+  const multi = await mem.mget?.(['user:1', 'missing', 'user:2']);
+  assert.deepEqual(multi, ['Ada', null, 'Grace']);
+  assert.equal(await mem.ttl?.('user:1'), 5);
+  assert.deepEqual(await mem.keys?.('user:*'), ['user:1', 'user:2']);
+  assert.equal(await mem.delByPrefix?.('user:'), 2);
+  clockMs += 20_000;
+  assert.equal(await mem.get('c'), null);
+  assert.equal(await mem.ping?.(), true);
+  assert.ok((mem.getStats?.().evictions ?? 0) >= 2);
+  await mem.close?.();
+
+  // 2. RedisLikeClient adapter: scan cursor loop, mget/mset, delByPrefix, keys, ttl, ping, quit
+  const redisMap = new Map<string, { val: string; ttlSec: number }>();
+  const redisSetCalls: unknown[][] = [];
+  const mockRedis = adaptRedisLikeCache(
+    {
+      async get(key) {
+        return redisMap.get(key)?.val ?? null;
+      },
+      async set(key, value, ...args) {
+        redisSetCalls.push([key, ...args]);
+        const exIdx = args.indexOf('EX');
+        const ttlSec = exIdx >= 0 ? Number(args[exIdx + 1]) : -1;
+        redisMap.set(key, { val: value, ttlSec });
+        return 'OK';
+      },
+      async del(...keys) {
+        let count = 0;
+        for (const k of keys) {
+          if (redisMap.delete(k)) count += 1;
+        }
+        return count;
+      },
+      async mget(...keys) {
+        return keys.map((k) => redisMap.get(k)?.val ?? null);
+      },
+      async scan(cursor) {
+        const allKeys = Array.from(redisMap.keys());
+        const mid = Math.ceil(allKeys.length / 2);
+        if (String(cursor) === '0') {
+          return allKeys.length > 1 ? ['1', allKeys.slice(0, mid)] : ['0', allKeys];
+        }
+        return ['0', allKeys.slice(mid)];
+      },
+      async ttl(key) {
+        return redisMap.has(key) ? redisMap.get(key)!.ttlSec : -2;
+      },
+      async ping() {
+        return 'PONG';
+      },
+      async quit() {
+        return 'OK';
+      },
+    },
+    { prefix: 'vwf:', mode: 'ioredis' }
+  );
+  await mockRedis.mset?.([
+    { key: 'ns:1', value: { v: 1 }, ttlSeconds: 30 },
+    { key: 'ns:2', value: { v: 2 }, ttlSeconds: 30 },
+    { key: 'other', value: { v: 3 } },
+  ]);
+  assert.deepEqual(await mockRedis.mget?.(['ns:1', 'ns:2', 'none']), [{ v: 1 }, { v: 2 }, null]);
+  assert.equal(await mockRedis.ttl?.('ns:1'), 30);
+  assert.equal(await mockRedis.ttl?.('none'), null);
+  assert.equal(await mockRedis.ping?.(), true);
+  assert.equal((await mockRedis.keys?.('ns:*'))?.length, 3);
+  assert.ok((await mockRedis.delByPrefix?.('ns:'))! >= 1);
+  assert.ok(redisSetCalls.some((c) => c.includes('EX')));
+
+  // 3. Deterministic canonical buildCacheKey & cycle-safe estimateCacheEntryBytes
+  const k1 = buildCacheKey(['users', { b: 2, a: 1, dt: new Date('2026-01-01T00:00:00Z') }, new Uint8Array([1, 2, 3])], {
+    namespace: 'api',
+    version: '2',
+  });
+  const k2 = buildCacheKey(['users', { a: 1, dt: new Date('2026-01-01T00:00:00Z'), b: 2 }, new Uint8Array([1, 2, 3])], {
+    namespace: 'api',
+    version: '2',
+  });
+  assert.equal(k1, k2);
+  assert.ok(k1.startsWith('api:v2:users:'));
+  const cyc: Record<string, unknown> = { label: 'loop' };
+  cyc.self = cyc;
+  assert.ok(estimateCacheEntryBytes(cyc) > 32);
+
+  // 4. TagCache upgrades: sliding TTL, clone isolation, memory cap, onEvict, pruneExpired, tracked SWR, inspect
+  let tagNow = 50_000;
+  const evictions: Array<{ key: string; reason: string }> = [];
+  const tagCache = createTagCache({
+    maxEntries: 5,
+    maxMemoryBytes: 600,
+    defaultTtlMs: 1_000,
+    ttlStrategy: 'sliding',
+    cloneOnRead: true,
+    cloneOnWrite: true,
+    now: () => tagNow,
+    onEvict: ({ key, reason }) => evictions.push({ key, reason }),
+  });
+  const origObj = { nested: { ok: true } };
+  tagCache.set('slide', origObj, { tags: ['t:slide'] });
+  origObj.nested.ok = false; // cloneOnWrite shields stored object
+  tagNow += 700; // within 1000ms -> sliding read extends deadline to +1000ms
+  const read1 = tagCache.get<{ nested: { ok: boolean } }>('slide');
+  assert.equal(read1.hit, true);
+  assert.equal(read1.value?.nested.ok, true);
+  tagNow += 600; // 1300ms total since write, 600ms since read -> still alive because sliding!
+  assert.equal(tagCache.get('slide').hit, true);
+  tagNow += 1_500;
+  assert.equal(tagCache.pruneExpired(), 1);
+  assert.ok(evictions.some((e) => e.key === 'default:slide' && e.reason === 'expired'));
+
+  // Tracked SWR + waitForRevalidations + inspect
+  let bgRev = 1;
+  tagCache.set('swr-item', { rev: 1 }, { ttlMs: 100, swrMs: 500, tags: ['swr-tag'] });
+  tagNow += 200; // expired into SWR window
+  const swrCall = await tagCache.getOrSet(
+    'swr-item',
+    async () => {
+      bgRev += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return { rev: bgRev };
+    },
+    { ttlMs: 1000, swrMs: 500, tags: ['swr-tag'] }
+  );
+  assert.equal(swrCall.source, 'swr');
+  assert.equal(swrCall.value.rev, 1);
+  await tagCache.waitForRevalidations();
+  const refreshed = tagCache.get<{ rev: number }>('swr-item');
+  assert.equal(refreshed.hit, true);
+  assert.equal(refreshed.value?.rev, 2);
+  const tagInspect = tagCache.inspect();
+  assert.equal(tagInspect.kind, 'tag-lru');
+  assert.equal(tagInspect.topTags[0]?.tag, 'swr-tag');
+  tagCache.dispose();
+
+  // 5. DistributedCache: O(1) distributed tag & namespace invalidation + SWR + inspect
+  const sharedMem = createMemoryCacheAdapter({ maxEntries: 100 });
+  const distA = createDistributedCache({ adapter: sharedMem, namespace: 'catalog', defaultTtlMs: 5_000, defaultSwrMs: 2_000 });
+  const distB = createDistributedCache({ adapter: sharedMem, namespace: 'catalog', defaultTtlMs: 5_000, defaultSwrMs: 2_000 });
+
+  await distA.set('item:42', { price: 19 }, { tags: ['product:42', 'dept:shoes'] });
+  assert.deepEqual((await distB.get<{ price: number }>('item:42')).value, { price: 19 });
+
+  // Node B bumps tag version once -> Node A's subsequent get rejects stale envelope without key scanning!
+  await distB.invalidateTag('dept:shoes');
+  assert.equal((await distA.get('item:42')).hit, false);
+  await distA.set('item:99', { price: 50 }, { tags: ['dept:hats'] });
+  await distB.invalidateNamespace('catalog');
+  assert.equal((await distA.get('item:99')).hit, false);
+
+  // 6. TieredCache: L1 -> L2 read-through, L2->L1 backfill & synchronized invalidation
+  const tiered = createTieredCache({
+    l1Options: { maxEntries: 8, cloneOnRead: true },
+    l2: sharedMem,
+    l1TtlMs: 5_000,
+    namespace: 'profiles',
+  });
+  let dbReads = 0;
+  const firstRead = await tiered.getOrSet(
+    'u:1',
+    async () => {
+      dbReads += 1;
+      return { id: 'u_1', role: 'admin' };
+    },
+    { ttlMs: 30_000, tags: ['user:1'] }
+  );
+  assert.equal(firstRead.source, 'miss');
+  assert.equal((await tiered.getOrSet('u:1', async () => ({ id: 'x', role: 'x' }))).source, 'l1');
+
+  // Drop L1 only -> must transparently read from L2 and backfill L1
+  tiered.l1.clear();
+  const l2Fallback = await tiered.getOrSet('u:1', async () => {
+    dbReads += 1;
+    return { id: 'x', role: 'x' };
+  });
+  assert.equal(l2Fallback.source, 'l2');
+  assert.equal(dbReads, 1);
+  assert.equal((await tiered.get('u:1')).tier, 'l1');
+
+  await tiered.invalidateTag('user:1');
+  assert.equal((await tiered.get('u:1')).hit, false);
+
+  // 7. RequestCache: single-request loader deduplication + dispose
+  const reqCache = createRequestCache({ cloneValues: true });
+  let reqLoads = 0;
+  const [rc1, rc2] = await Promise.all([
+    reqCache.getOrCompute(['user', { id: 7 }], async () => {
+      reqLoads += 1;
+      await new Promise((r) => setTimeout(r, 10));
+      return { id: 7, name: 'Ada' };
+    }),
+    reqCache.getOrCompute(['user', { id: 7 }], async () => {
+      reqLoads += 1;
+      return { id: 7, name: 'Nope' };
+    }),
+  ]);
+  assert.equal(reqLoads, 1);
+  assert.equal(rc1.source === 'miss' && rc2.source === 'deduped', true);
+  assert.equal((await reqCache.getOrCompute(['user', { id: 7 }], () => ({ id: 0, name: '' }))).source, 'hit');
+  reqCache.dispose();
+
+  // 8. CacheRegistry + Health Probes (healthy / degraded / unhealthy)
+  const nearFullL1 = createTagCache({ maxEntries: 10, maxMemoryBytes: 200 });
+  nearFullL1.set('k', 'x'.repeat(40)); // ~146B / 200B = 73% >= 70%
+  const failingAdapter = createMemoryCacheAdapter();
+  failingAdapter.ping = async () => false;
+
+  const registry = createCacheRegistry();
+  registry.register('primary', tiered);
+  registry.register('nearFull', nearFullL1);
+  registry.register('broken', failingAdapter);
+  assert.equal(registry.require('primary'), tiered);
+  assert.equal((await checkCacheHealth(tiered, { name: 'primary' })).status, 'healthy');
+  const degradedReport = await checkCacheHealth(nearFullL1, { name: 'nearFull', maxMemoryRatio: 0.7 });
+  assert.equal(degradedReport.status, 'degraded');
+
+  const allHealth = await registry.checkAllHealth();
+  assert.equal(allHealth.status, 'unhealthy');
+  assert.equal(allHealth.ok, false);
+  const healthProbe = createCacheHealthProbe(tiered, { name: 'tiered-probe' });
+  assert.equal((await healthProbe()).ok, true);
+  assert.ok(Object.keys(await registry.inspectAll()).length === 3);
+  await registry.invalidateTagAll('any');
+  await registry.closeAll();
 });
 
 

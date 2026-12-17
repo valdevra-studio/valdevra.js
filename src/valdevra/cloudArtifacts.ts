@@ -166,6 +166,7 @@ export async function createAwsV4PresignedUrl(options: {
   service?: string;
   credentials: AwsSigV4Credentials;
   expiresSeconds?: number;
+  headers?: Record<string, string>;
   now?: Date;
 }): Promise<string> {
   const targetUrl = typeof options.url === 'string' ? new URL(options.url) : new URL(options.url.toString());
@@ -177,11 +178,21 @@ export async function createAwsV4PresignedUrl(options: {
   const expiresSeconds = Math.max(1, Math.min(604800, Math.floor(options.expiresSeconds ?? 900)));
   const credentialScope = `${shortDate}/${region}/${service}/aws4_request`;
 
+  const signedHeaderMap: Record<string, string> = {};
+  for (const [k, v] of Object.entries(options.headers ?? {})) {
+    const cleanKey = k.toLowerCase().trim();
+    if (cleanKey) signedHeaderMap[cleanKey] = String(v).trim();
+  }
+  signedHeaderMap['host'] = targetUrl.host;
+  const sortedSignedKeys = Object.keys(signedHeaderMap).sort();
+  const signedHeaders = sortedSignedKeys.join(';');
+  const canonicalHeaders = sortedSignedKeys.map((k) => `${k}:${signedHeaderMap[k]}\n`).join('');
+
   targetUrl.searchParams.set('X-Amz-Algorithm', 'AWS4-HMAC-SHA256');
   targetUrl.searchParams.set('X-Amz-Credential', `${options.credentials.accessKeyId}/${credentialScope}`);
   targetUrl.searchParams.set('X-Amz-Date', amzDate);
   targetUrl.searchParams.set('X-Amz-Expires', String(expiresSeconds));
-  targetUrl.searchParams.set('X-Amz-SignedHeaders', 'host');
+  targetUrl.searchParams.set('X-Amz-SignedHeaders', signedHeaders);
   if (options.credentials.sessionToken) {
     targetUrl.searchParams.set('X-Amz-Security-Token', options.credentials.sessionToken);
   }
@@ -197,8 +208,8 @@ export async function createAwsV4PresignedUrl(options: {
     method,
     targetUrl.pathname || '/',
     canonicalQuery,
-    `host:${targetUrl.host}\n`,
-    'host',
+    canonicalHeaders,
+    signedHeaders,
     'UNSIGNED-PAYLOAD',
   ].join('\n');
 
@@ -236,13 +247,38 @@ export interface S3ArtifactBackend extends ArtifactStorageBackend {
   readonly bucket: string;
   readonly region: string;
   presignGetUrl(key: string, options?: { version?: number; expiresSeconds?: number }): Promise<string>;
+  presignPutUrl(
+    key: string,
+    options?: { version?: number; expiresSeconds?: number; contentType?: string }
+  ): Promise<string>;
+  presignUrl(
+    key: string,
+    options?: {
+      method?: 'GET' | 'PUT' | 'HEAD' | 'DELETE';
+      version?: number;
+      expiresSeconds?: number;
+      headers?: Record<string, string>;
+    }
+  ): Promise<string>;
 }
 
 const META_HEADER_B64 = 'valdevra-meta';
 
+function assertSafeCloudKey(rawKey: string): string {
+  const value = String(rawKey ?? '');
+  if (/[\x00-\x1f\x7f\\]/.test(value) || /%00/i.test(value)) {
+    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
+  }
+  const segments = value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg === '.' || seg === '..')) {
+    throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe cloud object key: "${rawKey}"`);
+  }
+  return segments.join('/');
+}
+
 function buildVersionedObjectKey(prefix: string, logicalKey: string, version: number): string {
   const cleanPrefix = prefix.replace(/^\/+|\/+$/g, '');
-  const cleanKey = logicalKey.replace(/^\/+/, '');
+  const cleanKey = assertSafeCloudKey(logicalKey);
   const base = cleanPrefix ? `${cleanPrefix}/${cleanKey}` : cleanKey;
   return `${base}.v${version}`;
 }
@@ -268,7 +304,14 @@ function extractXmlTags(xml: string, tag: string): string[] {
   const regex = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'g');
   let m: RegExpExecArray | null;
   while ((m = regex.exec(xml)) !== null) {
-    out.push(m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+    out.push(
+      m[1]
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&')
+    );
   }
   return out;
 }
@@ -351,24 +394,37 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
     const cleanSub = subPrefix.replace(/^\/+/, '');
     const fullPrefix = cleanPfx ? (cleanSub ? `${cleanPfx}/${cleanSub}` : `${cleanPfx}/`) : cleanSub;
 
-    const url = buildObjectUrl(undefined, {
-      'list-type': '2',
-      ...(fullPrefix ? { prefix: fullPrefix } : {}),
-    });
-    const res = await s3Fetch('GET', url);
-    if (!res.ok) {
-      throw new ValdevraArtifactError('S3_LIST_FAILED', `S3 ListObjectsV2 failed with HTTP ${res.status}`);
-    }
-    const xml = await res.text();
-    const contentsBlocks = extractXmlTags(xml, 'Contents');
-    return contentsBlocks
-      .map((block) => {
+    const collected: Array<{ objectKey: string; sizeBytes: number; lastModified: string }> = [];
+    let continuationToken: string | undefined;
+
+    for (let page = 0; page < 100; page++) {
+      const url = buildObjectUrl(undefined, {
+        'list-type': '2',
+        ...(fullPrefix ? { prefix: fullPrefix } : {}),
+        ...(continuationToken ? { 'continuation-token': continuationToken } : {}),
+      });
+      const res = await s3Fetch('GET', url);
+      if (!res.ok) {
+        throw new ValdevraArtifactError('S3_LIST_FAILED', `S3 ListObjectsV2 failed with HTTP ${res.status}`);
+      }
+      const xml = await res.text();
+      const contentsBlocks = extractXmlTags(xml, 'Contents');
+      for (const block of contentsBlocks) {
         const objectKey = extractXmlTags(block, 'Key')[0] ?? '';
+        if (!objectKey) continue;
         const sizeBytes = Number(extractXmlTags(block, 'Size')[0] ?? '0');
         const lastModified = extractXmlTags(block, 'LastModified')[0] ?? new Date().toISOString();
-        return { objectKey, sizeBytes, lastModified };
-      })
-      .filter((item) => Boolean(item.objectKey));
+        collected.push({ objectKey, sizeBytes, lastModified });
+      }
+      const isTruncated = (extractXmlTags(xml, 'IsTruncated')[0] ?? '').toLowerCase() === 'true';
+      const nextToken = extractXmlTags(xml, 'NextContinuationToken')[0];
+      if (!isTruncated || !nextToken || nextToken === continuationToken) {
+        break;
+      }
+      continuationToken = nextToken;
+    }
+
+    return collected;
   }
 
   async function headMetadata(objectKey: string, fallbackSize: number, fallbackDate: string): Promise<ArtifactRecordMetadata | null> {
@@ -484,19 +540,48 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
     return removed;
   }
 
-  async function presignGetUrl(
+  async function presignUrl(
     key: string,
-    options: { version?: number; expiresSeconds?: number } = {}
+    options: {
+      method?: 'GET' | 'PUT' | 'HEAD' | 'DELETE';
+      version?: number;
+      expiresSeconds?: number;
+      headers?: Record<string, string>;
+    } = {}
   ): Promise<string> {
     const vNum = options.version ?? 1;
     const objectKey = buildVersionedObjectKey(prefix, key, vNum);
     return createAwsV4PresignedUrl({
       url: buildObjectUrl(objectKey),
-      method: 'GET',
+      method: options.method ?? 'GET',
       region,
       service: 's3',
       credentials,
       expiresSeconds: options.expiresSeconds ?? 900,
+      headers: options.headers,
+    });
+  }
+
+  async function presignGetUrl(
+    key: string,
+    options: { version?: number; expiresSeconds?: number } = {}
+  ): Promise<string> {
+    return presignUrl(key, {
+      method: 'GET',
+      version: options.version,
+      expiresSeconds: options.expiresSeconds,
+    });
+  }
+
+  async function presignPutUrl(
+    key: string,
+    options: { version?: number; expiresSeconds?: number; contentType?: string } = {}
+  ): Promise<string> {
+    return presignUrl(key, {
+      method: 'PUT',
+      version: options.version,
+      expiresSeconds: options.expiresSeconds,
+      headers: options.contentType ? { 'content-type': options.contentType } : undefined,
     });
   }
 
@@ -510,6 +595,8 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
     listAll,
     delete: remove,
     presignGetUrl,
+    presignPutUrl,
+    presignUrl,
   };
 }
 
@@ -572,26 +659,47 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     const cleanSub = subPrefix.replace(/^\/+/, '');
     const fullPrefix = cleanPfx ? (cleanSub ? `${cleanPfx}/${cleanSub}` : `${cleanPfx}/`) : cleanSub;
 
-    const u = new URL(`${baseEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o`);
-    if (fullPrefix) u.searchParams.set('prefix', fullPrefix);
+    const collected: Array<{
+      name: string;
+      size?: string;
+      contentType?: string;
+      timeCreated?: string;
+      metadata?: Record<string, string>;
+    }> = [];
+    let pageToken: string | undefined;
 
-    const res = await fetchFn(u.toString(), {
-      method: 'GET',
-      headers: { authorization: `Bearer ${tok}` },
-    });
-    if (!res.ok) {
-      throw new ValdevraArtifactError('GCS_LIST_FAILED', `GCS object list failed with HTTP ${res.status}`);
+    for (let page = 0; page < 100; page++) {
+      const u = new URL(`${baseEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o`);
+      if (fullPrefix) u.searchParams.set('prefix', fullPrefix);
+      if (pageToken) u.searchParams.set('pageToken', pageToken);
+
+      const res = await fetchFn(u.toString(), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${tok}` },
+      });
+      if (!res.ok) {
+        throw new ValdevraArtifactError('GCS_LIST_FAILED', `GCS object list failed with HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as {
+        nextPageToken?: string;
+        items?: Array<{
+          name: string;
+          size?: string;
+          contentType?: string;
+          timeCreated?: string;
+          metadata?: Record<string, string>;
+        }>;
+      };
+      if (Array.isArray(json.items)) {
+        collected.push(...json.items);
+      }
+      if (!json.nextPageToken || json.nextPageToken === pageToken) {
+        break;
+      }
+      pageToken = json.nextPageToken;
     }
-    const json = (await res.json()) as {
-      items?: Array<{
-        name: string;
-        size?: string;
-        contentType?: string;
-        timeCreated?: string;
-        metadata?: Record<string, string>;
-      }>;
-    };
-    return json.items ?? [];
+
+    return collected;
   }
 
   function itemToMeta(item: {

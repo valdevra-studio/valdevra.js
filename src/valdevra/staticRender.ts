@@ -92,6 +92,8 @@ export interface IsrResolveResult {
 
 export interface IsrStats {
   cachedPages: number;
+  memoryBytes: number;
+  evictions: number;
   hits: number;
   staleHits: number;
   misses: number;
@@ -389,18 +391,61 @@ export interface CreateIsrEngineOptions {
   initialArtifacts?: StaticPageArtifact[];
   now?: () => number;
   allowAuthorizedCache?: boolean;
+  maxCachedPages?: number;
+  maxMemoryBytes?: number;
 }
 
 export function createIsrEngine(options: CreateIsrEngineOptions) {
   const getNow = options.now ?? (() => Date.now());
+  const maxCachedPages =
+    options.maxCachedPages !== undefined && options.maxCachedPages > 0
+      ? Math.floor(options.maxCachedPages)
+      : null;
+  const maxMemoryBytes =
+    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
+      ? Math.floor(options.maxMemoryBytes)
+      : null;
+
   const cache = new Map<string, StaticPageArtifact>();
   const inflight = new Map<string, Promise<StaticPageArtifact | null>>();
   const invalidationEpoch = new Map<string, number>();
   const pendingRevalidations = new Set<Promise<void>>();
 
+  let totalMemoryBytes = 0;
+  let evictions = 0;
+
+  function deleteCachedPage(pathname: string): boolean {
+    const existing = cache.get(pathname);
+    if (!existing) return false;
+    totalMemoryBytes = Math.max(0, totalMemoryBytes - existing.byteSize);
+    return cache.delete(pathname);
+  }
+
+  function storeCachedPage(pathname: string, artifact: StaticPageArtifact): void {
+    if (maxMemoryBytes !== null && artifact.byteSize > maxMemoryBytes) {
+      deleteCachedPage(pathname);
+      evictions += 1;
+      return;
+    }
+    if (cache.has(pathname)) {
+      deleteCachedPage(pathname);
+    }
+    while (
+      (maxCachedPages !== null && cache.size >= maxCachedPages) ||
+      (maxMemoryBytes !== null && cache.size > 0 && totalMemoryBytes + artifact.byteSize > maxMemoryBytes)
+    ) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      deleteCachedPage(oldestKey);
+      evictions += 1;
+    }
+    cache.set(pathname, artifact);
+    totalMemoryBytes += artifact.byteSize;
+  }
+
   if (options.initialArtifacts) {
     for (const item of options.initialArtifacts) {
-      cache.set(item.routePath, item);
+      storeCachedPage(item.routePath, item);
     }
   }
 
@@ -450,7 +495,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
         );
         const mode = artifact.mode;
         if (mode !== 'ssr' && (invalidationEpoch.get(pathname) ?? 0) === startEpoch) {
-          cache.set(pathname, artifact);
+          storeCachedPage(pathname, artifact);
           revalidationsCompleted += 1;
         }
         return artifact;
@@ -721,7 +766,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
   ): Promise<{ invalidated: boolean; rebuilt: boolean; path: string }> {
     const { pathname } = normalizeRoutePath(rawPath);
     const existed = cache.get(pathname);
-    cache.delete(pathname);
+    deleteCachedPage(pathname);
     bumpInvalidationEpoch(pathname);
     onDemandInvalidations += 1;
 
@@ -746,7 +791,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       }
     }
     for (const item of targetPaths) {
-      cache.delete(item.path);
+      deleteCachedPage(item.path);
       bumpInvalidationEpoch(item.path);
     }
     // Also fence any matching tag-route that is currently in-flight before being cached
@@ -819,15 +864,30 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     }));
   }
 
+  function pruneExpired(nowMs = getNow()): number {
+    let removed = 0;
+    for (const [p, entry] of Array.from(cache.entries())) {
+      if (entry.revalidateSeconds === null) continue;
+      const ageSec = (nowMs - entry.generatedAt) / 1000;
+      if (ageSec > entry.revalidateSeconds + entry.staleWhileRevalidateSeconds) {
+        if (deleteCachedPage(p)) removed += 1;
+      }
+    }
+    return removed;
+  }
+
   return {
     resolve,
     revalidatePath,
     revalidateTag,
+    pruneExpired,
     waitForPendingRevalidations,
     toFetchResponse,
     getCachedSnapshot,
     getStats: (): IsrStats => ({
       cachedPages: cache.size,
+      memoryBytes: totalMemoryBytes,
+      evictions,
       hits,
       staleHits,
       misses,
