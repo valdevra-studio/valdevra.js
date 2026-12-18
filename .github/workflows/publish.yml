@@ -44,6 +44,9 @@ jobs:
             bun install --frozen-lockfile
           fi
 
+      - name: Dependency advisory audit
+        run: bun audit
+
       - name: Run full release verification
         run: npm run release:dry-run
 

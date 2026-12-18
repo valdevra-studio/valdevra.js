@@ -13,6 +13,13 @@ test('CI workflow grants read-only repository access', () => {
   assert.match(workflow, /\npermissions:\n  contents: read\n/);
 });
 
+test('CI and package publishing workflows scan dependency advisories', () => {
+  for (const name of ['ci.yml', 'publish.yml']) {
+    const workflow = readWorkflow(name);
+    assert.match(workflow, /- name: Dependency advisory audit\n\s+run: bun audit/);
+  }
+});
+
 test('Dependabot checks Bun and GitHub Actions dependencies weekly', () => {
   const dependabotPath = fileURLToPath(new URL('../.github/dependabot.yml', import.meta.url));
   const config = fs.readFileSync(dependabotPath, 'utf8');

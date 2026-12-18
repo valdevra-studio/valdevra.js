@@ -1551,7 +1551,7 @@ function stripServerActionsForClient(
       seenNames.add(name);
       strippedCount += 1;
       stubs.push(
-        `export async function ${name}(payload) { return { __vwfServerAction: ${JSON.stringify(name)}, payload }; }`
+        `export async function ${name}() { throw new Error(${JSON.stringify(`Server action "${name}" is a client reference; invoke it with createActionClient.call(action, input).`)}); }\nObject.assign(${name}, { id: ${JSON.stringify(name)}, __vwfServerAction: ${JSON.stringify(name)} });`
       );
     }
 
@@ -1562,7 +1562,7 @@ function stripServerActionsForClient(
       seenNames.add(name);
       strippedCount += 1;
       stubs.push(
-        `export async function ${name}(payload) { return { __vwfServerAction: ${JSON.stringify(name)}, payload }; }`
+        `export async function ${name}() { throw new Error(${JSON.stringify(`Server action "${name}" is a client reference; invoke it with createActionClient.call(action, input).`)}); }\nObject.assign(${name}, { id: ${JSON.stringify(name)}, __vwfServerAction: ${JSON.stringify(name)} });`
       );
     }
 

@@ -1796,6 +1796,19 @@ export interface ActionClientRef<TInput = unknown, TOutput = unknown> {
   readonly _types?: { input: TInput; output: TOutput };
 }
 
+export interface ActionClientFunctionRef<TInput = unknown, TOutput = unknown> {
+  (input: TInput): TOutput | Promise<TOutput>;
+  readonly id?: string;
+  readonly path?: string;
+  readonly method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+}
+
+export type ActionClientTarget<TInput = unknown, TOutput = unknown> =
+  | string
+  | ActionClientRef<TInput, TOutput>
+  | ActionDefinition<TInput, TOutput, any>
+  | ActionClientFunctionRef<TInput, TOutput>;
+
 export function createActionRef<TInput = unknown, TOutput = unknown>(
   id: string,
   options: {
@@ -2899,12 +2912,12 @@ export interface CreateActionClientOptions {
 
 export interface ActionClient {
   call<TInput = unknown, TOutput = unknown>(
-    action: string | ActionClientRef<TInput, TOutput> | ActionDefinition<TInput, TOutput, any>,
+    action: ActionClientTarget<TInput, TOutput>,
     input: TInput,
     opts?: ActionCallOptions
   ): Promise<ActionExecutionResult<TOutput>>;
   createRunner<TInput = unknown, TOutput = unknown>(
-    action: string | ActionClientRef<TInput, TOutput> | ActionDefinition<TInput, TOutput, any>,
+    action: ActionClientTarget<TInput, TOutput>,
     defaults?: ActionCallOptions
   ): ActionRunner<TInput, TOutput>;
   toFormRouterAdapter(): ActionFormRouterAdapter;
@@ -2920,13 +2933,28 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
   let defaultCsrf = options.csrfToken;
 
   function resolveRef(
-    target: string | ActionClientRef<any, any> | ActionDefinition<any, any, any>
+    target: ActionClientTarget<any, any>
   ): { id: string; path: string; method: string } {
     if (typeof target === 'string') {
       return {
         id: target,
         path: `${basePath}/${encodeURIComponent(target)}`,
         method: 'POST',
+      };
+    }
+    if (typeof target === 'function') {
+      const id = target.id?.trim();
+      if (!id) {
+        throw new ValdevraDataError(
+          'ACTION_VALIDATION_ERROR',
+          'Server action function references must include an id',
+          400
+        );
+      }
+      return {
+        id,
+        path: target.path ?? `${basePath}/${encodeURIComponent(id)}`,
+        method: target.method ?? 'POST',
       };
     }
     if (target.$$typeof === 'valdevra.action.ref') {

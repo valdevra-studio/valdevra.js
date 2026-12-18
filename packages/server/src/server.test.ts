@@ -1164,6 +1164,29 @@ test('@valdevra/server Phase 12: GraphQL API Engine, DataLoader & React Server C
   };
   assert.equal(okActionJson.ok, true);
   assert.equal(okActionJson.result.acknowledgedBy, 'ops-lead');
+
+  const guardedRscHandler = createRscHandler({
+    actions: [ackAction],
+    maxActionBodyBytes: 64,
+    resolveRoot: () => null,
+  });
+  const crossOriginActionRes = await guardedRscHandler(
+    new Request('https://edge.valdevra.dev/api/valdevra/rsc/action', {
+      method: 'POST',
+      headers: { origin: 'https://attacker.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'ackCluster', args: { operator: 'ops-lead' } }),
+    })
+  );
+  assert.equal(crossOriginActionRes.status, 403);
+
+  const oversizedActionRes = await guardedRscHandler(
+    new Request('https://edge.valdevra.dev/api/valdevra/rsc/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'ackCluster', args: { operator: 'a'.repeat(100) } }),
+    })
+  );
+  assert.equal(oversizedActionRes.status, 413);
 });
 
 test('@valdevra/server Phase 13: Native View SSR, Streaming Suspense & Page Document Exports', async () => {

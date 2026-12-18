@@ -30,6 +30,10 @@ Please **do not** report security vulnerabilities through public GitHub issues.
 3. **Production-Safe Error Boundaries (`src/valdevra/telemetry.ts`)**
    - `errorBoundary({ exposeDetails: false })` redacts internal `500` error messages and stack traces from HTTP responses while retaining correlation via `traceId`.
 
-4. **XSS & Preload Injection Defense (`src/valdevra/ssr.ts`, `src/valdevra/streaming.ts`)**
+4. **RSC Server Actions (`src/valdevra/rsc.ts`)**
+   - Action requests reject cross-origin `Origin` headers unless explicitly allowlisted, and action bodies are stream-limited to 1 MiB by default (`maxActionBodyBytes` is configurable).
+   - Duplicate action IDs fail during handler setup instead of silently replacing an action.
+
+5. **XSS & Preload Injection Defense (`src/valdevra/ssr.ts`, `src/valdevra/streaming.ts`)**
    - `escapeHtml()` escapes all dynamic SSR titles, routes, island attributes, and `<script>` terminators (`\u003c`).
    - `buildPreloadLinks()` permits only relative `/path` (excluding `//`) and `http:` / `https:` URLs, filtering out `javascript:` and `data:` schemes.

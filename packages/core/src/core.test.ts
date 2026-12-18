@@ -1203,6 +1203,8 @@ export async function persistWorkspace(input: { id: string; force?: boolean }) {
   assert.equal(strippedClient.transforms.strippedServerBlocks, 1);
   assert.equal(strippedClient.code.includes('node:fs'), false);
   assert.ok(strippedClient.code.includes('__vwfServerAction'));
+  assert.ok(strippedClient.code.includes('createActionClient.call(action, input)'));
+  assert.ok(strippedClient.code.includes('Object.assign(persistWorkspace, { id: "persistWorkspace"'));
 
   const preservedServer = compileValdevraSource({
     file: 'src/actions.ts',
@@ -3577,6 +3579,17 @@ test('@valdevra/core Phase 36: SafeWire serialization, parallel/deferred loaders
   assert.equal(okRun.data?.id, 'doc_1');
   assert.equal(okRun.data?.savedAt instanceof Date, true);
   assert.equal(runner.status.get(), 'success');
+
+  const generatedActionRef = Object.assign(
+    async (_input: { name: string }): Promise<{ id: string }> => {
+      throw new Error('Client action references must use createActionClient');
+    },
+    { id: 'projects.create' }
+  );
+  const generatedRefResult = await actionClient.call(generatedActionRef, { name: 'Generated ref' });
+  assert.equal(generatedRefResult.ok, true);
+  assert.equal(generatedRefResult.data?.id, 'doc_1');
+
   assert.equal(actionScopeDisposed, true);
   assert.ok(revalidated.includes('projects'));
   assert.equal(dataClient.getQueryData(projectLoader, { id: 'p2' }), undefined);

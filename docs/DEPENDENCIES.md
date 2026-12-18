@@ -27,4 +27,4 @@ The root repository hosts the interactive Valdevra.js Pro Studio workbench and p
 
 ## 3. Automated Dependency Maintenance
 
-`.github/dependabot.yml` schedules weekly Bun workspace and GitHub Actions version checks. In the live GitHub repository, Dependabot vulnerability alerts and automated security fixes were found disabled during this audit. No open-alert inventory could therefore be confirmed; enabling those repository settings requires an administrator. The local Valdevra static security audit does not scan package advisories and is not a substitute for Dependabot alerts.
+`.github/dependabot.yml` schedules weekly Bun workspace and GitHub Actions version checks. CI and package publishing also run `bun audit` against the installed lockfile dependencies. In the live GitHub repository, Dependabot vulnerability alerts and automated security fixes were found disabled during this audit. No open-alert inventory could therefore be confirmed; enabling those repository settings requires an administrator. The local Valdevra static security audit does not scan package advisories and is not a substitute for Dependabot alerts.

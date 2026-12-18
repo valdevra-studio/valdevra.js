@@ -335,17 +335,88 @@ export interface CreateRscHandlerOptions<TContext = Record<string, unknown>> {
   actions?: Array<RscServerActionDefinition<any, any, TContext>>;
   createContext?: (request: Request) => TContext | Promise<TContext>;
   exposeErrors?: boolean;
+  maxActionBodyBytes?: number;
+  allowedOrigins?: string[];
+}
+
+async function readActionBody(
+  request: Request,
+  maxBytes: number
+): Promise<{ text: string; tooLarge: false } | { text: ''; tooLarge: true }> {
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { text: '', tooLarge: true };
+  }
+
+  if (!request.body) {
+    return { text: '', tooLarge: false };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { text: '', tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { text: new TextDecoder().decode(bytes), tooLarge: false };
 }
 
 export function createRscHandler<TContext = Record<string, unknown>>(
   options: CreateRscHandlerOptions<TContext>
 ): (request: Request) => Promise<Response> {
+  const maxActionBodyBytes = options.maxActionBodyBytes ?? 1024 * 1024;
+  if (!Number.isSafeInteger(maxActionBodyBytes) || maxActionBodyBytes < 1) {
+    throw new RangeError('maxActionBodyBytes must be a positive safe integer');
+  }
+
   const actionMap = new Map<string, RscServerActionDefinition<any, any, TContext>>();
   for (const action of options.actions ?? []) {
+    if (actionMap.has(action.id)) {
+      throw new Error(`Duplicate RSC server action id "${action.id}"`);
+    }
     actionMap.set(action.id, action);
   }
 
   return async (request: Request): Promise<Response> => {
+    if (request.method.toUpperCase() === 'POST') {
+      const origin = request.headers.get('origin');
+      if (origin) {
+        let requestOrigin: string;
+        try {
+          requestOrigin = new URL(request.url).origin;
+        } catch {
+          return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
+        if (origin !== requestOrigin && !options.allowedOrigins?.includes(origin)) {
+          return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
+      }
+    }
+
     const context = options.createContext
       ? await options.createContext(request)
       : ({} as TContext);
@@ -354,7 +425,14 @@ export function createRscHandler<TContext = Record<string, unknown>>(
       let actionId = request.headers.get('x-valdevra-action') ?? '';
       let payload: unknown = {};
       try {
-        const raw = await request.text();
+        const body = await readActionBody(request, maxActionBodyBytes);
+        if (body.tooLarge) {
+          return new Response(JSON.stringify({ ok: false, error: 'RSC action body too large' }), {
+            status: 413,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
+        const raw = body.text;
         if (raw) {
           const parsed = JSON.parse(raw) as { actionId?: unknown; args?: unknown };
           if (!actionId && typeof parsed.actionId === 'string') {
