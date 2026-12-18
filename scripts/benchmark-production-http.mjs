@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -43,19 +43,44 @@ function percentile(values, fraction) {
   return sorted[Math.ceil(fraction * sorted.length) - 1];
 }
 
-async function request(url) {
+async function readProcessRssMb(pid) {
+  if (!pid) return null;
+  try {
+    if (process.platform === 'linux') {
+      const status = await fs.readFile(`/proc/${pid}/status`, 'utf8');
+      const match = status.match(/VmRSS:\s+(\d+)\s+kB/);
+      if (match) return Number((Number(match[1]) / 1024).toFixed(2));
+    }
+    const out = execFileSync('ps', ['-p', String(pid), '-o', 'rss='], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const kb = Number(out);
+    return Number.isFinite(kb) && kb > 0 ? Number((kb / 1024).toFixed(2)) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function request(url, expectedContentType) {
   const startedAt = performance.now();
   const response = await fetch(url, { signal: AbortSignal.timeout(3_000) });
   const bytes = (await response.arrayBuffer()).byteLength;
   const latencyMs = performance.now() - startedAt;
+  const contentType = response.headers.get('content-type') ?? '';
   if (response.status !== 200 || bytes === 0) {
     throw new Error(`HTTP ${response.status} returned ${bytes} bytes for ${url}.`);
+  }
+  if (expectedContentType && !contentType.includes(expectedContentType)) {
+    throw new Error(`Expected ${expectedContentType} for ${url}, received "${contentType}".`);
   }
   return { latencyMs, bytes };
 }
 
 try {
   const rootUrl = `http://127.0.0.1:${port}/`;
+  const healthUrl = `http://127.0.0.1:${port}/api/valdevra/health`;
+  const runtimeUrl = `http://127.0.0.1:${port}/api/valdevra/runtime`;
   let htmlResponse;
   let lastError;
   const startupDeadline = Date.now() + 30_000;
@@ -92,28 +117,47 @@ try {
   const assetUrl = new URL(scriptAsset, rootUrl).href;
 
   for (let warmup = 0; warmup < 10; warmup++) {
-    await request(warmup === 0 ? rootUrl : assetUrl);
+    await request(warmup === 0 ? rootUrl : warmup === 1 ? healthUrl : warmup === 2 ? runtimeUrl : assetUrl);
   }
 
+  const rssBeforeMb = await readProcessRssMb(child.pid);
   const durationMs = 10_000;
   const concurrency = 8;
   const htmlLatencies = [];
   const assetLatencies = [];
+  const apiLatencies = [];
+  const firstHalfLatencies = [];
+  const secondHalfLatencies = [];
   let completedRequests = 0;
   let transferredBytes = 0;
   let failedRequests = 0;
   const failures = [];
   const startedAt = performance.now();
+  const midpoint = Date.now() + durationMs / 2;
   const deadline = Date.now() + durationMs;
 
   await Promise.all(
     Array.from({ length: concurrency }, async () => {
       let requestIndex = 0;
       while (Date.now() < deadline) {
-        const isHtml = requestIndex++ % 10 === 0;
+        const slot = requestIndex++ % 10;
+        const isFirstHalf = Date.now() < midpoint;
         try {
-          const result = await request(isHtml ? rootUrl : assetUrl);
-          (isHtml ? htmlLatencies : assetLatencies).push(result.latencyMs);
+          let result;
+          if (slot === 0) {
+            result = await request(rootUrl, 'text/html');
+            htmlLatencies.push(result.latencyMs);
+          } else if (slot === 1) {
+            result = await request(healthUrl, 'application/json');
+            apiLatencies.push(result.latencyMs);
+          } else if (slot === 2) {
+            result = await request(runtimeUrl, 'application/json');
+            apiLatencies.push(result.latencyMs);
+          } else {
+            result = await request(assetUrl);
+            assetLatencies.push(result.latencyMs);
+          }
+          (isFirstHalf ? firstHalfLatencies : secondHalfLatencies).push(result.latencyMs);
           completedRequests++;
           transferredBytes += result.bytes;
         } catch (error) {
@@ -125,6 +169,7 @@ try {
   );
 
   const elapsedMs = performance.now() - startedAt;
+  const rssAfterMb = await readProcessRssMb(child.pid);
   const formatLatency = (values) =>
     `p50=${percentile(values, 0.5).toFixed(2)}ms p95=${percentile(values, 0.95).toFixed(2)}ms p99=${percentile(values, 0.99).toFixed(2)}ms`;
 
@@ -136,23 +181,35 @@ try {
     `Completed ${completedRequests} requests (${(completedRequests / (elapsedMs / 1000)).toFixed(1)} req/s), transferred ${(transferredBytes / 1024 / 1024).toFixed(1)} MiB.`
   );
   console.log(`Homepage (${htmlLatencies.length} requests): ${formatLatency(htmlLatencies)}`);
+  console.log(`JSON API (${apiLatencies.length} requests): ${formatLatency(apiLatencies)}`);
   console.log(`JavaScript asset (${assetLatencies.length} requests): ${formatLatency(assetLatencies)}`);
+  console.log(
+    `Half-split stability: first-half p95=${percentile(firstHalfLatencies, 0.95).toFixed(2)}ms, second-half p95=${percentile(secondHalfLatencies, 0.95).toFixed(2)}ms`
+  );
+  if (rssBeforeMb !== null && rssAfterMb !== null) {
+    console.log(
+      `Server RSS memory: ${rssBeforeMb.toFixed(2)} MiB -> ${rssAfterMb.toFixed(2)} MiB (delta ${(rssAfterMb - rssBeforeMb).toFixed(2)} MiB)`
+    );
+  }
   console.log(`Failed requests: ${failedRequests}`);
   for (const failure of failures) console.error(failure);
   if (failedRequests > 0) process.exitCode = 1;
 } finally {
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGTERM');
-    const stopped = await Promise.race([childExit.then(() => true), delay(3_000).then(() => false)]);
-    if (!stopped) {
+    const exitResult = await Promise.race([
+      childExit,
+      delay(4_000).then(() => null),
+    ]);
+    if (exitResult === null) {
       child.kill('SIGKILL');
-      const terminated = await Promise.race([
-        childExit.then(() => true),
-        delay(3_000).then(() => false),
-      ]);
-      if (!terminated) {
-        throw new Error('Could not stop the production HTTP benchmark server.');
-      }
+      await Promise.race([childExit, delay(3_000)]);
+      throw new Error('Could not stop the production HTTP benchmark server cleanly before SIGKILL.');
+    }
+    if (exitResult.code !== 0) {
+      throw new Error(
+        `Production HTTP benchmark server exited with code ${exitResult.code} (signal ${exitResult.signal}) on SIGTERM.`
+      );
     }
   }
 }

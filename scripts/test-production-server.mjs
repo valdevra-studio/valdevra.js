@@ -65,6 +65,18 @@ try {
   if (!response.headers.get('content-type')?.includes('text/html')) {
     throw new Error('Production server root response was not HTML.');
   }
+  if (response.headers.get('x-powered-by')?.includes('Express')) {
+    throw new Error('Production server leaked default X-Powered-By: Express header.');
+  }
+  if (response.headers.get('x-content-type-options') !== 'nosniff') {
+    throw new Error('Production HTML missing x-content-type-options: nosniff header.');
+  }
+  if (response.headers.get('x-frame-options') !== 'SAMEORIGIN') {
+    throw new Error('Production HTML missing x-frame-options: SAMEORIGIN header.');
+  }
+  if (!response.headers.get('cache-control')?.includes('no-cache')) {
+    throw new Error(`Production HTML missing no-cache policy (got "${response.headers.get('cache-control')}").`);
+  }
 
   const html = await response.text();
   if (!html.toLowerCase().includes('<!doctype html')) {
@@ -84,8 +96,20 @@ try {
   if (assetResponse.status !== 200) {
     throw new Error(`Production server returned HTTP ${assetResponse.status} for ${scriptAsset}.`);
   }
-  if ((await assetResponse.arrayBuffer()).byteLength === 0) {
+  if (assetResponse.headers.get('x-content-type-options') !== 'nosniff') {
+    throw new Error('Production JS asset missing x-content-type-options: nosniff header.');
+  }
+  if (!assetResponse.headers.get('cache-control')?.includes('immutable')) {
+    throw new Error(`Production JS asset missing immutable cache-control policy (got "${assetResponse.headers.get('cache-control')}").`);
+  }
+  const assetBytes = (await assetResponse.arrayBuffer()).byteLength;
+  if (assetBytes === 0) {
     throw new Error(`Production server returned an empty asset for ${scriptAsset}.`);
+  }
+  if (assetBytes > 500_000) {
+    throw new Error(
+      `Production entry JS asset ${scriptAsset} exceeded 500,000 B eager-split budget (${assetBytes} B).`
+    );
   }
 
   const concurrentResponses = await Promise.all(
@@ -103,25 +127,81 @@ try {
     throw new Error(`Concurrent production asset request returned HTTP ${failedResponse.status}.`);
   }
 
+  const healthRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/health`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (healthRes.status !== 200 || !healthRes.headers.get('content-type')?.includes('application/json')) {
+    throw new Error(`Unexpected /api/valdevra/health status (${healthRes.status}) or content-type.`);
+  }
+  const healthJson = await healthRes.json();
+  if (healthJson?.ok !== true || healthJson?.status !== 'healthy') {
+    throw new Error(`Production server reported unhealthy status: ${JSON.stringify(healthJson)}`);
+  }
+
+  const runtimeRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/runtime`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (runtimeRes.status !== 200 || !runtimeRes.headers.get('content-type')?.includes('application/json')) {
+    throw new Error(`Unexpected /api/valdevra/runtime status (${runtimeRes.status}) or content-type.`);
+  }
+  const runtimeJson = await runtimeRes.json();
+  if (
+    !Array.isArray(runtimeJson?.routes?.pages) ||
+    !Array.isArray(runtimeJson?.routes?.endpoints) ||
+    !Array.isArray(runtimeJson?.capabilities) ||
+    runtimeJson?.auditIntegrity?.valid !== true
+  ) {
+    throw new Error('Production /api/valdevra/runtime payload missing valid routes, capabilities, or audit integrity.');
+  }
+
+  const openApiRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/openapi.json`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (openApiRes.status !== 200) {
+    throw new Error(`Unexpected /api/valdevra/openapi.json status (${openApiRes.status}).`);
+  }
+  const openApiJson = await openApiRes.json();
+  if (!String(openApiJson?.openapi ?? '').startsWith('3.1')) {
+    throw new Error(`Unexpected OpenAPI spec version: ${openApiJson?.openapi}`);
+  }
+
+  const agentCardRes = await fetch(`http://127.0.0.1:${port}/.well-known/agent.json`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (agentCardRes.status !== 200) {
+    throw new Error(`Unexpected /.well-known/agent.json status (${agentCardRes.status}).`);
+  }
+  const agentCard = await agentCardRes.json();
+  if (!agentCard?.name || !agentCard?.url) {
+    throw new Error('Production /.well-known/agent.json missing required fields.');
+  }
+
+  const missingApiRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/__nonexistent__`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (missingApiRes.status !== 404 || !missingApiRes.headers.get('content-type')?.includes('application/json')) {
+    throw new Error(`Unknown /api/* route did not fail closed with 404 JSON (status ${missingApiRes.status}).`);
+  }
+
   console.log(
-    `Production server smoke passed: HTML and asset served with 16 concurrent requests on 127.0.0.1:${port}.`
+    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache), security headers, health, runtime, OpenAPI 3.1, A2A agent card, and 404 API guard verified on 127.0.0.1:${port}.`
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGTERM');
-    const stopped = await Promise.race([
-      childExit.then(() => true),
-      delay(3_000).then(() => false),
+    const exitResult = await Promise.race([
+      childExit,
+      delay(4_000).then(() => null),
     ]);
-    if (!stopped) {
+    if (exitResult === null) {
       child.kill('SIGKILL');
-      const terminated = await Promise.race([
-        childExit.then(() => true),
-        delay(3_000).then(() => false),
-      ]);
-      if (!terminated) {
-        throw new Error('Could not stop the production server smoke-test process.');
-      }
+      await Promise.race([childExit, delay(3_000)]);
+      throw new Error('Production server did not exit cleanly on SIGTERM before SIGKILL fallback.');
+    }
+    if (exitResult.code !== 0) {
+      throw new Error(
+        `Production server exited with non-zero code ${exitResult.code} (signal ${exitResult.signal}) on SIGTERM.`
+      );
     }
   }
 }

@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { checkMarkdownTree } from './check-docs.mjs';
-import { extractTypedExamples } from './check-docs-examples.mjs';
+import {
+  extractTypedExamples,
+  runCliDocsWalkthrough,
+  runExecutableDocsExamples,
+} from './check-docs-examples.mjs';
 import { checkShellExamples } from './check-docs-shell.mjs';
 
 test('documentation check validates local targets and anchors and skips fenced examples', (t) => {
@@ -105,5 +109,51 @@ test('shell documentation checks script, workspace-package, and file references 
     'README.md:2: npm script "missing" does not exist',
     'README.md:3: workspace package "@valdevra/missing" does not exist',
     'README.md:6: script "scripts/missing.mjs" does not exist',
+  ]);
+});
+
+test('executable documentation walkthroughs execute TypeScript fences and detect failures', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-doc-exec-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(
+    path.join(root, 'docs', 'GUIDE.md'),
+    [
+      '```ts',
+      'const items: string[] = ["ok"];',
+      'console.log({ items });',
+      '```',
+      '',
+      '```ts',
+      'throw new Error("boom");',
+      '```',
+    ].join('\n')
+  );
+
+  const ok = runExecutableDocsExamples(root, [
+    { file: 'docs/GUIDE.md', match: /items/, expectedOutput: 'ok' },
+  ]);
+  assert.equal(ok.examplesExecuted, 1);
+  assert.deepEqual(ok.failures, []);
+
+  const bad = runExecutableDocsExamples(root, [
+    { file: 'docs/GUIDE.md', match: /boom/, expectedOutput: 'never' },
+  ]);
+  assert.equal(bad.examplesExecuted, 1);
+  assert.equal(bad.failures.length, 1);
+  assert.match(bad.failures[0], /exited with status 1/);
+});
+
+test('multi-command CLI documentation walkthrough executes create, generate, lint, build, preview, and audit end-to-end', () => {
+  const cliWalkthrough = runCliDocsWalkthrough();
+  assert.equal(cliWalkthrough.ok, true, `CLI walkthrough failed: ${cliWalkthrough.failures.join('; ')}`);
+  assert.deepEqual(cliWalkthrough.stepsExecuted, [
+    'create',
+    'generate resource',
+    'generate view',
+    'lint',
+    'build --compile-only',
+    'preview --smoke',
+    'audit security',
   ]);
 });

@@ -52,14 +52,22 @@ import { OverviewView } from '../../../src/components/OverviewView.tsx';
 import { CliView } from '../../../src/components/CliView.tsx';
 import { BenchmarksView } from '../../../src/components/BenchmarksView.tsx';
 import { executeValdevraSnippet, STUDIO_PRESETS } from '../../../src/valdevra/sandbox.ts';
+import { auditAccessibilityHtml } from '../../../src/valdevra/seoA11y.ts';
+import { ModulesView } from '../../../src/components/ModulesView.tsx';
 import {
+  AuthRbacWorkbench,
+  CodegenWorkbench,
   FormsCompilerWorkbench,
   GraphqlRscWorkbench,
   LayoutsSsgWorkbench,
   MultiTenancyCloudWorkbench,
   NativeViewWorkbench,
+  RepositoryWorkbench,
+  RuntimeLifecycleWorkbench,
   SecurityCacheWorkbench,
+  StreamingWorkbench,
   StylesI18nSeoWorkbench,
+  TelemetryWorkbench,
 } from '../../../src/components/ProWorkbenches.tsx';
 
 test('@valdevra/react: Provider, DI service hooks, concurrent signal/store hooks, ErrorBoundary, Island & React SSR', async () => {
@@ -159,6 +167,10 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(studioHtml.includes('Live App'));
   assert.ok(studioHtml.includes('>Runtime<'));
   assert.ok(studioHtml.includes('>AI Agents<'));
+  assert.match(studioHtml, /aria-label="Switch to dark theme"/);
+  assert.match(studioHtml, /aria-pressed="false"/);
+  assert.match(studioHtml, /aria-label="Framework code editor"/);
+  assert.match(studioHtml, /aria-label="Runtime execution inspector"/);
 
   const stylesI18nSeoTabHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench />);
   assert.match(
@@ -287,10 +299,75 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(inspectorHtml.includes('148 tokens'));
 });
 
-test('App shell provides a skip link to focusable main content', () => {
+test('App shell provides a skip link to focusable main content and all Studio views pass accessibility audit', () => {
   const appHtml = renderToStaticMarkup(<App />);
   assert.match(appHtml, /<a href="#main-content"[^>]*>Skip to main content<\/a>/);
   assert.match(appHtml, /<main id="main-content" tabindex="-1"/);
+  assert.match(appHtml, /<nav aria-label="Footer navigation"/);
+
+  const viewsToAudit: Array<[string, string]> = [
+    ['App', appHtml],
+    ['OverviewView', renderToStaticMarkup(<OverviewView onNavigate={() => {}} onOpenModule={() => {}} />)],
+    ['StudioView', renderToStaticMarkup(<StudioView isDark={false} onToggleTheme={() => {}} />)],
+    ['ModulesView', renderToStaticMarkup(<ModulesView initialModule="signals" />)],
+    ['BenchmarksView', renderToStaticMarkup(<BenchmarksView />)],
+    ['CliView', renderToStaticMarkup(<CliView />)],
+    ['RuntimeInspectorPanel', renderToStaticMarkup(<RuntimeInspectorPanel />)],
+    ['AiAgentInspectorPanel', renderToStaticMarkup(<AiAgentInspectorPanel />)],
+    ['RuntimeLifecycleWorkbench', renderToStaticMarkup(<RuntimeLifecycleWorkbench />)],
+    ['RepositoryWorkbench', renderToStaticMarkup(<RepositoryWorkbench />)],
+    ['TelemetryWorkbench', renderToStaticMarkup(<TelemetryWorkbench />)],
+    ['AuthRbacWorkbench', renderToStaticMarkup(<AuthRbacWorkbench />)],
+    ['StreamingWorkbench', renderToStaticMarkup(<StreamingWorkbench />)],
+    ['CodegenWorkbench', renderToStaticMarkup(<CodegenWorkbench />)],
+    ['MultiTenancyCloudWorkbench', renderToStaticMarkup(<MultiTenancyCloudWorkbench />)],
+    ['GraphqlRscWorkbench', renderToStaticMarkup(<GraphqlRscWorkbench />)],
+    ['NativeViewWorkbench', renderToStaticMarkup(<NativeViewWorkbench />)],
+    ['LayoutsSsgWorkbench', renderToStaticMarkup(<LayoutsSsgWorkbench />)],
+    ['FormsCompilerWorkbench', renderToStaticMarkup(<FormsCompilerWorkbench />)],
+    ['StylesI18nSeoWorkbench', renderToStaticMarkup(<StylesI18nSeoWorkbench />)],
+    ['SecurityCacheWorkbench', renderToStaticMarkup(<SecurityCacheWorkbench />)],
+  ];
+
+  for (const [name, markup] of viewsToAudit) {
+    const a11y = auditAccessibilityHtml(markup);
+    assert.equal(a11y.score, 100, `${name} accessibility audit failed: ${JSON.stringify(a11y.issues)}`);
+    assert.equal(a11y.issues.length, 0, `${name} reported accessibility issues`);
+  }
+
+  const modulesHtml = viewsToAudit.find(([n]) => n === 'ModulesView')![1];
+  assert.match(modulesHtml, /aria-controls="module-active-panel"/);
+  assert.match(modulesHtml, /<section id="module-active-panel" aria-labelledby="module-nav-signals"/);
+
+  const appRendered = viewsToAudit.find(([n]) => n === 'App')![1];
+  assert.match(appRendered, /<nav aria-label="Primary navigation"/);
+  assert.match(appRendered, /<nav aria-label="Mobile navigation"/);
+  assert.match(appRendered, /aria-current="page"/);
+
+  const benchHtml = viewsToAudit.find(([n]) => n === 'BenchmarksView')![1];
+  assert.match(benchHtml, /role="status" aria-live="polite"/);
+  assert.match(benchHtml, /aria-pressed="true"/);
+  assert.match(benchHtml, /aria-label="Runtime benchmark results"/);
+
+  const cliHtml = viewsToAudit.find(([n]) => n === 'CliView')![1];
+  assert.match(cliHtml, /role="status" aria-live="polite"/);
+  assert.match(cliHtml, /aria-label="CLI command reference"/);
+  assert.match(cliHtml, /aria-label="Project configuration"/);
+  assert.match(cliHtml, /aria-label="Generated project files"/);
+  assert.match(cliHtml, /aria-pressed="true"/);
+  assert.match(cliHtml, /aria-current="true"/);
+
+  const repoHtml = viewsToAudit.find(([n]) => n === 'RepositoryWorkbench')![1];
+  assert.match(repoHtml, /<table aria-label="Repository query results"/);
+  assert.match(repoHtml, /<th scope="col"/);
+
+  const layoutsHtml = viewsToAudit.find(([n]) => n === 'LayoutsSsgWorkbench')![1];
+  assert.match(layoutsHtml, /<table aria-label="Compiled file-based routes"/);
+  assert.match(layoutsHtml, /<th scope="col"/);
+
+  const stylesI18nHtml = viewsToAudit.find(([n]) => n === 'StylesI18nSeoWorkbench')![1];
+  assert.match(stylesI18nHtml, /<table aria-label="Content-hashed asset manifest"/);
+  assert.match(stylesI18nHtml, /<th scope="col"/);
 });
 
 test('@valdevra/react Phase 12: RSC Flight Wire decoder, ReadableStream consumer & <ValdevraRscOutlet />', async () => {

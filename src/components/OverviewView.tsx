@@ -317,8 +317,8 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
             <button
               type="button"
               onClick={handleCopyCli}
-              aria-label="Copy CLI create command"
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              aria-label={copiedCli ? 'CLI create command copied' : 'Copy CLI create command'}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               {copiedCli ? (
                 <>
@@ -332,6 +332,9 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
                 </>
               )}
             </button>
+            <span className="sr-only" role="status" aria-live="polite">
+              {copiedCli ? 'Copied CLI command to clipboard' : ''}
+            </span>
           </div>
         </div>
 

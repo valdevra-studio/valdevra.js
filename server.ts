@@ -888,7 +888,21 @@ const appCompiler = compileAppRoutes(ssrPages, endpoints);
 // 4. Express App & API Routes
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '256kb' }));
+  if (IS_PROD) {
+    const prodHeaders = buildSecurityHeaders({
+      frameOptions: 'SAMEORIGIN',
+      referrerPolicy: 'strict-origin-when-cross-origin',
+      crossOriginOpenerPolicy: 'same-origin',
+    });
+    app.use((_req, res, next) => {
+      for (const [k, value] of Object.entries(prodHeaders)) {
+        res.setHeader(k, value);
+      }
+      next();
+    });
+  }
 
   app.use('/api/valdevra', (req, res, next) => {
     container.resolve(TelemetryToken).incrementRequests();
@@ -2408,8 +2422,30 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('cache-control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.all('/api/*', (req, res) => {
+      res.status(404).json({
+        error: 'Not Found',
+        path: req.originalUrl,
+      });
+    });
     app.get('*', (_req, res) => {
+      res.setHeader('cache-control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

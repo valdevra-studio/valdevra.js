@@ -159,14 +159,14 @@ Deno.serve({ port: ${port} }, (req: Request) => handle(req));
     ];
   }
 
-  const dockerfile = `FROM node:22-alpine AS builder
+  const dockerfile = `FROM node:22.18-alpine AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine AS runner
+FROM node:22.18-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=${port}
@@ -174,6 +174,7 @@ RUN addgroup -S valdevra && adduser -S valdevra -G valdevra
 COPY --from=builder --chown=valdevra:valdevra /app/package*.json ./
 COPY --from=builder --chown=valdevra:valdevra /app/node_modules ./node_modules
 COPY --from=builder --chown=valdevra:valdevra /app/dist ./dist
+COPY --from=builder --chown=valdevra:valdevra /app/src ./src
 COPY --from=builder --chown=valdevra:valdevra /app/server.ts ./server.ts
 USER valdevra
 EXPOSE ${port}

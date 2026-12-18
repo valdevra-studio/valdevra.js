@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
   batch,
   bearerAuth,
@@ -147,10 +147,36 @@ const DEFAULT_VALID_JSON = JSON.stringify(
 
 export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   const [activeModule, setActiveModule] = useState<ModuleId>(initialModule);
+  const moduleButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     setActiveModule(initialModule);
   }, [initialModule]);
+
+  const handleModuleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowRight':
+        nextIndex = (index + 1) % MODULES.length;
+        break;
+      case 'ArrowUp':
+      case 'ArrowLeft':
+        nextIndex = (index - 1 + MODULES.length) % MODULES.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = MODULES.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    moduleButtonRefs.current[nextIndex]?.focus();
+    setActiveModule(MODULES[nextIndex].id);
+  };
 
   // 1. Signals State
   const [sigA] = useState(() => signal(12, { name: 'module.units' }));
@@ -926,14 +952,20 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
             aria-label="Framework modules"
             className="flex flex-row gap-2 overflow-x-auto pb-2 lg:max-h-[calc(100vh-8rem)] lg:flex-col lg:overflow-y-auto lg:pr-1 lg:pb-0"
           >
-            {MODULES.map((mod) => {
+            {MODULES.map((mod, index) => {
               const active = activeModule === mod.id;
               return (
                 <button
                   key={mod.id}
+                  ref={(el) => {
+                    moduleButtonRefs.current[index] = el;
+                  }}
+                  id={`module-nav-${mod.id}`}
                   type="button"
                   aria-label={mod.name}
-                  aria-current={active ? 'true' : undefined}
+                  aria-current={active ? 'page' : undefined}
+                  aria-controls="module-active-panel"
+                  onKeyDown={(e) => handleModuleKeyDown(e, index)}
                   onClick={() => setActiveModule(mod.id)}
                   className={`rounded-lg border px-4 py-3 text-left transition-colors whitespace-nowrap lg:whitespace-normal shrink-0 ${
                     active
@@ -952,7 +984,11 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
         </aside>
 
         {/* Active Module Interactive Workbench */}
-        <section className="min-w-0 self-start rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-9 dark:border-slate-800 dark:bg-slate-900">
+        <section
+          id="module-active-panel"
+          aria-labelledby={`module-nav-${activeModule}`}
+          className="min-w-0 self-start rounded-xl border border-slate-200 bg-white p-4 sm:p-6 lg:col-span-9 dark:border-slate-800 dark:bg-slate-900"
+        >
           {activeModule === 'signals' && (
             <div className="space-y-6">
               <div>

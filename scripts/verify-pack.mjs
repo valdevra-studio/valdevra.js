@@ -895,6 +895,21 @@ console.log('REACT_PACK_SMOKE_OK');
     })
   );
   assert.equal(cliLintOut.passed, true);
+  const cliDeployOut = JSON.parse(
+    execFileSync(process.execPath, [cliBin, 'deploy', 'docker-node', '--dry-run', '--json'], {
+      cwd: consumerDir,
+      encoding: 'utf8',
+    })
+  );
+  assert.ok(cliDeployOut.files.some((f) => f.path === 'Dockerfile' && f.content.includes('node:22.18-alpine')));
+  const cliSecOut = JSON.parse(
+    execFileSync(process.execPath, [cliBin, 'audit', 'security', '--json'], {
+      cwd: consumerDir,
+      encoding: 'utf8',
+    })
+  );
+  assert.equal(cliSecOut.passed, true);
+  assert.equal(cliSecOut.score, 100);
 
   // 4. Verify unpacked @valdevra/core & @valdevra/react tarballs bundle cleanly for browser without Node/SSR leaks
   const coreBrowserOut = await esbuild.build({
@@ -959,112 +974,87 @@ console.log('REACT_PACK_SMOKE_OK');
     }
   }
 
-  const reactBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'react', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['react', 'react-dom', '@valdevra/core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.equal(/react-dom\/server|node:/.test(reactBrowserOut.outputFiles[0].text), false);
-
-  const aiCoreBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-core', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiCoreBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiCoreBrowserOut.outputFiles[0].text), false);
-
-  const aiCoreToolsBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-core', 'dist', 'tools.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiCoreToolsBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiCoreToolsBrowserOut.outputFiles[0].text), false);
-
-  const aiModelsBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-models', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core', '@valdevra/ai-core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiModelsBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiModelsBrowserOut.outputFiles[0].text), false);
-
-  const aiAgentsBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-agents', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core', '@valdevra/ai-core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiAgentsBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiAgentsBrowserOut.outputFiles[0].text), false);
-
-  const aiAgentsOrchBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-agents', 'dist', 'orchestration.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core', '@valdevra/ai-core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiAgentsOrchBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiAgentsOrchBrowserOut.outputFiles[0].text), false);
-
-  const aiMemoryBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-memory', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core', '@valdevra/ai-core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiMemoryBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiMemoryBrowserOut.outputFiles[0].text), false);
-
-  const aiProtocolsBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-protocols', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core', '@valdevra/ai-core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiProtocolsBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiProtocolsBrowserOut.outputFiles[0].text), false);
-
-  const aiEvalsBrowserOut = await esbuild.build({
-    entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'ai-evals', 'dist', 'index.js')],
-    bundle: true,
-    platform: 'browser',
-    format: 'esm',
-    external: ['@valdevra/core', '@valdevra/ai-core'],
-    write: false,
-    logLevel: 'silent',
-  });
-  assert.ok(aiEvalsBrowserOut.outputFiles[0].text.length > 0);
-  assert.equal(/node:|react-dom/.test(aiEvalsBrowserOut.outputFiles[0].text), false);
+  const browserChecks = [
+    {
+      label: '@valdevra/react',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'react', 'dist', 'index.js'),
+      external: ['react', 'react-dom', '@valdevra/core'],
+      forbiddenPattern: /react-dom\/server|node:/,
+    },
+    {
+      label: '@valdevra/ai-core',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-core', 'dist', 'index.js'),
+      external: ['@valdevra/core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-core/tools',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-core', 'dist', 'tools.js'),
+      external: ['@valdevra/core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-models',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-models', 'dist', 'index.js'),
+      external: ['@valdevra/core', '@valdevra/ai-core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-agents',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-agents', 'dist', 'index.js'),
+      external: ['@valdevra/core', '@valdevra/ai-core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-agents/orchestration',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-agents', 'dist', 'orchestration.js'),
+      external: ['@valdevra/core', '@valdevra/ai-core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-memory',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-memory', 'dist', 'index.js'),
+      external: ['@valdevra/core', '@valdevra/ai-core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-protocols',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-protocols', 'dist', 'index.js'),
+      external: ['@valdevra/core', '@valdevra/ai-core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+    {
+      label: '@valdevra/ai-evals',
+      entry: path.join(consumerDir, 'node_modules', '@valdevra', 'ai-evals', 'dist', 'index.js'),
+      external: ['@valdevra/core', '@valdevra/ai-core'],
+      forbiddenPattern: /node:|react-dom/,
+    },
+  ];
+  for (const check of browserChecks) {
+    const out = await esbuild.build({
+      entryPoints: [check.entry],
+      bundle: true,
+      platform: 'browser',
+      format: 'esm',
+      external: check.external,
+      metafile: true,
+      write: false,
+      logLevel: 'silent',
+    });
+    assert.ok(out.outputFiles[0].text.length > 0, `${check.label} browser bundle empty`);
+    assert.equal(
+      Object.values(out.metafile.outputs).some((o) =>
+        o.imports.some((imp) => /^(?:node:|react-dom)/.test(imp.path))
+      ),
+      false,
+      `${check.label} metafile leaked node:* or react-dom import`
+    );
+    assert.equal(
+      check.forbiddenPattern.test(out.outputFiles[0].text),
+      false,
+      `${check.label} browser bundle matched forbidden pattern`
+    );
+  }
 
   // 5. Verify CommonJS require() interop on Node 22+
   const [majorNode] = process.versions.node.split('.').map(Number);
@@ -1073,7 +1063,7 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const viewSub = r('@valdevra/core/view'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const valSub = r('@valdevra/core/validator'); const diSub = r('@valdevra/core/di'); const secSub = r('@valdevra/core/security'); const formSub = r('@valdevra/core/form'); const stylesSub = r('@valdevra/core/styles'); const i18nSub = r('@valdevra/core/i18n'); const seoSub = r('@valdevra/core/seo'); const viewSub = r('@valdevra/core/view'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const srv = r('@valdevra/server'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof valSub.v?.string !== 'function' || typeof diSub.createContainer !== 'function' || typeof secSub.buildSecurityHeaders !== 'function' || typeof formSub.createForm !== 'function' || typeof stylesSub.scopeCss !== 'function' || typeof i18nSub.createI18n !== 'function' || typeof seoSub.auditSeoMetadata !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );

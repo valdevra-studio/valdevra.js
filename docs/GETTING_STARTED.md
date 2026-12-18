@@ -62,14 +62,20 @@ Install AI packages individually. Provider adapters use Web `fetch`, but provide
 
 ## 5. Develop and verify
 
-For a CLI-generated project:
+For a CLI-generated project (verified end-to-end by `npm run docs:check`):
 
 ```bash
-npx @valdevra/cli create my-app --target node
-cd my-app
-npm install
-npm run dev
+npx @valdevra/cli create demo-app --target node --port 4321
+cd demo-app
+npx @valdevra/cli generate resource Task --fields title:string,done:boolean
+npx @valdevra/cli generate view TaskCard
+npx @valdevra/cli lint --json
+npx @valdevra/cli build --target client --compile-only --json
+npx @valdevra/cli preview --smoke --json
+npx @valdevra/cli audit security --json
 ```
+
+To run the generated server locally with Node.js `>=22.18.0`, install dependencies inside the starter and launch `npm run dev` (or `npm test` for its built-in Node test).
 
 For changes to the Valdevra.js repository, install its locked dependencies and run the relevant package tests. Before preparing a release, run the full local gate:
 

@@ -388,6 +388,8 @@ export function RuntimeInspectorPanel() {
       {/* Capability Probe Output Strip */}
       {probe.status !== 'idle' && (
         <div
+          role={probe.status === 'error' ? 'alert' : 'status'}
+          aria-live={probe.status === 'error' ? 'assertive' : 'polite'}
           className={`rounded-lg border px-3 py-2.5 text-xs ${
             probe.status === 'error'
               ? 'border-red-300 bg-red-50 text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200'
@@ -465,12 +467,12 @@ export function RuntimeInspectorPanel() {
             Capabilities ({filteredCapabilities.length})
           </h2>
           <div className="mt-1.5 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table aria-label="Runtime capabilities" className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-1.5 pr-3 font-medium">ID</th>
-                  <th className="py-1.5 pr-3 font-medium">Permissions</th>
-                  <th className="py-1.5 text-right font-medium">Calls</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">ID</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">Permissions</th>
+                  <th scope="col" className="py-1.5 text-right font-medium">Calls</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -500,12 +502,12 @@ export function RuntimeInspectorPanel() {
             Modules &amp; Plugins ({filteredModules.length + filteredPlugins.length})
           </h2>
           <div className="mt-1.5 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table aria-label="Runtime modules and plugins" className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-1.5 pr-3 font-medium">Identifier</th>
-                  <th className="py-1.5 pr-3 font-medium">Kind</th>
-                  <th className="py-1.5 text-right font-medium">Status</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">Identifier</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">Kind</th>
+                  <th scope="col" className="py-1.5 text-right font-medium">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -548,12 +550,12 @@ export function RuntimeInspectorPanel() {
             Routes ({routeRows.length})
           </h2>
           <div className="mt-1.5 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+            <table aria-label="Registered runtime routes" className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <th className="py-1.5 pr-3 font-medium">Method</th>
-                  <th className="py-1.5 pr-3 font-medium">Path</th>
-                  <th className="py-1.5 text-right font-medium">Access</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">Method</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">Path</th>
+                  <th scope="col" className="py-1.5 text-right font-medium">Access</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -588,13 +590,13 @@ export function RuntimeInspectorPanel() {
             </p>
           ) : (
             <div className="mt-1.5 overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table aria-label="Security audit log" className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                    <th className="py-1.5 pr-2 font-medium">#</th>
-                    <th className="py-1.5 pr-3 font-medium">Action</th>
-                    <th className="py-1.5 pr-3 font-medium">Resource</th>
-                    <th className="py-1.5 text-right font-medium">Outcome</th>
+                    <th scope="col" className="py-1.5 pr-2 font-medium">#</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Action</th>
+                    <th scope="col" className="py-1.5 pr-3 font-medium">Resource</th>
+                    <th scope="col" className="py-1.5 text-right font-medium">Outcome</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

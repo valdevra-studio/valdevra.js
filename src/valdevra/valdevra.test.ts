@@ -809,13 +809,16 @@ test('Edge Fetch Adapter, Signed Cookies/Sessions, CSRF Guard, Response Cache & 
   assert.equal(postOk.status, 201);
   assert.deepEqual(await postOk.json(), { env: 'prod', service: 'gateway' });
 
-  // Graceful shutdown closes WS sockets and runs hooks in order
+  // Graceful shutdown closes WS sockets, drains idle connections, isolates hook failures, and enforces timeouts
   const closedEvents: string[] = [];
   const shutdownCtrl = attachGracefulShutdown(
     {
       close: (cb) => {
         closedEvents.push('http.close');
         cb();
+      },
+      closeIdleConnections: () => {
+        closedEvents.push('http.closeIdle');
       },
     },
     {
@@ -826,12 +829,48 @@ test('Edge Fetch Adapter, Signed Cookies/Sessions, CSRF Guard, Response Cache & 
           cb?.();
         },
       },
-      hooks: [() => void closedEvents.push('hook.stop')],
+      hooks: [
+        () => {
+          closedEvents.push('hook.fail');
+          throw new Error('simulated teardown error');
+        },
+        () => void closedEvents.push('hook.stop'),
+      ],
     }
   );
   await shutdownCtrl.shutdown('SIGTERM');
   shutdownCtrl.detach();
-  assert.deepEqual(closedEvents, ['ws.client.1001', 'ws.close', 'hook.stop', 'http.close']);
+  assert.deepEqual(closedEvents, [
+    'ws.client.1001',
+    'ws.close',
+    'hook.fail',
+    'hook.stop',
+    'http.close',
+    'http.closeIdle',
+  ]);
+
+  const timeoutEvents: string[] = [];
+  const hangingShutdown = attachGracefulShutdown(
+    {
+      close: () => {
+        timeoutEvents.push('http.closeCalled');
+      },
+      closeIdleConnections: () => {
+        timeoutEvents.push('http.closeIdle');
+      },
+      closeAllConnections: () => {
+        timeoutEvents.push('http.closeAllFallback');
+      },
+    },
+    { timeoutMs: 15 }
+  );
+  await hangingShutdown.shutdown('SIGTERM');
+  hangingShutdown.detach();
+  assert.deepEqual(timeoutEvents, [
+    'http.closeCalled',
+    'http.closeIdle',
+    'http.closeAllFallback',
+  ]);
 });
 
 test('Background Job Queue, Cron Scheduler, Typed Event Bus & Universal Pro Audit', async () => {

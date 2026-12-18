@@ -297,15 +297,47 @@ export function parseCookies(header: string | null | undefined): Record<string, 
 }
 
 export function attachGracefulShutdown(
-  server: { close: (cb: () => void) => void },
+  server: {
+    close: (cb: () => void) => void;
+    closeIdleConnections?: () => void;
+    closeAllConnections?: () => void;
+  },
   hooks: Array<() => Promise<void> | void> = []
 ) {
   let closing = false;
   const shutdown = async () => {
     if (closing) return;
     closing = true;
-    for (const hook of hooks) await hook();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const hook of hooks) {
+      try {
+        await hook();
+      } catch {
+        // Isolate shutdown hook failures so remaining cleanup and server.close() still run
+      }
+    }
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          server.closeAllConnections?.();
+        } catch {
+          // Ignore unsupported runtime socket cleanup
+        }
+        finish();
+      }, 5000);
+      server.close(() => finish());
+      try {
+        server.closeIdleConnections?.();
+      } catch {
+        // Ignore unsupported runtime socket cleanup
+      }
+    });
   };
   if (typeof process !== 'undefined' && typeof process.on === 'function') {
     process.on('SIGTERM', () => void shutdown());

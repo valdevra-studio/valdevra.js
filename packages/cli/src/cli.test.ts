@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,6 +41,22 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     };
     assert.equal(starterPackage.engines.node, '>=22.18.0');
     assert.match(fs.readFileSync(path.join(projectDir, 'README.md'), 'utf8'), /Quick Start \(Node\.js 22\.18\+\)/);
+    const starterCore = fs.readFileSync(path.join(projectDir, 'src/lib/valdevra-core.ts'), 'utf8');
+    assert.match(starterCore, /closeIdleConnections\?\.\(\)/);
+    assert.match(starterCore, /closeAllConnections\?\.\(\)/);
+    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+    if (nodeMajor >= 24 || (nodeMajor === 23 && nodeMinor >= 6) || (nodeMajor === 22 && nodeMinor >= 18)) {
+      const childEnv = Object.fromEntries(
+        Object.entries(process.env).filter(([k]) => !k.startsWith('NODE_TEST'))
+      );
+      const nativeTestOut = execFileSync(process.execPath, ['--test', 'src/app.test.ts'], {
+        cwd: projectDir,
+        env: childEnv,
+        encoding: 'utf8',
+      });
+      assert.match(nativeTestOut, /portable Edge Fetch and health endpoint work offline/);
+      assert.match(nativeTestOut, /# pass 1/);
+    }
 
     const genResCode = await runValdevraCli(
       ['generate', 'resource', 'Ticket', '--fields', 'subject:string,priority:number', '--auth', '--out', projectDir],

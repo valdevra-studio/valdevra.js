@@ -98,8 +98,9 @@ export function BenchmarksView() {
           >
             <button
               type="button"
+              aria-pressed={source === 'browser'}
               onClick={() => setSource('browser')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                 source === 'browser'
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -109,8 +110,9 @@ export function BenchmarksView() {
             </button>
             <button
               type="button"
+              aria-pressed={source === 'server'}
               onClick={() => setSource('server')}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                 source === 'server'
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -120,16 +122,22 @@ export function BenchmarksView() {
             </button>
           </div>
 
-          {lastRunAt && (
-            <span className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap dark:text-slate-400">
-              Last run: {lastRunAt}
-            </span>
-          )}
+          <span
+            role="status"
+            aria-live="polite"
+            className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap dark:text-slate-400"
+          >
+            {running
+              ? `Running 10-suite benchmark on ${source}...`
+              : lastRunAt
+              ? `Last run: ${lastRunAt}`
+              : 'Ready to run 10-suite benchmark'}
+          </span>
           <button
             type="button"
             onClick={() => void executeBenchmarks(source)}
             disabled={running}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
           >
             <Play className="h-4 w-4" aria-hidden="true" />
             <span>{running ? 'Running Suite...' : 'Run 10-Suite Benchmark'}</span>
@@ -194,15 +202,18 @@ export function BenchmarksView() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
+            <table
+              aria-label="Runtime benchmark results"
+              className="w-full border-collapse text-left text-sm"
+            >
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                  <th className="px-6 py-3.5">Benchmark Suite</th>
-                  <th className="px-6 py-3.5 text-right">Iterations</th>
-                  <th className="px-6 py-3.5 text-right">Elapsed (ms)</th>
-                  <th className="px-6 py-3.5 text-right">Throughput (ops/s)</th>
-                  <th className="px-6 py-3.5 text-right">Avg Latency (μs)</th>
-                  <th className="hidden px-6 py-3.5 md:table-cell">Relative Scale</th>
+                  <th scope="col" className="px-6 py-3.5">Benchmark Suite</th>
+                  <th scope="col" className="px-6 py-3.5 text-right">Iterations</th>
+                  <th scope="col" className="px-6 py-3.5 text-right">Elapsed (ms)</th>
+                  <th scope="col" className="px-6 py-3.5 text-right">Throughput (ops/s)</th>
+                  <th scope="col" className="px-6 py-3.5 text-right">Avg Latency (μs)</th>
+                  <th scope="col" className="hidden px-6 py-3.5 md:table-cell">Relative Scale</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

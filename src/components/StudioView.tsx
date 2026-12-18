@@ -153,6 +153,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
           <button
             type="button"
             onClick={onToggleTheme}
+            aria-pressed={isDark}
             aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
@@ -343,7 +344,11 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 ) : (
                   <>
                     <div>
-                      <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400"
+                      >
                         <span>Execution Status</span>
                         <span className="font-mono text-emerald-700 dark:text-emerald-400">
                           Success · {result.durationMs} ms
@@ -396,13 +401,13 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-left text-xs">
+                    <table aria-label="Sandbox registered signals" className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                          <th className="py-2 pr-3 font-medium">Node</th>
-                          <th className="py-2 pr-3 font-medium">Kind</th>
-                          <th className="py-2 pr-3 font-medium">Value</th>
-                          <th className="py-2 text-right font-medium">Updates</th>
+                          <th scope="col" className="py-2 pr-3 font-medium">Node</th>
+                          <th scope="col" className="py-2 pr-3 font-medium">Kind</th>
+                          <th scope="col" className="py-2 pr-3 font-medium">Value</th>
+                          <th scope="col" className="py-2 text-right font-medium">Updates</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

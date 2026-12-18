@@ -1903,6 +1903,8 @@ function toWebResponse(
 
 export interface GracefulShutdownServerLike {
   close(callback: (err?: Error) => void): void;
+  closeIdleConnections?: () => void;
+  closeAllConnections?: () => void;
 }
 
 export interface GracefulShutdownWsLike {
@@ -1957,16 +1959,38 @@ export function attachGracefulShutdown(
 
     if (options.hooks && options.hooks.length > 0) {
       for (const hook of options.hooks) {
-        await hook();
+        try {
+          await hook();
+        } catch {
+          // Isolate teardown hook failures so remaining resources and HTTP server still close
+        }
       }
     }
 
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, timeoutMs);
-      server.close(() => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
         resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          server.closeAllConnections?.();
+        } catch {
+          // Ignore unsupported runtime socket cleanup
+        }
+        done();
+      }, timeoutMs);
+      server.close(() => {
+        done();
       });
+      try {
+        server.closeIdleConnections?.();
+      } catch {
+        // Ignore unsupported runtime socket cleanup
+      }
     });
 
     options.onLog?.('Graceful shutdown completed');

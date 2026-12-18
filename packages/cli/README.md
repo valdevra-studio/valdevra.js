@@ -36,6 +36,19 @@ npm install -D @valdevra/cli @valdevra/core @valdevra/server
 
 The repository supports Node.js `^20.19.0 || >=22.12.0`. A generated Node starter requires Node.js `>=22.18.0`; see the [compatibility matrix](../../COMPATIBILITY.md) before choosing a target.
 
+## Quickstart Workflow
+
+```bash
+npx @valdevra/cli create demo-app --target node --port 4321
+cd demo-app
+npx @valdevra/cli generate resource Task --fields title:string,done:boolean
+npx @valdevra/cli generate view TaskCard
+npx @valdevra/cli lint --json
+npx @valdevra/cli build --target client --compile-only --json
+npx @valdevra/cli preview --smoke --json
+npx @valdevra/cli audit security --json
+```
+
 ## Guides
 
 - [Getting Started](../../docs/GETTING_STARTED.md)

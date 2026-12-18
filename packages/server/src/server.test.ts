@@ -1902,6 +1902,8 @@ test('@valdevra/server deployers: sanitizes TOML, JSON, Dockerfile & shell value
   assert.match(flyToml, /app = "acme-api-whoami"/);
   assert.match(flyToml, /primary_region = "ord-env-evil-1"/);
   assert.match(flyToml, /internal_port = 3000/);
+  assert.match(dockerfile, /FROM node:22\.18-alpine AS builder/);
+  assert.match(dockerfile, /COPY --from=builder --chown=valdevra:valdevra \/app\/src \.\/src/);
   assert.match(dockerfile, /EXPOSE 3000/);
 
   const dockerPlan = createDeploymentPlan({

@@ -21,7 +21,7 @@ export function TopBar({ activeSection, onNavigate }: TopBarProps) {
         <button
           type="button"
           onClick={() => onNavigate('overview')}
-          className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 dark:text-slate-50"
+          className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 dark:text-slate-50 dark:focus-visible:outline-blue-400"
         >
           Valdevra.js
         </button>
@@ -36,7 +36,7 @@ export function TopBar({ activeSection, onNavigate }: TopBarProps) {
                 type="button"
                 onClick={() => onNavigate(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 ${
+                className={`relative py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                   isActive
                     ? 'text-blue-700 dark:text-blue-400'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -59,7 +59,7 @@ export function TopBar({ activeSection, onNavigate }: TopBarProps) {
           <button
             type="button"
             onClick={() => onNavigate(activeSection === 'studio' ? 'cli' : 'studio')}
-            className="rounded-lg bg-blue-700 px-3.5 py-1.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 md:px-4 md:py-2 dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="rounded-lg bg-blue-700 px-3.5 py-1.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 md:px-4 md:py-2 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
           >
             {activeSection === 'studio' ? 'Export Project' : 'Launch Studio'}
           </button>
@@ -79,7 +79,7 @@ export function TopBar({ activeSection, onNavigate }: TopBarProps) {
               type="button"
               onClick={() => onNavigate(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`min-h-[36px] px-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+              className={`min-h-[36px] rounded px-1.5 text-xs font-medium whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                 isActive
                   ? 'text-blue-700 underline underline-offset-4 dark:text-blue-400'
                   : 'text-slate-600 dark:text-slate-400'

@@ -106,23 +106,48 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-400">
-            <button type="button" onClick={() => handleNavigate('overview')} className="hover:text-slate-900 dark:hover:text-slate-100">
+          <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={() => handleNavigate('overview')}
+              aria-current={activeSection === 'overview' ? 'page' : undefined}
+              className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
+            >
               Overview
             </button>
-            <button type="button" onClick={() => handleNavigate('studio')} className="hover:text-slate-900 dark:hover:text-slate-100">
+            <button
+              type="button"
+              onClick={() => handleNavigate('studio')}
+              aria-current={activeSection === 'studio' ? 'page' : undefined}
+              className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
+            >
               Studio
             </button>
-            <button type="button" onClick={() => handleNavigate('modules')} className="hover:text-slate-900 dark:hover:text-slate-100">
+            <button
+              type="button"
+              onClick={() => handleNavigate('modules')}
+              aria-current={activeSection === 'modules' ? 'page' : undefined}
+              className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
+            >
               Modules
             </button>
-            <button type="button" onClick={() => handleNavigate('benchmarks')} className="hover:text-slate-900 dark:hover:text-slate-100">
+            <button
+              type="button"
+              onClick={() => handleNavigate('benchmarks')}
+              aria-current={activeSection === 'benchmarks' ? 'page' : undefined}
+              className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
+            >
               Benchmarks
             </button>
-            <button type="button" onClick={() => handleNavigate('cli')} className="hover:text-slate-900 dark:hover:text-slate-100">
+            <button
+              type="button"
+              onClick={() => handleNavigate('cli')}
+              aria-current={activeSection === 'cli' ? 'page' : undefined}
+              className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
+            >
               CLI
             </button>
-          </div>
+          </nav>
         </div>
       </footer>
     </div>

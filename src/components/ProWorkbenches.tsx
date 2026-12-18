@@ -590,13 +590,13 @@ export function RepositoryWorkbench() {
         </pre>
 
         <div className="overflow-x-auto rounded border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <table className="w-full text-left text-xs">
+          <table aria-label="Repository query results" className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                <th className="px-3 py-2">ID</th>
-                <th className="px-3 py-2">Slug</th>
-                <th className="px-3 py-2">Region</th>
-                <th className="px-3 py-2 text-right">Replicas</th>
+                <th scope="col" className="px-3 py-2">ID</th>
+                <th scope="col" className="px-3 py-2">Slug</th>
+                <th scope="col" className="px-3 py-2">Region</th>
+                <th scope="col" className="px-3 py-2 text-right">Replicas</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -729,14 +729,14 @@ export function TelemetryWorkbench() {
       {telemetryData && (
         <div className="space-y-4">
           <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-            <table className="w-full text-left text-xs">
+            <table aria-label="Route latency histograms" className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                  <th className="px-3 py-2">Route</th>
-                  <th className="px-3 py-2 text-right">Count</th>
-                  <th className="px-3 py-2 text-right">p50 (ms)</th>
-                  <th className="px-3 py-2 text-right">p95 (ms)</th>
-                  <th className="px-3 py-2 text-right">p99 (ms)</th>
+                  <th scope="col" className="px-3 py-2">Route</th>
+                  <th scope="col" className="px-3 py-2 text-right">Count</th>
+                  <th scope="col" className="px-3 py-2 text-right">p50 (ms)</th>
+                  <th scope="col" className="px-3 py-2 text-right">p95 (ms)</th>
+                  <th scope="col" className="px-3 py-2 text-right">p99 (ms)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -955,14 +955,14 @@ export function AuthRbacWorkbench() {
 
       {keyList.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-left text-xs">
+          <table aria-label="API key registry" className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                <th className="px-3 py-2">Prefix</th>
-                <th className="px-3 py-2">Name</th>
-                <th className="px-3 py-2">Roles</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-3 py-2 text-right">Action</th>
+                <th scope="col" className="px-3 py-2">Prefix</th>
+                <th scope="col" className="px-3 py-2">Name</th>
+                <th scope="col" className="px-3 py-2">Roles</th>
+                <th scope="col" className="px-3 py-2">Status</th>
+                <th scope="col" className="px-3 py-2 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1084,13 +1084,13 @@ export function StreamingWorkbench() {
 
       {chunks.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-left text-xs">
+          <table aria-label="Streaming SSR chunk trace" className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                <th className="px-3 py-2">Chunk Phase</th>
-                <th className="px-3 py-2 text-right">Offset (ms)</th>
-                <th className="px-3 py-2 text-right">Bytes</th>
-                <th className="px-3 py-2">Wire Preview</th>
+                <th scope="col" className="px-3 py-2">Chunk Phase</th>
+                <th scope="col" className="px-3 py-2 text-right">Offset (ms)</th>
+                <th scope="col" className="px-3 py-2 text-right">Bytes</th>
+                <th scope="col" className="px-3 py-2">Wire Preview</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2636,13 +2636,13 @@ export function LayoutsSsgWorkbench() {
               />
 
               <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-left text-xs">
+                <table aria-label="Compiled file-based routes" className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                      <th className="px-3 py-2 whitespace-nowrap">Public Path</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Groups</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Kind</th>
-                      <th className="px-3 py-2 text-right whitespace-nowrap">Score</th>
+                      <th scope="col" className="px-3 py-2 whitespace-nowrap">Public Path</th>
+                      <th scope="col" className="px-3 py-2 whitespace-nowrap">Groups</th>
+                      <th scope="col" className="px-3 py-2 whitespace-nowrap">Kind</th>
+                      <th scope="col" className="px-3 py-2 text-right whitespace-nowrap">Score</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2834,13 +2834,13 @@ export function LayoutsSsgWorkbench() {
                 Static Build Manifest ({(isrPayload?.manifest ?? localBuildManifest)?.totalPages ?? 0} prerendered pages)
               </span>
               <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-left text-xs">
+                <table aria-label="Static build manifest" className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                      <th className="px-3 py-2 whitespace-nowrap">Path</th>
-                      <th className="px-3 py-2 whitespace-nowrap">Mode</th>
-                      <th className="px-3 py-2 whitespace-nowrap">ETag</th>
-                      <th className="px-3 py-2 text-right whitespace-nowrap">Bytes</th>
+                      <th scope="col" className="px-3 py-2 whitespace-nowrap">Path</th>
+                      <th scope="col" className="px-3 py-2 whitespace-nowrap">Mode</th>
+                      <th scope="col" className="px-3 py-2 whitespace-nowrap">ETag</th>
+                      <th scope="col" className="px-3 py-2 text-right whitespace-nowrap">Bytes</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -3783,15 +3783,15 @@ export function FormsCompilerWorkbench() {
           </div>
 
           <div className="min-w-0 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-            <table className="w-full text-left text-xs">
+            <table aria-label="Compiled chunk bundle manifest" className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                  <th className="px-3 py-2 whitespace-nowrap">Chunk File</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Kind</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Modules</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Imports / CSS</th>
-                  <th className="px-3 py-2 text-right whitespace-nowrap">Compiled</th>
-                  <th className="px-3 py-2 text-right whitespace-nowrap">Gzip Est.</th>
+                  <th scope="col" className="px-3 py-2 whitespace-nowrap">Chunk File</th>
+                  <th scope="col" className="px-3 py-2 whitespace-nowrap">Kind</th>
+                  <th scope="col" className="px-3 py-2 whitespace-nowrap">Modules</th>
+                  <th scope="col" className="px-3 py-2 whitespace-nowrap">Imports / CSS</th>
+                  <th scope="col" className="px-3 py-2 text-right whitespace-nowrap">Compiled</th>
+                  <th scope="col" className="px-3 py-2 text-right whitespace-nowrap">Gzip Est.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -4683,13 +4683,13 @@ export function StylesI18nSeoWorkbench() {
                 Content-Hashed Asset Manifest
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+                <table aria-label="Content-hashed asset manifest" className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
-                      <th className="py-2 pr-2 font-medium">Logical Path</th>
-                      <th className="py-2 pr-2 font-medium">Hashed URL</th>
-                      <th className="py-2 pr-2 font-medium">Priority / SRI</th>
-                      <th className="py-2 text-right font-medium whitespace-nowrap">Bytes</th>
+                      <th scope="col" className="py-2 pr-2 font-medium">Logical Path</th>
+                      <th scope="col" className="py-2 pr-2 font-medium">Hashed URL</th>
+                      <th scope="col" className="py-2 pr-2 font-medium">Priority / SRI</th>
+                      <th scope="col" className="py-2 text-right font-medium whitespace-nowrap">Bytes</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -4912,14 +4912,14 @@ export function StylesI18nSeoWorkbench() {
               />
             </div>
             <div className="overflow-x-auto">
-              <table className="min-w-full text-xs">
+              <table aria-label="i18n locale catalog coverage" className="min-w-full text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
-                    <th className="py-2 pr-3 font-medium">Locale</th>
-                    <th className="py-2 pr-3 font-medium">Direction</th>
-                    <th className="py-2 pr-3 font-medium text-right">Keys</th>
-                    <th className="py-2 pr-3 font-medium text-right">Coverage</th>
-                    <th className="py-2 font-medium">Missing Keys</th>
+                    <th scope="col" className="py-2 pr-3 font-medium">Locale</th>
+                    <th scope="col" className="py-2 pr-3 font-medium">Direction</th>
+                    <th scope="col" className="py-2 pr-3 font-medium text-right">Keys</th>
+                    <th scope="col" className="py-2 pr-3 font-medium text-right">Coverage</th>
+                    <th scope="col" className="py-2 font-medium">Missing Keys</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

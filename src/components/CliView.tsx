@@ -221,15 +221,23 @@ export function CliView() {
         </div>
 
         <div className="flex items-center gap-3">
-          {downloadedMessage && (
-            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              {downloadedMessage}
-            </span>
-          )}
+          <span
+            role="status"
+            aria-live="polite"
+            className="text-xs font-medium text-emerald-700 dark:text-emerald-400"
+          >
+            {downloadedMessage ? (
+              downloadedMessage
+            ) : copiedCliCmd ? (
+              <span className="sr-only">Copied CLI command: {activeCliRecipe.cmd}</span>
+            ) : copiedFile ? (
+              <span className="sr-only">Copied file: {activeFile.path}</span>
+            ) : null}
+          </span>
           <button
             type="button"
             onClick={handleDownloadZip}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             <span>Download Starter (.zip)</span>
@@ -251,8 +259,9 @@ export function CliView() {
             <button
               key={recipe.id}
               type="button"
+              aria-pressed={activeCliRecipe.id === recipe.id}
               onClick={() => setActiveCliRecipeId(recipe.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                 activeCliRecipe.id === recipe.id
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -273,7 +282,8 @@ export function CliView() {
           <button
             type="button"
             onClick={() => void handleCopyCliRecipe()}
-            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            aria-label={`Copy CLI command ${activeCliRecipe.cmd}`}
+            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
           >
             {copiedCliCmd ? (
               <>
@@ -503,8 +513,9 @@ export function CliView() {
                   <li key={file.path}>
                     <button
                       type="button"
+                      aria-current={isSelected ? 'true' : undefined}
                       onClick={() => setSelectedFilePath(file.path)}
-                      className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-mono text-xs transition-colors ${
+                      className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-mono text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                         isSelected
                           ? 'bg-blue-50 font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
                           : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -525,7 +536,8 @@ export function CliView() {
               <button
                 type="button"
                 onClick={() => void handleCopyActiveFile()}
-                className="inline-flex items-center gap-1.5 rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                aria-label={`Copy ${activeFile.path}`}
+                className="inline-flex items-center gap-1.5 rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
               >
                 {copiedFile ? (
                   <>

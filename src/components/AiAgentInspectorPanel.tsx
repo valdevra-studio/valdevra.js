@@ -540,7 +540,11 @@ export function AiAgentInspectorPanel() {
       )}
 
       {evalReport && (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-950"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-slate-900 dark:text-slate-100">
               Offline Replay &amp; Evaluation Report
