@@ -2,7 +2,11 @@
 
 This document audits **Valdevra.js (`1.0.0`)** across **16 architectural groups** covering the core Web Framework Pro kernel, Edge/Node server primitives, React 18/19 bindings, CLI tooling, and the opt-in 6-package **Valdevra AI Platform** (`@valdevra/ai-*`). Every row tracks verified workspace implementation, automated `node:test` coverage, and `npm pack` / `NodeNext` `.d.ts` verification.
 
+**Current Phase 1 audit note (2026-12-18):** The `PRODUCTION VERIFIED` labels below are the repository's recorded evidence, not an independent release sign-off in this session. The local `release:dry-run` passed on Windows/Node.js 26, 20.20.2, and the exact declared minimums 20.19.0 and 22.12.0; Node.js 22.24.0 also passed the full local CI command sequence, including workspace/native-TypeScript tests, package checks, CLI checks, and production build. The Node 22.12 run exposed that native TypeScript stripping is not enabled by default at that version; the compatibility runner now uses the existing `tsx` dependency until native stripping defaults apply. Production server smoke tests on Node 20 and 22 confirmed built HTML and JavaScript assets over loopback, without Vite development middleware, including 16 concurrent asset requests. Built-in static security and accessibility audits currently score `100/100` with no findings. A production-preview browser check also verified the homepage's first-focus skip link moves keyboard focus to the main landmark, but no full browser WCAG or assistive-technology suite was run. The new 34-category matrix records 30 categories with passing local behavior-suite evidence and four partial categories (accessibility, performance, deployment, and documentation); it is an evidence checkpoint, not external sign-off. These are local results, not GitHub-hosted Ubuntu CI evidence, and do not revalidate a hosted CI run or deployments to external providers. A source/documentation spot-check found stale core export counts and bundle measurements, which have been corrected in the package and summary docs. Keep blanket production-readiness claims provisional until the remaining evidence gates are complete.
+
 ## Status Definitions
+
+**Documentation and accessibility follow-up (2026-12-18):** `npm run docs:check` validates local Markdown file targets and GitHub-style heading anchors, statically checks shell-example npm scripts/workspace package/local script references without executing commands, and type-checks fenced TypeScript/TSX examples against workspace sources. It runs in `release:dry-run` and CI; the latest run checked 52 Markdown files, 24 local links, 29 shell commands, and five TS/TSX examples. Its fixtures cover valid links, missing files/headings, external links, code fences, and repository-root escapes. The production preview also passes keyboard checks for the Studio inspector and the CSS/i18n/SEO workbench: Arrow keys, Home/End, wraparound, roving `tabIndex`, selected state, and tab/panel relationships. SSR tests cover initial selected and unselected tab markup. These checks do not execute shell instructions or certify WCAG/assistive-technology conformance.
 
 | Tier | Meaning |
 | --- | --- |
@@ -12,6 +16,55 @@ This document audits **Valdevra.js (`1.0.0`)** across **16 architectural groups*
 | `IMPLEMENTED` | Complete strict TypeScript source exists across workspace exports. |
 | `TESTED` | Covered by automated `node --test` / `tsx --test` assertions in workspace test suites. |
 | `PRODUCTION VERIFIED` | Verified across `typecheck:strict`, `.d.ts` emit, browser bundle isolation, packed npm tarballs, and live server/UI checks. |
+
+## Phase 1 — 34-category evidence checkpoint
+
+This is a repository/source-and-test evidence checkpoint, not a third-party certification. `TESTED` means the cited local behavior suites pass; it does not imply live integration with every optional provider. `PARTIALLY IMPLEMENTED` identifies a material validation or production-evidence gap.
+
+| # | Category | Implementation and behavior evidence | Status | Remaining validation |
+|---:|---|---|---|---|
+| 1 | Core SDK and application foundation | `src/valdevra/runtime.ts`, `di.ts`; `valdevra.test.ts` Pro Core SDK and cleanup-failure tests | `TESTED` | Hosted matrix and external application integration |
+| 2 | Independent runtime | `src/valdevra/runtime.ts`; runtime engine, lifecycle, startup rollback, and request-scope tests in `valdevra.test.ts` | `TESTED` | Cross-platform hosted lifecycle run |
+| 3 | Component system | `src/valdevra/view.ts`; `packages/core/src/core.test.ts` Phases 13 and 37 | `TESTED` | Browser assistive-technology and real-app hydration coverage |
+| 4 | Independent rendering engine | `src/valdevra/view.ts`, `streaming.ts`; core rendering, stream-parity, and hydration tests | `TESTED` | Representative browser and production traffic validation |
+| 5 | Reactivity and state management | `src/valdevra/signals.ts`, `store.ts`; root Signals/Store tests and core Phase 42 | `TESTED` | Long-running workload and memory behavior |
+| 6 | Compiler and transformation engine | `src/valdevra/compiler.ts`; core Phases 15B, 23, and 39 | `TESTED` | Large-project and adversarial-input resource testing |
+| 7 | Build system and bundling | `vite.config.ts`, `scripts/build-server.mjs`; `test:compatibility`, `pack:check`, and production builds | `TESTED` | Hosted builds on the new exact-minimum matrix |
+| 8 | Routing and navigation | `src/valdevra/router.ts`; root Router and Phase 35 tests, server Phase 14 | `TESTED` | Browser history and navigation accessibility across the Studio |
+| 9 | Full-stack server infrastructure | `src/valdevra/edgeHttp.ts`, `middleware.ts`, `server.ts`; server workspace suite and production loopback smoke | `TESTED` | Hosted Linux startup and deployment runtime |
+| 10 | SSR and static generation | `src/valdevra/ssr.ts`, `staticRender.ts`, `streaming.ts`; root SSR and server Phases 13–14 | `TESTED` | Real application rendering and sustained streaming |
+| 11 | Data loading and server actions | `src/valdevra/data.ts`; root Phase 36 and core Phase 36 | `TESTED` | External application and production session integration |
+| 12 | API infrastructure | `src/valdevra/openapi.ts`, `edgeHttp.ts`; root OpenAPI/SDK and server Phase 24 | `TESTED` | Deployed API interoperability with external clients |
+| 13 | Forms and validation | `src/valdevra/form.ts`, `validator.ts`; core Phases 15A, 38A, and 38B | `TESTED` | Browser/assistive-technology form workflows |
+| 14 | Database infrastructure | `src/valdevra/repository.ts`; server repository, CRUD, pool, retry, replica, and UoW tests | `TESTED` | Live supported-driver/database integration matrix |
+| 15 | Authentication and authorization | `src/valdevra/auth.ts`; root JWT/RBAC and server MFA, session, OAuth/OIDC tests | `TESTED` | Live identity-provider integration and deployment configuration |
+| 16 | Security infrastructure | `src/valdevra/security.ts`; security boundary tests and CLI static security audit | `TESTED` | Independent security review and hosted security-gate evidence |
+| 17 | Caching infrastructure | `src/valdevra/store.ts`, `adapters.ts`; core Phase 34 and server cache/ISR tests | `TESTED` | Live Redis/distributed backend and sustained concurrency |
+| 18 | Styling and asset management | `src/valdevra/styles.ts`; core Phases 16A and 40A, production Vite build | `TESTED` | Browser visual regression and broader asset-host integration |
+| 19 | Internationalization | `src/valdevra/i18n.ts`; core Phases 16B and 40B | `TESTED` | End-to-end locale-switching and screen-reader review |
+| 20 | SEO infrastructure | `src/valdevra/seoA11y.ts`; core Phases 16C and 40C | `TESTED` | Crawl/deployment verification on canonical production URLs |
+| 21 | Real-time infrastructure | `src/valdevra/realtime.ts`; root message-schema and server Phase 28 tests | `TESTED` | Multi-process/live WebSocket deployment verification |
+| 22 | Background jobs and task processing | `src/valdevra/jobs.ts`, `workflow.ts`; root job/DAG and server Phase 25 tests | `TESTED` | Durable external queue/worker and restart recovery |
+| 23 | Storage infrastructure | `src/valdevra/storage.ts`, `artifacts.ts`, `cloudArtifacts.ts`; server Phase 33 storage tests | `TESTED` | Live S3/GCS credentials, provider operations, and failure recovery |
+| 24 | Plugin and extension system | `src/valdevra/runtime.ts`, `di.ts`; root plugin ordering, permission, and rollback tests | `TESTED` | Third-party plugin compatibility and untrusted plugin threat testing |
+| 25 | Configuration and environment management | `src/valdevra/config.ts`, `env.ts`; core Phase 31 and CLI environment scan tests | `TESTED` | Hosted secret/configuration integration |
+| 26 | Observability and diagnostics | `src/valdevra/telemetry.ts`, `audit.ts`; root telemetry and core Phase 27 tests | `TESTED` | Live exporter/backend interoperability and operational dashboards |
+| 27 | Command-line interface | `packages/cli/src/cli.test.ts`, `src/valdevra/cli.ts`; CLI doctor and lint audits | `TESTED` | Hosted Windows/Linux command matrix and user-install smoke |
+| 28 | Development server and hot reloading | `src/valdevra/cli.ts`, `compiler.ts`; CLI/core Phase 23 watch and SSE tests | `TESTED` | Hosted filesystem behavior and interactive browser recovery |
+| 29 | Testing infrastructure | `src/valdevra/testing.ts`, `testRunner.ts`; core Phase 30 and workspace test suites | `TESTED` | External consumer testing at scale |
+| 30 | TypeScript and developer type experience | `packages/*/tsconfig.json`, `scripts/check-declarations.mjs`; strict type, declaration, browser bundle, and packed-consumer checks | `TESTED` | Hosted exact-version matrix completion |
+| 31 | Accessibility | `src/valdevra/seoA11y.ts`, `src/App.tsx`, `StudioView.tsx`, and `ProWorkbenches.tsx`; static audit, homepage skip-link and tab-keyboard browser checks, React SSR regression tests | `PARTIALLY IMPLEMENTED` | Full browser WCAG suite, broader interaction coverage, and assistive-technology testing |
+| 32 | Performance engineering | `src/valdevra/benchmarks.ts`, `scripts/benchmark-baseline.mjs`, `scripts/benchmark-production-http.mjs`, `docs/PERFORMANCE.md` | `PARTIALLY IMPLEMENTED` | Representative API/database load, resource ceilings, and endurance testing |
+| 33 | Deployment and production infrastructure | `src/valdevra/deployers.ts`, `scripts/start-server.mjs`; deployer tests, production build and loopback smoke | `PARTIALLY IMPLEMENTED` | Hosted CI evidence and authorized external-provider deployment |
+| 34 | Documentation and developer ecosystem | `README.md`, `docs/`, package READMEs; tarball, CLI scaffold, declaration checks, and `npm run docs:check` local link/anchor, shell-reference, and fenced TS/TSX type validation | `PARTIALLY IMPLEMENTED` | Full example walkthroughs, safe execution-level command validation, and consumer feedback |
+
+### Prioritized outstanding gates
+
+1. Complete broad browser keyboard/screen-reader testing and automated browser accessibility checks beyond the verified homepage skip-link and tab-navigation paths.
+2. Measure representative HTTP load, memory/resource ceilings, and endurance without claiming an SLA until targets and workloads are defined.
+3. Let the updated Node 20/22 minimum-and-current CI matrix run on GitHub; local Windows results do not establish hosted Ubuntu behavior.
+4. Verify optional database, identity, cache, storage, and deployment-provider integrations with authorized test infrastructure; no credentials or deployment authorization were available in this audit.
+5. Finish reproducible user walkthroughs and gather external consumer evidence; local Markdown links, shell command references, and fenced TypeScript/TSX examples now have automated static checks.
 
 ---
 
@@ -115,9 +168,11 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Distributed Tracing & Metrics | W3C Traceparent & Prometheus | `createTracer()`, `createMetricsRegistry()`, p50/p95/p99, `toPrometheusText()` | `@valdevra/core` | `PRODUCTION VERIFIED` |
-| SEO & WCAG 2.1 Accessibility Diagnostics | Schema.org JSON-LD, sitemap index, canonical normalization, quote-safe WCAG HTML & FocusTrap | `mergePageMetadata()`, `renderSeoHeadTags()`, `normalizeCanonicalUrl()`, `createOrganizationJsonLd()`, `createBreadcrumbJsonLd()`, `createArticleJsonLd()`, `createProductJsonLd()`, `generateSitemapXml()`, `generateSitemapIndexXml()`, `generateRobotsTxt()`, `auditSeoMetadata()`, `auditAccessibilityHtml()`, `createRovingTabindex()`, `createFocusTrap()` | `@valdevra/core/seo` | `PRODUCTION VERIFIED` |
+| SEO & WCAG 2.1 Accessibility Diagnostics | Schema.org JSON-LD, sitemap index, canonical normalization, quote-safe WCAG HTML & FocusTrap | `mergePageMetadata()`, `renderSeoHeadTags()`, `normalizeCanonicalUrl()`, `createOrganizationJsonLd()`, `createBreadcrumbJsonLd()`, `createArticleJsonLd()`, `createProductJsonLd()`, `generateSitemapXml()`, `generateSitemapIndexXml()`, `generateRobotsTxt()`, `auditSeoMetadata()`, `auditAccessibilityHtml()`, `createRovingTabindex()`, `createFocusTrap()` | `@valdevra/core/seo` | `TESTED` |
 | Unified Testing Engine & Integration Harnesses | Matchers, spies, fake clocks, snapshots, View DOM & HTTP test client | `expect()` (`.not`/`.resolves`/`.rejects`), `createTestSuite()` (`describe`/hooks/`.each`/timeouts), `createSpy()`/`spyOn()`, `createFakeClock()`, `createSnapshotStore()`, `createTestFixture()`, `renderTestView()`, `createTestHttpClient()` | `@valdevra/core/testing` / `@valdevra/server` | `PRODUCTION VERIFIED` |
 | Conformance & Packaging Harness | Multi-target test verification | 11 workspace `.test.ts/.tsx` suites + `test:compatibility` + `pack:check` | Root / All | `PRODUCTION VERIFIED` |
+
+**Accessibility verification limit:** the built-in HTML audit, homepage skip-link path, and production-preview keyboard paths for both tested tablists pass. This does not certify WCAG conformance across the Studio or replace broader automated browser accessibility and screen-reader testing.
 
 ### Group 12 — CLI & Developer Experience
 | Capability | Pattern | VWF Implementation | Package | Status |

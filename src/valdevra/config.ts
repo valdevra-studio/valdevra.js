@@ -459,6 +459,9 @@ export function generateProjectFiles(
       version: '1.0.0',
       private: true,
       type: 'module',
+      engines: {
+        node: '>=22.18.0',
+      },
       imports: {
         '#valdevra/core': './src/lib/valdevra-core.ts',
       },
@@ -466,7 +469,7 @@ export function generateProjectFiles(
         dev: 'node server.ts',
         start: 'node server.ts',
         typecheck: 'tsc --noEmit',
-        test: 'node --test',
+        test: 'node --test src/app.test.ts',
       },
       dependencies: {
         express: '^4.21.2',
@@ -605,7 +608,7 @@ server.listen(config.port, () => {
 Built with **Valdevra.js Pro** (${config.target} runtime, ${config.routing} routing).
 Includes a self-contained \`src/lib/valdevra-core.ts\` bundle so you can run offline without external framework packages.
 
-## Quick Start (Node.js 22+)
+## Quick Start (Node.js 22.18+)
 
 \`\`\`bash
 npm install

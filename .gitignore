@@ -6,6 +6,8 @@ coverage/
 .tmp-dts/
 .tmp-pack/
 .tmp-*.mjs
+.server.mjs
+.server.mjs.map
 .playwright-cli/
 *.tgz
 .DS_Store

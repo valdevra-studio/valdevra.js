@@ -33,7 +33,7 @@ export async function runValdevraBenchmarks(): Promise<BenchmarkResult[]> {
 
   // 1. Signal Propagation Benchmark
   {
-    const iterations = 10_000;
+    const iterations = 50_000;
     const count = signal(0);
     const doubled = computed(() => count.get() * 2);
     const quadrupled = computed(() => doubled.get() * 2);
@@ -59,7 +59,7 @@ export async function runValdevraBenchmarks(): Promise<BenchmarkResult[]> {
 
   // 2. Batched Signal Updates Benchmark
   {
-    const iterations = 5_000;
+    const iterations = 25_000;
     const a = signal(1);
     const b = signal(2);
     const sum = computed(() => a.get() + b.get());
@@ -88,7 +88,7 @@ export async function runValdevraBenchmarks(): Promise<BenchmarkResult[]> {
 
   // 3. Dynamic Route Matching Benchmark
   {
-    const iterations = 10_000;
+    const iterations = 50_000;
     const router = createRouter([
       { path: '/' },
       { path: '/pricing' },
@@ -123,7 +123,7 @@ export async function runValdevraBenchmarks(): Promise<BenchmarkResult[]> {
 
   // 4. Zero-Dep Schema Validation Benchmark
   {
-    const iterations = 5_000;
+    const iterations = 25_000;
     const UserSchema = v.object({
       id: v.string().min(3),
       email: v.string().email(),
@@ -158,7 +158,7 @@ export async function runValdevraBenchmarks(): Promise<BenchmarkResult[]> {
 
   // 5. Async Middleware Pipeline Benchmark
   {
-    const iterations = 1_500;
+    const iterations = 7_500;
     const pipeline = createPipeline()
       .use(cors())
       .use('authContext', async (ctx, next) => {
@@ -186,7 +186,7 @@ export async function runValdevraBenchmarks(): Promise<BenchmarkResult[]> {
 
   // 6. Native Component SSR Rendering Benchmark
   {
-    const iterations = 1_500;
+    const iterations = 7_500;
     const Card = defineComponent<{ title: string; items: string[] }>(
       (props) =>
         h(
@@ -257,7 +257,7 @@ export function MetricCard() {
 
   // 8. Incremental Compiler Cache Hit Benchmark
   {
-    const iterations = 300;
+    const iterations = 1_500;
     const cache = createCompilerCache();
     const modules = [
       {
@@ -291,7 +291,7 @@ export function MetricCard() {
 
   // 9. Bounded Tag LRU Cache Benchmark
   {
-    const iterations = 5_000;
+    const iterations = 25_000;
     const cache = createTagCache({ maxEntries: 512, defaultTtlMs: 60_000 });
     for (let i = 0; i < 256; i++) {
       cache.set(`item:${i}`, { i }, { tags: [`tag:${i % 16}`] });
@@ -317,7 +317,7 @@ export function MetricCard() {
 
   // 10. ISR Route Resolution Benchmark
   {
-    const iterations = 1_500;
+    const iterations = 7_500;
     const route = defineStaticRoute({
       path: '/bench',
       mode: 'isr',

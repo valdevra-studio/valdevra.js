@@ -4,13 +4,13 @@
   "description": "Portable Model Context Protocol (MCP) client/server, OpenAPI 3.0/3.1 toolset generator, and Agent-to-Agent (A2A) protocol runtime for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
-  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "homepage": "https://github.com/valdevra-studio/valdevra.js#readme",
   "bugs": {
-    "url": "https://github.com/valdevra/valdevra.js/issues"
+    "url": "https://github.com/valdevra-studio/valdevra.js/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "url": "git+https://github.com/valdevra-studio/valdevra.js.git",
     "directory": "packages/ai-protocols"
   },
   "keywords": [
@@ -68,7 +68,7 @@
   "scripts": {
     "build": "node ../../scripts/build-packages.mjs",
     "prepack": "npm run build",
-    "test": "node --test src/ai-protocols.test.ts",
+    "test": "tsx --test src/ai-protocols.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
   },
   "dependencies": {},

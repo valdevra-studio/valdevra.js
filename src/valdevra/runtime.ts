@@ -494,6 +494,7 @@ export function createValdevraApp(options: {
   let startedAtMs: number | null = null;
   let inFlightStart: Promise<VwfDiagnosticsReport> | null = null;
   let inFlightStop: Promise<VwfDiagnosticsReport> | null = null;
+  let stopFailure: AggregateError | null = null;
 
   const modules = new Map<string, { def: VwfModuleDefinition; status: VwfModuleRecord['status'] }>();
   const plugins = new Map<string, RegisteredPluginEntry>();
@@ -725,19 +726,26 @@ export function createValdevraApp(options: {
     if (!resource.id.trim()) {
       throw new VwfLifecycleError('INVALID_RESOURCE', 'Disposable resource id must be non-empty');
     }
+    if (phase === 'stopped') {
+      throw new VwfLifecycleError('INVALID_PHASE', 'Cannot register an application resource after shutdown');
+    }
     resources.push(resource);
     return app;
   }
 
   async function disposeAllResources() {
+    const errors: unknown[] = [];
     while (resources.length > 0) {
       const res = resources.pop();
       if (!res) continue;
       try {
         await res.dispose();
-      } catch {
-        // Best-effort deterministic cleanup
+      } catch (error) {
+        errors.push(new Error(`Failed to dispose application resource "${res.id}"`, { cause: error }));
       }
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'One or more application resources failed to dispose');
     }
   }
 
@@ -746,6 +754,12 @@ export function createValdevraApp(options: {
     traceId?: string;
     state?: Record<string, unknown>;
   } = {}): VwfRequestScope {
+    if (phase === 'shutting_down' || phase === 'stopped') {
+      throw new VwfLifecycleError(
+        'INVALID_PHASE',
+        `Cannot create a request scope while application is in phase "${phase}"`
+      );
+    }
     const requestId =
       meta.requestId?.trim() ||
       `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -773,25 +787,35 @@ export function createValdevraApp(options: {
         if (!resource.id.trim()) {
           throw new VwfLifecycleError('INVALID_RESOURCE', 'Disposable resource id must be non-empty');
         }
+        if (disposed) {
+          throw new VwfLifecycleError(
+            'INVALID_PHASE',
+            `Cannot register a request resource after scope "${requestId}" is disposed`
+          );
+        }
         scopeResources.push(resource);
       },
       async dispose() {
         if (disposed) return;
         disposed = true;
         activeScopes.delete(scope);
+        const errors: unknown[] = [];
         while (scopeResources.length > 0) {
           const res = scopeResources.pop();
           if (!res) continue;
           try {
             await res.dispose();
-          } catch {
-            // Best-effort deterministic scope cleanup
+          } catch (error) {
+            errors.push(new Error(`Failed to dispose request resource "${res.id}"`, { cause: error }));
           }
         }
         try {
           await scopedContainer.dispose();
-        } catch {
-          // Best-effort scoped container cleanup
+        } catch (error) {
+          errors.push(new Error(`Failed to dispose request container for "${requestId}"`, { cause: error }));
+        }
+        if (errors.length > 0) {
+          throw new AggregateError(errors, `Request scope "${requestId}" cleanup failed`);
         }
       },
     };
@@ -805,11 +829,31 @@ export function createValdevraApp(options: {
     fn: (scope: VwfRequestScope) => Promise<T> | T
   ): Promise<T> {
     const scope = createRequestScope(meta);
+    let result!: T;
+    let operationError: unknown;
+    let operationFailed = false;
     try {
-      return await fn(scope);
-    } finally {
-      await scope.dispose();
+      result = await fn(scope);
+    } catch (error) {
+      operationFailed = true;
+      operationError = error;
     }
+
+    try {
+      await scope.dispose();
+    } catch (cleanupError) {
+      if (operationFailed) {
+        throw new AggregateError(
+          [operationError, cleanupError],
+          'Request operation and scope cleanup both failed',
+          { cause: operationError }
+        );
+      }
+      throw cleanupError;
+    }
+
+    if (operationFailed) throw operationError;
+    return result;
   }
 
   function createRequestScopeMiddleware(): NamedMiddleware {
@@ -1007,32 +1051,40 @@ export function createValdevraApp(options: {
   }
 
   async function rollbackPartialStartup(
-    initializedMods: VwfModuleDefinition[],
-    activatedPlugins: Array<{ def: VwfPluginDefinition<Record<string, unknown>>; status: VwfPluginRecord['status'] }>
+    startedMods: VwfModuleDefinition[],
+    startedPlugins: Array<{ def: VwfPluginDefinition<Record<string, unknown>>; status: VwfPluginRecord['status'] }>
   ) {
-    for (const p of [...activatedPlugins].reverse()) {
+    const errors: unknown[] = [];
+    for (const p of [...startedPlugins].reverse()) {
       try {
         if (p.def.teardown) await p.def.teardown(context);
-      } catch {
-        // Best-effort rollback cleanup
+      } catch (error) {
+        errors.push(new Error(`Failed to tear down plugin "${p.def.id}" during startup rollback`, { cause: error }));
       }
       p.status = 'stopped';
     }
-    for (const m of [...initializedMods].reverse()) {
+    for (const m of [...startedMods].reverse()) {
       try {
         if (m.onDestroy) await m.onDestroy(context);
-      } catch {
-        // Best-effort rollback cleanup
+      } catch (error) {
+        errors.push(new Error(`Failed to destroy module "${m.id}" during startup rollback`, { cause: error }));
       }
       const entry = modules.get(m.id);
       if (entry) entry.status = 'destroyed';
     }
     try {
       await container.dispose({ keepAlive: true });
-    } catch {
-      // Best-effort singleton disposal
+    } catch (error) {
+      errors.push(new Error('Failed to dispose the application container during startup rollback', { cause: error }));
     }
-    await disposeAllResources();
+    try {
+      await disposeAllResources();
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, 'Application startup rollback failed');
+    }
   }
 
   function validateContainer(validateOpts: ValidateGraphOptions = {}): CaptiveDependencyIssue[] {
@@ -1048,6 +1100,7 @@ export function createValdevraApp(options: {
   async function start(): Promise<VwfDiagnosticsReport> {
     if (phase === 'ready') return diagnose();
     if (inFlightStart) return inFlightStart;
+    if (stopFailure) throw stopFailure;
     if (phase === 'shutting_down') {
       throw new VwfLifecycleError('INVALID_PHASE', 'Cannot start application while shutting down');
     }
@@ -1055,8 +1108,8 @@ export function createValdevraApp(options: {
     inFlightStart = (async () => {
       startedAtMs = Date.now();
       phase = 'initializing';
-      const initializedMods: VwfModuleDefinition[] = [];
-      const activatedPlugins: RegisteredPluginEntry[] = [];
+      const startedMods: VwfModuleDefinition[] = [];
+      const startedPlugins: RegisteredPluginEntry[] = [];
 
       try {
         await runHook('beforeInit');
@@ -1066,10 +1119,10 @@ export function createValdevraApp(options: {
         orderedModules = topologicalSortModules(Array.from(modules.values()).map((m) => m.def));
 
         for (const mod of orderedModules) {
+          startedMods.push(mod);
           if (mod.onInit) {
             await mod.onInit(context);
           }
-          initializedMods.push(mod);
           for (const token of mod.provides ?? []) {
             if (!container.has(token)) {
               throw new VwfLifecycleError(
@@ -1084,9 +1137,9 @@ export function createValdevraApp(options: {
 
         for (const pluginEntry of orderedPlugins) {
           const pluginCtx = createPluginContext(pluginEntry.def);
+          startedPlugins.push(pluginEntry);
           await pluginEntry.def.setup(pluginCtx, pluginEntry.options);
           pluginEntry.status = 'active';
-          activatedPlugins.push(pluginEntry);
         }
 
         container.validateGraph({ checkCaptiveDependencies: strictDi });
@@ -1107,9 +1160,23 @@ export function createValdevraApp(options: {
         await events.emit('vwf:ready', { appName: config.appName, phase });
         return diagnose();
       } catch (err) {
-        await rollbackPartialStartup(initializedMods, activatedPlugins);
+        const failures: unknown[] = [err];
+        try {
+          await rollbackPartialStartup(startedMods, startedPlugins);
+        } catch (cleanupError) {
+          failures.push(cleanupError);
+        }
         phase = 'error';
-        await runHook('onError', err);
+        try {
+          await runHook('onError', err);
+        } catch (hookError) {
+          failures.push(new Error('The onError hook failed during startup failure handling', { cause: hookError }));
+        }
+        if (failures.length > 1) {
+          throw new AggregateError(failures, 'Application startup failed and error recovery had failures', {
+            cause: err,
+          });
+        }
         throw err;
       } finally {
         inFlightStart = null;
@@ -1120,10 +1187,29 @@ export function createValdevraApp(options: {
   }
 
   async function stop(): Promise<VwfDiagnosticsReport> {
-    if (phase === 'stopped' || phase === 'idle') return diagnose();
+    if (phase === 'stopped') {
+      if (stopFailure) throw stopFailure;
+      return diagnose();
+    }
     if (inFlightStop) return inFlightStop;
 
+    const wasIdle = phase === 'idle';
     inFlightStop = (async () => {
+      const cleanupErrors: unknown[] = [];
+      const attemptCleanup = async (label: string, cleanup: () => Promise<void> | void) => {
+        try {
+          await cleanup();
+        } catch (error) {
+          cleanupErrors.push(new Error(`Cleanup failed during ${label}`, { cause: error }));
+        }
+      };
+      const runCleanupHooks = async (name: 'beforeStop' | 'afterStop') => {
+        const entries = [...(hookListeners.get(name) ?? [])].sort((a, b) => b.priority - a.priority);
+        for (const entry of entries) {
+          await attemptCleanup(`"${name}" hook`, () => entry.fn(context));
+        }
+      };
+
       try {
         if (inFlightStart) {
           try {
@@ -1133,41 +1219,41 @@ export function createValdevraApp(options: {
           }
         }
         phase = 'shutting_down';
-        await runHook('beforeStop');
+        if (!wasIdle) await runCleanupHooks('beforeStop');
 
         for (const scope of Array.from(activeScopes)) {
-          try {
-            await scope.dispose();
-          } catch {
-            // Best-effort cleanup of dangling scopes during shutdown
-          }
+          await attemptCleanup('active request scope disposal', () => scope.dispose());
         }
         activeScopes.clear();
 
-        const pluginList = (orderedPlugins.length > 0 ? orderedPlugins : Array.from(plugins.values()))
-          .slice()
-          .reverse();
+        const pluginList = wasIdle
+          ? []
+          : (orderedPlugins.length > 0 ? orderedPlugins : Array.from(plugins.values())).slice().reverse();
         for (const p of pluginList) {
           if (p.status === 'active' && p.def.teardown) {
-            await p.def.teardown(context);
+            await attemptCleanup(`teardown of plugin "${p.def.id}"`, () => p.def.teardown!(context));
           }
           p.status = 'stopped';
         }
 
-        const reverseModules = [...orderedModules].reverse();
+        const reverseModules = wasIdle ? [] : [...orderedModules].reverse();
         for (const mod of reverseModules) {
           if (mod.onDestroy) {
-            await mod.onDestroy(context);
+            await attemptCleanup(`destruction of module "${mod.id}"`, () => mod.onDestroy!(context));
           }
           const entry = modules.get(mod.id);
           if (entry) entry.status = 'destroyed';
         }
 
-        await container.dispose({ keepAlive: true });
-        await disposeAllResources();
+        await attemptCleanup('application container disposal', () => container.dispose({ keepAlive: true }));
+        await attemptCleanup('application resource disposal', () => disposeAllResources());
 
         phase = 'stopped';
-        await runHook('afterStop');
+        if (!wasIdle) await runCleanupHooks('afterStop');
+        if (cleanupErrors.length > 0) {
+          stopFailure = new AggregateError(cleanupErrors, 'Application shutdown completed with cleanup failures');
+          throw stopFailure;
+        }
         return diagnose();
       } finally {
         inFlightStop = null;

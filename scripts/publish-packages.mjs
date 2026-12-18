@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { execNpm } from './npm-cli.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLISH_ORDER = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
@@ -32,7 +32,7 @@ function main() {
     if (dryRun) cmdArgs.push('--dry-run');
 
     console.log(`Publishing ${pkg.name}@${pkg.version} (${cmdArgs.join(' ')})`);
-    execFileSync('npm', cmdArgs, { cwd: pkgDir, stdio: 'inherit' });
+    execNpm(cmdArgs, { cwd: pkgDir, stdio: 'inherit' });
   }
 }
 

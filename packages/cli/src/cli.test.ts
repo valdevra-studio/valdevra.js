@@ -35,6 +35,11 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     const projectDir = path.join(tmpRoot, 'acme-api');
     assert.ok(fs.existsSync(path.join(projectDir, 'package.json')));
     assert.ok(fs.existsSync(path.join(projectDir, 'server.ts')));
+    const starterPackage = JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8')) as {
+      engines: { node: string };
+    };
+    assert.equal(starterPackage.engines.node, '>=22.18.0');
+    assert.match(fs.readFileSync(path.join(projectDir, 'README.md'), 'utf8'), /Quick Start \(Node\.js 22\.18\+\)/);
 
     const genResCode = await runValdevraCli(
       ['generate', 'resource', 'Ticket', '--fields', 'subject:string,priority:number', '--auth', '--out', projectDir],
@@ -872,16 +877,31 @@ test('@valdevra/cli Phase 23: native compiler watch mode, SSE live reload, error
       });
       assert.equal(sseRes.status, 200);
       const reader = sseRes.body!.getReader();
+      let pendingSseRead: Promise<void> | undefined;
       const pumpUntil = async (needle: string, timeoutMs = 2000) => {
         const deadline = Date.now() + timeoutMs;
         while (!sseBuffer.includes(needle) && Date.now() < deadline) {
-          const chunk = await Promise.race([
-            reader.read(),
-            new Promise<{ done: boolean; value?: Uint8Array }>((r) =>
-              setTimeout(() => r({ done: false, value: undefined }), 50)
-            ),
+          if (!pendingSseRead) {
+            pendingSseRead = reader
+              .read()
+              .then(({ done, value }) => {
+                if (value) sseBuffer += decoder.decode(value, { stream: true });
+                if (done) throw new Error('SSE stream closed before the expected event arrived');
+              })
+              .finally(() => {
+                pendingSseRead = undefined;
+              });
+          }
+
+          const pendingRead = pendingSseRead;
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            pendingRead,
+            new Promise<void>((resolve) => {
+              timeout = setTimeout(resolve, 50);
+            }),
           ]);
-          if (chunk.value) sseBuffer += decoder.decode(chunk.value, { stream: true });
+          if (timeout) clearTimeout(timeout);
         }
         assert.ok(sseBuffer.includes(needle), `Expected SSE frame containing "${needle}", got:\n${sseBuffer}`);
       };

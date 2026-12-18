@@ -45,6 +45,7 @@ import {
   rscSuspense,
 } from './server.tsx';
 import { StudioView } from '../../../src/components/StudioView.tsx';
+import App from '../../../src/App.tsx';
 import { RuntimeInspectorPanel } from '../../../src/components/RuntimeInspectorPanel.tsx';
 import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorPanel.tsx';
 import { OverviewView } from '../../../src/components/OverviewView.tsx';
@@ -138,10 +139,44 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
     <StudioView isDark={false} onToggleTheme={() => {}} />
   );
   assert.ok(studioHtml.includes('role="tablist"'));
+  assert.match(
+    studioHtml,
+    /<button[^>]*id="inspector-tab-output"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="inspector-panel-output"[^>]*tabindex="0"/
+  );
+  assert.match(
+    studioHtml,
+    /<button[^>]*id="inspector-tab-signals"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="inspector-panel-signals"[^>]*tabindex="-1"/
+  );
+  assert.match(
+    studioHtml,
+    /id="inspector-panel-output" role="tabpanel" aria-labelledby="inspector-tab-output" tabindex="0"/
+  );
+  assert.match(
+    studioHtml,
+    /id="inspector-panel-signals" role="tabpanel" aria-labelledby="inspector-tab-signals" tabindex="0" hidden=""/
+  );
   assert.ok(studioHtml.includes('Output &amp; Logs'));
   assert.ok(studioHtml.includes('Live App'));
   assert.ok(studioHtml.includes('>Runtime<'));
   assert.ok(studioHtml.includes('>AI Agents<'));
+
+  const stylesI18nSeoTabHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench />);
+  assert.match(
+    stylesI18nSeoTabHtml,
+    /<button[^>]*id="styles-i18n-seo-tab-styles"[^>]*role="tab"[^>]*aria-selected="true"[^>]*aria-controls="styles-i18n-seo-panel-styles"[^>]*tabindex="0"/
+  );
+  assert.match(
+    stylesI18nSeoTabHtml,
+    /<button[^>]*id="styles-i18n-seo-tab-i18n"[^>]*role="tab"[^>]*aria-selected="false"[^>]*aria-controls="styles-i18n-seo-panel-i18n"[^>]*tabindex="-1"/
+  );
+  assert.match(
+    stylesI18nSeoTabHtml,
+    /id="styles-i18n-seo-panel-styles" role="tabpanel" aria-labelledby="styles-i18n-seo-tab-styles" tabindex="0"/
+  );
+  assert.match(
+    stylesI18nSeoTabHtml,
+    /id="styles-i18n-seo-panel-i18n" role="tabpanel" aria-labelledby="styles-i18n-seo-tab-i18n" tabindex="0" hidden=""/
+  );
 
   const panelHtml = renderToStaticMarkup(<RuntimeInspectorPanel />);
   assert.ok(panelHtml.includes('Filter runtime registry items'));
@@ -161,6 +196,7 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
     <OverviewView onNavigate={() => {}} onOpenModule={() => {}} />
   );
   assert.ok(overviewHtml.includes('11 Packages'));
+  assert.ok(overviewHtml.includes('npx @valdevra/cli create my-pro-app --target node'));
   assert.ok(overviewHtml.includes('AI Agents, Workflows &amp; HITL Gates'));
   assert.ok(overviewHtml.includes('Multi-Tenancy &amp; S3/GCS Cloud Artifacts'));
   assert.ok(overviewHtml.includes('Edge &amp; Cloud Platform CLI Deployers'));
@@ -249,6 +285,12 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(inspectorHtml.includes('Approve Tool'));
   assert.ok(inspectorHtml.includes('issue_refund'));
   assert.ok(inspectorHtml.includes('148 tokens'));
+});
+
+test('App shell provides a skip link to focusable main content', () => {
+  const appHtml = renderToStaticMarkup(<App />);
+  assert.match(appHtml, /<a href="#main-content"[^>]*>Skip to main content<\/a>/);
+  assert.match(appHtml, /<main id="main-content" tabindex="-1"/);
 });
 
 test('@valdevra/react Phase 12: RSC Flight Wire decoder, ReadableStream consumer & <ValdevraRscOutlet />', async () => {

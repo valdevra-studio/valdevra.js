@@ -16,7 +16,7 @@ npm install -D @valdevra/cli @valdevra/core @valdevra/server
 
 ## Commands
 
-- `valdevra create <name> [--target edge|node|static] [--routing file-based|declarative] [--port 3000]` — Scaffold a full-stack Edge, Node 22+, or Static starter project
+- `valdevra create <name> [--target edge|node|static] [--routing file-based|declarative] [--port 3000]` — Scaffold a full-stack Edge, Node 22.18+, or Static starter project; the Node starter uses native TypeScript stripping
 - `valdevra generate <kind> <name>` — Scaffold `resource`, `route`, `component`, `view`, `form`, `i18n`, `api`, `schema`, `middleware`, `plugin`, `agent`, `tool`, `workflow`, `eval`, `mcp-server`, `graphql`, or `rsc` modules + tests
 - `valdevra dev [dir] [--port <n>] [--dry-run]` — Run local development watch server (`tsx` / Node `--watch` / Vite)
 - `valdevra start [dir] [--port <n>] [--dry-run]` — Start compiled production server (`NODE_ENV=production`)

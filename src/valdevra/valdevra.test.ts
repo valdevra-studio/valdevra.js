@@ -528,9 +528,13 @@ test('Config, Project Scaffolder, ZIP Archive, and Live Benchmarks', async () =>
   const starterPkg = JSON.parse(files.find((f) => f.path === 'package.json')!.content) as {
     scripts: Record<string, string>;
     dependencies: Record<string, string>;
+    engines: { node: string };
   };
   assert.equal(starterPkg.scripts.start, 'node server.ts');
+  assert.equal(starterPkg.scripts.test, 'node --test src/app.test.ts');
+  assert.equal(starterPkg.engines.node, '>=22.18.0');
   assert.equal('@valdevra/core' in starterPkg.dependencies, false);
+  assert.ok(files.find((f) => f.path === 'README.md')?.content.includes('Quick Start (Node.js 22.18+)'));
 
   const zip = buildZipArchive(files);
   // PK\x03\x04 local file header signature
@@ -1672,6 +1676,232 @@ test('Pro Core SDK v2: Standard Schema v1 bi-directional, Capabilities Registry,
   assert.equal(scopedCreations, 2);
 
   await app.stop();
+});
+
+test('Pro Core SDK: cleanup failures are aggregated without masking primary failures or skipping cleanup', async () => {
+  const requestApp = createValdevraApp({ config: { appName: 'request-cleanup-errors' } });
+  const requestCleanupError = new Error('request resource close failed');
+  const requestCleanupOrder: string[] = [];
+
+  await assert.rejects(
+    () =>
+      requestApp.runInRequestScope({ requestId: 'req_cleanup_1' }, (scope) => {
+        scope.registerResource({ id: 'older', dispose: () => { requestCleanupOrder.push('older'); } });
+        scope.registerResource({
+          id: 'newer',
+          dispose: () => {
+            requestCleanupOrder.push('newer');
+            throw requestCleanupError;
+          },
+        });
+      }),
+    (error: unknown) =>
+      error instanceof AggregateError &&
+      error.errors.length === 1 &&
+      (error.errors[0] as Error).cause === requestCleanupError
+  );
+  assert.deepEqual(requestCleanupOrder, ['newer', 'older']);
+  assert.equal(requestApp.getActiveRequestCount(), 0);
+
+  const disposedScope = requestApp.createRequestScope({ requestId: 'req_already_disposed' });
+  await disposedScope.dispose();
+  assert.throws(
+    () => disposedScope.registerResource({ id: 'late-resource', dispose: () => {} }),
+    (error: unknown) => error instanceof VwfLifecycleError && error.code === 'INVALID_PHASE'
+  );
+
+  const idleStopApp = createValdevraApp({ config: { appName: 'idle-stop-cleanup' } });
+  let idleAppResourceDisposed = false;
+  let idleScopeResourceDisposed = false;
+  let idleModuleDestroyed = false;
+  let idlePluginTornDown = false;
+  idleStopApp.registerResource({
+    id: 'idle-app-resource',
+    dispose: () => { idleAppResourceDisposed = true; },
+  });
+  idleStopApp.registerModule({
+    id: 'never-started-module',
+    version: '1.0.0',
+    onDestroy: () => { idleModuleDestroyed = true; },
+  });
+  idleStopApp.registerPlugin({
+    id: 'never-started-plugin',
+    name: 'Never Started Plugin',
+    version: '1.0.0',
+    setup: () => {},
+    teardown: () => { idlePluginTornDown = true; },
+  });
+  const idleScope = idleStopApp.createRequestScope({ requestId: 'req_before_start' });
+  idleScope.registerResource({
+    id: 'idle-scope-resource',
+    dispose: () => { idleScopeResourceDisposed = true; },
+  });
+  await idleStopApp.stop();
+  assert.equal(idleAppResourceDisposed, true);
+  assert.equal(idleScopeResourceDisposed, true);
+  assert.equal(idleModuleDestroyed, false);
+  assert.equal(idlePluginTornDown, false);
+  assert.equal(idleStopApp.getPhase(), 'stopped');
+
+  const requestOperationError = new Error('request handler failed');
+  await assert.rejects(
+    () =>
+      requestApp.runInRequestScope({ requestId: 'req_cleanup_2' }, (scope) => {
+        scope.registerResource({ id: 'failing-close', dispose: () => { throw requestCleanupError; } });
+        throw requestOperationError;
+      }),
+    (error: unknown) =>
+      error instanceof AggregateError &&
+      error.errors[0] === requestOperationError &&
+      error.errors[1] instanceof AggregateError
+  );
+
+  const partialInitError = new Error('module initialization failed');
+  const partialRollbackError = new Error('partial module rollback failed');
+  let partialRollbackCalled = false;
+  const partialStartupApp = createValdevraApp({ config: { appName: 'partial-startup-errors' } });
+  partialStartupApp.registerModule({
+    id: 'partial-module',
+    version: '1.0.0',
+    onInit: () => { throw partialInitError; },
+    onDestroy: () => {
+      partialRollbackCalled = true;
+      throw partialRollbackError;
+    },
+  });
+  await assert.rejects(
+    () => partialStartupApp.start(),
+    (error: unknown) =>
+      error instanceof AggregateError &&
+      error.errors[0] === partialInitError &&
+      error.errors[1] instanceof AggregateError &&
+      error.errors[1].errors.some(
+        (failure: unknown) => failure instanceof Error && failure.cause === partialRollbackError
+      )
+  );
+  assert.equal(partialRollbackCalled, true);
+
+  const startupError = new Error('plugin setup failed');
+  const rollbackError = new Error('module rollback failed');
+  const pluginRollbackError = new Error('partial plugin rollback failed');
+  let partialPluginRollbackCalled = false;
+  const startupApp = createValdevraApp({ config: { appName: 'startup-cleanup-errors' } });
+  startupApp.registerModule({
+    id: 'rollback-module',
+    version: '1.0.0',
+    onDestroy: () => { throw rollbackError; },
+  });
+  startupApp.registerPlugin({
+    id: 'failing-startup-plugin',
+    name: 'Failing Startup Plugin',
+    version: '1.0.0',
+    setup: () => { throw startupError; },
+    teardown: () => {
+      partialPluginRollbackCalled = true;
+      throw pluginRollbackError;
+    },
+  });
+  await assert.rejects(
+    () => startupApp.start(),
+    (error: unknown) =>
+      error instanceof AggregateError &&
+      error.errors[0] === startupError &&
+      error.errors[1] instanceof AggregateError &&
+      error.errors[1].errors.some(
+        (failure: unknown) => failure instanceof Error && failure.cause === pluginRollbackError
+      ) &&
+      error.errors[1].errors.some(
+        (failure: unknown) => failure instanceof Error && failure.cause === rollbackError
+      )
+  );
+  assert.equal(partialPluginRollbackCalled, true);
+  assert.equal(startupApp.getPhase(), 'error');
+
+  const shutdownApp = createValdevraApp({ config: { appName: 'shutdown-cleanup-errors' } });
+  const shutdownCleanupError = new Error('application resource close failed');
+  const shutdownCleanupOrder: string[] = [];
+  let scopeDuringShutdownRejected = false;
+  shutdownApp.onHook('beforeStop', () => {
+    try {
+      shutdownApp.createRequestScope({ requestId: 'req_during_shutdown' });
+    } catch (error) {
+      scopeDuringShutdownRejected = error instanceof VwfLifecycleError && error.code === 'INVALID_PHASE';
+    }
+  });
+  shutdownApp.registerResource({ id: 'older', dispose: () => { shutdownCleanupOrder.push('older'); } });
+  shutdownApp.registerResource({
+    id: 'newer',
+    dispose: () => {
+      shutdownCleanupOrder.push('newer');
+      throw shutdownCleanupError;
+    },
+  });
+  await shutdownApp.start();
+  let shutdownFailure: unknown;
+  await assert.rejects(
+    () => shutdownApp.stop(),
+    (error: unknown) => {
+      shutdownFailure = error;
+      return error instanceof AggregateError &&
+        error.errors.some(
+          (failure: unknown) =>
+            failure instanceof Error &&
+            failure.cause instanceof AggregateError &&
+            failure.cause.errors.some(
+              (resourceFailure: unknown) =>
+                resourceFailure instanceof Error && resourceFailure.cause === shutdownCleanupError
+            )
+        );
+    }
+  );
+  assert.deepEqual(shutdownCleanupOrder, ['newer', 'older']);
+  assert.equal(scopeDuringShutdownRejected, true);
+  assert.equal(shutdownApp.getPhase(), 'stopped');
+  assert.throws(
+    () => shutdownApp.createRequestScope({ requestId: 'req_after_shutdown' }),
+    (error: unknown) => error instanceof VwfLifecycleError && error.code === 'INVALID_PHASE'
+  );
+  assert.throws(
+    () => shutdownApp.registerResource({ id: 'late-app-resource', dispose: () => {} }),
+    (error: unknown) => error instanceof VwfLifecycleError && error.code === 'INVALID_PHASE'
+  );
+  await assert.rejects(() => shutdownApp.stop(), (error: unknown) => error === shutdownFailure);
+
+  const teardownApp = createValdevraApp({ config: { appName: 'teardown-errors' } });
+  const teardownOrder: string[] = [];
+  teardownApp.registerModule({
+    id: 'teardown-module',
+    version: '1.0.0',
+    onDestroy: () => {
+      teardownOrder.push('module');
+      throw new Error('module teardown failed');
+    },
+  });
+  teardownApp.registerPlugin({
+    id: 'teardown-plugin',
+    name: 'Teardown Plugin',
+    version: '1.0.0',
+    setup: () => {},
+    teardown: () => {
+      teardownOrder.push('plugin');
+      throw new Error('plugin teardown failed');
+    },
+  });
+  teardownApp.onHook('beforeStop', () => {
+    teardownOrder.push('beforeStop');
+    throw new Error('beforeStop failed');
+  });
+  teardownApp.onHook('afterStop', () => {
+    teardownOrder.push('afterStop');
+    throw new Error('afterStop failed');
+  });
+  teardownApp.registerResource({ id: 'teardown-resource', dispose: () => { teardownOrder.push('resource'); } });
+  await teardownApp.start();
+  await assert.rejects(
+    () => teardownApp.stop(),
+    (error: unknown) => error instanceof AggregateError && error.errors.length === 4
+  );
+  assert.deepEqual(teardownOrder, ['beforeStop', 'plugin', 'module', 'resource', 'afterStop']);
 });
 
 test('Pro Completeness v3: DI graph validation/dispose, topo plugins, provides enforcement, fail-closed auth & SQL adapter bridge', async () => {

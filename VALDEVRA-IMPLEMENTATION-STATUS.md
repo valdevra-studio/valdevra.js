@@ -1,38 +1,74 @@
 # Valdevra.js (`VWF`) Implementation Status & Master Roadmap
 
-Last verified: **2026-12-17**  
-Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external runtime deps across all 11 `@valdevra/*` packages**
+Last verified: **2026-12-18**
+Runtime baseline: **Node.js `v20.20.2`, `v22.24.0`, and `v26.15.0`** | **TypeScript `7.0.2`** | **0 external runtime deps across all 11 `@valdevra/*` packages**
+
+### Local verification update — 2026-12-18
+
+On Windows with Node.js `v26.15.0`, the workspace suites passed (`92` non-React and `6` React tests), the root suite passed (`30` tests), strict TypeScript checks passed, and declaration emit produced `161` files. All 11 packages built; `npm run pack:check`, CLI `doctor` (`15/15`), CLI lint, and the Vite production build passed. The package publisher's `--dry-run` completed for all packages; no packages were published.
+
+The complete `npm run release:dry-run` gate also passes locally on Node.js `v20.20.2`, including workspace tests (`92` non-React and `6` React), compatibility checks (strict types, declaration emit, browser bundles, and `30` root tests), isolated tarball/consumer checks for all 11 packages, production build, loopback startup smoke, and static security/accessibility audits (both `100/100`, no findings). The same complete gate passes at both exact declared minimums, `v20.19.0` and `v22.12.0`. Testing `22.12.0` exposed that native TypeScript stripping is not enabled by default at that version; the compatibility runner now uses `tsx` until native stripping defaults apply. On Node.js `v22.24.0`, the full CI command sequence passed: package builds, strict/root types, lint, declaration emit, workspace and native-TypeScript compatibility tests, tarball checks, CLI doctor/lint, production build, and loopback smoke; the security and accessibility audits also passed `100/100`. These are local Windows results, not GitHub-hosted Ubuntu CI evidence. A new 34-category checkpoint maps implementation and test evidence: 30 categories have passing local behavior-suite evidence, while accessibility, performance, deployment, and documentation remain partially validated. Broader screen-reader, load/endurance, hosted CI, and external-provider verification remain open.
+
+The root project engine range now follows Vite 8 (`^20.19.0 || >=22.12.0`); the separately published workspace packages retain their `>=20.11.0` declarations. TypeScript test and CLI scripts use `tsx` where needed for Node 20 compatibility. Production `npm run build` emits a Node 20-compatible `.server.mjs` bundle and Vite assets; `npm start` sets production mode and loads that generated bundle. The server's `HOST` is configurable (default `0.0.0.0`), and the automated production smoke binds only to `127.0.0.1`, verifies the built HTML/JavaScript asset plus 16 concurrent asset requests, and rejects accidental Vite development middleware.
+
+Repeatable microbenchmark and bounded loopback HTTP samples are recorded in `docs/PERFORMANCE.md`. The microbenchmark runner captures one warm-up, five serial samples, runtime/hardware context, medians, ranges, and coefficient of variation. The production HTTP runner measures five local ten-second samples with eight workers; it recorded a median 876.1 req/s and zero failures across 44,602 static homepage/asset requests. Run-to-run variance is material, and the test does not cover API/database load, peak resources, or endurance; these figures are diagnostic only, not an SLA or production capacity claim.
+
+Runtime cleanup now continues after individual resource, plugin, module, container, or hook teardown failures and rejects with aggregated errors. Request handlers and startup failures remain available as primary errors when cleanup also fails. Startup rollback invokes `onDestroy` and `teardown` for modules/plugins whose initialization/setup was attempted, even when those callbacks rejected. New request scopes are rejected once shutdown begins or the app is stopped; disposed owners reject late resource registration. Stopping an unstarted app also disposes its app/request resources without invoking teardown hooks for modules/plugins that never started. Focused root tests cover request-scope disposal, partial startup rollback, and shutdown; this does not replace external deployment, CI-matrix, or full capability verification.
+
+A production-preview browser smoke confirmed the overview renders the corrected `npx @valdevra/cli create my-pro-app --target node` command and that Studio navigation loads its tab interface. Keyboard inspection found the page lacked a skip-navigation path; the app now provides a first-focus "Skip to main content" link, a focusable main landmark, and an SSR regression test. The browser confirmed Enter moves focus to that landmark. The static accessibility audit remains 100/100, but this is not a full browser WCAG or assistive-technology audit.
+
+The initial Vite entry bundle measured `1,159.17 kB` minified. Studio, Modules, Benchmarks, and CLI views are now lazy-loaded; the current initial entry measures `248.27 kB` minified, with the largest deferred chunk at `481.75 kB`. This is a local build measurement, not a complete performance benchmark. The Windows package check required invoking npm through its Node CLI and using directory junctions (with a permission fallback) for the isolated consumer.
+
+Repository metadata now matches the checked-out `valdevra-studio/valdevra.js` remote: the private root package is named `valdevra.js`, and README, security-reporting, and all 11 package metadata URLs point to that repository. `bun install --frozen-lockfile` and the isolated package verification passed after these metadata changes.
 
 ---
+
+The production-preview keyboard follow-up verified Studio inspector ArrowLeft/ArrowRight navigation, Home/End selection, and the CSS/i18n/SEO workbench's ArrowRight, Home/End, and wraparound behavior. Both tablists retained correct selected state, roving `tabIndex`, and tab-to-panel relationships. React SSR assertions cover their initial selected/unselected markup. These focused checks do not replace full browser accessibility or assistive-technology testing.
+
+The documentation quality gate checks local Markdown file targets and heading anchors, statically validates referenced npm scripts, workspace package names, and local script paths in shell examples without executing them, and type-checks fenced TS/TSX examples against workspace sources. It runs in local release dry-runs and CI; the latest run checked 52 Markdown files, 24 local links, 29 shell commands, and five TS/TSX examples with zero failures. Focused fixtures cover relative/root-relative links, anchors, missing targets, external URLs, fenced examples, path escapes, TS/TSX fence extraction, and invalid shell references. Full user walkthroughs, execution-level shell validation, and external consumer review remain unverified.
+
+The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first version in the compatibility runner's default native TypeScript-stripping range; its generated README and CLI docs state that floor, and its test command names the generated TypeScript test explicitly. The scaffold's generated test suite and `/api/health` startup smoke passed on Node.js `v26.15.0`; the exact `v22.18.0` starter minimum remains unverified.
 
 ## 1. Authoritative Workspace Verification Baseline
 
 | Package | Version | External Deps | Tarball Size (gzip / unpacked) | Status |
 | --- | --- | --- | --- | --- |
-| `@valdevra/types` | `1.0.0` | `0` | `86,472 B` / `424,563 B` | `VERIFIED` |
-| `@valdevra/core` | `1.0.0` | `0` | `672,993 B` / `3,120,438 B` | `VERIFIED` |
-| `@valdevra/ai-core` | `1.0.0` | `0` | `75,808 B` / `347,757 B` | `VERIFIED` |
-| `@valdevra/ai-models` | `1.0.0` | `0` | `68,896 B` / `363,652 B` | `VERIFIED` |
-| `@valdevra/ai-agents` | `1.0.0` | `0` | `66,944 B` / `340,472 B` | `VERIFIED` |
-| `@valdevra/ai-memory` | `1.0.0` | `0` | `44,314 B` / `202,660 B` | `VERIFIED` |
-| `@valdevra/ai-protocols` | `1.0.0` | `0` | `113,159 B` / `515,679 B` | `VERIFIED` |
-| `@valdevra/ai-evals` | `1.0.0` | `0` | `46,059 B` / `217,976 B` | `VERIFIED` |
-| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `64,217 B` / `276,769 B` | `VERIFIED` |
-| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `673,754 B` / `3,244,094 B` | `VERIFIED` |
-| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `102,416 B` / `452,521 B` | `VERIFIED` |
+| `@valdevra/types` | `1.0.0` | `0` | `86,479 B` / `424,583 B` | `VERIFIED` |
+| `@valdevra/core` | `1.0.0` | `0` | `675,023 B` / `3,130,736 B` | `VERIFIED` |
+| `@valdevra/ai-core` | `1.0.0` | `0` | `75,814 B` / `347,777 B` | `VERIFIED` |
+| `@valdevra/ai-models` | `1.0.0` | `0` | `68,906 B` / `363,672 B` | `VERIFIED` |
+| `@valdevra/ai-agents` | `1.0.0` | `0` | `66,950 B` / `340,492 B` | `VERIFIED` |
+| `@valdevra/ai-memory` | `1.0.0` | `0` | `44,326 B` / `202,680 B` | `VERIFIED` |
+| `@valdevra/ai-protocols` | `1.0.0` | `0` | `113,177 B` / `515,699 B` | `VERIFIED` |
+| `@valdevra/ai-evals` | `1.0.0` | `0` | `46,069 B` / `217,996 B` | `VERIFIED` |
+| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `64,221 B` / `276,790 B` | `VERIFIED` |
+| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `673,759 B` / `3,244,114 B` | `VERIFIED` |
+| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `102,431 B` / `452,550 B` | `VERIFIED` |
 
-**Verified Measured `@valdevra/core` Browser Minified Weights (`esbuild --bundle --platform=browser --minify`)**:
-- Root barrel (`@valdevra/core`): `407.12 KB` (`131.06 KB` gzip)
-- `@valdevra/core/di`: `9.84 KB` (`2.90 KB` gzip) | `@valdevra/core/telemetry`: `5.02 KB` (`5,138 B`)
-- `@valdevra/core/signals`: `15.60 KB` (`15,972 B`, `5,777 B` gzip) | `@valdevra/core/store`: `20.76 KB` (`21,257 B`)
-- `@valdevra/core/adapters`: `10.96 KB` (`11,221 B`, `4,391 B` gzip) | `@valdevra/core/i18n`: `9.21 KB` (`3.84 KB` gzip)
-- `@valdevra/core/styles`: `17.93 KB` (`7.02 KB` gzip) | `@valdevra/core/governance`: `15.46 KB` (`5.43 KB` gzip)
-- `@valdevra/core/validator`: `22.97 KB` (`23,523 B`, `5,221 B` gzip) | `@valdevra/core/seo`: `19.51 KB` (`7.03 KB` gzip)
-- `@valdevra/core/security`: `28.59 KB` (`29,274 B`, `10.82 KB` gzip) | `@valdevra/core/view`: `31.37 KB` (`32,118 B`, `10,890 B` gzip)
-- `@valdevra/core/compiler`: `35.47 KB` (`36,322 B`, `13,642 B` gzip) | `@valdevra/core/config`: `15.75 KB` (`16,131 B`)
-- `@valdevra/core/form`: `29.43 KB` (`30,138 B`, `10,351 B` gzip) | `@valdevra/core/testing`: `33.72 KB` (`34,530 B`)
-- `@valdevra/core/data`: `39.06 KB` (`40,000 B`, `13,410 B` gzip) | `@valdevra/core/router`: `47.24 KB` (`48,370 B`)
-- `@valdevra/core/runtime`: `66.38 KB` (`22.33 KB` gzip)
+**Measured `@valdevra/core` Browser ESM Bundle Weights** (source entries in `packages/core/src`, `esbuild`, `bundle: true`, `platform: browser`, `format: esm`, `minify: true`; gzip level 9):
+
+| Entry | Minified | Gzip |
+| --- | ---: | ---: |
+| Root barrel | `407.12 KB` | `130.94 KB` |
+| `./adapters` | `12.82 KB` | `4.92 KB` |
+| `./signals` | `15.60 KB` | `5.64 KB` |
+| `./validator` | `22.97 KB` | `4.96 KB` |
+| `./di` | `9.84 KB` | `2.90 KB` |
+| `./runtime` | `66.38 KB` | `22.32 KB` |
+| `./store` | `22.15 KB` | `8.29 KB` |
+| `./telemetry` | `12.57 KB` | `4.67 KB` |
+| `./governance` | `15.46 KB` | `5.42 KB` |
+| `./view` | `38.35 KB` | `13.28 KB` |
+| `./form` | `31.93 KB` | `11.09 KB` |
+| `./compiler` | `35.47 KB` | `13.32 KB` |
+| `./styles` | `17.93 KB` | `7.02 KB` |
+| `./i18n` | `11.74 KB` | `4.85 KB` |
+| `./seo` | `19.51 KB` | `7.02 KB` |
+| `./security` | `28.59 KB` | `10.82 KB` |
+| `./testing` | `54.76 KB` | `18.62 KB` |
+| `./config` | `15.76 KB` | `6.41 KB` |
+| `./router` | `48.63 KB` | `14.51 KB` |
+| `./data` | `41.66 KB` | `14.01 KB` |
 
 ---
 
@@ -40,7 +76,7 @@ Runtime baseline: **Node.js `v22.24.0`** | **TypeScript `7.0.2`** | **0 external
 
 | Phase / Domain | Status | Implementation Location | Concrete Gaps / Notes |
 | --- | --- | --- | --- |
-| **Phase 1–2: Core Kernel, Signals, DI, Validation, Adapters** | `VERIFIED` | `src/valdevra/{runtime,signals,di,validator,adapters}.ts`, `packages/core` | Now modularized into 17 granular `@valdevra/core/*` subpaths (`ADR-013`, `ADR-025`). |
+| **Phase 1–2: Core Kernel, Signals, DI, Validation, Adapters** | `VERIFIED` | `src/valdevra/{runtime,signals,di,validator,adapters}.ts`, `packages/core` | Now modularized into 19 granular `@valdevra/core/*` subpaths (`ADR-013`, `ADR-025`, `ADR-030`, `ADR-031`). |
 | **Phase 3–4: Routing, Middleware, Edge HTTP, SSR, Streaming** | `VERIFIED` | `src/valdevra/{router,middleware,edgeHttp,ssr,streaming}.ts`, `packages/server` | Backtracking nested layouts, group/optional params, `AbortController` nav, Web Streams. |
 | **Phase 5–7: Data, Auth/RBAC, Workflows, Artifacts, Jobs, Realtime** | `VERIFIED` | `src/valdevra/{repository,auth,workflow,artifacts,jobs,realtime}.ts` | `postgres`/`sqlite` query compiler + `SeedRunner`, PBKDF2 + lockout + JWT `jti`, WS channels. |
 | **Phase 8–10: AI Platform (`@valdevra/ai-*`)** | `VERIFIED` | `src/valdevra/ai/*`, `packages/ai-*` | Zero-dep OpenAI/Anthropic/Gemini/Ollama adapters, HITL runner, hybrid RAG, MCP/A2A/OpenAPI, evals. |

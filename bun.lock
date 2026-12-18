@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "react-example",
+      "name": "valdevra.js",
       "dependencies": {
         "@google/genai": "^2.4.0",
         "@tailwindcss/vite": "^4.3.3",
@@ -30,6 +30,53 @@
         "typescript": "^7.0.2",
       },
     },
+    "packages/ai-agents": {
+      "name": "@valdevra/ai-agents",
+      "version": "1.0.0",
+      "peerDependencies": {
+        "@valdevra/ai-core": "^1.0.0",
+        "@valdevra/core": "^1.0.0",
+      },
+    },
+    "packages/ai-core": {
+      "name": "@valdevra/ai-core",
+      "version": "1.0.0",
+      "peerDependencies": {
+        "@valdevra/core": "^1.0.0",
+      },
+    },
+    "packages/ai-evals": {
+      "name": "@valdevra/ai-evals",
+      "version": "1.0.0",
+      "peerDependencies": {
+        "@valdevra/ai-core": "^1.0.0",
+        "@valdevra/core": "^1.0.0",
+      },
+    },
+    "packages/ai-memory": {
+      "name": "@valdevra/ai-memory",
+      "version": "1.0.0",
+      "peerDependencies": {
+        "@valdevra/ai-core": "^1.0.0",
+        "@valdevra/core": "^1.0.0",
+      },
+    },
+    "packages/ai-models": {
+      "name": "@valdevra/ai-models",
+      "version": "1.0.0",
+      "peerDependencies": {
+        "@valdevra/ai-core": "^1.0.0",
+        "@valdevra/core": "^1.0.0",
+      },
+    },
+    "packages/ai-protocols": {
+      "name": "@valdevra/ai-protocols",
+      "version": "1.0.0",
+      "peerDependencies": {
+        "@valdevra/ai-core": "^1.0.0",
+        "@valdevra/core": "^1.0.0",
+      },
+    },
     "packages/cli": {
       "name": "@valdevra/cli",
       "version": "1.0.0",
@@ -38,6 +85,7 @@
       },
       "peerDependencies": {
         "@valdevra/core": "^1.0.0",
+        "@valdevra/server": "^1.0.0",
       },
     },
     "packages/core": {
@@ -295,6 +343,18 @@
     "@typescript/typescript-win32-arm64": ["@typescript/typescript-win32-arm64@7.0.2", "", { "os": "win32", "cpu": "arm64" }, "sha512-Gyl1Vy6OsWesLzmq+EP0Fb7b4Nid5232AvcA2SFcdYreldpNtYFFofPjnt62y9hQy7VTaZp65ICJjuAQRaVcIQ=="],
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
+
+    "@valdevra/ai-agents": ["@valdevra/ai-agents@workspace:packages/ai-agents"],
+
+    "@valdevra/ai-core": ["@valdevra/ai-core@workspace:packages/ai-core"],
+
+    "@valdevra/ai-evals": ["@valdevra/ai-evals@workspace:packages/ai-evals"],
+
+    "@valdevra/ai-memory": ["@valdevra/ai-memory@workspace:packages/ai-memory"],
+
+    "@valdevra/ai-models": ["@valdevra/ai-models@workspace:packages/ai-models"],
+
+    "@valdevra/ai-protocols": ["@valdevra/ai-protocols@workspace:packages/ai-protocols"],
 
     "@valdevra/cli": ["@valdevra/cli@workspace:packages/cli"],
 

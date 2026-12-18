@@ -258,7 +258,7 @@ export function OverviewView({ onNavigate, onOpenModule }: OverviewViewProps) {
   const [imageError, setImageError] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
 
-  const cliSnippet = 'npx create-valdevra@latest my-pro-app';
+  const cliSnippet = 'npx @valdevra/cli create my-pro-app --target node';
 
   const handleCopyCli = async () => {
     try {

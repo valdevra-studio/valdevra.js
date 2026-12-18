@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
+import { execNpm } from './npm-cli.mjs';
 
 const rootDir = process.cwd();
 const packRoot = path.join(rootDir, '.tmp-pack');
@@ -35,7 +36,7 @@ async function main() {
       assert.equal(pkgJson.peerDependencies['@valdevra/server'], `^${expectedVersion}`);
     }
 
-    const out = execFileSync('npm', ['pack', '--pack-destination', tarballsDir, '--json'], {
+    const out = execNpm(['pack', '--pack-destination', tarballsDir, '--json'], {
       cwd: pkgDir,
       encoding: 'utf8',
     });
@@ -142,12 +143,17 @@ async function main() {
     packedFiles[name] = { size: info.size, unpackedSize: info.unpackedSize, count: files.length };
   }
 
-  // Symlink react, react-dom, and @types/react into isolated consumer node_modules so tsc & node can test @valdevra/react cleanly
+  // Use copies when the host does not permit directory symlinks.
   for (const dep of ['react', 'react-dom', '@types']) {
     const srcDep = path.join(rootDir, 'node_modules', dep);
     const dstDep = path.join(consumerDir, 'node_modules', dep);
     if (fs.existsSync(srcDep)) {
-      fs.symlinkSync(srcDep, dstDep, 'dir');
+      try {
+        fs.symlinkSync(srcDep, dstDep, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (error) {
+        if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) throw error;
+        fs.cpSync(srcDep, dstDep, { recursive: true, dereference: true });
+      }
     }
   }
 

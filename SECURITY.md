@@ -11,7 +11,7 @@
 
 Please **do not** report security vulnerabilities through public GitHub issues.
 
-- Report privately via **GitHub Security Advisories** (`https://github.com/valdevra/valdevra.js/security/advisories/new`) or email `valdevra.com@gmail.com`.
+- Report privately via **GitHub Security Advisories** (`https://github.com/valdevra-studio/valdevra.js/security/advisories/new`) or email `valdevra.com@gmail.com`.
 - Include affected package(s), reproduction steps, and impact assessment.
 
 ## Implemented Runtime Safeguards

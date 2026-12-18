@@ -120,10 +120,12 @@ import { createServerAiPlatform } from './src/valdevra/aiServerRuntime.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
+  HOST: v.string().min(1).default('0.0.0.0'),
   PORT: v.number().int().min(1).max(65535).default(3000),
   NODE_ENV: v.enum(['development', 'production', 'test']).default('development'),
   FLY_REGION: v.string().default('local-node'),
 });
+const HOST = env.HOST;
 const PORT = env.PORT;
 const IS_PROD = env.NODE_ENV === 'production';
 const logger = createLogger({ service: 'valdevra-pro-server', minLevel: 'info' });
@@ -2446,8 +2448,9 @@ async function startServer() {
     exitProcess: true,
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    logger.info(`Valdevra.js Pro Full-Stack Server listening on http://0.0.0.0:${PORT}`, {
+  server.listen(PORT, HOST, () => {
+    logger.info(`Valdevra.js Pro Full-Stack Server listening on http://${HOST}:${PORT}`, {
+      host: HOST,
       port: PORT,
       region: env.FLY_REGION,
       endpoints: mountedCount,

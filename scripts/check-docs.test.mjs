@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { checkMarkdownTree } from './check-docs.mjs';
+import { extractTypedExamples } from './check-docs-examples.mjs';
+import { checkShellExamples } from './check-docs-shell.mjs';
+
+test('documentation check validates local targets and anchors and skips fenced examples', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-doc-check-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(
+    path.join(root, 'README.md'),
+    [
+      '# Project',
+      '',
+      '[API reference](docs/api.md#types)',
+      '[Root API reference](/docs/api.md#types)',
+      '[Missing file](missing.md)',
+      '[Missing heading](docs/api.md#missing)',
+      '[External](https://example.com/docs)',
+      '',
+      '```md',
+      '[Example only](missing-in-fence.md)',
+      '```',
+    ].join('\n')
+  );
+  fs.writeFileSync(path.join(root, 'docs', 'api.md'), '# API\n\n## Types\n');
+
+  const result = checkMarkdownTree(root);
+  assert.equal(result.markdownFiles, 2);
+  assert.equal(result.localLinksChecked, 4);
+  assert.deepEqual(result.brokenLinks, [
+    'README.md:5: target "missing.md" does not exist',
+    'README.md:6: heading "missing" not found in "docs/api.md"',
+  ]);
+});
+
+test('documentation check rejects links that escape the repository root', (t) => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-doc-root-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const root = path.join(parent, 'repo');
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(root, 'README.md'), '[Outside](../outside.md)');
+  fs.writeFileSync(path.join(parent, 'outside.md'), '# Outside');
+
+  const result = checkMarkdownTree(root);
+  assert.deepEqual(result.brokenLinks, [
+    'README.md:1: "../outside.md" resolves outside the repository',
+  ]);
+});
+
+test('documentation example extraction includes TS/TSX fences and excludes shell blocks', () => {
+  const examples = extractTypedExamples(
+    [
+      '```bash',
+      'npm test',
+      '```',
+      '~~~ts title="Basic example"',
+      'const answer: number = 42;',
+      '~~~',
+      '```tsx',
+      'const Component = () => <div />;',
+      '```',
+    ].join('\n')
+  );
+  assert.deepEqual(examples, [
+    { language: 'ts', source: 'const answer: number = 42;' },
+    { language: 'tsx', source: 'const Component = () => <div />;' },
+  ]);
+});
+
+test('shell documentation checks script, workspace-package, and file references without executing commands', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-doc-shell-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'packages', 'core'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'scripts'));
+  fs.writeFileSync(
+    path.join(root, 'package.json'),
+    JSON.stringify({ scripts: { test: 'node --test' } })
+  );
+  fs.writeFileSync(
+    path.join(root, 'packages', 'core', 'package.json'),
+    JSON.stringify({ name: '@valdevra/core' })
+  );
+  fs.writeFileSync(path.join(root, 'scripts', 'check.mjs'), '');
+  fs.writeFileSync(
+    path.join(root, 'README.md'),
+    [
+      '```bash',
+      'npm run test && npm run missing',
+      'npm install @valdevra/core @valdevra/missing',
+      'npx @valdevra/core create app',
+      'node scripts/check.mjs',
+      'node scripts/missing.mjs',
+      '```',
+    ].join('\n')
+  );
+
+  const result = checkShellExamples(root);
+  assert.equal(result.commandsChecked, 6);
+  assert.deepEqual(result.brokenCommands, [
+    'README.md:2: npm script "missing" does not exist',
+    'README.md:3: workspace package "@valdevra/missing" does not exist',
+    'README.md:6: script "scripts/missing.mjs" does not exist',
+  ]);
+});

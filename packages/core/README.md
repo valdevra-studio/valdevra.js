@@ -51,28 +51,28 @@ await app.stop();
 
 ## Modular Subpath Exports (Tree-Shakeable)
 
-Import the root `@valdevra/core` convenience barrel (`330.50 KB` minified) or pick granular subpaths (`19` subpaths) sharing a single unified reactive signal graph:
+Import the root `@valdevra/core` convenience barrel (`407.12 KB` minified) or pick granular subpaths (`19` subpaths) sharing a single unified reactive signal graph:
 
 | Subpath | Contents | Minified (Browser ESM) |
 | --- | --- | --- |
 | `@valdevra/core/di` | Symbol tokens, captive-dep guards, child containers, async & multi-binding DI | `9.84 KB` |
-| `@valdevra/core/telemetry` | W3C `traceparent` spans, p50/p95/p99 histograms, error boundary | `5.02 KB` |
-| `@valdevra/core/signals` | `signal`, `computed`, `effect`, `batch`, `reactive`, `watch`, `createAsyncResource` | `5.03 KB` |
-| `@valdevra/core/store` | Reactive store, `createQueryClient`, `createScopedStateManager`, `createTagCache` | `20.76 KB` |
-| `@valdevra/core/adapters` | Standard Schema v1 (sync & async), logger/cache/SQL/secret/HTTP adapters | `10.96 KB` |
-| `@valdevra/core/i18n` | `createI18n`, `Intl.PluralRules`, RTL detection, request locale negotiation | `7.43 KB` |
-| `@valdevra/core/styles` | `scopeCss`, `compileCssModule`, critical CSS, `buildAssetManifest` | `8.99 KB` |
+| `@valdevra/core/telemetry` | W3C `traceparent` spans, p50/p95/p99 histograms, error boundary | `12.57 KB` |
+| `@valdevra/core/signals` | `signal`, `computed`, `effect`, `batch`, `reactive`, `watch`, `createAsyncResource` | `15.60 KB` |
+| `@valdevra/core/store` | Reactive store, `createQueryClient`, `createScopedStateManager`, `createTagCache` | `22.15 KB` |
+| `@valdevra/core/adapters` | Standard Schema v1 (sync & async), logger/cache/SQL/secret/HTTP adapters | `12.82 KB` |
+| `@valdevra/core/i18n` | `createI18n`, `Intl.PluralRules`, RTL detection, request locale negotiation | `11.74 KB` |
+| `@valdevra/core/styles` | `scopeCss`, `compileCssModule`, critical CSS, `buildAssetManifest` | `17.93 KB` |
 | `@valdevra/core/governance` | Anchored HMAC-SHA256 `createAuditLog`, cyclic secret redaction, rate-limited capabilities | `15.46 KB` |
 | `@valdevra/core/validator` | Zero-dep `v.*` schema builder, `safeParseAsync`, `superRefine`, `discriminatedUnion`/`tuple`/`intersection`, `~standard` v1 | `22.97 KB` |
-| `@valdevra/core/seo` | `renderSeoHeadTags`, XSS-safe JSON-LD, sitemap/robots, WCAG A11y audit | `12.09 KB` |
-| `@valdevra/core/security` | CSP nonces, SSRF `createSafeFetch`, `resolveSafePath`, magic-byte upload & HTML sanitize | `12.42 KB` |
-| `@valdevra/core/view` | Zero-React `defineComponent`, keyed LIS `For`, `Slot`/`useId`/`Portal`/`memoComponent`, `mountView`, `hydrateView`, `hydrateIslands`, SSR streaming | `31.37 KB` |
-| `@valdevra/core/compiler` | `<vwf-template>` lowering, static hoist, `'use server'` strip, Source Map v3, DCE | `14.94 KB` |
-| `@valdevra/core/config` | `defineConfigSchema`, `createConfigStore`, `parseDotEnv`, `loadEnvHierarchy`, `pickClientEnv` | `15.75 KB` |
-| `@valdevra/core/form` | `createForm`, `parseFormData`/`fromFormData`, `fieldArray`, DOM `bindFormElement`, `submitPolicy`, `persistDraft` | `29.43 KB` |
-| `@valdevra/core/testing` | Unified `expect()`, `createSpy()`/`spyOn()`, `createFakeClock()`, snapshots, `renderTestView()` | `33.72 KB` |
-| `@valdevra/core/data` | `defineDataLoader`, `deferData` NDJSON, SafeWire `$vwf`, `createDataClient`, `defineAction`, CSRF actions | `39.06 KB` |
-| `@valdevra/core/router` | `defineTypedRoute`, `createRouter`, `bindBrowserRouter`, `createRouteRequestHandler`, `createRemoteRouteClient` | `47.24 KB` |
+| `@valdevra/core/seo` | `renderSeoHeadTags`, XSS-safe JSON-LD, sitemap/robots, WCAG A11y audit | `19.51 KB` |
+| `@valdevra/core/security` | CSP nonces, SSRF `createSafeFetch`, `resolveSafePath`, magic-byte upload & HTML sanitize | `28.59 KB` |
+| `@valdevra/core/view` | Zero-React `defineComponent`, keyed LIS `For`, `Slot`/`useId`/`Portal`/`memoComponent`, `mountView`, `hydrateView`, `hydrateIslands`, SSR streaming | `38.35 KB` |
+| `@valdevra/core/compiler` | `<vwf-template>` lowering, static hoist, `'use server'` strip, Source Map v3, DCE | `35.47 KB` |
+| `@valdevra/core/config` | `defineConfigSchema`, `createConfigStore`, `parseDotEnv`, `loadEnvHierarchy`, `pickClientEnv` | `15.76 KB` |
+| `@valdevra/core/form` | `createForm`, `parseFormData`/`fromFormData`, `fieldArray`, DOM `bindFormElement`, `submitPolicy`, `persistDraft` | `31.93 KB` |
+| `@valdevra/core/testing` | Unified `expect()`, `createSpy()`/`spyOn()`, `createFakeClock()`, snapshots, `renderTestView()` | `54.76 KB` |
+| `@valdevra/core/data` | `defineDataLoader`, `deferData` NDJSON, SafeWire `$vwf`, `createDataClient`, `defineAction`, CSRF actions | `41.66 KB` |
+| `@valdevra/core/router` | `defineTypedRoute`, `createRouter`, `bindBrowserRouter`, `createRouteRequestHandler`, `createRemoteRouteClient` | `48.63 KB` |
 | `@valdevra/core/runtime` | `createValdevraApp`, plugin SDK, parallel health checks, `defineConfig`, `defineEnv`, `createLogger` | `66.38 KB` |
 
 ## License

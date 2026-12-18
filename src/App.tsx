@@ -1,10 +1,22 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { TopBar, type AppSection } from './components/TopBar';
 import { OverviewView } from './components/OverviewView';
-import { StudioView } from './components/StudioView';
-import { ModulesView, type ModuleId } from './components/ModulesView';
-import { BenchmarksView } from './components/BenchmarksView';
-import { CliView } from './components/CliView';
+import type { ModuleId } from './components/ModulesView';
+
+const StudioView = lazy(() =>
+  import('./components/StudioView').then(({ StudioView: component }) => ({ default: component }))
+);
+const ModulesView = lazy(() =>
+  import('./components/ModulesView').then(({ ModulesView: component }) => ({ default: component }))
+);
+const BenchmarksView = lazy(() =>
+  import('./components/BenchmarksView').then(({ BenchmarksView: component }) => ({
+    default: component,
+  }))
+);
+const CliView = lazy(() =>
+  import('./components/CliView').then(({ CliView: component }) => ({ default: component }))
+);
 
 function resolveInitialSection(): AppSection {
   if (typeof window === 'undefined') return 'overview';
@@ -49,18 +61,35 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-blue-700 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg focus:outline-2 focus:outline-offset-2 focus:outline-blue-900"
+      >
+        Skip to main content
+      </a>
       <TopBar activeSection={activeSection} onNavigate={handleNavigate} />
 
-      <main className="flex-1">
-        {activeSection === 'overview' && (
-          <OverviewView onNavigate={handleNavigate} onOpenModule={handleOpenModule} />
-        )}
-        {activeSection === 'studio' && (
-          <StudioView isDark={isDark} onToggleTheme={() => setIsDark((d) => !d)} />
-        )}
-        {activeSection === 'modules' && <ModulesView initialModule={activeModule} />}
-        {activeSection === 'benchmarks' && <BenchmarksView />}
-        {activeSection === 'cli' && <CliView />}
+      <main id="main-content" tabIndex={-1} className="flex-1">
+        <Suspense
+          fallback={
+            <div
+              className="mx-auto max-w-7xl px-4 py-8 text-sm text-slate-600 dark:text-slate-400"
+              role="status"
+            >
+              Loading section...
+            </div>
+          }
+        >
+          {activeSection === 'overview' && (
+            <OverviewView onNavigate={handleNavigate} onOpenModule={handleOpenModule} />
+          )}
+          {activeSection === 'studio' && (
+            <StudioView isDark={isDark} onToggleTheme={() => setIsDark((d) => !d)} />
+          )}
+          {activeSection === 'modules' && <ModulesView initialModule={activeModule} />}
+          {activeSection === 'benchmarks' && <BenchmarksView />}
+          {activeSection === 'cli' && <CliView />}
+        </Suspense>
       </main>
 
       <footer className="mt-16 border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950">

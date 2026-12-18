@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
   auditAccessibilityHtml,
   auditSecurityConfig,
@@ -3940,8 +3940,40 @@ const LOCAL_I18N_MESSAGES = {
   },
 };
 
+const STYLES_I18N_SEO_TABS = [
+  { id: 'styles', label: 'Scoped CSS & Assets' },
+  { id: 'i18n', label: 'i18n & RTL Engine' },
+  { id: 'seo-a11y', label: 'SEO & A11y Diagnostics' },
+] as const;
+type StylesI18nSeoTab = (typeof STYLES_I18N_SEO_TABS)[number]['id'];
+
 export function StylesI18nSeoWorkbench() {
-  const [activeTab, setActiveTab] = useState<'styles' | 'i18n' | 'seo-a11y'>('styles');
+  const [activeTab, setActiveTab] = useState<StylesI18nSeoTab>('styles');
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (currentIndex + 1) % STYLES_I18N_SEO_TABS.length;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (currentIndex - 1 + STYLES_I18N_SEO_TABS.length) % STYLES_I18N_SEO_TABS.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = STYLES_I18N_SEO_TABS.length - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    tabRefs.current[nextIndex]?.focus();
+    setActiveTab(STYLES_I18N_SEO_TABS[nextIndex].id);
+  };
 
   // Tab 1: Scoped CSS & Assets state
   const [componentName, setComponentName] = useState('WorkspaceCard');
@@ -4446,20 +4478,26 @@ export function StylesI18nSeoWorkbench() {
           </span>
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="CSS, i18n, and SEO tabs">
-          {(
-            [
-              { id: 'styles', label: 'Scoped CSS & Assets' },
-              { id: 'i18n', label: 'i18n & RTL Engine' },
-              { id: 'seo-a11y', label: 'SEO & A11y Diagnostics' },
-            ] as const
-          ).map((t) => (
+        <div
+          className="mt-4 flex flex-wrap gap-2"
+          role="tablist"
+          aria-label="CSS, i18n, and SEO tabs"
+          aria-orientation="horizontal"
+        >
+          {STYLES_I18N_SEO_TABS.map((t, index) => (
             <button
+              ref={(element) => {
+                tabRefs.current[index] = element;
+              }}
               key={t.id}
               type="button"
+              id={`styles-i18n-seo-tab-${t.id}`}
               role="tab"
               aria-selected={activeTab === t.id}
+              aria-controls={`styles-i18n-seo-panel-${t.id}`}
+              tabIndex={activeTab === t.id ? 0 : -1}
               onClick={() => setActiveTab(t.id)}
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
               className={`whitespace-nowrap shrink-0 px-3.5 py-1.5 text-sm font-medium rounded-md border transition-colors ${
                 activeTab === t.id
                   ? 'bg-blue-700 border-blue-700 text-white dark:bg-blue-600 dark:border-blue-600'
@@ -4472,6 +4510,13 @@ export function StylesI18nSeoWorkbench() {
         </div>
       </div>
 
+      <div
+        id="styles-i18n-seo-panel-styles"
+        role="tabpanel"
+        aria-labelledby="styles-i18n-seo-tab-styles"
+        tabIndex={0}
+        hidden={activeTab !== 'styles'}
+      >
       {activeTab === 'styles' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
@@ -4673,6 +4718,15 @@ export function StylesI18nSeoWorkbench() {
         </div>
       )}
 
+      </div>
+
+      <div
+        id="styles-i18n-seo-panel-i18n"
+        role="tabpanel"
+        aria-labelledby="styles-i18n-seo-tab-i18n"
+        tabIndex={0}
+        hidden={activeTab !== 'i18n'}
+      >
       {activeTab === 'i18n' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
@@ -4895,6 +4949,15 @@ export function StylesI18nSeoWorkbench() {
         </div>
       )}
 
+      </div>
+
+      <div
+        id="styles-i18n-seo-panel-seo-a11y"
+        role="tabpanel"
+        aria-labelledby="styles-i18n-seo-tab-seo-a11y"
+        tabIndex={0}
+        hidden={activeTab !== 'seo-a11y'}
+      >
       {activeTab === 'seo-a11y' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
@@ -5099,6 +5162,7 @@ export function StylesI18nSeoWorkbench() {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
