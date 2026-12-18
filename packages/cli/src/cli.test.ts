@@ -4,7 +4,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createValdevraDevServer, runValdevraCli } from './index.ts';
+import {
+  analyzeValdevraProject,
+  checkValdevraUpgrade,
+  createValdevraDevServer,
+  formatValdevraProject,
+  initValdevraProject,
+  lookupValdevraDocs,
+  runValdevraCli,
+} from './index.ts';
 
 test('@valdevra/cli: version, doctor, create, generate resource & generate plugin to disk', async () => {
   const logs: string[] = [];
@@ -1105,6 +1113,510 @@ test('Phase 39 CLI build: tsconfig paths aliases, --define, --dual, shared chunk
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('CLI analyze, inspect deps, multi-file audit a11y/seo & doctor governance gates', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-analyze-'));
+  try {
+    // 1. Project with reachable/unreachable modules, cycle, undeclared external import & workspace package check
+    fs.mkdirSync(path.join(tmpRoot, 'src/sub'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'packages/demo-core'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'analyze-demo',
+          version: '1.0.0',
+          engines: { node: '>=20.19.0' },
+          dependencies: { 'declared-lib': '^1.0.0' },
+          devDependencies: { typescript: '^5.0.0' },
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'packages/demo-core/package.json'),
+      JSON.stringify({ name: '@demo/core', version: '1.0.0' }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/main.ts'),
+      `import { usedHelper } from './used';\nimport 'declared-lib';\nexport const start = () => usedHelper('ok');\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/used.ts'),
+      `export const usedHelper = (v: string) => v.toUpperCase();\nexport const unusedHelper = () => 123;\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/dead.ts'),
+      `import { cycleB } from './cycle-b';\nimport 'undeclared-pkg';\nexport const deadExport = () => cycleB();\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src/cycle-b.ts'),
+      `import { deadExport } from './dead';\nexport const cycleB = () => typeof deadExport;\n`,
+      'utf8'
+    );
+
+    // Direct API + CLI analyze --json (pass & fail over budget)
+    const directAnalyze = analyzeValdevraProject(tmpRoot, { budgetKb: 500, treeShake: true });
+    assert.equal(directAnalyze.passed, true);
+    assert.equal(directAnalyze.totalSourceModules, 4);
+    assert.equal(directAnalyze.reachableModules, 2);
+    assert.equal(directAnalyze.unreachableModules, 2);
+    assert.ok(directAnalyze.totalChunkGzipBytes > 0);
+    assert.ok(directAnalyze.circularChains.length >= 1);
+    assert.ok(directAnalyze.recommendations.some((r) => r.includes('unreachable')));
+    assert.ok(directAnalyze.recommendations.some((r) => r.includes('circular module')));
+
+    const analyzePassLogs: string[] = [];
+    const analyzePassCode = await runValdevraCli(
+      ['analyze', tmpRoot, '--budget-kb', '500', '--tree-shake', '--json'],
+      { cwd: tmpRoot, log: (l) => analyzePassLogs.push(l), error: () => {} }
+    );
+    assert.equal(analyzePassCode, 0);
+    const analyzeOut = JSON.parse(analyzePassLogs.join('\n')) as {
+      passed: boolean;
+      chunks: Array<{ gzipBytes: number; exceedsBudget: boolean }>;
+      topModules: Array<{ file: string; reachable: boolean }>;
+    };
+    assert.equal(analyzeOut.passed, true);
+    assert.ok(analyzeOut.chunks.every((c) => c.gzipBytes > 0 && !c.exceedsBudget));
+    assert.ok(analyzeOut.topModules.some((m) => m.file === 'src/main.ts' && m.reachable));
+
+    // Tiny budget forces non-zero exit
+    const analyzeFailCode = await runValdevraCli(['analyze', tmpRoot, '--budget-kb', '0.01', '--json'], {
+      cwd: tmpRoot,
+      log: () => {},
+      error: () => {},
+    });
+    assert.equal(analyzeFailCode, 1);
+
+    // 2. valdevra inspect deps --json
+    const depsLogs: string[] = [];
+    const depsCode = await runValdevraCli(['inspect', 'deps', tmpRoot, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => depsLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(depsCode, 0);
+    const depsOut = JSON.parse(depsLogs.join('\n')) as {
+      target: string;
+      deps: {
+        runtimeDependencies: string[];
+        undeclaredExternalImports: string[];
+        circularChains: string[][];
+        zeroExternalWorkspaceDeps: boolean;
+        workspacePackages: Array<{ name: string; hasWorkspaceProtocolLeak: boolean }>;
+      };
+    };
+    assert.equal(depsOut.target, 'deps');
+    assert.deepEqual(depsOut.deps.runtimeDependencies, ['declared-lib']);
+    assert.ok(depsOut.deps.undeclaredExternalImports.includes('undeclared-pkg'));
+    assert.ok(depsOut.deps.circularChains.length >= 1);
+    assert.equal(depsOut.deps.zeroExternalWorkspaceDeps, true);
+    assert.equal(depsOut.deps.workspacePackages[0]?.name, '@demo/core');
+
+    // Inject workspace:* protocol leak in sub-package
+    fs.writeFileSync(
+      path.join(tmpRoot, 'packages/demo-core/package.json'),
+      JSON.stringify({ name: '@demo/core', version: '1.0.0', dependencies: { '@demo/other': 'workspace:*' } }, null, 2),
+      'utf8'
+    );
+    const depsLeakLogs: string[] = [];
+    await runValdevraCli(['inspect', 'deps', tmpRoot, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => depsLeakLogs.push(l),
+      error: () => {},
+    });
+    const depsLeakOut = JSON.parse(depsLeakLogs.join('\n')) as {
+      deps: {
+        zeroExternalWorkspaceDeps: boolean;
+        externalWorkspaceRuntimeDepCount: number;
+        workspaceProtocolLeaks: string[];
+      };
+    };
+    assert.equal(depsLeakOut.deps.zeroExternalWorkspaceDeps, false);
+    assert.equal(depsLeakOut.deps.externalWorkspaceRuntimeDepCount, 1);
+    assert.ok(depsLeakOut.deps.workspaceProtocolLeaks.includes('@demo/core -> @demo/other:workspace:*'));
+
+    // 3. Multi-file audit a11y & audit seo must scan ALL HTML files, not just index.html
+    const multiHtmlDir = path.join(tmpRoot, 'multi-html');
+    fs.mkdirSync(path.join(multiHtmlDir, 'sub'), { recursive: true });
+    const validHtml =
+      '<html lang="en"><head><title>Primary Clean Page | Valdevra</title><meta name="description" content="Accessible and SEO-compliant primary page for multi-file CLI auditing checks." /><link rel="canonical" href="https://valdevra.dev/" /></head><body><main><h1>Home</h1><img src="/ok.png" alt="OK" /></main></body></html>';
+    fs.writeFileSync(path.join(multiHtmlDir, 'index.html'), validHtml, 'utf8');
+    fs.writeFileSync(
+      path.join(multiHtmlDir, 'sub/broken.html'),
+      '<html><head><title>Bad</title></head><body><img src="/missing-alt.png" /></body></html>',
+      'utf8'
+    );
+
+    const multiA11yLogs: string[] = [];
+    const multiA11yCode = await runValdevraCli(['audit', 'a11y', multiHtmlDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => multiA11yLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(multiA11yCode, 1);
+    const multiA11y = JSON.parse(multiA11yLogs.join('\n')) as {
+      filesScanned: number;
+      report: { passed: boolean; issues: Array<{ message: string; code: string }> };
+      files: Array<{ file: string; passed: boolean }>;
+    };
+    assert.equal(multiA11y.filesScanned, 2);
+    assert.equal(multiA11y.report.passed, false);
+    assert.ok(multiA11y.files.find((f) => f.file === 'index.html')?.passed);
+    assert.equal(multiA11y.files.find((f) => f.file === 'sub/broken.html')?.passed, false);
+    assert.ok(multiA11y.report.issues.some((i) => i.message.startsWith('sub/broken.html: ')));
+
+    const multiSeoLogs: string[] = [];
+    const multiSeoCode = await runValdevraCli(['audit', 'seo', multiHtmlDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => multiSeoLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(multiSeoCode, 1);
+    const multiSeo = JSON.parse(multiSeoLogs.join('\n')) as {
+      filesScanned: number;
+      report: { passed: boolean; issues: Array<{ message: string }> };
+    };
+    assert.equal(multiSeo.filesScanned, 2);
+    assert.equal(multiSeo.report.passed, false);
+    assert.ok(multiSeo.report.issues.some((i) => i.message.startsWith('sub/broken.html: ')));
+
+    // Fix secondary HTML -> both multi-file audits pass
+    fs.writeFileSync(path.join(multiHtmlDir, 'sub/broken.html'), validHtml, 'utf8');
+    assert.equal(
+      await runValdevraCli(['audit', 'a11y', multiHtmlDir, '--json'], { cwd: tmpRoot, log: () => {}, error: () => {} }),
+      0
+    );
+    assert.equal(
+      await runValdevraCli(['audit', 'seo', multiHtmlDir, '--json'], { cwd: tmpRoot, log: () => {}, error: () => {} }),
+      0
+    );
+
+    // 4. Doctor prints Package Governance summary
+    const docLogs: string[] = [];
+    const docCode = await runValdevraCli(['doctor'], {
+      cwd: process.cwd(),
+      log: (l) => docLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(docCode, 0);
+    assert.ok(docLogs.some((l) => l.includes('Package Governance: 11 workspace pkgs')));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & docs', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-cat27-'));
+  try {
+    // 1. valdevra init preserves existing package.json & user source files unless --force
+    const existingDir = path.join(tmpRoot, 'existing-repo');
+    fs.mkdirSync(path.join(existingDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(existingDir, 'package.json'),
+      JSON.stringify({ name: 'existing-api', version: '2.0.0', scripts: { custom: 'echo ok' } }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(existingDir, 'src/custom.ts'), 'export const keepMe = true;\n', 'utf8');
+
+    const initLogs: string[] = [];
+    const initCode = await runValdevraCli(
+      ['init', existingDir, '--target', 'node', '--port', '4500', '--json'],
+      { cwd: tmpRoot, log: (l) => initLogs.push(l), error: () => {} }
+    );
+    assert.equal(initCode, 0);
+    const initReport = JSON.parse(initLogs.join('\n')) as {
+      appName: string;
+      target: string;
+      port: number;
+      createdFiles: string[];
+      skippedFiles: string[];
+      packageJsonUpdated: boolean;
+    };
+    assert.equal(initReport.appName, 'existing-api');
+    assert.equal(initReport.target, 'node');
+    assert.equal(initReport.port, 4500);
+    assert.ok(initReport.createdFiles.includes('valdevra.config.ts'));
+    assert.ok(initReport.createdFiles.includes('.env.example'));
+    assert.ok(initReport.createdFiles.includes('src/modules/app.module.ts'));
+    assert.ok(initReport.createdFiles.includes('src/tests/app.module.test.ts'));
+    assert.ok(initReport.skippedFiles.includes('package.json'));
+    assert.equal(initReport.packageJsonUpdated, false);
+    assert.equal(fs.readFileSync(path.join(existingDir, 'src/custom.ts'), 'utf8'), 'export const keepMe = true;\n');
+
+    // Re-running init without --force skips all created files safely
+    const secondInit = initValdevraProject(existingDir);
+    assert.equal(secondInit.createdFiles.length, 0);
+    assert.ok(secondInit.skippedFiles.includes('valdevra.config.ts'));
+
+    // Re-running with --force updates starter config + injects @valdevra/core while preserving custom scripts
+    const forceLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['init', existingDir, '--target', 'edge', '--force', '--json'], {
+        cwd: tmpRoot,
+        log: (l) => forceLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const forceOut = JSON.parse(forceLogs.join('\n')) as {
+      overwrittenFiles: string[];
+      packageJsonUpdated: boolean;
+    };
+    assert.ok(forceOut.overwrittenFiles.includes('valdevra.config.ts'));
+    assert.ok(forceOut.overwrittenFiles.includes('package.json'));
+    assert.equal(forceOut.packageJsonUpdated, true);
+    const updatedPkg = JSON.parse(fs.readFileSync(path.join(existingDir, 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>;
+      dependencies: Record<string, string>;
+    };
+    assert.equal(updatedPkg.scripts.custom, 'echo ok');
+    assert.ok(updatedPkg.dependencies['@valdevra/core']);
+
+    // Init on brand-new directory creates package.json automatically
+    const freshInitDir = path.join(tmpRoot, 'fresh-init');
+    const freshReport = initValdevraProject(freshInitDir, { target: 'edge', port: 3100 });
+    assert.ok(freshReport.createdFiles.includes('package.json'));
+    assert.equal(freshReport.packageJsonUpdated, true);
+
+    // 2. valdevra generate module + inspect modules discovery
+    const modLogs: string[] = [];
+    const modErrs: string[] = [];
+    const genModCode = await runValdevraCli(
+      ['generate', 'module', 'telemetry-sync', '--deps', 'core-config', '--ver', '1.2.0', '--out', existingDir],
+      { cwd: tmpRoot, log: (l) => modLogs.push(l), error: (e) => modErrs.push(e) }
+    );
+    assert.equal(genModCode, 0);
+    assert.equal(modErrs.length, 0);
+    const modFile = path.join(existingDir, 'src/modules/telemetry-sync.module.ts');
+    const modTestFile = path.join(existingDir, 'src/tests/telemetry-sync.module.test.ts');
+    assert.ok(fs.existsSync(modFile));
+    assert.ok(fs.existsSync(modTestFile));
+    const modSrc = fs.readFileSync(modFile, 'utf8');
+    assert.ok(modSrc.includes("id: 'telemetry-sync'"));
+    assert.ok(modSrc.includes("version: '1.2.0'"));
+    assert.ok(modSrc.includes("dependencies: ['core-config']"));
+    assert.ok(modSrc.includes('TelemetrySyncServiceToken'));
+
+    const inspectModsLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['inspect', 'modules', existingDir, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => inspectModsLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const inspectedMods = JSON.parse(inspectModsLogs.join('\n')) as {
+      modules: Array<{ id: string }>;
+    };
+    assert.ok(inspectedMods.modules.some((m) => m.id === 'telemetry-sync'));
+    assert.ok(inspectedMods.modules.some((m) => m.id === 'app'));
+
+    // Missing module name returns exit code 1
+    assert.equal(
+      await runValdevraCli(['generate', 'module'], { cwd: tmpRoot, log: () => {}, error: () => {} }),
+      1
+    );
+
+    // 3. valdevra format / fmt (--check fails cleanly, --write reformats cleanly)
+    const fmtDir = path.join(tmpRoot, 'format-check');
+    fs.mkdirSync(path.join(fmtDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(fmtDir, 'src/app.ts'), 'export const x = 1;   \r\n\r\n', 'utf8');
+    fs.writeFileSync(path.join(fmtDir, 'src/card.css'), '.card { color: red; }   ', 'utf8');
+    fs.writeFileSync(path.join(fmtDir, 'settings.json'), '{"b":2,"a":1}', 'utf8');
+
+    const fmtCheckLogs: string[] = [];
+    const fmtCheckCode = await runValdevraCli(['format', '--check', fmtDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => fmtCheckLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(fmtCheckCode, 1);
+    const fmtCheckOut = JSON.parse(fmtCheckLogs.join('\n')) as {
+      mode: string;
+      passed: boolean;
+      filesChecked: number;
+      filesChanged: number;
+      filesWritten: number;
+      files: Array<{ file: string; changed: boolean; reasons: string[] }>;
+    };
+    assert.equal(fmtCheckOut.mode, 'check');
+    assert.equal(fmtCheckOut.passed, false);
+    assert.equal(fmtCheckOut.filesChecked, 3);
+    assert.equal(fmtCheckOut.filesChanged, 3);
+    assert.equal(fmtCheckOut.filesWritten, 0);
+    assert.ok(fmtCheckOut.files.find((f) => f.file === 'src/app.ts')?.reasons.includes('crlf'));
+    assert.ok(fmtCheckOut.files.find((f) => f.file === 'src/card.css')?.reasons.includes('missing-eof-newline'));
+    assert.ok(fmtCheckOut.files.find((f) => f.file === 'settings.json')?.reasons.includes('json-indent'));
+
+    const fmtWriteLogs: string[] = [];
+    const fmtWriteCode = await runValdevraCli(['fmt', '--write', fmtDir, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => fmtWriteLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(fmtWriteCode, 0);
+    const fmtWriteOut = JSON.parse(fmtWriteLogs.join('\n')) as {
+      mode: string;
+      passed: boolean;
+      filesWritten: number;
+    };
+    assert.equal(fmtWriteOut.mode, 'write');
+    assert.equal(fmtWriteOut.passed, true);
+    assert.equal(fmtWriteOut.filesWritten, 3);
+    assert.equal(fs.readFileSync(path.join(fmtDir, 'src/app.ts'), 'utf8'), 'export const x = 1;\n');
+    assert.equal(fs.readFileSync(path.join(fmtDir, 'src/card.css'), 'utf8'), '.card { color: red; }\n');
+    assert.equal(fs.readFileSync(path.join(fmtDir, 'settings.json'), 'utf8'), '{\n  "b": 2,\n  "a": 1\n}\n');
+
+    const fmtAfterReport = formatValdevraProject(fmtDir);
+    assert.equal(fmtAfterReport.passed, true);
+    assert.equal(fmtAfterReport.filesChanged, 0);
+
+    // 4. valdevra upgrade (--dry-run preserves manifests, --write updates @valdevra/* & workspace:*)
+    const upgDir = path.join(tmpRoot, 'upgrade-demo');
+    fs.mkdirSync(path.join(upgDir, 'packages/sub'), { recursive: true });
+    fs.writeFileSync(
+      path.join(upgDir, 'package.json'),
+      JSON.stringify({ name: 'upg-demo', dependencies: { '@valdevra/core': '^0.9.0' } }, null, 2) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(upgDir, 'packages/sub/package.json'),
+      JSON.stringify({ name: '@upg/sub', dependencies: { '@valdevra/types': 'workspace:*' } }, null, 2) + '\n',
+      'utf8'
+    );
+
+    const upgDryLogs: string[] = [];
+    const upgDryCode = await runValdevraCli(['upgrade', upgDir, '--dry-run', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => upgDryLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(upgDryCode, 0);
+    const upgDryOut = JSON.parse(upgDryLogs.join('\n')) as {
+      mode: string;
+      upToDate: boolean;
+      updatedFiles: string[];
+      findings: Array<{ code: string }>;
+    };
+    assert.equal(upgDryOut.mode, 'dry-run');
+    assert.equal(upgDryOut.upToDate, false);
+    assert.equal(upgDryOut.updatedFiles.length, 0);
+    assert.ok(upgDryOut.findings.some((f) => f.code === 'VWF_UPGRADE_PACKAGE_VERSION'));
+    assert.ok(upgDryOut.findings.some((f) => f.code === 'VWF_UPGRADE_WORKSPACE_PROTOCOL'));
+    assert.ok(upgDryOut.findings.some((f) => f.code === 'VWF_UPGRADE_ENGINES_NODE'));
+    assert.ok(upgDryOut.findings.some((f) => f.code === 'VWF_UPGRADE_MISSING_CONFIG'));
+
+    const upgWrite = checkValdevraUpgrade(upgDir, { write: true });
+    assert.equal(upgWrite.mode, 'write');
+    assert.equal(upgWrite.upToDate, true);
+    assert.ok(upgWrite.updatedFiles.includes('package.json'));
+    assert.ok(upgWrite.updatedFiles.includes('packages/sub/package.json'));
+    const upgRootPkg = JSON.parse(fs.readFileSync(path.join(upgDir, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    const upgSubPkg = JSON.parse(fs.readFileSync(path.join(upgDir, 'packages/sub/package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    assert.equal(upgRootPkg.dependencies['@valdevra/core'], '^1.1.0');
+    assert.equal(upgSubPkg.dependencies['@valdevra/types'], '^1.1.0');
+
+    // 5. valdevra docs (--list, topic lookup, --search & unknown topic exit code)
+    const docsListLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['docs', '--list', '--dir', process.cwd(), '--json'], {
+        cwd: tmpRoot,
+        log: (l) => docsListLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const docsListOut = JSON.parse(docsListLogs.join('\n')) as {
+      topics: Array<{ id: string }>;
+      matchedFiles: string[];
+    };
+    assert.ok(docsListOut.topics.length >= 17);
+    assert.ok(docsListOut.topics.some((t) => t.id === 'cli'));
+    assert.ok(docsListOut.topics.some((t) => t.id === 'router'));
+
+    const docsTopicReport = lookupValdevraDocs(process.cwd(), { topic: 'router' });
+    assert.equal(docsTopicReport.selectedTopic?.id, 'router');
+    assert.equal(docsTopicReport.selectedTopic?.packageName, '@valdevra/core/router');
+    assert.ok(docsTopicReport.selectedTopic?.keyExports.includes('createRouter'));
+
+    const docsSearchLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['docs', '--search', 'security', '--dir', process.cwd(), '--json'], {
+        cwd: tmpRoot,
+        log: (l) => docsSearchLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const docsSearchOut = JSON.parse(docsSearchLogs.join('\n')) as {
+      topics: Array<{ id: string }>;
+      matchedFiles: string[];
+    };
+    assert.ok(docsSearchOut.topics.some((t) => t.id === 'security'));
+    assert.ok(docsSearchOut.matchedFiles.includes('SECURITY.md'));
+
+    assert.equal(
+      await runValdevraCli(['docs', 'nonexistent-topic-xyz'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: () => {},
+      }),
+      1
+    );
+
+    // 6. valdevra audit seo extracts og:image and attribute-order variations cleanly (100/100)
+    const seo100Dir = path.join(tmpRoot, 'seo-perfect');
+    fs.mkdirSync(seo100Dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(seo100Dir, 'index.html'),
+      [
+        '<!doctype html>',
+        '<html lang="en">',
+        '  <head>',
+        '    <title>Valdevra SEO Verified App — Production Ready</title>',
+        '    <meta content="Zero-config TypeScript web framework with fine-grained signals, declarative routing, validation, and built-in SEO checks." name="description" />',
+        '    <link href="https://example.com/" rel="canonical" />',
+        '    <meta content="/assets/og.jpg" property="og:image" />',
+        '  </head>',
+        '  <body><main><h1>Valdevra SEO Verified App</h1></main></body>',
+        '</html>',
+      ].join('\n'),
+      'utf8'
+    );
+    const seo100Logs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['audit', 'seo', seo100Dir, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => seo100Logs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const seo100Out = JSON.parse(seo100Logs.join('\n')) as {
+      report: { passed: boolean; score: number; errorCount: number; warningCount: number };
+    };
+    assert.equal(seo100Out.report.passed, true);
+    assert.equal(seo100Out.report.score, 100);
+    assert.equal(seo100Out.report.errorCount, 0);
+    assert.equal(seo100Out.report.warningCount, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

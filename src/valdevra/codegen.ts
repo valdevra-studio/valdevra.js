@@ -1537,3 +1537,85 @@ test('${pascal} i18n translates, pluralizes, detects RTL, and validates catalog 
   ];
 }
 
+export interface ModuleScaffoldSpec {
+  moduleName: string;
+  version?: string;
+  dependencies?: readonly string[];
+  coreImportPath?: string;
+}
+
+export function generateModuleScaffold(spec: ModuleScaffoldSpec): GeneratedScaffoldFile[] {
+  const slug = toKebabCase(spec.moduleName);
+  const camel = toCamelCase(slug.replace(/-/g, '_'));
+  const pascal = toPascalCase(slug.replace(/-/g, '_'));
+  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const version = (spec.version ?? '1.0.0').replace(/'/g, '');
+  const dependencies = (spec.dependencies ?? [])
+    .map((d) => d.trim())
+    .filter(Boolean);
+  const depsArrayLiteral = dependencies.map((d) => `'${d.replace(/'/g, '')}'`).join(', ');
+
+  const moduleFile = `import { createToken, defineModule } from '${coreImport}';
+
+export interface ${pascal}Service {
+  readonly moduleId: string;
+  readonly startedAt: string;
+  status(): { moduleId: string; healthy: boolean; startedAt: string };
+}
+
+export const ${pascal}ServiceToken = createToken<${pascal}Service>('${slug}:service');
+
+export const ${camel}Module = defineModule({
+  id: '${slug}',
+  version: '${version}',
+  sdkVersion: '^1.0.0',${
+    dependencies.length > 0 ? `\n  dependencies: [${depsArrayLiteral}],` : ''
+  }
+  provides: [${pascal}ServiceToken],
+  onInit(ctx) {
+    const startedAt = new Date().toISOString();
+    ctx.container.registerValue(${pascal}ServiceToken, {
+      moduleId: '${slug}',
+      startedAt,
+      status: () => ({ moduleId: '${slug}', healthy: true, startedAt }),
+    });
+    ctx.registerCapability('module:${slug}', { version: '${version}', provider: '${slug}' });
+  },
+  onReady(ctx) {
+    ctx.logger.info('Module ready', { moduleId: '${slug}', version: '${version}' });
+  },
+  onDestroy(ctx) {
+    ctx.logger.info('Module stopped', { moduleId: '${slug}' });
+  },
+});
+`;
+
+  const testFile = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createValdevraApp${dependencies.length > 0 ? ', defineModule' : ''} } from '${coreImport}';
+import { ${camel}Module, ${pascal}ServiceToken } from '../modules/${slug}.module.ts';
+
+test('${pascal} module registers capability, service token & lifecycle', async () => {
+  const app = createValdevraApp({ config: { appName: '${slug}-test' } });${
+    dependencies.length > 0
+      ? `\n  for (const depId of [${depsArrayLiteral}]) {\n    app.registerModule(defineModule({ id: depId, version: '1.0.0' }));\n  }`
+      : ''
+  }
+  app.registerModule(${camel}Module);
+
+  const diag = await app.start();
+  assert.equal(diag.phase, 'ready');
+  assert.equal(app.hasCapability('module:${slug}'), true);
+
+  const service = app.container.resolve(${pascal}ServiceToken);
+  assert.equal(service.status().healthy, true);
+
+  await app.stop();
+});
+`;
+
+  return [
+    { path: `src/modules/${slug}.module.ts`, title: 'VWF Module Definition', content: moduleFile },
+    { path: `src/tests/${slug}.module.test.ts`, title: 'Module Lifecycle Test', content: testFile },
+  ];
+}

@@ -967,7 +967,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   aria-controls="module-active-panel"
                   onKeyDown={(e) => handleModuleKeyDown(e, index)}
                   onClick={() => setActiveModule(mod.id)}
-                  className={`rounded-lg border px-4 py-3 text-left transition-colors whitespace-nowrap lg:whitespace-normal shrink-0 ${
+                  className={`rounded-lg border px-4 py-3 text-left transition-colors whitespace-nowrap lg:whitespace-normal shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                     active
                       ? 'border-blue-700 bg-blue-50/70 text-blue-900 dark:border-blue-500 dark:bg-blue-950/40 dark:text-blue-100'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -1010,14 +1010,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     <button
                       type="button"
                       onClick={() => sigA.set((n) => Math.max(1, n - 1))}
-                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                     >
                       -1
                     </button>
                     <button
                       type="button"
                       onClick={() => sigA.set((n) => n + 1)}
-                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                     >
                       +1
                     </button>
@@ -1033,14 +1033,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     <button
                       type="button"
                       onClick={() => sigB.set((n) => Math.max(1, n - 1))}
-                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                     >
                       -1
                     </button>
                     <button
                       type="button"
                       onClick={() => sigB.set((n) => n + 1)}
-                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                      className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                     >
                       +1
                     </button>
@@ -1067,7 +1067,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   });
                   setBatchesCount((c) => c + 1);
                 }}
-                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
               >
                 Run batch(units + 2, workers + 1)
               </button>
@@ -1091,7 +1091,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="checkbox"
                     checked={isAuthed}
                     onChange={(e) => setIsAuthed(e.target.checked)}
-                    className="h-4 w-4 accent-blue-700"
+                    className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
                   />
                   <span>Authenticated Session</span>
                 </label>
@@ -1112,11 +1112,11 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   type="text"
                   value={routeInput}
                   onChange={(e) => setRouteInput(e.target.value)}
-                  className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="min-w-[220px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus-visible:outline-blue-400"
                 />
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                 >
                   Navigate
                 </button>
@@ -1127,7 +1127,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     if (prev) setRouterState(prev);
                   }}
                   disabled={!demoRouter.canGoBack()}
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-40 dark:border-slate-700"
+                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                 >
                   Back
                 </button>
@@ -1140,7 +1140,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       key={samplePath}
                       type="button"
                       onClick={() => void navigateTo(samplePath)}
-                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:focus-visible:outline-blue-400"
                     >
                       {samplePath}
                     </button>
@@ -1181,7 +1181,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => runValidation(DEFAULT_VALID_JSON)}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Load Valid
                   </button>
@@ -1196,7 +1196,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                         )
                       )
                     }
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Load Invalid
                   </button>
@@ -1214,7 +1214,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     value={validatorInput}
                     onChange={(e) => runValidation(e.target.value)}
                     spellCheck={false}
-                    className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-700"
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                   />
                 </div>
 
@@ -1268,7 +1268,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     <button
                       type="button"
                       onClick={() => demoStore.actions.increment()}
-                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                     >
                       Increment
                     </button>
@@ -1279,7 +1279,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                           storeSnap.label === 'edge-worker' ? 'node-cluster' : 'edge-worker'
                         )
                       }
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                     >
                       Toggle Target
                     </button>
@@ -1287,7 +1287,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="button"
                       onClick={() => demoStore.undo()}
                       disabled={!demoStore.canUndo()}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                     >
                       Undo
                     </button>
@@ -1295,7 +1295,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="button"
                       onClick={() => demoStore.redo()}
                       disabled={!demoStore.canRedo()}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 dark:border-slate-700"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                     >
                       Redo
                     </button>
@@ -1315,7 +1315,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     <button
                       type="button"
                       onClick={() => void handleFetchQuery(false)}
-                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-slate-100 dark:text-slate-900"
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-slate-100 dark:text-slate-900 dark:focus-visible:outline-blue-400"
                     >
                       Fetch (Use Cache)
                     </button>
@@ -1325,7 +1325,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                         queryClient.invalidate('edge:cluster');
                         void handleFetchQuery(false);
                       }}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                     >
                       Invalidate &amp; Refetch
                     </button>
@@ -1361,7 +1361,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="text"
                     value={mwToken}
                     onChange={(e) => setMwToken(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                 </div>
                 <div>
@@ -1373,7 +1373,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="text"
                     value={mwBody}
                     onChange={(e) => setMwBody(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                 </div>
               </div>
@@ -1381,7 +1381,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
               <button
                 type="button"
                 onClick={() => void runMiddlewareRequest()}
-                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
               >
                 Dispatch POST /api/deploy
               </button>
@@ -1445,7 +1445,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       setSsrPath(btn.path);
                       void fetchSsrRender(btn.path, ssrParamId);
                     }}
-                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
+                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                       ssrPath === btn.path
                         ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
                         : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -1504,13 +1504,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     value={newProjName}
                     onChange={(e) => setNewProjName(e.target.value)}
                     placeholder="billing-worker"
-                    className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                   <select
                     aria-label="Deployment target"
                     value={newProjTarget}
                     onChange={(e) => setNewProjTarget(e.target.value as 'edge' | 'node' | 'static')}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   >
                     <option value="edge">edge</option>
                     <option value="node">node</option>
@@ -1519,7 +1519,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="submit"
                     disabled={ssrLoading}
-                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                   >
                     Register on Server
                   </button>
@@ -1580,7 +1580,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       setWsRoom(roomName);
                       wsClientRef.current?.switchRoom(roomName);
                     }}
-                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium ${
+                    className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                       wsRoom === roomName
                         ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
                         : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300'
@@ -1604,7 +1604,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="text"
                     value={wsEventName}
                     onChange={(e) => setWsEventName(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                 </div>
                 <div className="sm:col-span-5">
@@ -1616,13 +1616,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="text"
                     value={wsEventPayload}
                     onChange={(e) => setWsEventPayload(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                 </div>
                 <div className="flex items-end sm:col-span-3">
                   <button
                     type="submit"
-                    className="w-full rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                    className="w-full rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                   >
                     Publish Event
                   </button>
@@ -1700,21 +1700,21 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => runDiSimulation('normal')}
-                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600"
+                    className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                   >
                     Resolve Scopes
                   </button>
                   <button
                     type="button"
                     onClick={() => runDiSimulation('cycle')}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Test Cycle Guard
                   </button>
                   <button
                     type="button"
                     onClick={() => runDiSimulation('captive')}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Test Captive Guard
                   </button>
@@ -1791,7 +1791,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => setOpenApiTab('spec')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                       openApiTab === 'spec'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                         : 'text-slate-600 dark:text-slate-400'
@@ -1802,7 +1802,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => setOpenApiTab('sdk')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                       openApiTab === 'sdk'
                         ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                         : 'text-slate-600 dark:text-slate-400'
@@ -1839,7 +1839,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => void handleRunTests()}
-                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600"
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                   >
                     Run Framework Self-Tests
                   </button>
@@ -1895,7 +1895,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="checkbox"
                       checked={bundleIncludeRealtime}
                       onChange={(e) => setBundleIncludeRealtime(e.target.checked)}
-                      className="accent-blue-700"
+                      className="accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
                     />
                     <span>Import Realtime Client</span>
                   </label>
@@ -1904,7 +1904,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="checkbox"
                       checked={bundleIncludeOpenApi}
                       onChange={(e) => setBundleIncludeOpenApi(e.target.checked)}
-                      className="accent-blue-700"
+                      className="accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
                     />
                     <span>Import OpenAPI Generator</span>
                   </label>
@@ -1913,7 +1913,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="checkbox"
                       checked={bundleIncludeUnused}
                       onChange={(e) => setBundleIncludeUnused(e.target.checked)}
-                      className="accent-blue-700"
+                      className="accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
                     />
                     <span>Include Dead Legacy Adapter</span>
                   </label>
@@ -1969,7 +1969,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     id="cfg-target"
                     value={cfgTarget}
                     onChange={(e) => setCfgTarget(e.target.value as 'edge' | 'node' | 'static')}
-                    className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   >
                     <option value="edge">edge</option>
                     <option value="node">node</option>
@@ -1986,7 +1986,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="number"
                     value={cfgPort}
                     onChange={(e) => setCfgPort(Number(e.target.value) || 3000)}
-                    className="mt-1 w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+                    className="mt-1 w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                 </div>
               </div>
@@ -2021,7 +2021,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="checkbox"
                       checked={edgeUseIfNoneMatch}
                       onChange={(e) => setEdgeUseIfNoneMatch(e.target.checked)}
-                      className="accent-blue-700"
+                      className="accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
                     />
                     <span>Send If-None-Match (304 test)</span>
                   </label>
@@ -2036,7 +2036,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                         setEdgePath(p);
                         void dispatchEdgeFetch(p);
                       }}
-                      className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium whitespace-nowrap shrink-0 ${
+                      className={`rounded-lg border px-3 py-1.5 font-mono text-xs font-medium whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                         edgePath === p
                           ? 'border-blue-700 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
                           : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300'
@@ -2048,7 +2048,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => void dispatchEdgeFetch(edgePath)}
-                    className="ml-auto rounded-lg bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 dark:bg-blue-600"
+                    className="ml-auto rounded-lg bg-blue-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                   >
                     Dispatch Edge Request
                   </button>
@@ -2092,13 +2092,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       type="text"
                       value={sessionSub}
                       onChange={(e) => setSessionSub(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                     />
                   </div>
                   <button
                     type="button"
                     onClick={() => void handleIssueSessionCookie()}
-                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900"
+                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-slate-100 dark:text-slate-900 dark:focus-visible:outline-blue-400"
                   >
                     Issue Signed Cookie
                   </button>
@@ -2106,7 +2106,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="button"
                     onClick={() => void handleVerifySessionCookie(false)}
                     disabled={!signedCookieHeader}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                   >
                     Verify Session
                   </button>
@@ -2114,7 +2114,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     type="button"
                     onClick={() => void handleVerifySessionCookie(true)}
                     disabled={!signedCookieHeader}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700"
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium disabled:opacity-40 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:focus-visible:outline-blue-400"
                   >
                     Tamper &amp; Verify
                   </button>
@@ -2163,7 +2163,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                           e.target.value as 'email:send' | 'webhook:flaky' | 'sync:broken'
                         )
                       }
-                      className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                     >
                       <option value="email:send">email:send (succeeds 1st attempt)</option>
                       <option value="webhook:flaky">webhook:flaky (fails once, retries &amp; recovers)</option>
@@ -2173,7 +2173,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     type="button"
                     onClick={() => void handleEnqueueAndDrain()}
-                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 dark:bg-blue-600"
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                   >
                     Enqueue &amp; Drain Queue
                   </button>
@@ -2235,7 +2235,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                               jobQueue.retryDeadLetter(dl.id);
                               void jobQueue.drain().then(refreshJobState);
                             }}
-                            className="rounded border border-amber-400 px-2 py-0.5 text-xs font-medium hover:bg-amber-100 whitespace-nowrap shrink-0 dark:border-amber-700 dark:hover:bg-amber-900/50"
+                            className="rounded border border-amber-400 px-2 py-0.5 text-xs font-medium hover:bg-amber-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-amber-700 dark:hover:bg-amber-900/50 dark:focus-visible:outline-blue-400"
                           >
                             Requeue
                           </button>
@@ -2262,13 +2262,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                         type="text"
                         value={cronSimTime}
                         onChange={(e) => setCronSimTime(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => void handleStepCron()}
-                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 dark:bg-slate-100 dark:text-slate-900"
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-slate-100 dark:text-slate-900 dark:focus-visible:outline-blue-400"
                     >
                       Step Cron Tick
                     </button>
@@ -2323,7 +2323,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   type="button"
                   onClick={() => void runFullStackAudit()}
                   disabled={auditRunning}
-                  className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 dark:bg-blue-600"
+                  className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:focus-visible:outline-blue-400"
                 >
                   {auditRunning ? 'Running Full Audit...' : 'Run Full-Stack Pro Audit'}
                 </button>

@@ -414,7 +414,7 @@ export function AiAgentInspectorPanel() {
               type="button"
               aria-pressed={mode === 'local'}
               onClick={() => handleSelectMode('local')}
-              className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                 mode === 'local'
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -426,7 +426,7 @@ export function AiAgentInspectorPanel() {
               type="button"
               aria-pressed={mode === 'server'}
               onClick={() => handleSelectMode('server')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                 mode === 'server'
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -439,7 +439,7 @@ export function AiAgentInspectorPanel() {
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Reset Session</span>
@@ -454,7 +454,7 @@ export function AiAgentInspectorPanel() {
                 type="button"
                 aria-pressed={scenarioId === sc.id}
                 onClick={() => handleSelectScenario(sc.id)}
-                className={`rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors truncate ${
+                className={`rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                   scenarioId === sc.id
                     ? 'bg-slate-900 text-white dark:bg-blue-600 dark:text-white'
                     : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -500,7 +500,7 @@ export function AiAgentInspectorPanel() {
           type="button"
           onClick={() => void handleExecute()}
           disabled={agentRun.status === 'running'}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
         >
           <Play className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{agentRun.status === 'running' ? 'Running Turn...' : 'Run Agent Turn'}</span>

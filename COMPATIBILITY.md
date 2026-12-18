@@ -17,7 +17,7 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 | **Edge Web Fetch Standard** | `TESTED` | `Request -> Response` Web Standard API (`createFetchHandler`, MCP Fetch handler, A2A Fetch handler) |
 | **Node.js 20 LTS (`^20.19.0`)** | `TESTED` | Exact minimum `v20.19.0` and `v20.20.2`: complete `release:dry-run` |
 | **Node.js 22 LTS (`>=22.12.0`)** | `TESTED` | Exact minimum `v22.12.0`: complete `release:dry-run`; `v22.24.0`: full local CI command sequence |
-| **pnpm / npm / Yarn Workspaces** | `SUPPORTED` | `package.json` `"workspaces": ["packages/*"]`, `pnpm-workspace.yaml`, universal semver peer ranges (`^1.1.0`, no `workspace:*`) |
+| **pnpm / npm / Yarn Workspaces** | `SUPPORTED` | `package.json` `"workspaces": ["packages/*"]`, universal semver peer ranges (`^1.1.0`, no `workspace:*`) |
 
 **Generated Node starter requirement:** CLI-generated Node projects declare `engines.node: >=22.18.0` because their `server.ts` and TypeScript test entry run directly with Node's native TypeScript stripping. This starter-specific minimum is higher than the framework repository's own build/test minimum. Scaffold, generated tests, and `/api/health` startup smoke passed locally on Node.js `v26.15.0`; the exact `22.18.0` starter floor has not been tested here.
 
@@ -35,7 +35,7 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 | `@valdevra/ai-evals` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | W3C spans, PII/injection guardrails, replay & evals (`./observability`, `./guardrails`, `./replay`, `./eval`) |
 | `@valdevra/react` | None (`0`) | `@valdevra/core`, `react` (`^18 \|\| ^19`), `react-dom` (`^18 \|\| ^19`) | Browser-safe hooks (`useSignal`, `useAiAgentRun`, `AiExecutionInspector`); SSR isolated in `./server` |
 | `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL pools, R/W replicas, multi-DB registry, Unit-of-Work, transactional rollback, auth/OAuth2/OIDC, jobs, workflows, unified object storage & local disk/S3/GCS adapters, streaming SSR, SSG/ISR, OpenAPI & codegen |
-| `@valdevra/cli` | None (`0`) | `@valdevra/core`, `@valdevra/server` | Zero-dependency Node CLI (`create`, `dev`, `build`, `preview`, `cache`, `bench`, `lint`, `generate`, `migrate`, `doctor`, `audit`) |
+| `@valdevra/cli` | None (`0`) | `@valdevra/core`, `@valdevra/server` | Zero-dependency Node CLI (`create`, `dev`, `build`, `analyze`, `preview`, `cache`, `bench`, `lint`, `inspect`, `generate`, `migrate`, `doctor`, `audit`) |
 
 ## 3. Ecosystem Adapter Contracts (`src/valdevra/adapters.ts`)
 

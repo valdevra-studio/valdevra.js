@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import zlib from 'node:zlib';
+
+const NODE_BUILTIN_SET = new Set(builtinModules.map((m) => m.replace(/^node:/, '')));
+import { analyzeBundle, type BundleReport } from './analyzer.ts';
 import { runUniversalCoreAudit } from './audit.ts';
 import { captureBenchmarkSnapshot } from './benchmarks.ts';
 import {
@@ -17,6 +22,7 @@ import {
   generateI18nScaffold,
   generateMcpServerScaffold,
   generateMiddlewareScaffold,
+  generateModuleScaffold,
   generatePluginScaffold,
   generateResourceScaffold,
   generateRouteScaffold,
@@ -50,7 +56,7 @@ import {
 import { compileFileRoutes } from './router.ts';
 import { VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
 import { auditSecurityConfig, resolveSafePath, type SecurityAuditIssue } from './security.ts';
-import { auditAccessibilityHtml, auditSeoMetadata } from './seoA11y.ts';
+import { auditAccessibilityHtml, auditSeoMetadata, extractSeoMetadataFromHtml } from './seoA11y.ts';
 import { buildAssetManifest, inferAssetMimeType, scopeCss, type AssetInputEntry } from './styles.ts';
 
 export interface ValdevraCliIO {
@@ -72,6 +78,14 @@ Commands:
     --out <dir>
     --force
 
+  init [dir]                  Initialize Valdevra config, .env.example & module starter in an existing project
+    --name <appName>
+    --target <edge|node|static>
+    --routing <file-based|declarative>
+    --port <number>
+    --force
+    --json
+
   generate resource <name>    Generate typed schema, repository, REST routes & Node test
     --fields <name:type,...>  Example: title:string,replicas:number,active:boolean
     --auth                    Require Bearer auth on generated endpoints
@@ -84,6 +98,10 @@ Commands:
     --isr                     Generate defineStaticRoute() ISR route & test
     --revalidate <seconds>    ISR freshness window in seconds (default: 60)
     --group <name>            Optional route group folder (e.g. marketing)
+  generate module <name>      Generate defineModule() DI service token, lifecycle & test
+    --deps <a,b>              Comma-separated module IDs this module depends on
+    --ver <semver>            Module version (default: 1.0.0)
+    --out <dir>
   generate component <name>   Generate React island component & render test
   generate api <name>         Generate typed REST endpoint & test
   generate schema <name>      Generate strict v.object schema & test
@@ -133,8 +151,19 @@ Commands:
 
   test [dir]                  Execute native node --test suite in project directory
   typecheck [dir]             Execute strict TypeScript check (tsc --noEmit) in project directory
+  format [dir|files...]       Check or apply canonical formatting (.ts/.tsx/.js/.json/.css); alias: fmt
+    --check                   Verify formatting without writing (default; exits 1 if changes needed)
+    --write                   Rewrite files in place with canonical formatting
+    --json                    Output machine-readable formatting report
   lint [dir]                  Run Valdevra static architecture, security & cycle linter (--typecheck, --json)
   bench                       Run 10-suite runtime performance & memory benchmark (--json)
+  analyze [dir]               Analyze bundle chunks, gzip footprint, DCE & asset budgets
+    --target <client|server|edge>
+    --entry <file>
+    --budget-kb <number>      Max chunk/asset KB budget (default: 500)
+    --tree-shake              Force intra-chunk dead export pruning
+    --no-shared-chunks        Disable common shared-chunk extraction
+    --json                    Output machine-readable JSON bundle report
   build [dir]                 Compile Valdevra chunks/manifest + Vite/TypeScript build
     --target <client|server|edge>
     --minify
@@ -147,8 +176,8 @@ Commands:
     --compile-only            Emit .valdevra/dist manifest & chunks without external bundler
     --out <dir>
     --json
-  inspect [kind] [dir]        Inspect routes, modules, plugins, capabilities, ai & config
-    kind: routes | modules | plugins | capabilities | ai | config | all (default: all)
+  inspect [kind] [dir]        Inspect routes, modules, plugins, capabilities, ai, env, deps & config
+    kind: routes | modules | plugins | capabilities | ai | config | env | deps | all (default: all)
     --json                    Output machine-readable JSON inspection snapshot
   deploy <platform> [dir]     Compile production edge/cloud deployment manifests
     platform: cloudflare-workers | vercel-edge | deno-deploy | fly-io | docker-node
@@ -156,6 +185,15 @@ Commands:
     --region <code >          Primary deploy region (default: iad)
     --out <dir>               Target output directory (defaults to project dir)
     --json                    Output machine-readable deployment plan
+  upgrade [dir]               Check Node engine, @valdevra/* package pins & migration advisories
+    --write                   Update outdated @valdevra/* package.json ranges to ^${VALDEVRA_RELEASE}
+    --dry-run                 Report changes without modifying package.json files
+    --json                    Output machine-readable upgrade report
+  docs [topic]                Search and inspect offline Valdevra API & CLI documentation
+    --list                    List all available documentation topics
+    --search <query>          Search topics, exports, and local Markdown guides
+    --dir <projectDir>        Project root for local README/docs discovery
+    --json                    Output machine-readable documentation payload
   info                        Show SDK version, package architecture, and adapter support
   doctor                      Verify Node runtime, package boundaries & run Pro audit
   audit [kind] [dir]          Execute universal, security, a11y, or seo audit
@@ -280,7 +318,16 @@ function parseFieldSpecs(rawFields?: string): ScaffoldFieldSpec[] {
     });
 }
 
-export type InspectTarget = 'all' | 'routes' | 'modules' | 'plugins' | 'capabilities' | 'ai' | 'config' | 'env';
+export type InspectTarget =
+  | 'all'
+  | 'routes'
+  | 'modules'
+  | 'plugins'
+  | 'capabilities'
+  | 'ai'
+  | 'config'
+  | 'env'
+  | 'deps';
 
 export interface InspectedRouteItem {
   kind: 'endpoint' | 'page' | 'express' | 'file-route';
@@ -303,6 +350,28 @@ export interface InspectedAiItem {
   name: string;
   detail?: string;
   file: string;
+}
+
+export interface InspectedPackageSummary {
+  name: string;
+  version: string;
+  runtimeDependencies: string[];
+  peerDependencies: string[];
+  hasWorkspaceProtocolLeak: boolean;
+}
+
+export interface InspectedDepsReport {
+  packageManagerEngine?: string;
+  runtimeDependencies: string[];
+  devDependencies: string[];
+  peerDependencies: string[];
+  externalImportsUsed: string[];
+  undeclaredExternalImports: string[];
+  circularChains: string[][];
+  workspacePackages: InspectedPackageSummary[];
+  externalWorkspaceRuntimeDepCount: number;
+  workspaceProtocolLeaks: string[];
+  zeroExternalWorkspaceDeps: boolean;
 }
 
 export interface ValdevraInspectReport {
@@ -329,6 +398,7 @@ export interface ValdevraInspectReport {
     provenance: Record<string, string>;
     warnings: string[];
   };
+  deps: InspectedDepsReport;
   routes: InspectedRouteItem[];
   modules: InspectedSymbolItem[];
   plugins: InspectedSymbolItem[];
@@ -407,6 +477,11 @@ export function inspectValdevraProject(
   const rootDir = path.resolve(projectDir);
   const config: ValdevraInspectReport['config'] = {};
 
+  let rootDepsList: string[] = [];
+  let rootDevDepsList: string[] = [];
+  let rootPeerDepsList: string[] = [];
+  let packageManagerEngine: string | undefined;
+
   const pkgPath = path.join(rootDir, 'package.json');
   if (fs.existsSync(pkgPath)) {
     try {
@@ -414,10 +489,18 @@ export function inspectValdevraProject(
         name?: string;
         version?: string;
         type?: string;
+        engines?: { node?: string };
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+        peerDependencies?: Record<string, string>;
       };
       if (pkg.name) config.packageName = pkg.name;
       if (pkg.version) config.packageVersion = pkg.version;
       if (pkg.type) config.moduleType = pkg.type;
+      if (pkg.engines?.node) packageManagerEngine = pkg.engines.node;
+      rootDepsList = Object.keys(pkg.dependencies ?? {}).sort();
+      rootDevDepsList = Object.keys(pkg.devDependencies ?? {}).sort();
+      rootPeerDepsList = Object.keys(pkg.peerDependencies ?? {}).sort();
     } catch {
       // Ignore malformed package.json
     }
@@ -440,6 +523,51 @@ export function inspectValdevraProject(
   }
 
   const files = collectProjectSourceFiles(rootDir);
+  const projectAliases = loadProjectCompilerAliases(rootDir);
+  const fileSet = new Set(files.map((abs) => path.relative(rootDir, abs).replace(/\\/g, '/')));
+  const depEdgeMap = new Map<string, string[]>();
+  const externalImportsSet = new Set<string>();
+
+  const resolveRelEdge = (fromRel: string, spec: string): string | null => {
+    if (!spec.startsWith('.')) return null;
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), spec));
+    const candidates = [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.mts`,
+      `${base}.js`,
+      `${base}/index.ts`,
+      `${base}/index.tsx`,
+    ];
+    for (const c of candidates) {
+      if (fileSet.has(c)) return c;
+    }
+    return null;
+  };
+
+  const normalizePkgName = (specifier: string): string | null => {
+    if (!specifier || specifier.startsWith('.') || specifier.startsWith('/') || specifier.startsWith('node:')) {
+      return null;
+    }
+    if (NODE_BUILTIN_SET.has(specifier) || NODE_BUILTIN_SET.has(specifier.split('/')[0] ?? '')) {
+      return null;
+    }
+    if (projectAliases) {
+      for (const aliasKey of Object.keys(projectAliases)) {
+        const prefix = aliasKey.endsWith('*') ? aliasKey.slice(0, -1) : aliasKey;
+        if (specifier === prefix || (prefix && specifier.startsWith(prefix))) {
+          return null;
+        }
+      }
+    }
+    if (specifier.startsWith('@')) {
+      const parts = specifier.split('/');
+      return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+    }
+    return specifier.split('/')[0] ?? null;
+  };
+
   const routes: InspectedRouteItem[] = [];
   const modules: InspectedSymbolItem[] = [];
   const plugins: InspectedSymbolItem[] = [];
@@ -498,6 +626,18 @@ export function inspectValdevraProject(
     } catch {
       continue;
     }
+
+    const analyzed = analyzeValdevraSource(relFile, src);
+    const localDeps: string[] = [];
+    for (const imp of analyzed.imports) {
+      if (!imp.typeOnly) {
+        const targetMod = resolveRelEdge(relFile, imp.specifier);
+        if (targetMod) localDeps.push(targetMod);
+      }
+      const pkgName = normalizePkgName(imp.specifier);
+      if (pkgName) externalImportsSet.add(pkgName);
+    }
+    depEdgeMap.set(relFile, localDeps);
 
     // 1. Typed endpoints: defineEndpoint({ ... })
     for (const block of extractCallBlocks(src, /\bdefineEndpoint(?:<[^>]*>)?\(\s*\{/g)) {
@@ -773,6 +913,71 @@ export function inspectValdevraProject(
   }
   const parity = auditEnvParity(exampleKeys, hierarchy.env);
 
+  const circularChains = detectCircularModuleDependencies(depEdgeMap);
+  const workspacePackages: InspectedPackageSummary[] = [];
+  const workspacePackageNames = new Set<string>();
+  const workspaceProtocolLeaks: string[] = [];
+  let externalWorkspaceRuntimeDepCount = 0;
+
+  const packagesDir = path.join(rootDir, 'packages');
+  if (fs.existsSync(packagesDir)) {
+    for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const wsPkgPath = path.join(packagesDir, entry.name, 'package.json');
+      if (!fs.existsSync(wsPkgPath)) continue;
+      try {
+        const raw = fs.readFileSync(wsPkgPath, 'utf8');
+        const wsPkg = JSON.parse(raw) as {
+          name?: string;
+          version?: string;
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+          peerDependencies?: Record<string, string>;
+        };
+        const pkgName = wsPkg.name ?? `@valdevra/${entry.name}`;
+        const runtimeDeps = Object.keys(wsPkg.dependencies ?? {}).sort();
+        const peerDeps = Object.keys(wsPkg.peerDependencies ?? {}).sort();
+        let hasLeak = false;
+        for (const depMap of [wsPkg.dependencies, wsPkg.peerDependencies, wsPkg.devDependencies]) {
+          if (!depMap) continue;
+          for (const [depName, depRange] of Object.entries(depMap)) {
+            if (typeof depRange === 'string' && depRange.startsWith('workspace:')) {
+              hasLeak = true;
+              workspaceProtocolLeaks.push(`${pkgName} -> ${depName}:${depRange}`);
+            }
+          }
+        }
+        if (!hasLeak && raw.includes('"workspace:')) {
+          hasLeak = true;
+          workspaceProtocolLeaks.push(`packages/${entry.name}/package.json`);
+        }
+        for (const dep of runtimeDeps) {
+          if (!dep.startsWith('@valdevra/')) externalWorkspaceRuntimeDepCount += 1;
+        }
+        workspacePackageNames.add(pkgName);
+        workspacePackages.push({
+          name: pkgName,
+          version: wsPkg.version ?? '0.0.0',
+          runtimeDependencies: runtimeDeps,
+          peerDependencies: peerDeps,
+          hasWorkspaceProtocolLeak: hasLeak,
+        });
+      } catch {
+        // Ignore malformed workspace package.json
+      }
+    }
+    workspacePackages.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  const declaredAll = new Set([
+    ...rootDepsList,
+    ...rootDevDepsList,
+    ...rootPeerDepsList,
+    ...workspacePackageNames,
+  ]);
+  const externalImportsUsed = Array.from(externalImportsSet).sort();
+  const undeclaredExternalImports = externalImportsUsed.filter((pkg) => !declaredAll.has(pkg));
+
   return {
     target,
     rootDir,
@@ -788,6 +993,22 @@ export function inspectValdevraProject(
       provenance: hierarchy.provenance,
       warnings: hierarchy.warnings,
     },
+    deps: {
+      ...(packageManagerEngine ? { packageManagerEngine } : {}),
+      runtimeDependencies: rootDepsList,
+      devDependencies: rootDevDepsList,
+      peerDependencies: rootPeerDepsList,
+      externalImportsUsed,
+      undeclaredExternalImports,
+      circularChains,
+      workspacePackages,
+      externalWorkspaceRuntimeDepCount,
+      workspaceProtocolLeaks,
+      zeroExternalWorkspaceDeps:
+        workspacePackages.length > 0
+          ? externalWorkspaceRuntimeDepCount === 0 && workspaceProtocolLeaks.length === 0
+          : rootDepsList.filter((d) => !d.startsWith('@valdevra/')).length === 0,
+    },
     routes,
     modules,
     plugins,
@@ -800,6 +1021,237 @@ export function inspectValdevraProject(
       protocols: aiProtocols,
     },
     scannedFiles: files.length,
+  };
+}
+
+export interface AnalyzeProjectOptions {
+  target?: CompilerTarget;
+  entry?: string;
+  budgetKb?: number;
+  treeShake?: boolean;
+  sharedChunks?: boolean;
+}
+
+export interface AnalyzedBuildArtifact {
+  dir: string;
+  file: string;
+  rawBytes: number;
+  gzipBytes: number;
+  exceedsBudget: boolean;
+}
+
+export interface ValdevraAnalyzeReport {
+  rootDir: string;
+  target: CompilerTarget;
+  entry: string;
+  budgetBytes: number;
+  passed: boolean;
+  totalSourceModules: number;
+  reachableModules: number;
+  unreachableModules: number;
+  dceSavingsPct: number;
+  totalChunkRawBytes: number;
+  totalChunkMinifiedBytes: number;
+  totalChunkGzipBytes: number;
+  chunks: Array<{
+    fileName: string;
+    kind: string;
+    rawBytes: number;
+    minifiedBytes: number;
+    gzipBytes: number;
+    modulesCount: number;
+    exceedsBudget: boolean;
+  }>;
+  topModules: Array<{
+    file: string;
+    rawBytes: number;
+    minifiedBytes: number;
+    gzipBytes: number;
+    reachable: boolean;
+  }>;
+  bundleAnalysis: BundleReport;
+  buildArtifacts: AnalyzedBuildArtifact[];
+  circularChains: string[][];
+  recommendations: string[];
+}
+
+export function analyzeValdevraProject(
+  projectDir: string,
+  options: AnalyzeProjectOptions = {}
+): ValdevraAnalyzeReport {
+  const rootDir = path.resolve(projectDir);
+  const target: CompilerTarget = options.target ?? 'client';
+  const rawBudget = Number(options.budgetKb ?? 500);
+  const budgetKb = Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 500;
+  const budgetBytes = Math.max(1, Math.round(budgetKb * 1024));
+
+  const sourceFiles = collectProjectSourceFiles(rootDir);
+  const aliases = loadProjectCompilerAliases(rootDir);
+  const modules = sourceFiles.map((abs) => ({
+    file: path.relative(rootDir, abs).replace(/\\/g, '/'),
+    source: fs.readFileSync(abs, 'utf8'),
+  }));
+
+  const fileSet = new Set(modules.map((m) => m.file));
+  const entryCandidate =
+    options.entry ??
+    ['src/main.ts', 'src/main.tsx', 'src/App.tsx', 'src/index.ts'].find((candidate) =>
+      fileSet.has(candidate)
+    ) ??
+    modules[0]?.file ??
+    'src/index.ts';
+
+  const compiled = compileValdevraProject({
+    entry: entryCandidate,
+    modules,
+    target,
+    minify: true,
+    sourceMaps: false,
+    aliases,
+    treeShakeExports: options.treeShake ? true : undefined,
+    splitSharedChunks: options.sharedChunks !== false,
+  });
+
+  const resolveRelEdge = (fromRel: string, spec: string): string | null => {
+    if (!spec.startsWith('.')) return null;
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), spec));
+    for (const c of [base, `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.js`, `${base}/index.ts`, `${base}/index.tsx`]) {
+      if (fileSet.has(c)) return c;
+    }
+    return null;
+  };
+
+  const edgeMap = new Map<string, string[]>();
+  const bundleInputs = modules.map((mod) => {
+    const analysis = analyzeValdevraSource(mod.file, mod.source);
+    const deps: string[] = [];
+    for (const imp of analysis.imports) {
+      if (imp.typeOnly) continue;
+      const targetMod = resolveRelEdge(mod.file, imp.specifier);
+      if (targetMod) deps.push(targetMod);
+    }
+    edgeMap.set(mod.file, deps);
+    return {
+      name: mod.file,
+      code: mod.source,
+      imports: deps,
+    };
+  });
+
+  const bundleAnalysis = analyzeBundle(entryCandidate, bundleInputs);
+  const circularChains = detectCircularModuleDependencies(edgeMap);
+
+  const buildArtifacts: AnalyzedBuildArtifact[] = [];
+  for (const relArtifactDir of ['.valdevra/dist', 'dist']) {
+    const absArtifactDir = path.join(rootDir, relArtifactDir);
+    if (!fs.existsSync(absArtifactDir)) continue;
+    const walkArtifacts = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkArtifacts(full);
+        } else if (/\.(?:js|mjs|css)$/i.test(entry.name)) {
+          const buf = fs.readFileSync(full);
+          const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+          buildArtifacts.push({
+            dir: relArtifactDir,
+            file: path.relative(absArtifactDir, full).replace(/\\/g, '/'),
+            rawBytes: buf.byteLength,
+            gzipBytes,
+            exceedsBudget: buf.byteLength > budgetBytes,
+          });
+        }
+      }
+    };
+    walkArtifacts(absArtifactDir);
+  }
+  buildArtifacts.sort((a, b) => b.rawBytes - a.rawBytes);
+  const hasBuiltDiskOutput = buildArtifacts.length > 0;
+
+  const chunks = compiled.assets
+    .map((asset) => {
+      const gzipBytes = zlib.gzipSync(Buffer.from(asset.code, 'utf8'), { level: 9 }).byteLength;
+      const minifiedBytes = asset.compiledBytes;
+      return {
+        fileName: asset.fileName,
+        kind: asset.kind,
+        rawBytes: asset.rawBytes,
+        minifiedBytes,
+        gzipBytes,
+        modulesCount: asset.modules.length,
+        exceedsBudget: !hasBuiltDiskOutput && minifiedBytes > budgetBytes,
+      };
+    })
+    .sort((a, b) => b.minifiedBytes - a.minifiedBytes);
+
+  const totalChunkRawBytes = chunks.reduce((sum, c) => sum + c.rawBytes, 0);
+  const totalChunkMinifiedBytes = chunks.reduce((sum, c) => sum + c.minifiedBytes, 0);
+  const totalChunkGzipBytes = chunks.reduce((sum, c) => sum + c.gzipBytes, 0);
+
+  const topModules = [...bundleAnalysis.modules]
+    .sort((a, b) => b.minifiedBytes - a.minifiedBytes)
+    .slice(0, 10)
+    .map((m) => ({
+      file: m.name,
+      rawBytes: m.rawBytes,
+      minifiedBytes: m.minifiedBytes,
+      gzipBytes: m.gzipEstimateBytes,
+      reachable: m.reachable,
+    }));
+
+  const recommendations: string[] = [];
+  const overBudgetChunks = chunks.filter((c) => c.exceedsBudget);
+  const overBudgetArtifacts = buildArtifacts.filter((a) => a.exceedsBudget);
+  if (!hasBuiltDiskOutput && overBudgetChunks.length > 0) {
+    recommendations.push(
+      `Split or lazy-load ${overBudgetChunks.length} compiler chunk(s) exceeding ${budgetKb} KB minified (${overBudgetChunks.map((c) => c.fileName).join(', ')}).`
+    );
+  }
+  if (overBudgetArtifacts.length > 0) {
+    recommendations.push(
+      `Reduce ${overBudgetArtifacts.length} emitted asset(s) exceeding ${budgetKb} KB (${overBudgetArtifacts.map((a) => `${a.dir}/${a.file}`).join(', ')}).`
+    );
+  }
+  const eliminatedModules = compiled.manifest.dceReport.eliminatedModules ?? [];
+  const rawDceBytes = compiled.manifest.dceReport.rawBytes;
+  const compiledDceBytes = compiled.manifest.dceReport.compiledBytes;
+  const dceSavingsPct =
+    rawDceBytes > 0
+      ? Number((((rawDceBytes - compiledDceBytes) / rawDceBytes) * 100).toFixed(1))
+      : 0;
+
+  if (eliminatedModules.length > 0) {
+    recommendations.push(
+      `${eliminatedModules.length} source module(s) are unreachable from "${entryCandidate}" (${dceSavingsPct}% compiler DCE savings).`
+    );
+  }
+  if (circularChains.length > 0) {
+    recommendations.push(
+      `Break ${circularChains.length} circular module dependency chain(s) so shared chunks tree-shake cleanly.`
+    );
+  }
+
+  const passed = hasBuiltDiskOutput ? overBudgetArtifacts.length === 0 : overBudgetChunks.length === 0;
+
+  return {
+    rootDir,
+    target,
+    entry: entryCandidate,
+    budgetBytes,
+    passed,
+    totalSourceModules: compiled.manifest.dceReport.totalModules,
+    reachableModules: compiled.manifest.dceReport.reachableModules,
+    unreachableModules: eliminatedModules.length,
+    dceSavingsPct,
+    totalChunkRawBytes,
+    totalChunkMinifiedBytes,
+    totalChunkGzipBytes,
+    chunks,
+    topModules,
+    bundleAnalysis,
+    buildArtifacts,
+    circularChains,
+    recommendations,
   };
 }
 
@@ -1062,6 +1514,803 @@ export function inspectValdevraCache(projectDir: string): ValdevraCacheReport {
   };
 }
 
+export interface InitProjectOptions {
+  appName?: string;
+  target?: RuntimeTarget;
+  routing?: RoutingMode;
+  port?: number;
+  force?: boolean;
+}
+
+export interface ValdevraInitReport {
+  rootDir: string;
+  appName: string;
+  target: RuntimeTarget;
+  routing: RoutingMode;
+  port: number;
+  createdFiles: string[];
+  skippedFiles: string[];
+  overwrittenFiles: string[];
+  packageJsonUpdated: boolean;
+}
+
+export function initValdevraProject(
+  projectDir: string,
+  options: InitProjectOptions = {}
+): ValdevraInitReport {
+  const rootDir = path.resolve(projectDir);
+  fs.mkdirSync(rootDir, { recursive: true });
+
+  let existingPkg: Record<string, unknown> | null = null;
+  const pkgPath = path.join(rootDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        existingPkg = parsed as Record<string, unknown>;
+      }
+    } catch {
+      existingPkg = null;
+    }
+  }
+
+  const rawAppName =
+    options.appName?.trim() ||
+    (typeof existingPkg?.name === 'string' && existingPkg.name.trim()) ||
+    path.basename(rootDir) ||
+    'valdevra-app';
+
+  const resolvedConfig = defineConfig({
+    appName: rawAppName,
+    target: options.target ?? 'edge',
+    routing: options.routing ?? 'file-based',
+    port: options.port ?? 3000,
+  });
+
+  const force = Boolean(options.force);
+  const createdFiles: string[] = [];
+  const skippedFiles: string[] = [];
+  const overwrittenFiles: string[] = [];
+  let packageJsonUpdated = false;
+
+  const projectTemplates = generateProjectFiles(resolvedConfig);
+  const starterConfig = projectTemplates.find((f) => f.path === 'valdevra.config.ts');
+  const starterModuleFiles = generateModuleScaffold({ moduleName: 'app' });
+
+  const candidateFiles: Array<{ path: string; content: string }> = [
+    {
+      path: 'valdevra.config.ts',
+      content:
+        starterConfig?.content ??
+        `import { defineConfig } from '@valdevra/core';\n\nexport default defineConfig(${JSON.stringify(
+          {
+            appName: resolvedConfig.appName,
+            target: resolvedConfig.target,
+            routing: resolvedConfig.routing,
+            port: resolvedConfig.port,
+          },
+          null,
+          2
+        )});\n`,
+    },
+    {
+      path: '.env.example',
+      content: `# Valdevra environment configuration\nNODE_ENV=development\nVALDEVRA_ENV=development\nPORT=${resolvedConfig.port}\n`,
+    },
+    ...starterModuleFiles.map((f) => ({ path: f.path, content: f.content })),
+  ];
+
+  for (const candidate of candidateFiles) {
+    const absTarget = ensureInsideDir(rootDir, candidate.path);
+    const exists = fs.existsSync(absTarget);
+    if (exists && !force) {
+      skippedFiles.push(candidate.path);
+      continue;
+    }
+    fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+    fs.writeFileSync(absTarget, candidate.content, 'utf8');
+    if (exists) {
+      overwrittenFiles.push(candidate.path);
+    } else {
+      createdFiles.push(candidate.path);
+    }
+  }
+
+  if (!fs.existsSync(pkgPath)) {
+    const newPkg = {
+      name: resolvedConfig.appName,
+      version: '0.1.0',
+      private: true,
+      type: 'module',
+      engines: {
+        node: '^20.19.0 || >=22.12.0',
+      },
+      scripts: {
+        dev: 'valdevra dev',
+        build: 'valdevra build',
+        format: 'valdevra format --check',
+        lint: 'valdevra lint',
+        test: 'node --test',
+      },
+      dependencies: {
+        '@valdevra/core': `^${VALDEVRA_RELEASE}`,
+      },
+    };
+    fs.writeFileSync(pkgPath, JSON.stringify(newPkg, null, 2) + '\n', 'utf8');
+    createdFiles.push('package.json');
+    packageJsonUpdated = true;
+  } else if (existingPkg && force) {
+    const nextPkg = { ...existingPkg };
+    const existingDeps =
+      nextPkg.dependencies && typeof nextPkg.dependencies === 'object'
+        ? { ...(nextPkg.dependencies as Record<string, string>) }
+        : {};
+    if (!existingDeps['@valdevra/core']) {
+      existingDeps['@valdevra/core'] = `^${VALDEVRA_RELEASE}`;
+      nextPkg.dependencies = existingDeps;
+      fs.writeFileSync(pkgPath, JSON.stringify(nextPkg, null, 2) + '\n', 'utf8');
+      overwrittenFiles.push('package.json');
+      packageJsonUpdated = true;
+    } else {
+      skippedFiles.push('package.json');
+    }
+  } else {
+    skippedFiles.push('package.json');
+  }
+
+  return {
+    rootDir,
+    appName: resolvedConfig.appName,
+    target: resolvedConfig.target,
+    routing: resolvedConfig.routing,
+    port: resolvedConfig.port,
+    createdFiles,
+    skippedFiles,
+    overwrittenFiles,
+    packageJsonUpdated,
+  };
+}
+
+export interface FormatProjectOptions {
+  write?: boolean;
+  paths?: string[];
+}
+
+export interface ValdevraFormatFileResult {
+  file: string;
+  changed: boolean;
+  reasons: string[];
+}
+
+export interface ValdevraFormatReport {
+  rootDir: string;
+  mode: 'check' | 'write';
+  passed: boolean;
+  filesChecked: number;
+  filesChanged: number;
+  filesWritten: number;
+  files: ValdevraFormatFileResult[];
+}
+
+const FORMATTABLE_EXT_RE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|json|css)$/i;
+const FORMAT_SKIP_FILENAMES = new Set(['package-lock.json']);
+
+function formatSourceText(
+  relPath: string,
+  rawText: string
+): { formatted: string; reasons: string[] } {
+  const reasons: string[] = [];
+  let normalized = rawText;
+
+  if (rawText.includes('\r')) {
+    normalized = rawText.replace(/\r\n?/g, '\n');
+    if (normalized !== rawText) reasons.push('crlf');
+  }
+
+  if (/\.json$/i.test(relPath)) {
+    try {
+      const parsed = JSON.parse(normalized);
+      const canonical = JSON.stringify(parsed, null, 2) + '\n';
+      if (canonical !== normalized) {
+        reasons.push('json-indent');
+      }
+      return { formatted: canonical, reasons };
+    } catch {
+      // Preserve JSON files with comments/trailing syntax safely; still normalize line endings/EOF below
+    }
+  }
+
+  const lines = normalized.split('\n');
+  let hadTrailingWs = false;
+  const trimmedLines = lines.map((line) => {
+    const cleaned = line.replace(/[ \t]+$/, '');
+    if (cleaned !== line) hadTrailingWs = true;
+    return cleaned;
+  });
+  if (hadTrailingWs) reasons.push('trailing-whitespace');
+
+  while (trimmedLines.length > 0 && trimmedLines[trimmedLines.length - 1] === '') {
+    trimmedLines.pop();
+  }
+
+  const formatted = trimmedLines.length === 0 ? '' : trimmedLines.join('\n') + '\n';
+  if (formatted !== normalized && !hadTrailingWs && !reasons.includes('json-indent')) {
+    if (!normalized.endsWith('\n') && normalized.length > 0) {
+      reasons.push('missing-eof-newline');
+    } else {
+      reasons.push('trailing-blank-lines');
+    }
+  } else if (trimmedLines.length > 0 && !normalized.endsWith('\n') && !reasons.includes('missing-eof-newline')) {
+    reasons.push('missing-eof-newline');
+  }
+
+  return { formatted, reasons };
+}
+
+export function formatValdevraProject(
+  projectDir: string,
+  options: FormatProjectOptions = {}
+): ValdevraFormatReport {
+  const rootDir = path.resolve(projectDir);
+  const write = Boolean(options.write);
+  const targets: string[] = [];
+
+  const collectDir = (dir: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (INSPECT_SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        collectDir(full);
+      } else if (
+        entry.isFile() &&
+        FORMATTABLE_EXT_RE.test(entry.name) &&
+        !FORMAT_SKIP_FILENAMES.has(entry.name) &&
+        !/\.min\.(?:js|css)$/i.test(entry.name)
+      ) {
+        targets.push(full);
+      }
+    }
+  };
+
+  if (options.paths && options.paths.length > 0) {
+    for (const p of options.paths) {
+      const abs = path.resolve(rootDir, p);
+      if (!fs.existsSync(abs)) continue;
+      const stat = fs.statSync(abs);
+      if (stat.isDirectory()) {
+        collectDir(abs);
+      } else if (stat.isFile() && FORMATTABLE_EXT_RE.test(abs)) {
+        targets.push(abs);
+      }
+    }
+  } else {
+    collectDir(rootDir);
+  }
+
+  const uniqueSorted = Array.from(new Set(targets)).sort();
+  const files: ValdevraFormatFileResult[] = [];
+  let filesChanged = 0;
+  let filesWritten = 0;
+
+  for (const absFile of uniqueSorted) {
+    const stat = fs.statSync(absFile);
+    if (stat.size > 1_048_576) continue;
+    const rel = path.relative(rootDir, absFile).replace(/\\/g, '/');
+    const raw = fs.readFileSync(absFile, 'utf8');
+    const { formatted, reasons } = formatSourceText(rel, raw);
+    const changed = formatted !== raw;
+    if (changed) {
+      filesChanged += 1;
+      if (write) {
+        fs.writeFileSync(absFile, formatted, 'utf8');
+        filesWritten += 1;
+      }
+    }
+    files.push({
+      file: rel,
+      changed,
+      reasons: changed && reasons.length === 0 ? ['whitespace'] : reasons,
+    });
+  }
+
+  return {
+    rootDir,
+    mode: write ? 'write' : 'check',
+    passed: write ? true : filesChanged === 0,
+    filesChecked: files.length,
+    filesChanged,
+    filesWritten,
+    files,
+  };
+}
+
+export interface UpgradeProjectOptions {
+  write?: boolean;
+  dryRun?: boolean;
+}
+
+export interface ValdevraUpgradeFinding {
+  code: string;
+  severity: 'info' | 'warning' | 'action-required';
+  target: string;
+  current?: string;
+  recommended?: string;
+  message: string;
+  autoFixable: boolean;
+  applied?: boolean;
+}
+
+export interface ValdevraUpgradeReport {
+  rootDir: string;
+  currentNodeVersion: string;
+  recommendedNodeFloor: string;
+  targetSdkVersion: string;
+  targetRelease: string;
+  mode: 'check' | 'dry-run' | 'write';
+  upToDate: boolean;
+  findings: ValdevraUpgradeFinding[];
+  updatedFiles: string[];
+}
+
+function parseSemverTuple(raw: string): [number, number, number] | null {
+  const m = raw.trim().match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function isSemverBehind(currentRaw: string, targetRaw: string): boolean {
+  const cur = parseSemverTuple(currentRaw);
+  const tgt = parseSemverTuple(targetRaw);
+  if (!cur || !tgt) return false;
+  if (cur[0] !== tgt[0]) return cur[0] < tgt[0];
+  if (cur[1] !== tgt[1]) return cur[1] < tgt[1];
+  return cur[2] < tgt[2];
+}
+
+export function checkValdevraUpgrade(
+  projectDir: string,
+  options: UpgradeProjectOptions = {}
+): ValdevraUpgradeReport {
+  const rootDir = path.resolve(projectDir);
+  const applyWrite = Boolean(options.write) && !options.dryRun;
+  const mode: ValdevraUpgradeReport['mode'] = applyWrite
+    ? 'write'
+    : options.dryRun
+    ? 'dry-run'
+    : 'check';
+
+  const findings: ValdevraUpgradeFinding[] = [];
+  const updatedFiles: string[] = [];
+
+  const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+  const rootNodeOk =
+    (nodeMajor === 20 && nodeMinor >= 19) ||
+    nodeMajor === 21 ||
+    (nodeMajor === 22 && nodeMinor >= 12) ||
+    nodeMajor >= 23;
+  if (!rootNodeOk) {
+    findings.push({
+      code: 'VWF_UPGRADE_NODE_RUNTIME',
+      severity: 'action-required',
+      target: 'node',
+      current: `v${process.versions.node}`,
+      recommended: '^20.19.0 || >=22.12.0',
+      message: `Current Node.js v${process.versions.node} is below the recommended ^20.19.0 || >=22.12.0 floor.`,
+      autoFixable: false,
+    });
+  }
+
+  const pkgFiles: Array<{ rel: string; abs: string }> = [];
+  const rootPkgAbs = path.join(rootDir, 'package.json');
+  if (fs.existsSync(rootPkgAbs)) {
+    pkgFiles.push({ rel: 'package.json', abs: rootPkgAbs });
+  }
+  const pkgsDir = path.join(rootDir, 'packages');
+  if (fs.existsSync(pkgsDir)) {
+    for (const entry of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const subPkg = path.join(pkgsDir, entry.name, 'package.json');
+      if (fs.existsSync(subPkg)) {
+        pkgFiles.push({ rel: `packages/${entry.name}/package.json`, abs: subPkg });
+      }
+    }
+  }
+
+  if (pkgFiles.length === 0) {
+    findings.push({
+      code: 'VWF_UPGRADE_NO_PACKAGE_JSON',
+      severity: 'warning',
+      target: 'package.json',
+      recommended: 'Run "valdevra init" to initialize package.json and valdevra.config.ts.',
+      message: 'No package.json found in project directory.',
+      autoFixable: false,
+    });
+  }
+
+  const targetCaret = `^${VALDEVRA_RELEASE}`;
+  for (const pkgFile of pkgFiles) {
+    let manifest: Record<string, unknown>;
+    try {
+      manifest = JSON.parse(fs.readFileSync(pkgFile.abs, 'utf8')) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    let dirty = false;
+    for (const section of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'] as const) {
+      const group = manifest[section];
+      if (!group || typeof group !== 'object' || Array.isArray(group)) continue;
+      const record = group as Record<string, string>;
+
+      for (const [depName, spec] of Object.entries(record)) {
+        if (!depName.startsWith('@valdevra/') || typeof spec !== 'string') continue;
+
+        if (spec.startsWith('workspace:')) {
+          const finding: ValdevraUpgradeFinding = {
+            code: 'VWF_UPGRADE_WORKSPACE_PROTOCOL',
+            severity: 'action-required',
+            target: `${pkgFile.rel}:${section}.${depName}`,
+            current: spec,
+            recommended: targetCaret,
+            message: `${depName} in ${pkgFile.rel} uses npm-incompatible "${spec}" specifier.`,
+            autoFixable: true,
+          };
+          if (applyWrite) {
+            record[depName] = targetCaret;
+            dirty = true;
+            finding.applied = true;
+          }
+          findings.push(finding);
+          continue;
+        }
+
+        if (isSemverBehind(spec, VALDEVRA_RELEASE)) {
+          const finding: ValdevraUpgradeFinding = {
+            code: 'VWF_UPGRADE_PACKAGE_VERSION',
+            severity: 'warning',
+            target: `${pkgFile.rel}:${section}.${depName}`,
+            current: spec,
+            recommended: targetCaret,
+            message: `${depName} (${spec}) can be upgraded to ${targetCaret}.`,
+            autoFixable: true,
+          };
+          if (applyWrite) {
+            record[depName] = targetCaret;
+            dirty = true;
+            finding.applied = true;
+          }
+          findings.push(finding);
+        }
+      }
+    }
+
+    const engines = manifest.engines as Record<string, unknown> | undefined;
+    if (pkgFile.rel === 'package.json' && (!engines || typeof engines.node !== 'string')) {
+      findings.push({
+        code: 'VWF_UPGRADE_ENGINES_NODE',
+        severity: 'info',
+        target: pkgFile.rel,
+        recommended: '^20.19.0 || >=22.12.0',
+        message: 'Consider declaring "engines": { "node": "^20.19.0 || >=22.12.0" } in package.json.',
+        autoFixable: false,
+      });
+    }
+
+    if (dirty && applyWrite) {
+      fs.writeFileSync(pkgFile.abs, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      updatedFiles.push(pkgFile.rel);
+    }
+  }
+
+  const hasConfig =
+    fs.existsSync(path.join(rootDir, 'valdevra.config.ts')) ||
+    fs.existsSync(path.join(rootDir, 'valdevra.config.mts')) ||
+    fs.existsSync(path.join(rootDir, 'valdevra.config.js')) ||
+    fs.existsSync(path.join(rootDir, 'valdevra.config.mjs'));
+  if (!hasConfig && !fs.existsSync(path.join(rootDir, 'packages', 'core', 'package.json'))) {
+    findings.push({
+      code: 'VWF_UPGRADE_MISSING_CONFIG',
+      severity: 'info',
+      target: 'valdevra.config.ts',
+      recommended: 'valdevra init',
+      message: 'No valdevra.config.ts found. Run "valdevra init" to add starter configuration without clobbering existing files.',
+      autoFixable: false,
+    });
+  }
+
+  const upToDate = findings.every((f) => f.severity === 'info' || f.applied === true);
+  return {
+    rootDir,
+    currentNodeVersion: `v${process.versions.node}`,
+    recommendedNodeFloor: '^20.19.0 || >=22.12.0',
+    targetSdkVersion: VALDEVRA_SDK_VERSION,
+    targetRelease: VALDEVRA_RELEASE,
+    mode,
+    upToDate,
+    findings,
+    updatedFiles,
+  };
+}
+
+export interface ValdevraDocsTopic {
+  id: string;
+  title: string;
+  packageName: string;
+  summary: string;
+  keyExports: string[];
+  cliCommands: string[];
+  example: string;
+  docFile?: string;
+}
+
+export interface ValdevraDocsReport {
+  query?: string;
+  selectedTopic?: ValdevraDocsTopic;
+  topics: ValdevraDocsTopic[];
+  matchedFiles: string[];
+}
+
+const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
+  {
+    id: 'overview',
+    title: 'Framework Overview & Zero-Dependency Architecture',
+    packageName: '@valdevra/core',
+    summary: 'Full-stack TypeScript web framework + opt-in AI packages with 0 external runtime dependencies across all 11 workspace packages.',
+    keyExports: ['createValdevraApp', 'defineConfig', 'defineModule', 'definePlugin'],
+    cliCommands: ['valdevra create <name>', 'valdevra init [dir]', 'valdevra doctor'],
+    example: `import { createValdevraApp } from '@valdevra/core';\n\nconst app = createValdevraApp({ config: { appName: 'edge-service', target: 'edge' } });\nawait app.start();\n`,
+    docFile: 'README.md',
+  },
+  {
+    id: 'cli',
+    title: 'Valdevra CLI Toolchain & Generators',
+    packageName: '@valdevra/cli',
+    summary: 'Create, initialize existing repos, scaffold modules/routes/views/AI, format, lint, compile, analyze bundles, upgrade pins, and audit security/a11y/SEO.',
+    keyExports: ['runValdevraCli', 'initValdevraProject', 'formatValdevraProject', 'checkValdevraUpgrade', 'lookupValdevraDocs'],
+    cliCommands: [
+      'valdevra init [dir]',
+      'valdevra generate module <name>',
+      'valdevra format [--check|--write]',
+      'valdevra upgrade [--write|--dry-run]',
+      'valdevra docs [topic] [--search <q>]',
+    ],
+    example: `npx @valdevra/cli init .\nnpx @valdevra/cli generate module telemetry-sync\nnpx @valdevra/cli format --write\n`,
+    docFile: 'packages/cli/README.md',
+  },
+  {
+    id: 'core',
+    title: 'Application Kernel, DI Container & Lifecycle Modules',
+    packageName: '@valdevra/core/runtime',
+    summary: 'Topological module ordering, priority plugins, symbol-token DI container with captive-dependency checks, extension points, and health probes.',
+    keyExports: ['createValdevraApp', 'defineModule', 'definePlugin', 'createToken', 'createContainer', 'createChildContainer'],
+    cliCommands: ['valdevra generate module <name>', 'valdevra inspect modules', 'valdevra doctor'],
+    example: `import { createToken, defineModule } from '@valdevra/core';\n\nexport const ClockToken = createToken<() => number>('clock');\nexport const clockModule = defineModule({\n  id: 'clock',\n  version: '1.0.0',\n  onInit(ctx) {\n    ctx.container.registerValue(ClockToken, () => Date.now());\n  },\n});\n`,
+    docFile: 'docs/CORE_SDK.md',
+  },
+  {
+    id: 'signals',
+    title: 'Reactive Signals DAG, Scopes & Collection Proxies',
+    packageName: '@valdevra/core/signals',
+    summary: 'Zero-glitch push-pull signals, lazy computeds, writableComputed, effectScope, O(1) createSelector, reactive Map/Set/Array proxies, and watch().',
+    keyExports: ['signal', 'computed', 'writableComputed', 'effect', 'batch', 'effectScope', 'reactive', 'watch'],
+    cliCommands: ['valdevra bench'],
+    example: `import { computed, signal, batch } from '@valdevra/core/signals';\n\nconst count = signal(2);\nconst doubled = computed(() => count.get() * 2);\nbatch(() => count.set(5));\n`,
+  },
+  {
+    id: 'router',
+    title: 'Isomorphic Parametric Router, Layouts & Browser History',
+    packageName: '@valdevra/core/router',
+    summary: 'Typed routes, dynamic params, nested layouts, middleware chains, SWR route cache, history binding, and Web Fetch dispatch.',
+    keyExports: ['defineTypedRoute', 'createRouter', 'bindBrowserRouter', 'createRouteRequestHandler', 'createRemoteRouteClient'],
+    cliCommands: ['valdevra generate route <name>', 'valdevra inspect routes'],
+    example: `import { createRouter, defineTypedRoute } from '@valdevra/core/router';\n\nconst homeRoute = defineTypedRoute({ path: '/projects/:id', loader: ({ params }) => ({ id: params.id }) });\nconst router = createRouter({ routes: [homeRoute] });\n`,
+  },
+  {
+    id: 'data',
+    title: 'Data Loaders, SafeWire & CSRF Server Actions',
+    packageName: '@valdevra/core/data',
+    summary: 'Parallel/deferred NDJSON data loaders, prototype-safe SafeWire ($vwf: 1) serialization, SWR data cache, and CSRF-protected server actions.',
+    keyExports: ['defineDataLoader', 'deferData', 'serializeWireData', 'createDataClient', 'defineAction', 'createActionClient'],
+    cliCommands: ['valdevra generate api <name>'],
+    example: `import { defineDataLoader, createDataClient } from '@valdevra/core/data';\n\nconst statusLoader = defineDataLoader({ id: 'status', run: () => ({ healthy: true }) });\nconst client = createDataClient();\n`,
+  },
+  {
+    id: 'view',
+    title: 'Native Component System & Streaming SSR Engine',
+    packageName: '@valdevra/core/view',
+    summary: 'Zero-React fine-grained DOM mountView(), keyed LIS <For>, slots, ErrorBoundary, islands hydration, and XSS-safe streaming SSR.',
+    keyExports: ['defineComponent', 'h', 'Show', 'For', 'mountView', 'hydrateView', 'renderViewToString', 'renderViewToStream'],
+    cliCommands: ['valdevra generate view <name>', 'valdevra generate component <name>'],
+    example: `import { defineComponent, h, renderViewToString } from '@valdevra/core/view';\n\nconst Badge = defineComponent<{ label: string }>((props) => h('span', null, props.label));\nconst { html } = renderViewToString(h(Badge, { label: 'Edge Ready' }));\n`,
+  },
+  {
+    id: 'form',
+    title: 'Reactive Form Engine & Zero-Dep Validator',
+    packageName: '@valdevra/core/form',
+    summary: 'Signal-driven forms with async AbortController validation, field arrays, FormData round-tripping, drafts, and v.* runtime schemas.',
+    keyExports: ['createForm', 'parseFormData', 'fromFormData', 'bindFormElement', 'v'],
+    cliCommands: ['valdevra generate form <name>', 'valdevra generate schema <name>'],
+    example: `import { createForm } from '@valdevra/core/form';\nimport { v } from '@valdevra/core/validator';\n\nconst form = createForm({ id: 'login', schema: v.object({ email: v.string().email() }), initialValues: { email: '' } });\n`,
+  },
+  {
+    id: 'compiler',
+    title: 'Standalone Lexical Compiler, Shared Chunks & HMR',
+    packageName: '@valdevra/core/compiler',
+    summary: 'Lexical JSX/directive scanner, compiler plugin hooks, shared chunk splitting, intra-chunk tree-shaking, VLQ source maps, and incremental watch.',
+    keyExports: ['compileValdevraProject', 'compileValdevraDualTarget', 'createIncrementalCompiler', 'defineCompilerPlugin'],
+    cliCommands: ['valdevra build --dual --tree-shake', 'valdevra dev --native --smoke', 'valdevra analyze'],
+    example: `import { compileValdevraProject } from '@valdevra/core/compiler';\n\nconst out = compileValdevraProject({ entry: 'src/main.ts', modules: [{ file: 'src/main.ts', source: 'export const ok = true;' }] });\n`,
+  },
+  {
+    id: 'styles',
+    title: 'Scoped CSS, Design Tokens & Content-Hashed Assets',
+    packageName: '@valdevra/core/styles',
+    summary: 'CSS nesting expansion, escape-safe selector scoping, CSS Modules composes, design tokens, and SRI Web Crypto asset manifests.',
+    keyExports: ['scopeCss', 'compileCssModule', 'defineDesignTokens', 'buildAssetManifest', 'buildAssetManifestAsync'],
+    cliCommands: ['valdevra build', 'valdevra analyze'],
+    example: `import { scopeCss, defineDesignTokens } from '@valdevra/core/styles';\n\nconst scoped = scopeCss('.card { &:hover { opacity: 0.9; } }', 'card.css');\n`,
+  },
+  {
+    id: 'i18n',
+    title: 'Internationalization (i18n), Plurals & RTL Negotiation',
+    packageName: '@valdevra/core/i18n',
+    summary: 'Locale detection across path/query/cookie/header, Intl plurals, RTL direction tracking, hreflang alternates, and catalog completeness checks.',
+    keyExports: ['createI18n', 'detectLocaleFromRequest', 'buildHreflangAlternates', 'localizePath'],
+    cliCommands: ['valdevra generate i18n <name>'],
+    example: `import { createI18n } from '@valdevra/core/i18n';\n\nconst i18n = createI18n({ defaultLocale: 'en', supportedLocales: ['en', 'es'], messages: { en: { hello: 'Hi' }, es: { hello: 'Hola' } } });\n`,
+  },
+  {
+    id: 'seo',
+    title: 'SEO Metadata, Schema.org JSON-LD & WCAG 2.1 A11y',
+    packageName: '@valdevra/core/seo',
+    summary: 'Meta/OpenGraph builders, canonical normalization, XML sitemaps, quote-safe HTML accessibility audit, roving tabindex, and FocusTrap.',
+    keyExports: ['mergePageMetadata', 'renderSeoHeadTags', 'auditSeoMetadata', 'auditAccessibilityHtml', 'createFocusTrap', 'generateSitemapXml'],
+    cliCommands: ['valdevra audit a11y', 'valdevra audit seo'],
+    example: `import { auditAccessibilityHtml, mergePageMetadata } from '@valdevra/core/seo';\n\nconst report = auditAccessibilityHtml('<html lang="en"><head><title>App</title></head><body><main><h1>OK</h1></main></body></html>');\n`,
+  },
+  {
+    id: 'security',
+    title: 'Security Engine, SSRF Guards, CSRF & Audit Config',
+    packageName: '@valdevra/core/security',
+    summary: 'HTML allowlist sanitization, DNS-rebinding SSRF safe fetch, Web Crypto CSRF & request signing, prototype guards, and security header builders.',
+    keyExports: ['sanitizeHtmlSubset', 'sanitizeUrl', 'createSafeFetch', 'createCsrfTokenManager', 'buildSecurityHeaders', 'auditSecurityConfig'],
+    cliCommands: ['valdevra audit security', 'valdevra lint'],
+    example: `import { buildSecurityHeaders, sanitizeHtmlSubset } from '@valdevra/core/security';\n\nconst clean = sanitizeHtmlSubset('<p onclick="x()">Safe</p>');\nconst headers = buildSecurityHeaders();\n`,
+    docFile: 'SECURITY.md',
+  },
+  {
+    id: 'server',
+    title: 'Full-Stack Server, SQL, Sessions, Jobs, GraphQL & Realtime',
+    packageName: '@valdevra/server',
+    summary: 'Edge Web Fetch + Express adapters, connection pools, parameterized SQL repositories, TOTP MFA, OAuth2/OIDC, WebSocket/SSE hub, jobs, GraphQL, and RSC.',
+    keyExports: ['createFetchHandler', 'createRepository', 'createServerSessionStore', 'createJobQueue', 'createRealtimeHub', 'createGraphqlHandler'],
+    cliCommands: ['valdevra migrate status', 'valdevra generate graphql <name>', 'valdevra generate rsc <name>'],
+    example: `import { createFetchHandler, defineEndpoint } from '@valdevra/server';\n\nconst handler = createFetchHandler({ routes: [defineEndpoint({ method: 'GET', path: '/health', handler: () => ({ ok: true }) })] });\n`,
+    docFile: 'packages/server/README.md',
+  },
+  {
+    id: 'testing',
+    title: 'Unified Testing Engine & Integration Harnesses',
+    packageName: '@valdevra/core/testing',
+    summary: 'Expect assertions, spies, fake clocks, snapshot store, view test renderer, and server HTTP test client.',
+    keyExports: ['expect', 'createTestSuite', 'createSpy', 'createFakeClock', 'renderTestView', 'createTestHttpClient'],
+    cliCommands: ['valdevra test [dir]', 'valdevra typecheck [dir]'],
+    example: `import { expect, createFakeClock } from '@valdevra/core/testing';\n\nconst clock = createFakeClock();\nclock.advanceBy(500);\nexpect(clock.now()).toBeGreaterThan(0);\n`,
+  },
+  {
+    id: 'deploy',
+    title: 'Edge & Cloud Deployment Targets',
+    packageName: '@valdevra/cli',
+    summary: 'Zero-config manifest compilers for Cloudflare Workers, Vercel Edge, Deno Deploy, Fly.io, and Docker Node 22.18+.',
+    keyExports: ['createDeploymentPlan', 'generateDeployBundle'],
+    cliCommands: ['valdevra deploy <platform> [--write] [--region iad]'],
+    example: `npx @valdevra/cli deploy cloudflare-workers --write --region iad\n`,
+    docFile: 'COMPATIBILITY.md',
+  },
+  {
+    id: 'ai',
+    title: 'Opt-In 6-Package AI Platform (@valdevra/ai-*)',
+    packageName: '@valdevra/ai-agents',
+    summary: 'Zero-dependency provider adapters, HITL tools, multi-agent graphs, hybrid BM25/vector RAG, MCP/A2A protocols, guardrails, and trace evals.',
+    keyExports: ['createLlmAgent', 'createRunner', 'defineTool', 'createMcpServer', 'createA2aServer', 'runAgentEvaluation'],
+    cliCommands: ['valdevra generate agent <name>', 'valdevra generate tool <name>', 'valdevra generate mcp-server <name>', 'valdevra inspect ai'],
+    example: `import { createLlmAgent, createRunner } from '@valdevra/ai-agents';\nimport { createMockModel } from '@valdevra/ai-models';\n\nconst runner = createRunner({ agent: createLlmAgent({ name: 'triage', model: createMockModel({ responses: ['Ready'] }) }) });\n`,
+    docFile: 'packages/ai-agents/README.md',
+  },
+];
+
+function collectLocalDocFiles(rootDir: string): string[] {
+  const found: string[] = [];
+  const rootCandidates = ['README.md', 'ARCHITECTURE.md', 'COMPATIBILITY.md', 'SECURITY.md', 'CHANGELOG.md', 'ROADMAP.md'];
+  for (const name of rootCandidates) {
+    if (fs.existsSync(path.join(rootDir, name))) found.push(name);
+  }
+  const docsDir = path.join(rootDir, 'docs');
+  if (fs.existsSync(docsDir)) {
+    for (const entry of fs.readdirSync(docsDir, { withFileTypes: true })) {
+      if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        found.push(`docs/${entry.name}`);
+      }
+    }
+  }
+  const pkgsDir = path.join(rootDir, 'packages');
+  if (fs.existsSync(pkgsDir)) {
+    for (const entry of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const rel = `packages/${entry.name}/README.md`;
+      if (fs.existsSync(path.join(rootDir, rel))) found.push(rel);
+    }
+  }
+  return found.sort();
+}
+
+export function lookupValdevraDocs(
+  projectDir: string,
+  options: { topic?: string; search?: string } = {}
+): ValdevraDocsReport {
+  const rootDir = path.resolve(projectDir);
+  const localDocFiles = collectLocalDocFiles(rootDir);
+  const localDocSet = new Set(localDocFiles);
+
+  const enrichedTopics = VALDEVRA_DOCS_CATALOG.map((topic) => ({
+    ...topic,
+    docFile: topic.docFile && localDocSet.has(topic.docFile) ? topic.docFile : undefined,
+  }));
+
+  const searchQuery = options.search?.trim();
+  const topicId = options.topic?.trim().toLowerCase();
+
+  if (topicId) {
+    const exact =
+      enrichedTopics.find((t) => t.id === topicId) ??
+      enrichedTopics.find((t) => t.id.includes(topicId) || t.packageName.toLowerCase().includes(topicId));
+    return {
+      query: topicId,
+      selectedTopic: exact,
+      topics: exact ? [exact] : enrichedTopics,
+      matchedFiles: exact?.docFile ? [exact.docFile] : [],
+    };
+  }
+
+  if (searchQuery) {
+    const q = searchQuery.toLowerCase();
+    const matchedTopics = enrichedTopics.filter(
+      (t) =>
+        t.id.toLowerCase().includes(q) ||
+        t.title.toLowerCase().includes(q) ||
+        t.packageName.toLowerCase().includes(q) ||
+        t.summary.toLowerCase().includes(q) ||
+        t.keyExports.some((e) => e.toLowerCase().includes(q)) ||
+        t.cliCommands.some((c) => c.toLowerCase().includes(q))
+    );
+    const matchedFiles = localDocFiles.filter((rel) => {
+      if (rel.toLowerCase().includes(q)) return true;
+      try {
+        const text = fs.readFileSync(path.join(rootDir, rel), 'utf8').toLowerCase();
+        return text.includes(q);
+      } catch {
+        return false;
+      }
+    });
+    return {
+      query: searchQuery,
+      topics: matchedTopics,
+      matchedFiles,
+    };
+  }
+
+  return {
+    topics: enrichedTopics,
+    matchedFiles: localDocFiles,
+  };
+}
+
 export async function runValdevraCli(
   argv: string[],
   io: ValdevraCliIO = {}
@@ -1109,15 +2358,38 @@ export async function runValdevraCli(
         }
       };
       walkHtml(targetDir);
-      const sampleHtml =
-        htmlFiles.length > 0
-          ? fs.readFileSync(htmlFiles[0], 'utf8')
-          : '<html lang="en"><head><title>Valdevra App</title><meta name="description" content="Valdevra full-stack TypeScript application ready for production edge deployment." /></head><body><main><h1>Valdevra</h1></main></body></html>';
+      htmlFiles.sort();
+      const fallbackHtml =
+        '<html lang="en"><head><title>Valdevra App</title><meta name="description" content="Valdevra full-stack TypeScript application ready for production edge deployment." /></head><body><main><h1>Valdevra</h1></main></body></html>';
 
       if (auditKind === 'a11y') {
-        const report = auditAccessibilityHtml(sampleHtml);
+        const fileResults = (htmlFiles.length > 0 ? htmlFiles : [null]).map((absFile) => {
+          const relFile = absFile ? path.relative(targetDir, absFile).replace(/\\/g, '/') : '(synthetic-default)';
+          const html = absFile ? fs.readFileSync(absFile, 'utf8') : fallbackHtml;
+          const r = auditAccessibilityHtml(html);
+          return { file: relFile, ...r };
+        });
+
+        const mergedIssues = fileResults.flatMap((fr) =>
+          htmlFiles.length > 1
+            ? fr.issues.map((iss) => ({ ...iss, message: `${fr.file}: ${iss.message}` }))
+            : fr.issues
+        );
+        const errorCount = mergedIssues.filter((i) => i.level === 'error').length;
+        const warningCount = mergedIssues.filter((i) => i.level === 'warning').length;
+        const score = Math.min(...fileResults.map((fr) => fr.score));
+        const checkedElements = fileResults.reduce((sum, fr) => sum + fr.checkedElements, 0);
+        const report = {
+          passed: errorCount === 0 && fileResults.every((fr) => fr.passed),
+          score,
+          errorCount,
+          warningCount,
+          checkedElements,
+          issues: mergedIssues,
+        };
+
         if (parsed.values.json) {
-          log(JSON.stringify({ kind: 'a11y', filesScanned: htmlFiles.length, report }, null, 2));
+          log(JSON.stringify({ kind: 'a11y', filesScanned: htmlFiles.length, report, files: fileResults }, null, 2));
         } else {
           log(
             `Valdevra A11y Audit (${htmlFiles.length} HTML file(s)): score=${report.score}/100 errors=${report.errorCount} warnings=${report.warningCount}`
@@ -1129,19 +2401,31 @@ export async function runValdevraCli(
         return report.passed ? 0 : 1;
       }
 
-      const titleMatch = /<title>([\s\S]*?)<\/title>/i.exec(sampleHtml);
-      const descMatch = /<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i.exec(sampleHtml);
-      const canonMatch = /<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']*)["']/i.exec(sampleHtml);
-      const seoReport = auditSeoMetadata(
-        {
-          title: titleMatch?.[1]?.trim(),
-          description: descMatch?.[1]?.trim(),
-          canonical: canonMatch?.[1]?.trim(),
-        },
-        sampleHtml
+      const fileResults = (htmlFiles.length > 0 ? htmlFiles : [null]).map((absFile) => {
+        const relFile = absFile ? path.relative(targetDir, absFile).replace(/\\/g, '/') : '(synthetic-default)';
+        const html = absFile ? fs.readFileSync(absFile, 'utf8') : fallbackHtml;
+        const r = auditSeoMetadata(extractSeoMetadataFromHtml(html), html);
+        return { file: relFile, ...r };
+      });
+
+      const mergedSeoIssues = fileResults.flatMap((fr) =>
+        htmlFiles.length > 1
+          ? fr.issues.map((iss) => ({ ...iss, message: `${fr.file}: ${iss.message}` }))
+          : fr.issues
       );
+      const seoErrorCount = mergedSeoIssues.filter((i) => i.level === 'error').length;
+      const seoWarningCount = mergedSeoIssues.filter((i) => i.level === 'warning').length;
+      const seoScore = Math.min(...fileResults.map((fr) => fr.score));
+      const seoReport = {
+        passed: seoErrorCount === 0 && fileResults.every((fr) => fr.passed),
+        score: seoScore,
+        errorCount: seoErrorCount,
+        warningCount: seoWarningCount,
+        issues: mergedSeoIssues,
+      };
+
       if (parsed.values.json) {
-        log(JSON.stringify({ kind: 'seo', filesScanned: htmlFiles.length, report: seoReport }, null, 2));
+        log(JSON.stringify({ kind: 'seo', filesScanned: htmlFiles.length, report: seoReport, files: fileResults }, null, 2));
       } else {
         log(
           `Valdevra SEO Audit (${htmlFiles.length} HTML file(s)): score=${seoReport.score}/100 errors=${seoReport.errorCount} warnings=${seoReport.warningCount}`
@@ -1393,6 +2677,66 @@ export async function runValdevraCli(
       );
     }
     return 0;
+  }
+
+  if (command === 'analyze') {
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        target: { type: 'string', default: 'client' },
+        entry: { type: 'string' },
+        'budget-kb': { type: 'string', default: '500' },
+        'tree-shake': { type: 'boolean', default: false },
+        'no-shared-chunks': { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
+    const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
+    const compilerTarget: CompilerTarget =
+      rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
+    const rawBudget = Number(parsed.values['budget-kb'] ?? '500');
+    const budgetKb = Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 500;
+
+    const report = analyzeValdevraProject(targetDir, {
+      target: compilerTarget,
+      entry: parsed.values.entry,
+      budgetKb,
+      treeShake: parsed.values['tree-shake'],
+      sharedChunks: !parsed.values['no-shared-chunks'],
+    });
+
+    if (parsed.values.json) {
+      log(JSON.stringify(report, null, 2));
+      return report.passed ? 0 : 1;
+    }
+
+    log(
+      `Valdevra Analyze (${report.target}) — entry=${report.entry} · ${report.reachableModules}/${report.totalSourceModules} reachable modules · ${report.dceSavingsPct}% DCE savings · budget=${(report.budgetBytes / 1024).toFixed(0)} KB`
+    );
+    log(
+      `  Compiler Chunks (${report.chunks.length}): ${(report.totalChunkMinifiedBytes / 1024).toFixed(2)} KB min / ${(report.totalChunkGzipBytes / 1024).toFixed(2)} KB gzip`
+    );
+    for (const chunk of report.chunks.slice(0, 10)) {
+      const budgetTag = chunk.exceedsBudget ? ' [OVER BUDGET]' : '';
+      log(
+        `    ${chunk.kind.padEnd(7)} ${chunk.fileName.padEnd(32)} ${(chunk.minifiedBytes / 1024).toFixed(2).padStart(7)} KB min / ${(chunk.gzipBytes / 1024).toFixed(2).padStart(6)} KB gz (${chunk.modulesCount} mods)${budgetTag}`
+      );
+    }
+    if (report.buildArtifacts.length > 0) {
+      log(`  Built Artifacts (${report.buildArtifacts.length}):`);
+      for (const art of report.buildArtifacts.slice(0, 10)) {
+        const budgetTag = art.exceedsBudget ? ' [OVER BUDGET]' : '';
+        log(
+          `    ${(`${art.dir}/${art.file}`).padEnd(42)} ${(art.rawBytes / 1024).toFixed(2).padStart(7)} KB / ${(art.gzipBytes / 1024).toFixed(2).padStart(6)} KB gz${budgetTag}`
+        );
+      }
+    }
+    for (const rec of report.recommendations) {
+      log(`  [NOTE] ${rec}`);
+    }
+    return report.passed ? 0 : 1;
   }
 
   if (command === 'cache') {
@@ -1837,6 +3181,7 @@ export async function runValdevraCli(
       'ai',
       'config',
       'env',
+      'deps',
     ]);
     const firstPos = parsed.positionals[0];
     let target: InspectTarget = 'all';
@@ -1862,6 +3207,17 @@ export async function runValdevraCli(
       log(
         `Env (${report.env.mode}): files=[${report.env.envFiles.join(', ') || 'none'}] · vars=${Object.keys(report.env.redactedVariables).length} · missingFromExample=${report.env.missingFromExample.length}`
       );
+    }
+    if (target === 'all' || target === 'deps') {
+      log(
+        `Dependencies: runtime=${report.deps.runtimeDependencies.length} · dev=${report.deps.devDependencies.length} · workspacePkgs=${report.deps.workspacePackages.length} · externalWorkspaceDeps=${report.deps.externalWorkspaceRuntimeDepCount} · cycles=${report.deps.circularChains.length} · undeclaredImports=${report.deps.undeclaredExternalImports.length}`
+      );
+      if (report.deps.workspaceProtocolLeaks.length > 0) {
+        log(`  Workspace leaks: ${report.deps.workspaceProtocolLeaks.join(', ')}`);
+      }
+      if (report.deps.undeclaredExternalImports.length > 0) {
+        log(`  Undeclared external imports: ${report.deps.undeclaredExternalImports.join(', ')}`);
+      }
     }
     if (target === 'all' || target === 'routes') {
       log(`Routes (${report.routes.length}):`);
@@ -1918,22 +3274,35 @@ export async function runValdevraCli(
 
   if (command === 'doctor') {
     const [major, minor] = process.versions.node.split('.').map(Number);
-    const nodeOk = major > 20 || (major === 20 && minor >= 11);
-    log(`Node.js: v${process.versions.node} (${nodeOk ? 'OK' : 'UNSUPPORTED: require >=20.11.0'})`);
+    const packageFloorOk = major > 20 || (major === 20 && minor >= 11);
+    const rootEngineOk =
+      (major === 20 && minor >= 19) ||
+      major === 21 ||
+      (major === 22 && minor >= 12) ||
+      major >= 23;
+    const nodeLabel = !packageFloorOk
+      ? 'UNSUPPORTED: require >=20.11.0'
+      : rootEngineOk
+      ? 'OK (matches root ^20.19.0 || >=22.12.0 & packages >=20.11.0)'
+      : 'OK for packages (>=20.11.0); root Vite toolchain prefers ^20.19.0 || >=22.12.0';
+    log(`Node.js: v${process.versions.node} (${nodeLabel})`);
     log(`Valdevra SDK: ${VALDEVRA_SDK_VERSION} (Release ${VALDEVRA_RELEASE})`);
     const report = await runUniversalCoreAudit('node');
     log(`Universal Pro Audit: ${report.passed}/${report.checks.length} checks passed in ${report.totalDurationMs}ms`);
-    const inspectAi = inspectValdevraProject(cwd, 'ai');
+    const inspectReport = inspectValdevraProject(cwd, 'all');
     const aiPkgsDir = path.join(cwd, 'packages');
     if (fs.existsSync(aiPkgsDir)) {
       const aiPackages = ['ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals'];
       const present = aiPackages.filter((pkg) => fs.existsSync(path.join(aiPkgsDir, pkg, 'package.json')));
       log(`AI Platform Packages: ${present.length}/${aiPackages.length} workspace modules verified`);
+      log(
+        `Package Governance: ${inspectReport.deps.workspacePackages.length} workspace pkgs · ${inspectReport.deps.externalWorkspaceRuntimeDepCount} external runtime deps · ${inspectReport.deps.workspaceProtocolLeaks.length} workspace: leaks`
+      );
     }
     log(
-      `AI Static Scan: ${inspectAi.ai.agents.length} agents · ${inspectAi.ai.tools.length} tools · ${inspectAi.ai.workflows.length} workflows · ${inspectAi.ai.evals.length} evals · ${inspectAi.ai.protocols.length} protocols`
+      `AI Static Scan: ${inspectReport.ai.agents.length} agents · ${inspectReport.ai.tools.length} tools · ${inspectReport.ai.workflows.length} workflows · ${inspectReport.ai.evals.length} evals · ${inspectReport.ai.protocols.length} protocols`
     );
-    return nodeOk && report.failed === 0 ? 0 : 1;
+    return packageFloorOk && report.failed === 0 ? 0 : 1;
   }
 
   if (command === 'create') {
@@ -2772,10 +4141,238 @@ export async function runValdevraCli(
       return 0;
     }
 
+    if (kind === 'module') {
+      const parsed = parseArgs({
+        args: genRest,
+        allowPositionals: true,
+        options: {
+          deps: { type: 'string' },
+          ver: { type: 'string' },
+          out: { type: 'string' },
+          core: { type: 'string' },
+        },
+      });
+      const moduleName = parsed.positionals[0]?.trim();
+      if (!moduleName) {
+        error('Missing module name. Example: valdevra generate module telemetry-sync --deps core-config');
+        return 1;
+      }
+      const outDir = path.resolve(cwd, parsed.values.out ?? '.');
+      const dependencies = parsed.values.deps
+        ? parsed.values.deps.split(',').map((d) => d.trim()).filter(Boolean)
+        : undefined;
+      const scaffold = generateModuleScaffold({
+        moduleName,
+        ...(parsed.values.ver ? { version: parsed.values.ver } : {}),
+        dependencies,
+        ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
+      });
+      const written = writeScaffoldFiles(outDir, scaffold, true);
+      for (const rel of written) log(`+ ${rel}`);
+      return 0;
+    }
+
     error(
-      `Unknown generator "${kind ?? ''}". Supported: resource, route, component, view, form, i18n, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
+      `Unknown generator "${kind ?? ''}". Supported: resource, route, module, component, view, form, i18n, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
     );
     return 1;
+  }
+
+  if (command === 'init') {
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        name: { type: 'string' },
+        target: { type: 'string', default: 'edge' },
+        routing: { type: 'string', default: 'file-based' },
+        port: { type: 'string', default: '3000' },
+        force: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
+    const rawTarget = (parsed.values.target ?? 'edge').trim().toLowerCase();
+    const target: RuntimeTarget =
+      rawTarget === 'node' || rawTarget === 'static' ? rawTarget : 'edge';
+    const rawRouting = (parsed.values.routing ?? 'file-based').trim().toLowerCase();
+    const routing: RoutingMode =
+      rawRouting === 'declarative' ? 'declarative' : 'file-based';
+    const port = Number(parsed.values.port) || 3000;
+
+    const report = initValdevraProject(targetDir, {
+      appName: parsed.values.name,
+      target,
+      routing,
+      port,
+      force: parsed.values.force,
+    });
+
+    if (parsed.values.json) {
+      log(JSON.stringify(report, null, 2));
+      return 0;
+    }
+
+    log(
+      `Initialized Valdevra.js in ${report.rootDir} (app=${report.appName} target=${report.target} routing=${report.routing})`
+    );
+    for (const f of report.createdFiles) log(`  + ${f}`);
+    for (const f of report.overwrittenFiles) log(`  ~ ${f} (overwritten)`);
+    for (const f of report.skippedFiles) log(`  = ${f} (preserved existing)`);
+    return 0;
+  }
+
+  if (command === 'format' || command === 'fmt') {
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        write: { type: 'boolean', default: false },
+        check: { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const writeMode = Boolean(parsed.values.write) && !parsed.values.check;
+    let projectDir = cwd;
+    let pathFilters: string[] | undefined;
+
+    if (parsed.positionals.length === 1) {
+      const candidate = path.resolve(cwd, parsed.positionals[0]);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        projectDir = candidate;
+      } else {
+        pathFilters = [parsed.positionals[0]];
+      }
+    } else if (parsed.positionals.length > 1) {
+      pathFilters = parsed.positionals;
+    }
+
+    const report = formatValdevraProject(projectDir, {
+      write: writeMode,
+      ...(pathFilters ? { paths: pathFilters } : {}),
+    });
+
+    if (parsed.values.json) {
+      log(JSON.stringify(report, null, 2));
+      return report.passed ? 0 : 1;
+    }
+
+    const changedList = report.files.filter((f) => f.changed);
+    if (report.mode === 'write') {
+      log(
+        `Valdevra Format (--write): ${report.filesChecked} file(s) checked, ${report.filesWritten} reformatted.`
+      );
+      for (const f of changedList) {
+        log(`  formatted ${f.file} [${f.reasons.join(', ')}]`);
+      }
+      return 0;
+    }
+
+    log(
+      `Valdevra Format (--check): ${report.filesChecked} file(s) checked, ${report.filesChanged} need formatting.`
+    );
+    for (const f of changedList) {
+      log(`  needs-format ${f.file} [${f.reasons.join(', ')}]`);
+    }
+    return report.passed ? 0 : 1;
+  }
+
+  if (command === 'upgrade') {
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        write: { type: 'boolean', default: false },
+        'dry-run': { type: 'boolean', default: false },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
+    const report = checkValdevraUpgrade(targetDir, {
+      write: parsed.values.write,
+      dryRun: parsed.values['dry-run'],
+    });
+
+    if (parsed.values.json) {
+      log(JSON.stringify(report, null, 2));
+      return 0;
+    }
+
+    log(
+      `Valdevra Upgrade (${report.mode}) — release=${report.targetRelease} sdk=${report.targetSdkVersion} node=${report.currentNodeVersion}`
+    );
+    if (report.findings.length === 0) {
+      log('  All inspected manifests and runtime checks match the current Valdevra release.');
+    } else {
+      for (const f of report.findings) {
+        const appliedTag = f.applied ? ' [APPLIED]' : '';
+        log(`  [${f.severity.toUpperCase()}] ${f.code}${appliedTag}: ${f.message}`);
+      }
+    }
+    if (report.updatedFiles.length > 0) {
+      log(`  Updated manifests: ${report.updatedFiles.join(', ')}`);
+    }
+    return 0;
+  }
+
+  if (command === 'docs') {
+    const parsed = parseArgs({
+      args: rest,
+      allowPositionals: true,
+      options: {
+        list: { type: 'boolean', default: false },
+        search: { type: 'string' },
+        dir: { type: 'string' },
+        json: { type: 'boolean', default: false },
+      },
+    });
+    const projectDir = path.resolve(cwd, parsed.values.dir ?? '.');
+    const requestedTopic = parsed.values.list ? undefined : parsed.positionals[0];
+    const report = lookupValdevraDocs(projectDir, {
+      topic: requestedTopic,
+      search: parsed.values.search,
+    });
+
+    if (requestedTopic && !report.selectedTopic) {
+      if (parsed.values.json) {
+        log(JSON.stringify({ error: `Unknown docs topic "${requestedTopic}"`, availableTopics: report.topics.map((t) => t.id) }, null, 2));
+      } else {
+        error(
+          `Unknown docs topic "${requestedTopic}". Available: ${report.topics.map((t) => t.id).join(', ')}`
+        );
+      }
+      return 1;
+    }
+
+    if (parsed.values.json) {
+      log(JSON.stringify(report, null, 2));
+      return 0;
+    }
+
+    if (report.selectedTopic) {
+      const t = report.selectedTopic;
+      log(`${t.title} (${t.packageName})`);
+      log(`Summary: ${t.summary}`);
+      log(`Key exports: ${t.keyExports.join(', ')}`);
+      log(`CLI commands: ${t.cliCommands.join(' | ')}`);
+      if (t.docFile) log(`Local guide: ${t.docFile}`);
+      log('Example:');
+      log(t.example.trimEnd());
+      return 0;
+    }
+
+    if (parsed.values.search) {
+      log(`Valdevra Docs search "${parsed.values.search}" — ${report.topics.length} topic(s), ${report.matchedFiles.length} file(s):`);
+    } else {
+      log(`Valdevra Docs (${report.topics.length} topics):`);
+    }
+    for (const t of report.topics) {
+      log(`  ${t.id.padEnd(10)} ${t.packageName.padEnd(24)} ${t.summary}`);
+    }
+    if (report.matchedFiles.length > 0 && parsed.values.search) {
+      log(`Matched local docs: ${report.matchedFiles.join(', ')}`);
+    }
+    return 0;
   }
 
   if (command === 'deploy') {

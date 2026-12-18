@@ -56,7 +56,7 @@ export function BenchmarksView() {
         }
         setResults(snapshot.benchmarks);
         setMemoryStats(browserMem);
-        setRuntimeDetail('Browser thread (performance.now())');
+        setRuntimeDetail('Browser (performance.now())');
         setLastRunAt(new Date(snapshot.measuredAt).toLocaleTimeString());
       }
     } catch (err) {
@@ -81,7 +81,7 @@ export function BenchmarksView() {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 lg:flex-row lg:items-center dark:border-slate-800">
-        <div>
+        <div className="min-w-0 max-w-2xl">
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl dark:text-slate-50">
             Live Runtime Benchmarks
           </h1>
@@ -90,7 +90,7 @@ export function BenchmarksView() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0 xl:flex-nowrap">
           <div
             role="group"
             aria-label="Benchmark execution target"
@@ -150,27 +150,27 @@ export function BenchmarksView() {
         aria-label="Benchmark telemetry summary"
         className="mt-6 grid grid-cols-1 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white sm:grid-cols-2 sm:divide-x sm:divide-y-0 lg:grid-cols-4 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900"
       >
-        <div className="p-4">
+        <div className="min-w-0 p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Active Target</p>
-          <p className="mt-1 font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <p className="mt-1 font-mono text-[13px] font-semibold text-slate-900 dark:text-slate-100">
             {runtimeDetail}
           </p>
         </div>
-        <div className="p-4">
+        <div className="min-w-0 p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Suites Executed</p>
-          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+          <p className="mt-1 font-mono text-[13px] font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             {results.length || 10} Suites · {totalElapsedMs.toFixed(1)} ms total
           </p>
         </div>
-        <div className="p-4">
+        <div className="min-w-0 p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Peak Throughput</p>
-          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+          <p className="mt-1 font-mono text-[13px] font-semibold tabular-nums text-blue-700 dark:text-blue-400">
             {fastestSuite ? `${fastestSuite.opsPerSec.toLocaleString()} ops/s (${fastestSuite.id})` : 'Measuring...'}
           </p>
         </div>
-        <div className="p-4">
+        <div className="min-w-0 p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Heap / Memory Footprint</p>
-          <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+          <p className="mt-1 font-mono text-[13px] font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             {memoryStats
               ? memoryStats.rssMb > 0
                 ? `${memoryStats.heapUsedMb} MB heap / ${memoryStats.rssMb} MB RSS`

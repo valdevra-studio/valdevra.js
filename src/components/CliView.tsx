@@ -9,6 +9,7 @@ import {
   generateEvalScaffold,
   generateFormScaffold,
   generateI18nScaffold,
+  generateModuleScaffold,
   generateProjectFiles,
   generateResourceScaffold,
   generateViewScaffold,
@@ -20,8 +21,14 @@ import {
 } from '../valdevra';
 
 const CLI_COMMAND_RECIPES = [
+  { id: 'init', label: 'Init', cmd: 'npx valdevra init . --target edge' },
+  { id: 'format', label: 'Format', cmd: 'npx valdevra format --check && npx valdevra format --write' },
   { id: 'lint', label: 'Lint', cmd: 'npx valdevra lint --json' },
   { id: 'build', label: 'Build', cmd: 'npx valdevra build --target client --minify' },
+  { id: 'analyze', label: 'Analyze', cmd: 'npx valdevra analyze --json' },
+  { id: 'audit', label: 'Audit', cmd: 'npx valdevra audit security && npx valdevra audit a11y' },
+  { id: 'upgrade', label: 'Upgrade', cmd: 'npx valdevra upgrade --dry-run --json' },
+  { id: 'docs', label: 'Docs', cmd: 'npx valdevra docs router' },
   { id: 'preview', label: 'Preview', cmd: 'npx valdevra preview --dir dist --port 4173' },
   { id: 'bench', label: 'Bench', cmd: 'npx valdevra bench --json' },
   { id: 'cache', label: 'Cache', cmd: 'npx valdevra cache stats && npx valdevra cache prune' },
@@ -47,6 +54,7 @@ export function CliView() {
 
   const [includeResourceScaffold, setIncludeResourceScaffold] = useState(true);
   const [scaffoldResource, setScaffoldResource] = useState('Deployment');
+  const [includeModuleScaffold, setIncludeModuleScaffold] = useState(true);
   const [includeViewFormScaffold, setIncludeViewFormScaffold] = useState(true);
   const [includeI18nScaffold, setIncludeI18nScaffold] = useState(false);
   const [includeAiScaffold, setIncludeAiScaffold] = useState(true);
@@ -140,8 +148,17 @@ export function CliView() {
           language: f.language === 'json' ? 'json' : f.language === 'typescript' ? 'typescript' : 'markdown',
         }));
 
+  const moduleFiles: GeneratedProjectFile[] = includeModuleScaffold
+    ? generateModuleScaffold({ moduleName: 'telemetry-sync' }).map((f) => ({
+        path: f.path,
+        content: f.content,
+        language: 'typescript' as const,
+      }))
+    : [];
+
   const files = generateProjectFiles(resolved, [
     ...resourceFiles,
+    ...moduleFiles,
     ...viewFormFiles,
     ...i18nFiles,
     ...aiScaffoldFiles,
@@ -248,12 +265,12 @@ export function CliView() {
       {/* CLI Command Reference Bar */}
       <section
         aria-label="CLI command reference"
-        className="mt-6 flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-900"
+        className="mt-6 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
       >
         <div
           role="group"
           aria-label="CLI workflow presets"
-          className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
+          className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
         >
           {CLI_COMMAND_RECIPES.map((recipe) => (
             <button
@@ -316,7 +333,7 @@ export function CliView() {
               value={appName}
               onChange={(e) => handleAppNameChange(e.target.value)}
               placeholder="my-valdevra-app"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus-visible:outline-blue-400"
             />
             {nameError && (
               <p role="alert" className="mt-1.5 text-xs text-red-600 dark:text-red-400">
@@ -334,7 +351,7 @@ export function CliView() {
                 id="cli-target"
                 value={target}
                 onChange={(e) => setTarget(e.target.value as RuntimeTarget)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
               >
                 <option value="edge">Edge Worker</option>
                 <option value="node">Node.js</option>
@@ -350,7 +367,7 @@ export function CliView() {
                 id="cli-routing"
                 value={routing}
                 onChange={(e) => setRouting(e.target.value as RoutingMode)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
               >
                 <option value="file-based">File-based</option>
                 <option value="declarative">Declarative</option>
@@ -369,7 +386,7 @@ export function CliView() {
               max={65535}
               value={port}
               onChange={(e) => setPort(Number(e.target.value) || 3000)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
             />
           </div>
 
@@ -397,7 +414,7 @@ export function CliView() {
                     type="checkbox"
                     checked={plugins[key]}
                     onChange={() => handleTogglePlugin(key)}
-                    className="h-4 w-4 accent-blue-700"
+                    className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
                   />
                 </label>
               ))}
@@ -411,7 +428,7 @@ export function CliView() {
                 type="checkbox"
                 checked={includeResourceScaffold}
                 onChange={(e) => setIncludeResourceScaffold(e.target.checked)}
-                className="h-4 w-4 accent-blue-700"
+                className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
               />
             </label>
             {includeResourceScaffold && (
@@ -424,7 +441,7 @@ export function CliView() {
                   type="text"
                   value={scaffoldResource}
                   onChange={(e) => setScaffoldResource(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                 />
               </div>
             )}
@@ -432,12 +449,21 @@ export function CliView() {
 
           <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
             <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <span>Include DI Module Scaffold</span>
+              <input
+                type="checkbox"
+                checked={includeModuleScaffold}
+                onChange={(e) => setIncludeModuleScaffold(e.target.checked)}
+                className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
               <span>Include Native View &amp; Form Scaffold</span>
               <input
                 type="checkbox"
                 checked={includeViewFormScaffold}
                 onChange={(e) => setIncludeViewFormScaffold(e.target.checked)}
-                className="h-4 w-4 accent-blue-700"
+                className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
               />
             </label>
             <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -446,7 +472,7 @@ export function CliView() {
                 type="checkbox"
                 checked={includeI18nScaffold}
                 onChange={(e) => setIncludeI18nScaffold(e.target.checked)}
-                className="h-4 w-4 accent-blue-700"
+                className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
               />
             </label>
           </div>
@@ -458,7 +484,7 @@ export function CliView() {
                 type="checkbox"
                 checked={includeAiScaffold}
                 onChange={(e) => setIncludeAiScaffold(e.target.checked)}
-                className="h-4 w-4 accent-blue-700"
+                className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
               />
             </label>
             {includeAiScaffold && (
@@ -471,7 +497,7 @@ export function CliView() {
                   type="text"
                   value={aiAgentName}
                   onChange={(e) => setAiAgentName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                 />
               </div>
             )}
@@ -485,7 +511,7 @@ export function CliView() {
               id="cli-deploy-platform"
               value={deployPlatform}
               onChange={(e) => setDeployPlatform(e.target.value as DeployPlatform | 'none')}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
             >
               <option value="cloudflare-workers">Cloudflare Workers (wrangler.toml)</option>
               <option value="vercel-edge">Vercel Edge (vercel.json)</option>

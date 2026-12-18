@@ -144,16 +144,21 @@ test('executable documentation walkthroughs execute TypeScript fences and detect
   assert.match(bad.failures[0], /exited with status 1/);
 });
 
-test('multi-command CLI documentation walkthrough executes create, generate, lint, build, preview, and audit end-to-end', () => {
+test('multi-command CLI documentation walkthrough executes create, generate, format, lint, build, preview, audit, upgrade, docs, and init end-to-end', () => {
   const cliWalkthrough = runCliDocsWalkthrough();
   assert.equal(cliWalkthrough.ok, true, `CLI walkthrough failed: ${cliWalkthrough.failures.join('; ')}`);
   assert.deepEqual(cliWalkthrough.stepsExecuted, [
     'create',
     'generate resource',
     'generate view',
+    'generate module',
+    'format --check',
     'lint',
     'build --compile-only',
     'preview --smoke',
     'audit security',
+    'upgrade --dry-run',
+    'docs cli',
+    'init',
   ]);
 });

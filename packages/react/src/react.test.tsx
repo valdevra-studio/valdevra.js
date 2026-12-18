@@ -171,6 +171,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.match(studioHtml, /aria-pressed="false"/);
   assert.match(studioHtml, /aria-label="Framework code editor"/);
   assert.match(studioHtml, /aria-label="Runtime execution inspector"/);
+  assert.match(studioHtml, /id="studio-code-editor"[^>]*focus-visible:ring-2/);
+  assert.match(studioHtml, /id="inspector-tab-output"[^>]*focus-visible:outline-2/);
 
   const stylesI18nSeoTabHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench />);
   assert.match(
@@ -195,6 +197,7 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(panelHtml.includes('Run Probe'));
   assert.ok(panelHtml.includes('Modules &amp; Plugins'));
   assert.ok(panelHtml.includes('Loading runtime snapshot'));
+  assert.match(panelHtml, /focus-visible:outline-2[^>]*>[\s\S]*Run Probe/);
 
   const aiPanelHtml = renderToStaticMarkup(<AiAgentInspectorPanel />);
   assert.ok(aiPanelHtml.includes('Tool + HITL Gate'));
@@ -203,6 +206,7 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(aiPanelHtml.includes('Live Node Server'));
   assert.ok(aiPanelHtml.includes('Run Agent Turn'));
   assert.ok(aiPanelHtml.includes('valdevra generate tool'));
+  assert.match(aiPanelHtml, /focus-visible:outline-2[^>]*>[\s\S]*Run Agent Turn/);
 
   const overviewHtml = renderToStaticMarkup(
     <OverviewView onNavigate={() => {}} onOpenModule={() => {}} />
@@ -219,14 +223,25 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(overviewHtml.includes('Reactive Form Engine &amp; Standalone Compiler'));
   assert.ok(overviewHtml.includes('Scoped CSS, i18n, SEO &amp; A11y Diagnostics'));
   assert.ok(overviewHtml.includes('Security Engine, Tag Cache &amp; Reactive Watch'));
+  assert.match(overviewHtml, /focus-visible:outline-2[^>]*>Browse all APIs<\/button>/);
+  assert.match(overviewHtml, /focus-visible:outline-2[^>]*>Run Live Benchmarks<\/button>/);
+  assert.match(overviewHtml, /focus-visible:outline-2[^>]*>Try in Studio<\/button>/);
 
   const cliHtml = renderToStaticMarkup(<CliView />);
   assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
   assert.ok(cliHtml.includes('Include Native View &amp; Form Scaffold'));
   assert.ok(cliHtml.includes('Include i18n Locale Catalog'));
+  assert.ok(cliHtml.includes('Include DI Module Scaffold'));
+  assert.ok(cliHtml.includes('telemetry-sync.module.ts'));
   assert.ok(cliHtml.includes('ops-coordinator.agent.ts'));
   assert.ok(cliHtml.includes('wrangler.toml'));
   assert.ok(cliHtml.includes('npx valdevra lint --json'));
+  assert.ok(cliHtml.includes('>Init<'));
+  assert.ok(cliHtml.includes('>Format<'));
+  assert.ok(cliHtml.includes('>Upgrade<'));
+  assert.ok(cliHtml.includes('>Docs<'));
+  assert.ok(cliHtml.includes('>Analyze<'));
+  assert.ok(cliHtml.includes('>Audit<'));
 
   const benchHtml = renderToStaticMarkup(<BenchmarksView />);
   assert.ok(benchHtml.includes('Live Runtime Benchmarks'));
@@ -338,6 +353,7 @@ test('App shell provides a skip link to focusable main content and all Studio vi
   const modulesHtml = viewsToAudit.find(([n]) => n === 'ModulesView')![1];
   assert.match(modulesHtml, /aria-controls="module-active-panel"/);
   assert.match(modulesHtml, /<section id="module-active-panel" aria-labelledby="module-nav-signals"/);
+  assert.ok(modulesHtml.includes('focus-visible:outline-2'));
 
   const appRendered = viewsToAudit.find(([n]) => n === 'App')![1];
   assert.match(appRendered, /<nav aria-label="Primary navigation"/);

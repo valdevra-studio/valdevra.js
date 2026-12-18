@@ -1,6 +1,6 @@
 {
   "name": "Valdevra.js",
-  "description": "High-performance zero-configuration TypeScript web framework Pro with fine-grained reactive signals, declarative routing, schema validation, middleware pipelines, and interactive developer studio.",
+  "description": "Build fast zero-config TypeScript web apps with Valdevra.js—fine-grained signals, declarative routing, validation, SSR, and an interactive Studio.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -261,6 +261,19 @@ export function runCliDocsWalkthrough(root = REPO_ROOT_DIR) {
     execCli(['generate', 'view', 'TaskCard', '--out', appDir]);
     stepsExecuted.push('generate view');
 
+    execCli(['generate', 'module', 'MetricsFeed', '--out', appDir]);
+    stepsExecuted.push('generate module');
+    if (!fs.existsSync(path.join(appDir, 'src', 'modules', 'metrics-feed.module.ts'))) {
+      throw new Error('CLI generate module did not emit src/modules/metrics-feed.module.ts');
+    }
+
+    execCli(['format', '--write', appDir, '--json']);
+    const fmtCheckReport = JSON.parse(execCli(['format', '--check', appDir, '--json']));
+    stepsExecuted.push('format --check');
+    if (fmtCheckReport.passed !== true) {
+      throw new Error(`CLI format --check expected clean workspace after write, got ${JSON.stringify(fmtCheckReport)}`);
+    }
+
     const lintReport = JSON.parse(execCli(['lint', appDir, '--json']));
     stepsExecuted.push('lint');
     if (lintReport.passed !== true || lintReport.score !== 100) {
@@ -283,6 +296,26 @@ export function runCliDocsWalkthrough(root = REPO_ROOT_DIR) {
     stepsExecuted.push('audit security');
     if (securityReport.passed !== true || securityReport.score !== 100) {
       throw new Error(`CLI audit security failed: ${JSON.stringify(securityReport)}`);
+    }
+
+    const upgradeReport = JSON.parse(execCli(['upgrade', appDir, '--dry-run', '--json']));
+    stepsExecuted.push('upgrade --dry-run');
+    if (upgradeReport.mode !== 'dry-run' || !Array.isArray(upgradeReport.findings)) {
+      throw new Error(`CLI upgrade --dry-run returned unexpected output: ${JSON.stringify(upgradeReport)}`);
+    }
+
+    const docsReport = JSON.parse(execCli(['docs', 'cli', '--dir', absoluteRoot, '--json']));
+    stepsExecuted.push('docs cli');
+    if (docsReport.selectedTopic?.id !== 'cli') {
+      throw new Error(`CLI docs cli returned unexpected topic: ${JSON.stringify(docsReport)}`);
+    }
+
+    const existingRepoDir = path.join(tmpDir, 'existing-repo');
+    fs.mkdirSync(existingRepoDir, { recursive: true });
+    const initReport = JSON.parse(execCli(['init', existingRepoDir, '--target', 'node', '--json']));
+    stepsExecuted.push('init');
+    if (!initReport.createdFiles?.includes('valdevra.config.ts')) {
+      throw new Error(`CLI init did not create valdevra.config.ts: ${JSON.stringify(initReport)}`);
     }
 
     return { ok: true, stepsExecuted, failures: [] };

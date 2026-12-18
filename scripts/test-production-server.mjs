@@ -176,6 +176,41 @@ try {
     throw new Error('Production /.well-known/agent.json missing required fields.');
   }
 
+  const robotsRes = await fetch(`http://127.0.0.1:${port}/robots.txt`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (robotsRes.status !== 200 || !robotsRes.headers.get('content-type')?.includes('text/plain')) {
+    throw new Error(`Unexpected /robots.txt status (${robotsRes.status}) or content-type.`);
+  }
+  const robotsText = await robotsRes.text();
+  if (!robotsText.includes('User-agent: *') || !robotsText.includes(`Sitemap: http://127.0.0.1:${port}/sitemap.xml`)) {
+    throw new Error(`Production /robots.txt missing expected directives: ${robotsText}`);
+  }
+
+  const sitemapRes = await fetch(`http://127.0.0.1:${port}/sitemap.xml`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (sitemapRes.status !== 200 || !sitemapRes.headers.get('content-type')?.includes('application/xml')) {
+    throw new Error(`Unexpected /sitemap.xml status (${sitemapRes.status}) or content-type.`);
+  }
+  const sitemapXml = await sitemapRes.text();
+  if (!sitemapXml.includes('<urlset') || !sitemapXml.includes(`<loc>http://127.0.0.1:${port}/</loc>`)) {
+    throw new Error('Production /sitemap.xml missing expected <urlset> root entry.');
+  }
+
+  const ogImagePath = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i)?.[1];
+  if (ogImagePath && ogImagePath.startsWith('/')) {
+    const ogRes = await fetch(new URL(ogImagePath, `http://127.0.0.1:${port}`), {
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (ogRes.status !== 200 || !ogRes.headers.get('content-type')?.startsWith('image/')) {
+      throw new Error(`OpenGraph image ${ogImagePath} failed to serve cleanly (${ogRes.status}).`);
+    }
+    if ((await ogRes.arrayBuffer()).byteLength === 0) {
+      throw new Error(`OpenGraph image ${ogImagePath} served empty response.`);
+    }
+  }
+
   const missingApiRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/__nonexistent__`, {
     signal: AbortSignal.timeout(2_000),
   });
@@ -184,7 +219,7 @@ try {
   }
 
   console.log(
-    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache), security headers, health, runtime, OpenAPI 3.1, A2A agent card, and 404 API guard verified on 127.0.0.1:${port}.`
+    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache), security headers, robots.txt, sitemap.xml, og:image, health, runtime, OpenAPI 3.1, A2A agent card, and 404 API guard verified on 127.0.0.1:${port}.`
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {

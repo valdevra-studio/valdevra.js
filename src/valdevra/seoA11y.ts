@@ -635,6 +635,108 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
   };
 }
 
+function unescapeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
+  const tokens = tokenizeHtmlElements(html);
+  const meta: SeoPageMetadata = {};
+  const openGraph: SeoOpenGraphMeta = {};
+  const twitter: SeoTwitterMeta = {};
+  const alternates: SeoAlternateLink[] = [];
+  const jsonLd: Record<string, unknown>[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.closing) continue;
+
+    if (tok.tag === 'title' && meta.title === undefined) {
+      for (let j = i + 1; j < tokens.length; j++) {
+        if (tokens[j].closing && tokens[j].tag === 'title') {
+          const rawTitle = html.slice(tok.innerStart, tokens[j].tagEnd - '</title>'.length);
+          const clean = unescapeBasicHtmlEntities(stripTags(rawTitle));
+          if (clean) meta.title = clean;
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (tok.tag === 'meta') {
+      const contentRaw = typeof tok.attrs.content === 'string' ? tok.attrs.content : undefined;
+      if (contentRaw === undefined) continue;
+      const content = unescapeBasicHtmlEntities(contentRaw).trim();
+      const nameAttr = typeof tok.attrs.name === 'string' ? tok.attrs.name.toLowerCase() : '';
+      const propAttr = typeof tok.attrs.property === 'string' ? tok.attrs.property.toLowerCase() : '';
+
+      if (nameAttr === 'description' && meta.description === undefined) meta.description = content;
+      else if (nameAttr === 'robots' && meta.robots === undefined) meta.robots = content;
+      else if (nameAttr === 'theme-color' && meta.themeColor === undefined) meta.themeColor = content;
+      else if (nameAttr === 'keywords' && meta.keywords === undefined && content) {
+        meta.keywords = content.split(',').map((k) => k.trim()).filter(Boolean);
+      } else if (propAttr === 'og:title' && openGraph.title === undefined) openGraph.title = content;
+      else if (propAttr === 'og:description' && openGraph.description === undefined) openGraph.description = content;
+      else if (propAttr === 'og:type' && openGraph.type === undefined) openGraph.type = content;
+      else if (propAttr === 'og:url' && openGraph.url === undefined) openGraph.url = content;
+      else if (propAttr === 'og:image' && openGraph.image === undefined) openGraph.image = content;
+      else if (propAttr === 'og:site_name' && openGraph.siteName === undefined) openGraph.siteName = content;
+      else if (propAttr === 'og:locale' && openGraph.locale === undefined) openGraph.locale = content;
+      else if (nameAttr === 'twitter:card' && twitter.card === undefined) {
+        if (content === 'summary' || content === 'summary_large_image' || content === 'app' || content === 'player') {
+          twitter.card = content;
+        }
+      } else if (nameAttr === 'twitter:title' && twitter.title === undefined) twitter.title = content;
+      else if (nameAttr === 'twitter:description' && twitter.description === undefined) twitter.description = content;
+      else if (nameAttr === 'twitter:image' && twitter.image === undefined) twitter.image = content;
+      else if (nameAttr === 'twitter:site' && twitter.site === undefined) twitter.site = content;
+      continue;
+    }
+
+    if (tok.tag === 'link') {
+      const rel = typeof tok.attrs.rel === 'string' ? tok.attrs.rel.toLowerCase().split(/\s+/) : [];
+      const href = typeof tok.attrs.href === 'string' ? unescapeBasicHtmlEntities(tok.attrs.href).trim() : '';
+      if (!href) continue;
+      if (rel.includes('canonical') && meta.canonical === undefined) {
+        meta.canonical = href;
+      } else if (rel.includes('alternate') && typeof tok.attrs.hreflang === 'string') {
+        alternates.push({ hreflang: tok.attrs.hreflang.trim(), href });
+      }
+      continue;
+    }
+
+    if (
+      tok.tag === 'script' &&
+      typeof tok.attrs.type === 'string' &&
+      tok.attrs.type.toLowerCase() === 'application/ld+json'
+    ) {
+      const closeIdx = html.indexOf('</script>', tok.innerStart);
+      if (closeIdx > tok.innerStart) {
+        const rawJson = html.slice(tok.innerStart, closeIdx).trim();
+        try {
+          const parsed = JSON.parse(rawJson) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            jsonLd.push(parsed as Record<string, unknown>);
+          }
+        } catch {
+          // Ignore malformed JSON-LD during static extraction
+        }
+      }
+    }
+  }
+
+  if (Object.keys(openGraph).length > 0) meta.openGraph = openGraph;
+  if (Object.keys(twitter).length > 0) meta.twitter = twitter;
+  if (alternates.length > 0) meta.alternates = alternates;
+  if (jsonLd.length > 0) meta.jsonLd = jsonLd;
+  return meta;
+}
+
 // ---------------------------------------------------------------------------
 // Accessibility (WCAG) Static HTML Scanner & Roving Focus Primitives
 // ---------------------------------------------------------------------------
