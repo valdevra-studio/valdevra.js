@@ -17,7 +17,7 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
       error: (e) => errors.push(e),
     });
     assert.equal(verCode, 0);
-    assert.ok(logs.some((l) => l.includes('valdevra 1.0.0')));
+    assert.ok(logs.some((l) => l.includes('valdevra 1.1.0')));
 
     const docCode = await runValdevraCli(['doctor'], {
       cwd: tmpRoot,

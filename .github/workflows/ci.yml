@@ -10,6 +10,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Verify (${{ matrix.node-version }})
@@ -65,6 +68,9 @@ jobs:
 
       - name: Documentation link and anchor checks
         run: npm run docs:check
+
+      - name: Workflow security checks
+        run: npm run workflows:check
 
       - name: Security and accessibility audits
         run: npm run valdevra -- audit security && npm run valdevra -- audit a11y

@@ -13,7 +13,7 @@ Every environment, package boundary, and adapter contract listed below records o
 | **Edge Web Fetch Standard** | `TESTED` | `Request -> Response` Web Standard API (`createFetchHandler`, MCP Fetch handler, A2A Fetch handler) |
 | **Node.js 20 LTS (`^20.19.0`)** | `TESTED` | Exact minimum `v20.19.0` and `v20.20.2`: complete `release:dry-run` |
 | **Node.js 22 LTS (`>=22.12.0`)** | `TESTED` | Exact minimum `v22.12.0`: complete `release:dry-run`; `v22.24.0`: full local CI command sequence |
-| **pnpm / npm / Yarn Workspaces** | `SUPPORTED` | `package.json` `"workspaces": ["packages/*"]`, `pnpm-workspace.yaml`, universal semver peer ranges (`^1.0.0`, no `workspace:*`) |
+| **pnpm / npm / Yarn Workspaces** | `SUPPORTED` | `package.json` `"workspaces": ["packages/*"]`, `pnpm-workspace.yaml`, universal semver peer ranges (`^1.1.0`, no `workspace:*`) |
 
 **Generated Node starter requirement:** CLI-generated Node projects declare `engines.node: >=22.18.0` because their `server.ts` and TypeScript test entry run directly with Node's native TypeScript stripping. This starter-specific minimum is higher than the framework repository's own build/test minimum. Scaffold, generated tests, and `/api/health` startup smoke passed locally on Node.js `v26.15.0`; the exact `22.18.0` starter floor has not been tested here.
 

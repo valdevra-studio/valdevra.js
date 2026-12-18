@@ -6,6 +6,13 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PACKAGES = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-.]+)?(?:\+[0-9A-Za-z-.]+)?$/;
 
+export function updateInternalPeerRanges(pkg, nextVersion) {
+  const internalPackages = new Set(PACKAGES.map((name) => `@valdevra/${name}`));
+  for (const name of Object.keys(pkg.peerDependencies ?? {})) {
+    if (internalPackages.has(name)) pkg.peerDependencies[name] = `^${nextVersion}`;
+  }
+}
+
 function main() {
   const nextVersion = process.argv[2]?.trim();
   if (!nextVersion || !SEMVER_RE.test(nextVersion)) {
@@ -21,15 +28,7 @@ function main() {
     const pkgPath = path.join(rootDir, 'packages', name, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     pkg.version = nextVersion;
-    if (pkg.peerDependencies?.['@valdevra/types']) {
-      pkg.peerDependencies['@valdevra/types'] = `^${nextVersion}`;
-    }
-    if (pkg.peerDependencies?.['@valdevra/core']) {
-      pkg.peerDependencies['@valdevra/core'] = `^${nextVersion}`;
-    }
-    if (pkg.peerDependencies?.['@valdevra/ai-core']) {
-      pkg.peerDependencies['@valdevra/ai-core'] = `^${nextVersion}`;
-    }
+    updateInternalPeerRanges(pkg, nextVersion);
     fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
     console.log(`Updated ${pkg.name} -> ${nextVersion}`);
   }
@@ -48,4 +47,6 @@ function main() {
   console.log(`Updated src/valdevra/codegen.ts sdkVersion default -> ${sdkRange}`);
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

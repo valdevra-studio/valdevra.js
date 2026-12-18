@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/ai-models",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Portable HTTP/SSE model provider adapters (OpenAI, Anthropic, Gemini, Ollama), resilience wrapper, structured JSON output, and fallback router for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -86,7 +86,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.0.0",
-    "@valdevra/ai-core": "^1.0.0"
+    "@valdevra/core": "^1.1.0",
+    "@valdevra/ai-core": "^1.1.0"
   }
 }

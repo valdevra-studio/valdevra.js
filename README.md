@@ -1,6 +1,6 @@
 # Valdevra Web Framework Pro (VWF)
 
-**Valdevra.js (`1.0.0`)** is a modular, TypeScript-first full-stack web & AI agent framework built around React 18/19 and Node.js 20.19+ or 22.12+, with unified compatibility across Node.js, portable Web Fetch / Edge Workers, and Browser runtimes.
+**Valdevra.js (`1.1.0`)** is a modular, TypeScript-first full-stack web & AI agent framework built around React 18/19 and Node.js 20.19+ or 22.12+, with unified compatibility across Node.js, portable Web Fetch / Edge Workers, and Browser runtimes.
 
 Repository: [`https://github.com/valdevra-studio/valdevra.js`](https://github.com/valdevra-studio/valdevra.js)
 
@@ -72,7 +72,7 @@ npm run release:dry-run
 npm run benchmark:baseline
 
 # Synchronize a SemVer release bump (PATCH / MINOR / MAJOR) across all 11 packages & SDK constants
-npm run version:packages -- 1.0.1
+npm run version:packages -- 1.1.0
 
 # Publish all 11 packages in topological order (auto-targets `latest` for stable SemVer)
 node scripts/publish-packages.mjs --dry-run
@@ -83,7 +83,7 @@ node scripts/publish-packages.mjs --dry-run
 ## Architecture & Documentation
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
-- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.0.0 SDK contract specification (`19` modular subpaths)
+- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.0 SDK contract specification (`19` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
 - [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-031)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
@@ -91,7 +91,7 @@ node scripts/publish-packages.mjs --dry-run
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
 - [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)
 - [SECURITY.md](./SECURITY.md) — Cryptographic guarantees, SQL parameterization, redaction, and vulnerability reporting
-- [CHANGELOG.md](./CHANGELOG.md) — Release notes for `1.0.0` (`latest`) and SemVer release history
+- [CHANGELOG.md](./CHANGELOG.md) — Release notes for `1.1.0` (`latest`) and SemVer release history
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Strict TypeScript, package isolation, and PR standards
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) — Contributor Covenant 2.1 community standards
 - [LICENSE](./LICENSE) — MIT License

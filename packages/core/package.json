@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/core",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Lightweight, dependency-free core kernel, signals, DI, telemetry, and ecosystem adapters for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -169,7 +169,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/types": "^1.0.0"
+    "@valdevra/types": "^1.1.0"
   },
   "peerDependenciesMeta": {
     "@valdevra/types": {

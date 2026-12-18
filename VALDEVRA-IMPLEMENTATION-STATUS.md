@@ -27,23 +27,25 @@ The production-preview keyboard follow-up verified Studio inspector ArrowLeft/Ar
 
 The documentation quality gate checks local Markdown file targets and heading anchors, statically validates referenced npm scripts, workspace package names, and local script paths in shell examples without executing them, and type-checks fenced TS/TSX examples against workspace sources. It runs in local release dry-runs and CI; the latest run checked 52 Markdown files, 24 local links, 29 shell commands, and five TS/TSX examples with zero failures. Focused fixtures cover relative/root-relative links, anchors, missing targets, external URLs, fenced examples, path escapes, TS/TSX fence extraction, and invalid shell references. Full user walkthroughs, execution-level shell validation, and external consumer review remain unverified.
 
+The release workflow audit fixed unsafe shell interpolation of the manual npm dist-tag, removed the npm token from dry-run publication, and restricted manual publishing to `main`; regression checks run in CI and `release:dry-run`. CI now uses read-only repository permissions. Weekly Bun and GitHub Actions Dependabot updates are configured, but the live repository has vulnerability alerts and automated security fixes disabled; enabling them remains an administrator action.
+
 The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first version in the compatibility runner's default native TypeScript-stripping range; its generated README and CLI docs state that floor, and its test command names the generated TypeScript test explicitly. The scaffold's generated test suite and `/api/health` startup smoke passed on Node.js `v26.15.0`; the exact `v22.18.0` starter minimum remains unverified.
 
 ## 1. Authoritative Workspace Verification Baseline
 
 | Package | Version | External Deps | Tarball Size (gzip / unpacked) | Status |
 | --- | --- | --- | --- | --- |
-| `@valdevra/types` | `1.0.0` | `0` | `86,479 B` / `424,583 B` | `VERIFIED` |
-| `@valdevra/core` | `1.0.0` | `0` | `675,023 B` / `3,130,736 B` | `VERIFIED` |
-| `@valdevra/ai-core` | `1.0.0` | `0` | `75,814 B` / `347,777 B` | `VERIFIED` |
-| `@valdevra/ai-models` | `1.0.0` | `0` | `68,906 B` / `363,672 B` | `VERIFIED` |
-| `@valdevra/ai-agents` | `1.0.0` | `0` | `66,950 B` / `340,492 B` | `VERIFIED` |
-| `@valdevra/ai-memory` | `1.0.0` | `0` | `44,326 B` / `202,680 B` | `VERIFIED` |
-| `@valdevra/ai-protocols` | `1.0.0` | `0` | `113,177 B` / `515,699 B` | `VERIFIED` |
-| `@valdevra/ai-evals` | `1.0.0` | `0` | `46,069 B` / `217,996 B` | `VERIFIED` |
-| `@valdevra/react` | `1.0.0` | `0` (`react` peer) | `64,221 B` / `276,790 B` | `VERIFIED` |
-| `@valdevra/server` | `1.0.0` | `0` (`express`/`ws` opt peer) | `673,759 B` / `3,244,114 B` | `VERIFIED` |
-| `@valdevra/cli` | `1.0.0` | `0` (`core`/`server` peer) | `102,431 B` / `452,550 B` | `VERIFIED` |
+| `@valdevra/types` | `1.1.0` | `0` | `86,479 B` / `424,583 B` | `VERIFIED` |
+| `@valdevra/core` | `1.1.0` | `0` | `675,023 B` / `3,130,736 B` | `VERIFIED` |
+| `@valdevra/ai-core` | `1.1.0` | `0` | `75,814 B` / `347,777 B` | `VERIFIED` |
+| `@valdevra/ai-models` | `1.1.0` | `0` | `68,906 B` / `363,672 B` | `VERIFIED` |
+| `@valdevra/ai-agents` | `1.1.0` | `0` | `66,950 B` / `340,492 B` | `VERIFIED` |
+| `@valdevra/ai-memory` | `1.1.0` | `0` | `44,326 B` / `202,680 B` | `VERIFIED` |
+| `@valdevra/ai-protocols` | `1.1.0` | `0` | `113,177 B` / `515,699 B` | `VERIFIED` |
+| `@valdevra/ai-evals` | `1.1.0` | `0` | `46,069 B` / `217,996 B` | `VERIFIED` |
+| `@valdevra/react` | `1.1.0` | `0` (`react` peer) | `64,221 B` / `276,790 B` | `VERIFIED` |
+| `@valdevra/server` | `1.1.0` | `0` (`express`/`ws` opt peer) | `673,759 B` / `3,244,114 B` | `VERIFIED` |
+| `@valdevra/cli` | `1.1.0` | `0` (`core`/`server` peer) | `102,431 B` / `452,550 B` | `VERIFIED` |
 
 **Measured `@valdevra/core` Browser ESM Bundle Weights** (source entries in `packages/core/src`, `esbuild`, `bundle: true`, `platform: browser`, `format: esm`, `minify: true`; gzip level 9):
 

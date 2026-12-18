@@ -21,6 +21,7 @@ permissions:
 jobs:
   publish:
     name: Verify & Publish @valdevra/*
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,12 +47,15 @@ jobs:
       - name: Run full release verification
         run: npm run release:dry-run
 
+      - name: Dry-run package publication
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        env:
+          DIST_TAG: ${{ inputs.dist_tag }}
+        run: node scripts/publish-packages.mjs --dry-run --tag "${DIST_TAG:-auto}"
+
       - name: Publish workspace packages in topological order
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
-            node scripts/publish-packages.mjs --dry-run --tag "${{ inputs.dist_tag || 'auto' }}"
-          else
-            node scripts/publish-packages.mjs --tag "${{ inputs.dist_tag || 'auto' }}"
-          fi
+          DIST_TAG: ${{ inputs.dist_tag }}
+        run: node scripts/publish-packages.mjs --tag "${DIST_TAG:-auto}"

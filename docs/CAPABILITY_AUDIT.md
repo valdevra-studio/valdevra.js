@@ -1,6 +1,6 @@
 # Valdevra Web Framework Pro (VWF) — Capability Audit & Architecture Matrix
 
-This document audits **Valdevra.js (`1.0.0`)** across **16 architectural groups** covering the core Web Framework Pro kernel, Edge/Node server primitives, React 18/19 bindings, CLI tooling, and the opt-in 6-package **Valdevra AI Platform** (`@valdevra/ai-*`). Every row tracks verified workspace implementation, automated `node:test` coverage, and `npm pack` / `NodeNext` `.d.ts` verification.
+This document audits **Valdevra.js (`1.1.0`)** across **16 architectural groups** covering the core Web Framework Pro kernel, Edge/Node server primitives, React 18/19 bindings, CLI tooling, and the opt-in 6-package **Valdevra AI Platform** (`@valdevra/ai-*`). Every row tracks verified workspace implementation, automated `node:test` coverage, and `npm pack` / `NodeNext` `.d.ts` verification.
 
 **Current Phase 1 audit note (2026-12-18):** The `PRODUCTION VERIFIED` labels below are the repository's recorded evidence, not an independent release sign-off in this session. The local `release:dry-run` passed on Windows/Node.js 26, 20.20.2, and the exact declared minimums 20.19.0 and 22.12.0; Node.js 22.24.0 also passed the full local CI command sequence, including workspace/native-TypeScript tests, package checks, CLI checks, and production build. The Node 22.12 run exposed that native TypeScript stripping is not enabled by default at that version; the compatibility runner now uses the existing `tsx` dependency until native stripping defaults apply. Production server smoke tests on Node 20 and 22 confirmed built HTML and JavaScript assets over loopback, without Vite development middleware, including 16 concurrent asset requests. Built-in static security and accessibility audits currently score `100/100` with no findings. A production-preview browser check also verified the homepage's first-focus skip link moves keyboard focus to the main landmark, but no full browser WCAG or assistive-technology suite was run. The new 34-category matrix records 30 categories with passing local behavior-suite evidence and four partial categories (accessibility, performance, deployment, and documentation); it is an evidence checkpoint, not external sign-off. These are local results, not GitHub-hosted Ubuntu CI evidence, and do not revalidate a hosted CI run or deployments to external providers. A source/documentation spot-check found stale core export counts and bundle measurements, which have been corrected in the package and summary docs. Keep blanket production-readiness claims provisional until the remaining evidence gates are complete.
 
@@ -38,7 +38,7 @@ This is a repository/source-and-test evidence checkpoint, not a third-party cert
 | 13 | Forms and validation | `src/valdevra/form.ts`, `validator.ts`; core Phases 15A, 38A, and 38B | `TESTED` | Browser/assistive-technology form workflows |
 | 14 | Database infrastructure | `src/valdevra/repository.ts`; server repository, CRUD, pool, retry, replica, and UoW tests | `TESTED` | Live supported-driver/database integration matrix |
 | 15 | Authentication and authorization | `src/valdevra/auth.ts`; root JWT/RBAC and server MFA, session, OAuth/OIDC tests | `TESTED` | Live identity-provider integration and deployment configuration |
-| 16 | Security infrastructure | `src/valdevra/security.ts`; security boundary tests and CLI static security audit | `TESTED` | Independent security review and hosted security-gate evidence |
+| 16 | Security infrastructure | `src/valdevra/security.ts`; security boundary tests, CLI static security audit, workflow security regression checks | `TESTED` | Independent security review, hosted security-gate evidence, and enabling the currently disabled GitHub Dependabot alerts/security updates |
 | 17 | Caching infrastructure | `src/valdevra/store.ts`, `adapters.ts`; core Phase 34 and server cache/ISR tests | `TESTED` | Live Redis/distributed backend and sustained concurrency |
 | 18 | Styling and asset management | `src/valdevra/styles.ts`; core Phases 16A and 40A, production Vite build | `TESTED` | Browser visual regression and broader asset-host integration |
 | 19 | Internationalization | `src/valdevra/i18n.ts`; core Phases 16B and 40B | `TESTED` | End-to-end locale-switching and screen-reader review |
@@ -65,6 +65,7 @@ This is a repository/source-and-test evidence checkpoint, not a third-party cert
 3. Let the updated Node 20/22 minimum-and-current CI matrix run on GitHub; local Windows results do not establish hosted Ubuntu behavior.
 4. Verify optional database, identity, cache, storage, and deployment-provider integrations with authorized test infrastructure; no credentials or deployment authorization were available in this audit.
 5. Finish reproducible user walkthroughs and gather external consumer evidence; local Markdown links, shell command references, and fenced TypeScript/TSX examples now have automated static checks.
+6. Enable GitHub Dependabot vulnerability alerts and automated security fixes; both were disabled on the live repository, and the available account could not change repository security settings.
 
 ---
 
@@ -186,7 +187,7 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Standard Schema & Adapter Subpaths | Bi-directional validator/adapter bridges | `StandardSchemaV1` (`~standard`) + `@valdevra/core/adapters` & `@valdevra/server/adapters` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
-| 11 Zero-Dep Workspace Packages | Strict ESM/CJS/.d.ts distribution | All 11 `@valdevra/*` packages (`1.0.0`), `0` external runtime deps, OIDC provenance pipeline | All | `PRODUCTION VERIFIED` |
+| 11 Zero-Dep Workspace Packages | Strict ESM/CJS/.d.ts distribution | All 11 `@valdevra/*` packages (`1.1.0`), `0` external runtime deps, OIDC provenance pipeline | All | `PRODUCTION VERIFIED` |
 
 ### Group 14 — AI Models, Tools & Stateful Agents
 | Capability | Pattern | VWF Implementation | Package | Status |
