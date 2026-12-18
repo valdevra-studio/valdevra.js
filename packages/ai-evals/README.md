@@ -18,6 +18,15 @@ npm install @valdevra/core @valdevra/ai-core @valdevra/ai-evals
 - `@valdevra/ai-evals/replay` — `createRecordingPlugin`, `createReplayModelAdapter`, `diffRecordings`
 - `@valdevra/ai-evals/eval` — `defineEvalDataset`, `runAgentEvaluation`, `toolTrajectoryMatchMetric`, `responseContainsMetric`, `tokenSimilarityMetric`, `stateAssertionMetric`, `createLlmJudgeMetric`
 
+Evaluation traces can contain prompts, user data, and model outputs. Review retention and redaction requirements before recording, exporting, or sending traces to an external judge model.
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Security policy](../../SECURITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

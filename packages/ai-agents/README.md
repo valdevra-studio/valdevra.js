@@ -18,6 +18,14 @@ npm install @valdevra/core @valdevra/ai-core @valdevra/ai-agents
 - `@valdevra/ai-agents/runner` — `createRunner`, `createMemoryRunnerCheckpointStore`
 - `@valdevra/ai-agents/orchestration` — `createSequentialAgent`, `createParallelAgent`, `createLoopAgent`, `createBranchAgent`, `createGraphAgent`
 
+Agent state and checkpoint durability depend on the session/checkpoint store you configure. The in-memory implementations are useful for development and tests; choose a durable adapter before relying on restart recovery.
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

@@ -1,5 +1,15 @@
 # Contributing to Valdevra Web Framework Pro (VWF)
 
+## Before You Start
+
+- Use Node.js `^20.19.0 || >=22.12.0` for the framework repository. The CLI-generated Node starter has a higher `>=22.18.0` floor.
+- Install the repository's locked dependencies before running checks. CI uses Bun when no `package-lock.json` is present.
+- Read the [architecture overview](./ARCHITECTURE.md) and [compatibility matrix](./COMPATIBILITY.md) before changing package boundaries or supported-runtime claims.
+
+```bash
+bun install --frozen-lockfile
+```
+
 ## Engineering Standards
 
 1. **Strict TypeScript Mandatory**: All framework source files and workspace packages must pass `npm run typecheck:strict` and `npm run lint` with `strict: true`, `strictNullChecks: true`, and `noImplicitAny: true`.
@@ -13,11 +23,18 @@
 ## Pull Request Workflow
 
 1. Fork the repository and create a branch from `main`.
-2. Run the full release verification suite locally before opening a PR:
+2. Make focused changes and add regression tests for changed behavior. Update public API documentation and release notes when behavior or exports change; update `ROADMAP.md` only when implementation status changes.
+3. Run focused tests while iterating, then run the full release verification suite before opening a PR:
    ```bash
+   npm run test --workspace=@valdevra/core
+   npm run test --workspace=@valdevra/server
+   npm run docs:check
    npm run release:dry-run
    npm run lint
    npm run valdevra -- doctor
    ```
-   For production, run `npm run build` before `npm start`; the build creates the Node-compatible server bundle alongside the Vite assets.
-3. Ensure `ROADMAP.md`, `COMPATIBILITY.md`, and `CHANGELOG.md` remain strictly accurate.
+   Run only the focused package tests relevant to your change; run all package and compatibility checks for release-level validation. CI additionally runs `bun audit`.
+4. Review the final diff for leaked secrets, generated artifacts, undocumented breaking changes, and inaccurate verification claims. Do not claim hosted, browser, or provider validation unless it actually ran.
+5. Ensure `ROADMAP.md`, `COMPATIBILITY.md`, and `CHANGELOG.md` remain accurate. For the Studio server, `npm run build` creates the Node-compatible server bundle and Vite assets; use `npm start` to run that production build.
+
+See the [Getting Started guide](./docs/GETTING_STARTED.md) for package selection and the portable Fetch API entry point.

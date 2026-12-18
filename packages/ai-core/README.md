@@ -26,6 +26,12 @@ npm install @valdevra/core @valdevra/ai-core
 - `@valdevra/ai-core/contracts` — TypeScript type contracts only (zero runtime footprint)
 - `@valdevra/ai-core/tools` — Tooling, dynamic toolsets, `createAgentTool`, HITL approvals, and `createToolExecutor`
 
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

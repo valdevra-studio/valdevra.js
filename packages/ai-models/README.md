@@ -17,6 +17,14 @@ npm install @valdevra/core @valdevra/ai-core @valdevra/ai-models
 - `@valdevra/ai-models/ollama` — `createOllamaModel` (Local Ollama `/api/chat` NDJSON streaming)
 - `@valdevra/ai-models/router` — `createModelRouter` (capability-aware rules + fallback chain)
 
+Provider credentials are secrets. Configure them in trusted server-side code or a secret manager; do not embed API keys in browser bundles. See the [security policy](../../SECURITY.md).
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

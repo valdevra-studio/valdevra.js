@@ -1,15 +1,19 @@
 # Valdevra Web Framework Pro (VWF)
 
-**Valdevra.js (`1.1.0`)** is a modular, TypeScript-first full-stack web & AI agent framework built around React 18/19 and Node.js 20.19+ or 22.12+, with unified compatibility across Node.js, portable Web Fetch / Edge Workers, and Browser runtimes.
+**Valdevra.js (`1.1.0` source workspace)** is a modular, TypeScript-first full-stack web and AI agent framework with optional React 18/19 bindings. Its portable core targets Node.js `^20.19.0 || >=22.12.0`, Web Fetch / Edge Workers, and browsers. The CLI-generated Node starter has a separate `>=22.18.0` requirement.
 
 Repository: [`https://github.com/valdevra-studio/valdevra.js`](https://github.com/valdevra-studio/valdevra.js)
+
+> The workspace version is not a promise of npm availability. Check the registry for the latest published package version before installing.
+
+Start with the [Getting Started guide](./docs/GETTING_STARTED.md), or choose a package below.
 
 ## npm Packages (`11` Modular Workspaces · `0` External Runtime Dependencies)
 
 | Package | Purpose | Runtime Deps |
 | --- | --- | --- |
 | [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
-| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), Multi-Layer Caching (`createTagCache`, `createDistributedCache`, `createTieredCache`, `createRequestCache`, `createCacheRegistry`, `checkCacheHealth`), Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security Engine, Governance, Signals, Validator, DI, Telemetry, Testing, Config & **19 subpath exports** (`./signals`, `./validator`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, `./adapters`, etc.) | `0` |
+| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), Multi-Layer Caching, Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security, Governance, Signals, Validator, DI, Telemetry, Testing, Config & 19 modular subpath exports | `0` |
 | [`@valdevra/ai-core`](./packages/ai-core) | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
 | [`@valdevra/ai-models`](./packages/ai-models) | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
 | [`@valdevra/ai-agents`](./packages/ai-agents) | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
@@ -71,10 +75,10 @@ npm run release:dry-run
 # Reproducible, serial microbenchmark sample (see docs/PERFORMANCE.md)
 npm run benchmark:baseline
 
-# Synchronize a SemVer release bump (PATCH / MINOR / MAJOR) across all 11 packages & SDK constants
-npm run version:packages -- 1.1.0
+# Example: prepare the next patch version across all packages & SDK constants
+npm run version:packages -- 1.1.1
 
-# Publish all 11 packages in topological order (auto-targets `latest` for stable SemVer)
+# Preview publishing all 11 packages in topological order; this is a dry run
 node scripts/publish-packages.mjs --dry-run
 ```
 
@@ -85,13 +89,14 @@ node scripts/publish-packages.mjs --dry-run
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
 - [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.0 SDK contract specification (`19` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
-- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-031)
+- [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-040)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
 - [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) — Reproducible local microbenchmark method, results, and limitations
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
 - [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)
 - [SECURITY.md](./SECURITY.md) — Cryptographic guarantees, SQL parameterization, redaction, and vulnerability reporting
-- [CHANGELOG.md](./CHANGELOG.md) — Release notes for `1.1.0` (`latest`) and SemVer release history
+- [CHANGELOG.md](./CHANGELOG.md) — Prepared `1.1.0` release notes and SemVer history
+- [docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md) — Runtime selection, first endpoint, integrations, and local verification
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Strict TypeScript, package isolation, and PR standards
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) — Contributor Covenant 2.1 community standards
 - [LICENSE](./LICENSE) — MIT License

@@ -2,6 +2,8 @@
 
 `@valdevra/core` is the zero-dependency kernel of Valdevra Web Framework Pro (VWF). It defines lifecycle, DI, reactivity, schema validation, runtime abstraction, configuration, telemetry, and ecosystem adapter contracts without importing React, Node-only built-ins, or database drivers.
 
+For an installable first endpoint, start with the [Getting Started guide](./GETTING_STARTED.md). This document is the SDK contract reference; package installation and npm publication status are separate from the source version recorded here.
+
 ## 1. Application Kernel & Lifecycle
 
 - **Factory**: `createValdevraApp(options?)` returns a `VwfApplication` orchestrating lifecycle phases:

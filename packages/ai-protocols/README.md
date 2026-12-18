@@ -17,6 +17,15 @@ npm install @valdevra/core @valdevra/ai-core @valdevra/ai-protocols
 - `@valdevra/ai-protocols/openapi` — `createOpenApiToolset` (converts OpenAPI 3.0/3.1 specs into typed Valdevra `AiTool`s)
 - `@valdevra/ai-protocols/a2a` — `createA2aServer`, `createRemoteA2aAgent`, `fetchA2aAgentCard`, message converters
 
+Only connect to protocol endpoints you trust. Validate remote URLs and apply the application's authorization policy before exposing remote tools to an agent.
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Security policy](../../SECURITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

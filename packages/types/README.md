@@ -21,6 +21,12 @@ npm install -D @valdevra/types
 import type { VwfApplication, DatabaseDriverAdapter } from '@valdevra/types';
 ```
 
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

@@ -17,6 +17,14 @@ npm install @valdevra/core @valdevra/ai-core @valdevra/ai-memory
 - `@valdevra/ai-memory/artifacts` — `createArtifactAccessor`, `createMemoryArtifactAccessor`
 - `@valdevra/ai-memory/tools` — `createLoadMemoryTool`, `createSaveMemoryTool`, `createArtifactTools`, `createArtifactToolset`, `createRetrievalTool`
 
+The in-memory vector store is a development/test option. Persistence, tenant isolation, and access controls must be supplied by the application's selected storage adapter and deployment.
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
+
 ## License
 
 MIT

@@ -2,6 +2,14 @@
 
 VWF separates framework and AI agent responsibilities across five clean layers so Node.js servers, portable Edge Workers (`Request -> Response`), and React 18/19 UI trees share strict TypeScript contracts without coupling server internals or Node built-ins into client bundles.
 
+## Start Here
+
+- New to the framework? Follow [Getting Started](./docs/GETTING_STARTED.md).
+- Choosing a package/runtime? Read the [Compatibility Matrix](./COMPATIBILITY.md) and [Dependency Inventory](./docs/DEPENDENCIES.md).
+- Changing package boundaries? Review the relevant [Technical Decision Record](./docs/TDR.md) and contributor requirements in [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+The repository workspace currently targets `1.1.0`; that does not by itself mean the version is available from npm. The [release notes](./CHANGELOG.md) distinguish prepared source from published packages.
+
 ## 1. Layer Breakdown (11 Modular Zero-Dep Packages)
 
 1. **Contract Layer (`@valdevra/types`)**

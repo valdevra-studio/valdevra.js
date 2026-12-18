@@ -1,5 +1,7 @@
 # Performance Baseline
 
+Use the [Getting Started guide](./GETTING_STARTED.md) for framework setup. This document describes measurements only; it is not an installation or deployment guide.
+
 ## Method
 
 Run `npm run benchmark:baseline` to execute the ten built-in microbenchmarks in `src/valdevra/benchmarks.ts`. The baseline runner performs one warm-up suite followed by five serial measured suite runs and reports median, minimum, maximum, coefficient of variation, runtime/host details, and post-run memory. It issues no network requests and sets no throughput or latency target.

@@ -29,6 +29,8 @@ The documentation quality gate checks local Markdown file targets and heading an
 
 The release workflow audit fixed unsafe shell interpolation of the manual npm dist-tag, removed the npm token from dry-run publication, and restricted manual publishing to `main`; regression checks run in CI and `release:dry-run`. CI now uses read-only repository permissions, and CI plus publishing run `bun audit` (the latest local scan found no vulnerabilities across 262 packages). Weekly Bun and GitHub Actions Dependabot updates are configured, but the live repository has vulnerability alerts and automated security fixes disabled; enabling them remains an administrator action.
 
+The current `1.1.0` source release is prepared locally and is not yet published to npm. Module-level `'use server'` client exports are references, not direct network calls: invoke them through `createActionClient.call()` or `createRunner()` with the matching server registry and CSRF configuration. RSC action handlers now enforce a configurable streamed body limit (1 MiB by default), reject cross-origin `Origin` headers unless allowlisted, and reject duplicate action IDs.
+
 The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first version in the compatibility runner's default native TypeScript-stripping range; its generated README and CLI docs state that floor, and its test command names the generated TypeScript test explicitly. The scaffold's generated test suite and `/api/health` startup smoke passed on Node.js `v26.15.0`; the exact `v22.18.0` starter minimum remains unverified.
 
 ## 1. Authoritative Workspace Verification Baseline

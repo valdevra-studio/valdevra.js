@@ -2,6 +2,11 @@
 
 <!-- Describe what changed and why. -->
 
+## Scope and User Impact
+
+- What behavior or API changes?
+- Are any changes breaking, security-sensitive, or runtime-specific?
+
 ## Architectural Impact
 
 - [ ] `@valdevra/types` (zero runtime dependencies)
@@ -17,3 +22,9 @@
 - [ ] `npm run test:workspaces && npm run test:compatibility`
 - [ ] `npm run pack:check`
 - [ ] Updated `ROADMAP.md` / `COMPATIBILITY.md` / `CHANGELOG.md` if public APIs changed
+- [ ] `npm run docs:check` if documentation or examples changed
+- [ ] No secrets, generated build artifacts, or unsupported production-readiness claims are included
+
+## Risks or Follow-up
+
+<!-- Record external validation that was not performed, known limitations, or "None". -->

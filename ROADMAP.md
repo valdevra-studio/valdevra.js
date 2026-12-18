@@ -2,12 +2,15 @@
 
 Every capability in this repository is tracked honestly against compiled code, automated tests, and verified builds:
 
+- **Current source/release note**: Package manifests in this checkout are `1.1.0`; source versioning and npm publication are separate. The `1.1.0` release is prepared but not published in the current repository state. Check `CHANGELOG.md` and the registry before describing it as the latest published version.
 - **PLANNED**: Specified in the VWF architecture directive, not yet implemented.
 - **IN PROGRESS**: Active architecture or adapter design underway.
 - **IMPLEMENTED**: Source code exists in the repository with strict TypeScript types.
 - **TESTED**: Verified via automated `node --test` / `tsx --test` assertions.
 - **VERIFIED**: Exercised end-to-end against strict TypeScript, packed npm tarballs, and live server/browser checks.
 - **RELEASED**: Included in the `@valdevra/*` `1.0.0` (`latest`) package set.
+
+Use the [Getting Started guide](./docs/GETTING_STARTED.md) for user setup steps. This roadmap is an implementation/evidence index, not a production-readiness certification; see [CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) for validation gaps.
 
 | Engine / Subsystem | Status | Location | Notes |
 | --- | --- | --- | --- |

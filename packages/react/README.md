@@ -11,8 +11,24 @@ npm install @valdevra/react @valdevra/core react react-dom
 ## Quick Start
 
 ```tsx
-import { ValdevraProvider, useService, useSignal, VwfErrorBoundary } from '@valdevra/react';
-import { renderReactElementToSsrDocument } from '@valdevra/react/server';
+import { createValdevraApp, signal } from '@valdevra/core';
+import { ValdevraProvider, useSignal } from '@valdevra/react';
+
+const app = createValdevraApp({ config: { appName: 'react-example' } });
+const count = signal(0);
+
+function Counter() {
+  const [value, setValue] = useSignal(count);
+  return <button onClick={() => setValue((previous) => previous + 1)}>Count: {value}</button>;
+}
+
+export function Root() {
+  return (
+    <ValdevraProvider app={app}>
+      <Counter />
+    </ValdevraProvider>
+  );
+}
 ```
 
 ## Entrypoints
@@ -26,6 +42,12 @@ import { renderReactElementToSsrDocument } from '@valdevra/react/server';
   - `<VwfErrorBoundary>`, `<VwfSuspenseBoundary>`, `<ValdevraIsland>`
 - **`@valdevra/react/server`** (Node/SSR entrypoint isolating `react-dom/server`):
   - `renderReactElementToSsrDocument()`
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
 
 ## License
 

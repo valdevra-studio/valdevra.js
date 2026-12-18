@@ -2,6 +2,8 @@
 
 Per VWF architectural policy, framework packages classify dependencies strictly into **Core**, **Optional**, and **Peer** categories to avoid transitive bloat, vendor lock-in, or duplicate runtime instances.
 
+Use [Getting Started](./GETTING_STARTED.md) to select packages by runtime. “Zero external runtime dependencies” does not mean every integration is bundled: React, Express, WebSocket, and internal Valdevra packages are declared as peer dependencies where appropriate.
+
 ## 1. Published `@valdevra/*` Package Matrix (`11` Packages · `0` External Runtime Dependencies)
 
 | Package | Core Deps | Optional Deps | Peer Deps | Notes |

@@ -2,7 +2,7 @@
 
 Zero-dependency CLI toolchain for scaffolding, linting, previewing, caching, benchmarking, building, and auditing **Valdevra Web Framework Pro (VWF)** applications.
 
-Built with externalized `@valdevra/core` and `@valdevra/server` peer dependencies and ESM chunk-splitting across `dist/index.js` and `dist/bin.js` (`~77 KB` gzipped tarball / `0` external runtime dependencies).
+Built with externalized `@valdevra/core` and `@valdevra/server` peer dependencies and ESM chunk-splitting across `dist/index.js` and `dist/bin.js`. It has no mandatory third-party runtime dependencies.
 
 ## Install & Run
 
@@ -33,6 +33,14 @@ npm install -D @valdevra/cli @valdevra/core @valdevra/server
 - `valdevra info` — Print SDK version, workspace packages, and adapter support
 - `valdevra doctor` — Verify Node.js compatibility (`>=20.11.0`), AI package availability, and the 15-check Universal Pro Audit
 - `valdevra audit [universal|a11y|seo|security] [dir] [--json]` — Run core self-test, WCAG accessibility audit, SEO metadata audit, or static security scan
+
+The repository supports Node.js `^20.19.0 || >=22.12.0`. A generated Node starter requires Node.js `>=22.18.0`; see the [compatibility matrix](../../COMPATIBILITY.md) before choosing a target.
+
+## Guides
+
+- [Getting Started](../../docs/GETTING_STARTED.md)
+- [Compatibility matrix](../../COMPATIBILITY.md)
+- [Contributing](../../CONTRIBUTING.md)
 
 ## License
 
