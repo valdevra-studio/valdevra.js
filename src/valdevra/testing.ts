@@ -10,6 +10,7 @@ import {
   type MountedViewHandle,
   type ValdevraElement,
 } from './view.ts';
+import { auditAccessibilityHtml, type A11yAuditReport } from './seoA11y.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Types & Contracts
@@ -156,6 +157,12 @@ export interface TestFixtureOptions<T> {
 
 export interface TestFixture<T> {
   use<R>(run: (resource: T) => Promise<R> | R): Promise<R>;
+}
+
+export interface ExpectAccessibleOptions {
+  allowWarnings?: boolean;
+  ignoreCodes?: readonly string[];
+  minScore?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -561,6 +568,7 @@ export interface SyncMatchers<T> {
   toHaveLastCalledWith(...args: unknown[]): void;
   toHaveReturnedWith(expected: unknown): void;
   toMatchSnapshot(nameOrStore?: string | SnapshotStore, maybeStore?: SnapshotStore): void;
+  toBeAccessible(options?: ExpectAccessibleOptions): void;
 }
 
 export interface AsyncMatchers<T> {
@@ -587,6 +595,7 @@ export interface AsyncMatchers<T> {
   toBeInstanceOf(ctor: new (...args: any[]) => unknown): Promise<void>;
   toThrow(expected?: string | RegExp | (new (...args: any[]) => Error)): Promise<void>;
   toMatchSnapshot(nameOrStore?: string | SnapshotStore, maybeStore?: SnapshotStore): Promise<void>;
+  toBeAccessible(options?: ExpectAccessibleOptions): Promise<void>;
 }
 
 export interface Expectation<T> extends SyncMatchers<T> {
@@ -891,6 +900,40 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
         );
       }
     },
+    toBeAccessible(options: ExpectAccessibleOptions = {}) {
+      const htmlInput: string | null =
+        typeof actual === 'string'
+          ? actual
+          : isRecord(actual) && typeof actual['html'] === 'string'
+            ? (actual['html'] as string)
+            : isRecord(actual) && typeof actual['ssrHtml'] === 'string'
+              ? (actual['ssrHtml'] as string)
+              : null;
+      if (htmlInput === null) {
+        return fail(
+          `toBeAccessible() requires an HTML string, renderViewToString() result ({ html }), or renderTestView() result ({ ssrHtml }); received ${formatShort(actual)}`
+        );
+      }
+      const report: A11yAuditReport = auditAccessibilityHtml(htmlInput);
+      const ignored = new Set(options.ignoreCodes ?? []);
+      const relevantIssues = report.issues.filter((issue) => {
+        if (ignored.has(issue.code)) return false;
+        if (options.allowWarnings && issue.level === 'warning') return false;
+        return true;
+      });
+      const minScore = options.minScore ?? (options.allowWarnings ? 0 : 100);
+      const passed =
+        relevantIssues.length === 0 && (ignored.size > 0 || options.allowWarnings ? true : report.score >= minScore);
+      const issueSummary = relevantIssues
+        .slice(0, 6)
+        .map((i) => `  - [${i.code}${i.wcag ? ` / WCAG ${i.wcag}` : ''}] line ${i.line}: ${i.message} (${i.remediation})`)
+        .join('\n');
+      verify(
+        passed,
+        `Expected HTML to pass accessibility audit (score ${report.score}/100, ${relevantIssues.length} issue(s)):\n${issueSummary}`,
+        `Expected HTML not to be accessible, but accessibility audit passed cleanly (score ${report.score}/100)`
+      );
+    },
   };
 }
 
@@ -959,6 +1002,7 @@ function buildAsyncMatchers(
     toBeInstanceOf: (ctor) => settleAndRun('toBeInstanceOf', [ctor]),
     toThrow: (expected) => settleAndRun('toThrow', [expected]),
     toMatchSnapshot: (nameOrStore, maybeStore) => settleAndRun('toMatchSnapshot', [nameOrStore, maybeStore]),
+    toBeAccessible: (options) => settleAndRun('toBeAccessible', [options]),
   };
 }
 

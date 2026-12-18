@@ -343,3 +343,35 @@ test('@valdevra/ai-models: Resilience retry, structured output repair, and capab
   assert.equal(routed.model, 'tool-backup');
   assert.deepEqual(fallbacks, ['tool-primary->tool-backup']);
 });
+
+test('@valdevra/ai-models: Gemini generateStream assigns unique monotonic callIds across SSE toolCall frames', async () => {
+  const gemini = createGeminiModel({
+    model: 'gemini-2.5-flash',
+    apiKey: 'gm-test-key',
+    async fetch() {
+      return sseResponse([
+        'data: {"modelVersion":"gemini-2.5-flash","candidates":[{"content":{"parts":[{"functionCall":{"name":"weather","args":{"city":"Paris"}}}]}}]}\n\n',
+        'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{"name":"time","args":{"tz":"CET"}}}]}}]}\n\n',
+      ]);
+    },
+  });
+
+  const deltas: Array<{ index: number; callId?: string; name?: string }> = [];
+  let finalResp;
+  for await (const c of gemini.generateStream!({
+    model: gemini.id,
+    messages: [createTextMessage('user', 'Check Paris weather and time')],
+  })) {
+    if (c.toolCallDelta) deltas.push(c.toolCallDelta);
+    if (c.finalResponse) finalResp = c.finalResponse;
+  }
+
+  assert.equal(deltas.length, 2);
+  assert.equal(deltas[0]?.callId, 'call_1');
+  assert.equal(deltas[1]?.callId, 'call_2');
+  const toolCalls = finalResp?.message.parts.filter((p) => p.type === 'toolCall') ?? [];
+  assert.equal(toolCalls.length, 2);
+  assert.equal(toolCalls[0]?.type === 'toolCall' ? toolCalls[0].callId : '', 'call_1');
+  assert.equal(toolCalls[1]?.type === 'toolCall' ? toolCalls[1].callId : '', 'call_2');
+});
+

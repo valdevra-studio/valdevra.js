@@ -53,7 +53,7 @@ The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first versi
 
 | Entry | Minified | Gzip |
 | --- | ---: | ---: |
-| Root barrel | `407.12 KB` | `130.94 KB` |
+| Root barrel | `415.99 KB` | `133.26 KB` |
 | `./adapters` | `12.82 KB` | `4.92 KB` |
 | `./signals` | `15.60 KB` | `5.64 KB` |
 | `./validator` | `22.97 KB` | `4.96 KB` |
@@ -67,9 +67,9 @@ The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first versi
 | `./compiler` | `35.47 KB` | `13.32 KB` |
 | `./styles` | `17.93 KB` | `7.02 KB` |
 | `./i18n` | `11.74 KB` | `4.85 KB` |
-| `./seo` | `19.51 KB` | `7.02 KB` |
+| `./seo` | `23.87 KB` | `8.11 KB` |
 | `./security` | `28.59 KB` | `10.82 KB` |
-| `./testing` | `54.76 KB` | `18.62 KB` |
+| `./testing` | `66.27 KB` | `22.46 KB` |
 | `./config` | `15.76 KB` | `6.41 KB` |
 | `./router` | `48.63 KB` | `14.51 KB` |
 | `./data` | `41.66 KB` | `14.01 KB` |
@@ -118,11 +118,13 @@ The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first versi
 | **Phase 41: Security Infrastructure Hardening (Allowlist HTML/URL, DNS-Rebinding SSRF, Prototype Guards, CSRF & HMAC)** | `VERIFIED` | `src/valdevra/{security,middleware,audit}.ts`, `packages/{core,server,types}`, `server.ts`, `src/components/ProWorkbenches.tsx` | Completed (`ADR-036`, `TDR-038`). Hardened `@valdevra/core/security` (`28.59 KB` min / `10.82 KB` gzip) with `constantTimeEqual()`, quote/comment-safe allowlist `sanitizeHtmlSubset()` (balanced container drop, mXSS immunity, `srcset` filter, `rel="noopener noreferrer"`), `sanitizeUrl()` HTML entity scheme guard, IPv6 ULA/link-local/NAT64/6to4/Teredo/CGNAT SSRF checks, `validateOutboundUrlAsync()` DNS-rebinding gate, cross-origin credential scrubbing in `createSafeFetch()`, `sanitizeObjectKeys()` & `safeJsonParse()`, Web Crypto `createCsrfTokenManager()` & `createRequestSigner()`, bounded `createRateLimiter()`, `buildSecurityHeaders()` (COOP/COEP/CORP/HSTS/CRLF guard), `securityHeaders({ hidePoweredBy })` integration, and expanded `auditSecurityConfig()`. |
 | **Phase 42: Reactive Signals Kernel — Push-Pull DAG, Effect Scopes & Collection Proxies** | `VERIFIED` | `src/valdevra/{signals,audit}.ts`, `packages/{core,types}`, `scripts/verify-pack.mjs`, `src/components/ProWorkbenches.tsx` | Completed (`ADR-037`, `TDR-039`). Upgraded `@valdevra/core/signals` (`15.60 KB` min / `5.64 KB` gzip) with two-phase Push-Pull zero-glitch DAG scheduling, early cutoff memoization, `writableComputed()`, lazy computeds, `INFINITE_EFFECT_LOOP` guard, `effectScope(detached?)` (`pause`/`resume`, LIFO `onScopeDispose`, `getCurrentScope`), `O(1)` `createSelector()`, reactive `Map`/`Set` + batched `Array` proxies, `shallowReactive`/`readonly`/`shallowReadonly`/`markRaw`, multi-source/deep/`once`/`flush: 'microtask'` `watch()` + `watchEffect()`, and `.dispose()`. |
 | **Phase 43: DI Container, Governance Security & Application Kernel Hardening** | `VERIFIED` | `src/valdevra/{di,governance,runtime,audit}.ts`, `packages/{core,types}`, `scripts/verify-pack.mjs`, `src/components/ModulesView.tsx` | Completed (`ADR-038`, `TDR-040`). Hardened `@valdevra/core/di` (`9.84 KB` min / `2.90 KB` gzip) with `DIErrorCode`, captive dependency detection, child containers, `registerAsync()`/`resolveAsync()`, multi-binding `resolveAll()`, tags, and transient LIFO disposal; `@valdevra/core/governance` (`15.46 KB` min / `5.43 KB` gzip) with eviction anchors, HMAC-SHA256 audit verification, NDJSON export, deep cyclic `redactObject()`, `rotateSecret()`, capability `rateLimit`, dry-run `validateInput()`, hooks & metrics; and `@valdevra/core/runtime` (`66.38 KB` min / `22.33 KB` gzip) with schema extension points, concurrent timeout-bounded `checkHealth()`, `strictDi`, scope draining & clean restartability. |
+| **Phase 44: Integrated Accessibility Matchers, Probe Drain Readiness & Mobile Navigation** | `VERIFIED` | `src/valdevra/{testing,seoA11y}.ts`, `server.ts`, `src/components/TopBar.tsx`, `scripts/test-production-server.mjs` | Completed (`ADR-039`, `TDR-041`). Added `expect().toBeAccessible()` (`@valdevra/core/testing`, `66.27 KB` min / `22.46 KB` gz) and `A11Y_DIALOG_NAME`/`A11Y_TABLE_NAME`/`A11Y_TH_SCOPE` checks (`@valdevra/core/seo`, `23.87 KB` min / `8.11 KB` gz); wired `attachGracefulShutdown().isShuttingDown()` fail-closed `503` readiness probes (`/readyz`, `/api/valdevra/ready`, `/api/health`) and `/livez` + `/api/valdevra/live` in `server.ts` + production smoke checks; and refactored `TopBar` mobile nav to a compact single-row header with an accessible `44x44px` menu toggle drawer. |
 
 ---
 
 ## 3. Master Architecture Verification Summary
 
-All 43 completed roadmap phases (`Phase 1` through `Phase 43`, `ADR-001` through `ADR-038`, `TDR-001` through `TDR-040`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`30` root tests, `92` non-React + `7` React workspace tests across `19` `@valdevra/core/*` subpaths, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
+All 44 completed roadmap phases (`Phase 1` through `Phase 44`, `ADR-001` through `ADR-039`, `TDR-001` through `TDR-041`) are implemented and verified with `0` external runtime dependencies across all 11 publishable `@valdevra/*` packages (`33` root tests, `99` non-React + `7` React workspace tests across `19` `@valdevra/core/*` subpaths, `11` isolated npm tarball consumer checks, `15/15` `valdevra doctor`, and strict `tsc --noEmit` + Vite production compilation).
+
 
 

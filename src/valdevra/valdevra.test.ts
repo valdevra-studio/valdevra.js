@@ -112,6 +112,9 @@ import {
   serializeCookie,
   signal,
   tracingMiddleware,
+  createI18n,
+  createTenantRegistry,
+  resolveTenantFromRequest,
   untrack,
   v,
   validateBody,
@@ -122,6 +125,7 @@ import {
   ValdevraEnvError,
   ValdevraHttpError,
   ValdevraRepositoryError,
+  ValdevraTenantError,
   ValdevraValidationError,
   VwfLifecycleError,
   writableComputed,
@@ -2562,9 +2566,114 @@ test('mountEndpoints preserves ValdevraHttpError status codes and redacts unexpo
   assert.equal(generic500.body.error, 'Internal endpoint execution error');
 });
 
+test('Edge HTTP OPTIONS preflight, malformed percent-URI guards, cookie sanitization, i18n currency validation & tenant capacity', async () => {
+  // 1. createFetchHandler invokes CORS middleware on OPTIONS preflight
+  const fetchHandler = createFetchHandler({
+    middlewares: [cors({ origin: 'https://studio.valdevra.dev', methods: ['GET', 'POST'] })],
+    endpoints: [
+      defineEndpoint({
+        id: 'ping',
+        method: 'GET',
+        path: '/api/ping',
+        summary: 'Ping',
+        handler: () => ({ ok: true }),
+      }),
+    ],
+  });
+  const preflight = await fetchHandler(
+    new Request('http://localhost/api/ping', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://studio.valdevra.dev' },
+    })
+  );
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://studio.valdevra.dev');
 
+  // 2. createActionHandler & createDataLoaderHandler return 400 cleanly on malformed percent encodings
+  const actRegistry = createActionRegistry();
+  const actHandler = createActionHandler(actRegistry, { requireCsrf: false });
+  const badActionRes = await actHandler(
+    new Request('http://localhost/_valdevra/actions/%ZZ', { method: 'POST' })
+  );
+  assert.equal(badActionRes.status, 400);
 
+  const loaderHandler = createDataLoaderHandler([]);
+  const badLoaderRes = await loaderHandler(
+    new Request('http://localhost/_valdevra/data/%ZZ', { method: 'GET' })
+  );
+  assert.equal(badLoaderRes.status, 400);
 
+  // 3. parseCookies handles malformed encoding safely and blocks prototype keys
+  const parsedCookies = parseCookies('bad=%E0%A4%A; __proto__=polluted; session=ok');
+  assert.equal(parsedCookies.bad, '%E0%A4%A');
+  assert.equal(parsedCookies.session, 'ok');
+  assert.equal(Object.prototype.hasOwnProperty.call(parsedCookies, '__proto__'), false);
 
+  // 4. i18n formatCurrency rejects malformed/non-alpha currency codes explicitly
+  const i18n = createI18n({ defaultLocale: 'en', messages: { en: { hello: 'Hello' } } });
+  assert.equal(i18n.formatCurrency(12.5, 'usd').includes('12.50'), true);
+  assert.throws(() => i18n.formatCurrency(10, 'US1'), RangeError);
+  assert.throws(() => i18n.formatCurrency(10, 'INVALID'), RangeError);
 
+  // 5. Tenant path decode guard + maxTenants capacity bound
+  const registry = createTenantRegistry(
+    [{ slug: 'alpha', name: 'Alpha' }, { slug: 'beta', name: 'Beta' }],
+    { maxTenants: 2 }
+  );
+  assert.throws(
+    () => registry.registerTenant({ slug: 'gamma', name: 'Gamma' }),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'TENANT_QUOTA_EXCEEDED' && err.statusCode === 429
+  );
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/t/%E0%A4%A/dashboard', headers: {}, query: {} },
+        { registry, strategies: ['path'] }
+      ),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT' && err.statusCode === 400
+  );
+});
 
+test('Phase 44 End-to-End: Integrated expect().toBeAccessible() matchers, WCAG dialog/table diagnostics & drain-aware shutdown', async () => {
+  const { expect, renderTestView } = await import('./testing.ts');
+  const { defineComponent, h } = await import('./view.ts');
+  const Panel = defineComponent((props: { heading: string }) =>
+    h(
+      'main',
+      null,
+      h('h1', null, props.heading),
+      h(
+        'table',
+        { 'aria-label': 'Cluster status' },
+        h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Node'))),
+        h('tbody', null, h('tr', null, h('td', null, 'eu-west-2')))
+      )
+    )
+  );
+  const rv = renderTestView(Panel, { heading: 'Clusters' });
+  expect(rv).toBeAccessible();
+  await expect(Promise.resolve(rv.ssrHtml)).resolves.toBeAccessible();
+  rv.unmount();
+
+  const badDialog = '<main><h1>Confirm</h1><div role="dialog"><button type="button">Cancel</button></div></main>';
+  expect(badDialog).not.toBeAccessible();
+
+  let hookRan = false;
+  const fakeHttpServer = {
+    close: (cb?: () => void) => cb?.(),
+    closeIdleConnections: () => {},
+  };
+  const shutdownHandle = attachGracefulShutdown(fakeHttpServer, {
+    hooks: [
+      () => {
+        hookRan = true;
+      },
+    ],
+    exitProcess: false,
+  });
+  assert.equal(shutdownHandle.isShuttingDown(), false);
+  await shutdownHandle.shutdown('SIGTERM');
+  assert.equal(shutdownHandle.isShuttingDown(), true);
+  assert.equal(hookRan, true);
+  shutdownHandle.detach();
+});

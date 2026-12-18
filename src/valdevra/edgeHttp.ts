@@ -41,12 +41,19 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
     if (idx <= 0) continue;
     const key = rawPair.slice(0, idx).trim();
     const val = rawPair.slice(idx + 1).trim();
-    if (!key) continue;
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    let decoded = val;
     try {
-      out[key] = decodeURIComponent(val);
+      decoded = decodeURIComponent(val);
     } catch {
-      out[key] = val;
+      decoded = val;
     }
+    Object.defineProperty(out, key, {
+      value: decoded,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return out;
 }
@@ -1858,6 +1865,14 @@ export function createFetchHandler(options: FetchHandlerOptions) {
         res.status = ssr.status;
         res.headers = { ...res.headers, ...ssr.headers };
         res.body = ssr.html;
+      });
+      return toWebResponse(resState, isHead);
+    }
+
+    if (upperMethod === 'OPTIONS' && effectiveMiddlewares.length > 0) {
+      const resState = await runMiddlewares(rawReq, async (res) => {
+        res.status = 404;
+        res.body = { error: 'Route not found', path: url.pathname };
       });
       return toWebResponse(resState, isHead);
     }

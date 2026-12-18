@@ -650,6 +650,17 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     return new Intl.NumberFormat(loc, formatOpts).format(value);
   };
 
+  const isValidCurrencyCode = (currency: string): boolean => {
+    const trimmed = currency.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(trimmed)) return false;
+    try {
+      new Intl.NumberFormat('en', { style: 'currency', currency: trimmed });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const formatCurrency: I18nInstance<TCatalog>['formatCurrency'] = (
     value,
     currency,
@@ -657,9 +668,13 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     formatOpts
   ) => {
     const loc = normalizeLocale(overrideLocale ?? localeSignal.get());
+    const normalizedCurrency = currency.trim().toUpperCase();
+    if (!isValidCurrencyCode(normalizedCurrency)) {
+      throw new RangeError(`Invalid ISO 4217 currency code "${currency}"`);
+    }
     return new Intl.NumberFormat(loc, {
       style: 'currency',
-      currency,
+      currency: normalizedCurrency,
       ...formatOpts,
     }).format(value);
   };

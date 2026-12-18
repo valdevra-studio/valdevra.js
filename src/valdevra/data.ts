@@ -2427,6 +2427,14 @@ async function readLimitedText(request: Request, maxBodyBytes: number): Promise<
   return new TextDecoder().decode(buf);
 }
 
+function safeDecodeUriSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function createActionHandler<TContext = Record<string, unknown>>(
   registry: ActionRegistry<TContext>,
   options: CreateActionHandlerOptions<TContext> = {}
@@ -2489,7 +2497,14 @@ export function createActionHandler<TContext = Record<string, unknown>>(
 
     let actionId = request.headers.get('x-valdevra-action') ?? url.searchParams.get('action') ?? '';
     if (!actionId && url.pathname.startsWith(`${basePath}/`)) {
-      actionId = decodeURIComponent(url.pathname.slice(basePath.length + 1));
+      const decodedId = safeDecodeUriSegment(url.pathname.slice(basePath.length + 1));
+      if (decodedId === null) {
+        return new Response(JSON.stringify({ ok: false, error: 'Malformed action ID' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      }
+      actionId = decodedId;
     }
 
     let rawInput: unknown = {};
@@ -2730,7 +2745,14 @@ export function createDataLoaderHandler(
 
     let loaderId = url.searchParams.get('loader') ?? '';
     if (!loaderId && url.pathname.startsWith(`${basePath}/`)) {
-      loaderId = decodeURIComponent(url.pathname.slice(basePath.length + 1));
+      const decodedId = safeDecodeUriSegment(url.pathname.slice(basePath.length + 1));
+      if (decodedId === null) {
+        return new Response(JSON.stringify({ ok: false, error: 'Malformed loader ID' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      loaderId = decodedId;
     }
     const loader = map.get(loaderId);
     if (!loader) {
@@ -3220,7 +3242,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       ): Promise<RouteActionResult<T>> {
         const prefix = `${basePath}/`;
         const id = path.startsWith(prefix)
-          ? decodeURIComponent(path.slice(prefix.length))
+          ? (safeDecodeUriSegment(path.slice(prefix.length)) ?? path.slice(prefix.length))
           : path.replace(/^\/+/, '');
         const res = await call<TBody, T>(
           {

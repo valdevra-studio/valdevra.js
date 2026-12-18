@@ -210,6 +210,8 @@ const ServerChannelsPoint = defineExtensionPoint<{ transport: string; path: stri
   'Real-time transport endpoints contributed by server plugins'
 );
 
+let isServerShuttingDown: () => boolean = () => false;
+
 const vwfApp = createValdevraApp({
   config: { appName: 'valdevra-pro-studio', target: 'node' },
   logLevel: 'warn',
@@ -241,6 +243,14 @@ vwfApp
     ok: vwfApp.getPhase() === 'ready',
     detail: `phase=${vwfApp.getPhase()}`,
   }))
+  .registerHealthCheck('drain-readiness', () => {
+    const draining = isServerShuttingDown();
+    return {
+      ok: !draining,
+      status: draining ? 'unhealthy' : 'healthy',
+      detail: draining ? 'draining' : 'accepting-traffic',
+    };
+  })
   .registerHealthCheck('telemetry-registry', () => ({
     ok: true,
     detail: `traces=${serverTracer.getTraces().length}`,
@@ -1401,19 +1411,31 @@ async function startServer() {
 
   app.post('/api/valdevra/rsc/action', asyncRoute(async (req, res) => {
     const headerAction = req.get('x-valdevra-action');
-    const body = (req.body ?? {}) as { actionId?: string; args?: unknown };
-    const actionId = headerAction || body.actionId || '';
+    const body = (isPlainRecord(req.body) ? req.body : {}) as { actionId?: string; args?: unknown };
+    const actionId = typeof headerAction === 'string' && headerAction ? headerAction : typeof body.actionId === 'string' ? body.actionId : '';
     const action = serverRscActions.get(actionId);
     if (!action) {
       res.status(404).json({ ok: false, error: `Unknown RSC action "${actionId}"` });
       return;
     }
-    const parsed = action.inputSchema?.safeParse(body.args ?? {});
+    let sanitizedArgs: unknown = body.args ?? {};
+    if (isPlainRecord(sanitizedArgs) || Array.isArray(sanitizedArgs)) {
+      try {
+        sanitizedArgs = sanitizeObjectKeys(sanitizedArgs, { maxDepth: 12 });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Invalid RSC action arguments',
+        });
+        return;
+      }
+    }
+    const parsed = action.inputSchema?.safeParse(sanitizedArgs);
     if (parsed && !parsed.success) {
       res.status(400).json({ ok: false, error: 'Validation failed', issues: parsed.errors });
       return;
     }
-    const result = await action.handler(parsed ? parsed.data : (body.args as never), {});
+    const result = await action.handler(parsed ? parsed.data : (sanitizedArgs as never), {});
     res.status(200).json({ ok: true, actionId, result });
   }));
 
@@ -1661,11 +1683,23 @@ async function startServer() {
     });
 
   app.post('/api/valdevra/forms/submit', asyncRoute(async (req, res) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    let body: Record<string, unknown> = {};
+    if (isPlainRecord(req.body)) {
+      try {
+        body = sanitizeObjectKeys(req.body, { maxDepth: 8 });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          formError: err instanceof Error ? err.message : 'Invalid form payload',
+          fieldErrors: {},
+        });
+        return;
+      }
+    }
     const reservedNames = new Set(['admin', 'root', 'system', 'reserved']);
-    const teamRaw = Array.isArray(body.team) ? body.team : [];
+    const teamRaw = Array.isArray(body.team) ? body.team.slice(0, 50) : [];
     const attachmentsRaw = Array.isArray(body.attachments)
-      ? (body.attachments as FormFileInputLike[])
+      ? (body.attachments.slice(0, 10) as FormFileInputLike[])
       : [];
 
     const serverForm = createForm<{
@@ -1754,14 +1788,14 @@ async function startServer() {
     const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
     const schema = v.object({
       mode: v.enum(['source', 'project']).default('source'),
-      file: v.string().trim().min(1).default('src/App.tsx'),
-      source: v.string().optional(),
-      entry: v.string().trim().min(1).default('src/main.ts'),
+      file: v.string().trim().min(1).max(200).default('src/App.tsx'),
+      source: v.string().max(200_000).optional(),
+      entry: v.string().trim().min(1).max(200).default('src/main.ts'),
       modules: v.array(v.object({
-        file: v.string().trim().min(1),
-        source: v.string(),
+        file: v.string().trim().min(1).max(200),
+        source: v.string().max(200_000),
         sideEffects: v.boolean().optional(),
-      })).optional(),
+      })).max(100).optional(),
       target: v.enum(['client', 'server', 'edge']).default('client'),
       minify: v.boolean().default(false),
       sourceMaps: v.boolean().default(true),
@@ -1831,12 +1865,12 @@ async function startServer() {
   app.post('/api/valdevra/compiler/bundle', (req, res) => {
     const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
     const schema = v.object({
-      entry: v.string().trim().min(1).default('src/main.ts'),
+      entry: v.string().trim().min(1).max(200).default('src/main.ts'),
       modules: v.array(v.object({
-        file: v.string().trim().min(1),
-        source: v.string(),
+        file: v.string().trim().min(1).max(200),
+        source: v.string().max(200_000),
         sideEffects: v.boolean().optional(),
-      })).min(1),
+      })).min(1).max(100),
       target: v.enum(['client', 'server', 'edge']).default('client'),
       minify: v.boolean().default(true),
       sourceMaps: v.boolean().default(true),
@@ -1922,12 +1956,12 @@ async function startServer() {
 
   app.post('/api/valdevra/styles/scope', asyncRoute(async (req, res) => {
     const schema = v.object({
-      componentName: v.string().trim().min(1).default('WorkspaceCard'),
-      css: v.string().min(1),
+      componentName: v.string().trim().min(1).max(120).default('WorkspaceCard'),
+      css: v.string().min(1).max(50_000),
       mode: v.enum(['attribute', 'class']).default('attribute'),
       minify: v.boolean().default(false),
       vendorPrefix: v.boolean().default(true),
-      usedSelectors: v.array(v.string()).default(['.card', '.title']),
+      usedSelectors: v.array(v.string().max(120)).max(100).default(['.card', '.title']),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -2057,6 +2091,16 @@ async function startServer() {
 
     const active = parsed.data.locale;
     engine.setLocale(active);
+    let formattedCurrency: string;
+    try {
+      formattedCurrency = engine.formatCurrency(parsed.data.amount, parsed.data.currency);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Invalid currency code',
+      });
+      return;
+    }
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({
       ok: true,
@@ -2068,7 +2112,7 @@ async function startServer() {
         title: engine.t('hero.title', { locale: active }),
         subtitle: engine.t('hero.subtitle'),
         deployments: engine.t('deployments', { count: parsed.data.count }),
-        formattedCurrency: engine.formatCurrency(parsed.data.amount, parsed.data.currency),
+        formattedCurrency,
         formattedDate: engine.formatDate(Date.UTC(2026, 11, 16), { dateStyle: 'long' }, undefined, 'UTC'),
         relativeTime: engine.formatRelativeTime(-2, 'day'),
         formattedList: engine.formatList(['Edge', 'Node', 'Browser']),
@@ -2085,11 +2129,11 @@ async function startServer() {
 
   app.post('/api/valdevra/seo/sitemap', (req, res) => {
     const schema = v.object({
-      baseUrl: v.string().trim().min(8).default('https://valdevra.dev'),
-      title: v.string().trim().default('Valdevra.js Pro Architecture'),
-      description: v.string().trim().default('Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'),
-      canonical: v.string().trim().default('https://valdevra.dev/architecture'),
-      html: v.string().optional(),
+      baseUrl: v.string().trim().min(8).max(500).default('https://valdevra.dev'),
+      title: v.string().trim().max(300).default('Valdevra.js Pro Architecture'),
+      description: v.string().trim().max(1_000).default('Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'),
+      canonical: v.string().trim().max(500).default('https://valdevra.dev/architecture'),
+      html: v.string().max(200_000).optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -2198,7 +2242,7 @@ async function startServer() {
 
   app.post('/api/valdevra/a11y/audit', (req, res) => {
     const schema = v.object({
-      html: v.string().min(1),
+      html: v.string().min(1).max(200_000),
     });
     const parsed = schema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -2501,6 +2545,37 @@ async function startServer() {
     });
   });
 
+  const handleLivenessProbe = (_req: express.Request, res: express.Response) => {
+    const telemetry = container.resolve(TelemetryToken);
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      status: 'alive',
+      framework: 'Valdevra Web Framework Pro',
+      version: VALDEVRA_RELEASE,
+      uptimeSec: telemetry.getUptimeSec(),
+    });
+  };
+  app.get('/livez', handleLivenessProbe);
+  app.get('/api/valdevra/live', handleLivenessProbe);
+
+  const handleReadinessProbe = asyncRoute(async (_req, res) => {
+    const draining = isServerShuttingDown();
+    const health = await vwfApp.checkHealth();
+    const ready = !draining && health.healthy;
+    res.setHeader('cache-control', 'no-store');
+    res.status(ready ? 200 : 503).json({
+      ok: ready,
+      status: draining ? 'draining' : ready ? 'ready' : health.status,
+      shuttingDown: draining,
+      phase: vwfApp.getPhase(),
+      checks: health.checks,
+    });
+  });
+  app.get('/readyz', handleReadinessProbe);
+  app.get('/api/valdevra/ready', handleReadinessProbe);
+  app.get('/api/health', handleReadinessProbe);
+
   const SsrRequestSchema = v.object({
     path: v.string().trim().min(1).max(120),
     paramId: v.string().trim().max(64).optional(),
@@ -2651,7 +2726,7 @@ async function startServer() {
     });
   });
 
-  attachGracefulShutdown(server, {
+  const shutdownHandle = attachGracefulShutdown(server, {
     wsServer: wss,
     hooks: [
       () => realtimeHub.close(),
@@ -2663,6 +2738,7 @@ async function startServer() {
     onLog: (msg) => logger.info(msg),
     exitProcess: true,
   });
+  isServerShuttingDown = shutdownHandle.isShuttingDown;
 
   server.listen(PORT, HOST, () => {
     logger.info(`Valdevra.js Pro Full-Stack Server listening on http://${HOST}:${PORT}`, {

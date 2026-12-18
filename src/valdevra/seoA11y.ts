@@ -1057,6 +1057,91 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
+    if (
+      (el.tag === 'dialog' || el.attrs.role === 'dialog' || el.attrs.role === 'alertdialog') &&
+      el.attrs['aria-hidden'] !== 'true'
+    ) {
+      const hasDialogName =
+        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      if (!hasDialogName) {
+        issues.push({
+          level: 'error',
+          code: 'A11Y_DIALOG_NAME',
+          wcag: '4.1.2',
+          tag: el.tag,
+          line: el.line,
+          message: `<${el.tag}> dialog container lacks an accessible name.`,
+          remediation: 'Add aria-label="..." or aria-labelledby="..." pointing to the dialog title.',
+        });
+      }
+    }
+
+    if (
+      el.tag === 'table' &&
+      !el.selfClosing &&
+      el.attrs.role !== 'presentation' &&
+      el.attrs.role !== 'none' &&
+      el.attrs['aria-hidden'] !== 'true'
+    ) {
+      const hasAriaTableName =
+        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      let hasCaption = false;
+      if (!hasAriaTableName) {
+        let depth = 1;
+        for (let j = i + 1; j < elements.length; j++) {
+          if (elements[j].tag === 'table') {
+            if (elements[j].closing) depth -= 1;
+            else if (!elements[j].selfClosing) depth += 1;
+            if (depth === 0) break;
+          } else if (depth === 1 && !elements[j].closing && elements[j].tag === 'caption') {
+            const capEnd = elements.findIndex(
+              (candidate, idx) => idx > j && candidate.closing && candidate.tag === 'caption'
+            );
+            const capText =
+              capEnd > j ? stripTags(html.slice(elements[j].innerStart, elements[capEnd].tagEnd)) : '';
+            if (capText.length > 0) {
+              hasCaption = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!hasAriaTableName && !hasCaption) {
+        issues.push({
+          level: 'warning',
+          code: 'A11Y_TABLE_NAME',
+          wcag: '1.3.1',
+          tag: 'table',
+          line: el.line,
+          message: '<table> element has no accessible <caption> or aria-label.',
+          remediation: 'Add a descriptive <caption> inside <table> or set aria-label="..." / aria-labelledby="...".',
+        });
+      }
+    }
+
+    if (el.tag === 'th' && el.attrs['aria-hidden'] !== 'true') {
+      const scopeVal = typeof el.attrs.scope === 'string' ? el.attrs.scope.trim().toLowerCase() : '';
+      const validScope =
+        scopeVal === 'col' || scopeVal === 'row' || scopeVal === 'colgroup' || scopeVal === 'rowgroup';
+      const hasExplicitId = typeof el.attrs.id === 'string' && el.attrs.id.trim().length > 0;
+      const insideLayoutTable = openTagStack.some((node) => node.tag === 'table' && node.ariaHidden);
+      if (!validScope && !hasExplicitId && !insideLayoutTable) {
+        issues.push({
+          level: 'warning',
+          code: 'A11Y_TH_SCOPE',
+          wcag: '1.3.1',
+          tag: 'th',
+          line: el.line,
+          message: '<th> header cell is missing a scope attribute (col/row).',
+          remediation: 'Add scope="col" or scope="row" to associate headers cleanly with data cells.',
+        });
+      }
+    }
+
     if (el.tag === 'img') {
       const hasAlt = Object.prototype.hasOwnProperty.call(el.attrs, 'alt');
       const decorative = el.attrs['aria-hidden'] === 'true' || el.attrs.role === 'presentation';

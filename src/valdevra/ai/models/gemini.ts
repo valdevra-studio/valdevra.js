@@ -316,13 +316,15 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
             yield { model: modelName, provider, deltaReasoning: p.text };
           } else if (p.type === 'toolCall') {
             const idx = toolParts.length;
-            toolParts.push(p);
+            const callId = `call_${idx + 1}`;
+            const normalizedCall: AiPart = { ...p, callId };
+            toolParts.push(normalizedCall);
             yield {
               model: modelName,
               provider,
               toolCallDelta: {
                 index: idx,
-                callId: p.callId,
+                callId,
                 name: p.name,
                 argsChunk: JSON.stringify(p.args),
               },

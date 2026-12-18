@@ -3,20 +3,61 @@ import { TopBar, type AppSection } from './components/TopBar';
 import { OverviewView } from './components/OverviewView';
 import type { ModuleId } from './components/ModulesView';
 
-const StudioView = lazy(() =>
-  import('./components/StudioView').then(({ StudioView: component }) => ({ default: component }))
-);
-const ModulesView = lazy(() =>
-  import('./components/ModulesView').then(({ ModulesView: component }) => ({ default: component }))
-);
-const BenchmarksView = lazy(() =>
+const loadStudioView = () =>
+  import('./components/StudioView').then(({ StudioView: component }) => ({ default: component }));
+const loadModulesView = () =>
+  import('./components/ModulesView').then(({ ModulesView: component }) => ({ default: component }));
+const loadBenchmarksView = () =>
   import('./components/BenchmarksView').then(({ BenchmarksView: component }) => ({
     default: component,
-  }))
-);
-const CliView = lazy(() =>
-  import('./components/CliView').then(({ CliView: component }) => ({ default: component }))
-);
+  }));
+const loadCliView = () =>
+  import('./components/CliView').then(({ CliView: component }) => ({ default: component }));
+
+const StudioView = lazy(loadStudioView);
+const ModulesView = lazy(loadModulesView);
+const BenchmarksView = lazy(loadBenchmarksView);
+const CliView = lazy(loadCliView);
+
+export function preloadSection(section: AppSection): void {
+  if (section === 'studio') void loadStudioView();
+  else if (section === 'modules') void loadModulesView();
+  else if (section === 'benchmarks') void loadBenchmarksView();
+  else if (section === 'cli') void loadCliView();
+}
+
+export function SectionLoader() {
+  return (
+    <div
+      className="vwf-section-loader pointer-events-none flex min-h-[60vh] w-full select-none items-center justify-center bg-transparent"
+      role="status"
+      aria-live="polite"
+    >
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+        className="h-7 w-7 animate-spin text-slate-500/60 dark:text-slate-400/55"
+      >
+        <circle
+          cx="12"
+          cy="12"
+          r="9.5"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          className="opacity-20"
+        />
+        <path
+          d="M12 2.5a9.5 9.5 0 0 1 9.5 9.5"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+        />
+      </svg>
+      <span className="sr-only">Loading section</span>
+    </div>
+  );
+}
 
 function resolveInitialSection(): AppSection {
   if (typeof window === 'undefined') return 'overview';
@@ -67,19 +108,10 @@ export default function App() {
       >
         Skip to main content
       </a>
-      <TopBar activeSection={activeSection} onNavigate={handleNavigate} />
+      <TopBar activeSection={activeSection} onNavigate={handleNavigate} onPrefetch={preloadSection} />
 
       <main id="main-content" tabIndex={-1} className="flex-1">
-        <Suspense
-          fallback={
-            <div
-              className="mx-auto max-w-7xl px-4 py-8 text-sm text-slate-600 dark:text-slate-400"
-              role="status"
-            >
-              Loading section...
-            </div>
-          }
-        >
+        <Suspense fallback={<SectionLoader />}>
           {activeSection === 'overview' && (
             <OverviewView onNavigate={handleNavigate} onOpenModule={handleOpenModule} />
           )}
@@ -118,6 +150,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleNavigate('studio')}
+              onMouseEnter={() => preloadSection('studio')}
+              onFocus={() => preloadSection('studio')}
               aria-current={activeSection === 'studio' ? 'page' : undefined}
               className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
             >
@@ -126,6 +160,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleNavigate('modules')}
+              onMouseEnter={() => preloadSection('modules')}
+              onFocus={() => preloadSection('modules')}
               aria-current={activeSection === 'modules' ? 'page' : undefined}
               className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
             >
@@ -134,6 +170,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleNavigate('benchmarks')}
+              onMouseEnter={() => preloadSection('benchmarks')}
+              onFocus={() => preloadSection('benchmarks')}
               aria-current={activeSection === 'benchmarks' ? 'page' : undefined}
               className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
             >
@@ -142,6 +180,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleNavigate('cli')}
+              onMouseEnter={() => preloadSection('cli')}
+              onFocus={() => preloadSection('cli')}
               aria-current={activeSection === 'cli' ? 'page' : undefined}
               className="rounded hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:hover:text-slate-100"
             >

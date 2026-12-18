@@ -77,7 +77,15 @@ export interface RegisterTenantInput {
   metadata?: Record<string, string | number | boolean>;
 }
 
-export function createTenantRegistry(initialTenants: RegisterTenantInput[] = []) {
+export interface CreateTenantRegistryOptions {
+  maxTenants?: number;
+}
+
+export function createTenantRegistry(
+  initialTenants: RegisterTenantInput[] = [],
+  options: CreateTenantRegistryOptions = {}
+) {
+  const maxTenants = Math.max(1, Math.floor(options.maxTenants ?? 500));
   const byId = new Map<string, TenantRecord>();
   const slugToId = new Map<string, string>();
   const requestBuckets = new Map<string, { windowStartMs: number; count: number }>();
@@ -92,6 +100,13 @@ export function createTenantRegistry(initialTenants: RegisterTenantInput[] = [])
     const existingBySlug = slugToId.get(slug);
     if (existingBySlug && existingBySlug !== id) {
       throw new ValdevraTenantError('INVALID_TENANT', `Tenant slug "${slug}" is already registered`, 409);
+    }
+    if (!byId.has(id) && byId.size >= maxTenants) {
+      throw new ValdevraTenantError(
+        'TENANT_QUOTA_EXCEEDED',
+        `Tenant registry capacity reached (maxTenants=${maxTenants})`,
+        429
+      );
     }
 
     const record: TenantRecord = {
@@ -291,7 +306,11 @@ export function resolveTenantFromRequest(
         const slashIdx = rest.indexOf('/');
         const slug = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
         if (slug) {
-          candidate = decodeURIComponent(slug);
+          try {
+            candidate = decodeURIComponent(slug);
+          } catch {
+            throw new ValdevraTenantError('INVALID_TENANT', 'Malformed tenant identifier in request path', 400);
+          }
           matchedStrategy = 'path';
           strippedPath = slashIdx === -1 ? '/' : rest.slice(slashIdx) || '/';
           break;

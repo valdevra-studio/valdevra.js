@@ -51,14 +51,28 @@ export interface AiRunnerCheckpointStore {
   delete(ticketId: string): Promise<boolean> | boolean;
 }
 
-export function createMemoryRunnerCheckpointStore(): AiRunnerCheckpointStore {
+export function createMemoryRunnerCheckpointStore(
+  options: { maxCheckpoints?: number } = {}
+): AiRunnerCheckpointStore {
+  const maxCheckpoints = Math.max(1, Math.floor(options.maxCheckpoints ?? 500));
   const map = new Map<string, AiRunnerCheckpoint>();
   return {
     get(ticketId) {
       const hit = map.get(ticketId);
-      return hit ? structuredClone(hit) : null;
+      if (!hit) return null;
+      map.delete(ticketId);
+      map.set(ticketId, hit);
+      return structuredClone(hit);
     },
     save(checkpoint) {
+      if (map.has(checkpoint.ticketId)) {
+        map.delete(checkpoint.ticketId);
+      } else if (map.size >= maxCheckpoints) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) {
+          map.delete(oldestKey);
+        }
+      }
       map.set(checkpoint.ticketId, structuredClone(checkpoint));
     },
     delete(ticketId) {

@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { v } from '../../../src/valdevra/validator.ts';
 import { adaptSqlPool } from '../../../src/valdevra/adapters.ts';
-import { ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
+import { createHealthRegistry, ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
 import {
+  attachGracefulShutdown,
   authenticateJwtOrApiKey,
   buildHref,
   buildStaticSite,
@@ -4843,6 +4844,38 @@ test('@valdevra/server Phase 34: HTTP Response Cache (Vary/HEAD/Private/SWR/LRU)
   assert.equal((await checkCacheHealth(srvReg.require('main'))).status, 'healthy');
   await srvReg.closeAll();
   srvReqCache.dispose();
+});
+
+test('@valdevra/server Phase 44: Drain-aware graceful shutdown flips health check to 503', async () => {
+  const health = createHealthRegistry();
+  let shuttingDown = false;
+  health.register('drain-gate', () => ({
+    ok: !shuttingDown,
+    status: shuttingDown ? 'unhealthy' : 'healthy',
+    detail: shuttingDown ? 'draining' : 'accepting-traffic',
+  }));
+  const srv = {
+    close: (cb?: () => void) => cb?.(),
+  };
+  const shutdownCtrl = attachGracefulShutdown(srv, {
+    hooks: [
+      () => {
+        shuttingDown = true;
+      },
+    ],
+    exitProcess: false,
+  });
+  shuttingDown = shutdownCtrl.isShuttingDown();
+  const readyBefore = await health.runAll();
+  assert.equal(readyBefore.httpStatus, 200);
+  assert.equal(readyBefore.status, 'healthy');
+
+  await shutdownCtrl.shutdown('SIGTERM');
+  shuttingDown = shutdownCtrl.isShuttingDown();
+  const readyAfter = await health.runAll();
+  assert.equal(readyAfter.httpStatus, 503);
+  assert.equal(readyAfter.status, 'unhealthy');
+  shutdownCtrl.detach();
 });
 
 

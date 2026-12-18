@@ -35,7 +35,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes vwf-loader-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.vwf-section-loader {
+  animation: vwf-loader-reveal 160ms ease-out 120ms both;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .vwf-section-loader {
+    opacity: 1 !important;
+    animation: none !important;
+  }
+
   *, ::before, ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

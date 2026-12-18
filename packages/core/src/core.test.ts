@@ -15,6 +15,7 @@ import {
   buildJsonLdScript,
   buildResponsiveSrcSet,
   buildSourceMapV3,
+  buildZipArchive,
   checkCacheHealth,
   compileCssModule,
   compileValdevraDualTarget,
@@ -74,7 +75,9 @@ import {
   formatFormPath,
   formatTracestate,
   Fragment,
+  generateConfigSource,
   generateCspNonce,
+  generateProjectFiles,
   generateRobotsTxt,
   generateSitemapXml,
   getCurrentScope,
@@ -5740,6 +5743,53 @@ test('@valdevra/core Phase 43 Governance & Runtime: HMAC audit log anchors, deep
   await app.start();
   assert.equal(app.getPhase(), 'ready');
   await app.stop();
+});
+
+test('@valdevra/core exports hardened project generator and zip builder', () => {
+  const cfg = defineConfig({ appName: 'edge-starter', target: 'edge' });
+  const cfgSrc = generateConfigSource(cfg);
+  assert.ok(cfgSrc.includes("appName: 'edge-starter'"));
+  const files = generateProjectFiles(cfg);
+  const coreTemplate = files.find((f) => f.path === 'src/lib/valdevra-core.ts');
+  assert.ok(files.some((f) => f.path === 'valdevra.config.ts'));
+  assert.ok(coreTemplate?.content.includes("key === '__proto__'"));
+  const zipBytes = buildZipArchive(files);
+  assert.equal(zipBytes[0], 0x50); // 'P'
+  assert.equal(zipBytes[1], 0x4b); // 'K'
+});
+
+test('@valdevra/core Phase 44: expect().toBeAccessible() matchers and dialog/table WCAG diagnostics', async () => {
+  const goodHtml = `<!doctype html><html lang="en"><body><main><h1>Orders</h1><table aria-label="Recent orders"><thead><tr><th scope="col">ID</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table><dialog aria-label="Order details"><button type="button">Close</button></dialog></main></body></html>`;
+  expect(goodHtml).toBeAccessible();
+  await expect(Promise.resolve(goodHtml)).resolves.toBeAccessible();
+
+  const AccessibleCard = defineComponent((props: { title: string }) =>
+    h('main', { className: 'card' }, h('h1', null, props.title), h('button', { type: 'button' }, 'Save'))
+  );
+  const ssrRendered = renderViewToString(h(AccessibleCard, { title: 'Billing' }));
+  expect(ssrRendered).toBeAccessible();
+
+  const testView = renderTestView(AccessibleCard, { title: 'Billing' });
+  expect(testView).toBeAccessible();
+  testView.unmount();
+
+  const unlabeledDialog = '<main><h1>Modal</h1><dialog><button type="button">Ok</button></dialog></main>';
+  expect(unlabeledDialog).not.toBeAccessible();
+  assert.throws(
+    () => expect(unlabeledDialog).toBeAccessible(),
+    (err: unknown) => err instanceof Error && err.message.includes('A11Y_DIALOG_NAME')
+  );
+  expect(unlabeledDialog).toBeAccessible({ ignoreCodes: ['A11Y_DIALOG_NAME'] });
+
+  const tableWarnings = '<main><h1>Grid</h1><table><thead><tr><th>Name</th></tr></thead></table></main>';
+  const tableAudit = auditAccessibilityHtml(tableWarnings);
+  assert.ok(tableAudit.issues.some((i) => i.code === 'A11Y_TABLE_NAME'));
+  assert.ok(tableAudit.issues.some((i) => i.code === 'A11Y_TH_SCOPE'));
+  expect(tableWarnings).toBeAccessible({ allowWarnings: true });
+  expect(tableWarnings).not.toBeAccessible();
+
+  const presentationTable = '<main><h1>Layout</h1><table role="presentation"><tr><th>Col</th></tr></table></main>';
+  assert.ok(!auditAccessibilityHtml(presentationTable).issues.some((i) => i.code === 'A11Y_TABLE_NAME'));
 });
 
 

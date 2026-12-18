@@ -104,6 +104,7 @@ function composeMergedSessionState(
 export interface CreateMemorySessionServiceOptions {
   stateManager?: AiScopedStateManagerRef;
   maxEventsPerSession?: number;
+  maxSessions?: number;
 }
 
 export function createMemorySessionService(
@@ -111,6 +112,7 @@ export function createMemorySessionService(
 ): AiSessionService {
   const stateManager = options.stateManager ?? createScopedStateManager();
   const maxEventsPerSession = Math.max(10, options.maxEventsPerSession ?? 500);
+  const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? 500));
   const sessions = new Map<
     string,
     {
@@ -185,6 +187,16 @@ export function createMemorySessionService(
       if (sessions.has(k)) {
         throw new ValdevraAiError('INVALID_CONFIG', `Session "${id}" already exists for user "${input.userId}"`);
       }
+      if (sessions.size >= maxSessions) {
+        const oldestKey = sessions.keys().next().value;
+        if (oldestKey !== undefined) {
+          const evicted = sessions.get(oldestKey);
+          sessions.delete(oldestKey);
+          if (evicted) {
+            stateManager.clearScope('session', evicted.id);
+          }
+        }
+      }
       const now = new Date().toISOString();
       const record = {
         id,
@@ -201,8 +213,12 @@ export function createMemorySessionService(
     },
 
     async getSession(input) {
-      const record = sessions.get(sessionKey(input.appName, input.userId, input.sessionId));
-      return record ? materialize(record, input.maxEvents) : null;
+      const k = sessionKey(input.appName, input.userId, input.sessionId);
+      const record = sessions.get(k);
+      if (!record) return null;
+      sessions.delete(k);
+      sessions.set(k, record);
+      return materialize(record, input.maxEvents);
     },
 
     async listSessions(input) {
@@ -240,6 +256,8 @@ export function createMemorySessionService(
           `Session "${input.sessionId}" not found for app "${input.appName}"`
         );
       }
+      sessions.delete(k);
+      sessions.set(k, record);
       const cloned = structuredClone(input.event);
       if (!cloned.partial) {
         record.events.push(cloned);

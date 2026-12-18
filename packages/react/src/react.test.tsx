@@ -45,7 +45,7 @@ import {
   rscSuspense,
 } from './server.tsx';
 import { StudioView } from '../../../src/components/StudioView.tsx';
-import App from '../../../src/App.tsx';
+import App, { SectionLoader } from '../../../src/App.tsx';
 import { RuntimeInspectorPanel } from '../../../src/components/RuntimeInspectorPanel.tsx';
 import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorPanel.tsx';
 import { OverviewView } from '../../../src/components/OverviewView.tsx';
@@ -320,8 +320,15 @@ test('App shell provides a skip link to focusable main content and all Studio vi
   assert.match(appHtml, /<main id="main-content" tabindex="-1"/);
   assert.match(appHtml, /<nav aria-label="Footer navigation"/);
 
+  const loaderHtml = renderToStaticMarkup(<SectionLoader />);
+  assert.match(loaderHtml, /role="status"/);
+  assert.match(loaderHtml, /<svg[^>]*aria-hidden="true"/);
+  assert.match(loaderHtml, /<span class="sr-only">Loading section<\/span>/);
+  assert.ok(!loaderHtml.includes('Loading section...'));
+
   const viewsToAudit: Array<[string, string]> = [
     ['App', appHtml],
+    ['SectionLoader', loaderHtml],
     ['OverviewView', renderToStaticMarkup(<OverviewView onNavigate={() => {}} onOpenModule={() => {}} />)],
     ['StudioView', renderToStaticMarkup(<StudioView isDark={false} onToggleTheme={() => {}} />)],
     ['ModulesView', renderToStaticMarkup(<ModulesView initialModule="signals" />)],
@@ -357,7 +364,9 @@ test('App shell provides a skip link to focusable main content and all Studio vi
 
   const appRendered = viewsToAudit.find(([n]) => n === 'App')![1];
   assert.match(appRendered, /<nav aria-label="Primary navigation"/);
-  assert.match(appRendered, /<nav aria-label="Mobile navigation"/);
+  assert.match(appRendered, /aria-expanded="false"/);
+  assert.match(appRendered, /aria-controls="mobile-nav-drawer"/);
+  assert.match(appRendered, /aria-label="Open navigation menu"/);
   assert.match(appRendered, /aria-current="page"/);
 
   const benchHtml = viewsToAudit.find(([n]) => n === 'BenchmarksView')![1];

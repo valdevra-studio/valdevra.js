@@ -20,6 +20,7 @@ import {
   createGraphAgent,
   createLlmAgent,
   createLoopAgent,
+  createMemoryRunnerCheckpointStore,
   createMemorySessionService,
   createParallelAgent,
   createPlanReActPlanner,
@@ -672,3 +673,35 @@ test('@valdevra/ai-agents Phase 5: SequentialAgent, ParallelAgent, LoopAgent, Br
   assert.ok(graph.findAgent('g_synth'));
 });
 
+test('@valdevra/ai-agents: Memory session service and checkpoint store enforce LRU capacity bounds', async () => {
+  const sessions = createMemorySessionService({ maxSessions: 2 });
+  await sessions.createSession({ appName: 'app', userId: 'u1', sessionId: 's1', initialState: { step: 1 } });
+  await sessions.createSession({ appName: 'app', userId: 'u1', sessionId: 's2', initialState: { step: 2 } });
+  // Touch s1 so s2 becomes the LRU candidate
+  assert.ok(await sessions.getSession({ appName: 'app', userId: 'u1', sessionId: 's1' }));
+  await sessions.createSession({ appName: 'app', userId: 'u1', sessionId: 's3', initialState: { step: 3 } });
+
+  assert.ok(await sessions.getSession({ appName: 'app', userId: 'u1', sessionId: 's1' }));
+  assert.equal(await sessions.getSession({ appName: 'app', userId: 'u1', sessionId: 's2' }), null);
+  assert.ok(await sessions.getSession({ appName: 'app', userId: 'u1', sessionId: 's3' }));
+  assert.deepEqual(sessions.stateManager.snapshotScope('session', 's2'), {});
+
+  const checkpoints = createMemoryRunnerCheckpointStore({ maxCheckpoints: 2 });
+  const makeCp = (ticketId: string) => ({
+    ticketId,
+    appName: 'app',
+    userId: 'u1',
+    sessionId: 's1',
+    invocationId: 'inv_1',
+    agentName: 'agent',
+    pendingCall: { callId: 'c1', toolName: 'deploy', args: {}, ticketId },
+    createdAt: new Date().toISOString(),
+  });
+  await checkpoints.save(makeCp('t1'));
+  await checkpoints.save(makeCp('t2'));
+  assert.ok(await checkpoints.get('t1')); // Refresh t1
+  await checkpoints.save(makeCp('t3'));
+  assert.ok(await checkpoints.get('t1'));
+  assert.equal(await checkpoints.get('t2'), null);
+  assert.ok(await checkpoints.get('t3'));
+});

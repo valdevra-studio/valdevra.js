@@ -791,6 +791,7 @@ export type {
   FakeClock,
   TestFixtureOptions,
   TestFixture,
+  ExpectAccessibleOptions,
   SyncMatchers,
   AsyncMatchers,
   Expectation,

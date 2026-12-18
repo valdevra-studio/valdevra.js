@@ -138,6 +138,40 @@ try {
     throw new Error(`Production server reported unhealthy status: ${JSON.stringify(healthJson)}`);
   }
 
+  for (const livePath of ['/livez', '/api/valdevra/live']) {
+    const liveRes = await fetch(`http://127.0.0.1:${port}${livePath}`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (
+      liveRes.status !== 200 ||
+      !liveRes.headers.get('cache-control')?.includes('no-store') ||
+      !liveRes.headers.get('content-type')?.includes('application/json')
+    ) {
+      throw new Error(`Unexpected ${livePath} response (${liveRes.status}).`);
+    }
+    const liveJson = await liveRes.json();
+    if (liveJson?.ok !== true || liveJson?.status !== 'alive') {
+      throw new Error(`Unexpected ${livePath} payload: ${JSON.stringify(liveJson)}`);
+    }
+  }
+
+  for (const readyPath of ['/readyz', '/api/valdevra/ready', '/api/health']) {
+    const readyRes = await fetch(`http://127.0.0.1:${port}${readyPath}`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (
+      readyRes.status !== 200 ||
+      !readyRes.headers.get('cache-control')?.includes('no-store') ||
+      !readyRes.headers.get('content-type')?.includes('application/json')
+    ) {
+      throw new Error(`Unexpected ${readyPath} response (${readyRes.status}).`);
+    }
+    const readyJson = await readyRes.json();
+    if (readyJson?.ok !== true || readyJson?.shuttingDown !== false) {
+      throw new Error(`Unexpected ${readyPath} payload: ${JSON.stringify(readyJson)}`);
+    }
+  }
+
   const runtimeRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/runtime`, {
     signal: AbortSignal.timeout(2_000),
   });
