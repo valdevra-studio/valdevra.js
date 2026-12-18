@@ -27,7 +27,12 @@ function sanitizeIdentifier(raw: string, fallback: string): string {
 }
 
 function toCamelCase(raw: string): string {
-  const clean = sanitizeIdentifier(raw.toLowerCase(), 'resource');
+  const split = raw
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase();
+  const clean = sanitizeIdentifier(split, 'resource');
   return clean.replace(/_+([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
 }
 
@@ -40,6 +45,8 @@ function toKebabCase(raw: string): string {
   return (
     raw
       .trim()
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'resource'

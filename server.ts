@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +96,7 @@ import {
   runUniversalCoreAudit,
   safeJsonParse,
   sanitizeHtmlSubset,
+  sanitizeObjectKeys,
   sanitizeUrl,
   scopeCss,
   Show,
@@ -129,6 +131,45 @@ const HOST = env.HOST;
 const PORT = env.PORT;
 const IS_PROD = env.NODE_ENV === 'production';
 const logger = createLogger({ service: 'valdevra-pro-server', minLevel: 'info' });
+
+function resolveSafeOrigin(req: express.Request, fallbackPort: number): string {
+  const rawHost = (req.get('host') ?? '').trim();
+  const safeHost = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/.test(rawHost)
+    ? rawHost
+    : `localhost:${fallbackPort}`;
+  const protocol = req.protocol === 'https' ? 'https' : 'http';
+  return `${protocol}://${safeHost}`;
+}
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isValidCanonicalUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  return isValidHttpUrl(trimmed);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function asyncRoute(
+  handler: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<void>
+): express.RequestHandler {
+  return (req, res, next) => {
+    void handler(req, res, next).catch(next);
+  };
+}
 
 // 1. DI Service Container backed by @valdevra/core
 interface RuntimeTelemetryService {
@@ -930,7 +971,9 @@ async function startServer() {
   });
 
   // Mount all typed defineEndpoint() routes directly onto Express
-  const mountedCount = mountEndpoints(app, endpoints);
+  const mountedCount = mountEndpoints(app, endpoints, {
+    exposeInternalErrors: !IS_PROD,
+  });
 
   app.get('/api/valdevra/telemetry', (_req, res) => {
     res.json({
@@ -949,7 +992,7 @@ async function startServer() {
     res.send(serverMetrics.toPrometheusText());
   });
 
-  app.get('/api/valdevra/benchmarks', async (_req, res) => {
+  app.get('/api/valdevra/benchmarks', asyncRoute(async (_req, res) => {
     const snapshot = await captureBenchmarkSnapshot();
     res.setHeader('cache-control', 'no-store');
     res.json({
@@ -958,7 +1001,7 @@ async function startServer() {
       nodeVersion: process.version,
       ...snapshot,
     });
-  });
+  }));
 
   app.get('/api/valdevra/realtime/stats', (_req, res) => {
     res.setHeader('cache-control', 'no-store');
@@ -969,7 +1012,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/valdevra/channels/:room/events', async (req, res) => {
+  app.get('/api/valdevra/channels/:room/events', asyncRoute(async (req, res) => {
     const roomName = String(req.params.room ?? '').trim();
     if (!roomName || roomName.length > 64) {
       res.status(400).json({ ok: false, error: 'Invalid room name' });
@@ -999,16 +1042,19 @@ async function startServer() {
     }
     const reader = sub.stream.getReader();
     try {
-      while (true) {
+      while (!ac.signal.aborted && !res.writableEnded && !res.destroyed) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || res.writableEnded || res.destroyed) break;
         res.write(value);
       }
     } finally {
       sub.close();
-      res.end();
+      await reader.cancel().catch(() => undefined);
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
-  });
+  }));
 
   app.get('/api/valdevra/runtime', (_req, res) => {
     res.json({
@@ -1022,7 +1068,8 @@ async function startServer() {
     });
   });
 
-  app.get('/api/valdevra/stream-demo', async (_req, res) => {
+  app.get('/api/valdevra/stream-demo', asyncRoute(async (_req, res) => {
+    let closed = false;
     const streamResult = renderStreamingSsr({
       title: 'Valdevra.js Live Streamed SSR',
       preload: [{ href: '/assets/client-island.js', as: 'script' }],
@@ -1045,13 +1092,23 @@ async function startServer() {
       res.setHeader(k, v);
     }
     const reader = streamResult.stream.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      res.write(value);
+    res.on('close', () => {
+      closed = true;
+      void reader.cancel().catch(() => undefined);
+    });
+    try {
+      while (!closed && !res.writableEnded && !res.destroyed) {
+        const { value, done } = await reader.read();
+        if (done || closed || res.writableEnded || res.destroyed) break;
+        res.write(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
-    res.end();
-  });
+  }));
 
   // 4b. GraphQL API Engine & DataLoader Endpoint + SDL
   interface ServerGqlContext {
@@ -1141,6 +1198,7 @@ async function startServer() {
             createdAt: new Date().toISOString(),
           };
           provisionedProjects.unshift(project);
+          if (provisionedProjects.length > 25) provisionedProjects.pop();
           return project;
         },
       }),
@@ -1175,7 +1233,7 @@ async function startServer() {
     };
   };
 
-  app.get('/api/graphql', async (req, res) => {
+  app.get('/api/graphql', asyncRoute(async (req, res) => {
     const query = typeof req.query.query === 'string' ? req.query.query : '';
     if (!query.trim()) {
       res.status(400).json({ errors: [{ message: 'Missing GraphQL query parameter' }] });
@@ -1184,31 +1242,69 @@ async function startServer() {
     let variables: Record<string, unknown> | undefined;
     if (typeof req.query.variables === 'string' && req.query.variables.trim()) {
       try {
-        variables = JSON.parse(req.query.variables) as Record<string, unknown>;
-      } catch {
-        res.status(400).json({ errors: [{ message: 'Invalid JSON in variables parameter' }] });
+        const parsedVars = safeJsonParse(req.query.variables, { maxDepth: 16 });
+        if (!isPlainRecord(parsedVars)) {
+          res.status(400).json({ errors: [{ message: 'GraphQL variables must be a JSON object' }] });
+          return;
+        }
+        variables = parsedVars;
+      } catch (err) {
+        res.status(400).json({
+          errors: [
+            {
+              message:
+                err instanceof ValdevraSecurityError
+                  ? err.message
+                  : 'Invalid JSON in variables parameter',
+            },
+          ],
+        });
         return;
       }
     }
     const opName = typeof req.query.operationName === 'string' ? req.query.operationName : undefined;
     const out = await handleServerGraphql(query, variables, opName);
     res.status(200).json(out);
-  });
+  }));
 
-  app.post('/api/graphql', async (req, res) => {
-    const body = (req.body ?? {}) as {
+  app.post('/api/graphql', asyncRoute(async (req, res) => {
+    const body = (isPlainRecord(req.body) ? req.body : {}) as {
       query?: unknown;
-      variables?: Record<string, unknown>;
-      operationName?: string;
+      variables?: unknown;
+      operationName?: unknown;
     };
     const query = typeof body.query === 'string' ? body.query : '';
     if (!query.trim()) {
       res.status(400).json({ errors: [{ message: 'Missing GraphQL query string' }] });
       return;
     }
-    const out = await handleServerGraphql(query, body.variables, body.operationName);
+    let variables: Record<string, unknown> | undefined;
+    if (body.variables !== undefined) {
+      if (!isPlainRecord(body.variables)) {
+        res.status(400).json({ errors: [{ message: 'GraphQL variables must be a JSON object' }] });
+        return;
+      }
+      try {
+        variables = sanitizeObjectKeys(body.variables, { maxDepth: 16 });
+      } catch (err) {
+        res.status(400).json({
+          errors: [
+            {
+              message:
+                err instanceof ValdevraSecurityError
+                  ? err.message
+                  : 'Invalid GraphQL variables payload',
+            },
+          ],
+        });
+        return;
+      }
+    }
+    const opName =
+      typeof body.operationName === 'string' ? body.operationName : undefined;
+    const out = await handleServerGraphql(query, variables, opName);
     res.status(200).json(out);
-  });
+  }));
 
   // 4c. React Server Components (Flight Wire Protocol) & Server Actions
   const ServerMetricBadgeRef = defineClientReference<{ label: string; count: number; status: string }>({
@@ -1245,7 +1341,8 @@ async function startServer() {
     ],
   ]);
 
-  app.get('/api/valdevra/rsc/flight', async (_req, res) => {
+  app.get('/api/valdevra/rsc/flight', asyncRoute(async (_req, res) => {
+    let closed = false;
     const telemetry = container.resolve(TelemetryToken);
     const flight = renderRscFlightStream({
       root: () =>
@@ -1284,15 +1381,25 @@ async function startServer() {
       res.setHeader(k, v);
     }
     const reader = flight.stream.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      res.write(value);
+    res.on('close', () => {
+      closed = true;
+      void reader.cancel().catch(() => undefined);
+    });
+    try {
+      while (!closed && !res.writableEnded && !res.destroyed) {
+        const { value, done } = await reader.read();
+        if (done || closed || res.writableEnded || res.destroyed) break;
+        res.write(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
-    res.end();
-  });
+  }));
 
-  app.post('/api/valdevra/rsc/action', async (req, res) => {
+  app.post('/api/valdevra/rsc/action', asyncRoute(async (req, res) => {
     const headerAction = req.get('x-valdevra-action');
     const body = (req.body ?? {}) as { actionId?: string; args?: unknown };
     const actionId = headerAction || body.actionId || '';
@@ -1308,7 +1415,7 @@ async function startServer() {
     }
     const result = await action.handler(parsed ? parsed.data : (body.args as never), {});
     res.status(200).json({ ok: true, actionId, result });
-  });
+  }));
 
   const NativeClusterStatusView = defineComponent<{
     release: string;
@@ -1424,7 +1531,7 @@ async function startServer() {
     initialArtifacts: initialStaticBuild.artifacts,
   });
 
-  app.get('/api/valdevra/isr-demo', async (req, res) => {
+  app.get('/api/valdevra/isr-demo', asyncRoute(async (req, res) => {
     const rawTarget = typeof req.query.path === 'string' && req.query.path.trim()
       ? req.query.path.trim()
       : `/releases/${VALDEVRA_RELEASE}`;
@@ -1467,9 +1574,9 @@ async function startServer() {
       return;
     }
     res.status(resolved.status).type('html').send(resolved.html);
-  });
+  }));
 
-  app.post('/api/valdevra/isr/revalidate', async (req, res) => {
+  app.post('/api/valdevra/isr/revalidate', asyncRoute(async (req, res) => {
     const schema = v.object({
       path: v.string().trim().optional(),
       tag: v.string().trim().optional(),
@@ -1507,7 +1614,7 @@ async function startServer() {
       stats: serverIsrEngine.getStats(),
       cachedEntries: serverIsrEngine.getCachedSnapshot(),
     });
-  });
+  }));
 
   app.post('/api/valdevra/routing/compile', (req, res) => {
     const schema = v.object({
@@ -1553,7 +1660,7 @@ async function startServer() {
       }
     });
 
-  app.post('/api/valdevra/forms/submit', async (req, res) => {
+  app.post('/api/valdevra/forms/submit', asyncRoute(async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const reservedNames = new Set(['admin', 'root', 'system', 'reserved']);
     const teamRaw = Array.isArray(body.team) ? body.team : [];
@@ -1641,7 +1748,7 @@ async function startServer() {
         attachmentsCount: attachmentsRaw.length,
       },
     });
-  });
+  }));
 
   app.post('/api/valdevra/compiler/compile', (req, res) => {
     const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
@@ -1813,7 +1920,7 @@ async function startServer() {
     },
   };
 
-  app.post('/api/valdevra/styles/scope', async (req, res) => {
+  app.post('/api/valdevra/styles/scope', asyncRoute(async (req, res) => {
     const schema = v.object({
       componentName: v.string().trim().min(1).default('WorkspaceCard'),
       css: v.string().min(1),
@@ -1913,7 +2020,7 @@ async function startServer() {
       assetManifest: assets,
       preloadTags: renderAssetPreloadTags(assets),
     });
-  });
+  }));
 
   app.post('/api/valdevra/i18n/translate', (req, res) => {
     const schema = v.object({
@@ -1990,6 +2097,18 @@ async function startServer() {
       return;
     }
 
+    if (!isValidHttpUrl(parsed.data.baseUrl)) {
+      res.status(400).json({ ok: false, error: 'baseUrl must be a valid http:// or https:// URL' });
+      return;
+    }
+    if (!isValidCanonicalUrl(parsed.data.canonical)) {
+      res.status(400).json({
+        ok: false,
+        error: 'canonical must be a valid http:// or https:// URL or root-relative path',
+      });
+      return;
+    }
+
     const base = parsed.data.baseUrl.replace(/\/+$/, '');
     let normalizedCanonical = parsed.data.canonical;
     try {
@@ -1998,74 +2117,83 @@ async function startServer() {
         stripHash: true,
       });
     } catch {
-      normalizedCanonical = parsed.data.canonical;
+      res.status(400).json({ ok: false, error: 'Invalid canonical URL format' });
+      return;
     }
-    const alternates = buildHreflangAlternates({
-      baseUrl: base,
-      path: '/architecture',
-      locales: ['en', 'es', 'ar'],
-      defaultLocale: 'en',
-      strategy: 'prefix-always',
-      includeXDefault: false,
-    });
-    const mergedMeta = mergePageMetadata(
-      {
-        titleTemplate: '%s | Valdevra.js',
-        keywords: ['Valdevra', 'TypeScript', 'Edge'],
-        openGraph: { siteName: 'Valdevra Framework', type: 'website', image: `${base}/og-card.png` },
-        twitter: { card: 'summary_large_image', site: '@valdevra' },
-      },
-      {
-        title: parsed.data.title,
-        description: parsed.data.description,
-        canonical: normalizedCanonical,
-        alternates,
-        jsonLd: [
-          createOrganizationJsonLd({ name: 'Valdevra Framework', url: base }),
-          createBreadcrumbJsonLd([
-            { name: 'Home', url: `${base}/` },
-            { name: 'Architecture', url: normalizedCanonical },
-          ]),
-        ],
-      }
-    );
 
-    const headTags = renderSeoHeadTags(mergedMeta);
-    const sitemapXml = generateSitemapXml([
-      {
-        loc: `${base}/`,
-        lastmod: '2026-12-16',
-        changefreq: 'daily',
-        priority: 1.0,
-        alternates: mergedMeta.alternates,
-      },
-      {
-        loc: `${base}/architecture`,
-        lastmod: '2026-12-16',
-        changefreq: 'weekly',
-        priority: 0.8,
-      },
-    ]);
-    const sitemapIndexXml = generateSitemapIndexXml([
-      { loc: `${base}/sitemap-pages.xml`, lastmod: '2026-12-16' },
-      { loc: `${base}/sitemap-docs.xml`, lastmod: '2026-12-16' },
-    ]);
-    const robotsTxt = generateRobotsTxt({
-      rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/internal'] }],
-      sitemaps: [`${base}/sitemap.xml`],
-    });
-    const seoAudit = auditSeoMetadata(mergedMeta, parsed.data.html);
+    try {
+      const alternates = buildHreflangAlternates({
+        baseUrl: base,
+        path: '/architecture',
+        locales: ['en', 'es', 'ar'],
+        defaultLocale: 'en',
+        strategy: 'prefix-always',
+        includeXDefault: false,
+      });
+      const mergedMeta = mergePageMetadata(
+        {
+          titleTemplate: '%s | Valdevra.js',
+          keywords: ['Valdevra', 'TypeScript', 'Edge'],
+          openGraph: { siteName: 'Valdevra Framework', type: 'website', image: `${base}/og-card.png` },
+          twitter: { card: 'summary_large_image', site: '@valdevra' },
+        },
+        {
+          title: parsed.data.title,
+          description: parsed.data.description,
+          canonical: normalizedCanonical,
+          alternates,
+          jsonLd: [
+            createOrganizationJsonLd({ name: 'Valdevra Framework', url: base }),
+            createBreadcrumbJsonLd([
+              { name: 'Home', url: `${base}/` },
+              { name: 'Architecture', url: normalizedCanonical },
+            ]),
+          ],
+        }
+      );
 
-    res.setHeader('cache-control', 'no-store');
-    res.status(200).json({
-      ok: true,
-      normalizedCanonical,
-      headTags,
-      sitemapXml,
-      sitemapIndexXml,
-      robotsTxt,
-      seoAudit,
-    });
+      const headTags = renderSeoHeadTags(mergedMeta);
+      const sitemapXml = generateSitemapXml([
+        {
+          loc: `${base}/`,
+          lastmod: '2026-12-16',
+          changefreq: 'daily',
+          priority: 1.0,
+          alternates: mergedMeta.alternates,
+        },
+        {
+          loc: `${base}/architecture`,
+          lastmod: '2026-12-16',
+          changefreq: 'weekly',
+          priority: 0.8,
+        },
+      ]);
+      const sitemapIndexXml = generateSitemapIndexXml([
+        { loc: `${base}/sitemap-pages.xml`, lastmod: '2026-12-16' },
+        { loc: `${base}/sitemap-docs.xml`, lastmod: '2026-12-16' },
+      ]);
+      const robotsTxt = generateRobotsTxt({
+        rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/internal'] }],
+        sitemaps: [`${base}/sitemap.xml`],
+      });
+      const seoAudit = auditSeoMetadata(mergedMeta, parsed.data.html);
+
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        normalizedCanonical,
+        headTags,
+        sitemapXml,
+        sitemapIndexXml,
+        robotsTxt,
+        seoAudit,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Invalid SEO sitemap input',
+      });
+    }
   });
 
   app.post('/api/valdevra/a11y/audit', (req, res) => {
@@ -2088,10 +2216,11 @@ async function startServer() {
   serverTagCache.set('catalog:featured', { items: 4, promo: true }, { tags: ['catalog', 'promo'], namespace: 'edge' });
   serverTagCache.set('profile:dev_1', { role: 'admin', plan: 'pro' }, { tags: ['user:dev_1'], namespace: 'auth' });
 
+  const defaultAuditSampleSecret = crypto.randomBytes(24).toString('hex');
   app.post('/api/valdevra/security/audit', (req, res) => {
     const schema = v.object({
       corsOrigin: v.string().default('https://valdevra.dev'),
-      sessionSecret: v.string().default('valdevra_super_secret_key_32_bytes_min'),
+      sessionSecret: v.string().default(defaultAuditSampleSecret),
       cookieSecure: v.boolean().default(true),
       cookieHttpOnly: v.boolean().default(true),
       csrfEnabled: v.boolean().default(true),
@@ -2174,10 +2303,15 @@ async function startServer() {
     res.status(200).json({ ok: true, sanitizedHtml, sanitizedUrl, sanitizedJson });
   });
 
-  const workbenchCsrf = createCsrfTokenManager({ secret: 'valdevra_workbench_csrf_secret_32bytes' });
-  const workbenchWebhookSigner = createRequestSigner({ secret: 'valdevra_workbench_webhook_secret_32b', toleranceMs: 300_000 });
+  const workbenchCsrf = createCsrfTokenManager({
+    secret: process.env.VALDEVRA_WORKBENCH_CSRF_SECRET || crypto.randomBytes(32).toString('hex'),
+  });
+  const workbenchWebhookSigner = createRequestSigner({
+    secret: process.env.VALDEVRA_WORKBENCH_WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex'),
+    toleranceMs: 300_000,
+  });
 
-  app.post('/api/valdevra/security/webhook-verify', async (req, res) => {
+  app.post('/api/valdevra/security/webhook-verify', asyncRoute(async (req, res) => {
     const schema = v.object({
       payload: v.string().min(1).max(20_000).default('{"event":"deploy.ready","id":"rel_41"}'),
       subject: v.string().min(1).max(120).default('studio_user'),
@@ -2207,7 +2341,7 @@ async function startServer() {
       csrfTokenPreview: `${csrfIssued.token.slice(0, 24)}...`,
       csrfVerify,
     });
-  });
+  }));
 
   app.post('/api/valdevra/security/ssrf-check', (req, res) => {
     const schema = v.object({
@@ -2314,20 +2448,17 @@ async function startServer() {
   });
 
   app.get('/robots.txt', (req, res) => {
-    const host = req.get('host') || `localhost:${PORT}`;
-    const protocol = req.protocol || 'http';
+    const origin = resolveSafeOrigin(req, PORT);
     res.type('text/plain').send(
       generateRobotsTxt({
         rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/valdevra/secrets'] }],
-        sitemaps: [`${protocol}://${host}/sitemap.xml`],
+        sitemaps: [`${origin}/sitemap.xml`],
       })
     );
   });
 
   app.get('/sitemap.xml', (req, res) => {
-    const host = req.get('host') || `localhost:${PORT}`;
-    const protocol = req.protocol || 'http';
-    const base = `${protocol}://${host}`;
+    const base = resolveSafeOrigin(req, PORT);
     res.type('application/xml').send(
       generateSitemapXml([
         { loc: `${base}/`, lastmod: '2026-12-16', changefreq: 'daily', priority: 1.0 },
@@ -2336,7 +2467,7 @@ async function startServer() {
     );
   });
 
-  app.post('/api/valdevra/ai/mcp', async (req, res) => {
+  app.post('/api/valdevra/ai/mcp', asyncRoute(async (req, res) => {
     const rpcRes = await serverAi.mcpServer.handleJsonRpc(req.body, {
       actorId: 'studio-mcp-client',
       grantedPermissions: ['runtime:read'],
@@ -2346,22 +2477,21 @@ async function startServer() {
       return;
     }
     res.json(rpcRes);
-  });
+  }));
 
   app.get('/.well-known/agent.json', (req, res) => {
-    const host = req.get('host') || `localhost:${PORT}`;
-    const protocol = req.protocol || 'http';
-    res.json(serverAi.a2aServer.getAgentCard(`${protocol}://${host}`));
+    const origin = resolveSafeOrigin(req, PORT);
+    res.json(serverAi.a2aServer.getAgentCard(origin));
   });
 
-  app.post('/api/valdevra/a2a', async (req, res) => {
+  app.post('/api/valdevra/a2a', asyncRoute(async (req, res) => {
     const rpcRes = await serverAi.a2aServer.handleJsonRpc(req.body, {
       userId: 'a2a-client',
       actorId: 'a2a-client',
       grantedPermissions: ['runtime:read'],
     });
     res.json(rpcRes);
-  });
+  }));
 
   app.get('/api/valdevra/manifest', (_req, res) => {
     res.json({
@@ -2376,7 +2506,7 @@ async function startServer() {
     paramId: v.string().trim().max(64).optional(),
   });
 
-  app.post('/api/valdevra/ssr', async (req, res) => {
+  app.post('/api/valdevra/ssr', asyncRoute(async (req, res) => {
     const parsed = SsrRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid SSR request', issues: parsed.errors });
@@ -2387,27 +2517,25 @@ async function startServer() {
       : {};
     const rendered = await appCompiler.renderPage(parsed.data.path, params);
     res.json(rendered);
-  });
+  }));
 
   app.get('/api/valdevra/openapi.json', (req, res) => {
-    const host = req.get('host') || `localhost:${PORT}`;
-    const protocol = req.protocol || 'http';
+    const origin = resolveSafeOrigin(req, PORT);
     const spec = generateOpenApiSpec({
       title: 'Valdevra.js Pro Full-Stack API',
       version: VALDEVRA_RELEASE,
-      serverUrl: `${protocol}://${host}`,
+      serverUrl: origin,
       endpoints,
     });
     res.json(spec);
   });
 
   app.get('/api/valdevra/sdk.ts', (req, res) => {
-    const host = req.get('host') || `localhost:${PORT}`;
-    const protocol = req.protocol || 'http';
+    const origin = resolveSafeOrigin(req, PORT);
     const spec = generateOpenApiSpec({
       title: 'Valdevra.js Pro Full-Stack API',
       version: VALDEVRA_RELEASE,
-      serverUrl: `${protocol}://${host}`,
+      serverUrl: origin,
       endpoints,
     });
     res.type('text/plain').send(generateTypeScriptClient(spec, endpoints));
@@ -2449,6 +2577,58 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const errObj =
+        typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
+      const errType = typeof errObj?.type === 'string' ? errObj.type : '';
+      const rawStatus =
+        err instanceof ValdevraHttpError
+          ? err.statusCode
+          : typeof errObj?.statusCode === 'number'
+          ? errObj.statusCode
+          : typeof errObj?.status === 'number'
+          ? errObj.status
+          : 500;
+      const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+
+      if (errType === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400)) {
+        res.status(400).json({ ok: false, error: 'Malformed JSON request body' });
+        return;
+      }
+      if (errType === 'entity.too.large' || status === 413) {
+        res.status(413).json({ ok: false, error: 'Request payload exceeds 256kb limit' });
+        return;
+      }
+
+      const exposeMessage =
+        err instanceof ValdevraHttpError ? err.expose : !IS_PROD && status < 500;
+      const message =
+        exposeMessage && err instanceof Error
+          ? err.message
+          : status >= 500
+          ? 'Internal server error'
+          : 'Bad request';
+
+      if (status >= 500) {
+        logger.error('Unhandled Express server error', {
+          status,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      res.status(status).json({ ok: false, error: message });
+    }
+  );
 
   const server = http.createServer(app);
 
@@ -2494,4 +2674,9 @@ async function startServer() {
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  logger.error('Fatal server startup error', {
+    message: err instanceof Error ? err.message : String(err),
+  });
+  process.exitCode = 1;
+});

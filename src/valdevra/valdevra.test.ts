@@ -80,6 +80,7 @@ import {
   effectScope,
   errorBoundary,
   escapeHtml,
+  generateModuleScaffold,
   generateOpenApiSpec,
   generatePluginScaffold,
   generateProjectFiles,
@@ -1145,10 +1146,10 @@ test('Streaming SSR, Safe Preload Links, Islands & CLI Resource Codegen', async 
     authRequired: true,
   });
   assert.equal(scaffold.length, 4);
-  assert.ok(scaffold.some((f) => f.path === 'src/schemas/auditlog.schema.ts'));
-  assert.ok(scaffold.some((f) => f.path === 'src/repositories/auditlog.repo.ts'));
-  assert.ok(scaffold.some((f) => f.path === 'src/routes/api/auditlog.ts'));
-  assert.ok(scaffold.some((f) => f.path === 'src/tests/auditlog.test.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/schemas/audit-log.schema.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/repositories/audit-log.repo.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/routes/api/audit-log.ts'));
+  assert.ok(scaffold.some((f) => f.path === 'src/tests/audit-log.test.ts'));
 });
 
 test('Ecosystem Adapters: Pino/Winston logging, Standard Schema v1 (Zod/Valibot), Redis cache, SQL pool, Auth & Node HTTP', async () => {
@@ -1595,8 +1596,14 @@ test('Pro Core SDK: SemVer guard, Extension Points, PluginContext permissions, S
     fields: [{ name: 'tier', type: 'enum', enumValues: ['free', 'pro'] }],
     coreImportPath: '@valdevra/core',
   });
-  const routeFile = resourceWithCorePkg.find((f) => f.path.startsWith('src/routes/'))!;
+  const routeFile = resourceWithCorePkg.find((f) => f.path === 'src/routes/api/billing-plan.ts')!;
   assert.ok(routeFile.content.includes("from '@valdevra/core'"));
+
+  const metricsMod = generateModuleScaffold({ moduleName: 'MetricsFeed' });
+  const modDef = metricsMod.find((f) => f.path === 'src/modules/metrics-feed.module.ts');
+  assert.ok(modDef);
+  assert.ok(modDef.content.includes('MetricsFeedServiceToken'));
+  assert.ok(modDef.content.includes('metricsFeedModule'));
 
   const pluginFiles = generatePluginScaffold({
     pluginId: 'rate-quota',
@@ -2485,6 +2492,76 @@ test('Phase 43 End-to-End: Child DI Tenant Isolation, Captive Guard, Signed Audi
   assert.equal(coreAudit.passed, 15);
   assert.equal(coreAudit.checks.find((c) => c.id === 'validator-di')?.status, 'passed');
 });
+
+test('mountEndpoints preserves ValdevraHttpError status codes and redacts unexposed 5xx errors', async () => {
+  const routes = new Map<string, (req: any, res: any) => Promise<void> | unknown>();
+  const mockApp = {
+    get: (p: string, h: (req: any, res: any) => unknown) => routes.set(`GET ${p}`, h),
+    post: (p: string, h: (req: any, res: any) => unknown) => routes.set(`POST ${p}`, h),
+    put: (p: string, h: (req: any, res: any) => unknown) => routes.set(`PUT ${p}`, h),
+    patch: (p: string, h: (req: any, res: any) => unknown) => routes.set(`PATCH ${p}`, h),
+    delete: (p: string, h: (req: any, res: any) => unknown) => routes.set(`DELETE ${p}`, h),
+  };
+
+  const ep = defineEndpoint({
+    id: 'errorModes',
+    method: 'POST',
+    path: '/api/error-modes/:kind',
+    summary: 'Exercise HTTP error preservation and redaction',
+    handler: ({ params }) => {
+      if (params.kind === 'forbidden') {
+        throw new ValdevraHttpError(403, 'Missing capability permission', {
+          code: 'PERMISSION_DENIED',
+          expose: true,
+        });
+      }
+      if (params.kind === 'secret500') {
+        throw new ValdevraHttpError(500, 'postgres://secret:pass@db/prod', {
+          code: 'DB_DOWN',
+          expose: false,
+        });
+      }
+      throw new Error('Unhandled internal stack leak');
+    },
+  });
+
+  mountEndpoints(mockApp, [ep], { exposeInternalErrors: false });
+  const handler = routes.get('POST /api/error-modes/:kind')!;
+
+  const invoke = async (kind: string) => {
+    let statusCode = 200;
+    let body: unknown = null;
+    await handler(
+      { params: { kind }, headers: {}, query: {} },
+      {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          body = payload;
+          return this;
+        },
+      }
+    );
+    return { statusCode, body: body as Record<string, unknown> };
+  };
+
+  const forbidden = await invoke('forbidden');
+  assert.equal(forbidden.statusCode, 403);
+  assert.equal(forbidden.body.error, 'Missing capability permission');
+  assert.equal(forbidden.body.code, 'PERMISSION_DENIED');
+
+  const secret500 = await invoke('secret500');
+  assert.equal(secret500.statusCode, 500);
+  assert.equal(secret500.body.error, 'Internal endpoint execution error');
+  assert.equal(secret500.body.code, 'DB_DOWN');
+
+  const generic500 = await invoke('boom');
+  assert.equal(generic500.statusCode, 500);
+  assert.equal(generic500.body.error, 'Internal endpoint execution error');
+});
+
 
 
 

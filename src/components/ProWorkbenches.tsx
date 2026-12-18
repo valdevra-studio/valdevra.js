@@ -5196,7 +5196,7 @@ export function SecurityCacheWorkbench() {
     )
   );
   const [corsOrigin, setCorsOrigin] = useState('https://valdevra.dev');
-  const [sessionSecret, setSessionSecret] = useState('valdevra_super_secret_key_32_bytes_min');
+  const [sessionSecret, setSessionSecret] = useState(() => generateCspNonce(24));
   const [cookieSecure, setCookieSecure] = useState(true);
   const [cookieHttpOnly, setCookieHttpOnly] = useState(true);
   const [csrfEnabled, setCsrfEnabled] = useState(true);
@@ -5204,7 +5204,7 @@ export function SecurityCacheWorkbench() {
   const [auditReport, setAuditReport] = useState<SecurityAuditReport>(() =>
     auditSecurityConfig({
       corsOrigin: ['https://valdevra.dev'],
-      sessionSecret: 'valdevra_super_secret_key_32_bytes_min',
+      sessionSecret: generateCspNonce(24),
       cookieSecure: true,
       cookieHttpOnly: true,
       csrfEnabled: true,
@@ -5258,7 +5258,7 @@ export function SecurityCacheWorkbench() {
   );
   const [jwtMgr] = useState(() =>
     createJwtManager({
-      secret: 'valdevra_workbench_jwt_secret_32bytes',
+      secret: generateCspNonce(24),
       issuer: 'valdevra.dev',
       audience: 'studio',
       defaultTtlSec: 300,
@@ -6012,11 +6012,11 @@ export function SecurityCacheWorkbench() {
                     type="button"
                     onClick={async () => {
                       const signer = createRequestSigner({
-                        secret: 'valdevra_workbench_webhook_secret_32b',
+                        secret: generateCspNonce(24),
                         toleranceMs: 300_000,
                       });
                       const csrf = createCsrfTokenManager({
-                        secret: 'valdevra_workbench_csrf_secret_32bytes',
+                        secret: generateCspNonce(24),
                       });
                       const payload = '{"event":"deploy.ready","id":"rel_41"}';
                       const sig = await signer.sign(payload);

@@ -1,10 +1,11 @@
-import type { Schema } from './validator.ts';
+import { ValdevraValidationError, type Schema } from './validator.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
   type ZodLikeSchema,
 } from './adapters.ts';
 import { createTagCache, type TagCacheOptions, type TagCacheSetOptions } from './store.ts';
+import { ValdevraHttpError } from './telemetry.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -334,6 +335,7 @@ export interface ExpressLikeRouter {
 
 export interface MountEndpointsOptions {
   verifyAuth?: (token: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
+  exposeInternalErrors?: boolean;
 }
 
 export function mountEndpoints(
@@ -424,8 +426,29 @@ export function mountEndpoints(
         }
         res.status(statusCode).json(result);
       } catch (err) {
+        if (err instanceof ValdevraValidationError) {
+          res.status(400).json({
+            error: 'Validation failed',
+            code: 'VALIDATION_ERROR',
+            issues: err.issues,
+          });
+          return;
+        }
+        if (err instanceof ValdevraHttpError) {
+          const expose = err.expose || options.exposeInternalErrors === true;
+          res.status(err.statusCode).json({
+            error: expose ? err.message : 'Internal endpoint execution error',
+            code: err.code,
+            ...(expose && err.details !== undefined ? { details: err.details } : {}),
+          });
+          return;
+        }
+        const exposeInternal = options.exposeInternalErrors === true;
         res.status(500).json({
-          error: err instanceof Error ? err.message : 'Internal endpoint execution error',
+          error:
+            exposeInternal && err instanceof Error
+              ? err.message
+              : 'Internal endpoint execution error',
         });
       }
     });
