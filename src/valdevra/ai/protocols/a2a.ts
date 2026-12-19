@@ -8,6 +8,7 @@ import {
   type AiPart,
 } from '../types.ts';
 import {
+  ProtocolBodyLimitError,
   combineAbortSignals,
   readBoundedText,
   sanitizeJsonValue,
@@ -182,7 +183,9 @@ export interface A2aServer {
   ): Promise<A2aJsonRpcResponse>;
   handleStreamJsonRpc(
     rawRequest: unknown,
-    auth?: A2aAuthContext
+    auth?: A2aAuthContext,
+    signal?: AbortSignal,
+    exposeErrors?: boolean
   ): AsyncIterable<A2aJsonRpcResponse>;
   createFetchHandler(options?: A2aServerFetchOptions): (request: Request) => Promise<Response>;
 }
@@ -664,7 +667,15 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
 
     return async function handleA2aHttp(request: Request): Promise<Response> {
-      const url = new URL(request.url, 'http://localhost');
+      let url: URL;
+      try {
+        url = new URL(request.url, 'http://localhost');
+      } catch {
+        return new Response(JSON.stringify({ error: 'Invalid request URL' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
       const method = request.method.toUpperCase();
 
       if (
@@ -688,7 +699,15 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
       let auth: A2aAuthContext | undefined;
       if (options.verifyAuth) {
-        const verified = await options.verifyAuth(request);
+        let verified: A2aAuthContext | null | undefined;
+        try {
+          verified = await options.verifyAuth(request);
+        } catch {
+          return new Response(JSON.stringify({ error: 'Authentication verification failed' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
         if (!verified) {
           return new Response(JSON.stringify({ error: 'Unauthorized' }), {
             status: 401,
@@ -705,34 +724,25 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         });
       }
 
-      const declaredLen = Number(request.headers.get('content-length'));
-      if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
-        return new Response(
-          JSON.stringify(makeA2aRpcError(null, -32600, 'Payload too large')),
-          { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } }
-        );
-      }
-
       let rawText = '';
       try {
-        rawText = await request.text();
-      } catch {
+        rawText = await readBoundedText(request, maxBodyBytes, 'A2A request');
+      } catch (err) {
+        if (err instanceof ProtocolBodyLimitError) {
+          return new Response(
+            JSON.stringify(makeA2aRpcError(null, -32600, 'Payload too large')),
+            { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } }
+          );
+        }
         return new Response(
           JSON.stringify(makeA2aRpcError(null, -32700, 'Failed to read request')),
           { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } }
         );
       }
 
-      if (new TextEncoder().encode(rawText).length > maxBodyBytes) {
-        return new Response(
-          JSON.stringify(makeA2aRpcError(null, -32600, 'Payload too large')),
-          { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } }
-        );
-      }
-
       let parsed: unknown;
       try {
-        parsed = JSON.parse(rawText);
+        parsed = sanitizeJsonValue(JSON.parse(rawText));
       } catch {
         return new Response(JSON.stringify(makeA2aRpcError(null, -32700, 'Parse error')), {
           status: 400,
@@ -907,11 +917,16 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
       if (config.inMemoryServer) {
         if (config.streaming) {
           let accumulated = '';
-          for await (const frame of config.inMemoryServer.handleStreamJsonRpc(rpcReq, {
-            userId: ctx.userId,
-            actorId: ctx.actorId,
-            grantedPermissions: ctx.grantedPermissions,
-          })) {
+          let streamPaused = false;
+          for await (const frame of config.inMemoryServer.handleStreamJsonRpc(
+            rpcReq,
+            {
+              userId: ctx.userId,
+              actorId: ctx.actorId,
+              grantedPermissions: ctx.grantedPermissions,
+            },
+            ctx.signal
+          )) {
             if (frame.error) {
               throw new ValdevraAiError('AGENT_ERROR', frame.error.message);
             }
@@ -934,57 +949,18 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
                 });
               }
             } else if (ev.kind === 'status-update' && ev.final) {
-              if (ev.status.state === 'input-required') {
-                const approval = ev.status.message?.parts.find(
-                  (p): p is A2aDataPart => p.kind === 'data' && Boolean(p.data.approvalRequest)
-                )?.data.approvalRequest as
-                  | { requestId: string; toolName: string; callId: string; reason?: string }
-                  | undefined;
-                if (approval) {
-                  yield createAiEvent({
-                    invocationId: ctx.invocationId,
-                    sessionId: ctx.sessionId,
-                    author: this.name,
-                    kind: 'approval_required',
-                    actions: {
-                      approvalRequest: {
-                        requestId: approval.requestId,
-                        toolName: approval.toolName,
-                        callId: approval.callId,
-                        args: {},
-                        reason: approval.reason,
-                      },
-                    },
-                  });
+              const outcome = handleA2aStreamFinalStatus(this.name, ctx, ev, accumulated);
+              if (outcome) {
+                yield outcome;
+                if (outcome.kind === 'approval_required') {
+                  streamPaused = true;
                   return;
                 }
               }
-              if (ev.status.state === 'failed' || ev.status.state === 'rejected') {
-                const errText = ev.status.message?.parts
-                  .filter((p): p is A2aTextPart => p.kind === 'text')
-                  .map((p) => p.text)
-                  .join('') || 'Remote A2A agent task failed';
-                throw new ValdevraAiError('AGENT_ERROR', errText);
-              }
-              const finalMsgText =
-                ev.status.message?.parts
-                  .filter((p): p is A2aTextPart => p.kind === 'text')
-                  .map((p) => p.text)
-                  .join('') || accumulated;
-              yield createAiEvent({
-                invocationId: ctx.invocationId,
-                sessionId: ctx.sessionId,
-                author: this.name,
-                kind: 'model_response',
-                turnComplete: true,
-                finishReason: 'stop',
-                content: {
-                  role: 'assistant',
-                  author: this.name,
-                  parts: [{ type: 'text', text: finalMsgText }],
-                },
-              });
             }
+          }
+          if (!streamPaused) {
+            return;
           }
           return;
         }
@@ -1037,7 +1013,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
           let emittedFinal = false;
           for await (const frame of parseSseStream(res.body, { signal })) {
             if (!frame.data.trim()) continue;
-            const parsed = JSON.parse(frame.data) as A2aJsonRpcResponse;
+            const parsed = sanitizeJsonValue(JSON.parse(frame.data)) as A2aJsonRpcResponse;
             if (parsed.error) {
               throw new ValdevraAiError('AGENT_ERROR', parsed.error.message);
             }
@@ -1061,27 +1037,13 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
               }
             } else if (ev.kind === 'status-update' && ev.final) {
               emittedFinal = true;
-              if (ev.status.state === 'failed' || ev.status.state === 'rejected') {
-                throw new ValdevraAiError('AGENT_ERROR', 'Remote A2A stream failed');
+              const outcome = handleA2aStreamFinalStatus(this.name, ctx, ev, accumulated);
+              if (outcome) {
+                yield outcome;
+                if (outcome.kind === 'approval_required') {
+                  return;
+                }
               }
-              const finalMsgText =
-                ev.status.message?.parts
-                  .filter((p): p is A2aTextPart => p.kind === 'text')
-                  .map((p) => p.text)
-                  .join('') || accumulated;
-              yield createAiEvent({
-                invocationId: ctx.invocationId,
-                sessionId: ctx.sessionId,
-                author: this.name,
-                kind: 'model_response',
-                turnComplete: true,
-                finishReason: 'stop',
-                content: {
-                  role: 'assistant',
-                  author: this.name,
-                  parts: [{ type: 'text', text: finalMsgText }],
-                },
-              });
             }
           }
           if (!emittedFinal && accumulated.length > 0) {
@@ -1103,7 +1065,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         }
 
         const text = await readBoundedText(res, config.maxResponseBytes);
-        const rpcRes = JSON.parse(text) as A2aJsonRpcResponse;
+        const rpcRes = sanitizeJsonValue(JSON.parse(text)) as A2aJsonRpcResponse;
         if (rpcRes.error) {
           throw new ValdevraAiError('AGENT_ERROR', rpcRes.error.message);
         }
@@ -1120,6 +1082,80 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
     description: config.description ?? config.agentCard?.description,
     plugins: config.plugins,
     guardrails: config.guardrails,
+  });
+}
+
+function handleA2aStreamFinalStatus(
+  agentName: string,
+  ctx: AiInvocationContext,
+  ev: A2aStreamStatusEvent,
+  accumulated: string
+): AiEvent {
+  if (ev.status.state === 'canceled') {
+    throw new ValdevraAiError('CANCELLED', 'Remote A2A task canceled');
+  }
+  if (ev.status.state === 'failed' || ev.status.state === 'rejected') {
+    const errText =
+      ev.status.message?.parts
+        .filter((p): p is A2aTextPart => p.kind === 'text')
+        .map((p) => p.text)
+        .join('') || 'Remote A2A agent task failed';
+    throw new ValdevraAiError('AGENT_ERROR', errText);
+  }
+  if (ev.status.state === 'input-required') {
+    const approval = ev.status.message?.parts.find(
+      (p): p is A2aDataPart => p.kind === 'data' && Boolean(p.data.approvalRequest)
+    )?.data.approvalRequest as
+      | { requestId: string; toolName: string; callId: string; args?: Record<string, unknown>; reason?: string }
+      | undefined;
+    const reasonText =
+      approval?.reason ??
+      ev.status.message?.parts
+        .filter((p): p is A2aTextPart => p.kind === 'text')
+        .map((p) => p.text)
+        .join('\n');
+    return createAiEvent({
+      invocationId: ctx.invocationId,
+      sessionId: ctx.sessionId,
+      author: agentName,
+      kind: 'approval_required',
+      actions: {
+        approvalRequest: approval
+          ? {
+              requestId: approval.requestId,
+              toolName: approval.toolName,
+              callId: approval.callId,
+              args: approval.args ?? {},
+              reason: reasonText,
+            }
+          : {
+              requestId: ev.taskId,
+              toolName: agentName,
+              callId: ev.taskId,
+              args: {},
+              reason: reasonText,
+            },
+      },
+    });
+  }
+  const finalMsgText =
+    ev.status.message?.parts
+      .filter((p): p is A2aTextPart => p.kind === 'text')
+      .map((p) => p.text)
+      .join('') || accumulated;
+  return createAiEvent({
+    invocationId: ctx.invocationId,
+    sessionId: ctx.sessionId,
+    author: agentName,
+    kind: 'model_response',
+    turnComplete: true,
+    finishReason: 'stop',
+    content: {
+      role: 'assistant',
+      author: agentName,
+      parts: [{ type: 'text', text: finalMsgText }],
+    },
+    metadata: { a2aTaskId: ev.taskId, a2aContextId: ev.contextId },
   });
 }
 

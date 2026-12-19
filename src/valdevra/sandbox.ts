@@ -644,8 +644,34 @@ return {
 
 function stripImportsForSandbox(source: string): string {
   return source
-    .replace(/^\s*import\s+[\s\S]*?from\s+['"]@valdevra\/(?:core(?:\/[a-z0-9-]+)?|server(?:\/[a-z0-9-]+)?)['"];?\s*$/gm, '')
+    .replace(
+      /^\s*import\s+[\s\S]*?from\s+['"]@valdevra\/(?:core|server|types|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?\s*$/gm,
+      ''
+    )
     .trim();
+}
+
+function formatSandboxLogArg(arg: unknown, pretty = false): string {
+  if (typeof arg === 'string') return arg;
+  if (typeof arg === 'bigint') return arg.toString();
+  const seen = new WeakSet<object>();
+  try {
+    const serialized = JSON.stringify(
+      arg,
+      (_key, val) => {
+        if (typeof val === 'bigint') return val.toString();
+        if (typeof val === 'object' && val !== null) {
+          if (seen.has(val)) return '[Circular]';
+          seen.add(val);
+        }
+        return val;
+      },
+      pretty ? 2 : undefined
+    );
+    return serialized ?? String(arg);
+  } catch {
+    return String(arg);
+  }
 }
 
 export async function executeValdevraSnippet(code: string): Promise<SandboxExecutionResult> {
@@ -655,27 +681,13 @@ export async function executeValdevraSnippet(code: string): Promise<SandboxExecu
 
   const customConsole = {
     log: (...args: unknown[]) => {
-      logs.push(
-        args
-          .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg, null, 2)))
-          .join(' ')
-      );
+      logs.push(args.map((arg) => formatSandboxLogArg(arg, true)).join(' '));
     },
     warn: (...args: unknown[]) => {
-      logs.push(
-        '[warn] ' +
-          args
-            .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))
-            .join(' ')
-      );
+      logs.push('[warn] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
     },
     error: (...args: unknown[]) => {
-      logs.push(
-        '[error] ' +
-          args
-            .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))
-            .join(' ')
-      );
+      logs.push('[error] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
     },
   };
 

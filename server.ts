@@ -966,8 +966,13 @@ async function startServer() {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('traceparent', trace.traceparent);
     res.setHeader('x-trace-id', trace.traceId);
-    if (req.headers['x-request-id']) {
-      res.setHeader('x-request-id', String(req.headers['x-request-id']));
+    const rawReqId = req.headers['x-request-id'];
+    const rawReqIdStr = Array.isArray(rawReqId) ? rawReqId[0] : rawReqId;
+    if (typeof rawReqIdStr === 'string') {
+      const safeReqId = rawReqIdStr.replace(/[\r\n\0]/g, '').slice(0, 128);
+      if (safeReqId) {
+        res.setHeader('x-request-id', safeReqId);
+      }
     }
     res.on('finish', () => {
       const elapsed = Number((performance.now() - reqStart).toFixed(3));
@@ -2745,6 +2750,9 @@ async function startServer() {
       void conn.handleMessage(raw);
     });
     sock.on('close', () => {
+      conn.detach();
+    });
+    sock.on('error', () => {
       conn.detach();
     });
   });

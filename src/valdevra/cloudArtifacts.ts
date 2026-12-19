@@ -379,11 +379,28 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
     });
   }
 
+  function sanitizeCloudMeta<T>(value: T, depth = 0): T {
+    if (depth > 16 || value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map((item) => sanitizeCloudMeta(item, depth + 1)) as unknown as T;
+    const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (unsafe.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeCloudMeta(v, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return clean as T;
+  }
+
   function decodeMetaHeader(headers: Headers): ArtifactRecordMetadata | null {
     const raw = headers.get(`x-amz-meta-${META_HEADER_B64}`);
     if (!raw) return null;
     try {
-      return JSON.parse(fromBase64Utf8(raw)) as ArtifactRecordMetadata;
+      return sanitizeCloudMeta(JSON.parse(fromBase64Utf8(raw))) as ArtifactRecordMetadata;
     } catch {
       return null;
     }
@@ -466,11 +483,12 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
   }
 
   async function listVersions(key: string): Promise<ArtifactRecordMetadata[]> {
-    const entries = await listObjectKeys(`${key.replace(/^\/+/, '')}.v`);
+    const cleanKey = assertSafeCloudKey(key);
+    const entries = await listObjectKeys(`${cleanKey}.v`);
     const resolved: ArtifactRecordMetadata[] = [];
     for (const entry of entries) {
       const parsed = parseVersionedObjectKey(prefix, entry.objectKey);
-      if (!parsed || parsed.logicalKey !== key.replace(/^\/+/, '')) continue;
+      if (!parsed || parsed.logicalKey !== cleanKey) continue;
       const meta = await headMetadata(entry.objectKey, entry.sizeBytes, entry.lastModified);
       if (meta) resolved.push(meta);
     }
@@ -713,7 +731,23 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     if (!parsed) return null;
     if (item.metadata?.[META_HEADER_B64]) {
       try {
-        return JSON.parse(fromBase64Utf8(item.metadata[META_HEADER_B64])) as ArtifactRecordMetadata;
+        const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
+        const scrub = (val: unknown, depth = 0): unknown => {
+          if (depth > 16 || val === null || typeof val !== 'object') return val;
+          if (Array.isArray(val)) return val.map((x) => scrub(x, depth + 1));
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+            if (unsafe.has(k)) continue;
+            Object.defineProperty(out, k, {
+              value: scrub(v, depth + 1),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+          return out;
+        };
+        return scrub(JSON.parse(fromBase64Utf8(item.metadata[META_HEADER_B64]))) as ArtifactRecordMetadata;
       } catch {
         // Fallback to fields below
       }
@@ -769,8 +803,8 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
   }
 
   async function listVersions(key: string): Promise<ArtifactRecordMetadata[]> {
-    const items = await gcsListObjects(`${key.replace(/^\/+/, '')}.v`);
-    const cleanKey = key.replace(/^\/+/, '');
+    const cleanKey = assertSafeCloudKey(key);
+    const items = await gcsListObjects(`${cleanKey}.v`);
     return items
       .map(itemToMeta)
       .filter((m): m is ArtifactRecordMetadata => Boolean(m && m.key === cleanKey))

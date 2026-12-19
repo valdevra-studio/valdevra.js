@@ -2980,7 +2980,14 @@ export async function runValdevraCli(
         res.end(JSON.stringify({ error: 'Method Not Allowed', allow: ['GET', 'HEAD'] }));
         return;
       }
-      const reqUrl = new URL(req.url ?? '/', `http://${host}`);
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(req.url ?? '/', `http://${host}`);
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
+        res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid request URL' }));
+        return;
+      }
       try {
         const decodedPath = decodeURIComponent(reqUrl.pathname);
         if (decodedPath.includes('\0')) {
@@ -3763,9 +3770,18 @@ export async function runValdevraCli(
       return { version, name, file, checksum, sql };
     });
 
-    const appliedList: MigrationEntry[] = fs.existsSync(stateFile)
-      ? (JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { applied?: MigrationEntry[] }).applied ?? []
-      : [];
+    let appliedList: MigrationEntry[] = [];
+    if (fs.existsSync(stateFile)) {
+      try {
+        const parsedState = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { applied?: MigrationEntry[] };
+        if (parsedState && Array.isArray(parsedState.applied)) {
+          appliedList = parsedState.applied;
+        }
+      } catch (err) {
+        error(`Corrupt migrations state file "${stateFile}": ${err instanceof Error ? err.message : String(err)}`);
+        return 1;
+      }
+    }
     const appliedByVersion = new Map(appliedList.map((e) => [e.version, e]));
 
     if (action === 'status') {
@@ -4863,7 +4879,14 @@ export async function createValdevraDevServer(
   }
 
   const server = http.createServer((req, res) => {
-    const reqUrl = new URL(req.url ?? '/', `http://${host}`);
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url ?? '/', `http://${host}`);
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid request URL' }));
+      return;
+    }
 
     if (reqUrl.pathname === ssePath) {
       res.writeHead(200, {

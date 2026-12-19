@@ -2,9 +2,10 @@ import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
 const SAFE_SQL_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const UNSAFE_IDENTIFIER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 function assertSafeIdentifier(identifier: string, label: string): string {
-  if (!SAFE_SQL_IDENTIFIER.test(identifier)) {
+  if (UNSAFE_IDENTIFIER_NAMES.has(identifier) || !SAFE_SQL_IDENTIFIER.test(identifier)) {
     throw new Error(`Invalid SQL ${label} identifier: "${identifier}"`);
   }
   return identifier;
@@ -221,10 +222,16 @@ export function compileSqlQuery<TRecord extends Record<string, unknown>>(options
     sql += ` ORDER BY ${orderCol} ${dir}`;
   }
   if (options.limit !== undefined) {
+    if (!Number.isFinite(options.limit)) {
+      throw new Error('Query limit must be a finite number');
+    }
     params.push(Math.max(0, Math.floor(options.limit)));
     sql += ` LIMIT ${placeholderFor(dialect, params.length)}`;
   }
   if (options.offset !== undefined) {
+    if (!Number.isFinite(options.offset)) {
+      throw new Error('Query offset must be a finite number');
+    }
     params.push(Math.max(0, Math.floor(options.offset)));
     sql += ` OFFSET ${placeholderFor(dialect, params.length)}`;
   }
@@ -269,6 +276,9 @@ export function compileAggregateSql<TRecord extends Record<string, unknown>>(
     sql += ` ORDER BY ${orderCol} ${dir}`;
   }
   if (options.limit !== undefined) {
+    if (!Number.isFinite(options.limit)) {
+      throw new Error('Aggregate query limit must be a finite number');
+    }
     params.push(Math.max(0, Math.floor(options.limit)));
     sql += ` LIMIT ${placeholderFor(dialect, params.length)}`;
   }
@@ -639,13 +649,38 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     return found ? { ...found } : null;
   }
 
+  const UNSAFE_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+  function mergeSafeRecordPatch(
+    existing: TRecord,
+    patch: Partial<TRecord>
+  ): Record<string, unknown> {
+    const merged: Record<string, unknown> = { ...existing };
+    for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
+      if (UNSAFE_PATCH_KEYS.has(k) || k === tableDef.primaryKey) continue;
+      Object.defineProperty(merged, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    Object.defineProperty(merged, tableDef.primaryKey, {
+      value: existing[tableDef.primaryKey],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    return merged;
+  }
+
   function update(id: string, patch: Partial<TRecord>): TRecord {
     const pk = String(id);
     const existing = rows.get(pk);
     if (!existing) {
       throw new ValdevraRepositoryError('NOT_FOUND', `Record "${pk}" not found in "${tableDef.name}"`);
     }
-    const merged = { ...existing, ...patch, [tableDef.primaryKey]: existing[tableDef.primaryKey] };
+    const merged = mergeSafeRecordPatch(existing, patch);
     const validated = validateRecord(merged);
     assertUniqueConstraintsInMap(rows, validated, pk);
     const stored = { ...validated };
@@ -661,7 +696,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     const updated: TRecord[] = [];
     for (const [pk, existing] of staged.entries()) {
       if (!matchesWhere(existing, where)) continue;
-      const merged = { ...existing, ...patch, [tableDef.primaryKey]: existing[tableDef.primaryKey] };
+      const merged = mergeSafeRecordPatch(existing, patch);
       const validated = validateRecord(merged);
       assertUniqueConstraintsInMap(staged, validated, pk);
       const stored = { ...validated };
@@ -768,9 +803,15 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         return query({ ...state, orderBy: { field, direction } });
       },
       limit(countLimit: number) {
+        if (!Number.isFinite(countLimit)) {
+          throw new ValdevraRepositoryError('INVALID_QUERY', 'Query limit must be a finite number');
+        }
         return query({ ...state, limit: Math.max(0, Math.floor(countLimit)) });
       },
       offset(countOffset: number) {
+        if (!Number.isFinite(countOffset)) {
+          throw new ValdevraRepositoryError('INVALID_QUERY', 'Query offset must be a finite number');
+        }
         return query({ ...state, offset: Math.max(0, Math.floor(countOffset)) });
       },
       toSql(targetDialect: SqlDialect = dialect): CompiledSqlResult {
@@ -872,17 +913,25 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         groupBy?: Array<keyof TRecord & string>;
         alias?: string;
       }): Array<Record<string, unknown>> {
-        const alias = aggOpts.alias ?? 'value';
+        const alias = assertSafeIdentifier(aggOpts.alias ?? 'value', 'alias');
+        if (aggOpts.field !== undefined) {
+          assertSafeIdentifier(aggOpts.field, 'aggregate column');
+        }
+        const groupCols = (aggOpts.groupBy ?? []).map((col) => assertSafeIdentifier(col, 'groupBy column'));
         const activeWhere = effectiveWhere();
         const matched = Array.from(rows.values()).filter((r) => matchesWhere(r, activeWhere));
-        const groupCols = aggOpts.groupBy ?? [];
         const groups = new Map<string, { keys: Record<string, unknown>; items: TRecord[] }>();
 
         for (const row of matched) {
           const keyObj: Record<string, unknown> = {};
           const keyParts: unknown[] = [];
           for (const col of groupCols) {
-            keyObj[col] = row[col];
+            Object.defineProperty(keyObj, col, {
+              value: row[col],
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
             keyParts.push(row[col]);
           }
           const groupKey = JSON.stringify(keyParts);
@@ -924,7 +973,14 @@ export function createRepository<TRecord extends Record<string, unknown>>(
               val = Math.max(...nums);
             }
           }
-          results.push({ ...keys, [alias]: val });
+          const rowOut: Record<string, unknown> = { ...keys };
+          Object.defineProperty(rowOut, alias, {
+            value: val,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+          results.push(rowOut);
         }
         return results;
       },
@@ -954,6 +1010,9 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         const start = performance.now();
         const cursorField = (paginateOpts.field ?? tableDef.primaryKey) as keyof TRecord & string;
         const direction = paginateOpts.direction ?? 'asc';
+        if (!Number.isFinite(paginateOpts.limit)) {
+          throw new ValdevraRepositoryError('INVALID_QUERY', 'Pagination limit must be a finite number');
+        }
         const pageLimit = Math.max(1, Math.floor(paginateOpts.limit));
         const baseWhere = effectiveWhere();
         const cursorWhere: WhereFilter<TRecord> | undefined =
@@ -1002,6 +1061,9 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
         const cursorField = (paginateOpts.field ?? tableDef.primaryKey) as keyof TRecord & string;
         const direction = paginateOpts.direction ?? 'asc';
+        if (!Number.isFinite(paginateOpts.limit)) {
+          throw new ValdevraRepositoryError('INVALID_QUERY', 'Pagination limit must be a finite number');
+        }
         const pageLimit = Math.max(1, Math.floor(paginateOpts.limit));
         const baseWhere = effectiveWhere();
         const cursorWhere: WhereFilter<TRecord> | undefined =
@@ -1106,7 +1168,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     if (!existing) {
       throw new ValdevraRepositoryError('NOT_FOUND', `Record "${id}" not found in "${tableDef.name}"`);
     }
-    const merged = { ...existing, ...patch, [tableDef.primaryKey]: existing[tableDef.primaryKey] };
+    const merged = mergeSafeRecordPatch(existing, patch);
     const validated = validateRecord(merged);
     const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
     const compiled = compileUpdateSql(

@@ -133,13 +133,23 @@ export function createAgentTool<
       const events: AiEvent[] = [];
       let lastText = '';
       const mergedDelta: Record<string, unknown> = {};
+      const UNSAFE_DELTA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+      const setSafeDelta = (key: string, value: unknown) => {
+        if (UNSAFE_DELTA_KEYS.has(key)) return;
+        Object.defineProperty(mergedDelta, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        ctx.setState(key, value);
+      };
 
       for await (const ev of agent.runAsync(childInv, message)) {
         events.push(ev);
         if (ev.actions.stateDelta) {
           for (const [k, val] of Object.entries(ev.actions.stateDelta)) {
-            mergedDelta[k] = val;
-            ctx.setState(k, val);
+            setSafeDelta(k, val);
           }
         }
         const txt = extractEventText(ev);
@@ -149,8 +159,7 @@ export function createAgentTool<
       }
 
       for (const [k, val] of Object.entries(childInv.state.getDelta())) {
-        mergedDelta[k] = val;
-        ctx.setState(k, val);
+        setSafeDelta(k, val);
       }
 
       return {
@@ -234,7 +243,7 @@ function createAbortRace<T>(
     };
 
     controller.signal.addEventListener('abort', onAbort, { once: true });
-    if (timeoutMs !== undefined && timeoutMs > 0) {
+    if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
       timer = setTimeout(() => {
         timedOut = true;
         controller.abort();
@@ -451,6 +460,9 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
     const startPerf = performance.now();
 
     try {
+      if (inv.signal.aborted) {
+        throw new ValdevraAiError('CANCELLED', `Tool "${tool.name}" cancelled before execution`);
+      }
       const rawOut = await createAbortRace(
         Promise.resolve(tool.run(validatedArgs, toolCtx)),
         inv.signal,

@@ -234,6 +234,7 @@ export type {
   EndpointUploadedFile,
   EndpointSchema,
   EndpointDefinition,
+  MountEndpointsOptions,
   PageDefinition,
   RenderCacheOptions,
   CachedRenderArtifact,

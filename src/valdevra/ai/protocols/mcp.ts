@@ -9,6 +9,7 @@ import {
 } from '../tools.ts';
 import { ValdevraAiError } from '../types.ts';
 import {
+  ProtocolBodyLimitError,
   combineAbortSignals,
   readBoundedText,
   sanitizeJsonValue,
@@ -376,7 +377,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
               if (invocation.signal.aborted) {
                 throw new ValdevraAiError('CANCELLED', `MCP tool "${name}" cancelled before execution`);
               }
-              if (timeoutMs === undefined || timeoutMs <= 0) {
+              if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
                 return runPromise;
               }
               return await new Promise<unknown>((resolve, reject) => {
@@ -432,6 +433,14 @@ export function createMcpServer(config: McpServerConfig): McpServer {
               content: [{ type: 'text', text: message }],
               isError: true,
             } satisfies McpToolCallResult);
+          } finally {
+            if (tool.cleanup) {
+              try {
+                await tool.cleanup(toolCtx);
+              } catch {
+                // Deterministic tool cleanup must not mask primary outcome
+              }
+            }
           }
         }
 
@@ -473,9 +482,16 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             params.arguments && typeof params.arguments === 'object'
               ? (params.arguments as Record<string, unknown>)
               : {};
+          const UNSAFE_PROMPT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
           const stringArgs: Record<string, string> = {};
           for (const [k, v] of Object.entries(rawArgs)) {
-            stringArgs[k] = String(v ?? '');
+            if (UNSAFE_PROMPT_KEYS.has(k)) continue;
+            Object.defineProperty(stringArgs, k, {
+              value: String(v ?? ''),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
           const result = await entry.get(stringArgs, auth);
           return makeRpcSuccess(id, result);
@@ -497,7 +513,15 @@ export function createMcpServer(config: McpServerConfig): McpServer {
     const maxSessions = 1_000;
 
     return async function handleMcpRequest(request: Request): Promise<Response> {
-      const url = new URL(request.url, 'http://localhost');
+      let url: URL;
+      try {
+        url = new URL(request.url, 'http://localhost');
+      } catch {
+        return new Response(JSON.stringify({ error: 'Invalid request URL' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
       if (url.pathname !== targetPath) {
         return new Response(JSON.stringify({ error: 'Not found' }), {
           status: 404,
@@ -507,7 +531,15 @@ export function createMcpServer(config: McpServerConfig): McpServer {
 
       let auth: McpAuthContext | undefined;
       if (options.verifyAuth) {
-        const verified = await options.verifyAuth(request);
+        let verified: McpAuthContext | null | undefined;
+        try {
+          verified = await options.verifyAuth(request);
+        } catch {
+          return new Response(JSON.stringify({ error: 'Authentication verification failed' }), {
+            status: 500,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
         if (!verified) {
           return new Response(JSON.stringify({ error: 'Unauthorized' }), {
             status: 401,
@@ -534,33 +566,25 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         });
       }
 
-      const declaredLen = Number(request.headers.get('content-length'));
-      if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
-        return new Response(JSON.stringify(makeRpcError(null, -32600, 'Payload too large')), {
-          status: 413,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        });
-      }
-
       let bodyText = '';
       try {
-        bodyText = await request.text();
-      } catch {
+        bodyText = await readBoundedText(request, maxBodyBytes, 'MCP request');
+      } catch (err) {
+        if (err instanceof ProtocolBodyLimitError) {
+          return new Response(JSON.stringify(makeRpcError(null, -32600, 'Payload too large')), {
+            status: 413,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
         return new Response(JSON.stringify(makeRpcError(null, -32700, 'Failed to read request body')), {
           status: 400,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        });
-      }
-      if (new TextEncoder().encode(bodyText).length > maxBodyBytes) {
-        return new Response(JSON.stringify(makeRpcError(null, -32600, 'Payload too large')), {
-          status: 413,
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
       }
 
       let parsed: unknown;
       try {
-        parsed = JSON.parse(bodyText);
+        parsed = sanitizeJsonValue(JSON.parse(bodyText));
       } catch {
         return new Response(JSON.stringify(makeRpcError(null, -32700, 'Parse error')), {
           status: 400,
@@ -722,7 +746,7 @@ export function createStreamableHttpMcpTransport(
           let lastMatching: McpJsonRpcResponse | undefined;
           for await (const frame of parseSseStream(res.body, { signal })) {
             if (!frame.data.trim()) continue;
-            const parsed = JSON.parse(frame.data) as McpJsonRpcResponse;
+            const parsed = sanitizeJsonValue(JSON.parse(frame.data)) as McpJsonRpcResponse;
             if (request.id !== undefined && parsed.id === request.id) {
               return parsed;
             }
@@ -733,7 +757,7 @@ export function createStreamableHttpMcpTransport(
 
         const text = await readBoundedText(res, options.maxResponseBytes);
         if (!text.trim()) return undefined;
-        return JSON.parse(text) as McpJsonRpcResponse;
+        return sanitizeJsonValue(JSON.parse(text)) as McpJsonRpcResponse;
       } finally {
         dispose();
       }

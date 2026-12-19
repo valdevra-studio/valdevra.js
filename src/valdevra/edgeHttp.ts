@@ -1048,6 +1048,29 @@ export interface ParsedRequestBodyResult {
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function setSafeEdgeProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (!key || UNSAFE_OBJECT_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeParsedJson(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+    setSafeEdgeProperty(clean, k, sanitizeParsedJson(v, depth + 1));
+  }
+  return clean as T;
+}
+
 function appendFieldValue(target: Record<string, unknown>, key: string, value: unknown): void {
   if (UNSAFE_OBJECT_KEYS.has(key)) return;
   if (Object.prototype.hasOwnProperty.call(target, key)) {
@@ -1055,10 +1078,10 @@ function appendFieldValue(target: Record<string, unknown>, key: string, value: u
     if (Array.isArray(existing)) {
       existing.push(value);
     } else {
-      target[key] = [existing, value];
+      setSafeEdgeProperty(target, key, [existing, value]);
     }
   } else {
-    target[key] = value;
+    setSafeEdgeProperty(target, key, value);
   }
 }
 
@@ -1270,7 +1293,7 @@ export async function parseRequestBody(
       };
     }
     try {
-      const parsed = JSON.parse(text);
+      const parsed = sanitizeParsedJson(JSON.parse(text));
       return {
         kind: 'json',
         contentType: contentType || 'application/json',
@@ -1661,14 +1684,32 @@ export function createFetchHandler(options: FetchHandlerOptions) {
   const effectiveMiddlewares = [...builtInMiddlewares, ...(options.middlewares ?? [])];
 
   return async function handleFetch(request: Request): Promise<Response> {
-    const url = new URL(request.url, 'http://localhost');
+    let url: URL;
+    try {
+      url = new URL(request.url, 'http://localhost');
+    } catch {
+      return new Response(JSON.stringify({ error: 'Invalid request URL' }), {
+        status: 400,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
     const upperMethod = request.method.toUpperCase();
     const isHead = upperMethod === 'HEAD';
     const method = (isHead ? 'GET' : upperMethod) as ValdevraRequest['method'];
 
     const reqHeaders: Record<string, string> = {};
     request.headers.forEach((value, key) => {
-      reqHeaders[key.toLowerCase()] = value;
+      const lowerKey = key.toLowerCase();
+      if (UNSAFE_OBJECT_KEYS.has(lowerKey)) return;
+      Object.defineProperty(reqHeaders, lowerKey, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     });
 
     const baseHeaders: Record<string, string> = {
@@ -1800,7 +1841,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
 
         let query: Record<string, unknown> = {};
         url.searchParams.forEach((v, k) => {
-          query[k] = v;
+          setSafeEdgeProperty(query, k, v);
         });
         if (ep.querySchema) {
           const parsedQuery = await adaptSchema(ep.querySchema).safeParseAsync(query);

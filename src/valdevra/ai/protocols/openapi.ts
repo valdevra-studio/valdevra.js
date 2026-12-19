@@ -64,6 +64,8 @@ export interface OpenApiToolsetOptions extends ProtocolUrlValidationOptions {
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
 
+const UNSAFE_POINTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function resolveJsonPointer(doc: OpenApiDocumentLike, ref: string): unknown {
   if (!ref.startsWith('#/')) return undefined;
   const segments = ref
@@ -72,7 +74,9 @@ function resolveJsonPointer(doc: OpenApiDocumentLike, ref: string): unknown {
     .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
   let cursor: unknown = doc;
   for (const seg of segments) {
+    if (UNSAFE_POINTER_KEYS.has(seg)) return undefined;
     if (cursor === null || typeof cursor !== 'object') return undefined;
+    if (!Object.prototype.hasOwnProperty.call(cursor, seg)) return undefined;
     cursor = (cursor as Record<string, unknown>)[seg];
   }
   return cursor;
@@ -413,7 +417,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
             const ctype = (response.headers.get('content-type') ?? '').toLowerCase();
             if (ctype.includes('application/json') || (bodyText.trim().startsWith('{') || bodyText.trim().startsWith('['))) {
               try {
-                parsedBody = JSON.parse(bodyText);
+                parsedBody = sanitizeJsonValue(JSON.parse(bodyText));
               } catch {
                 parsedBody = bodyText;
               }

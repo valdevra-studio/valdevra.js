@@ -404,7 +404,11 @@ export function deserializeWireData<T = unknown>(
         return -Infinity;
       case '$BigInt':
         hydrated[idx] = 1;
-        resolved[idx] = BigInt(String(raw[1]));
+        try {
+          resolved[idx] = BigInt(String(raw[1]));
+        } catch {
+          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire BigInt value', 400);
+        }
         return resolved[idx];
       case '$Date':
         hydrated[idx] = 1;
@@ -412,11 +416,19 @@ export function deserializeWireData<T = unknown>(
         return resolved[idx];
       case '$URL':
         hydrated[idx] = 1;
-        resolved[idx] = new URL(String(raw[1]));
+        try {
+          resolved[idx] = new URL(String(raw[1]));
+        } catch {
+          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire URL value', 400);
+        }
         return resolved[idx];
       case '$RegExp':
         hydrated[idx] = 1;
-        resolved[idx] = new RegExp(String(raw[1]), typeof raw[2] === 'string' ? raw[2] : '');
+        try {
+          resolved[idx] = new RegExp(String(raw[1]), typeof raw[2] === 'string' ? raw[2] : '');
+        } catch {
+          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire RegExp value', 400);
+        }
         return resolved[idx];
       case '$Bytes':
         hydrated[idx] = 1;
@@ -2563,7 +2575,22 @@ export function createActionHandler<TContext = Record<string, unknown>>(
           if (contentType.includes('application/vnd.valdevra.wire+json')) {
             rawInput = deserializeWireData(rawText);
           } else {
-            const parsed = JSON.parse(rawText) as Record<string, unknown>;
+            const sanitizeActionJson = (value: unknown, depth = 0): unknown => {
+              if (depth > 32 || value === null || typeof value !== 'object') return value;
+              if (Array.isArray(value)) return value.map((item) => sanitizeActionJson(item, depth + 1));
+              const clean: Record<string, unknown> = {};
+              for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+                if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+                Object.defineProperty(clean, k, {
+                  value: sanitizeActionJson(v, depth + 1),
+                  enumerable: true,
+                  writable: true,
+                  configurable: true,
+                });
+              }
+              return clean;
+            };
+            const parsed = sanitizeActionJson(JSON.parse(rawText)) as Record<string, unknown>;
             if (
               parsed &&
               typeof parsed === 'object' &&
@@ -2694,7 +2721,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
           }
         }
       }
-      if (!target || !isSafeRedirectTarget(target)) {
+      if (!target || !isSafeRedirectTarget(target, { allowedOrigins: options.allowedOrigins })) {
         target = options.defaultRedirectPath ?? '/';
       }
       if (!result.ok && !result.redirectTo) {
@@ -2733,8 +2760,32 @@ export function createDataLoaderHandler(
   }
   const basePath = (options.basePath ?? '/_valdevra/data').replace(/\/+$/, '');
 
+  const sanitizeLoaderJson = (value: unknown, depth = 0): unknown => {
+    if (depth > 32 || value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map((item) => sanitizeLoaderJson(item, depth + 1));
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeLoaderJson(v, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return clean;
+  };
+
   return async (request: Request): Promise<Response> => {
-    const url = new URL(request.url, 'http://valdevra.local');
+    let url: URL;
+    try {
+      url = new URL(request.url, 'http://valdevra.local');
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    }
     const method = request.method.toUpperCase();
     if (method !== 'GET' && method !== 'POST') {
       return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
@@ -2767,7 +2818,7 @@ export function createDataLoaderHandler(
       const inputJson = url.searchParams.get('input');
       if (inputJson) {
         try {
-          rawInput = JSON.parse(inputJson);
+          rawInput = sanitizeLoaderJson(JSON.parse(inputJson));
         } catch {
           return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON input query parameter' }), {
             status: 400,
@@ -2778,7 +2829,12 @@ export function createDataLoaderHandler(
         const qObj: Record<string, string> = {};
         url.searchParams.forEach((v, k) => {
           if (k !== 'loader' && k !== 'stream' && !UNSAFE_OBJECT_KEYS.has(k)) {
-            qObj[k] = v;
+            Object.defineProperty(qObj, k, {
+              value: v,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
         });
         rawInput = Object.keys(qObj).length > 0 ? qObj : undefined;
@@ -2786,7 +2842,7 @@ export function createDataLoaderHandler(
     } else {
       try {
         const text = await readLimitedText(request, 1_048_576);
-        rawInput = text.trim() ? JSON.parse(text) : undefined;
+        rawInput = text.trim() ? sanitizeLoaderJson(JSON.parse(text)) : undefined;
       } catch (err) {
         const status = err instanceof ValdevraDataError ? err.status : 400;
         return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON loader input' }), {

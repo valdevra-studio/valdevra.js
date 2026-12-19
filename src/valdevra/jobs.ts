@@ -261,19 +261,31 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     }
 
     const now = Date.now();
+    const maxRetries =
+      jobOptions.maxRetries !== undefined && Number.isFinite(jobOptions.maxRetries)
+        ? Math.max(0, Math.floor(jobOptions.maxRetries))
+        : defaultMaxRetries;
+    const priority =
+      jobOptions.priority !== undefined && Number.isFinite(jobOptions.priority)
+        ? jobOptions.priority
+        : 0;
+    const delayMs =
+      jobOptions.delayMs !== undefined && Number.isFinite(jobOptions.delayMs)
+        ? Math.max(0, jobOptions.delayMs)
+        : 0;
     const record: JobRecord<TPayload> = {
       id: `job_${++seq}_${now.toString(36)}`,
       topic,
       payload,
       status: 'queued',
       attempts: 0,
-      maxRetries: jobOptions.maxRetries ?? defaultMaxRetries,
-      priority: jobOptions.priority ?? 0,
-      availableAt: now + (jobOptions.delayMs ?? 0),
+      maxRetries,
+      priority,
+      availableAt: now + delayMs,
       createdAt: now,
       updatedAt: now,
       ...(jobOptions.dedupeKey ? { dedupeKey: jobOptions.dedupeKey } : {}),
-      ...(jobOptions.timeoutMs !== undefined && jobOptions.timeoutMs > 0
+      ...(jobOptions.timeoutMs !== undefined && Number.isFinite(jobOptions.timeoutMs) && jobOptions.timeoutMs > 0
         ? { timeoutMs: jobOptions.timeoutMs }
         : {}),
     };
@@ -309,15 +321,14 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     inFlightControllers.set(job.id, controller);
     const timeoutMs = job.timeoutMs ?? defaultTimeoutMs;
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-    let timedOut = false;
 
     try {
-      const workPromise = Promise.resolve(handler(job.payload, job, { signal: controller.signal }));
+      const workPromise = Promise.resolve().then(() => handler(job.payload, job, { signal: controller.signal }));
       let output: unknown;
       if (timeoutMs !== undefined) {
+        workPromise.catch(() => {});
         const timeoutPromise = new Promise<never>((_resolve, reject) => {
           timeoutHandle = setTimeout(() => {
-            timedOut = true;
             const err = new Error(`Job "${job.id}" timed out after ${timeoutMs}ms`);
             controller.abort(err);
             reject(err);
@@ -446,9 +457,9 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   function retryDeadLetter(jobId: string): boolean {
     const idx = deadLetters.findIndex((d) => d.id === jobId);
     if (idx === -1) return false;
-    deadLetters.splice(idx, 1);
-    const job = jobs.get(jobId);
-    if (!job) return false;
+    const [deadRecord] = deadLetters.splice(idx, 1);
+    const job = jobs.get(jobId) ?? { ...deadRecord };
+    jobs.set(job.id, job);
     job.attempts = 0;
     job.status = 'queued';
     job.availableAt = Date.now();

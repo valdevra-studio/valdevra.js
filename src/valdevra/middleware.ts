@@ -201,7 +201,7 @@ export function cors(options: CorsOptions = {}): NamedMiddleware {
       if (options.credentials) {
         ctx.res.headers['access-control-allow-credentials'] = 'true';
       }
-      if (options.maxAge !== undefined) {
+      if (options.maxAge !== undefined && Number.isFinite(options.maxAge)) {
         ctx.res.headers['access-control-max-age'] = String(Math.max(0, Math.floor(options.maxAge)));
       }
 
@@ -307,8 +307,15 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
       if (!ctx.req.query && ctx.req.path.includes('?')) {
         const rawQuery = ctx.req.path.slice(ctx.req.path.indexOf('?') + 1);
         const parsedQuery: Record<string, string> = {};
+        const unsafeQueryKeys = new Set(['__proto__', 'constructor', 'prototype']);
         new URLSearchParams(rawQuery).forEach((v, k) => {
-          parsedQuery[k] = v;
+          if (unsafeQueryKeys.has(k)) return;
+          Object.defineProperty(parsedQuery, k, {
+            value: v,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
         });
         queryObj = parsedQuery;
       }
@@ -326,13 +333,14 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
 
 export function requestId(headerName = 'x-request-id'): NamedMiddleware {
   const key = headerName.toLowerCase();
+  const safeIdRegex = /^[A-Za-z0-9._:-]{1,128}$/;
   return {
     name: 'requestId',
     handler: async (ctx, next) => {
-      const existing = ctx.req.headers?.[key];
+      const existing = ctx.req.headers?.[key]?.trim() ?? '';
       const id =
-        existing && existing.trim().length > 0
-          ? existing.trim()
+        existing.length > 0 && safeIdRegex.test(existing)
+          ? existing
           : `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       ctx.state.requestId = id;
       ctx.res.headers[key] = id;
@@ -371,6 +379,9 @@ export interface TimeoutOptions {
 
 export function timeout(options: number | TimeoutOptions): NamedMiddleware {
   const cfg = typeof options === 'number' ? { ms: options } : options;
+  if (!Number.isFinite(cfg.ms) || cfg.ms <= 0) {
+    throw new Error('timeout() requires a positive finite ms duration');
+  }
   const timeoutMs = Math.max(1, Math.floor(cfg.ms));
   const statusCode = cfg.statusCode ?? 504;
   const message = cfg.message ?? `Request timed out after ${timeoutMs}ms`;

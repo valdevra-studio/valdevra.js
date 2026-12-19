@@ -28,6 +28,23 @@ type BoundActions<
     : never;
 };
 
+const UNSAFE_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeStorePatch<T extends Record<string, unknown>>(raw: unknown): Partial<T> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (UNSAFE_STORE_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: val,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as Partial<T>;
+}
+
 export function createStore<
   TState extends Record<string, unknown>,
   TActions extends Record<string, (state: TState, ...args: any[]) => TState | Partial<TState>>
@@ -44,9 +61,9 @@ export function createStore<
     try {
       const raw = storage.getItem(options.persistKey);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<TState>;
-        if (parsed && typeof parsed === 'object') {
-          hydrated = { ...options.initialState, ...parsed };
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          hydrated = { ...options.initialState, ...sanitizeStorePatch<TState>(parsed) };
         }
       }
     } catch {
@@ -88,7 +105,7 @@ export function createStore<
     boundActions[key] = ((...args: unknown[]) => {
       const current = stateSignal.peek();
       const patch = options.actions[key](current, ...(args as never[]));
-      const next = { ...current, ...patch } as TState;
+      const next = { ...current, ...sanitizeStorePatch<TState>(patch) } as TState;
       return commit(next, true);
     }) as BoundActions<TState, TActions>[typeof key];
   }
@@ -101,7 +118,7 @@ export function createStore<
     setState: (patch: Partial<TState> | ((prev: TState) => Partial<TState>)) => {
       const current = stateSignal.peek();
       const resolved = typeof patch === 'function' ? patch(current) : patch;
-      return commit({ ...current, ...resolved }, true);
+      return commit({ ...current, ...sanitizeStorePatch<TState>(resolved) }, true);
     },
     undo: (): boolean => {
       const previous = past.pop();
@@ -312,7 +329,14 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
         entries.delete(k);
         continue;
       }
-      out[k.slice(prefix.length)] = structuredClone(cell.value);
+      const fieldKey = k.slice(prefix.length);
+      if (UNSAFE_STORE_KEYS.has(fieldKey)) continue;
+      Object.defineProperty(out, fieldKey, {
+        value: structuredClone(cell.value),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }

@@ -145,6 +145,18 @@ function safeDecodeSegment(seg: string): string | null {
   }
 }
 
+const UNSAFE_SSR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setSafeStringProp(target: Record<string, string>, key: string, value: string): void {
+  if (!key || UNSAFE_SSR_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function matchPagePattern(
   pattern: string,
   rawUrl: string
@@ -161,7 +173,7 @@ function matchPagePattern(
       const k = safeDecodeSegment(rawKey);
       const v = safeDecodeSegment(rawVal);
       if (k !== null && v !== null) {
-        query[k] = v;
+        setSafeStringProp(query, k, v);
       }
     }
   }
@@ -185,14 +197,14 @@ function matchPagePattern(
         if (dec === null) return null;
         decodedTail.push(dec);
       }
-      params[seg.slice(1) || 'wildcard'] = decodedTail.join('/');
+      setSafeStringProp(params, seg.slice(1) || 'wildcard', decodedTail.join('/'));
       score += 1;
       return { params, query, score };
     }
     if (seg.startsWith(':')) {
       const dec = safeDecodeSegment(pathParts[i]);
       if (dec === null) return null;
-      params[seg.slice(1)] = dec;
+      setSafeStringProp(params, seg.slice(1), dec);
       score += 2;
     } else if (seg === pathParts[i]) {
       score += 3;

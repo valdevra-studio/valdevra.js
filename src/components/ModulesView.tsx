@@ -381,6 +381,11 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ path: targetPath, paramId: param }),
       });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        setSsrError(errBody.error ?? `SSR request failed (${res.status})`);
+        return;
+      }
       const json = (await res.json()) as SsrRenderOutput;
       setSsrOutput(json);
     } catch (err) {
@@ -393,14 +398,16 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   const fetchProjects = async () => {
     try {
       const res = await fetch('/api/valdevra/projects');
-      if (res.ok) {
-        const data = (await res.json()) as {
-          projects: Array<{ id: string; name: string; target: string; region: string }>;
-        };
-        setServerProjects(data.projects);
+      if (!res.ok) {
+        setProjStatus(`Unable to load server projects (${res.status}).`);
+        return;
       }
+      const data = (await res.json()) as {
+        projects: Array<{ id: string; name: string; target: string; region: string }>;
+      };
+      setServerProjects(data.projects);
     } catch {
-      // Ignore transient network errors
+      setProjStatus('Unable to reach server projects endpoint.');
     }
   };
 
@@ -618,10 +625,18 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
       ]);
       if (specRes.ok) {
         setOpenApiJson(JSON.stringify(await specRes.json(), null, 2));
+      } else {
+        setOpenApiJson(JSON.stringify({ error: `HTTP ${specRes.status} loading OpenAPI spec` }, null, 2));
       }
       if (sdkRes.ok) {
         setSdkCode(await sdkRes.text());
+      } else {
+        setSdkCode(`// HTTP ${sdkRes.status} loading generated TypeScript SDK`);
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error';
+      setOpenApiJson(JSON.stringify({ error: `Unable to load OpenAPI spec: ${msg}` }, null, 2));
+      setSdkCode(`// Unable to load generated TypeScript SDK: ${msg}`);
     } finally {
       setOpenApiLoading(false);
     }

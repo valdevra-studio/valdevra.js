@@ -375,12 +375,36 @@ function sanitizeDomId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
+function sanitizeClonedTree<T>(val: T): T {
+  if (val === null || typeof val !== 'object') return val;
+  if (val instanceof Date) return new Date(val.getTime()) as unknown as T;
+  if (Array.isArray(val)) {
+    return val.map((item) => sanitizeClonedTree(item)) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) {
+    return val;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (!UNSAFE_PATH_KEYS.has(k)) {
+      Object.defineProperty(out, k, {
+        value: sanitizeClonedTree(v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return out as T;
+}
+
 function cloneValue<T>(val: T): T {
   if (val === null || typeof val !== 'object') return val;
   if (val instanceof Date) return new Date(val.getTime()) as unknown as T;
   if (typeof structuredClone === 'function') {
     try {
-      return structuredClone(val);
+      return sanitizeClonedTree(structuredClone(val));
     } catch {
       // Fallback for non-cloneable custom objects/File references
     }
@@ -391,7 +415,12 @@ function cloneValue<T>(val: T): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
     if (!UNSAFE_PATH_KEYS.has(k)) {
-      out[k] = cloneValue(v);
+      Object.defineProperty(out, k, {
+        value: cloneValue(v),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return out as T;
@@ -2118,7 +2147,14 @@ export function createForm<
       if (Array.isArray(obj)) return obj.map(stripUndefined);
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-        if (v !== undefined) out[k] = stripUndefined(v);
+        if (!UNSAFE_PATH_KEYS.has(k) && v !== undefined) {
+          Object.defineProperty(out, k, {
+            value: stripUndefined(v),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
       }
       return out;
     };
@@ -2139,8 +2175,10 @@ export function createForm<
     if (!raw) return false;
     try {
       const parsed = JSON.parse(raw) as { values?: Record<string, unknown> };
-      if (!parsed || typeof parsed.values !== 'object' || parsed.values === null) return false;
-      const sanitized = cloneValue(parsed.values);
+      if (!parsed || typeof parsed.values !== 'object' || parsed.values === null || Array.isArray(parsed.values)) {
+        return false;
+      }
+      const sanitized = sanitizeClonedTree(cloneValue(parsed.values));
       for (const exPath of draftExcluded) {
         const origVal = cloneValue(getFormPathValue(initialBaseline, exPath));
         if (origVal !== undefined) {

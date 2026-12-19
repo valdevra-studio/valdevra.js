@@ -5772,26 +5772,42 @@ export function SecurityCacheWorkbench() {
     setCacheCounter((n) => n + 1);
     const key = `product:${nextNum}`;
     tagCache.set(key, { id: nextNum, sku: `VWF-${nextNum}` }, { namespace: 'edge', tags: ['catalog', `item:${nextNum}`] });
+    let serverNote = '';
     if (serverSecurityReady) {
-      await fetch('/api/valdevra/cache/tag-demo', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'set', key, namespace: 'edge', tags: ['catalog', `item:${nextNum}`] }),
-      }).catch(() => {});
+      try {
+        const res = await fetch('/api/valdevra/cache/tag-demo', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'set', key, namespace: 'edge', tags: ['catalog', `item:${nextNum}`] }),
+        });
+        if (!res.ok) {
+          serverNote = ` · server sync HTTP ${res.status}`;
+        }
+      } catch (err) {
+        serverNote = ` · server sync error: ${err instanceof Error ? err.message : 'network failure'}`;
+      }
     }
-    syncTagCacheUi(`Inserted edge:${key} (tags: catalog, item:${nextNum}) · LRU capacity=4`);
+    syncTagCacheUi(`Inserted edge:${key} (tags: catalog, item:${nextNum}) · LRU capacity=4${serverNote}`);
   };
 
   const handleCacheInvalidateCatalog = async () => {
     const count = tagCache.invalidateTag('catalog');
+    let serverNote = '';
     if (serverSecurityReady) {
-      await fetch('/api/valdevra/cache/tag-demo', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'invalidateTag', tag: 'catalog' }),
-      }).catch(() => {});
+      try {
+        const res = await fetch('/api/valdevra/cache/tag-demo', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'invalidateTag', tag: 'catalog' }),
+        });
+        if (!res.ok) {
+          serverNote = ` · server sync HTTP ${res.status}`;
+        }
+      } catch (err) {
+        serverNote = ` · server sync error: ${err instanceof Error ? err.message : 'network failure'}`;
+      }
     }
-    syncTagCacheUi(`Invalidated tag "catalog" -> purged ${count} entries across namespaces`);
+    syncTagCacheUi(`Invalidated tag "catalog" -> purged ${count} entries across namespaces${serverNote}`);
   };
 
   const handleTriggerRapidSwitch = async () => {

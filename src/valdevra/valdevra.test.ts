@@ -2807,3 +2807,761 @@ test('Phase 48 End-to-End: WCAG contrast audit, generic link/autofocus rules & f
   assert.equal(snap.benchmarks[0]?.id, 'router-match');
 });
 
+test('Audit Hardening Regression: GraphQL, RSC, Data, EdgeHTTP, SSR, Router, Storage & Auth security invariants', async () => {
+  const { defineGraphqlSchema, executeGraphql, createGraphqlHandler } = await import('./graphql.ts');
+  const { rscElement, renderRscFlightStream, createRscHandler } = await import('./rsc.ts');
+  const { compileAppRoutes, definePage } = await import('./ssr.ts');
+  const { parseSearchParams, flattenSearchParams } = await import('./router.ts');
+  const { createMemoryStorageAdapter, createLocalStorageAdapter, createStorageDisk } = await import('./storage.ts');
+  const { createOAuth2Client } = await import('./auth.ts');
+
+  // 1. GraphQL prototype safety, body limit (413), and context redaction
+  const gqlSchema = defineGraphqlSchema({
+    query: {
+      echo: {
+        type: 'JSON',
+        args: { input: { type: 'JSON' } },
+        resolve: (_src, args) => args.input,
+      },
+      secretObj: {
+        type: 'PlainObj',
+        resolve: () => ({ ok: 'safe' }),
+      },
+    },
+  });
+
+  const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"ok":1}');
+  const gqlExecRes = await executeGraphql({
+    schema: gqlSchema,
+    source: 'query($v: JSON) { __proto__: echo(input: { normal: 1 }) echo(input: $v) secretObj { ok constructor toString } }',
+    variableValues: { v: protoPayload },
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(gqlExecRes.data ?? {}, '__proto__'), false);
+  const echoObj = (gqlExecRes.data as Record<string, unknown>).echo as Record<string, unknown>;
+  assert.equal(Object.prototype.hasOwnProperty.call(echoObj, '__proto__'), false);
+  assert.equal(echoObj.ok, 1);
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  const projected = (gqlExecRes.data as Record<string, unknown>).secretObj as Record<string, unknown>;
+  assert.equal(projected.ok, 'safe');
+  assert.equal(Object.prototype.hasOwnProperty.call(projected, 'constructor'), false);
+  assert.equal(projected.toString, null);
+
+  const gqlSizeHandler = createGraphqlHandler({ schema: gqlSchema, maxBodyBytes: 1024 });
+  const oversizedGqlRes = await gqlSizeHandler(
+    new Request('https://app.test/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: `{ echo(input: "${'x'.repeat(2048)}") }` }),
+    })
+  );
+  assert.equal(oversizedGqlRes.status, 413);
+
+  const gqlCtxHandler = createGraphqlHandler({
+    schema: gqlSchema,
+    createContext: () => {
+      throw new Error('sensitive db password leak');
+    },
+  });
+  const redactedGqlCtxRes = await gqlCtxHandler(
+    new Request('https://app.test/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ echo }' }),
+    })
+  );
+  assert.equal(redactedGqlCtxRes.status, 500);
+  const redactedGqlJson = (await redactedGqlCtxRes.json()) as { errors: Array<{ message: string }> };
+  assert.equal(redactedGqlJson.errors[0].message, 'GraphQL context initialization failed');
+
+  // 2. RSC cancellation safety & context error redaction
+  let resolveDelayed!: (val: string) => void;
+  const delayedPromise = new Promise<string>((resolve) => {
+    resolveDelayed = resolve;
+  });
+  const flight = renderRscFlightStream({
+    root: rscElement('div', protoPayload, delayedPromise),
+  });
+  await flight.stream.cancel('client aborted');
+  resolveDelayed('late resolution after cancel');
+  await new Promise((r) => setTimeout(r, 15));
+
+  const rscErrHandler = createRscHandler({
+    resolveRoot: () => rscElement('div', null, 'ok'),
+    createContext: () => {
+      throw new Error('internal rsc secret');
+    },
+  });
+  const rscCtxRes = await rscErrHandler(new Request('https://app.test/rsc'));
+  assert.equal(rscCtxRes.status, 500);
+  const rscCtxBody = (await rscCtxRes.json()) as { error: string };
+  assert.equal(rscCtxBody.error, 'RSC context initialization failed');
+
+  // 3. Data wire decode validation + prototype-safe action/loader handlers
+  assert.throws(
+    () => deserializeWireData({ $vwf: 1, pool: [['$BigInt', 'not-a-bigint']] }),
+    (err: unknown) => (err as { code?: string; status?: number }).code === 'WIRE_DECODE_ERROR'
+  );
+  assert.throws(
+    () => deserializeWireData({ $vwf: 1, pool: [['$URL', ':::bad-url']] }),
+    (err: unknown) => (err as { code?: string; status?: number }).code === 'WIRE_DECODE_ERROR'
+  );
+  assert.throws(
+    () => deserializeWireData({ $vwf: 1, pool: [['$RegExp', '[unclosed', '']] }),
+    (err: unknown) => (err as { code?: string; status?: number }).code === 'WIRE_DECODE_ERROR'
+  );
+
+  let receivedActionInput: Record<string, unknown> | undefined;
+  const actRegistry = createActionRegistry({
+    allowedRedirectOrigins: ['https://trusted.example.test'],
+  });
+  actRegistry.register(
+    defineAction({
+      id: 'saveItem',
+      handler: async (input, ctx) => {
+        receivedActionInput = input as Record<string, unknown>;
+        return ctx.redirect('https://trusted.example.test/done');
+      },
+    })
+  );
+  const actHandler = createActionHandler(actRegistry, {
+    allowedOrigins: ['https://trusted.example.test'],
+  });
+  const actFormRes = await actHandler(
+    new Request('https://app.test/_valdevra/actions/saveItem', {
+      method: 'POST',
+      headers: {
+        origin: 'https://app.test',
+        'content-type': 'application/json',
+      },
+      body: '{"__proto__":{"polluted":true},"title":"clean"}',
+    })
+  );
+  assert.equal(actFormRes.status, 303);
+  assert.equal(actFormRes.headers.get('location'), 'https://trusted.example.test/done');
+  assert.equal(Object.prototype.hasOwnProperty.call(receivedActionInput ?? {}, '__proto__'), false);
+  assert.equal(receivedActionInput?.title, 'clean');
+
+  // 4. SSR, EdgeHTTP & Router query/body prototype isolation
+  const ssrRouter = compileAppRoutes(
+    [
+      definePage({
+        path: '/users/:id',
+        title: 'User',
+        loader: async ({ params, query }) => ({ params, query }),
+        renderBody: (d) => `<p>${d.params.id}</p>`,
+      }),
+    ],
+    []
+  );
+  const ssrOut = await ssrRouter.renderPage('/users/u1?__proto__=bad&constructor=bad&tab=info');
+  const ssrData = ssrOut.initialData as { params: Record<string, string>; query: Record<string, string> };
+  assert.equal(ssrData.params.id, 'u1');
+  assert.equal(Object.prototype.hasOwnProperty.call(ssrData.query, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(ssrData.query, 'constructor'), false);
+  assert.equal(ssrData.query.tab, 'info');
+
+  const parsedQ = parseSearchParams('__proto__=evil&prototype=evil&ok=yes');
+  assert.equal(Object.prototype.hasOwnProperty.call(parsedQ, '__proto__'), false);
+  assert.equal(flattenSearchParams(parsedQ).ok, 'yes');
+
+  const edgeHandler = createFetchHandler({
+    endpoints: [
+      defineEndpoint({
+        id: 'echoEndpoint',
+        summary: 'Echo body and query for security regression check',
+        method: 'POST',
+        path: '/api/echo',
+        handler: ({ body, query }) => ({ body, query }),
+      }),
+    ],
+  });
+  const edgeRes = await edgeHandler(
+    new Request('https://app.test/api/echo?__proto__=1&ok=2', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"__proto__":{"evil":1},"name":"safe"}',
+    })
+  );
+  assert.equal(edgeRes.status, 201);
+  const edgeBody = (await edgeRes.json()) as { body: Record<string, unknown>; query: Record<string, unknown> };
+  assert.equal(Object.prototype.hasOwnProperty.call(edgeBody.body, '__proto__'), false);
+  assert.equal(edgeBody.body.name, 'safe');
+  assert.equal(Object.prototype.hasOwnProperty.call(edgeBody.query, '__proto__'), false);
+  assert.equal(edgeBody.query.ok, '2');
+
+  // 5. Storage custom metaDirName block & HTTP upload Content-Length pre-check
+  const localAdapter = createLocalStorageAdapter({
+    rootDir: '/virtual-root',
+    metaDirName: '.custom-meta',
+    fs: {
+      mkdir: async () => undefined,
+      writeFile: async () => undefined,
+      readFile: async () => new Uint8Array(),
+      stat: async () => ({ size: 0, mtimeMs: 0, isFile: () => false, isDirectory: () => false }),
+      unlink: async () => undefined,
+      readdir: async () => [],
+      rename: async () => undefined,
+    },
+  });
+  await assert.rejects(
+    () =>
+      localAdapter.put({
+        key: '.custom-meta/secret.json',
+        data: new Uint8Array([1, 2, 3]),
+        contentType: 'application/json',
+        etag: 'e1',
+        sha256: 'h1',
+        acl: 'private',
+      }),
+    /Reserved metadata path segment/
+  );
+
+  const memStorage = createStorageDisk({
+    adapter: createMemoryStorageAdapter(),
+    validation: { maxFileSizeBytes: 128 },
+    signingSecret: 'storage-test-secret-32-chars-minimum',
+  });
+  const storageHttp = memStorage.createHttpHandler();
+  const signedPut = await memStorage.createSignedUrl({
+    key: 'docs/small.txt',
+    action: 'write',
+    maxBytes: 128,
+  });
+  const oversizedUploadRes = await storageHttp(
+    new Request(`https://app.test${signedPut.url}`, {
+      method: 'PUT',
+      headers: { 'content-length': '999999', 'content-type': 'text/plain' },
+      body: 'hi',
+    })
+  );
+  assert.equal(oversizedUploadRes.status, 413);
+  await memStorage.close();
+
+  // 6. OAuth2 redirectUri safety
+  const oauthClient = createOAuth2Client({
+    provider: 'custom',
+    clientId: 'cid',
+    authorizationEndpoint: 'https://auth.example.test/authorize',
+    tokenEndpoint: 'https://auth.example.test/token',
+    redirectUri: 'https://app.test/callback',
+  });
+  await assert.rejects(
+    () => oauthClient.createAuthorizationUrl({ redirectUri: 'javascript:alert(1)' }),
+    /Disallowed OAuth redirectUri/
+  );
+  await assert.rejects(
+    () => oauthClient.createAuthorizationUrl({ redirectUri: 'https://app.test/cb\r\nX-Injected: 1' }),
+    /control characters/
+  );
+});
+
+test('Audit Round 2 Regression: Streaming cancel/CRLF, View stream abort, Form draft & Store prototype isolation', async () => {
+  const { h, Suspense, renderViewToStream, mountView } = await import('./view.ts');
+  const { createForm, createMemoryFormDraftStorage } = await import('./form.ts');
+  const { createScopedStateManager } = await import('./store.ts');
+
+  // 1. Preload Link header CRLF/delimiter rejection
+  const preload = buildPreloadLinks([
+    { href: '/assets/app.js', as: 'script' },
+    { href: '/assets/bad.js\r\nX-Injected: 1', as: 'script' },
+    { href: 'https://cdn.example.test/font.woff2><script>', as: 'font' },
+    { href: '//evil.example.test/leak.js', as: 'script' },
+  ]);
+  assert.equal(preload.linkHeader.includes('\r'), false);
+  assert.equal(preload.linkHeader.includes('\n'), false);
+  assert.equal(preload.linkHeader.includes('evil.example.test'), false);
+  assert.equal(preload.linkHeader.includes('/assets/app.js'), true);
+
+  // 2. renderStreamingSsr early cancel does not throw when island resolves later
+  let resolveIsland!: (v: { html: string }) => void;
+  const pendingIsland = new Promise<{ html: string }>((r) => {
+    resolveIsland = r;
+  });
+  const streamed = renderStreamingSsr({
+    title: 'Cancel Test',
+    shellHtml: '<!--island:late-->',
+    islands: [
+      {
+        id: 'late',
+        fallbackHtml: 'loading',
+        resolve: () => pendingIsland,
+      },
+    ],
+  });
+  const reader = streamed.stream.getReader();
+  const firstRead = await reader.read();
+  assert.equal(firstRead.done, false);
+  await reader.cancel('consumer disconnected');
+  resolveIsland({ html: '<p>too late</p>' });
+  await new Promise((r) => setTimeout(r, 15));
+
+  // 3. renderViewToStream early cancel & AbortController cleanup
+  let resolveSuspense!: () => void;
+  const suspPromise = new Promise<void>((r) => {
+    resolveSuspense = r;
+  });
+  const ac = new AbortController();
+  const SuspendedChild = () => {
+    throw suspPromise;
+  };
+  const viewStream = renderViewToStream(
+    h(Suspense, { fallback: h('span', null, 'loading'), children: h(SuspendedChild, null) }),
+    { signal: ac.signal }
+  );
+  const vReader = viewStream.getReader();
+  const vFirst = await vReader.read();
+  assert.equal(vFirst.done, false);
+  await vReader.cancel('client aborted view stream');
+  resolveSuspense();
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Dom tag sanitization skips empty invalid tags safely
+  const createdTags: string[] = [];
+  const fakeDoc = {
+    createElement(tag: string) {
+      createdTags.push(tag);
+      return {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        textContent: '',
+        childNodes: [],
+        setAttribute() {},
+        removeAttribute() {},
+        appendChild<T>(n: T): T {
+          return n;
+        },
+        removeChild() {},
+        addEventListener() {},
+        removeEventListener() {},
+      };
+    },
+    createTextNode(text: string) {
+      return { nodeType: 3, data: text, parentNode: null };
+    },
+  };
+  const mounted = mountView(fakeDoc.createElement('div'), h('div<evil>', null, h('   ', null, 'skip')), {
+    document: fakeDoc,
+  });
+  assert.ok(createdTags.includes('divevil'));
+  assert.equal(createdTags.includes('   '), false);
+  mounted.unmount();
+
+  // 4. Form draft restoration strips unsafe keys inside nested arrays & rejects array roots
+  const draftStorage = createMemoryFormDraftStorage();
+  draftStorage.setItem(
+    'draft_unsafe',
+    JSON.stringify({
+      version: 1,
+      values: {
+        name: 'Alice',
+        items: [JSON.parse('{"__proto__":{"polluted":true},"label":"ok"}')],
+      },
+    })
+  );
+  const form = createForm({
+    initialValues: { name: '', items: [] as Array<Record<string, unknown>> },
+    persistDraft: { key: 'draft_unsafe', storage: draftStorage },
+  });
+  const vals = form.values.peek();
+  assert.equal(vals.name, 'Alice');
+  assert.equal(Object.prototype.hasOwnProperty.call(vals.items[0] ?? {}, '__proto__'), false);
+  assert.equal((vals.items[0] as Record<string, unknown>).label, 'ok');
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  draftStorage.setItem('draft_array_bad', JSON.stringify({ version: 1, values: [1, 2, 3] }));
+  const badDraftForm = createForm({
+    initialValues: { name: 'safe' },
+    persistDraft: { key: 'draft_array_bad', storage: draftStorage },
+  });
+  assert.equal(badDraftForm.values.peek().name, 'safe');
+  form.destroy();
+  badDraftForm.destroy();
+
+  // 5. Store hydration & scoped state snapshot strip unsafe prototype keys
+  const memMap = new Map<string, string>();
+  memMap.set('store_k', '{"__proto__":{"polluted":true},"constructor":"bad","count":7}');
+  const memStorage = {
+    getItem: (k: string) => memMap.get(k) ?? null,
+    setItem: (k: string, val: string) => void memMap.set(k, val),
+    removeItem: (k: string) => void memMap.delete(k),
+  };
+  const store = createStore({
+    initialState: { count: 0 },
+    persistKey: 'store_k',
+    storage: memStorage,
+    actions: {
+      inc: (s) => ({ count: s.count + 1 }),
+    },
+  });
+  const st = store.peek();
+  assert.equal(st.count, 7);
+  assert.equal(Object.prototype.hasOwnProperty.call(st, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(st, 'constructor'), false);
+  store.setState(JSON.parse('{"__proto__":{"x":1},"count":9}') as Partial<{ count: number }>);
+  assert.equal(store.peek().count, 9);
+  assert.equal(Object.prototype.hasOwnProperty.call(store.peek(), '__proto__'), false);
+
+  const scoped = createScopedStateManager();
+  scoped.set('request', 'r1', '__proto__', { bad: true });
+  scoped.set('request', 'r1', 'safeKey', 'ok');
+  const snap = scoped.snapshotScope('request', 'r1');
+  assert.equal(Object.prototype.hasOwnProperty.call(snap, '__proto__'), false);
+  assert.equal(snap.safeKey, 'ok');
+});
+
+test('Audit Round 3 Regression: Validator record guard, Storage streaming/CSP/basePath, Tenancy, Artifacts, Workflow, Jobs & Realtime', async () => {
+  const { createStorageDisk, createMemoryStorageAdapter } = await import('./storage.ts');
+  const { createTenantRegistry, resolveTenantFromRequest, scopeArtifactKeyForTenant, scopeWhereByTenant } =
+    await import('./tenancy.ts');
+  const { createArtifactStore } = await import('./artifacts.ts');
+  const { createS3ArtifactBackend } = await import('./cloudArtifacts.ts');
+  const { runLoop, runSequential } = await import('./workflow.ts');
+  const { createRealtimeHub } = await import('./realtime.ts');
+
+  // 1. v.record() blocks __proto__ / constructor / prototype pollution (sync & async)
+  const recSchema = v.record(v.number().min(1));
+  const pollutedJson = JSON.parse('{"__proto__":{"polluted":true},"constructor":99,"ok":5}') as unknown;
+  const parsedRec = recSchema.safeParse(pollutedJson);
+  assert.equal(parsedRec.success, true);
+  if (parsedRec.success) {
+    assert.equal(parsedRec.data.ok, 5);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsedRec.data, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsedRec.data, 'constructor'), false);
+  }
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  const asyncRecSchema = v.record(v.number().refineAsync(async (n) => n > 0, 'positive'));
+  const parsedAsyncRec = await asyncRecSchema.safeParseAsync(
+    JSON.parse('{"__proto__":1,"prototype":2,"valid":10}')
+  );
+  assert.equal(parsedAsyncRec.success, true);
+  if (parsedAsyncRec.success) {
+    assert.equal(parsedAsyncRec.data.valid, 10);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsedAsyncRec.data, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(parsedAsyncRec.data, 'prototype'), false);
+  }
+
+  // 2. Storage streaming size limit (chunked without content-length), basePath boundary, inline active-content CSP, finite TTL
+  const storage = createStorageDisk({
+    adapter: createMemoryStorageAdapter(),
+    validation: { maxFileSizeBytes: 32, allowedMimeTypes: ['text/html', 'text/plain'] },
+    signingSecret: 'round3-storage-secret-32-chars-ok',
+  });
+  const handler = storage.createHttpHandler({
+    basePath: '/storage',
+    resolveActor: () => ({ actorId: 'u_r3', tenantId: 't_r3' }),
+  });
+  const chunkedOversize = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode('12345678901234567890'));
+      ctrl.enqueue(new TextEncoder().encode('abcdefghijklmnopqrst'));
+      ctrl.close();
+    },
+  });
+  const stream413 = await handler(
+    new Request('https://app.test/storage/big.txt', {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: chunkedOversize,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+  );
+  assert.equal(stream413.status, 413);
+
+  const outsideBaseRes = await handler(new Request('https://app.test/storage-evil/secret.txt', { method: 'GET' }));
+  assert.equal(outsideBaseRes.status, 404);
+
+  await storage.put({
+    key: 'pages/xss.html',
+    data: '<script>alert(1)</script>',
+    contentType: 'text/html',
+    ownerId: 'u_r3',
+    tenantId: 't_r3',
+    actorId: 'u_r3',
+  });
+  const signedHtml = await storage.createSignedUrl({
+    key: 'pages/xss.html',
+    action: 'read',
+    actorId: 'u_r3',
+    tenantId: 't_r3',
+    contentDisposition: 'inline',
+  });
+  const htmlRes = await handler(new Request(`https://app.test${signedHtml.url}`, { method: 'GET' }));
+  assert.equal(htmlRes.status, 200);
+  assert.match(htmlRes.headers.get('content-security-policy') ?? '', /sandbox/);
+  await assert.rejects(
+    () => storage.createSignedUrl({ key: 'pages/xss.html', ttlSeconds: Number.NaN }),
+    /finite/i
+  );
+  await storage.close();
+
+  // 3. Tenancy traversal rejection, comma-separated proxy host, slug cleanup, prototype-safe where
+  const registry = createTenantRegistry([{ id: 'tnt_alpha', slug: 'alpha', name: 'Alpha' }]);
+  assert.throws(() => scopeArtifactKeyForTenant('tnt_alpha', '../tnt_beta/secret.json'), /Unsafe artifact key/);
+  assert.throws(() => scopeArtifactKeyForTenant('../bad', 'file.json'), /Invalid tenant/);
+  assert.throws(() => scopeWhereByTenant('tnt_alpha', {}, '__proto__' as unknown as string), /Unsafe tenant field/);
+  const proxyResolved = resolveTenantFromRequest(
+    {
+      path: '/orders',
+      headers: { 'x-forwarded-host': 'alpha.app.valdevra.dev:8443, edge.internal' },
+      query: {},
+    },
+    { registry, strategies: ['subdomain'], baseDomain: 'app.valdevra.dev' }
+  );
+  assert.equal(proxyResolved?.tenant.id, 'tnt_alpha');
+  registry.registerTenant({ id: 'tnt_alpha', slug: 'alpha-new', name: 'Alpha New' });
+  assert.equal(registry.getTenant('alpha'), null);
+  assert.equal(registry.getTenant('alpha-new')?.id, 'tnt_alpha');
+
+  // 4. Artifacts key validation & finite TTL + CloudArtifacts listVersions traversal check
+  const artifacts = createArtifactStore({ signingSecret: 'artifact-round3-secret-key' });
+  await assert.rejects(
+    () => artifacts.save({ key: 'a/../b.txt', ownerId: 'u1', data: 'bad' }),
+    /unsafe path segments/i
+  );
+  await assert.rejects(
+    () => artifacts.save({ key: 'ok.txt', ownerId: 'u1', data: 'ok', ttlSeconds: Number.POSITIVE_INFINITY }),
+    /finite/i
+  );
+  const s3Backend = createS3ArtifactBackend({
+    bucket: 'bucket-r3',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    fetch: async () => new Response('<ListBucketResult></ListBucketResult>', { status: 200 }),
+  });
+  await assert.rejects(async () => await s3Backend.listVersions('../escape.txt'), /unsafe/i);
+
+  // 5. Workflow runLoop cancellation status + AbortSignal backoff cleanup
+  const loopController = new AbortController();
+  const loopResult = await runLoop(
+    {
+      name: 'cancel-loop',
+      step: {
+        id: 'retry-step',
+        retries: 3,
+        retryDelayMs: 5000,
+        run: async () => {
+          setTimeout(() => loopController.abort(), 15);
+          throw new Error('transient');
+        },
+      },
+      until: () => false,
+      signal: loopController.signal,
+    },
+    { count: 0 }
+  );
+  assert.equal(loopResult.status, 'cancelled');
+  const seqRes = await runSequential(
+    [
+      {
+        id: 'patch',
+        run: () => JSON.parse('{"__proto__":{"pollutedWf":true},"ok":true}') as Record<string, unknown>,
+      },
+    ],
+    {} as Record<string, unknown>
+  );
+  assert.equal(seqRes.status, 'completed');
+  assert.equal(({} as { pollutedWf?: boolean }).pollutedWf, undefined);
+
+  // 6. Jobs retryDeadLetter restores retention-evicted failed job + timeout rejection is caught cleanly
+  const queue = createJobQueue({ maxRetainedJobs: 2, defaultMaxRetries: 0 });
+  queue.register('flaky', () => {
+    throw new Error('boom');
+  });
+  queue.register('ok', () => 'done');
+  queue.register('slow-reject', async () => {
+    await new Promise((r) => setTimeout(r, 25));
+    throw new Error('late rejection');
+  });
+  const failedJob = queue.enqueue('flaky', { id: 1 });
+  await queue.processReady();
+  assert.equal(queue.getJob(failedJob.id)?.status, 'failed');
+  // Enqueue and process 3 jobs to evict failedJob from retained jobs map
+  queue.enqueue('ok', { n: 1 });
+  queue.enqueue('ok', { n: 2 });
+  queue.enqueue('ok', { n: 3 });
+  await queue.processReady();
+  assert.equal(queue.getJob(failedJob.id), undefined);
+  assert.equal(queue.retryDeadLetter(failedJob.id), true);
+  assert.equal(queue.getJob(failedJob.id)?.status, 'queued');
+  const timedJob = queue.enqueue('slow-reject', {}, { timeoutMs: 5 });
+  await queue.processReady();
+  assert.equal(queue.getJob(timedJob.id)?.status, 'failed');
+  await new Promise((r) => setTimeout(r, 40));
+
+  // 7. Realtime async scalingAdapter unsubscribe on immediate close & pre-aborted SSE cleanup
+  let unsubscribed = false;
+  const hub = createRealtimeHub({
+    scalingAdapter: {
+      publish: () => {},
+      subscribe: async () => () => {
+        unsubscribed = true;
+      },
+    },
+  });
+  await hub.close();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(unsubscribed, true);
+
+  const hub2 = createRealtimeHub();
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const sseSub = await hub2.createSseSubscription('room-1', { signal: preAborted.signal });
+  assert.equal(sseSub.ok, true);
+  assert.equal(hub2.getRoomSnapshot('room-1')?.sseSubscribers ?? 0, 0);
+  await hub2.close();
+});
+
+test('Audit Round 4 Regression: ToolExecutor, HITL bounds, Repository safety, Middleware hardening & Sandbox safe logging', async () => {
+  const { createApprovalManager } = await import('./ai/hitl.ts');
+  const { createAgentTool, createToolExecutor } = await import('./ai/toolExecutor.ts');
+  const { defineTool } = await import('./ai/tools.ts');
+  const { createInvocationContext } = await import('./ai/context.ts');
+  const { defineTable, createRepository, compileSqlQuery } = await import('./repository.ts');
+  const { timeout } = await import('./middleware.ts');
+  const { executeValdevraSnippet } = await import('./sandbox.ts');
+
+  // 1. HITL finite TTL rejection & maxTickets pruning
+  assert.throws(
+    () => createApprovalManager({ defaultTtlMs: Number.POSITIVE_INFINITY }),
+    /finite/i
+  );
+  const hitl = createApprovalManager({ maxTickets: 2 });
+  assert.throws(
+    () =>
+      hitl.request({
+        toolName: 't1',
+        callId: 'c1',
+        invocationId: 'inv1',
+        args: {},
+        ttlMs: Number.NaN,
+      }),
+    /finite/i
+  );
+  const tA = hitl.request({ toolName: 't', callId: 'cA', invocationId: 'i1', args: {} });
+  hitl.approve(tA.ticketId, 'admin');
+  hitl.consumeApproved(tA.ticketId, 't');
+  const tB = hitl.request({ toolName: 't', callId: 'cB', invocationId: 'i1', args: {} });
+  const tC = hitl.request({ toolName: 't', callId: 'cC', invocationId: 'i1', args: {} });
+  assert.equal(hitl.get(tA.ticketId), null); // consumed ticket pruned first
+  assert.ok(hitl.get(tB.ticketId));
+  assert.ok(hitl.get(tC.ticketId));
+
+  // 2. toolExecutor pre-abort check before tool.run + createAgentTool prototype-safe stateDelta
+  let toolInvoked = false;
+  const sideEffectTool = defineTool({
+    name: 'side_effect',
+    description: 'Should not start if aborted',
+    execute: () => {
+      toolInvoked = true;
+      return { ok: true };
+    },
+  });
+  const executor = createToolExecutor({ tools: [sideEffectTool] });
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  const invAborted = createInvocationContext({
+    appName: 'r4-app',
+    agentName: 'r4-agent',
+    signal: abortCtrl.signal,
+  });
+  await assert.rejects(
+    () => executor.execute({ name: 'side_effect', args: {}, invocation: invAborted }),
+    /cancelled/i
+  );
+  assert.equal(toolInvoked, false);
+
+  const subTool = createAgentTool({
+    agent: {
+      name: 'sub_proto',
+      description: 'Emits prototype key in stateDelta',
+      subAgents: [],
+      plugins: [],
+      guardrails: [],
+      findAgent: () => undefined,
+      async *runAsync() {
+        yield {
+          id: 'ev_1',
+          invocationId: 'inv_sub',
+          sessionId: 's1',
+          timestamp: new Date().toISOString(),
+          author: 'sub_proto',
+          kind: 'model_response' as const,
+          partial: false,
+          turnComplete: true,
+          content: { role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'done' }] },
+          actions: {
+            stateDelta: JSON.parse('{"__proto__":{"pollutedDelta":true},"safe":"yes"}') as Record<
+              string,
+              unknown
+            >,
+          },
+        };
+      },
+    },
+  });
+  const invParent = createInvocationContext({ appName: 'p', agentName: 'parent' });
+  const parentExec = createToolExecutor({ tools: [subTool] });
+  const agentToolOut = await parentExec.execute({
+    name: 'sub_proto',
+    args: { request: 'hi' },
+    invocation: invParent,
+  });
+  const outObj = agentToolOut.output as { stateDelta: Record<string, unknown> };
+  assert.equal(outObj.stateDelta.safe, 'yes');
+  assert.equal(Object.prototype.hasOwnProperty.call(outObj.stateDelta, '__proto__'), false);
+  assert.equal(({} as { pollutedDelta?: boolean }).pollutedDelta, undefined);
+
+  // 3. Repository finite bounds, aggregate identifier guard & patch prototype safety
+  assert.throws(() => compileSqlQuery({ table: 'users', limit: Number.NaN }), /finite/i);
+  assert.throws(() => compileSqlQuery({ table: 'users', offset: Number.POSITIVE_INFINITY }), /finite/i);
+  const tbl = defineTable({
+    name: 'r4_items',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), qty: v.number() }),
+  });
+  const repo = createRepository(tbl);
+  repo.insert({ id: 'i1', qty: 10 });
+  assert.throws(() => repo.query().limit(Number.NaN), /finite/i);
+  assert.throws(() => repo.query().offset(Number.POSITIVE_INFINITY), /finite/i);
+  assert.throws(() => repo.query().paginate({ limit: Number.NaN }), /finite/i);
+  assert.throws(
+    () => repo.query().aggregate({ fn: 'count', alias: '__proto__' }),
+    /unsafe|invalid/i
+  );
+  repo.update('i1', JSON.parse('{"__proto__":{"pollutedRepo":true},"qty":20}') as { qty: number });
+  assert.equal(repo.findById('i1')?.qty, 20);
+  assert.equal(({} as { pollutedRepo?: boolean }).pollutedRepo, undefined);
+
+  // 4. Middleware hardening: timeout finiteness, validateQuery __proto__ guard, requestId sanitization
+  assert.throws(() => timeout(Number.NaN), /finite/i);
+  const pipe = createPipeline()
+    .use(requestId())
+    .use(validateQuery(v.object({ q: v.string() })));
+  const mwRes = await pipe.handle(
+    {
+      method: 'GET',
+      path: '/search?__proto__=evil&q=ok',
+      headers: { 'x-request-id': 'bad\r\nInjected: yes' },
+    },
+    (ctx) => {
+      ctx.res.body = {
+        rid: ctx.state.requestId,
+        q: ctx.state.validatedQuery,
+      };
+    }
+  );
+  assert.equal(mwRes.response.status, 200);
+  assert.equal(/[\r\n]/.test(mwRes.response.headers['x-request-id'] ?? ''), false);
+  assert.equal(mwRes.response.headers['x-request-id']?.startsWith('req_'), true);
+
+  // 5. Sandbox circular & BigInt safe console logging + AI package import stripping
+  const sbRes = await executeValdevraSnippet(`
+    import { createMcpServer } from '@valdevra/ai-protocols';
+    const obj = { n: 7n };
+    obj.self = obj;
+    console.log(obj);
+    return typeof createMcpServer === 'undefined';
+  `);
+  assert.equal(sbRes.ok, true);
+  assert.match(sbRes.logs[0] ?? '', /\[Circular\]/);
+});

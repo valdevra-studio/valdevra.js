@@ -1039,10 +1039,35 @@ export function renderViewToStream(
     return `${open}${innerHtml}</${tag}>`;
   }
 
+  let cancelled = false;
+  let closed = false;
+
   return new ReadableStream<Uint8Array>({
     async start(controller) {
-      if (options.signal?.aborted) {
-        controller.close();
+      const enqueueSafe = (text: string): boolean => {
+        if (cancelled || closed || options.signal?.aborted) return false;
+        try {
+          controller.enqueue(encoder.encode(text));
+          return true;
+        } catch {
+          cancelled = true;
+          closed = true;
+          return false;
+        }
+      };
+
+      const closeSafe = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed or cancelled by consumer
+        }
+      };
+
+      if (cancelled || options.signal?.aborted) {
+        closeSafe();
         return;
       }
       const rootScope = new Map<symbol, unknown>();
@@ -1050,7 +1075,10 @@ export function renderViewToStream(
       idScopeStack.push({ prefix: options.idPrefix ?? '', counter: 0 });
       try {
         const initialHtml = renderStreamingNode(root, 0);
-        controller.enqueue(encoder.encode(initialHtml));
+        if (!enqueueSafe(initialHtml)) {
+          closeSafe();
+          return;
+        }
       } finally {
         idScopeStack.pop();
         contextStack.pop();
@@ -1062,13 +1090,14 @@ export function renderViewToStream(
           : null;
 
       while (pending.length > 0) {
-        if (options.signal?.aborted) break;
+        if (cancelled || closed || options.signal?.aborted) break;
         const nextBatch = pending.splice(0, pending.length);
         await Promise.all(
           nextBatch.map(async (boundary) => {
-            if (options.signal?.aborted) return;
+            if (cancelled || closed || options.signal?.aborted) return;
             let timedOut = false;
             let timerId: ReturnType<typeof setTimeout> | undefined;
+            let onAbort: (() => void) | undefined;
             try {
               const racers: Array<Promise<unknown>> = [boundary.promise.catch(() => {})];
               if (deadlineAt !== null) {
@@ -1089,26 +1118,34 @@ export function renderViewToStream(
                       resolve();
                       return;
                     }
-                    options.signal?.addEventListener('abort', () => resolve(), { once: true });
+                    onAbort = () => resolve();
+                    options.signal?.addEventListener('abort', onAbort, { once: true });
                   })
                 );
               }
               await Promise.race(racers);
             } finally {
               if (timerId !== undefined) clearTimeout(timerId);
+              if (onAbort && options.signal) {
+                options.signal.removeEventListener('abort', onAbort);
+              }
             }
-            if (options.signal?.aborted) return;
+            if (cancelled || closed || options.signal?.aborted) return;
 
             const resolvedHtml = timedOut
               ? `<div data-vwf-stream-timeout="true">Streaming boundary timed out</div>`
               : boundary.renderResolved();
             const chunk = `<template id="vwf-t-${boundary.id}">${resolvedHtml}</template><script${streamNonceAttr}>(function(){var b=document.getElementById("vwf-b-${boundary.id}"),t=document.getElementById("vwf-t-${boundary.id}");if(b&&t){b.replaceWith(t.content);t.remove();}})();</script>`;
-            controller.enqueue(encoder.encode(chunk));
+            enqueueSafe(chunk);
           })
         );
       }
 
-      controller.close();
+      closeSafe();
+    },
+    cancel() {
+      cancelled = true;
+      closed = true;
     },
   });
 }
@@ -2176,7 +2213,8 @@ function createCoreDomEngine(
     }
 
     // Intrinsic DOM Element
-    const tag = String(child.type);
+    const tag = String(child.type).replace(/[^a-zA-Z0-9:-]/g, '');
+    if (!tag) return [];
     const el = doc.createElement(tag);
     stats.nodesCreated += 1;
 

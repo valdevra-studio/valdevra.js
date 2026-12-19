@@ -1865,6 +1865,7 @@ export interface JsonWebKeySetLike {
 
 export type OAuthErrorCode =
   | 'INVALID_PROVIDER_URL'
+  | 'INVALID_REDIRECT_URI'
   | 'OAUTH_PROVIDER_ERROR'
   | 'INVALID_STATE'
   | 'STATE_EXPIRED'
@@ -2443,7 +2444,21 @@ export function createOAuth2Client(
   } = {}): Promise<OAuthAuthorizeResult> {
     const nowMs = nowFn();
     const state = authorizeOptions.state?.trim() || generateRandomSecret(24);
-    const redirectUri = authorizeOptions.redirectUri ?? config.redirectUri;
+    const redirectUri = (authorizeOptions.redirectUri ?? config.redirectUri).trim();
+    if (!redirectUri || /[\r\n\0]/.test(redirectUri)) {
+      throw new ValdevraOAuthError('INVALID_REDIRECT_URI', 'OAuth redirectUri is missing or contains control characters');
+    }
+    if (!redirectUri.startsWith('/')) {
+      let parsedRedirect: URL;
+      try {
+        parsedRedirect = new URL(redirectUri);
+      } catch {
+        throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Invalid OAuth redirectUri: "${redirectUri}"`);
+      }
+      if (parsedRedirect.protocol !== 'https:' && parsedRedirect.protocol !== 'http:') {
+        throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Disallowed OAuth redirectUri protocol: "${parsedRedirect.protocol}"`);
+      }
+    }
     const scopes = authorizeOptions.scopes ?? config.scopes ?? [];
     const codeVerifier = usePkce ? generateRandomSecret(32) : undefined;
     const nonce = isOidc ? authorizeOptions.nonce?.trim() || generateRandomSecret(16) : undefined;

@@ -7,6 +7,7 @@ export interface PreloadAsset {
 }
 
 function isSafeAssetHref(href: string): boolean {
+  if (/[\r\n\0<>]/.test(href)) return false;
   const trimmed = href.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
@@ -94,10 +95,13 @@ export function renderStreamingSsr(options: {
   const { linkHeader, headTagsHtml } = buildPreloadLinks(options.preload ?? []);
   const chunkTraces: StreamChunkTrace[] = [];
   const startMs = performance.now();
+  let cancelled = false;
+  let closed = false;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const pushChunk = (phase: string, text: string) => {
+      const pushChunk = (phase: string, text: string): boolean => {
+        if (cancelled || closed) return false;
         const bytes = encoder.encode(text);
         chunkTraces.push({
           phase,
@@ -105,7 +109,24 @@ export function renderStreamingSsr(options: {
           bytes: bytes.byteLength,
           preview: text.trim().slice(0, 140),
         });
-        controller.enqueue(bytes);
+        try {
+          controller.enqueue(bytes);
+          return true;
+        } catch {
+          cancelled = true;
+          closed = true;
+          return false;
+        }
+      };
+
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed or cancelled by consumer
+        }
       };
 
       const safeTitle = escapeHtml(options.title);
@@ -132,17 +153,22 @@ export function renderStreamingSsr(options: {
   <body>
     <div id="valdevra-stream-root">${resolvedShell}</div>`;
 
-      pushChunk('shell', shellDoc);
+      if (!pushChunk('shell', shellDoc)) {
+        closeStream();
+        return;
+      }
 
-      if (islands.length > 0) {
+      if (islands.length > 0 && !cancelled && !closed) {
         await Promise.all(
           islands.map(async (slot) => {
+            if (cancelled || closed) return;
             const safeSlotId = escapeHtml(slot.id);
             const safeSwapIdJson = JSON.stringify(`v-slot-${slot.id}`).replace(/</g, '\\u003c');
             const safeContentIdJson = JSON.stringify(`v-chunk-${slot.id}`).replace(/</g, '\\u003c');
 
             try {
               const out = await slot.resolve();
+              if (cancelled || closed) return;
               const fragmentHtml = slot.islandName
                 ? defineIsland(slot.islandName, out.props ?? {}, out.html).html
                 : out.html;
@@ -150,6 +176,7 @@ export function renderStreamingSsr(options: {
               const chunkHtml = `\n<template id="v-chunk-${safeSlotId}">${fragmentHtml}</template><script>(function(){var s=document.getElementById(${safeSwapIdJson});var t=document.getElementById(${safeContentIdJson});if(s&&t&&t.content){s.replaceWith(t.content.cloneNode(true));t.remove();}})();</script>`;
               pushChunk(`island:${slot.id}`, chunkHtml);
             } catch (err) {
+              if (cancelled || closed) return;
               const recoveredHtml = slot.onError
                 ? slot.onError(err)
                 : slot.errorHtml ??
@@ -161,8 +188,14 @@ export function renderStreamingSsr(options: {
         );
       }
 
-      pushChunk('tail', '\n  </body>\n</html>');
-      controller.close();
+      if (!cancelled && !closed) {
+        pushChunk('tail', '\n  </body>\n</html>');
+      }
+      closeStream();
+    },
+    cancel() {
+      cancelled = true;
+      closed = true;
     },
   });
 

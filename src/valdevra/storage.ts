@@ -993,6 +993,9 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
     const safeKey = normalizeStorageKey(rawKey);
     const safe = resolveSafePath(io.root, safeKey);
     const relSegments = safe.safeRelativePath.split('/');
+    if (relSegments.includes(metaDirName) || relSegments.includes(DEFAULT_META_DIR)) {
+      throw new ValdevraStorageError('FORBIDDEN', `Reserved metadata path segment in key "${rawKey}"`, 403);
+    }
     const dataPath = io.resolve(io.root, ...relSegments);
     const metaRoot = io.resolve(io.root, metaDirName);
     const metaPath = io.resolve(metaRoot, `${safe.safeRelativePath}.meta.json`);
@@ -2444,7 +2447,11 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     ensureOpen();
     const cleanKey = normalizeStorageKey(input.key);
     const action = input.action ?? 'read';
-    const ttlSeconds = Math.max(1, Math.floor(input.ttlSeconds ?? defaultSignedUrlTtlSeconds));
+    const rawTtl = input.ttlSeconds ?? defaultSignedUrlTtlSeconds;
+    if (!Number.isFinite(rawTtl)) {
+      throw new ValdevraStorageError('VALIDATION_FAILED', 'Signed URL ttlSeconds must be a finite number', 400);
+    }
+    const ttlSeconds = Math.max(1, Math.floor(rawTtl));
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
     const meta = await adapter.head(cleanKey);
@@ -2661,6 +2668,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       'x-content-type-options': 'nosniff',
       'content-disposition': `${disposition}; filename="${filename}"`,
       'cache-control': serveOptions.cacheControl ?? 'private, max-age=0, must-revalidate',
+      ...(disposition === 'inline' && /html|svg|xml|javascript|ecmascript/i.test(meta.contentType)
+        ? { 'content-security-policy': "default-src 'none'; sandbox" }
+        : {}),
     };
 
     const rangeHeader = request.headers.get('range');
@@ -2726,13 +2736,43 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     return async function storageHttpHandler(request: Request): Promise<Response> {
       try {
         ensureOpen();
-        const url = new URL(request.url);
+        let url: URL;
+        try {
+          url = new URL(request.url, 'http://localhost');
+        } catch {
+          return new Response(JSON.stringify({ error: 'Invalid request URL' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
         const method = request.method.toUpperCase();
-        const pathTail = url.pathname.startsWith(basePath)
-          ? url.pathname.slice(basePath.length).replace(/^\/+/, '')
-          : '';
-        const keyFromUrl = url.searchParams.get('key') || pathTail;
+        const matchesBasePath =
+          basePath === ''
+            ? url.pathname.startsWith('/')
+            : url.pathname === basePath || url.pathname.startsWith(`${basePath}/`);
         const token = url.searchParams.get('token');
+        const keyQuery = url.searchParams.get('key');
+        if (!matchesBasePath && !keyQuery && !token) {
+          return new Response(JSON.stringify({ error: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        let pathTail = '';
+        if (matchesBasePath) {
+          const rawTail = url.pathname.slice(basePath.length).replace(/^\/+/, '');
+          if (rawTail) {
+            try {
+              pathTail = decodeURIComponent(rawTail);
+            } catch {
+              return new Response(JSON.stringify({ error: 'Malformed object key encoding', code: 'INVALID_KEY' }), {
+                status: 400,
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+          }
+        }
+        const keyFromUrl = keyQuery || pathTail;
 
         if (token) {
           const expectedAction = method === 'PUT' || method === 'POST' ? 'write' : 'read';
@@ -2755,9 +2795,18 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
             });
           }
 
-          const rawBytes = new Uint8Array(await request.arrayBuffer());
           const effectiveMaxBytes =
             claims.maxBytes !== undefined ? Math.min(claims.maxBytes, maxFileSizeBytes) : maxFileSizeBytes;
+          const declaredLen = Number(request.headers.get('content-length'));
+          if (Number.isFinite(declaredLen) && declaredLen > effectiveMaxBytes) {
+            return new Response(
+              JSON.stringify({ error: `Payload exceeds signed maxBytes (${effectiveMaxBytes}B)` }),
+              { status: 413, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          const rawBytes = request.body
+            ? await readStreamWithLimit(request.body, effectiveMaxBytes)
+            : new Uint8Array(await request.arrayBuffer());
           if (rawBytes.byteLength > effectiveMaxBytes) {
             return new Response(
               JSON.stringify({ error: `Payload exceeds signed maxBytes (${effectiveMaxBytes}B)` }),
@@ -2831,7 +2880,22 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
           return serveDownloadResponse(request, keyFromUrl, { actor });
         }
         if (method === 'PUT' || method === 'POST') {
-          const bytes = new Uint8Array(await request.arrayBuffer());
+          const declaredLen = Number(request.headers.get('content-length'));
+          if (Number.isFinite(declaredLen) && declaredLen > maxFileSizeBytes) {
+            return new Response(
+              JSON.stringify({ error: `Payload exceeds maxFileSizeBytes (${maxFileSizeBytes}B)` }),
+              { status: 413, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          const bytes = request.body
+            ? await readStreamWithLimit(request.body, maxFileSizeBytes)
+            : new Uint8Array(await request.arrayBuffer());
+          if (bytes.byteLength > maxFileSizeBytes) {
+            return new Response(
+              JSON.stringify({ error: `Payload exceeds maxFileSizeBytes (${maxFileSizeBytes}B)` }),
+              { status: 413, headers: { 'content-type': 'application/json' } }
+            );
+          }
           const saved = await put({
             key: keyFromUrl,
             data: bytes,

@@ -26,6 +26,7 @@ export {
 export {
   mountEndpoints,
   createRenderCache,
+  type MountEndpointsOptions,
   type RenderCacheOptions,
   type CachedRenderArtifact,
   type RenderCache,

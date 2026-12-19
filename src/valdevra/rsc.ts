@@ -128,6 +128,26 @@ function digestErrorMessage(message: string): string {
   return `VWF-RSC-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
+const UNSAFE_RSC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeRscPayload<T = unknown>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeRscPayload(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_RSC_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeRscPayload(v, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
 export function renderRscFlightStream<TContext = Record<string, unknown>>(options: {
   root: RscNode | (() => RscNode | Promise<RscNode>);
   context?: TContext;
@@ -143,10 +163,17 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
   const emittedModuleIds = new Map<string, number>();
   let suspenseSymbolChunkId: number | null = null;
   const pendingPromises: Array<Promise<void>> = [];
+  let cancelled = false;
+  let closed = false;
 
   const stream = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+      closed = true;
+    },
     async start(controller) {
       const emitFrame = (chunkId: number, tag: 'M' | 'S' | 'J' | 'E', payload: unknown) => {
+        if (cancelled || closed) return;
         const line = `${chunkId}:${tag === 'J' ? '' : tag}${JSON.stringify(payload)}\n`;
         const bytes = encoder.encode(line);
         traces.push({
@@ -156,7 +183,11 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
           elapsedMs: Number((performance.now() - startMs).toFixed(2)),
           line: line.trimEnd(),
         });
-        controller.enqueue(bytes);
+        try {
+          controller.enqueue(bytes);
+        } catch {
+          closed = true;
+        }
       };
 
       const ensureModuleRef = (ref: ClientComponentReference): string => {
@@ -204,8 +235,13 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
       ): Promise<Record<string, unknown>> => {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(props)) {
-          if (k === 'key' || typeof v === 'function') continue;
-          out[k] = await serializeValue(v);
+          if (k === 'key' || typeof v === 'function' || UNSAFE_RSC_KEYS.has(k)) continue;
+          Object.defineProperty(out, k, {
+            value: await serializeValue(v),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
         }
         return out;
       };
@@ -258,7 +294,13 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         if (typeof value === 'object') {
           const out: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-            out[k] = await serializeValue(v);
+            if (UNSAFE_RSC_KEYS.has(k)) continue;
+            Object.defineProperty(out, k, {
+              value: await serializeValue(v),
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            });
           }
           return out;
         }
@@ -269,22 +311,32 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         const rawRoot: unknown =
           typeof options.root === 'function' ? options.root() : options.root;
         const rootValue: unknown = isPromiseLike(rawRoot) ? await rawRoot : rawRoot;
+        if (cancelled) return;
         const serializedRoot = await serializeValue(rootValue);
         emitFrame(0, 'J', serializedRoot);
 
         // Drain all async/streaming chunks (including nested async chunks spawned inside them)
-        while (pendingPromises.length > 0) {
+        while (!cancelled && pendingPromises.length > 0) {
           const batch = pendingPromises.splice(0, pendingPromises.length);
           await Promise.all(batch);
         }
       } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : 'Root RSC stream failed';
-        emitFrame(0, 'E', {
-          message: exposeErrors ? rawMsg : 'RSC stream render error',
-          digest: digestErrorMessage(rawMsg),
-        });
+        if (!cancelled) {
+          const rawMsg = err instanceof Error ? err.message : 'Root RSC stream failed';
+          emitFrame(0, 'E', {
+            message: exposeErrors ? rawMsg : 'RSC stream render error',
+            digest: digestErrorMessage(rawMsg),
+          });
+        }
       } finally {
-        controller.close();
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed or cancelled
+          }
+        }
       }
     },
   });
@@ -417,9 +469,23 @@ export function createRscHandler<TContext = Record<string, unknown>>(
       }
     }
 
-    const context = options.createContext
-      ? await options.createContext(request)
-      : ({} as TContext);
+    let context: TContext;
+    try {
+      context = options.createContext
+        ? await options.createContext(request)
+        : ({} as TContext);
+    } catch (err) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error:
+            options.exposeErrors && err instanceof Error
+              ? err.message
+              : 'RSC context initialization failed',
+        }),
+        { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } }
+      );
+    }
 
     if (request.method.toUpperCase() === 'POST') {
       let actionId = request.headers.get('x-valdevra-action') ?? '';
@@ -434,7 +500,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
         }
         const raw = body.text;
         if (raw) {
-          const parsed = JSON.parse(raw) as { actionId?: unknown; args?: unknown };
+          const parsed = sanitizeRscPayload(JSON.parse(raw)) as { actionId?: unknown; args?: unknown };
           if (!actionId && typeof parsed.actionId === 'string') {
             actionId = parsed.actionId;
           }

@@ -239,7 +239,23 @@ export function createChannelClient(options: ChannelClientOptions) {
 
     nextSocket.onmessage = (evt) => {
       try {
-        const msg = JSON.parse(String(evt.data)) as OutboundWsMessage;
+        const sanitizeWsJson = <T>(val: T, depth = 0): T => {
+          if (depth > 24 || val === null || typeof val !== 'object') return val;
+          if (Array.isArray(val)) return val.map((item) => sanitizeWsJson(item, depth + 1)) as unknown as T;
+          const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+            if (unsafe.has(k)) continue;
+            Object.defineProperty(out, k, {
+              value: sanitizeWsJson(v, depth + 1),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+          return out as T;
+        };
+        const msg = sanitizeWsJson(JSON.parse(String(evt.data))) as OutboundWsMessage;
         if (msg.type === 'channel:state') {
           seenEventIds.clear();
           for (const rec of msg.events) {
@@ -264,6 +280,9 @@ export function createChannelClient(options: ChannelClientOptions) {
     };
 
     nextSocket.onclose = () => {
+      if (socket !== null && socket !== nextSocket) {
+        return;
+      }
       if (socket === nextSocket) {
         socket = null;
         stopHeartbeat();
@@ -606,6 +625,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
   let heartbeatsPruned = 0;
   let heartbeatSweepTimer: ReturnType<typeof setInterval> | null = null;
   let unsubscribeAdapter: (() => void) | null = null;
+  let closed = false;
 
   if (options.scalingAdapter) {
     const maybeUnsub = options.scalingAdapter.subscribe((envelope) => {
@@ -616,7 +636,11 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
       unsubscribeAdapter = maybeUnsub;
     } else if (maybeUnsub && typeof (maybeUnsub as Promise<() => void>).then === 'function') {
       void (maybeUnsub as Promise<() => void>).then((fn) => {
-        unsubscribeAdapter = fn;
+        if (closed) {
+          fn();
+        } else {
+          unsubscribeAdapter = fn;
+        }
       });
     }
   }
@@ -893,7 +917,23 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
 
     let data: unknown;
     try {
-      data = JSON.parse(extracted.text);
+      const sanitizeFrame = (val: unknown, depth = 0): unknown => {
+        if (depth > 24 || val === null || typeof val !== 'object') return val;
+        if (Array.isArray(val)) return val.map((item) => sanitizeFrame(item, depth + 1));
+        const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          if (unsafe.has(k)) continue;
+          Object.defineProperty(out, k, {
+            value: sanitizeFrame(v, depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return out;
+      };
+      data = sanitizeFrame(JSON.parse(extracted.text));
     } catch {
       messagesDropped += 1;
       sendSocketMessage(socket, {
@@ -1247,16 +1287,24 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     });
 
     const cleanup = () => {
+      subOptions.signal?.removeEventListener('abort', cleanup);
       room.sseSubscribers.delete(subId);
       sse.close();
     };
 
+    if (subOptions.signal?.aborted) {
+      cleanup();
+      return {
+        ok: true,
+        stream: sse.stream,
+        headers: sse.headers,
+        toResponse: sse.toResponse,
+        close: cleanup,
+      };
+    }
+
     if (subOptions.signal) {
-      if (subOptions.signal.aborted) {
-        cleanup();
-      } else {
-        subOptions.signal.addEventListener('abort', cleanup, { once: true });
-      }
+      subOptions.signal.addEventListener('abort', cleanup, { once: true });
     }
 
     room.sseSubscribers.set(subId, {
@@ -1264,7 +1312,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
       send: (payload) => {
         const ok = sse.send(payload);
         if (!ok) {
-          room.sseSubscribers.delete(subId);
+          cleanup();
         }
         return ok;
       },
@@ -1363,6 +1411,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
   }
 
   async function close(): Promise<void> {
+    closed = true;
     stopHeartbeatMonitor();
     if (unsubscribeAdapter) {
       unsubscribeAdapter();

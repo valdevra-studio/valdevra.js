@@ -578,3 +578,122 @@ test('@valdevra/ai-protocols: A2A SSE cancel aborts stream, redacts internal err
   assert.equal(toolAborted, true);
   assert.equal(slowA2a.getTask('task-cancel-sse-1')?.status.state, 'canceled');
 });
+
+test('@valdevra/ai-protocols Round 4: Streaming 413 guards, MCP tool cleanup, and RemoteA2aAgent SSE input-required/canceled parity', async () => {
+  // 1. Streaming chunked body exceeding maxBodyBytes aborts with HTTP 413 for MCP and A2A
+  let cleanupCount = 0;
+  const cleanupTool = defineTool({
+    name: 'cleanup_probe',
+    description: 'Tracks cleanup execution',
+    parameters: v.object({}),
+    execute: () => ({ ok: true }),
+    cleanup: () => {
+      cleanupCount += 1;
+    },
+  });
+  const mcpServer = createMcpServer({
+    name: 'round4-mcp',
+    tools: [cleanupTool],
+  });
+  const mcpFetch = mcpServer.createFetchHandler({ maxBodyBytes: 24 });
+  const oversizedStream = () =>
+    new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode('1234567890123456'));
+        ctrl.enqueue(new TextEncoder().encode('abcdefghijklmnop'));
+        ctrl.close();
+      },
+    });
+  const mcp413 = await mcpFetch(
+    new Request('https://mcp.example.test/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: oversizedStream(),
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+  );
+  assert.equal(mcp413.status, 413);
+
+  const rpcRes = await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'cln-1',
+    method: 'tools/call',
+    params: { name: 'cleanup_probe', arguments: {} },
+  });
+  assert.ok(rpcRes && !rpcRes.error);
+  assert.equal(cleanupCount, 1);
+
+  // 2. A2A streaming chunked 413 guard + RemoteA2aAgent HTTP SSE input-required & canceled parity
+  const approvalTool = createApprovalTool({
+    name: 'deploy_prod',
+    description: 'Deploy build',
+    execute: () => ({ deployed: true }),
+  });
+  const gateAgent = createLlmAgent({
+    name: 'gate_agent',
+    model: createMockModel({
+      id: 'gate-mock',
+      responses: [
+        {
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },
+          message: {
+            role: 'assistant',
+            parts: [{ type: 'toolCall', callId: 'call_gate_1', name: 'deploy_prod', args: {} }],
+          },
+        },
+      ],
+    }),
+    tools: [approvalTool],
+  });
+  const a2aGateServer = createA2aServer({ runner: createRunner({ appName: 'gate', agent: gateAgent }) });
+  const gateFetch = a2aGateServer.createFetchHandler({ maxBodyBytes: 24 });
+  const a2a413 = await gateFetch(
+    new Request('https://a2a.example.test/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: oversizedStream(),
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+  );
+  assert.equal(a2a413.status, 413);
+
+  const largeGateFetch = a2aGateServer.createFetchHandler();
+  const sseRemoteGate = createRemoteA2aAgent({
+    name: 'remote_gate_sse',
+    url: 'https://gate.example.test/',
+    streaming: true,
+    fetchImpl: (input, init) => largeGateFetch(new Request(input, init)),
+  });
+  const gateHost = createRunner({ appName: 'host-gate', agent: sseRemoteGate });
+  const ssePaused = await gateHost.run({ userId: 'u_sse', message: 'Deploy now' });
+  assert.equal(ssePaused.events.some((e) => e.kind === 'approval_required'), true);
+
+  // 3. Canceled SSE final frame throws CANCELLED ValdevraAiError in RemoteA2aAgent
+  const canceledRemote = createRemoteA2aAgent({
+    name: 'remote_canceled_sse',
+    url: 'https://canceled.example.test/',
+    streaming: true,
+    fetchImpl: async () =>
+      new Response(
+        `data: ${JSON.stringify({
+          jsonrpc: '2.0',
+          id: '1',
+          result: {
+            kind: 'status-update',
+            taskId: 't_c',
+            contextId: 'c_c',
+            status: { state: 'canceled', timestamp: new Date().toISOString() },
+            final: true,
+          },
+        })}\n\n`,
+        { status: 200, headers: { 'content-type': 'text/event-stream' } }
+      ),
+  });
+  const cancelRunner = createRunner({ appName: 'cancel-host', agent: canceledRemote });
+  await assert.rejects(
+    () => cancelRunner.run({ userId: 'u_c', message: 'cancel check' }),
+    /canceled/i
+  );
+});
+

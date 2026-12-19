@@ -23,6 +23,7 @@ export interface AiApprovalTicket {
 
 export interface CreateApprovalManagerOptions {
   defaultTtlMs?: number;
+  maxTickets?: number;
   auditLog?: AuditLog;
 }
 
@@ -58,6 +59,29 @@ export function createApprovalManager(
 ): AiApprovalManager {
   const tickets = new Map<string, AiApprovalTicket>();
   const defaultTtlMs = options.defaultTtlMs ?? 15 * 60_000;
+  if (!Number.isFinite(defaultTtlMs) || defaultTtlMs < 0) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Approval manager defaultTtlMs must be a finite non-negative number');
+  }
+  const maxTickets = options.maxTickets ?? 1_000;
+  if (!Number.isFinite(maxTickets) || maxTickets < 1) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Approval manager maxTickets must be a positive finite number');
+  }
+
+  function pruneIfNeeded(): void {
+    if (tickets.size < maxTickets) return;
+    for (const [id, raw] of tickets.entries()) {
+      const current = refreshExpiry(raw);
+      if (current.status !== 'pending') {
+        tickets.delete(id);
+        if (tickets.size < maxTickets) return;
+      }
+    }
+    while (tickets.size >= maxTickets) {
+      const oldest = tickets.keys().next().value;
+      if (!oldest) break;
+      tickets.delete(oldest);
+    }
+  }
 
   function refreshExpiry(ticket: AiApprovalTicket): AiApprovalTicket {
     if (
@@ -76,6 +100,10 @@ export function createApprovalManager(
     request(input) {
       const ticketId = nextTicketId();
       const ttl = input.ttlMs ?? defaultTtlMs;
+      if (!Number.isFinite(ttl) || ttl < 0) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket ttlMs must be a finite non-negative number');
+      }
+      pruneIfNeeded();
       const expiresAt = ttl > 0 ? new Date(Date.now() + ttl).toISOString() : null;
       const ticket: AiApprovalTicket = {
         ticketId,

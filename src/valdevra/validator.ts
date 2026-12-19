@@ -1590,12 +1590,18 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     const output: Record<string, V> = {};
     const errors: ValidationIssue[] = [];
     for (const [k, rawVal] of Object.entries(input as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       const keyPath = path ? `${path}.${k}` : k;
       const parsed = this.valueSchema.safeParse(rawVal, keyPath);
       if (!parsed.success) {
         errors.push(...parsed.errors);
       } else {
-        output[k] = parsed.data;
+        Object.defineProperty(output, k, {
+          value: parsed.data,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
       }
     }
     if (errors.length > 0) return { success: false, errors };
@@ -1610,15 +1616,25 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     }
     const output: Record<string, V> = {};
     const errors: ValidationIssue[] = [];
+    const safeEntries = Object.entries(input as Record<string, unknown>).filter(
+      ([k]) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype'
+    );
     const entries = await Promise.all(
-      Object.entries(input as Record<string, unknown>).map(async ([k, rawVal]) => ({
+      safeEntries.map(async ([k, rawVal]) => ({
         k,
         parsed: await this.valueSchema.safeParseAsync(rawVal, path ? `${path}.${k}` : k),
       }))
     );
     for (const { k, parsed } of entries) {
       if (!parsed.success) errors.push(...parsed.errors);
-      else output[k] = parsed.data;
+      else {
+        Object.defineProperty(output, k, {
+          value: parsed.data,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
     }
     if (errors.length > 0) return { success: false, errors };
     return { success: true, data: output };

@@ -149,6 +149,18 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   const maxTotalBytes = options.maxTotalBytes ?? 100 * 1024 * 1024;
   const defaultSigningSecret = options.signingSecret?.trim() || '';
 
+  function assertSafeArtifactKey(rawKey: string): string {
+    const trimmed = String(rawKey ?? '').trim();
+    if (!trimmed || /[\x00-\x1f\x7f\\]/.test(trimmed) || /%00/i.test(trimmed)) {
+      throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${rawKey}"`);
+    }
+    const segments = trimmed.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    if (segments.length === 0 || segments.some((seg) => seg === '.' || seg === '..')) {
+      throw new ValdevraArtifactError('INVALID_KEY', `Artifact key contains unsafe path segments: "${rawKey}"`);
+    }
+    return trimmed;
+  }
+
   function assertNotExpired(meta: ArtifactRecordMetadata): boolean {
     return meta.expiresAt !== null && Date.now() >= Date.parse(meta.expiresAt);
   }
@@ -162,10 +174,12 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     metadata?: Record<string, string | number | boolean>;
     ttlSeconds?: number;
   }): Promise<ArtifactRecordMetadata> {
-    const key = input.key.trim();
-    if (!key) throw new ValdevraArtifactError('INVALID_KEY', 'Artifact key must be non-empty');
+    const key = assertSafeArtifactKey(input.key);
     if (!input.ownerId.trim()) {
       throw new ValdevraArtifactError('INVALID_OWNER', 'Artifact ownerId must be non-empty');
+    }
+    if (input.ttlSeconds !== undefined && !Number.isFinite(input.ttlSeconds)) {
+      throw new ValdevraArtifactError('INVALID_TTL', 'Artifact ttlSeconds must be a finite number');
     }
 
     const bytes =
@@ -219,20 +233,21 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     key: string,
     optionsOrVersion?: number | { version?: number; actorId?: string }
   ): Promise<StoredArtifact | null> {
+    const safeKey = assertSafeArtifactKey(key);
     const version =
       typeof optionsOrVersion === 'number' ? optionsOrVersion : optionsOrVersion?.version;
     const actorId = typeof optionsOrVersion === 'object' ? optionsOrVersion?.actorId : undefined;
 
-    const found = await backend.get(key, version);
+    const found = await backend.get(safeKey, version);
     if (!found) return null;
     if (assertNotExpired(found)) {
-      await backend.delete(key, found.version);
+      await backend.delete(safeKey, found.version);
       return null;
     }
     if (actorId !== undefined && found.ownerId !== actorId) {
       throw new ValdevraArtifactError(
         'FORBIDDEN',
-        `Actor "${actorId}" does not own artifact "${key}"`
+        `Actor "${actorId}" does not own artifact "${safeKey}"`
       );
     }
     return found;
@@ -286,9 +301,17 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     if (!secret) {
       throw new ValdevraArtifactError('SIGNING_SECRET_REQUIRED', 'Signing secret is required for signed access URLs');
     }
-    const ttl = Math.max(1, input.ttlSeconds ?? 300);
+    const safeKey = assertSafeArtifactKey(input.key);
+    const rawTtl = input.ttlSeconds ?? 300;
+    if (!Number.isFinite(rawTtl)) {
+      throw new ValdevraArtifactError('INVALID_TTL', 'Signed token ttlSeconds must be a finite number');
+    }
+    if (input.version !== undefined && (!Number.isInteger(input.version) || input.version < 1)) {
+      throw new ValdevraArtifactError('INVALID_VERSION', 'Artifact version must be a positive integer');
+    }
+    const ttl = Math.max(1, Math.floor(rawTtl));
     const claims: SignedArtifactClaims = {
-      key: input.key.trim(),
+      key: safeKey,
       actorId: input.actorId.trim(),
       ...(input.version !== undefined ? { version: input.version } : {}),
       exp: Math.floor(Date.now() / 1000) + ttl,
@@ -323,10 +346,18 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
         !parsed ||
         typeof parsed.key !== 'string' ||
         typeof parsed.actorId !== 'string' ||
-        typeof parsed.exp !== 'number'
+        typeof parsed.exp !== 'number' ||
+        !Number.isFinite(parsed.exp)
       ) {
         return null;
       }
+      if (
+        parsed.version !== undefined &&
+        (typeof parsed.version !== 'number' || !Number.isInteger(parsed.version) || parsed.version < 1)
+      ) {
+        return null;
+      }
+      assertSafeArtifactKey(parsed.key);
       if (Math.floor(Date.now() / 1000) >= parsed.exp) return null;
       return parsed;
     } catch {
@@ -342,9 +373,10 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     ttlSeconds?: number;
     secret?: string;
   }): Promise<string> {
-    const token = await createSignedAccessToken(input);
+    const safeKey = assertSafeArtifactKey(input.key);
+    const token = await createSignedAccessToken({ ...input, key: safeKey });
     const url = new URL(input.baseUrl);
-    url.searchParams.set('artifact', input.key.trim());
+    url.searchParams.set('artifact', safeKey);
     url.searchParams.set('token', token);
     return url.toString();
   }
@@ -361,9 +393,9 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     save,
     load,
     openReadStream,
-    listVersions: (key: string) => backend.listVersions(key),
+    listVersions: (key: string) => backend.listVersions(assertSafeArtifactKey(key)),
     listByOwner,
-    delete: (key: string, version?: number) => backend.delete(key, version),
+    delete: (key: string, version?: number) => backend.delete(assertSafeArtifactKey(key), version),
     purgeExpired,
     createSignedAccessToken,
     verifySignedAccessToken,

@@ -126,6 +126,11 @@ export function createTenantRegistry(
       createdAt: new Date().toISOString(),
     };
 
+    const existingRecord = byId.get(id);
+    if (existingRecord && existingRecord.slug !== slug && slugToId.get(existingRecord.slug) === id) {
+      slugToId.delete(existingRecord.slug);
+    }
+
     byId.set(id, record);
     slugToId.set(slug, id);
     return { ...record, quotas: { ...record.quotas }, metadata: { ...record.metadata } };
@@ -281,7 +286,10 @@ export function resolveTenantFromRequest(
         getHeaderCaseInsensitive(headers, 'host') ??
         url?.hostname ??
         '';
-      const hostname = hostRaw.split(':')[0]?.toLowerCase() ?? '';
+      const firstHost = hostRaw.split(',')[0]?.trim().toLowerCase() ?? '';
+      const hostname = firstHost.startsWith('[')
+        ? firstHost.replace(/:\d+$/, '')
+        : firstHost.split(':')[0] ?? '';
       if (options.baseDomain) {
         const suffix = `.${options.baseDomain.toLowerCase()}`;
         if (hostname.endsWith(suffix) && hostname.length > suffix.length) {
@@ -317,7 +325,8 @@ export function resolveTenantFromRequest(
         }
       }
     } else if (strategy === 'query') {
-      const qVal = url ? url.searchParams.get(queryParam) : queryMap?.[queryParam] ?? null;
+      const qValRaw = url ? url.searchParams.get(queryParam) : queryMap?.[queryParam] ?? null;
+      const qVal = typeof qValRaw === 'string' ? qValRaw : null;
       if (qVal && qVal.trim()) {
         candidate = qVal.trim();
         matchedStrategy = 'query';
@@ -410,18 +419,52 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
   if (!cleanTenant) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Cannot scope repository query without a non-empty tenantId', 400);
   }
-  return {
-    ...(where ?? {}),
-    [tenantField]: cleanTenant,
-  } as WhereFilter<TRecord>;
+  if (tenantField === '__proto__' || tenantField === 'constructor' || tenantField === 'prototype') {
+    throw new ValdevraTenantError('INVALID_TENANT', `Unsafe tenant field "${tenantField}"`, 400);
+  }
+  const scoped: Record<string, unknown> = {};
+  if (where && typeof where === 'object') {
+    for (const [k, v] of Object.entries(where as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      Object.defineProperty(scoped, k, {
+        value: v,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+  Object.defineProperty(scoped, tenantField, {
+    value: cleanTenant,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  return scoped as WhereFilter<TRecord>;
 }
 
 export function scopeArtifactKeyForTenant(tenantId: string, artifactKey: string): string {
-  const cleanTenant = tenantId.trim().replace(/^\/+|\/+$/g, '');
-  const cleanKey = artifactKey.trim().replace(/^\/+/, '');
-  if (!cleanTenant || !cleanKey) {
-    throw new ValdevraTenantError('INVALID_TENANT', 'Tenant ID and artifact key must be non-empty', 400);
+  const rawTenant = tenantId.trim();
+  const rawKey = artifactKey.trim();
+  if (
+    !rawTenant ||
+    !rawKey ||
+    /[\x00-\x1f\x7f\\]/.test(rawTenant) ||
+    /[\x00-\x1f\x7f\\]/.test(rawKey) ||
+    /%00/i.test(rawTenant) ||
+    /%00/i.test(rawKey)
+  ) {
+    throw new ValdevraTenantError('INVALID_TENANT', 'Tenant ID and artifact key must be valid and non-empty', 400);
   }
+  const cleanTenant = rawTenant.replace(/^\/+|\/+$/g, '');
+  if (!cleanTenant || cleanTenant.includes('/') || cleanTenant === '.' || cleanTenant === '..') {
+    throw new ValdevraTenantError('INVALID_TENANT', `Invalid tenant identifier "${tenantId}"`, 400);
+  }
+  const keySegments = rawKey.replace(/^\/+/, '').split('/').filter(Boolean);
+  if (keySegments.length === 0 || keySegments.some((seg) => seg === '.' || seg === '..')) {
+    throw new ValdevraTenantError('INVALID_TENANT', `Unsafe artifact key "${artifactKey}"`, 400);
+  }
+  const cleanKey = keySegments.join('/');
   if (cleanKey.startsWith(`tenants/${cleanTenant}/`)) return cleanKey;
   return `tenants/${cleanTenant}/${cleanKey}`;
 }

@@ -641,16 +641,45 @@ export function isSafeRedirectTarget(
   return trimmed.startsWith('/') || trimmed.startsWith('?') || trimmed.startsWith('#');
 }
 
+const UNSAFE_ROUTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeRouterPayload<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeRouterPayload(item, depth + 1)) as unknown as T;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_ROUTER_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeRouterPayload(v, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
+function setQueryEntry(out: ParsedSearchParams, key: string, val: string): void {
+  if (UNSAFE_ROUTER_KEYS.has(key)) return;
+  const hasExisting = Object.prototype.hasOwnProperty.call(out, key);
+  const existing = hasExisting ? out[key] : undefined;
+  const nextVal =
+    existing === undefined ? val : Array.isArray(existing) ? [...existing, val] : [existing, val];
+  Object.defineProperty(out, key, {
+    value: nextVal,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export function parseSearchParams(input: string | URLSearchParams): ParsedSearchParams {
   const out: ParsedSearchParams = {};
   if (!input) return out;
 
   if (typeof URLSearchParams !== 'undefined' && input instanceof URLSearchParams) {
     for (const [key, val] of input.entries()) {
-      const existing = out[key];
-      if (existing === undefined) out[key] = val;
-      else if (Array.isArray(existing)) existing.push(val);
-      else out[key] = [existing, val];
+      setQueryEntry(out, key, val);
     }
     return out;
   }
@@ -674,10 +703,7 @@ export function parseSearchParams(input: string | URLSearchParams): ParsedSearch
     } catch {
       val = rawVal;
     }
-    const existing = out[key];
-    if (existing === undefined) out[key] = val;
-    else if (Array.isArray(existing)) existing.push(val);
-    else out[key] = [existing, val];
+    setQueryEntry(out, key, val);
   }
   return out;
 }
@@ -685,7 +711,13 @@ export function parseSearchParams(input: string | URLSearchParams): ParsedSearch
 export function flattenSearchParams(parsed: ParsedSearchParams): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, val] of Object.entries(parsed)) {
-    out[key] = Array.isArray(val) ? String(val[val.length - 1] ?? '') : val;
+    if (UNSAFE_ROUTER_KEYS.has(key)) continue;
+    Object.defineProperty(out, key, {
+      value: Array.isArray(val) ? String(val[val.length - 1] ?? '') : val,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -862,14 +894,31 @@ function matchCompiledSegments(
           return null;
         }
       }
-      return { ...params, [seg.value]: decodedTail.join('/') };
+      if (UNSAFE_ROUTER_KEYS.has(seg.value)) return { ...params };
+      const next = { ...params };
+      Object.defineProperty(next, seg.value, {
+        value: decodedTail.join('/'),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      return next;
     }
 
     if (seg.type === 'optional_param') {
       if (partIdx < inputParts.length) {
         try {
           const decoded = decodeURIComponent(inputParts[partIdx]);
-          const consumed = step(segIdx + 1, partIdx + 1, { ...params, [seg.value]: decoded });
+          const next = { ...params };
+          if (!UNSAFE_ROUTER_KEYS.has(seg.value)) {
+            Object.defineProperty(next, seg.value, {
+              value: decoded,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+          const consumed = step(segIdx + 1, partIdx + 1, next);
           if (consumed) return consumed;
         } catch {
           return null;
@@ -885,7 +934,16 @@ function matchCompiledSegments(
     if (seg.type === 'param') {
       try {
         const decoded = decodeURIComponent(inputParts[partIdx]);
-        return step(segIdx + 1, partIdx + 1, { ...params, [seg.value]: decoded });
+        const next = { ...params };
+        if (!UNSAFE_ROUTER_KEYS.has(seg.value)) {
+          Object.defineProperty(next, seg.value, {
+            value: decoded,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return step(segIdx + 1, partIdx + 1, next);
       } catch {
         return null;
       }
@@ -3593,11 +3651,22 @@ async function parseActionRequestPayload(
     const fd = await request.formData();
     const out: Record<string, unknown> = {};
     for (const [key, val] of fd.entries()) {
-      if (key in out) {
+      if (UNSAFE_ROUTER_KEYS.has(key)) continue;
+      if (Object.prototype.hasOwnProperty.call(out, key)) {
         const prev = out[key];
-        out[key] = Array.isArray(prev) ? [...prev, val] : [prev, val];
+        Object.defineProperty(out, key, {
+          value: Array.isArray(prev) ? [...prev, val] : [prev, val],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       } else {
-        out[key] = val;
+        Object.defineProperty(out, key, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
     return { ok: true, payload: out };
@@ -3617,7 +3686,7 @@ async function parseActionRequestPayload(
   }
   if (contentType.includes('application/json') || contentType === '') {
     try {
-      return { ok: true, payload: JSON.parse(text) };
+      return { ok: true, payload: sanitizeRouterPayload(JSON.parse(text)) };
     } catch {
       return { ok: false, status: 400, error: 'Invalid JSON request payload' };
     }

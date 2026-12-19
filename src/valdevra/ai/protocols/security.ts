@@ -161,22 +161,75 @@ export function sanitizeJsonValue<T = unknown>(value: T, depth = 0): T {
   return clean as T;
 }
 
+export class ProtocolBodyLimitError extends ValdevraAiError {
+  readonly maxBytes: number;
+
+  constructor(message: string, maxBytes: number) {
+    super('TOOL_EXECUTION_ERROR', message);
+    this.name = 'ProtocolBodyLimitError';
+    this.maxBytes = maxBytes;
+  }
+}
+
 export async function readBoundedText(
-  response: Response,
-  maxBytes = 2_097_152
+  source: Pick<Response, 'headers' | 'body' | 'text'>,
+  maxBytes = 2_097_152,
+  label = 'Protocol response'
 ): Promise<string> {
-  const contentLength = Number(response.headers.get('content-length'));
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+    throw new ValdevraAiError('INVALID_CONFIG', `${label} maxBytes must be a positive finite number`);
+  }
+  const contentLength = Number(source.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    throw new ValdevraAiError(
-      'TOOL_EXECUTION_ERROR',
-      `Protocol response size ${contentLength} exceeds maxResponseBytes (${maxBytes})`
+    try {
+      await source.body?.cancel();
+    } catch {
+      // Best-effort cancellation
+    }
+    throw new ProtocolBodyLimitError(
+      `${label} size ${contentLength} exceeds maxBytes (${maxBytes})`,
+      maxBytes
     );
   }
-  const text = await response.text();
+  if (source.body && typeof source.body.getReader === 'function') {
+    const reader = source.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Best-effort cancellation
+          }
+          throw new ProtocolBodyLimitError(
+            `${label} body exceeds maxBytes (${maxBytes})`,
+            maxBytes
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  const text = await source.text();
   if (new TextEncoder().encode(text).length > maxBytes) {
-    throw new ValdevraAiError(
-      'TOOL_EXECUTION_ERROR',
-      `Protocol response body exceeds maxResponseBytes (${maxBytes})`
+    throw new ProtocolBodyLimitError(
+      `${label} body exceeds maxBytes (${maxBytes})`,
+      maxBytes
     );
   }
   return text;
