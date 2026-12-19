@@ -8,6 +8,18 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function readIntArg(prefix, fallback, min, max) {
+  const raw = process.argv.find((arg) => arg.startsWith(prefix));
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw.slice(prefix.length), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+const durationMs = readIntArg('--duration-ms=', 10_000, 1_000, 120_000);
+const concurrency = readIntArg('--concurrency=', 8, 1, 64);
+
 await Promise.all([
   fs.access(path.join(rootDir, '.server.mjs')),
   fs.access(path.join(rootDir, 'dist', 'index.html')),
@@ -81,6 +93,7 @@ try {
   const rootUrl = `http://127.0.0.1:${port}/`;
   const healthUrl = `http://127.0.0.1:${port}/api/valdevra/health`;
   const runtimeUrl = `http://127.0.0.1:${port}/api/valdevra/runtime`;
+  const readyUrl = `http://127.0.0.1:${port}/readyz`;
   let htmlResponse;
   let lastError;
   const startupDeadline = Date.now() + 30_000;
@@ -121,8 +134,6 @@ try {
   }
 
   const rssBeforeMb = await readProcessRssMb(child.pid);
-  const durationMs = 10_000;
-  const concurrency = 8;
   const htmlLatencies = [];
   const assetLatencies = [];
   const apiLatencies = [];
@@ -152,6 +163,9 @@ try {
             apiLatencies.push(result.latencyMs);
           } else if (slot === 2) {
             result = await request(runtimeUrl, 'application/json');
+            apiLatencies.push(result.latencyMs);
+          } else if (slot === 3) {
+            result = await request(readyUrl, 'application/json');
             apiLatencies.push(result.latencyMs);
           } else {
             result = await request(assetUrl);
@@ -191,6 +205,14 @@ try {
       `Server RSS memory: ${rssBeforeMb.toFixed(2)} MiB -> ${rssAfterMb.toFixed(2)} MiB (delta ${(rssAfterMb - rssBeforeMb).toFixed(2)} MiB)`
     );
   }
+  const metricsRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/metrics`, {
+    signal: AbortSignal.timeout(3_000),
+  });
+  const metricsText = await metricsRes.text();
+  if (metricsRes.status !== 200 || !metricsText.includes('http_requests')) {
+    throw new Error(`Expected valid Prometheus metrics after load sample (status ${metricsRes.status}).`);
+  }
+
   console.log(`Failed requests: ${failedRequests}`);
   for (const failure of failures) console.error(failure);
   if (failedRequests > 0) process.exitCode = 1;

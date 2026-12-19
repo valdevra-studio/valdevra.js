@@ -21,7 +21,7 @@ npm install -D @valdevra/cli @valdevra/core @valdevra/server
 - `valdevra generate <kind> <name>` — Scaffold `resource`, `route`, `module`, `component`, `view`, `form`, `i18n`, `api`, `schema`, `middleware`, `plugin`, `agent`, `tool`, `workflow`, `eval`, `mcp-server`, `graphql`, or `rsc` modules + tests
 - `valdevra dev [dir] [--port <n>] [--dry-run]` — Run local development watch server (`tsx` / Node `--watch` / Vite)
 - `valdevra start [dir] [--port <n>] [--dry-run]` — Start compiled production server (`NODE_ENV=production`)
-- `valdevra preview [dir] [--port 4173] [--host 127.0.0.1] [--dir <out>] [--dry-run] [--smoke] [--json]` — Serve compiled `.valdevra/dist` / `dist` artifacts with weak ETags (`304`), traversal protection, and `nosniff` headers
+- `valdevra preview [dir] [--port 4173] [--host 127.0.0.1] [--dir <out>] [--dry-run] [--smoke] [--json]` — Serve compiled `.valdevra/dist` / `dist` artifacts over `GET`/`HEAD` (`405` otherwise) with weak ETags (`304`), percent-decoded traversal protection, `nosniff` headers, and clean keep-alive shutdown
 - `valdevra build [dir] [--target client|server|edge] [--compile-only] [--json]` — Run standalone Valdevra compiler (`<vwf-template>`, DCE, VLQ maps, CSS scoping & asset manifest) plus Vite/tsc
 - `valdevra format [dir|files...] [--check] [--write] [--json]` (alias `valdevra fmt`) — Check or normalize line endings, trailing whitespace, EOF newlines, and JSON formatting across project source files
 - `valdevra lint [dir] [--typecheck] [--json]` — Inspect source directives, `node:*` boundaries, circular relative imports, unsafe sinks, `workspace:*` protocol leaks, and `.env` ignore hygiene

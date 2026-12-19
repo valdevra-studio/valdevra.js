@@ -876,13 +876,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
   let htmlLangVal = '';
   let htmlDirVal = '';
   let hasMainLandmark = false;
+  let mainLandmarkCount = 0;
+  const navLandmarks: Array<{ tag: string; line: number; hasName: boolean }> = [];
   const headingLevels: Array<{ level: number; line: number }> = [];
   let checkedElements = 0;
 
   const VOID_HTML_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
   ]);
-  const openTagStack: Array<{ tag: string; ariaHidden: boolean }> = [];
+  const openTagStack: Array<{ tag: string; ariaHidden: boolean; interactiveContainer: boolean }> = [];
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
@@ -899,9 +901,16 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
 
     const insideAriaHidden =
       el.attrs['aria-hidden'] === 'true' || openTagStack.some((node) => node.ariaHidden);
+    const insideInteractiveContainer = openTagStack.some((node) => node.interactiveContainer);
+    const isInteractiveContainer =
+      el.tag === 'button' || (el.tag === 'a' && typeof el.attrs.href === 'string');
 
     if (!el.selfClosing && !VOID_HTML_TAGS.has(el.tag)) {
-      openTagStack.push({ tag: el.tag, ariaHidden: el.attrs['aria-hidden'] === 'true' });
+      openTagStack.push({
+        tag: el.tag,
+        ariaHidden: el.attrs['aria-hidden'] === 'true',
+        interactiveContainer: isInteractiveContainer,
+      });
     }
 
     if (typeof el.attrs.id === 'string' && el.attrs.id.trim()) {
@@ -967,8 +976,43 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
+    if (
+      el.tag === 'meta' &&
+      typeof el.attrs['http-equiv'] === 'string' &&
+      el.attrs['http-equiv'].trim().toLowerCase() === 'refresh'
+    ) {
+      issues.push({
+        level: 'error',
+        code: 'A11Y_META_REFRESH',
+        wcag: '2.2.1',
+        tag: 'meta',
+        line: el.line,
+        message: 'Document uses <meta http-equiv="refresh"> auto-refresh or redirect.',
+        remediation: 'Remove automatic meta refresh or use server-side HTTP redirects with user control.',
+      });
+    }
+
     if (el.tag === 'main' || el.attrs.role === 'main') {
       hasMainLandmark = true;
+      if (
+        el.attrs['aria-hidden'] !== 'true' &&
+        !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden')
+      ) {
+        mainLandmarkCount += 1;
+      }
+    }
+
+    if (
+      (el.tag === 'nav' || el.attrs.role === 'navigation') &&
+      el.attrs['aria-hidden'] !== 'true' &&
+      el.attrs.role !== 'presentation' &&
+      el.attrs.role !== 'none'
+    ) {
+      const hasNavName =
+        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      navLandmarks.push({ tag: el.tag, line: el.line, hasName: hasNavName });
     }
 
     if (el.tag === 'label' && typeof el.attrs.for === 'string' && el.attrs.for.trim()) {
@@ -1005,6 +1049,24 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         line: el.line,
         message: `Focusable <${el.tag}> is exposed inside aria-hidden="true".`,
         remediation: 'Remove aria-hidden="true" from focusable controls/ancestors or add tabindex="-1".',
+      });
+    }
+
+    if (
+      insideInteractiveContainer &&
+      (isInteractiveContainer ||
+        ((el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea') &&
+          (typeof el.attrs.type !== 'string' || el.attrs.type.toLowerCase() !== 'hidden'))) &&
+      el.attrs['aria-hidden'] !== 'true'
+    ) {
+      issues.push({
+        level: 'error',
+        code: 'A11Y_NESTED_INTERACTIVE',
+        wcag: '4.1.2',
+        tag: el.tag,
+        line: el.line,
+        message: `Interactive <${el.tag}> is nested inside another interactive control (<button> or <a href>).`,
+        remediation: 'Keep interactive buttons, links, and inputs as siblings rather than nesting them.',
       });
     }
 
@@ -1158,8 +1220,124 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
+    if (
+      el.tag === 'iframe' &&
+      el.attrs['aria-hidden'] !== 'true' &&
+      el.attrs.role !== 'presentation' &&
+      el.attrs.role !== 'none' &&
+      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden')
+    ) {
+      const hasFrameTitle =
+        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0) ||
+        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0);
+      if (!hasFrameTitle) {
+        issues.push({
+          level: 'error',
+          code: 'A11Y_IFRAME_TITLE',
+          wcag: '2.4.1',
+          tag: 'iframe',
+          line: el.line,
+          message: '<iframe> element is missing an accessible title or aria-label.',
+          remediation: 'Add a descriptive title="..." attribute or aria-label="..." to the <iframe>.',
+        });
+      }
+    }
+
+    if (el.tag === 'marquee' || el.tag === 'blink') {
+      issues.push({
+        level: 'error',
+        code: 'A11Y_MARQUEE_BLINK',
+        wcag: '2.2.2',
+        tag: el.tag,
+        line: el.line,
+        message: `Deprecated <${el.tag}> element causes continuous motion/blinking without pause control.`,
+        remediation: `Remove <${el.tag}> and use static typography or prefers-reduced-motion-respecting transitions.`,
+      });
+    }
+
+    if (
+      el.attrs.role === 'img' &&
+      el.tag !== 'img' &&
+      el.attrs['aria-hidden'] !== 'true'
+    ) {
+      const hasRoleImgName =
+        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      if (!hasRoleImgName) {
+        issues.push({
+          level: 'error',
+          code: 'A11Y_ROLE_IMG_ALT',
+          wcag: '1.1.1',
+          tag: el.tag,
+          line: el.line,
+          message: `<${el.tag} role="img"> has no accessible alternative text.`,
+          remediation: 'Add aria-label="..." / aria-labelledby="..." or aria-hidden="true" if decorative.',
+        });
+      }
+    }
+
+    if (
+      el.attrs.role === 'tabpanel' &&
+      el.attrs['aria-hidden'] !== 'true'
+    ) {
+      const hasTabpanelName =
+        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      if (!hasTabpanelName) {
+        issues.push({
+          level: 'warning',
+          code: 'A11Y_TABPANEL_LABEL',
+          wcag: '4.1.2',
+          tag: el.tag,
+          line: el.line,
+          message: 'Element with role="tabpanel" is missing aria-labelledby or aria-label.',
+          remediation: 'Associate each tabpanel with its controlling tab via aria-labelledby="..." or aria-label="...".',
+        });
+      }
+    }
+
     if (/^h[1-6]$/.test(el.tag)) {
       headingLevels.push({ level: Number(el.tag[1]), line: el.line });
+      if (
+        el.attrs['aria-hidden'] !== 'true' &&
+        el.attrs.role !== 'presentation' &&
+        el.attrs.role !== 'none'
+      ) {
+        const hasHeadingAria =
+          (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+          (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+          (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+        let headingInner = '';
+        if (!el.selfClosing) {
+          let depth = 1;
+          for (let j = i + 1; j < elements.length; j++) {
+            if (elements[j].tag === el.tag) {
+              if (elements[j].closing) depth -= 1;
+              else if (!elements[j].selfClosing) depth += 1;
+              if (depth === 0) {
+                headingInner = html.slice(el.innerStart, elements[j].tagEnd);
+                break;
+              }
+            }
+          }
+        }
+        const headingText = stripTags(headingInner);
+        const headingImgAlt = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(headingInner);
+        if (!hasHeadingAria && !headingText && !headingImgAlt?.[1]) {
+          issues.push({
+            level: 'warning',
+            code: 'A11Y_EMPTY_HEADING',
+            wcag: '1.3.1',
+            tag: el.tag,
+            line: el.line,
+            message: `<${el.tag}> heading element has no visible or accessible text content.`,
+            remediation: 'Provide descriptive heading text inside <h1-h6> or remove empty heading elements.',
+          });
+        }
+      }
     }
 
     // Check accessible name for <button> and <a href> using depth-balanced closing tag scan
@@ -1310,6 +1488,31 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       message: 'Document has no <main> landmark region.',
       remediation: 'Wrap primary page content in a single <main> landmark element.',
     });
+  } else if (mainLandmarkCount > 1) {
+    issues.push({
+      level: 'warning',
+      code: 'A11Y_DUPLICATE_MAIN',
+      wcag: '1.3.1',
+      tag: 'main',
+      message: `Document defines ${mainLandmarkCount} visible <main> landmarks; expected at most one.`,
+      remediation: 'Keep a single visible <main> landmark per rendered page.',
+    });
+  }
+
+  if (navLandmarks.length > 1) {
+    for (const nav of navLandmarks) {
+      if (!nav.hasName) {
+        issues.push({
+          level: 'warning',
+          code: 'A11Y_NAV_LABEL',
+          wcag: '1.3.1',
+          tag: nav.tag,
+          line: nav.line,
+          message: 'Multiple navigation landmarks exist without a distinguishing aria-label or aria-labelledby.',
+          remediation: 'Add a unique aria-label="..." to distinguish each <nav> landmark.',
+        });
+      }
+    }
   }
 
   const errorCount = issues.filter((i) => i.level === 'error').length;

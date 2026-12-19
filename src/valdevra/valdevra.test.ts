@@ -2658,6 +2658,33 @@ test('Phase 44 End-to-End: Integrated expect().toBeAccessible() matchers, WCAG d
   const badDialog = '<main><h1>Confirm</h1><div role="dialog"><button type="button">Cancel</button></div></main>';
   expect(badDialog).not.toBeAccessible();
 
+  const badFrame = '<main><h1>Preview</h1><iframe src="/preview"></iframe></main>';
+  expect(badFrame).not.toBeAccessible();
+  const goodFrame = '<main><h1>Preview</h1><iframe src="/preview" title="Live preview"></iframe></main>';
+  expect(goodFrame).toBeAccessible();
+
+  const metaRefresh = '<main><h1>Moved</h1><meta http-equiv="refresh" content="0;url=/new"></main>';
+  expect(metaRefresh).not.toBeAccessible();
+
+  expect('<main><nav><a href="/home">Home</a></nav><h1>Single Nav</h1></main>').toBeAccessible();
+  const multiNavUnnamed = '<main><nav><a href="/a">A</a></nav><nav><a href="/b">B</a></nav></main>';
+  expect(multiNavUnnamed).not.toBeAccessible();
+  expect(multiNavUnnamed).toBeAccessible({ ignoreCodes: ['A11Y_NAV_LABEL'] });
+  expect(
+    '<main><nav aria-label="Primary"><a href="/a">A</a></nav><nav aria-label="Footer"><a href="/b">B</a></nav></main>'
+  ).toBeAccessible();
+
+  expect('<main><h1>First</h1></main><main><h2>Second</h2></main>').not.toBeAccessible();
+  expect('<main><h1></h1></main>').not.toBeAccessible();
+  expect('<main><h1 aria-label="Overview"></h1></main>').toBeAccessible();
+  expect('<main><h1>Actions</h1><button type="button"><a href="/go">Nested</a></button></main>').not.toBeAccessible();
+  expect('<main><h1>Actions</h1><button type="button" aria-label="Close"><svg aria-hidden="true"></svg></button></main>').toBeAccessible();
+  expect('<main><h1>Status</h1><marquee>Notice</marquee></main>').not.toBeAccessible();
+  expect('<main><h1>Status</h1><div role="img"></div></main>').not.toBeAccessible();
+  expect('<main><h1>Status</h1><div role="img" aria-label="Latency chart"></div></main>').toBeAccessible();
+  expect('<main><h1 id="t1">Tab</h1><div role="tabpanel">Body</div></main>').not.toBeAccessible();
+  expect('<main><h1 id="t1">Tab</h1><div role="tabpanel" aria-labelledby="t1">Body</div></main>').toBeAccessible();
+
   let hookRan = false;
   const fakeHttpServer = {
     close: (cb?: () => void) => cb?.(),
@@ -2676,4 +2703,13 @@ test('Phase 44 End-to-End: Integrated expect().toBeAccessible() matchers, WCAG d
   assert.equal(shutdownHandle.isShuttingDown(), true);
   assert.equal(hookRan, true);
   shutdownHandle.detach();
+
+  const { captureBenchmarkSnapshot } = await import('./benchmarks.ts');
+  const snapshot = await captureBenchmarkSnapshot();
+  assert.equal(snapshot.benchmarks.length, 10);
+  assert.equal(Number.isNaN(Date.parse(snapshot.measuredAt)), false);
+  for (const row of snapshot.benchmarks) {
+    assert.equal(row.opsPerSec > 0, true);
+    assert.equal(row.avgLatencyUs >= 0, true);
+  }
 });

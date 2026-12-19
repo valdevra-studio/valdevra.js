@@ -64,13 +64,13 @@ Import the root `@valdevra/core` convenience barrel, or choose a focused subpath
 | `@valdevra/core/styles` | CSS scoping/modules, critical CSS, asset manifests |
 | `@valdevra/core/governance` | HMAC audit log, secret redaction, rate-limited capabilities |
 | `@valdevra/core/validator` | `v.*` schemas, async validation, combinators, Standard Schema v1 |
-| `@valdevra/core/seo` | SEO metadata, JSON-LD, sitemap/robots, accessibility audit |
+| `@valdevra/core/seo` | SEO metadata, JSON-LD, sitemap/robots, WCAG HTML audits (`A11Y_*`, landmarks, nested controls & headings) & `createFocusTrap` |
 | `@valdevra/core/security` | CSP, SSRF and path guards, upload validation, HTML sanitization |
 | `@valdevra/core/view` | Component/rendering engine, hydration, islands, streaming SSR |
 | `@valdevra/core/compiler` | `<vwf-template>` transforms, dual-target builds, source maps, DCE, and client action references |
 | `@valdevra/core/config` | Typed config, `.env` parsing, environment hierarchy |
 | `@valdevra/core/form` | Reactive forms, `FormData`, arrays, DOM binding |
-| `@valdevra/core/testing` | Assertions, spies, fake clocks, snapshots, View test harness |
+| `@valdevra/core/testing` | Assertions (`expect().toBeAccessible()`), spies, fake clocks, snapshots, View test harness |
 | `@valdevra/core/data` | Data loaders, deferred streams, SafeWire, server actions |
 | `@valdevra/core/router` | Typed routing, browser history, request and remote clients |
 | `@valdevra/core/runtime` | Application lifecycle, plugins, health checks, config, logging |

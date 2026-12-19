@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 await Promise.all([
@@ -245,6 +246,18 @@ try {
     }
   }
 
+  const missingAssetRes = await fetch(`http://127.0.0.1:${port}/assets/__missing_valdevra_chunk__.js`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (
+    missingAssetRes.status !== 404 ||
+    missingAssetRes.headers.get('content-type')?.includes('text/html')
+  ) {
+    throw new Error(
+      `Missing /assets/* file did not fail closed with 404 (status ${missingAssetRes.status}, content-type ${missingAssetRes.headers.get('content-type')}).`
+    );
+  }
+
   const missingApiRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/__nonexistent__`, {
     signal: AbortSignal.timeout(2_000),
   });
@@ -252,8 +265,202 @@ try {
     throw new Error(`Unknown /api/* route did not fail closed with 404 JSON (status ${missingApiRes.status}).`);
   }
 
+  const metricsTextRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/metrics`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const metricsText = await metricsTextRes.text();
+  if (
+    metricsTextRes.status !== 200 ||
+    !metricsTextRes.headers.get('content-type')?.includes('text/plain') ||
+    !metricsText.includes('http_requests')
+  ) {
+    throw new Error(`Unexpected Prometheus /api/valdevra/metrics output (${metricsTextRes.status}).`);
+  }
+
+  const metricsJsonRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/metrics?format=json`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const metricsJson = await metricsJsonRes.json();
+  if (metricsJsonRes.status !== 200 || typeof metricsJson?.counters?.['http.requests'] !== 'number') {
+    throw new Error(`Unexpected JSON /api/valdevra/metrics output (${metricsJsonRes.status}).`);
+  }
+
+  const auditRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/audit`, {
+    signal: AbortSignal.timeout(5_000),
+  });
+  if (auditRes.status !== 200) {
+    throw new Error(`Unexpected /api/valdevra/audit status (${auditRes.status}).`);
+  }
+  const auditJson = await auditRes.json();
+  if (auditJson?.failed !== 0 || (auditJson?.passed ?? 0) < 15) {
+    throw new Error(`Production /api/valdevra/audit reported failures: ${JSON.stringify(auditJson)}`);
+  }
+
+  const benchRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/benchmarks`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (benchRes.status !== 200) {
+    throw new Error(`Unexpected /api/valdevra/benchmarks status (${benchRes.status}).`);
+  }
+  const benchJson = await benchRes.json();
+  if (!Array.isArray(benchJson?.benchmarks) || benchJson.benchmarks.length < 10) {
+    throw new Error(`Production /api/valdevra/benchmarks missing suite results: ${JSON.stringify(benchJson)}`);
+  }
+
+  const sdkRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/sdk.ts`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const sdkText = await sdkRes.text();
+  if (sdkRes.status !== 200 || !sdkText.includes('ValdevraClientError')) {
+    throw new Error(`Unexpected /api/valdevra/sdk.ts status (${sdkRes.status}) or generated client code.`);
+  }
+
+  const ssrRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/ssr`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: '/projects/:id', paramId: '<script>alert(1)</script>' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const ssrJson = await ssrRes.json();
+  if (
+    ssrRes.status !== 200 ||
+    typeof ssrJson?.html !== 'string' ||
+    !ssrJson.html.includes('&lt;script&gt;alert(1)&lt;/script&gt;') ||
+    ssrJson.html.includes('<script>alert(1)</script>')
+  ) {
+    throw new Error(`Production POST /api/valdevra/ssr failed escaping check: ${JSON.stringify(ssrJson)}`);
+  }
+
+  const invalidSsrRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/ssr`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path: '' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (invalidSsrRes.status !== 400) {
+    throw new Error(`Invalid POST /api/valdevra/ssr did not reject with 400 (got ${invalidSsrRes.status}).`);
+  }
+
+  const badProjectRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/projects`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'x', target: 'edge' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (badProjectRes.status !== 400) {
+    throw new Error(`Invalid POST /api/valdevra/projects did not reject with 400 (got ${badProjectRes.status}).`);
+  }
+
+  const createdProjectName = `smoke-prod-${Date.now().toString(36)}`;
+  const createProjRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/projects`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: createdProjectName, target: 'edge', region: 'eu-west' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const createProjJson = await createProjRes.json();
+  if (createProjRes.status < 200 || createProjRes.status >= 300 || createProjJson?.name !== createdProjectName) {
+    throw new Error(`Valid POST /api/valdevra/projects failed (${createProjRes.status}).`);
+  }
+
+  const listProjRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/projects`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const listProjJson = await listProjRes.json();
+  if (!Array.isArray(listProjJson?.projects) || !listProjJson.projects.some((p) => p.name === createdProjectName)) {
+    throw new Error('Created production project did not persist in GET /api/valdevra/projects.');
+  }
+
+  const sseAc = new AbortController();
+  const sseRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/channels/prod-smoke/events`, {
+    headers: { accept: 'text/event-stream' },
+    signal: sseAc.signal,
+  });
+  if (sseRes.status !== 200 || !sseRes.headers.get('content-type')?.includes('text/event-stream') || !sseRes.body) {
+    throw new Error(`Unexpected SSE channel subscription response (${sseRes.status}).`);
+  }
+  const sseReader = sseRes.body.getReader();
+  const sseDecoder = new TextDecoder();
+
+  const publishedEventId = `evt_${Date.now().toString(36)}`;
+  const waitForSseEvent = (async () => {
+    let buffer = '';
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline) {
+      const { value, done } = await sseReader.read();
+      if (done) break;
+      buffer += sseDecoder.decode(value, { stream: true });
+      if (buffer.includes(publishedEventId) && buffer.includes('smoke:ping')) {
+        return;
+      }
+    }
+    throw new Error('SSE bridge did not receive published WebSocket channel event before timeout.');
+  })();
+
+  await new Promise((resolve, reject) => {
+    const clientId = `smoke_ws_${Date.now().toString(36)}`;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/channels`);
+    const timer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors on timeout
+      }
+      reject(new Error('Production /ws/channels pub-sub round-trip timed out.'));
+    }, 4_000);
+
+    ws.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    ws.on('open', () => {
+      ws.send(
+        JSON.stringify({
+          type: 'channel:join',
+          room: 'prod-smoke',
+          clientId,
+          displayName: 'smoke-probe',
+        })
+      );
+    });
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (msg?.type === 'channel:state') {
+          ws.send(
+            JSON.stringify({
+              type: 'channel:publish',
+              id: publishedEventId,
+              room: 'prod-smoke',
+              event: 'smoke:ping',
+              payload: { ok: true },
+              clientId,
+              displayName: 'smoke-probe',
+            })
+          );
+          return;
+        }
+        if (msg?.type === 'channel:event' && msg?.record?.id === publishedEventId && msg?.record?.senderId === clientId) {
+          clearTimeout(timer);
+          ws.close();
+          resolve();
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        ws.close();
+        reject(err);
+      }
+    });
+  });
+
+  await waitForSseEvent;
+  sseAc.abort();
+  await sseReader.cancel().catch(() => undefined);
+
   console.log(
-    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache), security headers, robots.txt, sitemap.xml, og:image, health, runtime, OpenAPI 3.1, A2A agent card, and 404 API guard verified on 127.0.0.1:${port}.`
+    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks, SSR escaping, schema validation, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, and live WebSocket <-> SSE pub-sub verified on 127.0.0.1:${port}.`
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {

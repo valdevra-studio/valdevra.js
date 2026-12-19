@@ -60,7 +60,26 @@ Install React bindings only in applications that use React. The browser-safe ent
 
 Install AI packages individually. Provider adapters use Web `fetch`, but provider API keys must remain in trusted server-side code or a secret manager. See each package README for its exports and capabilities.
 
-## 5. Develop and verify
+## 5. Test accessibility and server probes
+
+Use `@valdevra/core/testing` and `@valdevra/core/view` to assert semantic accessibility rules (headings, landmarks, forms, dialogs, tables, iframes, and meta-refresh guards) in unit tests alongside your endpoints:
+
+```ts
+import { expect, renderTestView } from '@valdevra/core/testing';
+import { defineComponent, h } from '@valdevra/core/view';
+
+const StatusBanner = defineComponent((props: { heading: string }) =>
+  h('main', null, h('h1', null, props.heading), h('button', { type: 'button' }, 'Acknowledge'))
+);
+
+const rendered = renderTestView(StatusBanner, { heading: 'Release Ready' });
+expect(rendered).toBeAccessible();
+rendered.unmount();
+```
+
+In Node.js production mode (`npm run build && npm run start`), the server also exposes cache-disabled `/livez` and drain-aware `/readyz` probes (switching to HTTP `503` while `SIGTERM` drains sockets) and can be verified end-to-end with `npm run test:production-server`.
+
+## 6. Develop and verify
 
 For a CLI-generated project (verified end-to-end by `npm run docs:check`):
 

@@ -2836,16 +2836,30 @@ export async function runValdevraCli(
     }
 
     const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? '/', `http://${host}`);
-      let relPath = reqUrl.pathname.replace(/^\/+/, '');
-      if (!relPath) {
-        relPath = fs.existsSync(path.join(artifactDir, 'index.html'))
-          ? 'index.html'
-          : fs.existsSync(path.join(artifactDir, 'manifest.json'))
-          ? 'manifest.json'
-          : 'index.html';
+      const method = (req.method ?? 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') {
+        res.writeHead(405, {
+          allow: 'GET, HEAD',
+          'content-type': 'application/json; charset=utf-8',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(JSON.stringify({ error: 'Method Not Allowed', allow: ['GET', 'HEAD'] }));
+        return;
       }
+      const reqUrl = new URL(req.url ?? '/', `http://${host}`);
       try {
+        const decodedPath = decodeURIComponent(reqUrl.pathname);
+        if (decodedPath.includes('\0')) {
+          throw new Error('Null byte in path');
+        }
+        let relPath = decodedPath.replace(/^\/+/, '');
+        if (!relPath) {
+          relPath = fs.existsSync(path.join(artifactDir, 'index.html'))
+            ? 'index.html'
+            : fs.existsSync(path.join(artifactDir, 'manifest.json'))
+            ? 'manifest.json'
+            : 'index.html';
+        }
         const safe = resolveSafePath(artifactDir, relPath);
         let filePath = safe.resolvedPath;
         if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
@@ -2853,7 +2867,7 @@ export async function runValdevraCli(
         }
         if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
           res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
-          res.end(JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
+          res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
           return;
         }
         const body = fs.readFileSync(filePath);
@@ -2862,6 +2876,7 @@ export async function runValdevraCli(
         const ifNoneMatch = req.headers['if-none-match'];
         const headers: Record<string, string> = {
           'content-type': inferAssetMimeType(filePath),
+          'content-length': String(body.length),
           'cache-control': relPath === 'manifest.json' || relPath.endsWith('.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
           etag,
           'x-content-type-options': 'nosniff',
@@ -2873,10 +2888,10 @@ export async function runValdevraCli(
           return;
         }
         res.writeHead(200, headers);
-        res.end(body);
+        res.end(method === 'HEAD' ? undefined : body);
       } catch {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
-        res.end(JSON.stringify({ error: 'Invalid asset path' }));
+        res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid asset path' }));
       }
     });
 
@@ -2912,13 +2927,19 @@ export async function runValdevraCli(
         }
         return probeResp.ok ? 0 : 1;
       } finally {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeIdleConnections?.();
+        });
       }
     }
 
     log(`Valdevra Preview listening at ${baseUrl} (serving ${artifactDir})`);
     await new Promise<void>((resolve) => {
-      const shutdown = () => server.close(() => resolve());
+      const shutdown = () => {
+        server.close(() => resolve());
+        server.closeIdleConnections?.();
+      };
       process.once('SIGINT', shutdown);
       process.once('SIGTERM', shutdown);
     });

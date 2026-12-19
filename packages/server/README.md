@@ -30,7 +30,7 @@ export default {
 
 ## Key Capabilities
 
-- **Edge & Node HTTP**: `createFetchHandler` (`Request -> Response`), `createRouteRequestHandler`, `createRemoteRouteClient`, `mountEndpoints`, `createRouter`, `defineTypedRoute`, `generateRouteManifest`, composable `createPipeline`, fail-closed `authRequired`, `validateBody`/`validateQuery`, configurable `securityHeaders`, HMAC signed sessions, CSRF guard, ETag `304` cache
+- **Edge & Node HTTP**: `createFetchHandler` (`Request -> Response`), `createRouteRequestHandler`, `createRemoteRouteClient`, `mountEndpoints`, `createRouter`, `defineTypedRoute`, `generateRouteManifest`, composable `createPipeline`, fail-closed `authRequired`, `validateBody`/`validateQuery`, configurable `securityHeaders`, HMAC signed sessions, CSRF guard, ETag `304` cache, drain-aware `attachGracefulShutdown` (`isShuttingDown()`) for `/livez` & `/readyz` probes
 - **Data Loaders & Server Actions**: `defineDataLoader`, `deferData` / `encodeDeferredNdjsonStream`, SafeWire `serializeWireData` / `deserializeWireData`, `createDataLoaderHandler`, `defineAction`, `createActionCsrfManager`, `createActionRegistry`, `createActionHandler`, `createActionClient`, `toFormRouterAdapter`; RSC actions also support origin allowlisting and bounded request bodies
 - **Data & SQL Bridge**: `defineTable`, `createRepository` (`insertOn`/`executeOn` with `adaptSqlPool`), parameterized PostgreSQL/SQLite query compiler, atomic transactions, ordered migrations
 - **Auth & RBAC**: Web Crypto HS256 JWT (`createJwtManager`), SHA-256 hashed API keys, declarative `definePolicy`

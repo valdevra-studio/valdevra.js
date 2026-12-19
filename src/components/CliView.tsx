@@ -331,12 +331,14 @@ export function CliView() {
               id="cli-app-name"
               type="text"
               value={appName}
+              aria-invalid={Boolean(nameError)}
+              aria-describedby={nameError ? 'cli-app-name-error' : undefined}
               onChange={(e) => handleAppNameChange(e.target.value)}
               placeholder="my-valdevra-app"
               className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus-visible:outline-blue-400"
             />
             {nameError && (
-              <p role="alert" className="mt-1.5 text-xs text-red-600 dark:text-red-400">
+              <p id="cli-app-name-error" role="alert" className="mt-1.5 text-xs text-red-600 dark:text-red-400">
                 {nameError}
               </p>
             )}

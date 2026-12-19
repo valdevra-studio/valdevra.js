@@ -240,6 +240,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(cliHtml.includes('>Format<'));
   assert.ok(cliHtml.includes('>Upgrade<'));
   assert.ok(cliHtml.includes('>Docs<'));
+  assert.ok(cliHtml.includes('id="cli-app-name"'));
+  assert.ok(cliHtml.includes('aria-invalid="false"'));
   assert.ok(cliHtml.includes('>Analyze<'));
   assert.ok(cliHtml.includes('>Audit<'));
 
@@ -247,6 +249,7 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(benchHtml.includes('Live Runtime Benchmarks'));
   assert.ok(benchHtml.includes('Browser Thread'));
   assert.ok(benchHtml.includes('Node Server'));
+  assert.ok(benchHtml.includes('Export JSON'));
   assert.ok(benchHtml.includes('Run 10-Suite Benchmark'));
 
   const tenancyHtml = renderToStaticMarkup(<MultiTenancyCloudWorkbench />);
@@ -390,9 +393,50 @@ test('App shell provides a skip link to focusable main content and all Studio vi
   assert.match(layoutsHtml, /<table aria-label="Compiled file-based routes"/);
   assert.match(layoutsHtml, /<th scope="col"/);
 
+  const conditionalModules = [
+    'router',
+    'validator',
+    'store',
+    'middleware',
+    'ssr',
+    'realtime',
+    'di',
+    'openapi',
+    'quality',
+    'config',
+    'edge-sessions',
+    'jobs-cron',
+    'audit',
+  ] as const;
+  for (const modId of conditionalModules) {
+    const modMarkup = renderToStaticMarkup(<ModulesView initialModule={modId} />);
+    const modA11y = auditAccessibilityHtml(modMarkup);
+    assert.equal(modA11y.score, 100, `ModulesView(${modId}) failed audit: ${JSON.stringify(modA11y.issues)}`);
+    assert.equal(modA11y.issues.length, 0, `ModulesView(${modId}) reported accessibility issues`);
+    if (modId === 'quality') {
+      assert.match(modMarkup, /<table aria-label="Bundle tree-shaking report"/);
+      assert.match(modMarkup, /<th scope="col"/);
+    }
+  }
+
   const stylesI18nHtml = viewsToAudit.find(([n]) => n === 'StylesI18nSeoWorkbench')![1];
   assert.match(stylesI18nHtml, /<table aria-label="Content-hashed asset manifest"/);
   assert.match(stylesI18nHtml, /<th scope="col"/);
+
+  const darkStudioMarkup = renderToStaticMarkup(<StudioView isDark={true} onToggleTheme={() => {}} />);
+  assert.match(darkStudioMarkup, /aria-pressed="true"/);
+  assert.match(darkStudioMarkup, /aria-label="Switch to light theme"/);
+  assert.equal(auditAccessibilityHtml(darkStudioMarkup).score, 100);
+
+  const aiErrMarkup = renderToStaticMarkup(
+    <AiExecutionInspector
+      status="error"
+      error="Provider timeout"
+      events={[]}
+    />
+  );
+  assert.ok(aiErrMarkup.includes('Provider timeout'));
+  assert.equal(auditAccessibilityHtml(aiErrMarkup).score, 100);
 });
 
 test('@valdevra/react Phase 12: RSC Flight Wire decoder, ReadableStream consumer & <ValdevraRscOutlet />', async () => {

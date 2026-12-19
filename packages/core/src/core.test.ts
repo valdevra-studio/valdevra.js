@@ -5790,6 +5790,52 @@ test('@valdevra/core Phase 44: expect().toBeAccessible() matchers and dialog/tab
 
   const presentationTable = '<main><h1>Layout</h1><table role="presentation"><tr><th>Col</th></tr></table></main>';
   assert.ok(!auditAccessibilityHtml(presentationTable).issues.some((i) => i.code === 'A11Y_TABLE_NAME'));
+
+  const untitledIframe = '<main><h1>Embed</h1><iframe src="/widget"></iframe></main>';
+  assert.ok(auditAccessibilityHtml(untitledIframe).issues.some((i) => i.code === 'A11Y_IFRAME_TITLE'));
+  expect(untitledIframe).not.toBeAccessible();
+  expect('<main><h1>Embed</h1><iframe src="/widget" title="Metrics widget"></iframe></main>').toBeAccessible();
+  expect('<main><h1>Embed</h1><iframe src="/pixel" aria-hidden="true"></iframe></main>').toBeAccessible();
+
+  const metaRefresh = '<main><h1>Redirect</h1><meta http-equiv="refresh" content="5;url=/next"></main>';
+  assert.ok(auditAccessibilityHtml(metaRefresh).issues.some((i) => i.code === 'A11Y_META_REFRESH'));
+  expect(metaRefresh).not.toBeAccessible();
+
+  const unnamedMultiNav = '<main><nav><a href="/a">A</a></nav><nav><a href="/b">B</a></nav></main>';
+  assert.ok(auditAccessibilityHtml(unnamedMultiNav).issues.some((i) => i.code === 'A11Y_NAV_LABEL'));
+  expect(unnamedMultiNav).not.toBeAccessible();
+  expect('<main><nav><a href="/a">A</a></nav></main>').toBeAccessible();
+  expect(
+    '<main><nav aria-label="Main menu"><a href="/a">A</a></nav><nav aria-label="Breadcrumbs"><a href="/b">B</a></nav></main>'
+  ).toBeAccessible();
+
+  const dupMain = '<main><h1>One</h1></main><main><h2>Two</h2></main>';
+  assert.ok(auditAccessibilityHtml(dupMain).issues.some((i) => i.code === 'A11Y_DUPLICATE_MAIN'));
+  expect(dupMain).not.toBeAccessible();
+
+  const emptyHeading = '<main><h1> <span> </span> </h1></main>';
+  assert.ok(auditAccessibilityHtml(emptyHeading).issues.some((i) => i.code === 'A11Y_EMPTY_HEADING'));
+  expect(emptyHeading).not.toBeAccessible();
+  expect('<main><h1 aria-label="Dashboard"></h1></main>').toBeAccessible();
+
+  const nestedControl = '<main><h1>Menu</h1><a href="/dash"><button type="button">Open</button></a></main>';
+  assert.ok(auditAccessibilityHtml(nestedControl).issues.some((i) => i.code === 'A11Y_NESTED_INTERACTIVE'));
+  expect(nestedControl).not.toBeAccessible();
+  expect('<main><h1>Menu</h1><button type="button">Save</button><a href="/dash">Open</a></main>').toBeAccessible();
+
+  const marqueeHtml = '<main><h1>Feed</h1><marquee>Live</marquee></main>';
+  assert.ok(auditAccessibilityHtml(marqueeHtml).issues.some((i) => i.code === 'A11Y_MARQUEE_BLINK'));
+  expect(marqueeHtml).not.toBeAccessible();
+
+  const badRoleImg = '<main><h1>Chart</h1><div role="img"></div></main>';
+  assert.ok(auditAccessibilityHtml(badRoleImg).issues.some((i) => i.code === 'A11Y_ROLE_IMG_ALT'));
+  expect(badRoleImg).not.toBeAccessible();
+  expect('<main><h1>Chart</h1><div role="img" aria-label="CPU gauge"></div></main>').toBeAccessible();
+
+  const badTabpanel = '<main><h1 id="tab-a">View</h1><div role="tabpanel">Content</div></main>';
+  assert.ok(auditAccessibilityHtml(badTabpanel).issues.some((i) => i.code === 'A11Y_TABPANEL_LABEL'));
+  expect(badTabpanel).not.toBeAccessible();
+  expect('<main><h1 id="tab-a">View</h1><div role="tabpanel" aria-labelledby="tab-a">Content</div></main>').toBeAccessible();
 });
 
 

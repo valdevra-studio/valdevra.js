@@ -1393,12 +1393,12 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     <span className="tabular-nums">Total: {mwResult.totalDurationMs} ms</span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
+                    <table aria-label="Middleware execution trace" className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
-                          <th className="py-1.5 pr-3">Middleware</th>
-                          <th className="py-1.5 pr-3">Outcome</th>
-                          <th className="py-1.5 text-right">Duration</th>
+                          <th scope="col" className="py-1.5 pr-3">Middleware</th>
+                          <th scope="col" className="py-1.5 pr-3">Outcome</th>
+                          <th scope="col" className="py-1.5 text-right">Duration</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1441,6 +1441,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     key={btn.path}
                     type="button"
+                    aria-pressed={ssrPath === btn.path}
                     onClick={() => {
                       setSsrPath(btn.path);
                       void fetchSsrRender(btn.path, ssrParamId);
@@ -1525,17 +1526,17 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   </button>
                 </form>
                 {projStatus && (
-                  <p className="mt-2 text-xs font-medium text-blue-700 dark:text-blue-400">{projStatus}</p>
+                  <p role="status" aria-live="polite" className="mt-2 text-xs font-medium text-blue-700 dark:text-blue-400">{projStatus}</p>
                 )}
                 {serverProjects.length > 0 && (
                   <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
+                    <table aria-label="Registered server projects" className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                          <th className="px-3 py-2">ID</th>
-                          <th className="px-3 py-2">Name</th>
-                          <th className="px-3 py-2">Target</th>
-                          <th className="px-3 py-2">Region</th>
+                          <th scope="col" className="px-3 py-2">ID</th>
+                          <th scope="col" className="px-3 py-2">Name</th>
+                          <th scope="col" className="px-3 py-2">Target</th>
+                          <th scope="col" className="px-3 py-2">Region</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1576,6 +1577,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <button
                     key={roomName}
                     type="button"
+                    aria-pressed={wsRoom === roomName}
                     onClick={() => {
                       setWsRoom(roomName);
                       wsClientRef.current?.switchRoom(roomName);
@@ -1741,13 +1743,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   )}
 
                   <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
+                    <table aria-label="Dependency injection service graph" className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                          <th className="px-4 py-2.5">Service Token</th>
-                          <th className="px-4 py-2.5">Lifetime</th>
-                          <th className="px-4 py-2.5">Dependencies</th>
-                          <th className="px-4 py-2.5 text-right">Instantiations</th>
+                          <th scope="col" className="px-4 py-2.5">Service Token</th>
+                          <th scope="col" className="px-4 py-2.5">Lifetime</th>
+                          <th scope="col" className="px-4 py-2.5">Dependencies</th>
+                          <th scope="col" className="px-4 py-2.5 text-right">Instantiations</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1790,6 +1792,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                 <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                   <button
                     type="button"
+                    aria-pressed={openApiTab === 'spec'}
                     onClick={() => setOpenApiTab('spec')}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                       openApiTab === 'spec'
@@ -1801,6 +1804,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={openApiTab === 'sdk'}
                     onClick={() => setOpenApiTab('sdk')}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
                       openApiTab === 'sdk'
@@ -1920,14 +1924,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                 </div>
 
                 <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                  <table className="w-full text-left text-xs">
+                  <table aria-label="Bundle tree-shaking report" className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                        <th className="px-4 py-2">Module</th>
-                        <th className="px-4 py-2">Graph Status</th>
-                        <th className="px-4 py-2 text-right">Raw (B)</th>
-                        <th className="px-4 py-2 text-right">Minified (B)</th>
-                        <th className="px-4 py-2 text-right">Gzip Est. (B)</th>
+                        <th scope="col" className="px-4 py-2">Module</th>
+                        <th scope="col" className="px-4 py-2">Graph Status</th>
+                        <th scope="col" className="px-4 py-2 text-right">Raw (B)</th>
+                        <th scope="col" className="px-4 py-2 text-right">Minified (B)</th>
+                        <th scope="col" className="px-4 py-2 text-right">Gzip Est. (B)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2032,6 +2036,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     <button
                       key={p}
                       type="button"
+                      aria-pressed={edgePath === p}
                       onClick={() => {
                         setEdgePath(p);
                         void dispatchEdgeFetch(p);
@@ -2126,7 +2131,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   </pre>
                 )}
                 {sessionVerifyOut && (
-                  <p className="font-mono text-xs font-medium text-blue-700 dark:text-blue-400">
+                  <p role="status" aria-live="polite" className="font-mono text-xs font-medium text-blue-700 dark:text-blue-400">
                     {sessionVerifyOut}
                   </p>
                 )}
@@ -2181,14 +2186,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
 
                 {jobsSnapshot.length > 0 && (
                   <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
+                    <table aria-label="Background job queue runs" className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                          <th className="px-3 py-2 whitespace-nowrap">Job ID</th>
-                          <th className="px-3 py-2 whitespace-nowrap">Topic</th>
-                          <th className="px-3 py-2 whitespace-nowrap">Status</th>
-                          <th className="px-3 py-2 text-right whitespace-nowrap">Attempts</th>
-                          <th className="px-3 py-2">Detail / Error</th>
+                          <th scope="col" className="px-3 py-2 whitespace-nowrap">Job ID</th>
+                          <th scope="col" className="px-3 py-2 whitespace-nowrap">Topic</th>
+                          <th scope="col" className="px-3 py-2 whitespace-nowrap">Status</th>
+                          <th scope="col" className="px-3 py-2 text-right whitespace-nowrap">Attempts</th>
+                          <th scope="col" className="px-3 py-2">Detail / Error</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -2273,7 +2278,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                       Step Cron Tick
                     </button>
                   </div>
-                  <p className="font-mono text-xs text-blue-700 dark:text-blue-400">{cronLastTriggered}</p>
+                  <p role="status" aria-live="polite" className="font-mono text-xs text-blue-700 dark:text-blue-400">{cronLastTriggered}</p>
                   <ul className="divide-y divide-slate-200 text-xs font-mono dark:divide-slate-800">
                     {cronTasks.map((t) => (
                       <li key={t.name} className="flex items-center justify-between py-1.5">
@@ -2368,14 +2373,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
 
                   {/* High-Density Verification Matrix */}
                   <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left text-xs">
+                    <table aria-label="Full-stack verification audit matrix" className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-800 dark:bg-slate-950">
-                          <th className="px-4 py-2.5">Subsystem Check</th>
-                          <th className="px-4 py-2.5 whitespace-nowrap">Runtime</th>
-                          <th className="px-4 py-2.5 whitespace-nowrap">Result</th>
-                          <th className="px-4 py-2.5 text-right whitespace-nowrap">Time</th>
-                          <th className="px-4 py-2.5">Verification Evidence</th>
+                          <th scope="col" className="px-4 py-2.5">Subsystem Check</th>
+                          <th scope="col" className="px-4 py-2.5 whitespace-nowrap">Runtime</th>
+                          <th scope="col" className="px-4 py-2.5 whitespace-nowrap">Result</th>
+                          <th scope="col" className="px-4 py-2.5 text-right whitespace-nowrap">Time</th>
+                          <th scope="col" className="px-4 py-2.5">Verification Evidence</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">

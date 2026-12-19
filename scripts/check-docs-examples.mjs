@@ -153,6 +153,10 @@ export function runExecutableDocsExamples(
       expectedOutput: 'Review the release',
     },
     {
+      file: path.join('docs', 'GETTING_STARTED.md'),
+      match: /toBeAccessible/,
+    },
+    {
       file: 'README.md',
       match: /@valdevra\/core\/signals/,
     },

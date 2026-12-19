@@ -1029,6 +1029,7 @@ async function startServer() {
       return;
     }
     const ac = new AbortController();
+    req.on('close', () => ac.abort());
     res.on('close', () => ac.abort());
 
     const sub = await realtimeHub.createSseSubscription(roomName, {
@@ -1050,7 +1051,16 @@ async function startServer() {
     for (const [k, val] of Object.entries(sub.headers)) {
       res.setHeader(k, val);
     }
+    res.setHeader('connection', 'close');
+    res.flushHeaders?.();
     const reader = sub.stream.getReader();
+    ac.signal.addEventListener(
+      'abort',
+      () => {
+        void reader.cancel().catch(() => undefined);
+      },
+      { once: true }
+    );
     try {
       while (!ac.signal.aborted && !res.writableEnded && !res.destroyed) {
         const { value, done } = await reader.read();
@@ -2632,6 +2642,10 @@ async function startServer() {
         immutable: true,
       })
     );
+    app.all('/assets/*', (_req, res) => {
+      res.setHeader('cache-control', 'no-store');
+      res.status(404).type('text/plain').send('Asset not found');
+    });
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
