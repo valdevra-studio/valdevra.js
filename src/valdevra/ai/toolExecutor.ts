@@ -275,7 +275,10 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
 
   const allowedSet = options.allowedTools ? new Set(options.allowedTools) : null;
   const deniedSet = new Set(options.deniedTools ?? []);
-  const maxConcurrentTotal = Math.max(1, options.maxConcurrentTotal ?? 32);
+  const maxConcurrentTotal =
+    typeof options.maxConcurrentTotal === 'number' && Number.isFinite(options.maxConcurrentTotal)
+      ? Math.max(1, Math.floor(options.maxConcurrentTotal))
+      : 32;
   const perToolActive = new Map<string, number>();
   let totalActive = 0;
 
@@ -448,10 +451,14 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
         `Global tool executor concurrency limit (${maxConcurrentTotal}) exceeded`
       );
     }
-    if (tool.maxConcurrent !== undefined && activeForTool >= tool.maxConcurrent) {
+    const toolMaxConcurrent =
+      typeof tool.maxConcurrent === 'number' && Number.isFinite(tool.maxConcurrent)
+        ? Math.max(1, Math.floor(tool.maxConcurrent))
+        : undefined;
+    if (toolMaxConcurrent !== undefined && activeForTool >= toolMaxConcurrent) {
       throw new ValdevraAiError(
         'BUDGET_EXCEEDED',
-        `Tool "${tool.name}" concurrency limit (${tool.maxConcurrent}) exceeded`
+        `Tool "${tool.name}" concurrency limit (${toolMaxConcurrent}) exceeded`
       );
     }
 

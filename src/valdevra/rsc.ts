@@ -216,7 +216,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         const asyncChunkId = nextChunkId++;
         const task = promise
           .then(async (resolved) => {
-            const serialized = await serializeValue(resolved);
+            const serialized = await serializeValue(resolved, 0, new WeakSet<object>());
             emitFrame(asyncChunkId, 'J', serialized);
           })
           .catch((err) => {
@@ -230,14 +230,18 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         return `$@${asyncChunkId}`;
       };
 
+      const MAX_RSC_DEPTH = 64;
+
       const serializeProps = async (
-        props: Record<string, unknown>
+        props: Record<string, unknown>,
+        depth: number,
+        ancestors: WeakSet<object>
       ): Promise<Record<string, unknown>> => {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(props)) {
           if (k === 'key' || typeof v === 'function' || UNSAFE_RSC_KEYS.has(k)) continue;
           Object.defineProperty(out, k, {
-            value: await serializeValue(v),
+            value: await serializeValue(v, depth + 1, ancestors),
             writable: true,
             enumerable: true,
             configurable: true,
@@ -246,8 +250,15 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         return out;
       };
 
-      const serializeValue = async (value: unknown): Promise<unknown> => {
+      const serializeValue = async (
+        value: unknown,
+        depth = 0,
+        ancestors: WeakSet<object> = new WeakSet<object>()
+      ): Promise<unknown> => {
         if (value === null || value === undefined) return null;
+        if (depth > MAX_RSC_DEPTH) {
+          throw new Error(`RSC Flight serialization exceeded maximum nesting depth (${MAX_RSC_DEPTH})`);
+        }
         if (typeof value === 'string') {
           return value.startsWith('$') ? `$${value}` : value;
         }
@@ -257,52 +268,64 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         if (isPromiseLike(value)) {
           return enqueueAsyncChunk(value);
         }
-        if (Array.isArray(value)) {
-          return Promise.all(value.map((item) => serializeValue(item)));
-        }
-        if (isRscElement(value)) {
-          if (typeof value.type === 'function') {
-            try {
-              const maybePromise = value.type(value.props, ctx);
-              if (isPromiseLike(maybePromise)) {
-                return enqueueAsyncChunk(maybePromise);
-              }
-              return serializeValue(maybePromise);
-            } catch (err) {
-              const errId = nextChunkId++;
-              const rawMsg = err instanceof Error ? err.message : 'Server component failed';
-              emitFrame(errId, 'E', {
-                message: exposeErrors ? rawMsg : 'Server component render error',
-                digest: digestErrorMessage(rawMsg),
-              });
-              return `$@${errId}`;
-            }
-          }
-
-          let serializedType: string;
-          if (value.type === VALDEVRA_RSC_SUSPENSE) {
-            serializedType = ensureSuspenseSymbol();
-          } else if (isClientRef(value.type)) {
-            serializedType = ensureModuleRef(value.type);
-          } else {
-            serializedType = String(value.type);
-          }
-
-          const serializedProps = await serializeProps(value.props);
-          return ['$', serializedType, value.key ?? null, serializedProps];
-        }
         if (typeof value === 'object') {
-          const out: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-            if (UNSAFE_RSC_KEYS.has(k)) continue;
-            Object.defineProperty(out, k, {
-              value: await serializeValue(v),
-              writable: true,
-              enumerable: true,
-              configurable: true,
-            });
+          if (ancestors.has(value)) {
+            throw new Error('Cyclic object reference detected in RSC Flight payload');
           }
-          return out;
+          ancestors.add(value);
+          try {
+            if (Array.isArray(value)) {
+              const items: unknown[] = [];
+              for (const item of value) {
+                items.push(await serializeValue(item, depth + 1, ancestors));
+              }
+              return items;
+            }
+            if (isRscElement(value)) {
+              if (typeof value.type === 'function') {
+                try {
+                  const maybePromise = value.type(value.props, ctx);
+                  if (isPromiseLike(maybePromise)) {
+                    return enqueueAsyncChunk(maybePromise);
+                  }
+                  return await serializeValue(maybePromise, depth + 1, ancestors);
+                } catch (err) {
+                  const errId = nextChunkId++;
+                  const rawMsg = err instanceof Error ? err.message : 'Server component failed';
+                  emitFrame(errId, 'E', {
+                    message: exposeErrors ? rawMsg : 'Server component render error',
+                    digest: digestErrorMessage(rawMsg),
+                  });
+                  return `$@${errId}`;
+                }
+              }
+
+              let serializedType: string;
+              if (value.type === VALDEVRA_RSC_SUSPENSE) {
+                serializedType = ensureSuspenseSymbol();
+              } else if (isClientRef(value.type)) {
+                serializedType = ensureModuleRef(value.type);
+              } else {
+                serializedType = String(value.type);
+              }
+
+              const serializedProps = await serializeProps(value.props, depth, ancestors);
+              return ['$', serializedType, value.key ?? null, serializedProps];
+            }
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+              if (UNSAFE_RSC_KEYS.has(k)) continue;
+              Object.defineProperty(out, k, {
+                value: await serializeValue(v, depth + 1, ancestors),
+                writable: true,
+                enumerable: true,
+                configurable: true,
+              });
+            }
+            return out;
+          } finally {
+            ancestors.delete(value);
+          }
         }
         return null;
       };
@@ -312,7 +335,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
           typeof options.root === 'function' ? options.root() : options.root;
         const rootValue: unknown = isPromiseLike(rawRoot) ? await rawRoot : rawRoot;
         if (cancelled) return;
-        const serializedRoot = await serializeValue(rootValue);
+        const serializedRoot = await serializeValue(rootValue, 0, new WeakSet<object>());
         emitFrame(0, 'J', serializedRoot);
 
         // Drain all async/streaming chunks (including nested async chunks spawned inside them)

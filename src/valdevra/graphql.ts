@@ -91,12 +91,17 @@ export interface DataLoader<K, V> {
   getStats(): DataLoaderStats;
 }
 
+function normalizePositiveLimit(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
+}
+
 export function createDataLoader<K, V>(
   batchLoadFn: (keys: readonly K[]) => Promise<Array<V | Error>>,
   options: { cache?: boolean; maxBatchSize?: number } = {}
 ): DataLoader<K, V> {
   const enableCache = options.cache !== false;
-  const maxBatchSize = Math.max(1, options.maxBatchSize ?? 250);
+  const maxBatchSize = normalizePositiveLimit(options.maxBatchSize, 250);
   const cache = new Map<K, Promise<V>>();
   let queue: Array<{
     key: K;
@@ -613,10 +618,20 @@ function sanitizeGraphqlInput<T = unknown>(value: T, depth = 0): T {
 
 export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
   const tokens = tokenizeGraphql(source);
+  const MAX_PARSE_DEPTH = 64;
   let cursor = 0;
 
   const peek = () => tokens[cursor];
   const consume = () => tokens[cursor++];
+
+  function assertParseDepth(depth: number): void {
+    if (depth > MAX_PARSE_DEPTH) {
+      throw new GraphqlSyntaxError(
+        `GraphQL document exceeds maximum parse nesting depth (${MAX_PARSE_DEPTH})`,
+        peek().pos
+      );
+    }
+  }
 
   function expect(kind: TokenKind, value?: string): Token {
     const tok = peek();
@@ -639,10 +654,11 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
     return false;
   }
 
-  function parseTypeString(): { type: string; required: boolean } {
+  function parseTypeString(depth = 0): { type: string; required: boolean } {
+    assertParseDepth(depth);
     let type = '';
     if (skipPunct('[')) {
-      const inner = parseTypeString();
+      const inner = parseTypeString(depth + 1);
       expect('PUNCT', ']');
       type = `[${inner.type}]`;
     } else {
@@ -653,7 +669,8 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
     return { type, required };
   }
 
-  function parseValue(): ValueNode {
+  function parseValue(depth = 0): ValueNode {
+    assertParseDepth(depth);
     const tok = peek();
     if (skipPunct('$')) {
       return { kind: 'Variable', name: expect('NAME').value };
@@ -681,7 +698,7 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
       const values: ValueNode[] = [];
       while (!skipPunct(']')) {
         if (peek().kind === 'EOF') throw new GraphqlSyntaxError('Unterminated list literal', tok.pos);
-        values.push(parseValue());
+        values.push(parseValue(depth + 1));
       }
       return { kind: 'List', values };
     }
@@ -691,21 +708,22 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
         if (peek().kind === 'EOF') throw new GraphqlSyntaxError('Unterminated input object', tok.pos);
         const name = expect('NAME').value;
         expect('PUNCT', ':');
-        fields.push({ name, value: parseValue() });
+        fields.push({ name, value: parseValue(depth + 1) });
       }
       return { kind: 'Object', fields };
     }
     throw new GraphqlSyntaxError(`Unexpected token "${tok.value || tok.kind}" in value`, tok.pos);
   }
 
-  function parseArguments(): Record<string, ValueNode> {
+  function parseArguments(depth = 0): Record<string, ValueNode> {
+    assertParseDepth(depth);
     const args: Record<string, ValueNode> = {};
     if (!skipPunct('(')) return args;
     while (!skipPunct(')')) {
       if (peek().kind === 'EOF') throw new GraphqlSyntaxError('Unterminated argument list', peek().pos);
       const name = expect('NAME').value;
       expect('PUNCT', ':');
-      const val = parseValue();
+      const val = parseValue(depth + 1);
       if (!UNSAFE_GRAPHQL_KEYS.has(name)) {
         Object.defineProperty(args, name, {
           value: val,
@@ -718,17 +736,19 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
     return args;
   }
 
-  function parseDirectives(): DirectiveNode[] {
+  function parseDirectives(depth = 0): DirectiveNode[] {
+    assertParseDepth(depth);
     const dirs: DirectiveNode[] = [];
     while (skipPunct('@')) {
       const name = expect('NAME').value;
-      const args = parseArguments();
+      const args = parseArguments(depth + 1);
       dirs.push({ name, args });
     }
     return dirs;
   }
 
-  function parseSelectionSet(): SelectionNode[] {
+  function parseSelectionSet(depth = 0): SelectionNode[] {
+    assertParseDepth(depth);
     expect('PUNCT', '{');
     const selections: SelectionNode[] = [];
     while (!skipPunct('}')) {
@@ -741,8 +761,8 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
         if (peek().kind === 'NAME' && peek().value === 'on') {
           consume();
           const typeCondition = expect('NAME').value;
-          const directives = parseDirectives();
-          const selectionSet = parseSelectionSet();
+          const directives = parseDirectives(depth + 1);
+          const selectionSet = parseSelectionSet(depth + 1);
           selections.push({
             kind: 'InlineFragment',
             typeCondition,
@@ -750,8 +770,8 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
             selectionSet,
           });
         } else if (peek().kind === 'PUNCT' && peek().value === '{') {
-          const directives = parseDirectives();
-          const selectionSet = parseSelectionSet();
+          const directives = parseDirectives(depth + 1);
+          const selectionSet = parseSelectionSet(depth + 1);
           selections.push({
             kind: 'InlineFragment',
             directives,
@@ -759,7 +779,7 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
           });
         } else {
           const name = expect('NAME').value;
-          const directives = parseDirectives();
+          const directives = parseDirectives(depth + 1);
           selections.push({ kind: 'FragmentSpread', name, directives });
         }
         continue;
@@ -772,10 +792,10 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
         alias = firstName;
         name = expect('NAME').value;
       }
-      const args = parseArguments();
-      const directives = parseDirectives();
+      const args = parseArguments(depth + 1);
+      const directives = parseDirectives(depth + 1);
       const selectionSet =
-        peek().kind === 'PUNCT' && peek().value === '{' ? parseSelectionSet() : undefined;
+        peek().kind === 'PUNCT' && peek().value === '{' ? parseSelectionSet(depth + 1) : undefined;
       selections.push({
         kind: 'Field',
         alias,
@@ -796,8 +816,8 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
       expect('PUNCT', '$');
       const name = expect('NAME').value;
       expect('PUNCT', ':');
-      const { type, required } = parseTypeString();
-      const defaultValue = skipPunct('=') ? parseValue() : undefined;
+      const { type, required } = parseTypeString(0);
+      const defaultValue = skipPunct('=') ? parseValue(0) : undefined;
       vars.push({ name, type, required, defaultValue });
     }
     return vars;
@@ -1007,7 +1027,14 @@ function buildIntrospectionObject(
           type: {
             name: isList ? null : namedType,
             kind: nonNull ? 'NON_NULL' : isList ? 'LIST' : 'OBJECT',
-            ofType: { name: namedType, kind: schema.types.has(namedType) ? 'OBJECT' : 'SCALAR' },
+            ofType: {
+              name: namedType,
+              kind: schema.types.has(namedType)
+                ? 'OBJECT'
+                : schema.enums.has(namedType)
+                  ? 'ENUM'
+                  : 'SCALAR',
+            },
           },
         };
       }),
@@ -1071,8 +1098,8 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
     operation = doc.operations[0];
   }
 
-  const maxDepth = options.maxDepth ?? 8;
-  const maxComplexity = options.maxComplexity ?? 250;
+  const maxDepth = normalizePositiveLimit(options.maxDepth, 8);
+  const maxComplexity = normalizePositiveLimit(options.maxComplexity, 250);
   let metrics: { depth: number; complexity: number };
   try {
     metrics = measureSelectionDepthAndComplexity(operation.selectionSet, doc.fragments);
@@ -1153,7 +1180,8 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
 
   function collectFields(
     objectTypeName: string,
-    selections: SelectionNode[]
+    selections: SelectionNode[],
+    visitedFragments = new Set<string>()
   ): Array<Extract<SelectionNode, { kind: 'Field' }>> {
     const out: Array<Extract<SelectionNode, { kind: 'Field' }>> = [];
     for (const sel of selections) {
@@ -1161,13 +1189,21 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
       if (sel.kind === 'Field') {
         out.push(sel);
       } else if (sel.kind === 'FragmentSpread') {
+        if (visitedFragments.has(sel.name)) continue;
         const frag = doc.fragments.get(sel.name);
-        if (frag && (frag.typeCondition === objectTypeName || objectTypeName === 'Query')) {
-          out.push(...collectFields(objectTypeName, frag.selectionSet));
+        if (
+          frag &&
+          (objectTypeName === '' ||
+            frag.typeCondition === objectTypeName ||
+            objectTypeName === 'Query')
+        ) {
+          const nextVisited = new Set(visitedFragments);
+          nextVisited.add(sel.name);
+          out.push(...collectFields(objectTypeName, frag.selectionSet, nextVisited));
         }
       } else if (sel.kind === 'InlineFragment') {
-        if (!sel.typeCondition || sel.typeCondition === objectTypeName) {
-          out.push(...collectFields(objectTypeName, sel.selectionSet));
+        if (!sel.typeCondition || objectTypeName === '' || sel.typeCondition === objectTypeName) {
+          out.push(...collectFields(objectTypeName, sel.selectionSet, visitedFragments));
         }
       }
     }
@@ -1199,9 +1235,40 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
       namedType === 'Int' ||
       namedType === 'Float' ||
       namedType === 'Boolean' ||
-      namedType === 'JSON' ||
       options.schema.enums.has(namedType)
     ) {
+      return rawValue;
+    }
+
+    if (namedType === 'JSON') {
+      const checkJsonAcyclic = (val: unknown, depth = 0, ancestors = new WeakSet<object>()): void => {
+        if (val === null || typeof val !== 'object') return;
+        if (depth > 64) {
+          throw new GraphqlExecutionError(
+            'GraphQL JSON scalar exceeded maximum nesting depth (64)',
+            'MAX_PROJECTION_DEPTH'
+          );
+        }
+        if (ancestors.has(val)) {
+          throw new GraphqlExecutionError(
+            'Circular object reference detected in GraphQL JSON value',
+            'CIRCULAR_REFERENCE'
+          );
+        }
+        ancestors.add(val);
+        try {
+          if (Array.isArray(val)) {
+            for (const item of val) checkJsonAcyclic(item, depth + 1, ancestors);
+          } else {
+            for (const v of Object.values(val as Record<string, unknown>)) {
+              checkJsonAcyclic(v, depth + 1, ancestors);
+            }
+          }
+        } finally {
+          ancestors.delete(val);
+        }
+      };
+      checkJsonAcyclic(rawValue);
       return rawValue;
     }
 
@@ -1219,38 +1286,73 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
 
   function projectPlainObject(
     record: Record<string, unknown>,
-    selections: SelectionNode[]
+    selections: SelectionNode[],
+    depth = 0,
+    ancestors = new WeakSet<object>()
   ): Record<string, unknown> {
-    const out: Record<string, unknown> = {};
-    for (const sel of collectFields('', selections)) {
-      const responseKey = sel.alias ?? sel.name;
-      if (UNSAFE_GRAPHQL_KEYS.has(responseKey)) continue;
-      const val =
-        !UNSAFE_GRAPHQL_KEYS.has(sel.name) &&
-        Object.prototype.hasOwnProperty.call(record, sel.name)
-          ? record[sel.name]
-          : undefined;
-      if (val && typeof val === 'object' && !Array.isArray(val) && sel.selectionSet) {
-        setSafeGraphqlField(
-          out,
-          responseKey,
-          projectPlainObject(val as Record<string, unknown>, sel.selectionSet)
-        );
-      } else if (Array.isArray(val) && sel.selectionSet) {
-        setSafeGraphqlField(
-          out,
-          responseKey,
-          val.map((item) =>
-            item && typeof item === 'object'
-              ? projectPlainObject(item as Record<string, unknown>, sel.selectionSet!)
-              : item
-          )
-        );
-      } else {
-        setSafeGraphqlField(out, responseKey, val ?? null);
-      }
+    if (depth > 64) {
+      throw new GraphqlExecutionError(
+        'GraphQL object projection exceeded maximum nesting depth (64)',
+        'MAX_PROJECTION_DEPTH'
+      );
     }
-    return out;
+    if (ancestors.has(record)) {
+      throw new GraphqlExecutionError(
+        'Circular object reference detected during GraphQL object projection',
+        'CIRCULAR_REFERENCE'
+      );
+    }
+    ancestors.add(record);
+    const out: Record<string, unknown> = {};
+    try {
+      for (const sel of collectFields('', selections)) {
+        const responseKey = sel.alias ?? sel.name;
+        if (UNSAFE_GRAPHQL_KEYS.has(responseKey)) continue;
+        const val =
+          !UNSAFE_GRAPHQL_KEYS.has(sel.name) &&
+          Object.prototype.hasOwnProperty.call(record, sel.name)
+            ? record[sel.name]
+            : undefined;
+        if (val && typeof val === 'object' && !Array.isArray(val) && sel.selectionSet) {
+          setSafeGraphqlField(
+            out,
+            responseKey,
+            projectPlainObject(val as Record<string, unknown>, sel.selectionSet, depth + 1, ancestors)
+          );
+        } else if (Array.isArray(val) && sel.selectionSet) {
+          if (ancestors.has(val)) {
+            throw new GraphqlExecutionError(
+              'Circular array reference detected during GraphQL object projection',
+              'CIRCULAR_REFERENCE'
+            );
+          }
+          ancestors.add(val);
+          try {
+            setSafeGraphqlField(
+              out,
+              responseKey,
+              val.map((item) =>
+                item && typeof item === 'object' && !Array.isArray(item)
+                  ? projectPlainObject(
+                      item as Record<string, unknown>,
+                      sel.selectionSet!,
+                      depth + 1,
+                      ancestors
+                    )
+                  : item
+              )
+            );
+          } finally {
+            ancestors.delete(val);
+          }
+        } else {
+          setSafeGraphqlField(out, responseKey, val ?? null);
+        }
+      }
+      return out;
+    } finally {
+      ancestors.delete(record);
+    }
   }
 
   async function executeField(
@@ -1264,10 +1366,16 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
     }
 
     if (objectType.name === 'Query' && fieldNode.name === '__schema') {
+      const schemaTypeNames = Array.from(
+        new Set([
+          ...options.schema.types.keys(),
+          ...options.schema.enums.keys(),
+        ])
+      );
       const schemaObj = {
         queryType: { name: 'Query' },
         mutationType: options.schema.mutation ? { name: 'Mutation' } : null,
-        types: Array.from(options.schema.types.keys())
+        types: schemaTypeNames
           .map((t) => buildIntrospectionObject(options.schema, t))
           .filter(Boolean),
         directives: [
@@ -1437,6 +1545,10 @@ async function readBoundedGraphqlText(
   return { tooLarge: false, text: new TextDecoder().decode(out) };
 }
 
+function isPlainGraphqlRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function createGraphqlHandler<TContext = Record<string, unknown>>(
   options: CreateGraphqlHandlerOptions<TContext>
 ): (request: Request) => Promise<Response> {
@@ -1457,8 +1569,14 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
         query = url.searchParams.get('query') ?? '';
         operationName = url.searchParams.get('operationName') ?? undefined;
         const rawVars = url.searchParams.get('variables');
-        if (rawVars) {
-          variableValues = sanitizeGraphqlInput(JSON.parse(rawVars)) as Record<string, unknown>;
+        if (rawVars !== null && rawVars.trim() !== '') {
+          const parsedVars = JSON.parse(rawVars) as unknown;
+          if (parsedVars !== null) {
+            if (!isPlainGraphqlRecord(parsedVars)) {
+              throw new Error('GraphQL variables must be a JSON object');
+            }
+            variableValues = sanitizeGraphqlInput(parsedVars);
+          }
         }
       } else if (method === 'POST') {
         const ct = request.headers.get('content-type') ?? '';
@@ -1476,16 +1594,22 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
         if (ct.includes('application/graphql')) {
           query = text;
         } else {
-          const parsed = sanitizeGraphqlInput(JSON.parse(text || '{}')) as {
+          const rawParsed = JSON.parse(text || '{}') as unknown;
+          if (!isPlainGraphqlRecord(rawParsed)) {
+            throw new Error('GraphQL JSON body must be an object');
+          }
+          const parsed = sanitizeGraphqlInput(rawParsed) as {
             query?: unknown;
             variables?: unknown;
             operationName?: unknown;
           };
           query = typeof parsed.query === 'string' ? parsed.query : '';
-          variableValues =
-            parsed.variables && typeof parsed.variables === 'object'
-              ? (parsed.variables as Record<string, unknown>)
-              : undefined;
+          if (parsed.variables !== undefined && parsed.variables !== null) {
+            if (!isPlainGraphqlRecord(parsed.variables)) {
+              throw new Error('GraphQL variables must be a JSON object');
+            }
+            variableValues = parsed.variables;
+          }
           operationName =
             typeof parsed.operationName === 'string' ? parsed.operationName : undefined;
         }

@@ -39,6 +39,8 @@ import {
   createIncrementalCompiler,
   detectCircularModuleDependencies,
   injectLiveReloadHtml,
+  scanLexicalMask,
+  stripCommentsLexical,
   type CompilerDefineValue,
   type CompilerTarget,
   type IncrementalCompileUpdate,
@@ -148,9 +150,10 @@ Commands:
   migrate <action> [dir]      Inspect or apply SQL migrations (status | up | down)
     --dir <migrationsDir>     Defaults to migrations/ or src/migrations/
     --steps <n>               Number of rollbacks for "down" (default: 1)
+    --json                    Output machine-readable JSON migration report
 
-  test [dir]                  Execute native node --test suite in project directory
-  typecheck [dir]             Execute strict TypeScript check (tsc --noEmit) in project directory
+  test [dir|files...]         Execute Node test suite (--filter, --concurrency, --reporter, --timeout, --only, --dry-run, --json)
+  typecheck [dir]             Execute strict TypeScript check (tsc --noEmit) (--project <tsconfig>, --json)
   format [dir|files...]       Check or apply canonical formatting (.ts/.tsx/.js/.json/.css); alias: fmt
     --check                   Verify formatting without writing (default; exits 1 if changes needed)
     --write                   Rewrite files in place with canonical formatting
@@ -158,14 +161,14 @@ Commands:
   lint [dir]                  Run Valdevra static architecture, security & cycle linter (--typecheck, --json)
   bench                       Run 10-suite runtime performance & memory benchmark (--filter, --budget-ms, --json)
   analyze [dir]               Analyze bundle chunks, gzip footprint, DCE & asset budgets
-    --target <client|server|edge>
+    --target <client|server|node|edge>
     --entry <file>
     --budget-kb <number>      Max chunk/asset KB budget (default: 500)
     --tree-shake              Force intra-chunk dead export pruning
     --no-shared-chunks        Disable common shared-chunk extraction
     --json                    Output machine-readable JSON bundle report
   build [dir]                 Compile Valdevra chunks/manifest + Vite/TypeScript build
-    --target <client|server|edge>
+    --target <client|server|node|edge>
     --minify
     --dual                    Emit coordinated client + server manifests
     --define <K=V>            Compile-time constant replacement (repeatable)
@@ -295,6 +298,115 @@ function writeScaffoldFiles(
     written.push(file.path);
   }
   return written;
+}
+
+function parseDecimalIntInRange(raw: string, min: number, max: number): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < min || num > max) return null;
+  return num;
+}
+
+function findAncestorFile(startDir: string, segments: string[]): string | null {
+  let cur = path.resolve(startDir);
+  for (;;) {
+    const candidate = path.join(cur, ...segments);
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function normalizeCompilerTarget(raw: string): CompilerTarget | null {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'client') return 'client';
+  if (normalized === 'server' || normalized === 'node') return 'server';
+  if (normalized === 'edge') return 'edge';
+  return null;
+}
+
+function detectMissingValdevraPackages(
+  outDir: string,
+  files: Array<{ path: string; content: string }>
+): string[] {
+  const referenced = new Set<string>();
+  const importRe = /(?:from\s+|import\s*\(\s*|import\s+)['"](@valdevra\/[a-z0-9-]+)(?:\/[^'"]*)?['"]/g;
+  for (const file of files) {
+    let match: RegExpExecArray | null;
+    while ((match = importRe.exec(file.content)) !== null) {
+      referenced.add(match[1]);
+    }
+  }
+  if (referenced.size === 0) return [];
+
+  const declared = new Set<string>();
+  let cursor = path.resolve(outDir);
+  for (let depth = 0; depth < 4; depth++) {
+    const pkgPath = path.join(cursor, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+          peerDependencies?: Record<string, string>;
+          optionalDependencies?: Record<string, string>;
+        };
+        for (const section of [
+          pkg.dependencies,
+          pkg.devDependencies,
+          pkg.peerDependencies,
+          pkg.optionalDependencies,
+        ]) {
+          if (section && typeof section === 'object') {
+            for (const name of Object.keys(section)) {
+              if (name.startsWith('@valdevra/')) declared.add(name);
+            }
+          }
+        }
+      } catch {
+        // Ignore unreadable package.json when computing advisory install hints
+      }
+      break;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
+  const missing: string[] = [];
+  for (const pkgName of Array.from(referenced).sort()) {
+    if (declared.has(pkgName)) continue;
+    let foundInNodeModules = false;
+    let modCursor = path.resolve(outDir);
+    for (let depth = 0; depth < 4; depth++) {
+      if (fs.existsSync(path.join(modCursor, 'node_modules', ...pkgName.split('/')))) {
+        foundInNodeModules = true;
+        break;
+      }
+      const parent = path.dirname(modCursor);
+      if (parent === modCursor) break;
+      modCursor = parent;
+    }
+    if (!foundInNodeModules) missing.push(pkgName);
+  }
+  return missing;
+}
+
+function writeAndReportScaffold(
+  outDir: string,
+  scaffold: Array<{ path: string; content: string }>,
+  log: (line: string) => void
+): void {
+  const written = writeScaffoldFiles(outDir, scaffold, true);
+  for (const rel of written) log(`+ ${rel}`);
+  const missing = detectMissingValdevraPackages(outDir, scaffold);
+  if (missing.length > 0) {
+    log(
+      `Note: Install missing package(s) before running generated tests or builds: npm install ${missing.join(' ')}`
+    );
+  }
 }
 
 function parseFieldSpecs(rawFields?: string): ScaffoldFieldSpec[] {
@@ -1338,27 +1450,17 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
       });
     }
 
-    // 4. Static security & unsafe sink checks
-    const lines = src.split('\n');
-    let inBlockComment = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmed = line.trimStart();
-      if (inBlockComment) {
-        if (line.includes('*/')) inBlockComment = false;
-        continue;
-      }
-      if (trimmed.startsWith('/*')) {
-        if (!trimmed.includes('*/')) inBlockComment = true;
-        continue;
-      }
-      if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
-      const codeOnlyLine = line
-        .replace(/\/(?:\\.|[^/\\])+\/[gimsuy]*/g, '//')
-        .replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
-        .replace(/\/\/.*$/, '');
+    // 4. Static security & unsafe sink checks (lexically masked for comment/URL/division accuracy)
+    const rawLines = src.split('\n');
+    const codeOnlyLines = scanLexicalMask(src).masked.split('\n');
+    const commentFreeLines = stripCommentsLexical(src).split('\n');
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const codeOnlyLine = codeOnlyLines[i] ?? '';
+      const commentFreeLine = commentFreeLines[i] ?? '';
+      if (!commentFreeLine.trim()) continue;
 
-      const prevLine = i > 0 ? lines[i - 1] : '';
+      const prevLine = i > 0 ? rawLines[i - 1] : '';
       const isSuppressed = (code: string): boolean => {
         const matchLine = line.match(/valdevra-lint-ignore\s+([A-Z0-9_,\s]+)/);
         const matchPrev = prevLine.match(/valdevra-lint-ignore\s+([A-Z0-9_,\s]+)/);
@@ -1391,7 +1493,7 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
           remediation: 'Sanitize untrusted markup with sanitizeHtmlSubset() from @valdevra/core/security.',
         });
       }
-      if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(line) && !isSuppressed('VWF_LINT_CORS_WILDCARD')) {
+      if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(commentFreeLine) && !isSuppressed('VWF_LINT_CORS_WILDCARD')) {
         issues.push({
           level: 'warning',
           code: 'VWF_LINT_CORS_WILDCARD',
@@ -1403,7 +1505,7 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
       }
       if (
         /\b(?:apiKey|jwtSecret|sessionSecret|privateKey|secretKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/.test(
-          line.replace(/\/\/.*$/, '')
+          commentFreeLine
         ) &&
         !isSuppressed('VWF_LINT_HARDCODED_SECRET')
       ) {
@@ -1417,9 +1519,8 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
         });
       }
       if (
-        /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]/.test(
-          line.replace(/\/\/.*$/, '')
-        ) &&
+        (/\brejectUnauthorized\s*:\s*false\b/.test(codeOnlyLine) ||
+          /\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]/.test(commentFreeLine)) &&
         !isSuppressed('VWF_LINT_TLS_BYPASS')
       ) {
         issues.push({
@@ -2366,16 +2467,26 @@ export async function runValdevraCli(
   const [command, ...rest] = argv;
 
   if (command === 'audit') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        json: { type: 'boolean', default: false },
-        strict: { type: 'boolean', default: false },
-      },
-    });
+    const auditOptions = {
+      json: { type: 'boolean', default: false },
+      strict: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { json: boolean; strict: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: auditOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const strictMode = Boolean(parsed.values.strict);
     const auditKind = (parsed.positionals[0] ?? 'universal').toLowerCase();
+    if (!['universal', 'a11y', 'seo', 'security'].includes(auditKind)) {
+      error(`Unknown audit target "${auditKind}". Supported: universal, a11y, seo, security.`);
+      return 1;
+    }
     if (auditKind === 'a11y' || auditKind === 'seo') {
       const targetDir = path.resolve(cwd, parsed.positionals[1] ?? '.');
       const htmlFiles: string[] = [];
@@ -2533,9 +2644,17 @@ export async function runValdevraCli(
           code: 'SEC_STATIC_TLS_BYPASS',
           cwe: 'CWE-295',
           level: 'error',
+          regex: /\brejectUnauthorized\s*:\s*false\b/,
+          message: 'TLS certificate verification bypass detected (disabled rejectUnauthorized).',
+          remediation: 'Enable strict TLS verification and supply trusted CA certificates instead of disabling verification.',
+        },
+        {
+          code: 'SEC_STATIC_TLS_BYPASS',
+          cwe: 'CWE-295',
+          level: 'error',
           useRawLine: true,
-          regex: /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]/,
-          message: 'TLS certificate verification bypass detected (disabled rejectUnauthorized or NODE_TLS_REJECT_UNAUTHORIZED).',
+          regex: /\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]/,
+          message: 'TLS certificate verification bypass detected (NODE_TLS_REJECT_UNAUTHORIZED=0).',
           remediation: 'Enable strict TLS verification and supply trusted CA certificates instead of disabling verification.',
         },
       ];
@@ -2548,39 +2667,22 @@ export async function runValdevraCli(
         } catch {
           continue;
         }
-        const lines = src.split('\n');
-        let inBlockComment = false;
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
-          const trimmed = line.trimStart();
-          if (inBlockComment) {
-            const closeIdx = line.indexOf('*/');
-            if (closeIdx !== -1) {
-              inBlockComment = false;
-            }
-            continue;
-          }
-          if (trimmed.startsWith('/*')) {
-            if (!trimmed.includes('*/')) {
-              inBlockComment = true;
-            }
-            continue;
-          }
-          if (trimmed.startsWith('//') || trimmed.startsWith('*')) {
-            continue;
-          }
-          if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(line)) {
+        const rawLines = src.split('\n');
+        const codeOnlyLines = scanLexicalMask(src).masked.split('\n');
+        const commentFreeLines = stripCommentsLexical(src).split('\n');
+        for (let i = 0; i < rawLines.length; i++) {
+          const line = rawLines[i];
+          const codeOnlyLine = codeOnlyLines[i] ?? '';
+          const commentFreeLine = commentFreeLines[i] ?? '';
+          if (!commentFreeLine.trim()) continue;
+          if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(commentFreeLine)) {
             detectedWildcardCors = true;
           }
-          if (/exposeInternalErrors\s*:\s*true/.test(line)) {
+          if (/exposeInternalErrors\s*:\s*true/.test(codeOnlyLine)) {
             detectedStackExposure = true;
           }
-          const codeOnlyLine = line
-            .replace(/\/(?:\\.|[^/\\])+\/[gimsuy]*/g, '//')
-            .replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
-            .replace(/\/\/.*$/, '');
 
-          const prevLine = i > 0 ? lines[i - 1] : '';
+          const prevLine = i > 0 ? rawLines[i - 1] : '';
           const isSecSuppressed = (code: string): boolean => {
             const combined = `${line}\n${prevLine}`;
             const matches = Array.from(
@@ -2595,7 +2697,7 @@ export async function runValdevraCli(
 
           for (const pat of patterns) {
             if (isSecSuppressed(pat.code)) continue;
-            const targetText = pat.useRawLine ? line.replace(/\/\/.*$/, '') : codeOnlyLine;
+            const targetText = pat.useRawLine ? commentFreeLine : codeOnlyLine;
             if (pat.regex.test(targetText)) {
               staticFindings.push({
                 code: pat.code,
@@ -2670,28 +2772,246 @@ export async function runValdevraCli(
   }
 
   if (command === 'test') {
-    const targetDir = path.resolve(cwd, rest[0] ?? '.');
-    const result = spawnSync(process.execPath, ['--test'], {
+    const testOptions = {
+      filter: { type: 'string' },
+      'name-pattern': { type: 'string' },
+      concurrency: { type: 'string' },
+      reporter: { type: 'string' },
+      timeout: { type: 'string' },
+      only: { type: 'boolean', default: false },
+      'dry-run': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        filter?: string;
+        'name-pattern'?: string;
+        concurrency?: string;
+        reporter?: string;
+        timeout?: string;
+        only: boolean;
+        'dry-run': boolean;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: testOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+
+    const positionals = parsed.positionals;
+    let targetDir = cwd;
+    let explicitFiles: string[] = [];
+    if (positionals.length > 0) {
+      const candidate = path.resolve(cwd, positionals[0]);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+        targetDir = candidate;
+        explicitFiles = positionals.slice(1);
+      } else {
+        explicitFiles = positionals;
+      }
+    }
+
+    const namePattern = (parsed.values.filter ?? parsed.values['name-pattern'])?.trim() || undefined;
+    const rawConcurrency = parsed.values.concurrency;
+    const concurrency =
+      rawConcurrency !== undefined && rawConcurrency.trim() !== ''
+        ? Number(rawConcurrency)
+        : undefined;
+    if (concurrency !== undefined && (!Number.isInteger(concurrency) || concurrency < 1)) {
+      error(`Invalid --concurrency value "${rawConcurrency}". Provide a positive integer.`);
+      return 1;
+    }
+
+    const rawTimeout = parsed.values.timeout;
+    const timeoutMs =
+      rawTimeout !== undefined && rawTimeout.trim() !== '' ? Number(rawTimeout) : undefined;
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+      error(`Invalid --timeout value "${rawTimeout}". Provide a positive number of milliseconds.`);
+      return 1;
+    }
+
+    const allowedReporters = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
+    const reporter = parsed.values.reporter?.trim() || undefined;
+    if (reporter && !allowedReporters.has(reporter)) {
+      error(
+        `Invalid --reporter "${reporter}". Expected one of: ${Array.from(allowedReporters).join(', ')}.`
+      );
+      return 1;
+    }
+
+    // Detect TypeScript tests & whether Node supports default native type stripping (>= 22.18.0)
+    const testSourceFiles =
+      explicitFiles.length > 0
+        ? explicitFiles
+        : collectProjectSourceFiles(targetDir)
+            .filter((f) => /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(f))
+            .map((f) => path.relative(targetDir, f));
+    const hasTsxTests = testSourceFiles.some((f) => /\.tsx$/i.test(f));
+    const hasTsTests = testSourceFiles.some((f) => /\.[cm]?tsx?$/i.test(f));
+    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map((n) => Number(n));
+    const supportsNativeTsStrip =
+      nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 18);
+
+    const nodeArgs: string[] = [];
+    let runner: 'node' | 'node+tsx' = 'node';
+    if (hasTsxTests || (hasTsTests && !supportsNativeTsStrip)) {
+      const tsxLoader = findAncestorFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
+      if (tsxLoader) {
+        nodeArgs.push('--import', tsxLoader);
+        runner = 'node+tsx';
+      }
+    }
+    nodeArgs.push('--test');
+    if (namePattern) nodeArgs.push(`--test-name-pattern=${namePattern}`);
+    if (concurrency !== undefined) nodeArgs.push(`--test-concurrency=${concurrency}`);
+    if (reporter) nodeArgs.push(`--test-reporter=${reporter}`);
+    if (timeoutMs !== undefined) nodeArgs.push(`--test-timeout=${timeoutMs}`);
+    if (parsed.values.only) nodeArgs.push('--test-only');
+    for (const f of explicitFiles) {
+      nodeArgs.push(f);
+    }
+
+    if (parsed.values['dry-run']) {
+      const payload = {
+        dryRun: true,
+        runner,
+        command: process.execPath,
+        cwd: targetDir,
+        args: nodeArgs,
+        filesDetected: testSourceFiles.length,
+        hasTsTests,
+        hasTsxTests,
+      };
+      if (parsed.values.json) {
+        log(JSON.stringify(payload, null, 2));
+      } else {
+        log(`[dry-run] ${runner}: ${process.execPath} ${nodeArgs.join(' ')} (cwd: ${targetDir})`);
+      }
+      return 0;
+    }
+
+    const startedAt = performance.now();
+    const childEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !k.startsWith('NODE_TEST'))
+    );
+    const result = spawnSync(process.execPath, nodeArgs, {
       cwd: targetDir,
       encoding: 'utf8',
+      env: childEnv,
     });
+    const durationMs = Number((performance.now() - startedAt).toFixed(2));
+    const exitCode = result.error ? 1 : (result.status ?? 1);
+
+    if (parsed.values.json) {
+      log(
+        JSON.stringify(
+          {
+            passed: exitCode === 0,
+            runner,
+            command: process.execPath,
+            cwd: targetDir,
+            args: nodeArgs,
+            exitCode,
+            durationMs,
+            stdout: result.stdout ?? '',
+            stderr: result.stderr ?? '',
+            ...(result.error ? { error: result.error.message } : {}),
+          },
+          null,
+          2
+        )
+      );
+      return exitCode;
+    }
+
+    if (result.error) {
+      error(`Failed to execute test runner: ${result.error.message}`);
+      return 1;
+    }
     if (result.stdout) {
       for (const line of result.stdout.trimEnd().split('\n')) log(line);
     }
     if (result.stderr) {
       for (const line of result.stderr.trimEnd().split('\n')) error(line);
     }
-    return result.status ?? 1;
+    return exitCode;
   }
 
   if (command === 'typecheck') {
-    const targetDir = path.resolve(cwd, rest[0] ?? '.');
-    const tscBin = path.resolve(targetDir, 'node_modules/.bin/tsc');
-    const cmd = fs.existsSync(tscBin) ? tscBin : 'tsc';
-    const result = spawnSync(cmd, ['--noEmit'], {
+    const typecheckOptions = {
+      project: { type: 'string', short: 'p' },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        project?: string;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: typecheckOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+    const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
+    const projectPath = parsed.values.project?.trim() || undefined;
+    if (projectPath) {
+      const resolvedProject = path.resolve(targetDir, projectPath);
+      if (!fs.existsSync(resolvedProject)) {
+        const msg = `TypeScript config not found: ${resolvedProject}`;
+        if (parsed.values.json) {
+          log(JSON.stringify({ passed: false, cwd: targetDir, project: projectPath, exitCode: 1, error: msg }, null, 2));
+        } else {
+          error(msg);
+        }
+        return 1;
+      }
+    }
+
+    const tscArgs = projectPath ? ['-p', projectPath, '--noEmit'] : ['--noEmit'];
+    const tscJs = findAncestorFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
+    const execCmd = tscJs ? process.execPath : 'tsc';
+    const execArgs = tscJs ? [tscJs, ...tscArgs] : tscArgs;
+
+    const startedAt = performance.now();
+    const result = spawnSync(execCmd, execArgs, {
       cwd: targetDir,
       encoding: 'utf8',
     });
+    const durationMs = Number((performance.now() - startedAt).toFixed(2));
+    const exitCode = result.error ? 1 : (result.status ?? 1);
+    const combinedOutput = [result.stdout ?? '', result.stderr ?? '']
+      .filter((s) => s.trim().length > 0)
+      .join('\n')
+      .trimEnd();
+
+    if (parsed.values.json) {
+      log(
+        JSON.stringify(
+          {
+            passed: exitCode === 0,
+            command: execCmd,
+            args: execArgs,
+            cwd: targetDir,
+            ...(projectPath ? { project: projectPath } : {}),
+            exitCode,
+            durationMs,
+            output: combinedOutput,
+            ...(result.error ? { error: result.error.message } : {}),
+          },
+          null,
+          2
+        )
+      );
+      return exitCode;
+    }
+
     if (result.error) {
       error(`Failed to run TypeScript compiler: ${result.error.message}`);
       return 1;
@@ -2702,28 +3022,35 @@ export async function runValdevraCli(
     if (result.stderr) {
       for (const line of result.stderr.trimEnd().split('\n')) error(line);
     }
-    if ((result.status ?? 1) === 0) {
+    if (exitCode === 0) {
       log(`TypeScript typecheck passed in ${targetDir}`);
     }
-    return result.status ?? 1;
+    return exitCode;
   }
 
   if (command === 'lint') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        json: { type: 'boolean', default: false },
-        typecheck: { type: 'boolean', default: false },
-      },
-    });
+    const lintOptions = {
+      json: { type: 'boolean', default: false },
+      typecheck: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { json: boolean; typecheck: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: lintOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
     const report = lintValdevraProject(targetDir);
     let typecheckStatus: number | null = null;
     if (parsed.values.typecheck) {
-      const tscBin = path.resolve(targetDir, 'node_modules/.bin/tsc');
-      const cmd = fs.existsSync(tscBin) ? tscBin : 'tsc';
-      const result = spawnSync(cmd, ['--noEmit'], { cwd: targetDir, encoding: 'utf8' });
+      const tscJs = findAncestorFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
+      const cmd = tscJs ? process.execPath : 'tsc';
+      const args = tscJs ? [tscJs, '--noEmit'] : ['--noEmit'];
+      const result = spawnSync(cmd, args, { cwd: targetDir, encoding: 'utf8' });
       typecheckStatus = result.error ? 1 : result.status ?? 1;
       if (typecheckStatus !== 0) {
         if (result.stdout) for (const line of result.stdout.trimEnd().split('\n')) log(line);
@@ -2749,22 +3076,32 @@ export async function runValdevraCli(
   }
 
   if (command === 'bench') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        filter: { type: 'string' },
-        'budget-ms': { type: 'string' },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const benchOptions = {
+      filter: { type: 'string' },
+      'budget-ms': { type: 'string' },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { filter?: string; 'budget-ms'?: string; json: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: benchOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const filter = parsed.values.filter?.trim() || undefined;
     const rawBudget = parsed.values['budget-ms'];
-    const budgetMs =
-      rawBudget !== undefined && rawBudget.trim() !== '' ? Number(rawBudget) : undefined;
-    if (budgetMs !== undefined && (!Number.isFinite(budgetMs) || budgetMs <= 0)) {
-      error(`Invalid --budget-ms value "${rawBudget}". Provide a positive number of milliseconds.`);
-      return 1;
+    let budgetMs: number | undefined;
+    if (rawBudget !== undefined) {
+      const trimmedBudget = rawBudget.trim();
+      const parsedBudget = trimmedBudget ? Number(trimmedBudget) : Number.NaN;
+      if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
+        error(`Invalid --budget-ms value "${rawBudget}". Provide a positive number of milliseconds.`);
+        return 1;
+      }
+      budgetMs = parsedBudget;
     }
 
     let snapshot;
@@ -2814,24 +3151,44 @@ export async function runValdevraCli(
   }
 
   if (command === 'analyze') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        target: { type: 'string', default: 'client' },
-        entry: { type: 'string' },
-        'budget-kb': { type: 'string', default: '500' },
-        'tree-shake': { type: 'boolean', default: false },
-        'no-shared-chunks': { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const analyzeOptions = {
+      target: { type: 'string', default: 'client' },
+      entry: { type: 'string' },
+      'budget-kb': { type: 'string', default: '500' },
+      'tree-shake': { type: 'boolean', default: false },
+      'no-shared-chunks': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        target: string;
+        entry?: string;
+        'budget-kb': string;
+        'tree-shake': boolean;
+        'no-shared-chunks': boolean;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: analyzeOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
-    const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
-    const compilerTarget: CompilerTarget =
-      rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
-    const rawBudget = Number(parsed.values['budget-kb'] ?? '500');
-    const budgetKb = Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 500;
+    const compilerTarget = normalizeCompilerTarget(parsed.values.target);
+    if (!compilerTarget) {
+      error(`Invalid --target value "${parsed.values.target}". Supported: client, server, node, edge.`);
+      return 1;
+    }
+    const rawBudgetStr = parsed.values['budget-kb'].trim();
+    const rawBudget = rawBudgetStr ? Number(rawBudgetStr) : Number.NaN;
+    if (!Number.isFinite(rawBudget) || rawBudget <= 0) {
+      error(`Invalid --budget-kb value "${parsed.values['budget-kb']}". Provide a positive number of kilobytes.`);
+      return 1;
+    }
+    const budgetKb = rawBudget;
 
     const report = analyzeValdevraProject(targetDir, {
       target: compilerTarget,
@@ -2874,14 +3231,20 @@ export async function runValdevraCli(
   }
 
   if (command === 'cache') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        scope: { type: 'string', default: 'cache' },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const cacheOptions = {
+      scope: { type: 'string', default: 'cache' },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { scope: string; json: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: cacheOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const action = (parsed.positionals[0] ?? 'stats').toLowerCase();
     const targetDir = path.resolve(cwd, parsed.positionals[1] ?? '.');
     if (action === 'stats') {
@@ -2932,18 +3295,31 @@ export async function runValdevraCli(
   }
 
   if (command === 'preview') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        port: { type: 'string', default: '4173' },
-        host: { type: 'string', default: '127.0.0.1' },
-        dir: { type: 'string' },
-        'dry-run': { type: 'boolean', default: false },
-        smoke: { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const previewOptions = {
+      port: { type: 'string', default: '4173' },
+      host: { type: 'string', default: '127.0.0.1' },
+      dir: { type: 'string' },
+      'dry-run': { type: 'boolean', default: false },
+      smoke: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        port: string;
+        host: string;
+        dir?: string;
+        'dry-run': boolean;
+        smoke: boolean;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: previewOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const projectDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
     const artifactDir = parsed.values.dir
       ? path.resolve(projectDir, parsed.values.dir)
@@ -2956,7 +3332,13 @@ export async function runValdevraCli(
       return 1;
     }
 
-    const port = parsed.values.smoke ? 0 : Math.max(0, Number(parsed.values.port) || 4173);
+    const rawPort = parsed.values.port.trim();
+    const numericPort = /^\d+$/.test(rawPort) ? Number(rawPort) : Number.NaN;
+    if (!Number.isInteger(numericPort) || numericPort < 0 || numericPort > 65535) {
+      error(`Invalid --port value "${parsed.values.port}". Provide an integer between 0 and 65535.`);
+      return 1;
+    }
+    const port = parsed.values.smoke ? 0 : numericPort;
     const host = parsed.values.host ?? '127.0.0.1';
     const artifactStats = measureDirStats(artifactDir);
 
@@ -3014,7 +3396,15 @@ export async function runValdevraCli(
         const body = fs.readFileSync(filePath);
         const hash = crypto.createHash('sha1').update(body).digest('hex').slice(0, 16);
         const etag = `W/"${body.length}-${hash}"`;
-        const ifNoneMatch = req.headers['if-none-match'];
+        const rawIfNoneMatch = req.headers['if-none-match'];
+        const ifNoneMatchHeader = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch.join(',') : (rawIfNoneMatch ?? '');
+        const normalizedEtag = etag.replace(/^W\//, '');
+        const etagMatched =
+          ifNoneMatchHeader.trim().length > 0 &&
+          ifNoneMatchHeader
+            .split(',')
+            .map((token) => token.trim())
+            .some((token) => token === '*' || token.replace(/^W\//, '') === normalizedEtag);
         const headers: Record<string, string> = {
           'content-type': inferAssetMimeType(filePath),
           'content-length': String(body.length),
@@ -3025,8 +3415,10 @@ export async function runValdevraCli(
           'referrer-policy': 'strict-origin-when-cross-origin',
           'cross-origin-opener-policy': 'same-origin',
         };
-        if (ifNoneMatch === etag) {
-          res.writeHead(304, headers);
+        if (etagMatched) {
+          const notModifiedHeaders = { ...headers };
+          delete notModifiedHeaders['content-length'];
+          res.writeHead(304, notModifiedHeaders);
           res.end();
           return;
         }
@@ -3051,9 +3443,23 @@ export async function runValdevraCli(
         const probeResp = await fetch(`${baseUrl}/`);
         const text = await probeResp.text();
         const contentType = probeResp.headers.get('content-type') ?? '';
+        const etag = probeResp.headers.get('etag');
         const noSniff = probeResp.headers.get('x-content-type-options') === 'nosniff';
         const frameOpt = probeResp.headers.get('x-frame-options') === 'SAMEORIGIN';
-        const smokePassed = probeResp.ok && text.length > 0 && contentType.length > 0 && noSniff && frameOpt;
+        const referrerPolicy = probeResp.headers.get('referrer-policy') === 'strict-origin-when-cross-origin';
+        const coop = probeResp.headers.get('cross-origin-opener-policy') === 'same-origin';
+        const headersOk = noSniff && frameOpt && referrerPolicy && coop;
+        let conditionalNotModified = false;
+        if (etag) {
+          const strongToken = etag.replace(/^W\//, '');
+          const condResp = await fetch(`${baseUrl}/`, {
+            headers: { 'if-none-match': `"stale-etag", ${strongToken}` },
+          });
+          conditionalNotModified = condResp.status === 304 && !condResp.headers.has('content-length');
+          await condResp.text();
+        }
+        const smokePassed =
+          probeResp.ok && text.length > 0 && contentType.length > 0 && headersOk && conditionalNotModified;
         if (parsed.values.json) {
           log(
             JSON.stringify(
@@ -3062,8 +3468,14 @@ export async function runValdevraCli(
                 url: baseUrl,
                 status: probeResp.status,
                 contentType,
-                etag: probeResp.headers.get('etag'),
-                securityHeaders: { xContentTypeOptions: noSniff, xFrameOptions: frameOpt },
+                etag,
+                conditionalNotModified,
+                securityHeaders: {
+                  xContentTypeOptions: noSniff,
+                  xFrameOptions: frameOpt,
+                  referrerPolicy,
+                  crossOriginOpenerPolicy: coop,
+                },
                 bytes: text.length,
                 passed: smokePassed,
               },
@@ -3072,7 +3484,9 @@ export async function runValdevraCli(
             )
           );
         } else {
-          log(`Valdevra Preview Smoke (${baseUrl}): status=${probeResp.status} bytes=${text.length} headers=${noSniff && frameOpt ? 'ok' : 'missing'}`);
+          log(
+            `Valdevra Preview Smoke (${baseUrl}): status=${probeResp.status} bytes=${text.length} headers=${headersOk ? 'ok' : 'missing'} conditional304=${conditionalNotModified ? 'ok' : 'fail'}`
+          );
         }
         return smokePassed ? 0 : 1;
       } finally {
@@ -3096,27 +3510,62 @@ export async function runValdevraCli(
   }
 
   if (command === 'build') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        target: { type: 'string', default: 'client' },
-        minify: { type: 'boolean', default: true },
-        out: { type: 'string' },
-        'compile-only': { type: 'boolean', default: false },
-        dual: { type: 'boolean', default: false },
-        define: { type: 'string', multiple: true },
-        alias: { type: 'string', multiple: true },
-        'tree-shake': { type: 'boolean', default: false },
-        'no-shared-chunks': { type: 'boolean', default: false },
-        'strict-imports': { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const buildOptions = {
+      target: { type: 'string', default: 'client' },
+      minify: { type: 'boolean', default: true },
+      out: { type: 'string' },
+      'compile-only': { type: 'boolean', default: false },
+      dual: { type: 'boolean', default: false },
+      define: { type: 'string', multiple: true },
+      alias: { type: 'string', multiple: true },
+      'tree-shake': { type: 'boolean', default: false },
+      'no-shared-chunks': { type: 'boolean', default: false },
+      'strict-imports': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        target: string;
+        minify: boolean;
+        out?: string;
+        'compile-only': boolean;
+        dual: boolean;
+        define?: string[];
+        alias?: string[];
+        'tree-shake': boolean;
+        'no-shared-chunks': boolean;
+        'strict-imports': boolean;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: buildOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
-    const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
-    const compilerTarget: CompilerTarget =
-      rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
+    const compilerTarget = normalizeCompilerTarget(parsed.values.target);
+    if (!compilerTarget) {
+      error(`Invalid --target value "${parsed.values.target}". Supported: client, server, node, edge.`);
+      return 1;
+    }
+
+    for (const defFlag of parsed.values.define ?? []) {
+      const eq = defFlag.indexOf('=');
+      if (eq <= 0 || !defFlag.slice(0, eq).trim()) {
+        error(`Invalid --define value "${defFlag}". Expected KEY=VALUE.`);
+        return 1;
+      }
+    }
+    for (const aliasFlag of parsed.values.alias ?? []) {
+      const eq = aliasFlag.indexOf('=');
+      if (eq <= 0 || !aliasFlag.slice(0, eq).trim() || !aliasFlag.slice(eq + 1).trim()) {
+        error(`Invalid --alias value "${aliasFlag}". Expected ALIAS=TARGET.`);
+        return 1;
+      }
+    }
 
     const aliases = loadProjectCompilerAliases(targetDir, parsed.values.alias);
     const define = parseCliDefineFlags(parsed.values.define);
@@ -3306,9 +3755,10 @@ export async function runValdevraCli(
       return result.status ?? 1;
     }
 
-    const tscBin = path.resolve(targetDir, 'node_modules/.bin/tsc');
-    const cmd = fs.existsSync(tscBin) ? tscBin : 'tsc';
-    const result = spawnSync(cmd, ['--noEmit'], {
+    const tscJs = findAncestorFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
+    const cmd = tscJs ? process.execPath : 'tsc';
+    const args = tscJs ? [tscJs, '--noEmit'] : ['--noEmit'];
+    const result = spawnSync(cmd, args, {
       cwd: targetDir,
       encoding: 'utf8',
     });
@@ -3335,13 +3785,19 @@ export async function runValdevraCli(
   }
 
   if (command === 'inspect') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const inspectOptions = {
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { json: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: inspectOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const knownTargets = new Set<InspectTarget>([
       'all',
       'routes',
@@ -3476,30 +3932,54 @@ export async function runValdevraCli(
   }
 
   if (command === 'create') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        target: { type: 'string', default: 'edge' },
-        routing: { type: 'string', default: 'file-based' },
-        port: { type: 'string', default: '3000' },
-        out: { type: 'string' },
-        force: { type: 'boolean', default: false },
-      },
-    });
+    const createOptions = {
+      target: { type: 'string', default: 'edge' },
+      routing: { type: 'string', default: 'file-based' },
+      port: { type: 'string', default: '3000' },
+      out: { type: 'string' },
+      force: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        target: string;
+        routing: string;
+        port: string;
+        out?: string;
+        force: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: createOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const rawName = parsed.positionals[0]?.trim();
     if (!rawName) {
       error('Missing project name. Example: valdevra create my-app --target node');
       return 1;
     }
 
-    const targetValue = parsed.values.target;
-    const target: RuntimeTarget =
-      targetValue === 'node' || targetValue === 'static' ? targetValue : 'edge';
-    const routingValue = parsed.values.routing;
-    const routing: RoutingMode =
-      routingValue === 'declarative' ? 'declarative' : 'file-based';
-    const port = Number(parsed.values.port) || 3000;
+    const rawTarget = parsed.values.target.trim().toLowerCase();
+    if (rawTarget !== 'node' && rawTarget !== 'edge' && rawTarget !== 'static') {
+      error(`Invalid --target value "${parsed.values.target}". Supported: node, edge, static.`);
+      return 1;
+    }
+    const target: RuntimeTarget = rawTarget;
+
+    const rawRouting = parsed.values.routing.trim().toLowerCase();
+    if (rawRouting !== 'file-based' && rawRouting !== 'declarative') {
+      error(`Invalid --routing value "${parsed.values.routing}". Supported: file-based, declarative.`);
+      return 1;
+    }
+    const routing: RoutingMode = rawRouting;
+
+    const port = parseDecimalIntInRange(parsed.values.port, 1, 65535);
+    if (port === null) {
+      error(`Invalid --port value "${parsed.values.port}". Provide an integer between 1 and 65535.`);
+      return 1;
+    }
 
     const resolvedConfig = defineConfig({ appName: rawName, target, routing, port });
     const outDir = path.resolve(cwd, parsed.values.out ?? resolvedConfig.appName);
@@ -3516,24 +3996,61 @@ export async function runValdevraCli(
   }
 
   if (command === 'dev' || command === 'start') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        port: { type: 'string' },
-        host: { type: 'string', default: '127.0.0.1' },
-        target: { type: 'string', default: 'client' },
-        out: { type: 'string' },
-        native: { type: 'boolean', default: false },
-        debounce: { type: 'string', default: '40' },
-        'dry-run': { type: 'boolean', default: false },
-        smoke: { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const devOptions = {
+      port: { type: 'string' },
+      host: { type: 'string', default: '127.0.0.1' },
+      target: { type: 'string', default: 'client' },
+      out: { type: 'string' },
+      native: { type: 'boolean', default: false },
+      debounce: { type: 'string', default: '40' },
+      'dry-run': { type: 'boolean', default: false },
+      smoke: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        port?: string;
+        host: string;
+        target: string;
+        out?: string;
+        native: boolean;
+        debounce: string;
+        'dry-run': boolean;
+        smoke: boolean;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: devOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
-    const portNum = parsed.values.port ? Number(parsed.values.port) || 3000 : 3000;
-    const port = parsed.values.port ? String(portNum) : undefined;
+    let portNum = 3000;
+    let port: string | undefined;
+    if (parsed.values.port !== undefined) {
+      const validPort = parseDecimalIntInRange(parsed.values.port, 1, 65535);
+      if (validPort === null) {
+        error(`Invalid --port value "${parsed.values.port}". Provide an integer between 1 and 65535.`);
+        return 1;
+      }
+      portNum = validPort;
+      port = String(validPort);
+    }
+    const compilerTarget = normalizeCompilerTarget(parsed.values.target);
+    if (!compilerTarget) {
+      error(`Invalid --target value "${parsed.values.target}". Supported: client, server, node, edge.`);
+      return 1;
+    }
+
+    const parsedDebounce = parseDecimalIntInRange(parsed.values.debounce, 10, 60000);
+    if (parsedDebounce === null) {
+      error(`Invalid --debounce value "${parsed.values.debounce}". Provide an integer between 10 and 60000 milliseconds.`);
+      return 1;
+    }
+    const debounceMs = parsedDebounce;
     const host = parsed.values.host ?? '127.0.0.1';
     const isDev = command === 'dev';
 
@@ -3547,13 +4064,9 @@ export async function runValdevraCli(
       isDev && (parsed.values.native || parsed.values.smoke || !hasExternalDevRunner);
 
     if (useNativeWatch) {
-      const rawTarget = (parsed.values.target ?? 'client').trim().toLowerCase();
-      const compilerTarget: CompilerTarget =
-        rawTarget === 'server' || rawTarget === 'edge' ? rawTarget : 'client';
       const outDir = parsed.values.out
         ? path.resolve(cwd, parsed.values.out)
         : path.join(targetDir, '.valdevra', 'dist');
-      const debounceMs = Math.max(10, Number(parsed.values.debounce) || 40);
 
       if (parsed.values['dry-run']) {
         const dryOut = {
@@ -3669,13 +4182,20 @@ export async function runValdevraCli(
     let spawnCmd = process.execPath;
     let spawnArgs: string[] = [];
 
+    const ancestorTsxLoader = findAncestorFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
+    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map((n) => Number(n));
+    const supportsNativeTsStrip = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 18);
+
     if (isDev) {
       if (fs.existsSync(tsServer) && fs.existsSync(tsxBin)) {
         spawnCmd = tsxBin;
         spawnArgs = ['watch', tsServer];
       } else if (fs.existsSync(tsServer)) {
         spawnCmd = process.execPath;
-        spawnArgs = ['--watch', tsServer];
+        spawnArgs =
+          !supportsNativeTsStrip && ancestorTsxLoader
+            ? ['--import', ancestorTsxLoader, '--watch', tsServer]
+            : ['--watch', tsServer];
       } else if (fs.existsSync(viteBin)) {
         spawnCmd = viteBin;
         spawnArgs = port ? ['--port', port] : [];
@@ -3689,7 +4209,10 @@ export async function runValdevraCli(
         spawnArgs = [distServer];
       } else if (fs.existsSync(tsServer)) {
         spawnCmd = process.execPath;
-        spawnArgs = [tsServer];
+        spawnArgs =
+          !supportsNativeTsStrip && ancestorTsxLoader
+            ? ['--import', ancestorTsxLoader, tsServer]
+            : [tsServer];
       } else {
         error(`No dist/server.js or server.ts found in ${targetDir}`);
         return 1;
@@ -3728,23 +4251,63 @@ export async function runValdevraCli(
       error(`Unknown migrate action "${action}". Supported: status, up, down`);
       return 1;
     }
-    const parsed = parseArgs({
-      args: migRest,
-      allowPositionals: true,
-      options: {
-        dir: { type: 'string' },
-        steps: { type: 'string', default: '1' },
-      },
-    });
+    const migrateOptions = {
+      dir: { type: 'string' },
+      steps: { type: 'string', default: '1' },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        dir?: string;
+        steps: string;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: migRest, allowPositionals: true, options: migrateOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const projectDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
-    const migDir = parsed.values.dir
-      ? path.resolve(projectDir, parsed.values.dir)
-      : fs.existsSync(path.join(projectDir, 'migrations'))
-      ? path.join(projectDir, 'migrations')
-      : path.join(projectDir, 'src', 'migrations');
+    let migDir: string;
+    if (parsed.values.dir) {
+      try {
+        migDir = resolveSafePath(projectDir, parsed.values.dir).resolvedPath;
+      } catch (err) {
+        error(
+          `Refusing unsafe migrations directory "${parsed.values.dir}": ${err instanceof Error ? err.message : String(err)}`
+        );
+        return 1;
+      }
+    } else {
+      migDir = fs.existsSync(path.join(projectDir, 'migrations'))
+        ? path.join(projectDir, 'migrations')
+        : path.join(projectDir, 'src', 'migrations');
+    }
 
     const stateDir = path.join(projectDir, '.valdevra');
     const stateFile = path.join(stateDir, 'migrations.json');
+
+    const writeMigrationStateAtomic = (applied: MigrationEntry[]): void => {
+      fs.mkdirSync(stateDir, { recursive: true });
+      const tmpFile = path.join(
+        stateDir,
+        `.migrations.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+      );
+      try {
+        fs.writeFileSync(tmpFile, JSON.stringify({ applied }, null, 2) + '\n', 'utf8');
+        fs.renameSync(tmpFile, stateFile);
+      } catch (err) {
+        try {
+          if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+        } catch {
+          // Ignore temp cleanup failures
+        }
+        throw err;
+      }
+    };
 
     interface MigrationEntry {
       version: number;
@@ -3754,12 +4317,11 @@ export async function runValdevraCli(
       appliedAt?: string;
     }
 
-    const sqlFiles = fs.existsSync(migDir)
-      ? fs
-          .readdirSync(migDir)
-          .filter((f) => /^\d+_.+\.sql$/i.test(f) && !f.endsWith('.down.sql'))
-          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-      : [];
+    const allDirFiles = fs.existsSync(migDir) ? fs.readdirSync(migDir) : [];
+    const downFileSet = new Set(allDirFiles.filter((f) => /\.down\.sql$/i.test(f)));
+    const sqlFiles = allDirFiles
+      .filter((f) => /^\d+_.+\.sql$/i.test(f) && !/\.down\.sql$/i.test(f))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
     const discovered = sqlFiles.map((file) => {
       const m = file.match(/^(\d+)_(.+?)(?:\.up)?\.sql$/i);
@@ -3767,8 +4329,20 @@ export async function runValdevraCli(
       const name = m ? m[2] : file;
       const sql = fs.readFileSync(path.join(migDir, file), 'utf8');
       const checksum = crypto.createHash('sha256').update(sql).digest('hex').slice(0, 16);
-      return { version, name, file, checksum, sql };
+      const basePrefix = file.replace(/(?:\.up)?\.sql$/i, '');
+      const downFile = `${basePrefix}.down.sql`;
+      return { version, name, file, checksum, sql, hasDownSql: downFileSet.has(downFile), downFile };
     });
+
+    const versionBuckets = new Map<number, string[]>();
+    for (const d of discovered) {
+      const bucket = versionBuckets.get(d.version) ?? [];
+      bucket.push(d.file);
+      versionBuckets.set(d.version, bucket);
+    }
+    const duplicateVersions = Array.from(versionBuckets.entries())
+      .filter(([, files]) => files.length > 1)
+      .map(([version, files]) => ({ version, files }));
 
     let appliedList: MigrationEntry[] = [];
     if (fs.existsSync(stateFile)) {
@@ -3783,25 +4357,106 @@ export async function runValdevraCli(
       }
     }
     const appliedByVersion = new Map(appliedList.map((e) => [e.version, e]));
+    const discoveredByVersion = new Map(discovered.map((d) => [d.version, d]));
+    const missingApplied = appliedList.filter((a) => !discoveredByVersion.has(a.version));
 
     if (action === 'status') {
-      if (discovered.length === 0) {
-        log(`No SQL migrations found in ${migDir}`);
-        return 0;
-      }
-      for (const m of discovered) {
+      const entries = discovered.map((m) => {
         const prev = appliedByVersion.get(m.version);
-        const tag = prev
+        const dup = duplicateVersions.some((d) => d.version === m.version);
+        const status = dup
+          ? 'DUPLICATE'
+          : prev
           ? prev.checksum === m.checksum
             ? 'APPLIED'
             : 'DRIFT'
           : 'PENDING';
-        log(`[${tag}] ${String(m.version).padStart(4, '0')} ${m.name} (${m.checksum})`);
+        return {
+          version: m.version,
+          name: m.name,
+          file: m.file,
+          checksum: m.checksum,
+          status,
+          hasDownSql: m.hasDownSql,
+        };
+      });
+      const missingEntries = missingApplied.map((a) => ({
+        version: a.version,
+        name: a.name,
+        file: a.file,
+        checksum: a.checksum,
+        status: 'MISSING' as const,
+        hasDownSql: false,
+      }));
+      const allEntries = [...entries, ...missingEntries];
+      const hasConflict =
+        duplicateVersions.length > 0 ||
+        missingApplied.length > 0 ||
+        entries.some((e) => e.status === 'DRIFT');
+
+      if (parsed.values.json) {
+        log(
+          JSON.stringify(
+            {
+              action: 'status',
+              migrationsDir: migDir,
+              healthy: !hasConflict,
+              duplicateVersions,
+              missingApplied: missingEntries,
+              migrations: allEntries,
+            },
+            null,
+            2
+          )
+        );
+        return 0;
+      }
+      if (allEntries.length === 0) {
+        log(`No SQL migrations found in ${migDir}`);
+        return 0;
+      }
+      for (const m of allEntries) {
+        const downBadge = m.hasDownSql ? ' [down]' : '';
+        log(`[${m.status}] ${String(m.version).padStart(4, '0')} ${m.name} (${m.checksum})${downBadge}`);
       }
       return 0;
     }
 
     if (action === 'up') {
+      if (duplicateVersions.length > 0) {
+        for (const dup of duplicateVersions) {
+          error(
+            `Duplicate migration version ${String(dup.version).padStart(4, '0')}: ${dup.files.join(', ')}`
+          );
+        }
+        if (parsed.values.json) {
+          log(
+            JSON.stringify(
+              { action: 'up', passed: false, duplicateVersions, applied: [] },
+              null,
+              2
+            )
+          );
+        }
+        return 1;
+      }
+      if (missingApplied.length > 0) {
+        for (const missing of missingApplied) {
+          error(
+            `Applied migration ${String(missing.version).padStart(4, '0')} (${missing.file}) is missing from disk.`
+          );
+        }
+        if (parsed.values.json) {
+          log(
+            JSON.stringify(
+              { action: 'up', passed: false, missingApplied, applied: [] },
+              null,
+              2
+            )
+          );
+        }
+        return 1;
+      }
       const drifted = discovered.filter((m) => {
         const prev = appliedByVersion.get(m.version);
         return Boolean(prev && prev.checksum !== m.checksum);
@@ -3813,48 +4468,109 @@ export async function runValdevraCli(
             `Checksum drift detected on migration ${String(d.version).padStart(4, '0')} (${d.file}): applied=${prev.checksum}, disk=${d.checksum}`
           );
         }
+        if (parsed.values.json) {
+          log(
+            JSON.stringify(
+              {
+                action: 'up',
+                passed: false,
+                drifted: drifted.map((d) => ({
+                  version: d.version,
+                  file: d.file,
+                  expected: appliedByVersion.get(d.version)!.checksum,
+                  actual: d.checksum,
+                })),
+                applied: [],
+              },
+              null,
+              2
+            )
+          );
+        }
         return 1;
       }
       const pending = discovered.filter((m) => !appliedByVersion.has(m.version));
       if (pending.length === 0) {
-        log('All migrations are already up to date.');
+        if (parsed.values.json) {
+          log(JSON.stringify({ action: 'up', passed: true, applied: [], message: 'All migrations are already up to date.' }, null, 2));
+        } else {
+          log('All migrations are already up to date.');
+        }
         return 0;
       }
-      for (const m of pending) {
-        if (!m.sql.trim()) {
-          error(`Migration "${m.file}" is empty`);
-          return 1;
+      // Validate ALL pending migrations before mutating state or logging any as applied
+      const emptyPending = pending.filter((m) => !m.sql.trim());
+      if (emptyPending.length > 0) {
+        for (const empty of emptyPending) {
+          error(`Migration "${empty.file}" is empty`);
         }
-        appliedList.push({
+        if (parsed.values.json) {
+          log(
+            JSON.stringify(
+              { action: 'up', passed: false, empty: emptyPending.map((e) => e.file), applied: [] },
+              null,
+              2
+            )
+          );
+        }
+        return 1;
+      }
+      const newlyApplied: MigrationEntry[] = [];
+      for (const m of pending) {
+        const entry: MigrationEntry = {
           version: m.version,
           name: m.name,
           file: m.file,
           checksum: m.checksum,
           appliedAt: new Date().toISOString(),
-        });
-        log(`Applied migration ${String(m.version).padStart(4, '0')} ${m.name} (${m.checksum})`);
+        };
+        appliedList.push(entry);
+        newlyApplied.push(entry);
       }
-      fs.mkdirSync(stateDir, { recursive: true });
-      fs.writeFileSync(stateFile, JSON.stringify({ applied: appliedList }, null, 2) + '\n', 'utf8');
+      writeMigrationStateAtomic(appliedList);
+      if (parsed.values.json) {
+        log(JSON.stringify({ action: 'up', passed: true, applied: newlyApplied }, null, 2));
+      } else {
+        for (const m of newlyApplied) {
+          log(`Applied migration ${String(m.version).padStart(4, '0')} ${m.name} (${m.checksum})`);
+        }
+      }
       return 0;
     }
 
     // action === 'down'
-    const steps = Math.max(1, Number(parsed.values.steps) || 1);
+    const rawSteps = parsed.values.steps.trim();
+    const steps = /^\d+$/.test(rawSteps) ? Number(rawSteps) : Number.NaN;
+    if (!Number.isInteger(steps) || steps < 1) {
+      error(`Invalid --steps value "${parsed.values.steps}". Provide a positive integer.`);
+      return 1;
+    }
     if (appliedList.length === 0) {
-      log('No applied migrations to roll back.');
+      if (parsed.values.json) {
+        log(JSON.stringify({ action: 'down', passed: true, reverted: [], message: 'No applied migrations to roll back.' }, null, 2));
+      } else {
+        log('No applied migrations to roll back.');
+      }
       return 0;
     }
     const toRevert = appliedList.splice(-steps, steps).reverse();
-    for (const m of toRevert) {
-      log(`Reverted migration ${String(m.version).padStart(4, '0')} ${m.name}`);
+    writeMigrationStateAtomic(appliedList);
+    const revertedDetails = toRevert.map((m) => ({
+      ...m,
+      hasDownSql: discoveredByVersion.get(m.version)?.hasDownSql ?? false,
+    }));
+    if (parsed.values.json) {
+      log(JSON.stringify({ action: 'down', passed: true, reverted: revertedDetails }, null, 2));
+    } else {
+      for (const m of revertedDetails) {
+        log(`Reverted migration ${String(m.version).padStart(4, '0')} ${m.name}${m.hasDownSql ? ' [down]' : ''}`);
+      }
     }
-    fs.mkdirSync(stateDir, { recursive: true });
-    fs.writeFileSync(stateFile, JSON.stringify({ applied: appliedList }, null, 2) + '\n', 'utf8');
     return 0;
   }
 
   if (command === 'generate' || command === 'g') {
+    try {
     const [kind, ...genRest] = rest;
     if (kind === 'resource') {
       const parsed = parseArgs({
@@ -3879,8 +4595,7 @@ export async function runValdevraCli(
         authRequired: parsed.values.auth,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -3905,18 +4620,26 @@ export async function runValdevraCli(
         return 1;
       }
       const outDir = path.resolve(cwd, parsed.values.out ?? '.');
+      let revalidateSeconds: number | undefined;
+      if (parsed.values.revalidate !== undefined) {
+        const parsedRevalidate = parseDecimalIntInRange(parsed.values.revalidate, 1, 86_400_000);
+        if (parsedRevalidate === null) {
+          error(`Invalid --revalidate value "${parsed.values.revalidate}". Provide a positive integer (seconds).`);
+          return 1;
+        }
+        revalidateSeconds = parsedRevalidate;
+      }
       const scaffold = generateRouteScaffold({
         routeName,
         routePath: parsed.values.path,
         layout: parsed.values.layout,
         action: parsed.values.action,
         isr: parsed.values.isr,
-        ...(parsed.values.revalidate ? { revalidateSeconds: Number(parsed.values.revalidate) || 60 } : {}),
+        ...(revalidateSeconds !== undefined ? { revalidateSeconds } : {}),
         ...(parsed.values.group ? { group: parsed.values.group } : {}),
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -3941,8 +4664,7 @@ export async function runValdevraCli(
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
         ...(parsed.values.react ? { reactImportPath: parsed.values.react } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -3963,11 +4685,18 @@ export async function runValdevraCli(
         error('Missing api name. Example: valdevra generate api webhook --method POST');
         return 1;
       }
-      const rawMethod = (parsed.values.method ?? 'POST').toUpperCase();
-      const method =
-        rawMethod === 'GET' || rawMethod === 'PUT' || rawMethod === 'PATCH' || rawMethod === 'DELETE'
-          ? rawMethod
-          : 'POST';
+      const rawMethod = (parsed.values.method ?? 'POST').trim().toUpperCase();
+      if (
+        rawMethod !== 'GET' &&
+        rawMethod !== 'POST' &&
+        rawMethod !== 'PUT' &&
+        rawMethod !== 'PATCH' &&
+        rawMethod !== 'DELETE'
+      ) {
+        error(`Invalid --method value "${parsed.values.method}". Supported: GET, POST, PUT, PATCH, DELETE.`);
+        return 1;
+      }
+      const method = rawMethod;
       const outDir = path.resolve(cwd, parsed.values.out ?? '.');
       const scaffold = generateApiScaffold({
         apiName,
@@ -3976,8 +4705,7 @@ export async function runValdevraCli(
         authRequired: parsed.values.auth,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4002,8 +4730,7 @@ export async function runValdevraCli(
         fields: parseFieldSpecs(parsed.values.fields),
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4026,8 +4753,7 @@ export async function runValdevraCli(
         middlewareName,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4066,8 +4792,7 @@ export async function runValdevraCli(
         extensionPointId: parsed.values.ext,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4094,8 +4819,7 @@ export async function runValdevraCli(
         instruction: parsed.values.instruction,
         withTool: !parsed.values['no-tool'],
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4122,8 +4846,7 @@ export async function runValdevraCli(
         fields: parseFieldSpecs(parsed.values.fields),
         requireApproval: parsed.values.approval,
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4141,13 +4864,15 @@ export async function runValdevraCli(
         error('Missing workflow name. Example: valdevra generate workflow release-check --mode graph');
         return 1;
       }
-      const rawMode = parsed.values.mode;
-      const mode =
-        rawMode === 'parallel' || rawMode === 'graph' ? rawMode : 'sequential';
+      const rawMode = parsed.values.mode.trim().toLowerCase();
+      if (rawMode !== 'sequential' && rawMode !== 'parallel' && rawMode !== 'graph') {
+        error(`Invalid --mode value "${parsed.values.mode}". Supported: sequential, parallel, graph.`);
+        return 1;
+      }
+      const mode = rawMode;
       const outDir = path.resolve(cwd, parsed.values.out ?? '.');
       const scaffold = generateWorkflowScaffold({ workflowName, mode });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4166,8 +4891,7 @@ export async function runValdevraCli(
       }
       const outDir = path.resolve(cwd, parsed.values.out ?? '.');
       const scaffold = generateEvalScaffold({ evalName });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4186,8 +4910,7 @@ export async function runValdevraCli(
       }
       const outDir = path.resolve(cwd, parsed.values.out ?? '.');
       const scaffold = generateMcpServerScaffold({ serverName });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4210,8 +4933,7 @@ export async function runValdevraCli(
         schemaName,
         ...(parsed.values.server ? { serverImportPath: parsed.values.server } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4234,8 +4956,7 @@ export async function runValdevraCli(
         componentName,
         ...(parsed.values.server ? { serverImportPath: parsed.values.server } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4258,8 +4979,7 @@ export async function runValdevraCli(
         viewName,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4286,8 +5006,7 @@ export async function runValdevraCli(
         ...(parsed.values.action ? { actionUrl: parsed.values.action } : {}),
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4315,8 +5034,7 @@ export async function runValdevraCli(
         locales,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4346,8 +5064,7 @@ export async function runValdevraCli(
         dependencies,
         ...(parsed.values.core ? { coreImportPath: parsed.values.core } : {}),
       });
-      const written = writeScaffoldFiles(outDir, scaffold, true);
-      for (const rel of written) log(`+ ${rel}`);
+      writeAndReportScaffold(outDir, scaffold, log);
       return 0;
     }
 
@@ -4355,29 +5072,58 @@ export async function runValdevraCli(
       `Unknown generator "${kind ?? ''}". Supported: resource, route, module, component, view, form, i18n, api, schema, middleware, plugin, agent, tool, workflow, eval, mcp-server, graphql, rsc`
     );
     return 1;
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
   }
 
   if (command === 'init') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        name: { type: 'string' },
-        target: { type: 'string', default: 'edge' },
-        routing: { type: 'string', default: 'file-based' },
-        port: { type: 'string', default: '3000' },
-        force: { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const initOptions = {
+      name: { type: 'string' },
+      target: { type: 'string', default: 'edge' },
+      routing: { type: 'string', default: 'file-based' },
+      port: { type: 'string', default: '3000' },
+      force: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: {
+        name?: string;
+        target: string;
+        routing: string;
+        port: string;
+        force: boolean;
+        json: boolean;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: initOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
-    const rawTarget = (parsed.values.target ?? 'edge').trim().toLowerCase();
-    const target: RuntimeTarget =
-      rawTarget === 'node' || rawTarget === 'static' ? rawTarget : 'edge';
-    const rawRouting = (parsed.values.routing ?? 'file-based').trim().toLowerCase();
-    const routing: RoutingMode =
-      rawRouting === 'declarative' ? 'declarative' : 'file-based';
-    const port = Number(parsed.values.port) || 3000;
+    const rawTarget = parsed.values.target.trim().toLowerCase();
+    if (rawTarget !== 'node' && rawTarget !== 'edge' && rawTarget !== 'static') {
+      error(`Invalid --target value "${parsed.values.target}". Supported: node, edge, static.`);
+      return 1;
+    }
+    const target: RuntimeTarget = rawTarget;
+
+    const rawRouting = parsed.values.routing.trim().toLowerCase();
+    if (rawRouting !== 'file-based' && rawRouting !== 'declarative') {
+      error(`Invalid --routing value "${parsed.values.routing}". Supported: file-based, declarative.`);
+      return 1;
+    }
+    const routing: RoutingMode = rawRouting;
+
+    const port = parseDecimalIntInRange(parsed.values.port, 1, 65535);
+    if (port === null) {
+      error(`Invalid --port value "${parsed.values.port}". Provide an integer between 1 and 65535.`);
+      return 1;
+    }
 
     const report = initValdevraProject(targetDir, {
       appName: parsed.values.name,
@@ -4402,15 +5148,21 @@ export async function runValdevraCli(
   }
 
   if (command === 'format' || command === 'fmt') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        write: { type: 'boolean', default: false },
-        check: { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const formatOptions = {
+      write: { type: 'boolean', default: false },
+      check: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { write: boolean; check: boolean; json: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: formatOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const writeMode = Boolean(parsed.values.write) && !parsed.values.check;
     let projectDir = cwd;
     let pathFilters: string[] | undefined;
@@ -4457,15 +5209,21 @@ export async function runValdevraCli(
   }
 
   if (command === 'upgrade') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        write: { type: 'boolean', default: false },
-        'dry-run': { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const upgradeOptions = {
+      write: { type: 'boolean', default: false },
+      'dry-run': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { write: boolean; 'dry-run': boolean; json: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: upgradeOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
     const report = checkValdevraUpgrade(targetDir, {
       write: parsed.values.write,
@@ -4495,16 +5253,22 @@ export async function runValdevraCli(
   }
 
   if (command === 'docs') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        list: { type: 'boolean', default: false },
-        search: { type: 'string' },
-        dir: { type: 'string' },
-        json: { type: 'boolean', default: false },
-      },
-    });
+    const docsOptions = {
+      list: { type: 'boolean', default: false },
+      search: { type: 'string' },
+      dir: { type: 'string' },
+      json: { type: 'boolean', default: false },
+    } as const;
+    let parsed: {
+      values: { list: boolean; search?: string; dir?: string; json: boolean };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: docsOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
     const projectDir = path.resolve(cwd, parsed.values.dir ?? '.');
     const requestedTopic = parsed.values.list ? undefined : parsed.positionals[0];
     const report = lookupValdevraDocs(projectDir, {
@@ -4555,18 +5319,47 @@ export async function runValdevraCli(
   }
 
   if (command === 'deploy') {
-    const parsed = parseArgs({
-      args: rest,
-      allowPositionals: true,
-      options: {
-        write: { type: 'boolean', default: false },
-        'dry-run': { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-        region: { type: 'string', default: 'iad' },
-        'health-path': { type: 'string' },
-        out: { type: 'string' },
-      },
-    });
+    const deployOptions = {
+      write: { type: 'boolean', default: false },
+      'dry-run': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+      region: { type: 'string', default: 'iad' },
+      'health-path': { type: 'string' },
+      out: { type: 'string' },
+    } as const;
+    let parsed: {
+      values: {
+        write: boolean;
+        'dry-run': boolean;
+        json: boolean;
+        region: string;
+        'health-path'?: string;
+        out?: string;
+      };
+      positionals: string[];
+    };
+    try {
+      parsed = parseArgs({ args: rest, allowPositionals: true, options: deployOptions });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+    const rawHealthPath = parsed.values['health-path'];
+    if (rawHealthPath !== undefined) {
+      const trimmedHp = rawHealthPath.trim();
+      const hpNormalized = trimmedHp.replace(/\/+/g, '/');
+      const hpSegments = hpNormalized.slice(1).split('/');
+      const hpValid =
+        trimmedHp.length > 0 &&
+        !/[\r\n"'`\\$\s?#]/.test(trimmedHp) &&
+        hpNormalized.startsWith('/') &&
+        (hpNormalized === '/' ||
+          !hpSegments.some((seg) => !seg || seg === '.' || seg === '..' || !/^[A-Za-z0-9._-]+$/.test(seg)));
+      if (!hpValid) {
+        error(`Invalid --health-path value "${rawHealthPath}". Provide a safe path starting with "/" (e.g. /readyz).`);
+        return 1;
+      }
+    }
     const rawPlatform = (parsed.positionals[0] ?? 'cloudflare-workers').trim().toLowerCase();
     const validPlatforms: DeployPlatform[] = [
       'cloudflare-workers',

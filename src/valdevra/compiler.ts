@@ -293,7 +293,7 @@ function escapeRegExp(text: string): string {
 // Lexical Scanner & Comment/String/Regex Masking (1:1 character offsets)
 // ---------------------------------------------------------------------------
 
-interface LexicalSpan {
+export interface LexicalSpan {
   kind: 'line-comment' | 'block-comment' | 'string' | 'template-text' | 'regex';
   start: number;
   end: number;
@@ -341,12 +341,12 @@ function canPrecedeRegexLiteral(source: string, slashIdx: number): boolean {
   return false;
 }
 
-interface MaskedSourceResult {
+export interface MaskedSourceResult {
   masked: string;
   spans: LexicalSpan[];
 }
 
-function scanLexicalMask(source: string): MaskedSourceResult {
+export function scanLexicalMask(source: string): MaskedSourceResult {
   const chars = source.split('');
   const spans: LexicalSpan[] = [];
   const maskRange = (start: number, end: number) => {
@@ -501,6 +501,25 @@ function scanLexicalMask(source: string): MaskedSourceResult {
   }
 
   return { masked: chars.join(''), spans };
+}
+
+/**
+ * Strips line and block comments while preserving string/template/regex literals
+ * and exact 1:1 character/line offsets (browser, Edge, and Node portable).
+ */
+export function stripCommentsLexical(source: string): string {
+  const { spans } = scanLexicalMask(source);
+  if (spans.length === 0) return source;
+  const chars = source.split('');
+  let changed = false;
+  for (const span of spans) {
+    if (span.kind !== 'line-comment' && span.kind !== 'block-comment') continue;
+    changed = true;
+    for (let k = span.start; k < span.end; k++) {
+      if (chars[k] !== '\n') chars[k] = ' ';
+    }
+  }
+  return changed ? chars.join('') : source;
 }
 
 function findBalancedPair(source: string, openIdx: number, openChar: string, closeChar: string): number {

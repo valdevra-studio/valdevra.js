@@ -91,12 +91,17 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.equal(infoCode, 0);
     assert.ok(logs.some((l) => l.includes('Packages: @valdevra/types')));
 
-    const testCode = await runValdevraCli(['test', projectDir], {
-      cwd: tmpRoot,
-      log: (l) => logs.push(l),
-      error: (e) => errors.push(e),
-    });
+    const testLogs: string[] = [];
+    const testCode = await runValdevraCli(
+      ['test', projectDir, 'src/app.test.ts', 'src/tests/ticket.test.ts'],
+      {
+        cwd: tmpRoot,
+        log: (l) => testLogs.push(l),
+        error: (e) => errors.push(e),
+      }
+    );
     assert.equal(testCode, 0);
+    assert.ok(testLogs.some((l) => l.includes('Ticket repository CRUD')));
 
     const genRoute = await runValdevraCli(
       ['generate', 'route', 'billing', '--path', '/billing', '--out', projectDir],
@@ -1854,8 +1859,695 @@ test('Phase 49 CLI: starter /livez & /readyz drain probes and Dockerfile devDepe
   }
 });
 
+test('Phase 50 CLI: lexical lint/security scan catches sinks after URLs, division, and block comments without false positives', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-p50-sec-'));
+  try {
+    const srcDir = path.join(tmpRoot, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(srcDir, 'tricky.ts'),
+      [
+        'export function afterUrl(input: string) {',
+        '  const endpoint = "https://example.com/api/v1"; return eval(input);',
+        '}',
+        'export function betweenDivisions(a: number, b: number, c: number, d: number, code: string) {',
+        '  const r = a / b; eval(code); return r + c / d;',
+        '}',
+        '/* multi-line',
+        '   comment */ export function afterBlockClose(el: { innerHTML: string }, s: string) { el.innerHTML = s; }',
+        'export const safeTemplate = (x: string) => `${eval(x)}`;',
+        '// const safeComment = eval("ignored"); rejectUnauthorized: false;',
+        'export const safeDoc = "Example only: rejectUnauthorized: false and eval(foo)";',
+        '/* cors({ origin: "*" }) */',
+        'export const safeUrlWithSlashes = "https://example.com/docs";',
+      ].join('\n'),
+      'utf8'
+    );
 
+    const secLogs: string[] = [];
+    const secCode = await runValdevraCli(['audit', 'security', tmpRoot, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => secLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(secCode, 1);
+    const secOut = JSON.parse(secLogs.join('\n')) as {
+      errorCount: number;
+      warningCount: number;
+      issues: Array<{ code: string; line?: number }>;
+    };
+    const evalLines = secOut.issues
+      .filter((i) => i.code === 'SEC_STATIC_EVAL')
+      .map((i) => i.line)
+      .sort((a, b) => (a ?? 0) - (b ?? 0));
+    assert.deepEqual(evalLines, [2, 5, 9]);
+    const htmlLines = secOut.issues
+      .filter((i) => i.code === 'SEC_STATIC_DANGEROUS_HTML')
+      .map((i) => i.line);
+    assert.deepEqual(htmlLines, [8]);
+    assert.equal(
+      secOut.issues.filter((i) => i.code === 'SEC_STATIC_TLS_BYPASS').length,
+      0,
+      'must not flag rejectUnauthorized: false inside comments or documentation strings'
+    );
+    assert.equal(
+      secOut.issues.filter((i) => i.code === 'SEC_WILDCARD_CORS').length,
+      0,
+      'must not flag wildcard cors() inside block comments'
+    );
 
+    const lintReport = lintValdevraProject(tmpRoot);
+    assert.equal(lintReport.passed, false);
+    const lintEvalLines = lintReport.issues
+      .filter((i) => i.code === 'VWF_LINT_DYNAMIC_EVAL')
+      .map((i) => i.line)
+      .sort((a, b) => (a ?? 0) - (b ?? 0));
+    assert.deepEqual(lintEvalLines, [2, 5, 9]);
+    assert.ok(lintReport.issues.some((i) => i.code === 'VWF_LINT_RAW_HTML' && i.line === 8));
+    assert.equal(lintReport.issues.filter((i) => i.code === 'VWF_LINT_TLS_BYPASS').length, 0);
+    assert.equal(lintReport.issues.filter((i) => i.code === 'VWF_LINT_CORS_WILDCARD').length, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
 
+test('Phase 50 CLI: valdevra test and typecheck parse flags, validate options, and emit structured JSON', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-p50-cmd-'));
+  try {
+    const testFile = path.join(tmpRoot, 'sample.test.mjs');
+    fs.writeFileSync(
+      testFile,
+      [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "test('math add', () => { assert.equal(2 + 2, 4); });",
+        "test('other case', () => { assert.equal(1 + 1, 2); });",
+      ].join('\n'),
+      'utf8'
+    );
+
+    // Dry-run JSON with flags & explicit file target
+    const dryLogs: string[] = [];
+    const dryCode = await runValdevraCli(
+      [
+        'test',
+        tmpRoot,
+        'sample.test.mjs',
+        '--filter',
+        'math add',
+        '--concurrency',
+        '2',
+        '--reporter',
+        'tap',
+        '--timeout',
+        '5000',
+        '--only',
+        '--dry-run',
+        '--json',
+      ],
+      { cwd: tmpRoot, log: (l) => dryLogs.push(l), error: () => {} }
+    );
+    assert.equal(dryCode, 0);
+    const dryOut = JSON.parse(dryLogs.join('\n')) as {
+      dryRun: boolean;
+      runner: string;
+      cwd: string;
+      args: string[];
+    };
+    assert.equal(dryOut.dryRun, true);
+    assert.equal(dryOut.runner, 'node');
+    assert.equal(dryOut.cwd, tmpRoot);
+    assert.ok(dryOut.args.includes('--test'));
+    assert.ok(dryOut.args.includes('--test-name-pattern=math add'));
+    assert.ok(dryOut.args.includes('--test-concurrency=2'));
+    assert.ok(dryOut.args.includes('--test-reporter=tap'));
+    assert.ok(dryOut.args.includes('--test-timeout=5000'));
+    assert.ok(dryOut.args.includes('--test-only'));
+    assert.ok(dryOut.args.includes('sample.test.mjs'));
+
+    // Real execution with --filter and --json
+    const runLogs: string[] = [];
+    const runCode = await runValdevraCli(
+      ['test', tmpRoot, 'sample.test.mjs', '--filter', 'math add', '--json'],
+      { cwd: tmpRoot, log: (l) => runLogs.push(l), error: () => {} }
+    );
+    assert.equal(runCode, 0);
+    const runOut = JSON.parse(runLogs.join('\n')) as {
+      passed: boolean;
+      exitCode: number;
+      stdout: string;
+    };
+    assert.equal(runOut.passed, true);
+    assert.equal(runOut.exitCode, 0);
+    assert.match(runOut.stdout, /math add/);
+
+    // Invalid option values fail closed
+    const errLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['test', tmpRoot, '--concurrency', '0'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: (l) => errLogs.push(l),
+      }),
+      1
+    );
+    assert.equal(
+      await runValdevraCli(['test', tmpRoot, '--reporter', 'unknown'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: (l) => errLogs.push(l),
+      }),
+      1
+    );
+    assert.equal(
+      await runValdevraCli(['test', tmpRoot, '--timeout', '-5'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: (l) => errLogs.push(l),
+      }),
+      1
+    );
+
+    // typecheck --project missing config fails closed with structured JSON
+    const tcMissingLogs: string[] = [];
+    const tcMissingCode = await runValdevraCli(
+      ['typecheck', tmpRoot, '--project', 'tsconfig.missing.json', '--json'],
+      { cwd: tmpRoot, log: (l) => tcMissingLogs.push(l), error: () => {} }
+    );
+    assert.equal(tcMissingCode, 1);
+    const tcMissing = JSON.parse(tcMissingLogs.join('\n')) as { passed: boolean; error: string };
+    assert.equal(tcMissing.passed, false);
+    assert.match(tcMissing.error, /not found/i);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 51: preview rejects invalid ports, verifies all 4 security headers in smoke, and serves RFC 304 without content-length', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-phase51-preview-'));
+  try {
+    const distDir = path.join(tmpRoot, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>ok</body></html>', 'utf8');
+
+    // Invalid --port values fail closed (including empty string, negative, out-of-range, non-numeric)
+    for (const badArgs of [
+      ['--port', ''],
+      ['--port', '   '],
+      ['--port=-1'],
+      ['--port', '65536'],
+      ['--port', 'abc'],
+      ['--port', '1e2'],
+    ]) {
+      const errs: string[] = [];
+      const code = await runValdevraCli(['preview', tmpRoot, ...badArgs, '--dry-run'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: (l) => errs.push(l),
+      });
+      assert.equal(code, 1, `expected ${badArgs.join(' ')} to fail closed`);
+      assert.match(errs.join('\n'), /Invalid --port/i);
+    }
+
+    // --port 0 is allowed in dry-run (ephemeral port)
+    const dryLogs: string[] = [];
+    const dryCode = await runValdevraCli(['preview', tmpRoot, '--port', '0', '--dry-run', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => dryLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(dryCode, 0);
+    const dryJson = JSON.parse(dryLogs.join('\n')) as { port: number; mode: string };
+    assert.equal(dryJson.mode, 'dry-run');
+    assert.equal(dryJson.port, 0);
+
+    // --smoke --json validates all 4 security headers
+    const smokeLogs: string[] = [];
+    const smokeCode = await runValdevraCli(['preview', tmpRoot, '--smoke', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => smokeLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(smokeCode, 0);
+    const smokeJson = JSON.parse(smokeLogs.join('\n')) as {
+      passed: boolean;
+      status: number;
+      etag: string;
+      conditionalNotModified: boolean;
+      securityHeaders: {
+        xContentTypeOptions: boolean;
+        xFrameOptions: boolean;
+        referrerPolicy: boolean;
+        crossOriginOpenerPolicy: boolean;
+      };
+    };
+    assert.equal(smokeJson.passed, true);
+    assert.equal(smokeJson.status, 200);
+    assert.equal(smokeJson.conditionalNotModified, true);
+    assert.equal(smokeJson.securityHeaders.xContentTypeOptions, true);
+    assert.equal(smokeJson.securityHeaders.xFrameOptions, true);
+    assert.equal(smokeJson.securityHeaders.referrerPolicy, true);
+    assert.equal(smokeJson.securityHeaders.crossOriginOpenerPolicy, true);
+    assert.match(smokeJson.etag, /^W\/".+"$/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 51: migrate enforces path-traversal guard, pre-validates duplicates/missing/empty before atomic write, tracks .down.sql, and validates --steps', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-phase51-migrate-'));
+  try {
+    const migDir = path.join(tmpRoot, 'migrations');
+    fs.mkdirSync(migDir, { recursive: true });
+
+    // Path traversal guard on --dir
+    const travErrs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'status', tmpRoot, '--dir', '../outside'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: (l) => travErrs.push(l),
+      }),
+      1
+    );
+    assert.match(travErrs.join('\n'), /unsafe migrations directory/i);
+
+    // Duplicate version detection
+    fs.writeFileSync(path.join(migDir, '0001_alpha.sql'), 'CREATE TABLE alpha (id INT);', 'utf8');
+    fs.writeFileSync(path.join(migDir, '0001_beta.sql'), 'CREATE TABLE beta (id INT);', 'utf8');
+    const dupStatusLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'status', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => dupStatusLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const dupStatus = JSON.parse(dupStatusLogs.join('\n')) as {
+      healthy: boolean;
+      duplicateVersions: Array<{ version: number; files: string[] }>;
+      migrations: Array<{ status: string }>;
+    };
+    assert.equal(dupStatus.healthy, false);
+    assert.equal(dupStatus.duplicateVersions.length, 1);
+    assert.equal(dupStatus.duplicateVersions[0].version, 1);
+    assert.ok(dupStatus.migrations.every((m) => m.status === 'DUPLICATE'));
+
+    const dupUpLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'up', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => dupUpLogs.push(l),
+        error: () => {},
+      }),
+      1
+    );
+    const dupUp = JSON.parse(dupUpLogs.join('\n')) as { passed: boolean; duplicateVersions: unknown[] };
+    assert.equal(dupUp.passed, false);
+    assert.equal(dupUp.duplicateVersions.length, 1);
+    assert.equal(fs.existsSync(path.join(tmpRoot, '.valdevra', 'migrations.json')), false);
+
+    // Remove duplicate, add paired .down.sql and an empty second migration
+    fs.unlinkSync(path.join(migDir, '0001_beta.sql'));
+    fs.writeFileSync(path.join(migDir, '0001_alpha.down.sql'), 'DROP TABLE alpha;', 'utf8');
+    fs.writeFileSync(path.join(migDir, '0002_empty.sql'), '   \n\t  ', 'utf8');
+
+    // Empty second pending migration fails BEFORE mutating state or applying 0001
+    const emptyUpLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'up', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => emptyUpLogs.push(l),
+        error: () => {},
+      }),
+      1
+    );
+    const emptyUp = JSON.parse(emptyUpLogs.join('\n')) as { passed: boolean; empty: string[]; applied: unknown[] };
+    assert.equal(emptyUp.passed, false);
+    assert.deepEqual(emptyUp.empty, ['0002_empty.sql']);
+    assert.deepEqual(emptyUp.applied, []);
+    assert.equal(fs.existsSync(path.join(tmpRoot, '.valdevra', 'migrations.json')), false);
+
+    // Populate 0002, apply atomically, verify hasDownSql and no temp files left behind
+    fs.writeFileSync(path.join(migDir, '0002_empty.sql'), 'CREATE TABLE beta (id INT);', 'utf8');
+    const upLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'up', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => upLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const upOut = JSON.parse(upLogs.join('\n')) as { passed: boolean; applied: Array<{ version: number }> };
+    assert.equal(upOut.passed, true);
+    assert.deepEqual(upOut.applied.map((a) => a.version), [1, 2]);
+    const stateEntries = fs.readdirSync(path.join(tmpRoot, '.valdevra'));
+    assert.deepEqual(stateEntries, ['migrations.json']);
+
+    // Check status reports hasDownSql accurately
+    const okStatusLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'status', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => okStatusLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const okStatus = JSON.parse(okStatusLogs.join('\n')) as {
+      healthy: boolean;
+      migrations: Array<{ version: number; status: string; hasDownSql: boolean }>;
+    };
+    assert.equal(okStatus.healthy, true);
+    assert.equal(okStatus.migrations.find((m) => m.version === 1)?.hasDownSql, true);
+    assert.equal(okStatus.migrations.find((m) => m.version === 2)?.hasDownSql, false);
+
+    // Missing applied migration file detected and blocks up
+    fs.unlinkSync(path.join(migDir, '0002_empty.sql'));
+    const missStatusLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'status', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => missStatusLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const missStatus = JSON.parse(missStatusLogs.join('\n')) as {
+      healthy: boolean;
+      missingApplied: Array<{ version: number; status: string }>;
+    };
+    assert.equal(missStatus.healthy, false);
+    assert.equal(missStatus.missingApplied.length, 1);
+    assert.equal(missStatus.missingApplied[0].version, 2);
+    assert.equal(missStatus.missingApplied[0].status, 'MISSING');
+
+    const missUpLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'up', tmpRoot, '--json'], {
+        cwd: tmpRoot,
+        log: (l) => missUpLogs.push(l),
+        error: () => {},
+      }),
+      1
+    );
+    const missUp = JSON.parse(missUpLogs.join('\n')) as { passed: boolean; missingApplied: Array<{ version: number }> };
+    assert.equal(missUp.passed, false);
+    assert.equal(missUp.missingApplied[0].version, 2);
+
+    // Invalid --steps values fail closed
+    for (const badArgs of [
+      ['--steps', '0'],
+      ['--steps=-2'],
+      ['--steps', '1.5'],
+      ['--steps', '1e2'],
+      ['--steps', 'abc'],
+      ['--steps', ''],
+    ]) {
+      const errs: string[] = [];
+      assert.equal(
+        await runValdevraCli(['migrate', 'down', tmpRoot, ...badArgs], {
+          cwd: tmpRoot,
+          log: () => {},
+          error: (l) => errs.push(l),
+        }),
+        1,
+        `expected ${badArgs.join(' ')} to fail closed`
+      );
+      assert.match(errs.join('\n'), /Invalid --steps/i);
+    }
+
+    // Valid rollback down --steps 2 reports hasDownSql and leaves no temp files
+    const downLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['migrate', 'down', tmpRoot, '--steps', '2', '--json'], {
+        cwd: tmpRoot,
+        log: (l) => downLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const downOut = JSON.parse(downLogs.join('\n')) as {
+      passed: boolean;
+      reverted: Array<{ version: number; hasDownSql: boolean }>;
+    };
+    assert.equal(downOut.passed, true);
+    assert.deepEqual(
+      downOut.reverted.map((r) => ({ version: r.version, hasDownSql: r.hasDownSql })),
+      [
+        { version: 2, hasDownSql: false },
+        { version: 1, hasDownSql: true },
+      ]
+    );
+    assert.deepEqual(fs.readdirSync(path.join(tmpRoot, '.valdevra')), ['migrations.json']);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 52: create/init/generate/workflow commands validate options fail-closed, catch unknown flags, and emit offline missing-package hints', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-phase52-cli-'));
+  try {
+    // 1. create rejects invalid --target, --routing, --port, and unknown flags
+    for (const args of [
+      ['create', 'bad-app', '--target', 'invalid', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--routing', 'hash', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--port', '0', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--port=-1', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--port', '65536', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--port', 'abc', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--port', '1e2', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--port', '', '--out', path.join(tmpRoot, 'a')],
+      ['create', 'bad-app', '--bogus-flag'],
+    ]) {
+      const errs: string[] = [];
+      assert.equal(
+        await runValdevraCli(args, { cwd: tmpRoot, log: () => {}, error: (l) => errs.push(l) }),
+        1,
+        `expected ${args.join(' ')} to fail closed`
+      );
+      assert.ok(errs.length > 0);
+    }
+
+    // 2. init rejects invalid --target, --routing, --port, and unknown flags
+    const initDir = path.join(tmpRoot, 'init-proj');
+    fs.mkdirSync(initDir, { recursive: true });
+    for (const args of [
+      ['init', initDir, '--target', 'bogus'],
+      ['init', initDir, '--routing', 'spa'],
+      ['init', initDir, '--port', '0'],
+      ['init', initDir, '--port', '70000'],
+      ['init', initDir, '--port', 'nope'],
+      ['init', initDir, '--unknown-flag'],
+    ]) {
+      const errs: string[] = [];
+      assert.equal(
+        await runValdevraCli(args, { cwd: tmpRoot, log: () => {}, error: (l) => errs.push(l) }),
+        1,
+        `expected ${args.join(' ')} to fail closed`
+      );
+      assert.ok(errs.length > 0);
+    }
+
+    // 3. generate rejects unknown flags and invalid --revalidate, --method, --mode
+    for (const args of [
+      ['generate', 'plugin', 'demo', '--unknown', '--out', initDir],
+      ['generate', 'route', 'pricing', '--revalidate', '0', '--out', initDir],
+      ['generate', 'route', 'pricing', '--revalidate=-5', '--out', initDir],
+      ['generate', 'route', 'pricing', '--revalidate', 'abc', '--out', initDir],
+      ['generate', 'route', 'pricing', '--revalidate', '1e2', '--out', initDir],
+      ['generate', 'api', 'hook', '--method', 'TRACE', '--out', initDir],
+      ['generate', 'workflow', 'deploy', '--mode', 'dag', '--out', initDir],
+      ['format', initDir, '--bogus'],
+      ['upgrade', initDir, '--bogus'],
+      ['docs', '--bogus'],
+    ]) {
+      const errs: string[] = [];
+      assert.equal(
+        await runValdevraCli(args, { cwd: tmpRoot, log: () => {}, error: (l) => errs.push(l) }),
+        1,
+        `expected ${args.join(' ')} to fail closed`
+      );
+      assert.ok(errs.length > 0);
+    }
+
+    // 4. Fresh offline starter: generate resource stays quiet; generate plugin & graphql emit install hints
+    const starterDir = path.join(tmpRoot, 'offline-starter');
+    assert.equal(
+      await runValdevraCli(['create', 'offline-starter', '--target', 'node', '--out', starterDir], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: () => {},
+      }),
+      0
+    );
+
+    const resLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['generate', 'resource', 'Note', '--fields', 'body:string', '--out', starterDir], {
+        cwd: tmpRoot,
+        log: (l) => resLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    assert.ok(!resLogs.some((l) => l.includes('Install missing package(s)')));
+
+    const pluginLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['generate', 'plugin', 'metrics-hook', '--out', starterDir], {
+        cwd: tmpRoot,
+        log: (l) => pluginLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    assert.ok(
+      pluginLogs.some((l) => l.includes('npm install @valdevra/core')),
+      `expected missing @valdevra/core hint, got: ${pluginLogs.join(' | ')}`
+    );
+
+    const gqlLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['generate', 'graphql', 'Orders', '--out', starterDir], {
+        cwd: tmpRoot,
+        log: (l) => gqlLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    assert.ok(
+      gqlLogs.some((l) => l.includes('npm install @valdevra/server')),
+      `expected missing @valdevra/server hint, got: ${gqlLogs.join(' | ')}`
+    );
+
+    // 5. Declaring @valdevra/core in package.json suppresses the hint
+    const pkgPath = path.join(starterDir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, string> };
+    pkg.dependencies = { ...(pkg.dependencies ?? {}), '@valdevra/core': '^1.1.0' };
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), 'utf8');
+
+    const pluginDeclaredLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['generate', 'plugin', 'metrics-hook-2', '--out', starterDir], {
+        cwd: tmpRoot,
+        log: (l) => pluginDeclaredLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    assert.ok(!pluginDeclaredLogs.some((l) => l.includes('Install missing package(s)')));
+
+    // 6. Installing @valdevra/server under node_modules suppresses the hint even if undeclared
+    fs.mkdirSync(path.join(starterDir, 'node_modules', '@valdevra', 'server'), { recursive: true });
+    const gqlInstalledLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['generate', 'graphql', 'Catalog', '--out', starterDir], {
+        cwd: tmpRoot,
+        log: (l) => gqlInstalledLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    assert.ok(!gqlInstalledLogs.some((l) => l.includes('Install missing package(s)')));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 53: audit, lint, bench, analyze, cache, build, inspect, dev/start, and deploy reject invalid flags and option values fail-closed', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-phase53-cli-'));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'src', 'index.ts'), 'export const ok = true;\n', 'utf8');
+
+    // Unknown flags across all remaining CLI commands fail closed with exit 1 instead of throwing
+    for (const args of [
+      ['audit', 'a11y', tmpRoot, '--bogus'],
+      ['lint', tmpRoot, '--bogus'],
+      ['bench', '--bogus'],
+      ['analyze', tmpRoot, '--bogus'],
+      ['cache', 'stats', tmpRoot, '--bogus'],
+      ['build', tmpRoot, '--bogus'],
+      ['inspect', 'all', tmpRoot, '--bogus'],
+      ['dev', tmpRoot, '--bogus'],
+      ['start', tmpRoot, '--bogus'],
+      ['deploy', 'fly-io', tmpRoot, '--bogus'],
+    ]) {
+      const errs: string[] = [];
+      assert.equal(
+        await runValdevraCli(args, { cwd: tmpRoot, log: () => {}, error: (l) => errs.push(l) }),
+        1,
+        `expected ${args.join(' ')} to fail closed`
+      );
+      assert.ok(errs.length > 0);
+    }
+
+    // Semantic fail-closed validations (no silent fallback)
+    for (const [args, expectedErr] of [
+      [['audit', 'bogus-kind'], /Unknown audit target/i],
+      [['bench', '--budget-ms', ''], /Invalid --budget-ms/i],
+      [['bench', '--budget-ms=-10'], /Invalid --budget-ms/i],
+      [['analyze', tmpRoot, '--target', 'bogus'], /Invalid --target/i],
+      [['analyze', tmpRoot, '--budget-kb', '0'], /Invalid --budget-kb/i],
+      [['analyze', tmpRoot, '--budget-kb=-5'], /Invalid --budget-kb/i],
+      [['analyze', tmpRoot, '--budget-kb', 'abc'], /Invalid --budget-kb/i],
+      [['build', tmpRoot, '--target', 'bogus'], /Invalid --target/i],
+      [['build', tmpRoot, '--define', 'MISSING_EQUALS'], /Invalid --define/i],
+      [['build', tmpRoot, '--alias', 'MISSING_EQUALS'], /Invalid --alias/i],
+      [['dev', tmpRoot, '--target', 'bogus'], /Invalid --target/i],
+      [['dev', tmpRoot, '--port', '0'], /Invalid --port/i],
+      [['dev', tmpRoot, '--port', '70000'], /Invalid --port/i],
+      [['dev', tmpRoot, '--debounce', '5'], /Invalid --debounce/i],
+      [['dev', tmpRoot, '--debounce', 'abc'], /Invalid --debounce/i],
+      [['deploy', 'fly-io', tmpRoot, '--health-path', '../etc/passwd'], /Invalid --health-path/i],
+      [['deploy', 'fly-io', tmpRoot, '--health-path', 'no-leading-slash'], /Invalid --health-path/i],
+      [['deploy', 'fly-io', tmpRoot, '--health-path', '/bad?query=1'], /Invalid --health-path/i],
+    ] as Array<[string[], RegExp]>) {
+      const errs: string[] = [];
+      assert.equal(
+        await runValdevraCli(args, { cwd: tmpRoot, log: () => {}, error: (l) => errs.push(l) }),
+        1,
+        `expected ${args.join(' ')} to fail closed`
+      );
+      assert.match(errs.join('\n'), expectedErr);
+    }
+
+    // Valid ancestor tsc resolution works in temp project via lint --typecheck
+    const tcErrLogs: string[] = [];
+    const lintCode = await runValdevraCli(['lint', tmpRoot, '--json'], {
+      cwd: tmpRoot,
+      log: () => {},
+      error: (l) => tcErrLogs.push(l),
+    });
+    assert.equal(lintCode, 0);
+
+    // Valid --health-path succeeds on deploy
+    const depLogs: string[] = [];
+    const depCode = await runValdevraCli(
+      ['deploy', 'fly-io', tmpRoot, '--health-path', '/readyz', '--dry-run', '--json'],
+      { cwd: tmpRoot, log: (l) => depLogs.push(l), error: () => {} }
+    );
+    assert.equal(depCode, 0);
+    assert.match(depLogs.join('\n'), /\/readyz/);
+
+    // Runtime alias --target node normalizes cleanly to server in analyze & build
+    const nodeAnalyzeLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['analyze', tmpRoot, '--target', 'node', '--json'], {
+        cwd: tmpRoot,
+        log: (l) => nodeAnalyzeLogs.push(l),
+        error: () => {},
+      }),
+      0
+    );
+    const parsedAnalyze = JSON.parse(nodeAnalyzeLogs.join('\n')) as { target: string };
+    assert.equal(parsedAnalyze.target, 'server');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
 
 

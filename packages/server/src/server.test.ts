@@ -4917,6 +4917,313 @@ test('@valdevra/server Phase 47: Container deployers isolate .env secrets, emit 
   assert.match(safeIgnore, /^\.env\.\*$/m);
 });
 
+test('@valdevra/server Phase 54: tenancy trustProxy & encoded traversal, workflow bounds, lexical analyzer & RSC cycles', async () => {
+  const reg = createTenantRegistry([
+    { id: 'tnt_alpha', slug: 'alpha', name: 'Alpha', quotas: { maxStorageBytes: 64 } },
+    { id: 'tnt_beta', slug: 'beta', name: 'Beta' },
+  ]);
+  const spoofed = resolveTenantFromRequest(
+    { path: '/', headers: { host: 'beta.valdevra.dev', 'x-forwarded-host': 'alpha.valdevra.dev' } },
+    { registry: reg, strategies: ['subdomain'], baseDomain: 'valdevra.dev' }
+  );
+  assert.equal(spoofed?.tenant.id, 'tnt_beta');
+  assert.throws(() => reg.recordStorageDelta('tnt_alpha', Number.NaN), ValdevraTenantError);
+  assert.throws(() => scopeArtifactKeyForTenant('tnt_alpha', '%2e%2e/tnt_beta/key.txt'), ValdevraTenantError);
+
+  const wf = createWorkflowEngine<{ stepLog: string[] }>({
+    name: 'server-p54',
+    steps: [
+      {
+        id: 'stop-here',
+        run: (ctx) => {
+          ctx.stop('done');
+          return { stepLog: ['stop-here'] };
+        },
+      },
+      {
+        id: 'never-runs',
+        dependsOn: ['stop-here'],
+        run: (ctx) => ({ stepLog: [...ctx.state.stepLog, 'never-runs'] }),
+      },
+    ],
+  });
+  const res = await wf.run({ stepLog: [] });
+  assert.equal(res.status, 'completed');
+  assert.deepEqual(res.state.stepLog, ['stop-here']);
+
+  // Shared non-cyclic object across concurrent async RSC chunks succeeds without false cycle errors
+  const sharedMeta = { env: 'prod', version: 2 };
+  const okFlight = renderRscFlightStream({
+    root: [
+      Promise.resolve(rscElement('span', { meta: sharedMeta })),
+      Promise.resolve(rscElement('span', { meta: sharedMeta })),
+    ],
+    exposeErrors: true,
+  });
+  const okText = await okFlight.collectText();
+  assert.equal(okText.includes('Cyclic object'), false);
+
+  const badObj: Record<string, unknown> = {};
+  badObj.loop = badObj;
+  const badFlight = renderRscFlightStream({ root: rscElement('div', { data: badObj }), exposeErrors: true });
+  const badText = await badFlight.collectText();
+  assert.match(badText, /Cyclic object reference detected/);
+});
+
+test('@valdevra/server Phase 55: GraphQL DataLoader/parser/introspection/handler hardening & OpenAPI SDK safety', async () => {
+  const loader = createDataLoader<string, number>(
+    async (keys) => keys.map((k) => k.length),
+    { maxBatchSize: Number.NaN }
+  );
+  assert.deepEqual(await loader.loadMany(['x', 'yy']), [1, 2]);
+
+  const schema = defineGraphqlSchema({
+    enums: { Role: { name: 'Role', values: ['ADMIN', 'VIEWER'] } },
+    query: {
+      role: graphqlQuery({ type: 'Role!', resolve: () => 'ADMIN' }),
+      cyclic: graphqlQuery({
+        type: 'PlainObj',
+        resolve: () => {
+          const obj: Record<string, unknown> = { id: '1' };
+          obj.self = obj;
+          return obj;
+        },
+      }),
+    },
+  });
+
+  const handler = createGraphqlHandler({ schema, maxDepth: Number.NaN, maxComplexity: Number.NaN });
+  const nestedRes = await handler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ '.repeat(68) + 'role' + ' }'.repeat(68) }),
+    })
+  );
+  assert.equal(nestedRes.status, 400);
+
+  const arrVarsRes = await handler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ role }', variables: [1, 2] }),
+    })
+  );
+  assert.equal(arrVarsRes.status, 400);
+
+  const okRes = await handler(
+    new Request('https://edge.valdevra.dev/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ __schema { types { name kind } } cyclic { id self { id } } }' }),
+    })
+  );
+  assert.equal(okRes.status, 200);
+  const okJson = (await okRes.json()) as {
+    data: { __schema: { types: Array<{ name: string; kind: string }> } };
+    errors?: Array<{ extensions?: { code?: string } }>;
+  };
+  assert.ok(okJson.data.__schema.types.some((t) => t.name === 'Role' && t.kind === 'ENUM'));
+  assert.equal(okJson.errors?.[0]?.extensions?.code, 'CIRCULAR_REFERENCE');
+
+  const weirdEp = defineEndpoint({
+    id: '123-deploy',
+    method: 'GET',
+    path: '/v1/orgs/:id/copy/:id',
+    summary: 'Copy route',
+    handler: () => ({ ok: true }),
+  });
+  const spec = generateOpenApiSpec({ title: 'Edge API', version: '1.1.0', endpoints: [weirdEp] });
+  const sdk = generateTypeScriptClient(spec, [weirdEp]);
+  assert.ok(sdk.includes('async op_123Deploy(params: { id: string }'));
+});
+
+test('@valdevra/server Phase 56: Artifacts, Cloud SigV4, JobQueue/Scheduler & Realtime boundary hardening', async () => {
+  // 1. Artifact streaming chunkSize & key/version/actor hardening
+  const artifacts = createArtifactStore({
+    maxBytesPerArtifact: Number.NaN,
+    maxTotalBytes: Number.NaN,
+    signingSecret: 'srv-phase56-secret',
+  });
+  await artifacts.save({ key: 'docs/report.txt', ownerId: 'org_1', data: 'report-contents' });
+  const stream = await artifacts.openReadStream('docs/report.txt', { chunkSize: Number.NaN });
+  assert.ok(stream);
+  assert.equal(await new Response(stream).text(), 'report-contents');
+  await assert.rejects(
+    () => artifacts.load('docs/%2e%2e/secret.txt'),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    () => artifacts.createSignedAccessToken({ key: 'docs/report.txt', actorId: '' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_ACTOR'
+  );
+
+  // 2. Cloud SigV4 CRLF header & presign NaN expiry hardening
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        method: 'GET',
+        url: 'https://my-bucket.s3.us-east-1.amazonaws.com/key.txt',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+        headers: { 'x-meta': 'bad\nvalue' },
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_HEADER'
+  );
+  const s3 = createS3ArtifactBackend({
+    bucket: 'srv-b56',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+  });
+  const signedGet = await s3.presignGetUrl('docs/report.txt', { expiresSeconds: Number.NaN });
+  assert.ok(signedGet.includes('X-Amz-Expires=900'));
+
+  // 3. JobQueue & Scheduler NaN/invalid input resilience
+  const queue = createJobQueue({ concurrency: Number.NaN });
+  queue.register('echo', (v: string) => v.toUpperCase());
+  const j = queue.enqueue('echo', 'ok');
+  assert.equal(await queue.drain(), 1);
+  assert.equal(queue.getJob(j.id)?.result, 'OK');
+
+  const sched = createScheduler();
+  assert.throws(() => sched.schedule('bad', -5, () => {}), /Invalid scheduler intervalMs/);
+
+  // 4. RealtimeHub rate-limit NaN normalization
+  const hub = createRealtimeHub({
+    publishRateLimit: { windowMs: 1000, maxMessages: Number.NaN },
+  });
+  const errors: string[] = [];
+  const sock = {
+    readyState: 1,
+    send(raw: string) {
+      const parsed = JSON.parse(raw) as { code?: string };
+      if (parsed.code) errors.push(parsed.code);
+    },
+  };
+  await hub.handleMessage(
+    sock,
+    JSON.stringify({ type: 'channel:publish', id: 'e1', room: 'r1', event: 'ping', clientId: 'c1', displayName: 'C1' })
+  );
+  await hub.handleMessage(
+    sock,
+    JSON.stringify({ type: 'channel:publish', id: 'e2', room: 'r1', event: 'ping', clientId: 'c1', displayName: 'C1' })
+  );
+  assert.deepEqual(errors, ['RATE_LIMITED']);
+  await hub.close();
+});
+
+test('@valdevra/server Phase 57: Edge HTTP, CORS/Compress, ISR & Storage boundary hardening', async () => {
+  // 1. responseCache NaN/Infinity normalization, __proto__ query guard & multi-ETag 304
+  const httpCache = responseCache({
+    ttlMs: Number.NaN,
+    maxEntries: Number.NaN,
+    maxMemoryBytes: Number.POSITIVE_INFINITY,
+  });
+  const cachePipe = createPipeline().use(httpCache);
+  const res1 = await cachePipe.handle(
+    { method: 'GET', path: '/srv-cache?__proto__=polluted&k=1' },
+    (ctx) => {
+      ctx.res.body = { cached: 'ok' };
+    }
+  );
+  assert.equal(res1.response.headers['x-valdevra-cache'], 'MISS');
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined);
+  const res304 = await cachePipe.handle({
+    method: 'GET',
+    path: '/srv-cache?k=1',
+    headers: { 'if-none-match': `"stale", ${res1.response.headers['etag']}` },
+  });
+  assert.equal(res304.response.status, 304);
+  assert.equal(httpCache.inspect(Number.NaN).entries.length, 1);
+
+  // 2. Streamed parseRequestBody enforces maxBodyBytes on chunked ReadableStream + NaN fallback
+  const chunked = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode('123456'));
+      ctrl.enqueue(new TextEncoder().encode('789012'));
+      ctrl.close();
+    },
+  });
+  await assert.rejects(
+    () =>
+      parseRequestBody(
+        new Request('https://edge.valdevra.dev/srv-upload', {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: chunked,
+          duplex: 'half',
+        } as RequestInit),
+        { maxBodyBytes: 8 }
+      ),
+    (err: unknown) => err instanceof ValdevraHttpError && err.code === 'PAYLOAD_TOO_LARGE'
+  );
+
+  // 3. Static asset policy, cors CRLF guard & compress NaN threshold
+  const policy = resolveStaticAssetCachePolicy('/styles.css', 'body{}', {
+    mutableMaxAgeSec: Number.NaN,
+    lastModified: new Date('invalid-date'),
+  });
+  assert.equal(policy.cacheControl, 'public, max-age=0, must-revalidate');
+  assert.equal(policy.lastModified, undefined);
+  assert.throws(() => cors({ allowedHeaders: ['content-type\nX-Injected: 1'] }), /control characters/i);
+
+  const compRes = await compressWebResponse(
+    new Request('https://edge.valdevra.dev/tiny', { headers: { 'accept-encoding': 'gzip' } }),
+    new Response('tiny', { headers: { 'content-type': 'text/plain' } }),
+    { thresholdBytes: Number.NaN }
+  );
+  assert.equal(compRes.headers.get('content-encoding'), null);
+
+  // 4. ISR engine Infinity/NaN bounds & multi-tag If-None-Match 304
+  const isr = createIsrEngine({
+    maxCachedPages: Number.POSITIVE_INFINITY,
+    maxMemoryBytes: Number.NaN,
+    routes: [
+      defineStaticRoute({
+        path: '/srv-isr/:slug',
+        revalidateSeconds: Number.NaN,
+        title: (d) => `Page ${d.slug}`,
+        loader: ({ params }) => ({ slug: params.slug }),
+        render: (d) => `<section>${d.slug}</section>`,
+      }),
+    ],
+  });
+  const isrHit1 = await isr.resolve('/srv-isr/one');
+  const isrNotMod = await isr.resolve('/srv-isr/one', {
+    headers: { 'if-none-match': `"v0", ${isrHit1.etag}` },
+  });
+  assert.equal(isrNotMod.status, 304);
+
+  // 5. Storage NaN chunkSizeBytes streaming & metadata/TTL guards
+  const mem = createMemoryStorageAdapter({ chunkSizeBytes: Number.NaN });
+  const disk = createStorageDisk({
+    adapter: mem,
+    validation: { maxFileSizeBytes: Number.NaN, requireMagicByteMatch: false },
+  });
+  const obj = await disk.put({
+    key: 'srv/file.txt',
+    data: 'server-storage-57',
+    contentType: 'text/plain',
+    acl: 'public-read',
+  });
+  const streamRes = await disk.getStream('srv/file.txt');
+  assert.ok(streamRes);
+  assert.equal(await new Response(streamRes.stream).text(), 'server-storage-57');
+  const dl304 = await disk.serveDownloadResponse(
+    new Request('https://storage.local/srv/file.txt', {
+      headers: { 'if-none-match': `"old", ${obj.etag}` },
+    }),
+    'srv/file.txt'
+  );
+  assert.equal(dl304.status, 304);
+  await disk.close();
+});
+
+
+
+
+
 
 
 

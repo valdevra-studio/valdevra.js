@@ -3304,7 +3304,7 @@ test('Audit Round 3 Regression: Validator record guard, Storage streaming/CSP/ba
       headers: { 'x-forwarded-host': 'alpha.app.valdevra.dev:8443, edge.internal' },
       query: {},
     },
-    { registry, strategies: ['subdomain'], baseDomain: 'app.valdevra.dev' }
+    { registry, strategies: ['subdomain'], baseDomain: 'app.valdevra.dev', trustProxy: true }
   );
   assert.equal(proxyResolved?.tenant.id, 'tnt_alpha');
   registry.registerTenant({ id: 'tnt_alpha', slug: 'alpha-new', name: 'Alpha New' });
@@ -3610,3 +3610,636 @@ test('Phase 49 end-to-end: starter drain-aware readiness, Dockerfile pruning, WC
   const seoA11yCheck = audit.checks.find((c) => c.id === 'styles-i18n-seo-a11y');
   assert.equal(seoA11yCheck?.status, 'passed');
 });
+
+test('Phase 50 end-to-end: lexical scanner helpers preserve line offsets across URLs, division, block comments & templates', async () => {
+  const { scanLexicalMask, stripCommentsLexical } = await import('./compiler.ts');
+  const sample = [
+    'const url = "https://example.com/a"; const bad = eval(x);',
+    'const ratio = a / b; eval(y); const z = c / d;',
+    '/* line 1',
+    '   line 2 */ const after = eval(z);',
+    'const tpl = `prefix ${eval(w)} suffix`; // comment eval(ignored)',
+  ].join('\n');
+
+  const { masked, spans } = scanLexicalMask(sample);
+  const maskedLines = masked.split('\n');
+  assert.equal(maskedLines.length, 5);
+  assert.match(maskedLines[0], /\beval\(x\)/);
+  assert.match(maskedLines[1], /\beval\(y\)/);
+  assert.match(maskedLines[3], /\beval\(z\)/);
+  assert.match(maskedLines[4], /\beval\(w\)/);
+  assert.doesNotMatch(maskedLines[4], /ignored/);
+  assert.ok(spans.some((s) => s.kind === 'block-comment'));
+  assert.ok(spans.some((s) => s.kind === 'line-comment'));
+
+  const stripped = stripCommentsLexical(sample);
+  const strippedLines = stripped.split('\n');
+  assert.equal(strippedLines.length, 5);
+  assert.ok(strippedLines[0].includes('https://example.com/a'));
+  assert.doesNotMatch(strippedLines[2], /line 1/);
+  assert.match(strippedLines[3], /const after = eval\(z\)/);
+  assert.doesNotMatch(strippedLines[4], /ignored/);
+});
+
+test('Phase 54 end-to-end: tenancy trustProxy & quota bounds, workflow stop/concurrency, lexical analyzer & RSC cycle guards', async () => {
+  const {
+    createTenantRegistry,
+    resolveTenantFromRequest,
+    scopeArtifactKeyForTenant,
+    scopeCacheKeyForTenant,
+    ValdevraTenantError,
+  } = await import('./tenancy.ts');
+  const { createWorkflowEngine, runParallel, runLoop, runBranch } = await import('./workflow.ts');
+  const { analyzeBundle } = await import('./analyzer.ts');
+  const { rscElement, renderRscFlightStream } = await import('./rsc.ts');
+
+  const reg = createTenantRegistry([
+    { id: 'tnt_acme', slug: 'acme', name: 'Acme', quotas: { maxStorageBytes: 50, maxRequestsPerMinute: 2 } },
+    { id: 'tnt_beta', slug: 'beta', name: 'Beta' },
+  ]);
+
+  // Default trustProxy=false ignores spoofed X-Forwarded-Host header
+  const spoofAttempt = resolveTenantFromRequest(
+    {
+      path: '/',
+      headers: {
+        host: 'beta.app.valdevra.dev',
+        'x-forwarded-host': 'acme.app.valdevra.dev',
+      },
+    },
+    { registry: reg, strategies: ['subdomain'], baseDomain: 'app.valdevra.dev' }
+  );
+  assert.equal(spoofAttempt?.tenant.id, 'tnt_beta');
+
+  // Opt-in trustProxy=true honors verified reverse proxy header
+  const trustedProxy = resolveTenantFromRequest(
+    {
+      path: '/',
+      headers: {
+        host: 'internal.local',
+        'x-forwarded-host': 'acme.app.valdevra.dev, proxy1',
+      },
+    },
+    { registry: reg, strategies: ['subdomain'], baseDomain: 'app.valdevra.dev', trustProxy: true }
+  );
+  assert.equal(trustedProxy?.tenant.id, 'tnt_acme');
+
+  // Reject NaN storage delta, encoded traversal, and cache-key namespace delimiter
+  assert.throws(
+    () => reg.recordStorageDelta('tnt_acme', Number.NaN),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  assert.throws(() => scopeArtifactKeyForTenant('tnt_acme', 'dir/%2e%2e/tnt_beta/secret.json'), /INVALID_TENANT|valid/i);
+  assert.throws(() => scopeCacheKeyForTenant('tnt_acme:evil', 'session'), /valid/i);
+
+  // Workflow DAG honors ctx.stop(), NaN concurrency/iterations normalize safely, runBranch returns failed status on throw
+  const dag = createWorkflowEngine<{ steps: string[] }>({
+    name: 'p54-stop',
+    concurrency: Number.NaN,
+    steps: [
+      {
+        id: 'first',
+        run: (ctx) => {
+          ctx.stop('short-circuit');
+          return { steps: [...ctx.state.steps, 'first'] };
+        },
+      },
+      {
+        id: 'second',
+        dependsOn: ['first'],
+        run: (ctx) => ({ steps: [...ctx.state.steps, 'second'] }),
+      },
+    ],
+  });
+  const stoppedRun = await dag.run({ steps: [] });
+  assert.equal(stoppedRun.status, 'completed');
+  assert.deepEqual(stoppedRun.state.steps, ['first']);
+
+  const parRes = await runParallel(
+    [{ id: 'p1', run: () => ({ ok: true }) }],
+    { ok: false },
+    { concurrency: Number.NaN }
+  );
+  assert.equal(parRes.status, 'completed');
+  assert.equal(parRes.state.ok, true);
+
+  const loopRes = await runLoop(
+    {
+      name: 'p54-loop',
+      maxIterations: Number.NaN,
+      step: { id: 'tick', run: (ctx) => ({ count: ctx.state.count + 1 }) },
+      until: (s) => s.count >= 2,
+    },
+    { count: 0 }
+  );
+  assert.equal(loopRes.status, 'completed');
+  assert.equal(loopRes.state.count, 2);
+
+  const branchErr = await runBranch(
+    [
+      {
+        when: async () => {
+          throw new Error('predicate boom');
+        },
+        step: { id: 'unreachable', run: () => undefined },
+      },
+    ],
+    { ok: true }
+  );
+  assert.equal(branchErr.status, 'failed');
+  assert.match(branchErr.error ?? '', /predicate boom/);
+
+  // Bundle analyzer preserves string URLs with '//' while stripping real JS comments
+  const bundleReport = analyzeBundle('entry.ts', [
+    {
+      name: 'entry.ts',
+      imports: [],
+      code: '/* block comment */ export const endpoint = "https://api.valdevra.dev/v1"; // trailing comment',
+    },
+  ]);
+  assert.ok(bundleReport.totalMinifiedBytes > 'export const endpoint = "https://api.valdevra.dev/v1";'.length - 4);
+
+  // RSC Flight stream rejects cyclic objects with clean E-frame instead of stack overflow
+  const cyclic: Record<string, unknown> = { label: 'node' };
+  cyclic.self = cyclic;
+  const cyclicFlight = renderRscFlightStream({
+    root: rscElement('div', { data: cyclic }),
+    exposeErrors: true,
+  });
+  const text = await cyclicFlight.collectText();
+  assert.match(text, /^0:E\{"message":"Cyclic object reference detected/m);
+});
+
+test('Phase 55 end-to-end: GraphQL DataLoader/parser/introspection/handler hardening, OpenAPI TS client sanitization & concurrency bounds', async () => {
+  const { createDataLoader, defineGraphqlSchema, executeGraphql, createGraphqlHandler } = await import('./graphql.ts');
+
+  // 1. DataLoader normalizes NaN / non-positive maxBatchSize instead of hanging
+  const batches: string[][] = [];
+  const loader = createDataLoader<string, string>(
+    async (keys) => {
+      batches.push([...keys]);
+      return keys.map((k) => `v:${k}`);
+    },
+    { maxBatchSize: Number.NaN }
+  );
+  const loaded = await Promise.all([loader.load('a'), loader.load('b')]);
+  assert.deepEqual(loaded, ['v:a', 'v:b']);
+  assert.equal(batches.length, 1);
+
+  // 2. Parser rejects excessive nesting cleanly with GraphqlSyntaxError
+  const deepSelection = '{ '.repeat(70) + 'status' + ' }'.repeat(70);
+  const syntaxSchema = defineGraphqlSchema({
+    enums: {
+      Status: { name: 'Status', values: ['OK', 'WARN'] },
+    },
+    query: {
+      status: { type: 'Status!', resolve: () => 'OK' },
+      rawCyclicJson: {
+        type: 'JSON',
+        resolve: () => {
+          const j: Record<string, unknown> = { ok: true };
+          j.self = j;
+          return j;
+        },
+      },
+      node: { type: 'PlainObj', resolve: () => {
+        const loop: Record<string, unknown> = { label: 'root' };
+        loop.self = loop;
+        return { loop };
+      } },
+    },
+  });
+  const deepParseRes = await executeGraphql({ schema: syntaxSchema, source: deepSelection });
+  assert.equal(deepParseRes.errors?.[0]?.extensions?.code, 'GRAPHQL_SYNTAX_ERROR');
+
+  // 3. NaN maxDepth still enforces default max depth (8) & __schema includes enums
+  const tenLevels = '{ a { b { c { d { e { f { g { h { i { j } } } } } } } } } }';
+  const depthRes = await executeGraphql({ schema: syntaxSchema, source: tenLevels, maxDepth: Number.NaN });
+  assert.equal(depthRes.errors?.[0]?.extensions?.code, 'MAX_DEPTH_EXCEEDED');
+
+  const introRes = await executeGraphql({
+    schema: syntaxSchema,
+    source: '{ __schema { types { name kind } } }',
+  });
+  const schemaTypes = ((introRes.data as Record<string, any>).__schema.types ?? []) as Array<{ name: string; kind: string }>;
+  assert.ok(schemaTypes.some((t) => t.name === 'Status' && t.kind === 'ENUM'));
+
+  // 4. Cyclic plain object projection & cyclic JSON scalar emit structured errors instead of crashing
+  const cyclicRes = await executeGraphql({
+    schema: syntaxSchema,
+    source: '{ node { loop { label self { label } } } rawCyclicJson }',
+  });
+  assert.equal(cyclicRes.errors?.[0]?.extensions?.code, 'CIRCULAR_REFERENCE');
+  assert.equal(cyclicRes.errors?.[1]?.extensions?.code, 'CIRCULAR_REFERENCE');
+
+  // 5. GraphQL HTTP handler rejects array/primitive variables with 400 and allows variables: null
+  const handler = createGraphqlHandler({ schema: syntaxSchema });
+  const getBadVars = await handler(
+    new Request('https://valdevra.test/graphql?query={status}&variables=[1,2]')
+  );
+  assert.equal(getBadVars.status, 400);
+
+  const postBadVars = await handler(
+    new Request('https://valdevra.test/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ status }', variables: 'not-an-object' }),
+    })
+  );
+  assert.equal(postBadVars.status, 400);
+
+  const postNullVars = await handler(
+    new Request('https://valdevra.test/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ status }', variables: null }),
+    })
+  );
+  assert.equal(postNullVars.status, 200);
+
+  // 6. OpenAPI TS client sanitizes hyphenated/reserved IDs, repeated path params, and template syntax
+  const edgeEp = defineEndpoint({
+    id: 'get-item',
+    method: 'GET',
+    path: '/api/`raw`/${unsafe}/:orgId/mirrors/:orgId',
+    summary: 'Fetch item',
+    handler: () => ({ ok: true }),
+  });
+  const ctorEp = defineEndpoint({
+    id: 'constructor',
+    method: 'GET',
+    path: '/api/meta',
+    summary: 'Metadata',
+    handler: () => ({ ok: true }),
+  });
+  const spec = generateOpenApiSpec({ title: 'Safe\nAPI', version: '1.0\n.0', endpoints: [edgeEp, ctorEp] });
+  const sdk = generateTypeScriptClient(spec, [edgeEp, ctorEp]);
+  assert.ok(sdk.includes('async getItem(params: { orgId: string }'));
+  assert.ok(sdk.includes('async constructorOp('));
+  assert.ok(sdk.includes('\\`raw\\`'));
+  assert.ok(sdk.includes('\\${unsafe}'));
+  assert.ok(sdk.includes('// Auto-generated typed client for Safe API (1.0 .0)'));
+});
+
+test('Phase 56: Artifacts, Cloud SigV4, JobQueue/Scheduler & Realtime boundary hardening', async () => {
+  const { createArtifactStore, ValdevraArtifactError } = await import('./artifacts.ts');
+  const {
+    createAwsV4PresignedUrl,
+    createGcsArtifactBackend,
+    createS3ArtifactBackend,
+    signAwsV4Request,
+  } = await import('./cloudArtifacts.ts');
+  const { createRealtimeHub } = await import('./realtime.ts');
+
+  // 1. Artifacts: non-finite quota normalization, NaN chunkSize streaming, encoded traversal, metadata proto & actorId/version checks
+  const artifacts = createArtifactStore({
+    maxBytesPerArtifact: Number.NaN,
+    maxTotalBytes: Number.NaN,
+    signingSecret: 'phase56-artifact-secret',
+  });
+  const saved = await artifacts.save({
+    key: 'bundles/phase56.txt',
+    ownerId: 'owner_56',
+    data: 'hello artifact stream',
+    metadata: JSON.parse('{"__proto__":{"pollutedArt":true},"tag":"safe"}') as Record<string, string>,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(saved.metadata, '__proto__'), false);
+  assert.equal(saved.metadata.tag, 'safe');
+
+  const stream = await artifacts.openReadStream('bundles/phase56.txt', { chunkSize: Number.NaN });
+  assert.ok(stream);
+  assert.equal(await new Response(stream).text(), 'hello artifact stream');
+
+  await assert.rejects(
+    () => artifacts.save({ key: 'a/%2e%2e/secret.txt', ownerId: 'owner_56', data: 'bad' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    () => artifacts.save({ key: 'neg-ttl.txt', ownerId: 'owner_56', data: 'bad', ttlSeconds: -5 }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_TTL'
+  );
+  await assert.rejects(
+    () => artifacts.load('bundles/phase56.txt', { version: 0 }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_VERSION'
+  );
+  await assert.rejects(
+    () => artifacts.createSignedAccessToken({ key: 'bundles/phase56.txt', actorId: '   ' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_ACTOR'
+  );
+
+  // 2. CloudArtifacts: NaN presigned expiry fallback, SigV4 CRLF guard, encoded key & version checks
+  const presigned = await createAwsV4PresignedUrl({
+    url: 'https://bucket.s3.us-east-1.amazonaws.com/file.txt',
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'AKIA56', secretAccessKey: 'SECRET56' },
+    expiresSeconds: Number.NaN,
+    now: new Date('2026-07-01T00:00:00Z'),
+  });
+  assert.ok(presigned.includes('X-Amz-Expires=900'));
+
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        method: 'GET',
+        url: 'https://bucket.s3.us-east-1.amazonaws.com/file.txt',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIA56', secretAccessKey: 'SECRET56' },
+        headers: { 'x-test': 'ok\r\nx-injected: evil' },
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_HEADER'
+  );
+
+  const s3 = createS3ArtifactBackend({
+    bucket: 'b56',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    fetch: async () => new Response('', { status: 404 }),
+  });
+  const gcs = createGcsArtifactBackend({
+    bucket: 'g56',
+    accessToken: 'tok',
+    fetch: async () => new Response('{}', { status: 404 }),
+  });
+  await assert.rejects(
+    async () => await s3.get('safe/%2e%2e/key.txt'),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    async () => await gcs.get('ok.txt', Number.NaN),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_VERSION'
+  );
+
+  // 3. Jobs & Scheduler: NaN concurrency no longer hangs; purge & scheduler reject non-finite inputs cleanly
+  const queue = createJobQueue({ concurrency: Number.NaN, defaultMaxRetries: Number.NaN, maxRetainedJobs: Number.NaN });
+  queue.register('work', async (n: number) => n + 1);
+  const job = queue.enqueue('work', 41);
+  const drained = await queue.drain();
+  assert.equal(drained, 1);
+  assert.equal(queue.getJob(job.id)?.result, 42);
+  assert.throws(() => queue.purge({ maxAgeMs: Number.NaN }), /finite number/i);
+
+  const scheduler = createScheduler();
+  assert.throws(() => scheduler.schedule('   ', 100, () => {}), /non-empty/);
+  assert.throws(() => scheduler.schedule('bad-interval', Number.NaN, () => {}), /Invalid scheduler intervalMs/);
+  await assert.rejects(() => scheduler.tick(new Date('invalid-date')), /invalid Date/i);
+
+  // 4. RealtimeHub: NaN maxPayloadBytes & NaN rate limits cannot bypass protections; NaN heartbeat sweep is safe
+  const hub = createRealtimeHub({
+    maxPayloadBytes: Number.NaN,
+    maxRooms: Number.NaN,
+    publishRateLimit: { windowMs: 1000, maxMessages: Number.NaN },
+  });
+  const sentFrames: Array<{ type: string; code?: string }> = [];
+  const fakeSocket = {
+    readyState: 1,
+    send(payload: string) {
+      sentFrames.push(JSON.parse(payload) as { type: string; code?: string });
+    },
+  };
+  const conn = hub.attachConnection(fakeSocket);
+  await conn.handleMessage(JSON.stringify(['array-frame']));
+  assert.equal(sentFrames.some((f) => f.code === 'INVALID_PAYLOAD'), true);
+
+  await conn.handleMessage(
+    JSON.stringify({
+      type: 'channel:publish',
+      id: 'm1',
+      room: 'room-56',
+      event: 'msg',
+      clientId: 'c1',
+      displayName: 'User 1',
+    })
+  );
+  await conn.handleMessage(
+    JSON.stringify({
+      type: 'channel:publish',
+      id: 'm2',
+      room: 'room-56',
+      event: 'msg',
+      clientId: 'c1',
+      displayName: 'User 1',
+    })
+  );
+  assert.equal(sentFrames.some((f) => f.code === 'RATE_LIMITED'), true);
+  hub.startHeartbeatMonitor(Number.NaN);
+  hub.stopHeartbeatMonitor();
+  await hub.close();
+});
+
+test('Phase 57: Edge HTTP, Cookie/CSRF/CORS, Static/ISR & Storage bounds hardening', async () => {
+  const {
+    parseRequestBody,
+    resolveStaticAssetCachePolicy,
+    createStaticAssetResponse,
+    compressWebResponse,
+  } = await import('./edgeHttp.ts');
+  const { createIsrEngine, defineStaticRoute } = await import('./staticRender.ts');
+  const { compress } = await import('./middleware.ts');
+  const { createMemoryStorageAdapter, createStorageDisk } = await import('./storage.ts');
+
+  // 1. Cookie CRLF/semicolon/NaN guards & Session NaN ttlSec
+  assert.throws(() => serializeCookie('sid', 'abc', { path: '/\r\nSet-Cookie: evil=1' }), /control characters/i);
+  assert.throws(() => serializeCookie('sid', 'abc', { domain: 'a.com; Secure' }), /control characters/i);
+  assert.throws(() => serializeCookie('sid', 'abc', { maxAge: Number.NaN }), /finite number/i);
+  assert.throws(() => serializeCookie('sid', 'abc', { expires: new Date('invalid-date') }), /Invalid cookie Expires/i);
+
+  const sessions = createSessionManager<{ sub: string }>({ ttlSec: Number.NaN });
+  assert.equal(sessions.ttlSec, 3600);
+  const tok = await sessions.issueToken({ sub: 'u_57' }, Number.NaN);
+  const verified = await sessions.verifyToken(tok);
+  assert.equal(verified?.claims.sub, 'u_57');
+
+  // 2. cookieCsrfGuard fail-closed x-forwarded-host by default, allowed with trustProxy: true
+  const strictCsrfPipe = createPipeline().use(cookieCsrfGuard());
+  const spoofedCsrf = await strictCsrfPipe.handle({
+    method: 'POST',
+    path: '/mutate',
+    headers: {
+      origin: 'https://evil.example',
+      host: 'app.valdevra.dev',
+      'x-forwarded-host': 'evil.example',
+    },
+  });
+  assert.equal(spoofedCsrf.response.status, 403);
+
+  const trustedProxyPipe = createPipeline().use(cookieCsrfGuard({ trustProxy: true }));
+  const trustedProxyOk = await trustedProxyPipe.handle(
+    {
+      method: 'POST',
+      path: '/mutate',
+      headers: {
+        origin: 'https://edge.valdevra.dev',
+        host: 'internal-origin:3000',
+        'x-forwarded-host': 'edge.valdevra.dev, proxy.internal',
+      },
+    },
+    (ctx) => {
+      ctx.res.body = { ok: true };
+    }
+  );
+  assert.equal(trustedProxyOk.response.status, 200);
+
+  // 3. responseCache NaN/Infinity normalization, __proto__ query safety, inspect(NaN), comma If-None-Match 304 & 204 header strip
+  const httpCache = responseCache({
+    ttlMs: Number.NaN,
+    maxEntries: Number.NaN,
+    maxMemoryBytes: Number.POSITIVE_INFINITY,
+  });
+  const cachePipe = createPipeline().use(httpCache);
+  const firstRes = await cachePipe.handle(
+    { method: 'GET', path: '/items?__proto__=polluted&tag=a' },
+    (ctx) => {
+      ctx.res.body = { ok: true };
+    }
+  );
+  assert.equal(firstRes.response.headers['x-valdevra-cache'], 'MISS');
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined);
+  const multiEtag304 = await cachePipe.handle({
+    method: 'GET',
+    path: '/items?tag=a',
+    headers: { 'if-none-match': `"other", ${firstRes.response.headers['etag']}` },
+  });
+  assert.equal(multiEtag304.response.status, 304);
+  const inspected = httpCache.inspect(Number.NaN);
+  assert.equal(inspected.entries.length, 1);
+  assert.ok(
+    inspected.entries[0].expiresAt !== null &&
+      Number.isFinite(Date.parse(inspected.entries[0].expiresAt))
+  );
+
+  // 4. Streamed parseRequestBody enforces maxBodyBytes even on chunked streams & NaN limits
+  const hugeChunks = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('abcdefghij'));
+      controller.enqueue(new TextEncoder().encode('klmnopqrst'));
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    () =>
+      parseRequestBody(
+        new Request('https://edge.valdevra.dev/upload', {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: hugeChunks,
+          duplex: 'half',
+        } as RequestInit),
+        { maxBodyBytes: 12 }
+      ),
+    (err: unknown) => err instanceof ValdevraHttpError && err.code === 'PAYLOAD_TOO_LARGE'
+  );
+
+  const nanLimitParsed = await parseRequestBody(
+    new Request('https://edge.valdevra.dev/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hello: 'world' }),
+    }),
+    { maxBodyBytes: Number.NaN, maxFields: Number.NaN }
+  );
+  assert.deepEqual(nanLimitParsed.body, { hello: 'world' });
+
+  // 5. Static asset cache policy & compressed response NaN threshold normalization
+  const policy = resolveStaticAssetCachePolicy('/index.html', '<h1>VWF</h1>', {
+    mutableMaxAgeSec: Number.NaN,
+    sMaxAgeSec: Number.NaN,
+    lastModified: new Date('invalid-date'),
+  });
+  assert.equal(policy.cacheControl, 'public, max-age=0, must-revalidate');
+  assert.equal(policy.lastModified, undefined);
+  const asset304 = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/index.html', {
+      headers: { 'if-none-match': `"stale", ${policy.etag}` },
+    }),
+    '/index.html',
+    '<h1>VWF</h1>'
+  );
+  assert.equal(asset304.status, 304);
+
+  const webComp = await compressWebResponse(
+    new Request('https://cdn.valdevra.dev/small.txt', { headers: { 'accept-encoding': 'gzip' } }),
+    new Response('tiny', { headers: { 'content-type': 'text/plain' } }),
+    { thresholdBytes: Number.NaN }
+  );
+  assert.equal(webComp.headers.get('content-encoding'), null);
+
+  // 6. CORS CRLF/control-char guards & compress NaN threshold
+  assert.throws(() => cors({ origin: 'https://ok.dev\r\nX-Evil: 1' }), /control characters/i);
+  const compPipe = createPipeline().use(compress({ thresholdBytes: Number.NaN }));
+  const smallComp = await compPipe.handle(
+    { method: 'GET', path: '/small', headers: { 'accept-encoding': 'gzip' } },
+    (ctx) => {
+      ctx.res.body = { ok: true };
+    }
+  );
+  assert.equal(smallComp.response.headers['content-encoding'], undefined);
+
+  // 7. ISR engine NaN bounds, prototype query guard, comma If-None-Match 304 & safe clock
+  const isr = createIsrEngine({
+    maxCachedPages: Number.POSITIVE_INFINITY,
+    maxMemoryBytes: Number.NaN,
+    now: () => Number.NaN,
+    routes: [
+      defineStaticRoute({
+        path: '/articles/:slug',
+        mode: 'isr',
+        revalidateSeconds: Number.NaN,
+        title: (d) => `Article ${d.slug}`,
+        loader: ({ params, query }) => ({ slug: params.slug, q: query.filter ?? '' }),
+        render: (d) => `<main><h1>${d.slug}</h1><p>${d.q}</p></main>`,
+      }),
+    ],
+  });
+  const isrFirst = await isr.resolve('/articles/hello?__proto__=bad&filter=top');
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined);
+  assert.equal(isr.getCachedSnapshot()[0]?.revalidateSeconds, null);
+  const isrNotMod = await isr.resolve('/articles/hello', {
+    headers: { 'if-none-match': `W/"0-0", ${isrFirst.etag}` },
+  });
+  assert.equal(isrNotMod.status, 304);
+  const isrWeb304 = isr.toFetchResponse(isrNotMod);
+  assert.equal(isrWeb304.status, 304);
+
+  // 8. Storage streaming NaN chunkSizeBytes (no infinite loop), NaN list limit, prototype metadata & multi-ETag 304
+  const memAdapter = createMemoryStorageAdapter({ chunkSizeBytes: Number.NaN });
+  const disk = createStorageDisk({
+    adapter: memAdapter,
+    validation: { maxFileSizeBytes: Number.NaN, requireMagicByteMatch: false },
+  });
+  const stored = await disk.put({
+    key: 'files/hello.txt',
+    data: 'storage-payload-57',
+    contentType: 'text/plain',
+    acl: 'public-read',
+    metadata: JSON.parse('{"safe":"ok","__proto__":{"polluted":true}}') as Record<string, string>,
+  });
+  assert.equal(({} as { polluted?: unknown }).polluted, undefined);
+  assert.equal(stored.customMetadata.safe, 'ok');
+  const streamed = await disk.getStream('files/hello.txt');
+  assert.ok(streamed);
+  assert.equal(await new Response(streamed.stream).text(), 'storage-payload-57');
+  const listed = await disk.list({ limit: Number.NaN });
+  assert.equal(listed.objects.length, 1);
+  const dl304 = await disk.serveDownloadResponse(
+    new Request('https://storage.local/files/hello.txt', {
+      headers: { 'if-none-match': `"other", ${stored.etag}` },
+    }),
+    'files/hello.txt'
+  );
+  assert.equal(dl304.status, 304);
+  await assert.rejects(
+    () =>
+      disk.put({
+        key: 'files/bad-ttl.txt',
+        data: 'bad',
+        ttlSeconds: Number.NaN,
+      }),
+    /finite/i
+  );
+  await disk.close();
+});
+
+
+
+

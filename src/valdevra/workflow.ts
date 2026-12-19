@@ -196,6 +196,14 @@ function sleepWithAbort(ms: number, signal: AbortSignal, stepId: string): Promis
   });
 }
 
+function normalizePositiveInt(raw: number | undefined, fallback: number): number {
+  return raw !== undefined && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : fallback;
+}
+
+function normalizeNonNegativeInt(raw: number | undefined, fallback: number): number {
+  return raw !== undefined && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : fallback;
+}
+
 async function executeStepWithRetry<TState extends Record<string, unknown>>(
   step: WorkflowStepDefinition<TState>,
   ctx: WorkflowStepContext<TState>,
@@ -209,9 +217,13 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
     }
   }
 
-  const maxAttempts = Math.max(1, (step.retries ?? 0) + 1);
+  const maxAttempts = normalizeNonNegativeInt(step.retries, 0) + 1;
   const rawDelay = step.retryDelayMs ?? 10;
   const baseDelayMs = Number.isFinite(rawDelay) ? Math.max(1, rawDelay) : 10;
+  const stepTimeoutMs =
+    step.timeoutMs !== undefined && Number.isFinite(step.timeoutMs) && step.timeoutMs > 0
+      ? step.timeoutMs
+      : undefined;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (ctx.signal.aborted) {
@@ -223,7 +235,7 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
     try {
       const patch = await runWithTimeoutAndAbort(
         () => Promise.resolve(step.run(ctx)),
-        step.timeoutMs,
+        stepTimeoutMs,
         ctx.signal,
         step.id
       );
@@ -362,7 +374,7 @@ export async function runParallel<TState extends Record<string, unknown>>(
   options: { runId?: string; concurrency?: number; failFast?: boolean; signal?: AbortSignal } = {}
 ): Promise<WorkflowCheckpoint<TState>> {
   const runId = options.runId ?? `wf_par_${Date.now().toString(36)}`;
-  const concurrency = Math.max(1, options.concurrency ?? steps.length);
+  const concurrency = normalizePositiveInt(options.concurrency, Math.max(1, steps.length));
   const failFast = options.failFast ?? true;
   const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
@@ -443,7 +455,7 @@ export async function runLoop<TState extends Record<string, unknown>>(
   },
   initialState: TState
 ): Promise<WorkflowCheckpoint<TState> & { iterations: number }> {
-  const maxIterations = Math.max(1, options.maxIterations ?? 10);
+  const maxIterations = normalizePositiveInt(options.maxIterations, 10);
   const runId = options.runId ?? `wf_loop_${Date.now().toString(36)}`;
   const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
@@ -507,15 +519,61 @@ export async function runBranch<TState extends Record<string, unknown>>(
   initialState: TState,
   options: { fallback?: WorkflowStepDefinition<TState>; runId?: string; signal?: AbortSignal } = {}
 ): Promise<WorkflowCheckpoint<TState>> {
-  for (const branch of branches) {
-    if (await branch.when(initialState)) {
-      return runSequential([branch.step], initialState, options);
+  const runId = options.runId ?? `wf_br_${Date.now().toString(36)}`;
+  if (options.signal?.aborted) {
+    const err = new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow branch cancelled before evaluation');
+    return {
+      runId,
+      workflowName: 'branch',
+      status: 'cancelled',
+      completedStepIds: [],
+      skippedStepIds: [],
+      state: structuredClone(initialState),
+      events: [
+        {
+          seq: 1,
+          timestamp: new Date().toISOString(),
+          runId,
+          type: 'workflow:cancelled',
+          detail: err.message,
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+      error: err.message,
+    };
+  }
+  try {
+    for (const branch of branches) {
+      if (await branch.when(initialState)) {
+        return await runSequential([branch.step], initialState, { ...options, runId });
+      }
     }
+    if (options.fallback) {
+      return await runSequential([options.fallback], initialState, { ...options, runId });
+    }
+    return await runSequential([], initialState, { ...options, runId });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      runId,
+      workflowName: 'branch',
+      status: 'failed',
+      completedStepIds: [],
+      skippedStepIds: [],
+      state: structuredClone(initialState),
+      events: [
+        {
+          seq: 1,
+          timestamp: new Date().toISOString(),
+          runId,
+          type: 'workflow:error',
+          detail: msg,
+        },
+      ],
+      updatedAt: new Date().toISOString(),
+      error: msg,
+    };
   }
-  if (options.fallback) {
-    return runSequential([options.fallback], initialState, options);
-  }
-  return runSequential([], initialState, options);
 }
 
 export function createWorkflowEngine<TState extends Record<string, unknown>>(options: {
@@ -560,7 +618,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
   }
 
   const checkpointStore = options.checkpointStore ?? createMemoryCheckpointStore<TState>();
-  const concurrency = Math.max(1, options.concurrency ?? 4);
+  const concurrency = normalizePositiveInt(options.concurrency, 4);
 
   async function executeGraph(
     runId: string,
@@ -573,14 +631,14 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
   ): Promise<WorkflowCheckpoint<TState>> {
     const controller = new AbortController();
     const unlinkSignal = linkAbortSignal(signal, controller);
-    const { ctx, emit } = makeInternalContext(runId, state, controller, events);
+    const { ctx, emit, isStopped } = makeInternalContext(runId, state, controller, events);
     emit('workflow:start');
 
     const remaining = new Set(Array.from(stepMap.keys()).filter((id) => !alreadyDone.has(id)));
     let failedErr: unknown = null;
 
     try {
-      while (remaining.size > 0 && !failedErr && !controller.signal.aborted) {
+      while (remaining.size > 0 && !failedErr && !isStopped() && !controller.signal.aborted) {
         const ready = Array.from(remaining)
           .map((id) => stepMap.get(id)!)
           .filter((s) => (s.dependsOn ?? []).every((d) => alreadyDone.has(d)));
@@ -607,7 +665,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
         await checkpointStore.save({
           runId,
           workflowName: options.name,
-          status: failedErr ? 'failed' : 'paused',
+          status: failedErr ? 'failed' : isStopped() ? 'completed' : 'paused',
           completedStepIds: [...completedStepIds],
           skippedStepIds: [...skippedStepIds],
           state: structuredClone(state),
@@ -619,7 +677,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
 
       if (!failedErr && controller.signal.aborted) {
         failedErr = new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow execution cancelled');
-      } else if (!failedErr && remaining.size > 0) {
+      } else if (!failedErr && !isStopped() && remaining.size > 0) {
         failedErr = new ValdevraWorkflowError(
           'WORKFLOW_STALLED',
           `Workflow stalled with ${remaining.size} unreachable step(s)`

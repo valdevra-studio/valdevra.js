@@ -842,7 +842,10 @@ export function createCapabilityRegistry(options: {
   maxConcurrentTotal?: number;
   hooks?: CapabilityRegistryHooks;
 } = {}) {
-  const maxConcurrentTotal = Math.max(1, options.maxConcurrentTotal ?? 64);
+  const maxConcurrentTotal =
+    typeof options.maxConcurrentTotal === 'number' && Number.isFinite(options.maxConcurrentTotal)
+      ? Math.max(1, Math.floor(options.maxConcurrentTotal))
+      : 64;
   const entries = new Map<
     string,
     {
@@ -1019,18 +1022,22 @@ export function createCapabilityRegistry(options: {
       );
     }
 
-    if (def.maxConcurrent !== undefined && record.active >= def.maxConcurrent) {
+    const capMaxConcurrent =
+      typeof def.maxConcurrent === 'number' && Number.isFinite(def.maxConcurrent)
+        ? Math.max(1, Math.floor(def.maxConcurrent))
+        : undefined;
+    if (capMaxConcurrent !== undefined && record.active >= capMaxConcurrent) {
       options.auditLog?.record({
         category: 'capability',
         action: 'capability:invoke',
         outcome: 'denied',
         actorId: invokeOpts.actorId,
         resource: cleanId,
-        detail: `Capability concurrency quota (${def.maxConcurrent}) exceeded`,
+        detail: `Capability concurrency quota (${capMaxConcurrent}) exceeded`,
       });
       throw new ValdevraCapabilityError(
         'QUOTA_EXCEEDED',
-        `Capability "${cleanId}" concurrency quota (${def.maxConcurrent}) exceeded`,
+        `Capability "${cleanId}" concurrency quota (${capMaxConcurrent}) exceeded`,
         cleanId
       );
     }

@@ -182,18 +182,34 @@ export interface JobQueueOptions {
 
 const TERMINAL_JOB_STATUSES = new Set<JobStatus>(['completed', 'failed', 'cancelled']);
 
+function normalizePositiveQueueInt(value: number | undefined, fallback: number, min = 1): number {
+  if (value === undefined || !Number.isFinite(value) || value < 1) {
+    return Math.max(min, fallback);
+  }
+  return Math.max(min, Math.floor(value));
+}
+
+function normalizeNonNegativeQueueInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+  return Math.floor(value);
+}
+
 export function createJobQueue(options: JobQueueOptions = {}) {
-  const concurrency = Math.max(1, options.concurrency ?? 4);
-  const defaultMaxRetries = Math.max(0, options.defaultMaxRetries ?? 2);
-  const baseBackoffMs = Math.max(1, options.baseBackoffMs ?? 25);
-  const maxDeadLetters = Math.max(1, options.maxDeadLetters ?? 50);
+  const concurrency = normalizePositiveQueueInt(options.concurrency, 4, 1);
+  const defaultMaxRetries = normalizeNonNegativeQueueInt(options.defaultMaxRetries, 2);
+  const baseBackoffMs = normalizePositiveQueueInt(options.baseBackoffMs, 25, 1);
+  const maxDeadLetters = normalizePositiveQueueInt(options.maxDeadLetters, 50, 1);
   const defaultTimeoutMs =
-    options.defaultTimeoutMs !== undefined && options.defaultTimeoutMs > 0
-      ? options.defaultTimeoutMs
+    options.defaultTimeoutMs !== undefined && Number.isFinite(options.defaultTimeoutMs) && options.defaultTimeoutMs > 0
+      ? Math.max(1, Math.floor(options.defaultTimeoutMs))
       : undefined;
-  const maxRetainedJobs = Math.max(1, options.maxRetainedJobs ?? 1000);
+  const maxRetainedJobs = normalizePositiveQueueInt(options.maxRetainedJobs, 1000, 1);
   const retentionMs =
-    options.retentionMs !== undefined && options.retentionMs > 0 ? options.retentionMs : undefined;
+    options.retentionMs !== undefined && Number.isFinite(options.retentionMs) && options.retentionMs > 0
+      ? options.retentionMs
+      : undefined;
 
   const handlers = new Map<
     string,
@@ -367,7 +383,8 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       job.lastError = msg;
       job.updatedAt = Date.now();
       if (job.attempts <= job.maxRetries) {
-        const delay = baseBackoffMs * Math.pow(2, job.attempts - 1);
+        const exponent = Math.min(30, Math.max(0, job.attempts - 1));
+        const delay = Math.min(24 * 60 * 60 * 1000, baseBackoffMs * Math.pow(2, exponent));
         job.availableAt = Date.now() + delay;
         job.status = 'retrying';
       } else {
@@ -405,9 +422,10 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   }
 
   async function processReady(now = Date.now()): Promise<number> {
+    const readyNow = Number.isFinite(now) ? now : Date.now();
     let processed = 0;
     while (true) {
-      const batch = claimReadyBatch(now);
+      const batch = claimReadyBatch(readyNow);
       if (batch.length === 0) break;
       await Promise.all(batch.map((job) => executeClaimedJob(job)));
       processed += batch.length;
@@ -417,7 +435,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
 
   async function drain(now = Date.now()): Promise<number> {
     let totalProcessed = 0;
-    let simulatedClock = now;
+    let simulatedClock = Number.isFinite(now) ? now : Date.now();
     for (let round = 0; round < 50; round++) {
       const pending = Array.from(jobs.values()).filter(
         (j) => j.status === 'queued' || j.status === 'retrying'
@@ -474,8 +492,11 @@ export function createJobQueue(options: JobQueueOptions = {}) {
 
   function purge(purgeOpts: JobPurgeOptions = {}): number {
     const allowed = new Set<JobStatus>(purgeOpts.statuses ?? ['completed', 'failed', 'cancelled']);
-    const now = purgeOpts.now ?? Date.now();
-    const maxAgeMs = purgeOpts.maxAgeMs;
+    const now = purgeOpts.now !== undefined && Number.isFinite(purgeOpts.now) ? purgeOpts.now : Date.now();
+    if (purgeOpts.maxAgeMs !== undefined && !Number.isFinite(purgeOpts.maxAgeMs)) {
+      throw new RangeError('Job queue purge maxAgeMs must be a finite number');
+    }
+    const maxAgeMs = purgeOpts.maxAgeMs !== undefined ? Math.max(0, purgeOpts.maxAgeMs) : undefined;
     let removed = 0;
 
     for (const [id, job] of Array.from(jobs.entries())) {
@@ -490,9 +511,10 @@ export function createJobQueue(options: JobQueueOptions = {}) {
 
   function start(pollMs = 200) {
     if (timer) return;
+    const intervalMs = normalizePositiveQueueInt(pollMs, 200, 10);
     timer = setInterval(() => {
       void processReady(Date.now());
-    }, pollMs);
+    }, intervalMs);
   }
 
   function stop(stopOpts: { abortActive?: boolean } = {}) {
@@ -685,15 +707,22 @@ export function createScheduler(options: SchedulerOptions = {}) {
     cronOrMs: string | number,
     handler: (now: Date) => Promise<void> | void
   ) {
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName) {
+      throw new Error('Scheduled task name must be non-empty');
+    }
     const isCron = typeof cronOrMs === 'string';
     if (isCron) {
       matchesCronExpression(cronOrMs, new Date());
+    } else if (!Number.isFinite(cronOrMs) || cronOrMs <= 0) {
+      throw new Error(`Invalid scheduler intervalMs: ${String(cronOrMs)}`);
     }
-    tasks.set(name, {
-      name,
-      scheduleLabel: isCron ? cronOrMs : `every ${cronOrMs}ms`,
+    const intervalMs = isCron ? null : Math.max(10, Math.floor(cronOrMs));
+    tasks.set(cleanName, {
+      name: cleanName,
+      scheduleLabel: isCron ? cronOrMs : `every ${intervalMs}ms`,
       cronExpr: isCron ? cronOrMs : null,
-      intervalMs: isCron ? null : Math.max(10, cronOrMs),
+      intervalMs,
       lastBucketKey: null,
       lastRunAt: null,
       runCount: 0,
@@ -751,8 +780,11 @@ export function createScheduler(options: SchedulerOptions = {}) {
   }
 
   async function tick(now: Date = new Date()): Promise<string[]> {
-    const triggered: string[] = [];
     const nowMs = now.getTime();
+    if (!Number.isFinite(nowMs)) {
+      throw new Error('Scheduler tick received an invalid Date');
+    }
+    const triggered: string[] = [];
     const minuteBucket = `${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}-${now.getUTCHours()}-${now.getUTCMinutes()}`;
 
     for (const task of Array.from(tasks.values())) {
@@ -781,9 +813,10 @@ export function createScheduler(options: SchedulerOptions = {}) {
 
   function start(pollMs = 1000) {
     if (timer) return;
+    const cleanPollMs = normalizePositiveQueueInt(pollMs, 1000, 10);
     timer = setInterval(() => {
       void tick(new Date());
-    }, pollMs);
+    }, cleanPollMs);
   }
 
   function stop() {

@@ -1,4 +1,4 @@
-import { computeWeakEtag } from './edgeHttp.ts';
+import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -109,6 +109,41 @@ export function defineStaticRoute<TData = any>(
   return def;
 }
 
+const UNSAFE_STATIC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setSafeStaticRecord(
+  target: Record<string, string>,
+  key: string,
+  value: string
+): void {
+  if (!key || UNSAFE_STATIC_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function withSafeStaticParam(
+  params: Record<string, string>,
+  key: string,
+  value: string
+): Record<string, string> {
+  if (!key || UNSAFE_STATIC_KEYS.has(key)) return params;
+  const next: Record<string, string> = { ...params };
+  setSafeStaticRecord(next, key, value);
+  return next;
+}
+
+function normalizePositiveStaticInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(1, Math.floor(fallback));
+  }
+  const n = Math.floor(value);
+  return n >= 1 ? n : Math.max(1, Math.floor(fallback));
+}
+
 function stripGroups(rawPattern: string): string {
   const parts = rawPattern === '/' ? [] : rawPattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
   const publicParts = parts.filter((seg) => !/^\([^/()]+\)$/.test(seg));
@@ -127,9 +162,9 @@ function normalizeRoutePath(rawUrl: string): { pathname: string; query: Record<s
       const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
       const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : '';
       try {
-        query[decodeURIComponent(rawKey)] = decodeURIComponent(rawVal);
+        setSafeStaticRecord(query, decodeURIComponent(rawKey), decodeURIComponent(rawVal));
       } catch {
-        query[rawKey] = rawVal;
+        setSafeStaticRecord(query, rawKey, rawVal);
       }
     }
   }
@@ -212,7 +247,7 @@ function matchStaticRoutePattern(
         }
       }
       return {
-        params: { ...params, [seg.slice(1) || 'wildcard']: tail.join('/') },
+        params: withSafeStaticParam(params, seg.slice(1) || 'wildcard', tail.join('/')),
         score: score + 1,
       };
     }
@@ -222,7 +257,7 @@ function matchStaticRoutePattern(
       if (uIdx < uSegs.length) {
         try {
           const val = decodeURIComponent(uSegs[uIdx]);
-          const consumed = walk(pIdx + 1, uIdx + 1, { ...params, [name]: val }, score + 10);
+          const consumed = walk(pIdx + 1, uIdx + 1, withSafeStaticParam(params, name, val), score + 10);
           if (consumed) return consumed;
         } catch {
           return null;
@@ -236,7 +271,7 @@ function matchStaticRoutePattern(
     if (seg.startsWith(':')) {
       try {
         const val = decodeURIComponent(uSegs[uIdx]);
-        return walk(pIdx + 1, uIdx + 1, { ...params, [seg.slice(1)]: val }, score + 25);
+        return walk(pIdx + 1, uIdx + 1, withSafeStaticParam(params, seg.slice(1), val), score + 25);
       } catch {
         return null;
       }
@@ -298,9 +333,17 @@ async function renderStaticArtifact(
   const etag = computeWeakEtag(html);
   const contentHash = fnvHashHex(html);
   const dataPath = routePath === '/' ? '/_valdevra/data/index.json' : `/_valdevra/data${routePath}.json`;
-  const revalidateSeconds = route.revalidateSeconds ?? null;
+  const revalidateSeconds =
+    route.revalidateSeconds !== undefined && Number.isFinite(route.revalidateSeconds)
+      ? Math.max(0, Math.floor(route.revalidateSeconds))
+      : null;
   const staleWhileRevalidateSeconds =
-    route.staleWhileRevalidateSeconds ?? (revalidateSeconds !== null ? revalidateSeconds * 2 : 0);
+    route.staleWhileRevalidateSeconds !== undefined && Number.isFinite(route.staleWhileRevalidateSeconds)
+      ? Math.max(0, Math.floor(route.staleWhileRevalidateSeconds))
+      : revalidateSeconds !== null
+      ? revalidateSeconds * 2
+      : 0;
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
 
   return {
     routePath,
@@ -317,7 +360,7 @@ async function renderStaticArtifact(
     tags: resolvedTags,
     revalidateSeconds,
     staleWhileRevalidateSeconds,
-    generatedAt: nowMs,
+    generatedAt: safeNowMs,
     generationCount: previousCount + 1,
     renderDurationMs: Number((performance.now() - start).toFixed(3)),
   };
@@ -332,7 +375,8 @@ export async function buildStaticSite(options: {
   const artifacts: StaticPageArtifact[] = [];
   const artifactsByPath = new Map<string, StaticPageArtifact>();
   const manifestRoutes: StaticBuildManifestRoute[] = [];
-  const baseNow = options.now ? options.now() : (options.nowMs ?? Date.now());
+  const rawBaseNow = options.now ? options.now() : options.nowMs;
+  const baseNow = rawBaseNow !== undefined && Number.isFinite(rawBaseNow) ? rawBaseNow : Date.now();
 
   for (const route of options.routes) {
     const mode: StaticRenderMode = route.mode ?? (route.revalidateSeconds !== undefined ? 'isr' : 'ssg');
@@ -348,7 +392,7 @@ export async function buildStaticSite(options: {
     for (const rawParams of rawParamSets) {
       const params: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawParams)) {
-        if (v !== undefined) params[k] = v;
+        if (v !== undefined) setSafeStaticRecord(params, k, v);
       }
       const routePath = materializePattern(cleanPattern, params);
       const artifact = await renderStaticArtifact(route, routePath, params, {}, 0, baseNow);
@@ -396,15 +440,18 @@ export interface CreateIsrEngineOptions {
 }
 
 export function createIsrEngine(options: CreateIsrEngineOptions) {
-  const getNow = options.now ?? (() => Date.now());
+  const getNow = () => {
+    const raw = options.now ? options.now() : Date.now();
+    return Number.isFinite(raw) ? raw : Date.now();
+  };
   const maxCachedPages =
-    options.maxCachedPages !== undefined && options.maxCachedPages > 0
-      ? Math.floor(options.maxCachedPages)
-      : null;
+    options.maxCachedPages === undefined
+      ? null
+      : normalizePositiveStaticInt(options.maxCachedPages, 256);
   const maxMemoryBytes =
-    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
-      ? Math.floor(options.maxMemoryBytes)
-      : null;
+    options.maxMemoryBytes === undefined
+      ? null
+      : normalizePositiveStaticInt(options.maxMemoryBytes, 32 * 1024 * 1024);
 
   const cache = new Map<string, StaticPageArtifact>();
   const inflight = new Map<string, Promise<StaticPageArtifact | null>>();
@@ -588,7 +635,10 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       };
     }
 
-    const nowMs = reqOptions.nowMs ?? getNow();
+    const nowMs =
+      reqOptions.nowMs !== undefined && Number.isFinite(reqOptions.nowMs)
+        ? reqOptions.nowMs
+        : getNow();
     const existing = cache.get(pathname);
 
     if (existing) {
@@ -596,10 +646,10 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       const revalSec = existing.revalidateSeconds;
       const swrSec = existing.staleWhileRevalidateSeconds;
 
-      const isAlwaysFreshSsg = mode === 'ssg' && revalSec === null;
+      const isAlwaysFreshStatic = revalSec === null;
       const isWithinFreshTtl = revalSec !== null && ageSeconds <= revalSec;
 
-      if (isAlwaysFreshSsg || isWithinFreshTtl) {
+      if (isAlwaysFreshStatic || isWithinFreshTtl) {
         hits += 1;
         const headers: Record<string, string> = {
           'content-type': 'text/html; charset=utf-8',
@@ -612,7 +662,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
           'x-valdevra-render-mode': mode,
           ...(existing.tags.length > 0 ? { 'x-valdevra-tags': existing.tags.join(',') } : {}),
         };
-        if (hdrs['if-none-match'] === existing.etag) {
+        if (matchesIfNoneMatch(hdrs['if-none-match'], existing.etag)) {
           return {
             status: 304,
             cacheStatus: 'HIT',
@@ -724,7 +774,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       ...(regenerated.tags.length > 0 ? { 'x-valdevra-tags': regenerated.tags.join(',') } : {}),
     };
 
-    if (hdrs['if-none-match'] === regenerated.etag) {
+    if (matchesIfNoneMatch(hdrs['if-none-match'], regenerated.etag)) {
       return {
         status: 304,
         cacheStatus,
@@ -831,10 +881,13 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
   }
 
   function toFetchResponse(res: IsrResolveResult): Response {
+    const headers = { ...res.headers };
     if (res.status === 304 || res.status === 204) {
-      return new Response(null, { status: res.status, headers: res.headers });
+      delete headers['content-length'];
+      delete headers['transfer-encoding'];
+      return new Response(null, { status: res.status, headers });
     }
-    return new Response(res.html, { status: res.status, headers: res.headers });
+    return new Response(res.html, { status: res.status, headers });
   }
 
   function getCachedSnapshot(): Array<{
@@ -855,7 +908,9 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       mode: entry.mode,
       etag: entry.etag,
       tags: entry.tags,
-      generatedAt: new Date(entry.generatedAt).toISOString(),
+      generatedAt: Number.isFinite(entry.generatedAt)
+        ? new Date(entry.generatedAt).toISOString()
+        : new Date(nowMs).toISOString(),
       generationCount: entry.generationCount,
       ageSeconds: Number(Math.max(0, (nowMs - entry.generatedAt) / 1000).toFixed(2)),
       revalidateSeconds: entry.revalidateSeconds,

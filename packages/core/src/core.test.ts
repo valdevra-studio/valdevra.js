@@ -6033,6 +6033,37 @@ test('@valdevra/core Phase 49: WCAG 2.1 broken skip links, orphan label[for], mi
   expect(validHtml).toBeAccessible();
 });
 
+test('@valdevra/core Phase 55: createCapabilityRegistry normalizes NaN and non-positive concurrency bounds', async () => {
+  let releaseFirst!: () => void;
+  let resolveEntered!: () => void;
+  const firstEntered = new Promise<void>((resolve) => {
+    resolveEntered = resolve;
+  });
+  const capReg = createCapabilityRegistry({ maxConcurrentTotal: Number.NaN });
+  capReg.register(
+    defineCapability({
+      id: 'slow:cap',
+      maxConcurrent: 0,
+      execute: async () => {
+        resolveEntered();
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+        return { ok: true };
+      },
+    })
+  );
+  const p1 = capReg.invoke('slow:cap', undefined);
+  await firstEntered;
+  await assert.rejects(
+    () => capReg.invoke('slow:cap', undefined),
+    (err: unknown) => err instanceof Error && (err as { code?: string }).code === 'QUOTA_EXCEEDED'
+  );
+  releaseFirst();
+  await p1;
+});
+
+
 
 
 

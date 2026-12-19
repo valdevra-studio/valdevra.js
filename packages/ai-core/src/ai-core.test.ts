@@ -535,3 +535,40 @@ test('@valdevra/ai-core Phase 3: Zod _def JSON Schema extraction, dynamic toolse
   assert.equal(auditLog.verifyIntegrity().valid, true);
 });
 
+test('@valdevra/ai-core Phase 55: createToolExecutor normalizes NaN and zero concurrency bounds', async () => {
+  let release!: () => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((r) => {
+    markStarted = r;
+  });
+  const gatedTool = defineTool({
+    name: 'gated_job',
+    description: 'Concurrency-bounded tool',
+    maxConcurrent: 0,
+    parameters: v.object({}),
+    execute: async () => {
+      markStarted();
+      await new Promise<void>((r) => {
+        release = r;
+      });
+      return { done: true };
+    },
+  });
+
+  const executor = createToolExecutor({
+    tools: [gatedTool],
+    maxConcurrentTotal: Number.NaN,
+  });
+  const inv = createInvocationContext({ agentName: 'conc-test' });
+  const firstRun = executor.execute({ name: 'gated_job', args: {}, invocation: inv });
+  await started;
+
+  await assert.rejects(
+    () => executor.execute({ name: 'gated_job', args: {}, invocation: inv }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'BUDGET_EXCEEDED'
+  );
+  release();
+  assert.deepEqual((await firstRun).output, { done: true });
+});
+
+

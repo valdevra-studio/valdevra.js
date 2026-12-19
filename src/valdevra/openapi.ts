@@ -234,12 +234,73 @@ function escapeJsDoc(text: string): string {
   return text.replace(/\*\//g, '*\\/');
 }
 
+const RESERVED_CLIENT_METHODS = new Set([
+  'constructor',
+  'headers',
+  'serializeQuery',
+  '__proto__',
+  'prototype',
+  'toString',
+  'valueOf',
+]);
+
+function toSafeClientMethodName(rawId: string, seen: Set<string>, index: number): string {
+  let candidate = rawId.trim();
+  if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(candidate)) {
+    candidate = candidate
+      .replace(/[^a-zA-Z0-9_$]+([a-zA-Z0-9_$])/g, (_, ch: string) => ch.toUpperCase())
+      .replace(/[^a-zA-Z0-9_$]/g, '');
+  }
+  if (!candidate || /^[0-9]/.test(candidate)) {
+    candidate = `op_${candidate || index}`;
+  }
+  if (RESERVED_CLIENT_METHODS.has(candidate)) {
+    candidate = `${candidate}Op`;
+  }
+  let unique = candidate;
+  let suffix = 2;
+  while (seen.has(unique)) {
+    unique = `${candidate}_${suffix++}`;
+  }
+  seen.add(unique);
+  return unique;
+}
+
+function escapeTemplateLiteralSegment(segment: string): string {
+  return segment
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\$\{/g, '\\${');
+}
+
+function buildInterpolatedPath(expressPath: string): string {
+  let out = '';
+  let lastIndex = 0;
+  const regex = /:([a-zA-Z0-9_]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(expressPath)) !== null) {
+    out += escapeTemplateLiteralSegment(expressPath.slice(lastIndex, match.index));
+    const param = match[1];
+    const accessor = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(param)
+      ? `params.${param}`
+      : `params[${JSON.stringify(param)}]`;
+    out += `\${encodeURIComponent(${accessor})}`;
+    lastIndex = match.index + match[0].length;
+  }
+  out += escapeTemplateLiteralSegment(expressPath.slice(lastIndex));
+  return out;
+}
+
 export function generateTypeScriptClient(
   spec: OpenApiSpec,
   endpoints: EndpointDefinition<any, any, any, any>[]
 ): string {
-  const methodBlocks = endpoints.map((ep) => {
-    const paramNames = Array.from(ep.path.matchAll(/:([a-zA-Z0-9_]+)/g)).map((m) => m[1]);
+  const seenMethods = new Set<string>();
+  const methodBlocks = endpoints.map((ep, idx) => {
+    const safeMethodName = toSafeClientMethodName(ep.id || `endpoint${idx}`, seenMethods, idx);
+    const paramNames = Array.from(
+      new Set(Array.from(ep.path.matchAll(/:([a-zA-Z0-9_]+)/g)).map((m) => m[1]))
+    );
     const args: string[] = [];
 
     if (paramNames.length > 0) {
@@ -275,10 +336,7 @@ export function generateTypeScriptClient(
       ? jsonSchemaToTsType(extractSchemaJson(ep.responseSchema) ?? { type: 'object' }, 2)
       : 'unknown';
 
-    let interpolatedPath = ep.path;
-    for (const p of paramNames) {
-      interpolatedPath = interpolatedPath.replace(`:${p}`, `\${encodeURIComponent(params.${p})}`);
-    }
+    const interpolatedPath = buildInterpolatedPath(ep.path);
 
     const querySuffix = queryType
       ? `\${this.serializeQuery(options?.query as Record<string, unknown> | undefined)}`
@@ -288,14 +346,14 @@ export function generateTypeScriptClient(
       : `this.headers(options?.headers as Record<string, string> | undefined)`;
 
     const fetchOptions = reqType
-      ? `{ method: '${ep.method}', headers: ${headersExpr}, body: JSON.stringify(body), signal: options?.signal }`
-      : `{ method: '${ep.method}', headers: ${headersExpr}, signal: options?.signal }`;
+      ? `{ method: ${JSON.stringify(ep.method)}, headers: ${headersExpr}, body: JSON.stringify(body), signal: options?.signal }`
+      : `{ method: ${JSON.stringify(ep.method)}, headers: ${headersExpr}, signal: options?.signal }`;
 
     const docText = escapeJsDoc(ep.summary);
     const deprecatedTag = ep.deprecated ? ' @deprecated' : '';
 
     return `  /** ${docText}${deprecatedTag} */
-  async ${ep.id}(${args.join(', ')}): Promise<${resType}> {
+  async ${safeMethodName}(${args.join(', ')}): Promise<${resType}> {
     const res = await fetch(\`\${this.baseUrl}${interpolatedPath}${querySuffix}\`, ${fetchOptions});
     if (!res.ok) throw new ValdevraClientError(res.status, await res.text());
     ${
@@ -309,8 +367,12 @@ export function generateTypeScriptClient(
   }`;
   });
 
-  return `// Auto-generated typed client for ${spec.info.title} (${spec.info.version})
-// OpenAPI ${spec.openapi}
+  const safeTitle = String(spec.info.title ?? '').replace(/[\r\n]+/g, ' ');
+  const safeVersion = String(spec.info.version ?? '').replace(/[\r\n]+/g, ' ');
+  const safeOpenApi = String(spec.openapi ?? '').replace(/[\r\n]+/g, ' ');
+
+  return `// Auto-generated typed client for ${safeTitle} (${safeVersion})
+// OpenAPI ${safeOpenApi}
 
 export class ValdevraClientError extends Error {
   readonly status: number;

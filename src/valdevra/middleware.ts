@@ -171,19 +171,38 @@ export interface CorsOptions {
   maxAge?: number;
 }
 
+function assertCleanHttpHeaderValue(value: string, label: string): string {
+  if (/[\r\n\x00-\x1f\x7f]/.test(value)) {
+    throw new Error(`Invalid CORS ${label}: control characters are forbidden`);
+  }
+  return value;
+}
+
 export function cors(options: CorsOptions = {}): NamedMiddleware {
-  const allowMethods = (options.methods ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ');
-  const allowHeaders = (
-    options.allowedHeaders ?? ['content-type', 'authorization', 'x-api-key', 'x-requested-with']
-  ).join(', ');
+  const allowMethods = assertCleanHttpHeaderValue(
+    (options.methods ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', '),
+    'methods'
+  );
+  const allowHeaders = assertCleanHttpHeaderValue(
+    (options.allowedHeaders ?? ['content-type', 'authorization', 'x-api-key', 'x-requested-with']).join(', '),
+    'allowedHeaders'
+  );
+  const staticOrigin =
+    typeof options.origin === 'string'
+      ? assertCleanHttpHeaderValue(options.origin, 'origin')
+      : undefined;
 
   return {
     name: 'cors',
     handler: async (ctx, next) => {
-      const reqOrigin = ctx.req.headers?.['origin'];
+      const rawReqOrigin = ctx.req.headers?.['origin'];
+      const reqOrigin =
+        typeof rawReqOrigin === 'string' && !/[\r\n\x00-\x1f\x7f]/.test(rawReqOrigin)
+          ? rawReqOrigin
+          : undefined;
 
-      if (typeof options.origin === 'string' || options.origin === undefined) {
-        ctx.res.headers['access-control-allow-origin'] = options.origin ?? '*';
+      if (staticOrigin !== undefined || options.origin === undefined) {
+        ctx.res.headers['access-control-allow-origin'] = staticOrigin ?? '*';
       } else if (Array.isArray(options.origin)) {
         ctx.res.headers['vary'] = 'Origin';
         if (reqOrigin && options.origin.includes(reqOrigin)) {
@@ -332,7 +351,10 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
 }
 
 export function requestId(headerName = 'x-request-id'): NamedMiddleware {
-  const key = headerName.toLowerCase();
+  const key = headerName.trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(key)) {
+    throw new Error(`Invalid requestId header name "${headerName}"`);
+  }
   const safeIdRegex = /^[A-Za-z0-9._:-]{1,128}$/;
   return {
     name: 'requestId',
@@ -529,7 +551,10 @@ async function compressBufferWithWebStream(
 }
 
 export function compress(options: CompressOptions = {}): NamedMiddleware {
-  const thresholdBytes = Math.max(0, options.thresholdBytes ?? 1024);
+  const thresholdBytes =
+    options.thresholdBytes !== undefined && Number.isFinite(options.thresholdBytes)
+      ? Math.max(0, Math.floor(options.thresholdBytes))
+      : 1024;
   const supported = options.encodings?.length ? options.encodings : (['gzip', 'deflate'] as const);
   const compressibleTypes = options.compressibleTypes ?? DEFAULT_COMPRESSIBLE_PREFIXES;
   const encoder = new TextEncoder();

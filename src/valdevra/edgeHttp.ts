@@ -58,6 +58,39 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
   return out;
 }
 
+function normalizePositiveEdgeInt(value: number | undefined, fallback: number, min = 1): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(min, Math.floor(fallback));
+  }
+  const n = Math.floor(value);
+  return n >= min ? n : Math.max(min, Math.floor(fallback));
+}
+
+function normalizeNonNegativeEdgeInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(0, Math.floor(fallback));
+  }
+  return Math.max(0, Math.floor(value));
+}
+
+function assertCleanCookieAttr(value: string, label: string): string {
+  if (/[\r\n\x00-\x1f\x7f;]/.test(value)) {
+    throw new Error(`Invalid cookie ${label}: forbidden control characters or semicolon`);
+  }
+  return value;
+}
+
+export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (!trimmed) return false;
+  if (trimmed === '*') return true;
+  return trimmed.split(',').some((candidate) => {
+    const token = candidate.trim();
+    return token === '*' || token === etag;
+  });
+}
+
 export function serializeCookie(
   name: string,
   value: string,
@@ -66,11 +99,24 @@ export function serializeCookie(
   if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
     throw new Error(`Invalid cookie name "${name}"`);
   }
+  const safePath = assertCleanCookieAttr(options.path ?? '/', 'Path');
   const parts = [`${name}=${encodeURIComponent(value)}`];
-  parts.push(`Path=${options.path ?? '/'}`);
-  if (options.domain) parts.push(`Domain=${options.domain}`);
-  if (options.maxAge !== undefined) parts.push(`Max-Age=${Math.floor(options.maxAge)}`);
-  if (options.expires) parts.push(`Expires=${options.expires.toUTCString()}`);
+  parts.push(`Path=${safePath}`);
+  if (options.domain) {
+    parts.push(`Domain=${assertCleanCookieAttr(options.domain, 'Domain')}`);
+  }
+  if (options.maxAge !== undefined) {
+    if (!Number.isFinite(options.maxAge)) {
+      throw new Error('Invalid cookie Max-Age: must be a finite number');
+    }
+    parts.push(`Max-Age=${Math.floor(options.maxAge)}`);
+  }
+  if (options.expires) {
+    if (Number.isNaN(options.expires.getTime())) {
+      throw new Error('Invalid cookie Expires date');
+    }
+    parts.push(`Expires=${options.expires.toUTCString()}`);
+  }
   if (options.httpOnly ?? true) parts.push('HttpOnly');
   if (options.secure) parts.push('Secure');
   if (options.sameSite) parts.push(`SameSite=${options.sameSite}`);
@@ -168,11 +214,12 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
 ) {
   const secret = options.secret?.trim() || generateEphemeralSecret();
   const cookieName = options.cookieName ?? 'valdevra_session';
-  const ttlSec = options.ttlSec ?? 3600;
+  const ttlSec = normalizePositiveEdgeInt(options.ttlSec, 3600);
   const crossOrigin = options.crossOriginPreview ?? false;
 
   async function issueToken(claims: TClaims, nowMs = Date.now()): Promise<string> {
-    const iat = Math.floor(nowMs / 1000);
+    const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const iat = Math.floor(safeNowMs / 1000);
     const envelope: SessionEnvelope<TClaims> = {
       claims,
       iat,
@@ -193,11 +240,13 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
         typeof parsed !== 'object' ||
         parsed === null ||
         typeof parsed.exp !== 'number' ||
+        !Number.isFinite(parsed.exp) ||
         parsed.claims === undefined
       ) {
         return null;
       }
-      const nowSec = Math.floor(nowMs / 1000);
+      const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+      const nowSec = Math.floor(safeNowMs / 1000);
       if (nowSec >= parsed.exp) return null;
       return parsed;
     } catch {
@@ -250,9 +299,12 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
   };
 }
 
-export function cookieCsrfGuard(options: { customHeader?: string } = {}): NamedMiddleware {
+export function cookieCsrfGuard(
+  options: { customHeader?: string; trustProxy?: boolean } = {}
+): NamedMiddleware {
   const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
   const customHeader = (options.customHeader ?? 'x-requested-with').toLowerCase();
+  const trustProxy = options.trustProxy === true;
 
   return {
     name: 'cookieCsrfGuard',
@@ -264,13 +316,18 @@ export function cookieCsrfGuard(options: { customHeader?: string } = {}): NamedM
 
       const headers = ctx.req.headers ?? {};
       const origin = headers['origin'];
-      const host = headers['x-forwarded-host'] || headers['host'];
-      const hasCustomHeader = Boolean(headers[customHeader]);
+      const forwardedHost = trustProxy ? headers['x-forwarded-host']?.split(',')[0]?.trim() : undefined;
+      const host = forwardedHost || headers['host']?.trim();
+      const customVal = headers[customHeader];
+      const hasCustomHeader = typeof customVal === 'string' && customVal.trim().length > 0 && !/[\r\n]/.test(customVal);
 
       if (origin && host) {
         try {
           const parsedOrigin = new URL(origin);
-          if (parsedOrigin.host === host) {
+          if (
+            (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
+            parsedOrigin.host.toLowerCase() === host.toLowerCase()
+          ) {
             await next();
             return;
           }
@@ -408,16 +465,19 @@ function isResponseCacheable(
 }
 
 export function responseCache(options: ResponseCacheOptions = {}): ResponseCacheMiddleware {
-  const ttlMs = options.ttlMs ?? 15_000;
-  const swrMs = Math.max(0, options.staleWhileRevalidateMs ?? 0);
-  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 100));
+  const ttlMs = normalizeNonNegativeEdgeInt(options.ttlMs, 15_000);
+  const swrMs = normalizeNonNegativeEdgeInt(options.staleWhileRevalidateMs, 0);
+  const maxEntries = normalizePositiveEdgeInt(options.maxEntries, 100);
   const maxMemoryBytes =
-    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
-      ? Math.floor(options.maxMemoryBytes)
-      : null;
+    options.maxMemoryBytes === undefined
+      ? null
+      : normalizePositiveEdgeInt(options.maxMemoryBytes, 16 * 1024 * 1024);
   const configuredVary = (options.varyHeaders ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
   const respectCacheControl = options.respectCacheControl ?? true;
-  const getNow = options.now ?? (() => Date.now());
+  const getNow = () => {
+    const raw = options.now ? options.now() : Date.now();
+    return Number.isFinite(raw) ? raw : Date.now();
+  };
 
   const store = new Map<string, CachedHttpEntry>();
   const baseVariants = new Map<string, Set<string>>();
@@ -447,11 +507,17 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
     const mergedQuery: Record<string, string> = {};
     if (qIdx >= 0) {
       const sp = new URLSearchParams(rawPath.slice(qIdx + 1));
-      for (const [k, v] of sp.entries()) mergedQuery[k] = v;
+      for (const [k, v] of sp.entries()) {
+        if (!UNSAFE_OBJECT_KEYS.has(k)) {
+          setSafeEdgeProperty(mergedQuery, k, v);
+        }
+      }
     }
     const reqQuery = req.query ?? {};
     for (const [k, v] of Object.entries(reqQuery)) {
-      if (v !== undefined) mergedQuery[k] = String(v);
+      if (v !== undefined && !UNSAFE_OBJECT_KEYS.has(k)) {
+        setSafeEdgeProperty(mergedQuery, k, String(v));
+      }
     }
     const queryKeys = Object.keys(mergedQuery).sort();
     if (queryKeys.length === 0) {
@@ -658,8 +724,9 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
               options.cacheControl ?? `public, max-age=${Math.max(0, Math.floor((ttlMs - ageMs) / 1000))}`,
             'x-valdevra-cache': 'HIT',
           };
-          if (method === 'HEAD' || reqHeaders['if-none-match'] === existing.etag) {
-            if (reqHeaders['if-none-match'] === existing.etag) ctx.res.status = 304;
+          const ifNoneMatched = matchesIfNoneMatch(reqHeaders['if-none-match'], existing.etag);
+          if (method === 'HEAD' || ifNoneMatched) {
+            if (ifNoneMatched) ctx.res.status = 304;
             ctx.res.body = null;
           } else {
             ctx.res.body = existing.body;
@@ -736,7 +803,7 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
         ctx.res.headers['x-valdevra-cache'] = 'MISS';
         if (resHeaders['vary']) ctx.res.headers['vary'] = resHeaders['vary'];
 
-        if (reqHeaders['if-none-match'] === etag) {
+        if (matchesIfNoneMatch(reqHeaders['if-none-match'], etag)) {
           ctx.res.status = 304;
           ctx.res.body = null;
         } else if (method === 'HEAD') {
@@ -812,18 +879,20 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
       };
     },
     inspect(limit = 50): CacheInspectReport {
+      const safeLimit = normalizePositiveEdgeInt(limit, 50);
       const now = getNow();
       const entriesList: CacheInspectEntry[] = [];
       for (const entry of store.values()) {
-        if (entriesList.length >= limit) break;
+        if (entriesList.length >= safeLimit) break;
         const ageMs = Math.max(0, now - entry.storedAt);
+        const expMs = entry.storedAt + ttlMs;
         entriesList.push({
           key: entry.cacheKey,
           namespace: 'http',
           tags: [...entry.tags],
           approxBytes: entry.approxBytes,
           ageMs,
-          expiresAt: new Date(entry.storedAt + ttlMs).toISOString(),
+          expiresAt: Number.isFinite(expMs) ? new Date(expMs).toISOString() : new Date(now).toISOString(),
           stale: ageMs > ttlMs,
         });
       }
@@ -884,8 +953,8 @@ export function resolveStaticAssetCachePolicy(
   options: StaticAssetCachePolicyOptions = {}
 ): StaticAssetCachePolicy {
   const immutable = options.isImmutable ?? isImmutableAssetPath(assetPath);
-  const immutableMaxAgeSec = Math.max(60, Math.floor(options.immutableMaxAgeSec ?? 31_536_000));
-  const mutableMaxAgeSec = Math.max(0, Math.floor(options.mutableMaxAgeSec ?? 0));
+  const immutableMaxAgeSec = normalizePositiveEdgeInt(options.immutableMaxAgeSec, 31_536_000, 60);
+  const mutableMaxAgeSec = normalizeNonNegativeEdgeInt(options.mutableMaxAgeSec, 0);
 
   let cacheControl: string;
   if (immutable) {
@@ -893,10 +962,14 @@ export function resolveStaticAssetCachePolicy(
   } else {
     const parts = [`public`, `max-age=${mutableMaxAgeSec}`];
     if (mutableMaxAgeSec === 0) parts.push('must-revalidate');
-    if (options.sMaxAgeSec !== undefined && options.sMaxAgeSec > 0) {
+    if (options.sMaxAgeSec !== undefined && Number.isFinite(options.sMaxAgeSec) && options.sMaxAgeSec > 0) {
       parts.push(`s-maxage=${Math.floor(options.sMaxAgeSec)}`);
     }
-    if (options.staleWhileRevalidateSec !== undefined && options.staleWhileRevalidateSec > 0) {
+    if (
+      options.staleWhileRevalidateSec !== undefined &&
+      Number.isFinite(options.staleWhileRevalidateSec) &&
+      options.staleWhileRevalidateSec > 0
+    ) {
       parts.push(`stale-while-revalidate=${Math.floor(options.staleWhileRevalidateSec)}`);
     }
     cacheControl = parts.join(', ');
@@ -918,7 +991,9 @@ export function resolveStaticAssetCachePolicy(
 
   const lastModified =
     options.lastModified instanceof Date
-      ? options.lastModified.toUTCString()
+      ? !Number.isNaN(options.lastModified.getTime())
+        ? options.lastModified.toUTCString()
+        : undefined
       : options.lastModified;
 
   return {
@@ -948,7 +1023,7 @@ export function createStaticAssetResponse(
   }
 
   const ifNoneMatch = request.headers.get('if-none-match');
-  if (ifNoneMatch && ifNoneMatch.split(',').some((t) => t.trim() === policy.etag || t.trim() === '*')) {
+  if (matchesIfNoneMatch(ifNoneMatch, policy.etag)) {
     return new Response(null, { status: 304, headers });
   }
 
@@ -985,15 +1060,31 @@ function matchPathPattern(
     if (seg.startsWith('*')) {
       const restName = seg.slice(1) || 'wildcard';
       try {
-        params[restName] = uSegs.slice(i).map((s) => decodeURIComponent(s)).join('/');
+        if (!UNSAFE_OBJECT_KEYS.has(restName)) {
+          Object.defineProperty(params, restName, {
+            value: uSegs.slice(i).map((s) => decodeURIComponent(s)).join('/'),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        }
       } catch {
         return null;
       }
       return params;
     }
     if (seg.startsWith(':')) {
+      const paramName = seg.slice(1);
       try {
-        params[seg.slice(1)] = decodeURIComponent(uSegs[i]);
+        const decoded = decodeURIComponent(uSegs[i]);
+        if (paramName && !UNSAFE_OBJECT_KEYS.has(paramName)) {
+          Object.defineProperty(params, paramName, {
+            value: decoded,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        }
       } catch {
         return null;
       }
@@ -1085,14 +1176,54 @@ function appendFieldValue(target: Record<string, unknown>, key: string, value: u
   }
 }
 
+async function readRequestBytesBounded(
+  body: ReadableStream<Uint8Array>,
+  maxBodyBytes: number
+): Promise<{ bytes: Uint8Array; buffer: ArrayBuffer }> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBodyBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ValdevraHttpError(413, 'Payload Too Large', {
+          code: 'PAYLOAD_TOO_LARGE',
+          expose: true,
+          details: { maxBodyBytes, byteLength: total },
+        });
+      }
+      chunks.push(new Uint8Array(value));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader already released/cancelled
+    }
+  }
+  const buffer = new ArrayBuffer(total);
+  const merged = new Uint8Array(buffer);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { bytes: merged, buffer };
+}
+
 export async function parseRequestBody(
   request: Request,
   options: ParseRequestBodyOptions = {}
 ): Promise<ParsedRequestBodyResult> {
-  const maxBodyBytes = Math.max(1, options.maxBodyBytes ?? 1_048_576);
-  const maxFields = Math.max(1, options.maxFields ?? 200);
-  const maxFiles = Math.max(0, options.maxFiles ?? 20);
-  const maxFileBytes = Math.max(1, options.maxFileBytes ?? maxBodyBytes);
+  const maxBodyBytes = normalizePositiveEdgeInt(options.maxBodyBytes, 1_048_576);
+  const maxFields = normalizePositiveEdgeInt(options.maxFields, 200);
+  const maxFiles = normalizeNonNegativeEdgeInt(options.maxFiles, 20);
+  const maxFileBytes = normalizePositiveEdgeInt(options.maxFileBytes, maxBodyBytes);
   const validateUploads = options.validateUploads ?? true;
 
   const rawContentType = request.headers.get('content-type') ?? '';
@@ -1121,15 +1252,10 @@ export async function parseRequestBody(
     };
   }
 
-  const rawBuffer = await request.arrayBuffer();
-  const rawBytes = new Uint8Array(rawBuffer);
-  if (rawBytes.byteLength > maxBodyBytes) {
-    throw new ValdevraHttpError(413, 'Payload Too Large', {
-      code: 'PAYLOAD_TOO_LARGE',
-      expose: true,
-      details: { maxBodyBytes, byteLength: rawBytes.byteLength },
-    });
-  }
+  const { bytes: rawBytes, buffer: rawBuffer } = await readRequestBytesBounded(
+    request.body,
+    maxBodyBytes
+  );
 
   if (rawBytes.byteLength === 0) {
     return {
@@ -1145,7 +1271,7 @@ export async function parseRequestBody(
   if (contentType === 'multipart/form-data') {
     let formData: FormData;
     try {
-      formData = await new Response(rawBytes, { headers: request.headers }).formData();
+      formData = await new Response(rawBuffer, { headers: request.headers }).formData();
     } catch {
       throw new ValdevraHttpError(400, 'Invalid multipart/form-data request body', {
         code: 'INVALID_MULTIPART',
@@ -1561,7 +1687,7 @@ export async function compressWebResponse(
   response: Response,
   options: CompressOptions = {}
 ): Promise<Response> {
-  const thresholdBytes = Math.max(0, options.thresholdBytes ?? 1024);
+  const thresholdBytes = normalizeNonNegativeEdgeInt(options.thresholdBytes, 1024);
   const encodings = options.encodings?.length ? options.encodings : (['gzip', 'deflate'] as const);
 
   const headers = new Headers(response.headers);
@@ -1668,7 +1794,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
   const pages = options.pages ?? [];
   const endpoints = options.endpoints ?? [];
   const openApiPath = options.openApiPath === undefined ? '/api/openapi.json' : options.openApiPath;
-  const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
+  const maxBodyBytes = normalizePositiveEdgeInt(options.maxBodyBytes, 1_048_576);
   const exposeErrors = options.exposeErrors ?? false;
   const compiler = compileAppRoutes(pages, endpoints);
 
@@ -1936,10 +2062,12 @@ function toWebResponse(
   },
   isHead = false
 ): Response {
-  if (resState.status === 204 || resState.status === 304) {
-    return new Response(null, { status: resState.status, headers: resState.headers });
-  }
   const headers = { ...resState.headers };
+  if (resState.status === 204 || resState.status === 304) {
+    delete headers['content-length'];
+    delete headers['transfer-encoding'];
+    return new Response(null, { status: resState.status, headers });
+  }
   if (resState.body instanceof Uint8Array) {
     if (!headers['content-type']) headers['content-type'] = 'application/octet-stream';
     const bytes = new Uint8Array(resState.body.byteLength);
@@ -1981,7 +2109,7 @@ export function attachGracefulShutdown(
   options: GracefulShutdownOptions = {}
 ) {
   let shuttingDown = false;
-  const timeoutMs = options.timeoutMs ?? 5000;
+  const timeoutMs = normalizePositiveEdgeInt(options.timeoutMs, 5000);
 
   const nodeProcess = (globalThis as {
     process?: {

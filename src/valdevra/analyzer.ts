@@ -1,3 +1,5 @@
+import { stripCommentsLexical } from './compiler.ts';
+
 export interface BundleModuleInput {
   name: string;
   code: string;
@@ -26,11 +28,7 @@ export interface BundleReport {
 }
 
 function stripCommentsAndWhitespace(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return stripCommentsLexical(source).replace(/\s+/g, ' ').trim();
 }
 
 function utf8ByteLength(text: string): number {
