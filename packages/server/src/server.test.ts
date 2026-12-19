@@ -2140,18 +2140,21 @@ test('@valdevra/server Phase 21: Web CompressionStream gzip/deflate middleware, 
     path: '/api/slow',
     summary: 'Slow route',
     handler: async () => {
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise((r) => setTimeout(r, 140));
       return { ok: true };
     },
   });
 
-  const edge = createFetchHandler({
-    endpoints: [bigEp, slowEp],
+  const compressEdge = createFetchHandler({
+    endpoints: [bigEp],
     compress: { thresholdBytes: 64 },
-    timeoutMs: 25,
+  });
+  const timeoutEdge = createFetchHandler({
+    endpoints: [slowEp],
+    timeoutMs: 35,
   });
 
-  const compressedFetch = await edge(
+  const compressedFetch = await compressEdge(
     new Request('https://edge.valdevra.dev/api/big', {
       headers: { 'accept-encoding': 'deflate' },
     })
@@ -2165,7 +2168,7 @@ test('@valdevra/server Phase 21: Web CompressionStream gzip/deflate middleware, 
   assert.deepEqual(inflated, { message: bigMessage });
 
   // HEAD request preserves headers & omits body
-  const headRes = await edge(
+  const headRes = await compressEdge(
     new Request('https://edge.valdevra.dev/api/big', {
       method: 'HEAD',
       headers: { 'accept-encoding': 'gzip' },
@@ -2176,7 +2179,7 @@ test('@valdevra/server Phase 21: Web CompressionStream gzip/deflate middleware, 
   assert.equal((await headRes.text()).length, 0);
 
   // Timeout triggers 504 cleanly with Cache-Control: no-store
-  const timedOutRes = await edge(new Request('https://edge.valdevra.dev/api/slow'));
+  const timedOutRes = await timeoutEdge(new Request('https://edge.valdevra.dev/api/slow'));
   assert.equal(timedOutRes.status, 504);
   assert.equal(timedOutRes.headers.get('cache-control'), 'no-store');
   const timedOutJson = (await timedOutRes.json()) as { code: string };
@@ -2184,19 +2187,19 @@ test('@valdevra/server Phase 21: Web CompressionStream gzip/deflate middleware, 
 
   // Direct timeout() middleware aborts ctx.state.abortSignal & respects custom 408 statusCode
   let observedAbort = false;
-  const timeoutPipe = createPipeline().use(timeout({ ms: 15, statusCode: 408 }));
+  const timeoutPipe = createPipeline().use(timeout({ ms: 30, statusCode: 408 }));
   const customTimeout = await timeoutPipe.handle({ method: 'GET', path: '/hang' }, async (ctx) => {
     const sig = ctx.state.abortSignal as AbortSignal;
     sig.addEventListener('abort', () => {
       observedAbort = true;
     });
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 120));
     ctx.res.body = { late: true };
   });
   assert.equal(customTimeout.response.status, 408);
   assert.equal(observedAbort, true);
   // Wait briefly for downstream slow timer to finish cleanly without unhandled errors
-  await new Promise((r) => setTimeout(r, 70));
+  await new Promise((r) => setTimeout(r, 130));
 
   // Direct compressWebResponse() streaming Response wrapper
   const rawStreamRes = new Response('streaming-'.repeat(30), {
@@ -4876,6 +4879,42 @@ test('@valdevra/server Phase 44: Drain-aware graceful shutdown flips health chec
   assert.equal(readyAfter.httpStatus, 503);
   assert.equal(readyAfter.status, 'unhealthy');
   shutdownCtrl.detach();
+});
+
+test('@valdevra/server Phase 47: Container deployers isolate .env secrets, emit SIGTERM/drain config & sanitize healthPath', () => {
+  const cfg = defineConfig({ appName: 'edge-store', target: 'node', port: 4100 });
+  const flyPlan = createDeploymentPlan({
+    platform: 'fly-io',
+    config: cfg,
+    region: 'lhr',
+    healthPath: '/readyz',
+  });
+  const flyToml = flyPlan.files.find((f) => f.path === 'fly.toml')?.content ?? '';
+  const flyDocker = flyPlan.files.find((f) => f.path === 'Dockerfile')?.content ?? '';
+  const flyIgnore = flyPlan.files.find((f) => f.path === '.dockerignore')?.content ?? '';
+
+  assert.match(flyToml, /kill_signal = "SIGTERM"/);
+  assert.match(flyToml, /kill_timeout = "5s"/);
+  assert.match(flyToml, /path = "\/readyz"/);
+  assert.match(flyDocker, /STOPSIGNAL SIGTERM/);
+  assert.match(flyDocker, /http:\/\/127\.0\.0\.1:4100\/readyz/);
+  assert.match(flyIgnore, /^\.env$/m);
+  assert.match(flyIgnore, /^\.env\.\*$/m);
+  assert.match(flyIgnore, /^!\.env\.example$/m);
+  assert.match(flyIgnore, /^\.valdevra$/m);
+  assert.ok(flyPlan.compatibilityChecks.some((c) => c.check === 'Container Secret & Layer Hygiene' && c.status === 'pass'));
+
+  // Traversal / newline injection in healthPath fails closed to /api/health
+  const unsafeBundle = generateDeployBundle({
+    platform: 'docker-node',
+    config: cfg,
+    healthPath: '/readyz\nRUN evil/../../etc?x=1',
+  });
+  const safeDockerfile = unsafeBundle.find((f) => f.path === 'Dockerfile')?.content ?? '';
+  const safeIgnore = unsafeBundle.find((f) => f.path === '.dockerignore')?.content ?? '';
+  assert.match(safeDockerfile, /http:\/\/127\.0\.0\.1:4100\/api\/health/);
+  assert.equal(safeDockerfile.includes('RUN evil'), false);
+  assert.match(safeIgnore, /^\.env\.\*$/m);
 });
 
 

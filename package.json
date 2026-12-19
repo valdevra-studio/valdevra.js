@@ -20,7 +20,7 @@
     "lint": "tsc --noEmit",
     "build:packages": "node scripts/build-packages.mjs",
     "pack:check": "node scripts/verify-pack.mjs",
-    "release:dry-run": "npm run build:packages && npm run test:workspaces && npm run test:compatibility && npm run pack:check && npm run build && npm run test:production-server && npm run docs:check && npm run workflows:check && npm run valdevra -- audit a11y && npm run valdevra -- audit seo && npm run valdevra -- audit security",
+    "release:dry-run": "npm run build:packages && npm run test:workspaces && npm run test:compatibility && npm run pack:check && npm run build && npm run test:production-server && npm run docs:check && npm run workflows:check && npm run valdevra -- lint && npm run valdevra -- audit a11y --strict && npm run valdevra -- audit seo --strict && npm run valdevra -- audit security --strict",
     "publish:dry-run": "npm run release:dry-run && node scripts/publish-packages.mjs --dry-run",
     "version:packages": "node scripts/bump-version.mjs",
     "typecheck:strict": "tsc -p packages/types/tsconfig.json --noEmit && tsc -p packages/core/tsconfig.json --noEmit && tsc -p packages/ai-core/tsconfig.json --noEmit && tsc -p packages/ai-models/tsconfig.json --noEmit && tsc -p packages/ai-agents/tsconfig.json --noEmit && tsc -p packages/ai-memory/tsconfig.json --noEmit && tsc -p packages/ai-protocols/tsconfig.json --noEmit && tsc -p packages/ai-evals/tsconfig.json --noEmit && tsc -p packages/react/tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json --noEmit && tsc -p packages/cli/tsconfig.json --noEmit && tsc -p tsconfig.packages.json --noEmit",

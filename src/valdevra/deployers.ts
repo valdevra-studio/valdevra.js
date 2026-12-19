@@ -27,6 +27,7 @@ export interface GenerateDeployBundleOptions {
   config: ResolvedValdevraConfig;
   region?: string;
   compatibilityDate?: string;
+  healthPath?: string;
 }
 
 function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
@@ -52,12 +53,31 @@ function sanitizeDeployPort(raw: number | undefined): number {
   return n;
 }
 
+function sanitizeHealthPath(raw: string | undefined, fallback = '/api/health'): string {
+  if (raw === undefined) return fallback;
+  const trimmed = String(raw).trim();
+  if (!trimmed || /[\r\n"'`\\$\s?#]/.test(trimmed)) return fallback;
+  const normalized = trimmed.replace(/\/+/g, '/');
+  if (!normalized.startsWith('/')) return fallback;
+  if (normalized === '/') return '/';
+  const segments = normalized.slice(1).split('/');
+  if (
+    segments.some(
+      (seg) => !seg || seg === '.' || seg === '..' || !/^[A-Za-z0-9._-]+$/.test(seg)
+    )
+  ) {
+    return fallback;
+  }
+  return `/${segments.join('/')}`;
+}
+
 export function generateDeployBundle(options: GenerateDeployBundleOptions): DeployManifestFile[] {
   const { platform, config } = options;
   const appSlug = sanitizeDeploySlug(config.appName, 'valdevra-app');
   const routingSafe = sanitizeDeploySlug(config.routing, 'file-based');
   const port = sanitizeDeployPort(config.port);
   const region = sanitizeDeploySlug(options.region, 'iad');
+  const healthPath = sanitizeHealthPath(options.healthPath, '/api/health');
   const compatDate = /^\d{4}-\d{2}-\d{2}$/.test(options.compatibilityDate?.trim() ?? '')
     ? options.compatibilityDate!.trim()
     : '2026-01-15';
@@ -178,13 +198,32 @@ COPY --from=builder --chown=valdevra:valdevra /app/src ./src
 COPY --from=builder --chown=valdevra:valdevra /app/server.ts ./server.ts
 USER valdevra
 EXPOSE ${port}
-HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:${port}/api/health || exit 1
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:${port}${healthPath} || exit 1
 CMD ["node", "server.ts"]
+`;
+
+  const dockerignore = `node_modules
+.git
+.env
+.env.*
+!.env.example
+.valdevra
+.tmp-dts
+.tmp-pack
+.tmp-*
+.playwright-cli
+coverage
+dist
+*.log
+.DS_Store
 `;
 
   if (platform === 'fly-io') {
     const flyToml = `app = "${appSlug}"
 primary_region = "${region}"
+kill_signal = "SIGTERM"
+kill_timeout = "5s"
 
 [env]
   PORT = "${port}"
@@ -203,23 +242,16 @@ primary_region = "${region}"
   timeout = "3s"
   grace_period = "5s"
   method = "GET"
-  path = "/api/health"
+  path = "${healthPath}"
 `;
     return [
       { path: 'fly.toml', content: flyToml, language: 'toml' },
       { path: 'Dockerfile', content: dockerfile, language: 'dockerfile' },
+      { path: '.dockerignore', content: dockerignore, language: 'text' },
     ];
   }
 
   // docker-node
-  const dockerignore = `node_modules
-.git
-.tmp-dts
-.tmp-pack
-.playwright-cli
-dist
-*.log
-`;
   return [
     { path: 'Dockerfile', content: dockerfile, language: 'dockerfile' },
     { path: '.dockerignore', content: dockerignore, language: 'text' },
@@ -231,6 +263,7 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
   const { platform, config } = options;
   const appSlug = sanitizeDeployValue(sanitizeDeploySlug(config.appName, 'valdevra-app'), 'valdevra-app');
   const port = sanitizeDeployPort(config.port);
+  const healthPath = sanitizeHealthPath(options.healthPath, '/api/health');
   const isEdgePlatform =
     platform === 'cloudflare-workers' || platform === 'vercel-edge' || platform === 'deno-deploy';
 
@@ -256,7 +289,14 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
     {
       check: 'Health Endpoint Readiness',
       status: 'pass',
-      detail: 'Exposes GET /api/health probe compatible with platform HTTP checks',
+      detail: `Exposes GET ${healthPath} probe compatible with drain-aware readiness and platform HTTP checks`,
+    },
+    {
+      check: 'Container Secret & Layer Hygiene',
+      status: 'pass',
+      detail: isEdgePlatform
+        ? 'Edge worker manifest isolates runtime bundle from local environment dotfiles'
+        : 'Generated .dockerignore excludes .env*, node_modules, dist, and .valdevra scratch directories',
     },
   ];
 

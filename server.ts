@@ -2143,6 +2143,7 @@ async function startServer() {
       title: v.string().trim().max(300).default('Valdevra.js Pro Architecture'),
       description: v.string().trim().max(1_000).default('Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'),
       canonical: v.string().trim().max(500).default('https://valdevra.dev/architecture'),
+      ogImage: v.string().trim().max(500).optional(),
       html: v.string().max(200_000).optional(),
     });
     const parsed = schema.safeParse(req.body ?? {});
@@ -2176,6 +2177,10 @@ async function startServer() {
     }
 
     try {
+      const resolvedOgImage =
+        parsed.data.ogImage !== undefined
+          ? parsed.data.ogImage || undefined
+          : `${base}/og-card.png`;
       const alternates = buildHreflangAlternates({
         baseUrl: base,
         path: '/architecture',
@@ -2188,7 +2193,11 @@ async function startServer() {
         {
           titleTemplate: '%s | Valdevra.js',
           keywords: ['Valdevra', 'TypeScript', 'Edge'],
-          openGraph: { siteName: 'Valdevra Framework', type: 'website', image: `${base}/og-card.png` },
+          openGraph: {
+            siteName: 'Valdevra Framework',
+            type: 'website',
+            ...(resolvedOgImage ? { image: resolvedOgImage } : {}),
+          },
           twitter: { card: 'summary_large_image', site: '@valdevra' },
         },
         {

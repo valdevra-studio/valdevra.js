@@ -556,6 +556,31 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
       message: 'Open Graph preview image (og:image) is not configured.',
       remediation: 'Configure openGraph.image for rich social share previews.',
     });
+  } else if (!isSafeHttpOrRelativeUrl(meta.openGraph.image)) {
+    issues.push({
+      level: 'error',
+      code: 'SEO_INVALID_OG_IMAGE',
+      message: `Unsafe or invalid Open Graph image URL "${meta.openGraph.image}".`,
+      remediation: 'Use an https:// URL or root-relative /path for openGraph.image.',
+    });
+  }
+
+  if (meta.openGraph?.url && !isSafeHttpOrRelativeUrl(meta.openGraph.url)) {
+    issues.push({
+      level: 'error',
+      code: 'SEO_INVALID_OG_URL',
+      message: `Unsafe or invalid Open Graph URL "${meta.openGraph.url}".`,
+      remediation: 'Use an https:// URL or root-relative /path for openGraph.url.',
+    });
+  }
+
+  if (meta.twitter?.image && !isSafeHttpOrRelativeUrl(meta.twitter.image)) {
+    issues.push({
+      level: 'error',
+      code: 'SEO_INVALID_TWITTER_IMAGE',
+      message: `Unsafe or invalid Twitter card image URL "${meta.twitter.image}".`,
+      remediation: 'Use an https:// URL or root-relative /path for twitter.image.',
+    });
   }
 
   if (html) {
@@ -620,6 +645,51 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
         remediation: 'Ensure "noindex" is intentional before deploying indexable landing pages.',
       });
     }
+
+    for (const tok of parsedTags) {
+      if (
+        tok.closing ||
+        tok.tag !== 'script' ||
+        typeof tok.attrs.type !== 'string' ||
+        tok.attrs.type.toLowerCase() !== 'application/ld+json'
+      ) {
+        continue;
+      }
+      const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(tok.innerStart));
+      if (!closeMatch) {
+        issues.push({
+          level: 'error',
+          code: 'SEO_INVALID_JSON_LD',
+          tag: 'script',
+          line: tok.line,
+          message: 'Unclosed <script type="application/ld+json"> structured data block.',
+          remediation: 'Close the JSON-LD script block cleanly with </script>.',
+        });
+        continue;
+      }
+      const rawJson = html.slice(tok.innerStart, tok.innerStart + closeMatch.index).trim();
+      let validJsonLd = false;
+      if (rawJson.length > 0) {
+        try {
+          const parsed = JSON.parse(rawJson) as unknown;
+          if (parsed !== null && typeof parsed === 'object') {
+            validJsonLd = true;
+          }
+        } catch {
+          validJsonLd = false;
+        }
+      }
+      if (!validJsonLd) {
+        issues.push({
+          level: 'error',
+          code: 'SEO_INVALID_JSON_LD',
+          tag: 'script',
+          line: tok.line,
+          message: 'Malformed or empty JSON-LD inside <script type="application/ld+json">.',
+          remediation: 'Emit valid JSON-LD via buildJsonLdScript() containing a JSON object or array.',
+        });
+      }
+    }
   }
 
   const errorCount = issues.filter((i) => i.level === 'error').length;
@@ -637,8 +707,8 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
 
 function unescapeBasicHtmlEntities(value: string): string {
   return value
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&quot;|&#34;/g, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&');
@@ -659,7 +729,7 @@ export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
     if (tok.tag === 'title' && meta.title === undefined) {
       for (let j = i + 1; j < tokens.length; j++) {
         if (tokens[j].closing && tokens[j].tag === 'title') {
-          const rawTitle = html.slice(tok.innerStart, tokens[j].tagEnd - '</title>'.length);
+          const rawTitle = html.slice(tok.innerStart, tokens[j].tagEnd);
           const clean = unescapeBasicHtmlEntities(stripTags(rawTitle));
           if (clean) meta.title = clean;
           break;
@@ -715,12 +785,18 @@ export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
       typeof tok.attrs.type === 'string' &&
       tok.attrs.type.toLowerCase() === 'application/ld+json'
     ) {
-      const closeIdx = html.indexOf('</script>', tok.innerStart);
-      if (closeIdx > tok.innerStart) {
-        const rawJson = html.slice(tok.innerStart, closeIdx).trim();
+      const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(tok.innerStart));
+      if (closeMatch && closeMatch.index > 0) {
+        const rawJson = html.slice(tok.innerStart, tok.innerStart + closeMatch.index).trim();
         try {
           const parsed = JSON.parse(rawJson) as unknown;
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (Array.isArray(parsed)) {
+            for (const entry of parsed) {
+              if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+                jsonLd.push(entry as Record<string, unknown>);
+              }
+            }
+          } else if (parsed && typeof parsed === 'object') {
             jsonLd.push(parsed as Record<string, unknown>);
           }
         } catch {
@@ -862,6 +938,187 @@ function tokenizeHtmlElements(html: string): ParsedHtmlElement[] {
 
   return elements;
 }
+
+const NAMED_CSS_COLORS: Record<string, readonly [number, number, number, number]> = {
+  transparent: [0, 0, 0, 0],
+  black: [0, 0, 0, 1],
+  white: [255, 255, 255, 1],
+  red: [255, 0, 0, 1],
+  green: [0, 128, 0, 1],
+  lime: [0, 255, 0, 1],
+  blue: [0, 0, 255, 1],
+  navy: [0, 0, 128, 1],
+  teal: [0, 128, 128, 1],
+  aqua: [0, 255, 255, 1],
+  cyan: [0, 255, 255, 1],
+  yellow: [255, 255, 0, 1],
+  orange: [255, 165, 0, 1],
+  purple: [128, 0, 128, 1],
+  magenta: [255, 0, 255, 1],
+  fuchsia: [255, 0, 255, 1],
+  maroon: [128, 0, 0, 1],
+  olive: [128, 128, 0, 1],
+  silver: [192, 192, 192, 1],
+  gray: [128, 128, 128, 1],
+  grey: [128, 128, 128, 1],
+  slategray: [112, 128, 144, 1],
+  lightslategray: [119, 136, 153, 1],
+  rebeccapurple: [102, 51, 153, 1],
+  aliceblue: [240, 248, 255, 1],
+  whitesmoke: [245, 245, 245, 1],
+};
+
+interface RgbaColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+function clampByte(n: number): number {
+  return Math.min(255, Math.max(0, Math.round(n)));
+}
+
+function parseCssColor(raw: string): RgbaColor | null {
+  const clean = raw.replace(/!important\s*$/i, '').trim().toLowerCase();
+  if (!clean) return null;
+
+  const named = NAMED_CSS_COLORS[clean];
+  if (named) {
+    return { r: named[0], g: named[1], b: named[2], a: named[3] };
+  }
+
+  if (clean.startsWith('#')) {
+    const hex = clean.slice(1);
+    if (/^[0-9a-f]{3}$/.test(hex) || /^[0-9a-f]{4}$/.test(hex)) {
+      const r = Number.parseInt(hex[0] + hex[0], 16);
+      const g = Number.parseInt(hex[1] + hex[1], 16);
+      const b = Number.parseInt(hex[2] + hex[2], 16);
+      const a = hex.length === 4 ? Number.parseInt(hex[3] + hex[3], 16) / 255 : 1;
+      return { r, g, b, a };
+    }
+    if (/^[0-9a-f]{6}$/.test(hex) || /^[0-9a-f]{8}$/.test(hex)) {
+      const r = Number.parseInt(hex.slice(0, 2), 16);
+      const g = Number.parseInt(hex.slice(2, 4), 16);
+      const b = Number.parseInt(hex.slice(4, 6), 16);
+      const a = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      return { r, g, b, a };
+    }
+    return null;
+  }
+
+  const rgbMatch = /^rgba?\(\s*([^)]+)\s*\)$/.exec(clean);
+  if (rgbMatch) {
+    const body = rgbMatch[1].trim();
+    const slashParts = body.split('/');
+    if (slashParts.length > 2) return null;
+    const rgbTokens = slashParts[0]
+      .trim()
+      .split(/[\s,]+/)
+      .filter(Boolean);
+    if (rgbTokens.length !== 3 && !(slashParts.length === 1 && rgbTokens.length === 4)) {
+      return null;
+    }
+    const parseChannel = (token: string): number | null => {
+      if (token.endsWith('%')) {
+        const pct = Number(token.slice(0, -1));
+        return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : null;
+      }
+      const num = Number(token);
+      return Number.isFinite(num) ? clampByte(num) : null;
+    };
+    const r = parseChannel(rgbTokens[0]);
+    const g = parseChannel(rgbTokens[1]);
+    const b = parseChannel(rgbTokens[2]);
+    if (r === null || g === null || b === null) return null;
+
+    let a = 1;
+    const alphaRaw = slashParts.length === 2 ? slashParts[1].trim() : rgbTokens[3];
+    if (alphaRaw !== undefined) {
+      if (alphaRaw.endsWith('%')) {
+        const pct = Number(alphaRaw.slice(0, -1));
+        if (!Number.isFinite(pct)) return null;
+        a = Math.min(1, Math.max(0, pct / 100));
+      } else {
+        const num = Number(alphaRaw);
+        if (!Number.isFinite(num)) return null;
+        a = Math.min(1, Math.max(0, num));
+      }
+    }
+    return { r, g, b, a };
+  }
+
+  return null;
+}
+
+function relativeLuminance(color: { r: number; g: number; b: number }): number {
+  const linear = (channel: number): number => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+}
+
+export function computeContrastRatio(foreground: string, background: string): number | null {
+  const fg = parseCssColor(foreground);
+  const bg = parseCssColor(background);
+  if (!fg || !bg || bg.a < 1) return null;
+
+  const composited =
+    fg.a < 1
+      ? {
+          r: fg.r * fg.a + bg.r * (1 - fg.a),
+          g: fg.g * fg.a + bg.g * (1 - fg.a),
+          b: fg.b * fg.a + bg.b * (1 - fg.a),
+        }
+      : fg;
+
+  const l1 = relativeLuminance(composited);
+  const l2 = relativeLuminance(bg);
+  const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  return Number(ratio.toFixed(2));
+}
+
+function parseInlineDeclarations(styleText: string): Record<string, string> {
+  const decls: Record<string, string> = {};
+  for (const part of styleText.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part.slice(colon + 1).trim();
+    if (prop && val) decls[prop] = val;
+  }
+  return decls;
+}
+
+function isLargeInlineText(decls: Record<string, string>): boolean {
+  const sizeRaw = decls['font-size']?.replace(/!important\s*$/i, '').trim().toLowerCase();
+  if (!sizeRaw) return false;
+  let px = Number.NaN;
+  if (sizeRaw.endsWith('px')) px = Number.parseFloat(sizeRaw.slice(0, -2));
+  else if (sizeRaw.endsWith('pt')) px = Number.parseFloat(sizeRaw.slice(0, -2)) * (96 / 72);
+  else if (sizeRaw.endsWith('rem') || sizeRaw.endsWith('em')) {
+    px = Number.parseFloat(sizeRaw) * 16;
+  }
+  if (!Number.isFinite(px)) return false;
+  if (px >= 24) return true;
+
+  const weightRaw = decls['font-weight']?.replace(/!important\s*$/i, '').trim().toLowerCase() ?? '';
+  const weightNum = weightRaw === 'bold' || weightRaw === 'bolder' ? 700 : Number(weightRaw);
+  const isBold = Number.isFinite(weightNum) && weightNum >= 700;
+  return isBold && px >= 18.66;
+}
+
+const GENERIC_LINK_LABELS = new Set([
+  'click here',
+  'here',
+  'read more',
+  'learn more',
+  'more',
+  'more info',
+  'link',
+  'this link',
+]);
 
 export function auditAccessibilityHtml(html: string): A11yAuditReport {
   const issues: DiagnosticIssue[] = [];
@@ -1031,6 +1288,52 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           message: `Element <${el.tag}> uses tabindex="${parsedTab}" (> 0).`,
           remediation: 'Use tabindex="0" or native DOM order instead of positive tabindex values.',
         });
+      }
+    }
+
+    if (
+      !insideAriaHidden &&
+      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden') &&
+      Object.prototype.hasOwnProperty.call(el.attrs, 'autofocus')
+    ) {
+      issues.push({
+        level: 'warning',
+        code: 'A11Y_AUTOFOCUS',
+        wcag: '2.4.3',
+        tag: el.tag,
+        line: el.line,
+        message: `Element <${el.tag}> uses autofocus, which can disorient keyboard and screen-reader users on load.`,
+        remediation: 'Remove autofocus or trigger focus intentionally after an explicit user interaction.',
+      });
+    }
+
+    if (
+      !insideAriaHidden &&
+      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden') &&
+      typeof el.attrs.style === 'string' &&
+      el.attrs.style.includes(':')
+    ) {
+      const decls = parseInlineDeclarations(el.attrs.style);
+      const displayVal = decls.display?.toLowerCase();
+      const visibilityVal = decls.visibility?.toLowerCase();
+      if (displayVal !== 'none' && visibilityVal !== 'hidden') {
+        const fgColor = decls.color;
+        const bgColor = decls['background-color'] ?? decls.background;
+        if (fgColor && bgColor) {
+          const ratio = computeContrastRatio(fgColor, bgColor);
+          const minRatio = isLargeInlineText(decls) ? 3.0 : 4.5;
+          if (ratio !== null && ratio < minRatio) {
+            issues.push({
+              level: 'error',
+              code: 'A11Y_LOW_CONTRAST',
+              wcag: '1.4.3',
+              tag: el.tag,
+              line: el.line,
+              message: `Inline style contrast ratio on <${el.tag}> is ${ratio}:1 (${fgColor} on ${bgColor}), below WCAG AA ${minRatio}:1.`,
+              remediation: `Adjust foreground color or background so contrast reaches at least ${minRatio}:1.`,
+            });
+          }
+        }
       }
     }
 
@@ -1372,6 +1675,21 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           line: el.line,
           message: `<${el.tag}> control has no accessible text label.`,
           remediation: `Provide visible text inside <${el.tag}> or add aria-label="...".`,
+        });
+      } else if (
+        el.tag === 'a' &&
+        !hasAriaName &&
+        textContent &&
+        GENERIC_LINK_LABELS.has(textContent.toLowerCase())
+      ) {
+        issues.push({
+          level: 'warning',
+          code: 'A11Y_GENERIC_LINK_TEXT',
+          wcag: '2.4.4',
+          tag: 'a',
+          line: el.line,
+          message: `Link text "${textContent}" is too generic out of context.`,
+          remediation: 'Use descriptive link text explaining the destination or set a specific aria-label="...".',
         });
       }
     }

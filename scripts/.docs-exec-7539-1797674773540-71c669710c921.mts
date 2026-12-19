@@ -1,1 +1,0 @@
-import type { VwfApplication, DatabaseDriverAdapter } from '@valdevra/types';

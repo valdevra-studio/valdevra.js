@@ -156,7 +156,7 @@ Commands:
     --write                   Rewrite files in place with canonical formatting
     --json                    Output machine-readable formatting report
   lint [dir]                  Run Valdevra static architecture, security & cycle linter (--typecheck, --json)
-  bench                       Run 10-suite runtime performance & memory benchmark (--json)
+  bench                       Run 10-suite runtime performance & memory benchmark (--filter, --budget-ms, --json)
   analyze [dir]               Analyze bundle chunks, gzip footprint, DCE & asset budgets
     --target <client|server|edge>
     --entry <file>
@@ -183,6 +183,7 @@ Commands:
     platform: cloudflare-workers | vercel-edge | deno-deploy | fly-io | docker-node
     --write                   Write compiled deployment files to disk
     --region <code >          Primary deploy region (default: iad)
+    --health-path <path>      Container HTTP healthcheck path (default: /api/health)
     --out <dir>               Target output directory (defaults to project dir)
     --json                    Output machine-readable deployment plan
   upgrade [dir]               Check Node engine, @valdevra/* package pins & migration advisories
@@ -198,6 +199,7 @@ Commands:
   doctor                      Verify Node runtime, package boundaries & run Pro audit
   audit [kind] [dir]          Execute universal, security, a11y, or seo audit
     kind: universal | security | a11y | seo (default: universal)
+    --strict                  Fail with exit code 1 when warnings are also present
     --json                    Output machine-readable JSON audit report
   --version, -v               Print framework and SDK versions
   --help, -h                  Show this help message
@@ -511,10 +513,10 @@ export function inspectValdevraProject(
     if (!fs.existsSync(cfgPath)) continue;
     config.configFile = candidate;
     const raw = fs.readFileSync(cfgPath, 'utf8');
-    const appMatch = raw.match(/appName\s*:\s*['"`]([^'"`]+)['"`]/);
-    const targetMatch = raw.match(/target\s*:\s*['"`](edge|node|static)['"`]/);
-    const routingMatch = raw.match(/routing\s*:\s*['"`](file-based|declarative)['"`]/);
-    const portMatch = raw.match(/port\s*:\s*(\d+)/);
+    const appMatch = raw.match(/['"]?appName['"]?\s*:\s*['"`]([^'"`]+)['"`]/);
+    const targetMatch = raw.match(/['"]?target['"]?\s*:\s*['"`](edge|node|static)['"`]/);
+    const routingMatch = raw.match(/['"]?routing['"]?\s*:\s*['"`](file-based|declarative)['"`]/);
+    const portMatch = raw.match(/['"]?port['"]?\s*:\s*(\d+)/);
     if (appMatch) config.appName = appMatch[1];
     if (targetMatch) config.runtimeTarget = targetMatch[1];
     if (routingMatch) config.routingMode = routingMatch[1];
@@ -1338,10 +1340,19 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
 
     // 4. Static security & unsafe sink checks
     const lines = src.split('\n');
+    let inBlockComment = false;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const trimmed = line.trimStart();
-      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+      if (inBlockComment) {
+        if (line.includes('*/')) inBlockComment = false;
+        continue;
+      }
+      if (trimmed.startsWith('/*')) {
+        if (!trimmed.includes('*/')) inBlockComment = true;
+        continue;
+      }
+      if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
       const codeOnlyLine = line
         .replace(/\/(?:\\.|[^/\\])+\/[gimsuy]*/g, '//')
         .replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
@@ -1367,7 +1378,10 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
           remediation: 'Replace dynamic eval with static typed expressions or schema parsers.',
         });
       }
-      if (/\b(?:dangerouslySetInnerHTML\b|\.innerHTML\s*=)/.test(codeOnlyLine) && !isSuppressed('VWF_LINT_RAW_HTML')) {
+      if (
+        /\b(?:dangerouslySetInnerHTML\b|document\.write\s*\()|\.innerHTML\s*=/.test(codeOnlyLine) &&
+        !isSuppressed('VWF_LINT_RAW_HTML')
+      ) {
         issues.push({
           level: 'warning',
           code: 'VWF_LINT_RAW_HTML',
@@ -1377,7 +1391,7 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
           remediation: 'Sanitize untrusted markup with sanitizeHtmlSubset() from @valdevra/core/security.',
         });
       }
-      if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(line)) {
+      if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(line) && !isSuppressed('VWF_LINT_CORS_WILDCARD')) {
         issues.push({
           level: 'warning',
           code: 'VWF_LINT_CORS_WILDCARD',
@@ -1387,7 +1401,12 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
           remediation: 'Configure an explicit origin allowlist for production endpoints.',
         });
       }
-      if (/\b(?:apiKey|jwtSecret|sessionSecret|privateKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/.test(line)) {
+      if (
+        /\b(?:apiKey|jwtSecret|sessionSecret|privateKey|secretKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/.test(
+          line.replace(/\/\/.*$/, '')
+        ) &&
+        !isSuppressed('VWF_LINT_HARDCODED_SECRET')
+      ) {
         issues.push({
           level: 'error',
           code: 'VWF_LINT_HARDCODED_SECRET',
@@ -1395,6 +1414,21 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
           line: i + 1,
           message: 'Hardcoded live secret prefix detected in source.',
           remediation: 'Load secrets via environment variables or createSecretManager().',
+        });
+      }
+      if (
+        /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]/.test(
+          line.replace(/\/\/.*$/, '')
+        ) &&
+        !isSuppressed('VWF_LINT_TLS_BYPASS')
+      ) {
+        issues.push({
+          level: 'error',
+          code: 'VWF_LINT_TLS_BYPASS',
+          file: rel,
+          line: i + 1,
+          message: 'TLS certificate verification bypass detected (disabled rejectUnauthorized or NODE_TLS_REJECT_UNAUTHORIZED).',
+          remediation: 'Keep TLS verification strict and configure trusted CA roots cleanly.',
         });
       }
     }
@@ -2337,8 +2371,10 @@ export async function runValdevraCli(
       allowPositionals: true,
       options: {
         json: { type: 'boolean', default: false },
+        strict: { type: 'boolean', default: false },
       },
     });
+    const strictMode = Boolean(parsed.values.strict);
     const auditKind = (parsed.positionals[0] ?? 'universal').toLowerCase();
     if (auditKind === 'a11y' || auditKind === 'seo') {
       const targetDir = path.resolve(cwd, parsed.positionals[1] ?? '.');
@@ -2380,7 +2416,7 @@ export async function runValdevraCli(
         const score = Math.min(...fileResults.map((fr) => fr.score));
         const checkedElements = fileResults.reduce((sum, fr) => sum + fr.checkedElements, 0);
         const report = {
-          passed: errorCount === 0 && fileResults.every((fr) => fr.passed),
+          passed: errorCount === 0 && fileResults.every((fr) => fr.passed) && (!strictMode || warningCount === 0),
           score,
           errorCount,
           warningCount,
@@ -2389,10 +2425,16 @@ export async function runValdevraCli(
         };
 
         if (parsed.values.json) {
-          log(JSON.stringify({ kind: 'a11y', filesScanned: htmlFiles.length, report, files: fileResults }, null, 2));
+          log(
+            JSON.stringify(
+              { kind: 'a11y', strict: strictMode, filesScanned: htmlFiles.length, report, files: fileResults },
+              null,
+              2
+            )
+          );
         } else {
           log(
-            `Valdevra A11y Audit (${htmlFiles.length} HTML file(s)): score=${report.score}/100 errors=${report.errorCount} warnings=${report.warningCount}`
+            `Valdevra A11y Audit (${htmlFiles.length} HTML file(s)): score=${report.score}/100 errors=${report.errorCount} warnings=${report.warningCount}${strictMode ? ' [strict]' : ''}`
           );
           for (const issue of report.issues) {
             log(`  [${issue.level.toUpperCase()}] ${issue.code} (WCAG ${issue.wcag ?? 'n/a'}): ${issue.message}`);
@@ -2417,7 +2459,10 @@ export async function runValdevraCli(
       const seoWarningCount = mergedSeoIssues.filter((i) => i.level === 'warning').length;
       const seoScore = Math.min(...fileResults.map((fr) => fr.score));
       const seoReport = {
-        passed: seoErrorCount === 0 && fileResults.every((fr) => fr.passed),
+        passed:
+          seoErrorCount === 0 &&
+          fileResults.every((fr) => fr.passed) &&
+          (!strictMode || seoWarningCount === 0),
         score: seoScore,
         errorCount: seoErrorCount,
         warningCount: seoWarningCount,
@@ -2425,10 +2470,16 @@ export async function runValdevraCli(
       };
 
       if (parsed.values.json) {
-        log(JSON.stringify({ kind: 'seo', filesScanned: htmlFiles.length, report: seoReport, files: fileResults }, null, 2));
+        log(
+          JSON.stringify(
+            { kind: 'seo', strict: strictMode, filesScanned: htmlFiles.length, report: seoReport, files: fileResults },
+            null,
+            2
+          )
+        );
       } else {
         log(
-          `Valdevra SEO Audit (${htmlFiles.length} HTML file(s)): score=${seoReport.score}/100 errors=${seoReport.errorCount} warnings=${seoReport.warningCount}`
+          `Valdevra SEO Audit (${htmlFiles.length} HTML file(s)): score=${seoReport.score}/100 errors=${seoReport.errorCount} warnings=${seoReport.warningCount}${strictMode ? ' [strict]' : ''}`
         );
         for (const issue of seoReport.issues) {
           log(`  [${issue.level.toUpperCase()}] ${issue.code}: ${issue.message}`);
@@ -2448,6 +2499,7 @@ export async function runValdevraCli(
         code: string;
         cwe: string;
         level: 'error' | 'warning';
+        useRawLine?: boolean;
         regex: RegExp;
         message: string;
         remediation: string;
@@ -2464,17 +2516,27 @@ export async function runValdevraCli(
           code: 'SEC_STATIC_DANGEROUS_HTML',
           cwe: 'CWE-79',
           level: 'warning',
-          regex: /\bdangerouslySetInnerHTML\b/,
-          message: 'Raw HTML injection surface (dangerouslySetInnerHTML) detected.',
+          regex: /\bdangerouslySetInnerHTML\b|\bdocument\.write\s*\(|\.innerHTML\s*=/,
+          message: 'Raw HTML injection surface (dangerouslySetInnerHTML / innerHTML / document.write) detected.',
           remediation: 'Sanitize untrusted markup with sanitizeHtmlSubset() or escapeHtml().',
         },
         {
           code: 'SEC_STATIC_HARDCODED_SECRET',
           cwe: 'CWE-798',
           level: 'error',
-          regex: /\b(?:apiKey|jwtSecret|sessionSecret|privateKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/,
+          useRawLine: true,
+          regex: /\b(?:apiKey|jwtSecret|sessionSecret|privateKey|secretKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/,
           message: 'Hardcoded live credential literal detected in source.',
           remediation: 'Move credentials to environment variables or createSecretManager().',
+        },
+        {
+          code: 'SEC_STATIC_TLS_BYPASS',
+          cwe: 'CWE-295',
+          level: 'error',
+          useRawLine: true,
+          regex: /\brejectUnauthorized\s*:\s*false\b|\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]/,
+          message: 'TLS certificate verification bypass detected (disabled rejectUnauthorized or NODE_TLS_REJECT_UNAUTHORIZED).',
+          remediation: 'Enable strict TLS verification and supply trusted CA certificates instead of disabling verification.',
         },
       ];
 
@@ -2487,10 +2549,24 @@ export async function runValdevraCli(
           continue;
         }
         const lines = src.split('\n');
+        let inBlockComment = false;
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
           const trimmed = line.trimStart();
-          if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
+          if (inBlockComment) {
+            const closeIdx = line.indexOf('*/');
+            if (closeIdx !== -1) {
+              inBlockComment = false;
+            }
+            continue;
+          }
+          if (trimmed.startsWith('/*')) {
+            if (!trimmed.includes('*/')) {
+              inBlockComment = true;
+            }
+            continue;
+          }
+          if (trimmed.startsWith('//') || trimmed.startsWith('*')) {
             continue;
           }
           if (/cors\(\s*\{\s*origin\s*:\s*['"]\*['"]/.test(line)) {
@@ -2503,8 +2579,23 @@ export async function runValdevraCli(
             .replace(/\/(?:\\.|[^/\\])+\/[gimsuy]*/g, '//')
             .replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
             .replace(/\/\/.*$/, '');
+
+          const prevLine = i > 0 ? lines[i - 1] : '';
+          const isSecSuppressed = (code: string): boolean => {
+            const combined = `${line}\n${prevLine}`;
+            const matches = Array.from(
+              combined.matchAll(/valdevra-(?:security|lint)-ignore\s+([A-Z0-9_,\s]+)/g)
+            );
+            if (matches.length === 0) return false;
+            const tokens = matches.flatMap((m) => m[1].split(/[\s,]+/).filter(Boolean));
+            if (tokens.includes('ALL') || tokens.includes(code)) return true;
+            if (code === 'SEC_STATIC_DANGEROUS_HTML' && tokens.includes('VWF_LINT_RAW_HTML')) return true;
+            return false;
+          };
+
           for (const pat of patterns) {
-            const targetText = pat.code === 'SEC_STATIC_HARDCODED_SECRET' ? line : codeOnlyLine;
+            if (isSecSuppressed(pat.code)) continue;
+            const targetText = pat.useRawLine ? line.replace(/\/\/.*$/, '') : codeOnlyLine;
             if (pat.regex.test(targetText)) {
               staticFindings.push({
                 code: pat.code,
@@ -2536,7 +2627,7 @@ export async function runValdevraCli(
       const warningCount = mergedIssues.filter((i) => i.level === 'warning').length;
       const score = Math.max(0, 100 - errorCount * 20 - warningCount * 7);
       const securityReport = {
-        passed: errorCount === 0,
+        passed: errorCount === 0 && (!strictMode || warningCount === 0),
         score,
         errorCount,
         warningCount,
@@ -2545,10 +2636,10 @@ export async function runValdevraCli(
       };
 
       if (parsed.values.json) {
-        log(JSON.stringify({ kind: 'security', ...securityReport }, null, 2));
+        log(JSON.stringify({ kind: 'security', strict: strictMode, ...securityReport }, null, 2));
       } else {
         log(
-          `Valdevra Security Audit (${sourceFiles.length} file(s)): score=${securityReport.score}/100 errors=${errorCount} warnings=${warningCount}`
+          `Valdevra Security Audit (${sourceFiles.length} file(s)): score=${securityReport.score}/100 errors=${errorCount} warnings=${warningCount}${strictMode ? ' [strict]' : ''}`
         );
         for (const issue of mergedIssues) {
           log(`  [${issue.level.toUpperCase()}] ${issue.code} (${issue.cwe ?? 'n/a'}): ${issue.message}`);
@@ -2662,21 +2753,64 @@ export async function runValdevraCli(
       args: rest,
       allowPositionals: true,
       options: {
+        filter: { type: 'string' },
+        'budget-ms': { type: 'string' },
         json: { type: 'boolean', default: false },
       },
     });
-    const snapshot = await captureBenchmarkSnapshot();
-    if (parsed.values.json) {
-      log(JSON.stringify(snapshot, null, 2));
-      return 0;
+    const filter = parsed.values.filter?.trim() || undefined;
+    const rawBudget = parsed.values['budget-ms'];
+    const budgetMs =
+      rawBudget !== undefined && rawBudget.trim() !== '' ? Number(rawBudget) : undefined;
+    if (budgetMs !== undefined && (!Number.isFinite(budgetMs) || budgetMs <= 0)) {
+      error(`Invalid --budget-ms value "${rawBudget}". Provide a positive number of milliseconds.`);
+      return 1;
     }
-    log(`Valdevra Benchmarks (${snapshot.benchmarks.length} suites)${snapshot.memory ? ` · RSS ${snapshot.memory.rssMb} MB · Heap ${snapshot.memory.heapUsedMb} MB` : ''}`);
+
+    let snapshot;
+    try {
+      snapshot = await captureBenchmarkSnapshot({ filter });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+    const totalElapsedMs = Number(
+      snapshot.benchmarks.reduce((sum, item) => sum + item.elapsedMs, 0).toFixed(2)
+    );
+    const budgetExceeded = budgetMs !== undefined && totalElapsedMs > budgetMs;
+
+    if (parsed.values.json) {
+      log(
+        JSON.stringify(
+          {
+            ...snapshot,
+            totalElapsedMs,
+            ...(budgetMs !== undefined ? { budgetMs, budgetPassed: !budgetExceeded } : {}),
+          },
+          null,
+          2
+        )
+      );
+      return budgetExceeded ? 1 : 0;
+    }
+    log(
+      `Valdevra Benchmarks (${snapshot.benchmarks.length} suites, ${totalElapsedMs} ms total)${
+        snapshot.memory
+          ? ` · RSS ${snapshot.memory.rssMb} MB · Heap ${snapshot.memory.heapUsedMb} MB`
+          : ''
+      }`
+    );
     for (const item of snapshot.benchmarks) {
       log(
         `  ${item.id.padEnd(20)} ${String(item.opsPerSec).padStart(10)} ops/s  (${item.avgLatencyUs.toFixed(2)} us avg, ${item.elapsedMs.toFixed(2)} ms)`
       );
     }
-    return 0;
+    if (budgetMs !== undefined) {
+      log(
+        `  Budget check: ${totalElapsedMs} ms <= ${budgetMs} ms -> ${budgetExceeded ? 'EXCEEDED' : 'PASSED'}`
+      );
+    }
+    return budgetExceeded ? 1 : 0;
   }
 
   if (command === 'analyze') {
@@ -2880,7 +3014,9 @@ export async function runValdevraCli(
           'cache-control': relPath === 'manifest.json' || relPath.endsWith('.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
           etag,
           'x-content-type-options': 'nosniff',
+          'x-frame-options': 'SAMEORIGIN',
           'referrer-policy': 'strict-origin-when-cross-origin',
+          'cross-origin-opener-policy': 'same-origin',
         };
         if (ifNoneMatch === etag) {
           res.writeHead(304, headers);
@@ -2907,6 +3043,10 @@ export async function runValdevraCli(
       try {
         const probeResp = await fetch(`${baseUrl}/`);
         const text = await probeResp.text();
+        const contentType = probeResp.headers.get('content-type') ?? '';
+        const noSniff = probeResp.headers.get('x-content-type-options') === 'nosniff';
+        const frameOpt = probeResp.headers.get('x-frame-options') === 'SAMEORIGIN';
+        const smokePassed = probeResp.ok && text.length > 0 && contentType.length > 0 && noSniff && frameOpt;
         if (parsed.values.json) {
           log(
             JSON.stringify(
@@ -2914,18 +3054,20 @@ export async function runValdevraCli(
                 mode: 'smoke',
                 url: baseUrl,
                 status: probeResp.status,
-                contentType: probeResp.headers.get('content-type'),
+                contentType,
                 etag: probeResp.headers.get('etag'),
+                securityHeaders: { xContentTypeOptions: noSniff, xFrameOptions: frameOpt },
                 bytes: text.length,
+                passed: smokePassed,
               },
               null,
               2
             )
           );
         } else {
-          log(`Valdevra Preview Smoke (${baseUrl}): status=${probeResp.status} bytes=${text.length}`);
+          log(`Valdevra Preview Smoke (${baseUrl}): status=${probeResp.status} bytes=${text.length} headers=${noSniff && frameOpt ? 'ok' : 'missing'}`);
         }
-        return probeResp.ok ? 0 : 1;
+        return smokePassed ? 0 : 1;
       } finally {
         await new Promise<void>((resolve) => {
           server.close(() => resolve());
@@ -4405,6 +4547,7 @@ export async function runValdevraCli(
         'dry-run': { type: 'boolean', default: false },
         json: { type: 'boolean', default: false },
         region: { type: 'string', default: 'iad' },
+        'health-path': { type: 'string' },
         out: { type: 'string' },
       },
     });
@@ -4443,6 +4586,7 @@ export async function runValdevraCli(
       platform,
       config: resolvedConfig,
       region: parsed.values.region,
+      healthPath: parsed.values['health-path'],
     });
 
     const writtenFiles =

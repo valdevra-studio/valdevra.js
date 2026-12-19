@@ -26,7 +26,7 @@ const CLI_COMMAND_RECIPES = [
   { id: 'lint', label: 'Lint', cmd: 'npx valdevra lint --json' },
   { id: 'build', label: 'Build', cmd: 'npx valdevra build --target client --minify' },
   { id: 'analyze', label: 'Analyze', cmd: 'npx valdevra analyze --json' },
-  { id: 'audit', label: 'Audit', cmd: 'npx valdevra audit security && npx valdevra audit a11y' },
+  { id: 'audit', label: 'Audit', cmd: 'npx valdevra audit security --strict && npx valdevra audit a11y --strict && npx valdevra audit seo --strict' },
   { id: 'upgrade', label: 'Upgrade', cmd: 'npx valdevra upgrade --dry-run --json' },
   { id: 'docs', label: 'Docs', cmd: 'npx valdevra docs router' },
   { id: 'preview', label: 'Preview', cmd: 'npx valdevra preview --dir dist --port 4173' },
@@ -60,6 +60,7 @@ export function CliView() {
   const [includeAiScaffold, setIncludeAiScaffold] = useState(true);
   const [aiAgentName, setAiAgentName] = useState('ops-coordinator');
   const [deployPlatform, setDeployPlatform] = useState<DeployPlatform | 'none'>('cloudflare-workers');
+  const [deployHealthPath, setDeployHealthPath] = useState<'/api/health' | '/readyz'>('/api/health');
   const [activeCliRecipeId, setActiveCliRecipeId] = useState<string>('lint');
   const [copiedCliCmd, setCopiedCliCmd] = useState(false);
 
@@ -142,7 +143,7 @@ export function CliView() {
   const deployFiles: GeneratedProjectFile[] =
     deployPlatform === 'none'
       ? []
-      : generateDeployBundle({ platform: deployPlatform, config: resolved }).map((f) => ({
+      : generateDeployBundle({ platform: deployPlatform, config: resolved, healthPath: deployHealthPath }).map((f) => ({
           path: f.path,
           content: f.content,
           language: f.language === 'json' ? 'json' : f.language === 'typescript' ? 'typescript' : 'markdown',
@@ -518,10 +519,26 @@ export function CliView() {
               <option value="cloudflare-workers">Cloudflare Workers (wrangler.toml)</option>
               <option value="vercel-edge">Vercel Edge (vercel.json)</option>
               <option value="deno-deploy">Deno Deploy (deno.json)</option>
-              <option value="fly-io">Fly.io (fly.toml + Dockerfile)</option>
-              <option value="docker-node">Docker Node.js (Dockerfile)</option>
+              <option value="fly-io">Fly.io (fly.toml + Dockerfile + .dockerignore)</option>
+              <option value="docker-node">Docker Node.js (Dockerfile + .dockerignore)</option>
               <option value="none">None</option>
             </select>
+            {(deployPlatform === 'fly-io' || deployPlatform === 'docker-node') && (
+              <div className="mt-3">
+                <label htmlFor="cli-health-path" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Container Readiness Probe Path
+                </label>
+                <select
+                  id="cli-health-path"
+                  value={deployHealthPath}
+                  onChange={(e) => setDeployHealthPath(e.target.value as '/api/health' | '/readyz')}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+                >
+                  <option value="/api/health">/api/health (JSON probe)</option>
+                  <option value="/readyz">/readyz (503 drain readiness)</option>
+                </select>
+              </div>
+            )}
           </div>
         </section>
 

@@ -18,6 +18,7 @@ export function BenchmarksView() {
   const [lastRunAt, setLastRunAt] = useState<string | null>(null);
   const [measuredAtIso, setMeasuredAtIso] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [suiteFilter, setSuiteFilter] = useState('');
 
   const executeBenchmarks = async (target: BenchmarkSource = source) => {
     setRunning(true);
@@ -76,23 +77,33 @@ export function BenchmarksView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [source]);
 
-  const maxOps = results.reduce((max, item) => Math.max(max, item.opsPerSec), 1);
-  const totalElapsedMs = results.reduce((sum, item) => sum + item.elapsedMs, 0);
-  const fastestSuite = results.reduce<BenchmarkResult | null>(
+  const normalizedFilter = suiteFilter.trim().toLowerCase();
+  const filteredResults = normalizedFilter
+    ? results.filter(
+        (row) =>
+          row.id.toLowerCase().includes(normalizedFilter) ||
+          row.suite.toLowerCase().includes(normalizedFilter)
+      )
+    : results;
+
+  const maxOps = filteredResults.reduce((max, item) => Math.max(max, item.opsPerSec), 1);
+  const totalElapsedMs = filteredResults.reduce((sum, item) => sum + item.elapsedMs, 0);
+  const fastestSuite = filteredResults.reduce<BenchmarkResult | null>(
     (best, row) => (!best || row.opsPerSec > best.opsPerSec ? row : best),
     null
   );
 
   const handleExportJson = () => {
-    if (results.length === 0) return;
+    if (filteredResults.length === 0) return;
     const payload = {
       framework: 'Valdevra Web Framework Pro',
       target: source,
       runtime: runtimeDetail,
       measuredAt: measuredAtIso ?? new Date().toISOString(),
+      ...(normalizedFilter ? { filter: suiteFilter.trim() } : {}),
       totalElapsedMs: Number(totalElapsedMs.toFixed(2)),
       memory: memoryStats,
-      benchmarks: results,
+      benchmarks: filteredResults,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -168,7 +179,7 @@ export function BenchmarksView() {
           <button
             type="button"
             onClick={handleExportJson}
-            disabled={running || results.length === 0}
+            disabled={running || filteredResults.length === 0}
             aria-label="Export benchmark results as JSON"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
           >
@@ -231,8 +242,36 @@ export function BenchmarksView() {
         </div>
       )}
 
-      {/* Results Table */}
-      <div className="mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      {/* Filter Bar & Results Table */}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-1 flex-wrap items-center gap-2 sm:max-w-md">
+          <label htmlFor="bench-filter-input" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            Filter suites
+          </label>
+          <input
+            id="bench-filter-input"
+            type="search"
+            value={suiteFilter}
+            onChange={(e) => setSuiteFilter(e.target.value)}
+            placeholder="Filter by suite name or id..."
+            className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus-visible:outline-blue-400"
+          />
+          {suiteFilter && (
+            <button
+              type="button"
+              onClick={() => setSuiteFilter('')}
+              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        <p className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+          Showing {filteredResults.length} of {results.length} suites
+        </p>
+      </div>
+
+      <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         {running && results.length === 0 ? (
           <div className="divide-y divide-slate-200 p-6 dark:divide-slate-800">
             {Array.from({ length: 10 }).map((_, i) => (
@@ -241,6 +280,22 @@ export function BenchmarksView() {
                 <div className="h-4 w-28 rounded bg-slate-200 dark:bg-slate-800" />
               </div>
             ))}
+          </div>
+        ) : normalizedFilter && filteredResults.length === 0 ? (
+          <div className="p-8 text-center">
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+              No benchmark suites matched &ldquo;{suiteFilter.trim()}&rdquo;.
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Clear the filter to view all 10 runtime microbenchmarks.
+            </p>
+            <button
+              type="button"
+              onClick={() => setSuiteFilter('')}
+              className="mt-4 inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Reset Filter
+            </button>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -259,7 +314,7 @@ export function BenchmarksView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {results.map((row) => {
+                {filteredResults.map((row) => {
                   const pct = Math.max(6, Math.round((row.opsPerSec / maxOps) * 100));
                   return (
                     <tr

@@ -233,8 +233,31 @@ try {
     throw new Error('Production /sitemap.xml missing expected <urlset> root entry.');
   }
 
+  const canonicalMatch = html.match(/<link[^>]+rel="canonical"[^>]+href="([^"]+)"/i)?.[1];
+  const descriptionMatch = html.match(/<meta[^>]+name="description"[^>]+content="([^"]+)"/i)?.[1];
+  if (!canonicalMatch || !descriptionMatch || descriptionMatch.trim().length < 50) {
+    throw new Error('Production HTML missing required canonical link or >=50 char meta description.');
+  }
+
+  const ldJsonRaw = html.match(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i)?.[1];
+  if (!ldJsonRaw) {
+    throw new Error('Production HTML missing <script type="application/ld+json"> structured data.');
+  }
+  let parsedLd;
+  try {
+    parsedLd = JSON.parse(ldJsonRaw);
+  } catch (err) {
+    throw new Error(`Production HTML <script type="application/ld+json"> failed JSON.parse: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (parsedLd?.['@type'] !== 'WebApplication' || parsedLd?.name !== 'Valdevra.js') {
+    throw new Error(`Unexpected JSON-LD payload in production HTML: ${JSON.stringify(parsedLd)}`);
+  }
+
   const ogImagePath = html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i)?.[1];
-  if (ogImagePath && ogImagePath.startsWith('/')) {
+  if (!ogImagePath) {
+    throw new Error('Production HTML missing <meta property="og:image"> tag.');
+  }
+  if (ogImagePath.startsWith('/')) {
     const ogRes = await fetch(new URL(ogImagePath, `http://127.0.0.1:${port}`), {
       signal: AbortSignal.timeout(2_000),
     });

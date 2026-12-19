@@ -60,9 +60,9 @@ Install React bindings only in applications that use React. The browser-safe ent
 
 Install AI packages individually. Provider adapters use Web `fetch`, but provider API keys must remain in trusted server-side code or a secret manager. See each package README for its exports and capabilities.
 
-## 5. Test accessibility and server probes
+## 5. Test accessibility, SEO, and server probes
 
-Use `@valdevra/core/testing` and `@valdevra/core/view` to assert semantic accessibility rules (headings, landmarks, forms, dialogs, tables, iframes, and meta-refresh guards) in unit tests alongside your endpoints:
+Use `@valdevra/core/testing` and `@valdevra/core/view` to assert semantic accessibility rules (headings, landmarks, forms, dialogs, tables, iframes, and meta-refresh guards) and SEO metadata/JSON-LD validity in unit tests alongside your endpoints:
 
 ```ts
 import { expect, renderTestView } from '@valdevra/core/testing';
@@ -74,6 +74,14 @@ const StatusBanner = defineComponent((props: { heading: string }) =>
 
 const rendered = renderTestView(StatusBanner, { heading: 'Release Ready' });
 expect(rendered).toBeAccessible();
+expect(rendered).toHaveValidSeo({
+  meta: {
+    title: 'Valdevra Release Ready',
+    description: 'Check live service status, readiness probes, and release validation notes.',
+    canonical: 'https://valdevra.dev/status',
+    openGraph: { image: '/og/status.png' },
+  },
+});
 rendered.unmount();
 ```
 

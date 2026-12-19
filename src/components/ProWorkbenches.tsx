@@ -17,6 +17,7 @@ import {
   compileSqlQuery,
   compileValdevraProject,
   compileValdevraSource,
+  computeContrastRatio,
   computed,
   createAccountLockoutManager,
   createApiKeyStore,
@@ -1334,11 +1335,13 @@ export function MultiTenancyCloudWorkbench() {
   } | null>(null);
   const [cloudProvider, setCloudProvider] = useState<'s3' | 'gcs'>('s3');
   const [deployPlatform, setDeployPlatform] = useState<DeployPlatform>('cloudflare-workers');
+  const [deployHealthPath, setDeployHealthPath] = useState<'/api/health' | '/readyz'>('/api/health');
   const [deployPlan, setDeployPlan] = useState<DeploymentPlan>(() =>
     createDeploymentPlan({
       platform: 'cloudflare-workers',
       config: defineConfig({ appName: 'valdevra-tenant-edge', target: 'edge', port: 3000 }),
       region: 'iad',
+      healthPath: '/api/health',
     })
   );
 
@@ -1403,8 +1406,12 @@ export function MultiTenancyCloudWorkbench() {
     void runTenantIsolationProbe('acme-cloud');
   }, [cloudProvider]);
 
-  const handlePlatformChange = (nextPlatform: DeployPlatform) => {
+  const handlePlatformChange = (
+    nextPlatform: DeployPlatform,
+    nextHealthPath: '/api/health' | '/readyz' = deployHealthPath
+  ) => {
     setDeployPlatform(nextPlatform);
+    setDeployHealthPath(nextHealthPath);
     const isNode = nextPlatform === 'fly-io' || nextPlatform === 'docker-node';
     setDeployPlan(
       createDeploymentPlan({
@@ -1415,6 +1422,7 @@ export function MultiTenancyCloudWorkbench() {
           port: 3000,
         }),
         region: 'iad',
+        healthPath: nextHealthPath,
       })
     );
   };
@@ -1510,10 +1518,17 @@ export function MultiTenancyCloudWorkbench() {
               Edge &amp; Cloud Platform CLI Deployer
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              CLI:{' '}<code className="font-mono">npx valdevra deploy {deployPlatform} --write</code>
+              <span>CLI:</span>
+              <code className="ml-1.5 font-mono">
+                npx valdevra deploy {deployPlatform}
+                {deployPlatform === 'fly-io' || deployPlatform === 'docker-node'
+                  ? ` --health-path ${deployHealthPath}`
+                  : ''}{' '}
+                --write
+              </code>
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 'cloudflare-workers',
@@ -1526,6 +1541,7 @@ export function MultiTenancyCloudWorkbench() {
               <button
                 key={plat}
                 type="button"
+                aria-pressed={deployPlatform === plat}
                 onClick={() => handlePlatformChange(plat)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
                   deployPlatform === plat
@@ -1536,6 +1552,19 @@ export function MultiTenancyCloudWorkbench() {
                 {plat}
               </button>
             ))}
+            {(deployPlatform === 'fly-io' || deployPlatform === 'docker-node') && (
+              <select
+                aria-label="Container health probe path"
+                value={deployHealthPath}
+                onChange={(e) =>
+                  handlePlatformChange(deployPlatform, e.target.value as '/api/health' | '/readyz')
+                }
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <option value="/api/health">/api/health</option>
+                <option value="/readyz">/readyz</option>
+              </select>
+            )}
           </div>
         </div>
 
@@ -3947,8 +3976,12 @@ const STYLES_I18N_SEO_TABS = [
 ] as const;
 type StylesI18nSeoTab = (typeof STYLES_I18N_SEO_TABS)[number]['id'];
 
-export function StylesI18nSeoWorkbench() {
-  const [activeTab, setActiveTab] = useState<StylesI18nSeoTab>('styles');
+export function StylesI18nSeoWorkbench({
+  initialTab = 'styles',
+}: {
+  initialTab?: StylesI18nSeoTab;
+} = {}) {
+  const [activeTab, setActiveTab] = useState<StylesI18nSeoTab>(initialTab);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
@@ -4119,6 +4152,7 @@ export function StylesI18nSeoWorkbench() {
     'Full-stack TypeScript framework with native components, SSR, SSG/ISR, and zero dependencies.'
   );
   const [seoCanonical, setSeoCanonical] = useState('https://valdevra.dev/architecture?utm_source=docs#top');
+  const [seoOgImage, setSeoOgImage] = useState('https://valdevra.dev/og-card.png');
   const [auditHtml, setAuditHtml] = useState(ACCESSIBLE_SAMPLE_HTML);
   const [headTagsOut, setHeadTagsOut] = useState(() => {
     const cleanCanon = normalizeCanonicalUrl('https://valdevra.dev/architecture?utm_source=docs#top');
@@ -4195,6 +4229,9 @@ export function StylesI18nSeoWorkbench() {
   );
   const [seoStatus, setSeoStatus] = useState('Local Core Preview');
   const [seoBusy, setSeoBusy] = useState(false);
+  const [contrastFg, setContrastFg] = useState('#0f172a');
+  const [contrastBg, setContrastBg] = useState('#ffffff');
+  const contrastRatio = computeContrastRatio(contrastFg, contrastBg);
 
   const runStylesCompile = async (
     nextMode: 'attribute' | 'class' = scopeMode,
@@ -4366,18 +4403,27 @@ export function StylesI18nSeoWorkbench() {
     }
   };
 
-  const runSeoAndA11yDiagnostics = async (targetHtml: string = auditHtml, useServer = true) => {
+  const runSeoAndA11yDiagnostics = async (
+    targetHtml: string = auditHtml,
+    useServer = true,
+    targetOgImage: string = seoOgImage
+  ) => {
     let cleanCanon = seoCanonical;
     try {
       cleanCanon = normalizeCanonicalUrl(seoCanonical, { stripTrackingParams: true, stripHash: true });
     } catch {
       cleanCanon = seoCanonical;
     }
+    const trimmedOgImage = targetOgImage.trim();
     const mergedMeta = mergePageMetadata(
       {
         titleTemplate: '%s | Valdevra.js',
         keywords: ['Valdevra', 'TypeScript', 'Edge'],
-        openGraph: { siteName: 'Valdevra Framework', type: 'website', image: 'https://valdevra.dev/og-card.png' },
+        openGraph: {
+          siteName: 'Valdevra Framework',
+          type: 'website',
+          ...(trimmedOgImage ? { image: trimmedOgImage } : {}),
+        },
         twitter: { card: 'summary_large_image', site: '@valdevra' },
       },
       {
@@ -4421,6 +4467,7 @@ export function StylesI18nSeoWorkbench() {
             title: seoTitle,
             description: seoDesc,
             canonical: seoCanonical,
+            ogImage: trimmedOgImage,
             html: targetHtml,
           }),
         }),
@@ -4965,10 +5012,12 @@ export function StylesI18nSeoWorkbench() {
               <button
                 type="button"
                 onClick={() => {
+                  const defaultOg = 'https://valdevra.dev/og-card.png';
+                  setSeoOgImage(defaultOg);
                   setAuditHtml(ACCESSIBLE_SAMPLE_HTML);
-                  void runSeoAndA11yDiagnostics(ACCESSIBLE_SAMPLE_HTML, true);
+                  void runSeoAndA11yDiagnostics(ACCESSIBLE_SAMPLE_HTML, true, defaultOg);
                 }}
-                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
               >
                 Load Accessible Page
               </button>
@@ -4978,9 +5027,24 @@ export function StylesI18nSeoWorkbench() {
                   setAuditHtml(BROKEN_SAMPLE_HTML);
                   void runSeoAndA11yDiagnostics(BROKEN_SAMPLE_HTML, true);
                 }}
-                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-rose-600 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-rose-600 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
               >
                 Load Broken Markup
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fg = '#94a3b8';
+                  const bg = '#ffffff';
+                  setContrastFg(fg);
+                  setContrastBg(bg);
+                  const contrastSample = `<html lang="en"><body><main><h1>Valdevra Release</h1><p style="color:${fg};background-color:${bg}">Muted release summary with insufficient contrast.</p><a href="/releases">click here</a></main></body></html>`;
+                  setAuditHtml(contrastSample);
+                  void runSeoAndA11yDiagnostics(contrastSample, true);
+                }}
+                className="whitespace-nowrap shrink-0 px-3 py-1.5 text-xs font-medium rounded border border-amber-600 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                Load Contrast Issue
               </button>
             </div>
 
@@ -4992,7 +5056,7 @@ export function StylesI18nSeoWorkbench() {
                 type="button"
                 disabled={seoBusy}
                 onClick={() => void runSeoAndA11yDiagnostics(auditHtml, true)}
-                className="whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-60"
+                className="whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
               >
                 {seoBusy ? 'Auditing...' : 'Run Server SEO & A11y Audit'}
               </button>
@@ -5020,7 +5084,13 @@ export function StylesI18nSeoWorkbench() {
             </div>
             <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
               <div className="text-xs text-slate-500 dark:text-slate-400">SEO Audit Score</div>
-              <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+              <div
+                className={`mt-1 font-mono text-sm font-bold tabular-nums ${
+                  seoAudit.passed
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
                 {seoAudit.passed ? 'PASS' : 'FAIL'} · {seoAudit.score}/100
               </div>
             </div>
@@ -5029,6 +5099,66 @@ export function StylesI18nSeoWorkbench() {
               <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {a11yReport.checkedElements} elements
               </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex flex-wrap items-end justify-between gap-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label
+                  htmlFor="vwf-contrast-fg"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Foreground Color
+                </label>
+                <input
+                  id="vwf-contrast-fg"
+                  type="text"
+                  value={contrastFg}
+                  onChange={(e) => setContrastFg(e.target.value)}
+                  className="w-32 px-2.5 py-1.5 font-mono text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="vwf-contrast-bg"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                >
+                  Background Color
+                </label>
+                <input
+                  id="vwf-contrast-bg"
+                  type="text"
+                  value={contrastBg}
+                  onChange={(e) => setContrastBg(e.target.value)}
+                  className="w-32 px-2.5 py-1.5 font-mono text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+              <span className="font-bold text-slate-900 dark:text-slate-100">
+                WCAG Ratio: {contrastRatio !== null ? `${contrastRatio}:1` : 'Invalid color'}
+              </span>
+              <span aria-hidden="true" className="text-slate-400">·</span>
+              <span
+                className={
+                  contrastRatio !== null && contrastRatio >= 4.5
+                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                    : 'font-semibold text-rose-700 dark:text-rose-400'
+                }
+              >
+                AA Normal (4.5:1): {contrastRatio !== null && contrastRatio >= 4.5 ? 'PASS' : 'FAIL'}
+              </span>
+              <span aria-hidden="true" className="text-slate-400">·</span>
+              <span
+                className={
+                  contrastRatio !== null && contrastRatio >= 3.0
+                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                    : 'font-semibold text-amber-700 dark:text-amber-400'
+                }
+              >
+                AA Large (3.0:1): {contrastRatio !== null && contrastRatio >= 3.0 ? 'PASS' : 'FAIL'}
+              </span>
             </div>
           </div>
 
@@ -5066,20 +5196,37 @@ export function StylesI18nSeoWorkbench() {
                   />
                 </div>
               </div>
-              <div>
-                <label
-                  htmlFor="vwf-seo-desc"
-                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
-                >
-                  Meta Description
-                </label>
-                <input
-                  id="vwf-seo-desc"
-                  type="text"
-                  value={seoDesc}
-                  onChange={(e) => setSeoDesc(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="vwf-seo-desc"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Meta Description
+                  </label>
+                  <input
+                    id="vwf-seo-desc"
+                    type="text"
+                    value={seoDesc}
+                    onChange={(e) => setSeoDesc(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label
+                    htmlFor="vwf-seo-og-image"
+                    className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1"
+                  >
+                    Open Graph Image URL
+                  </label>
+                  <input
+                    id="vwf-seo-og-image"
+                    type="text"
+                    value={seoOgImage}
+                    onChange={(e) => setSeoOgImage(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
               <div>
                 <label

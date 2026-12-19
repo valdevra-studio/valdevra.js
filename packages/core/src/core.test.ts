@@ -21,6 +21,7 @@ import {
   compileValdevraDualTarget,
   compileValdevraProject,
   compileValdevraSource,
+  computeContrastRatio,
   computed,
   createAuditLog,
   createAsyncResource,
@@ -5837,6 +5838,165 @@ test('@valdevra/core Phase 44: expect().toBeAccessible() matchers and dialog/tab
   expect(badTabpanel).not.toBeAccessible();
   expect('<main><h1 id="tab-a">View</h1><div role="tabpanel" aria-labelledby="tab-a">Content</div></main>').toBeAccessible();
 });
+
+test('@valdevra/core Phase 45: expect().toHaveValidSeo() matchers and OG image / JSON-LD validation', async () => {
+  const validDoc = `<!doctype html>
+  <html lang="en">
+    <head>
+      <title>Valdevra Orders Dashboard</title>
+      <meta name="description" content="Real-time order tracking and fulfillment analytics powered by Valdevra.js." />
+      <link rel="canonical" href="https://valdevra.dev/orders" />
+      <meta property="og:image" content="/og/orders.png" />
+      ${buildJsonLdScript({ '@context': 'https://schema.org', '@type': 'WebPage', name: 'Orders' })}
+    </head>
+    <body>
+      <main><h1>Orders</h1></main>
+    </body>
+  </html>`;
+
+  expect(validDoc).toHaveValidSeo();
+  await expect(Promise.resolve(validDoc)).resolves.toHaveValidSeo();
+
+  const SeoView = defineComponent((props: { heading: string }) =>
+    h('main', null, h('h1', null, props.heading))
+  );
+  const ssrRes = renderViewToString(h(SeoView, { heading: 'Billing Overview' }));
+  expect(ssrRes).toHaveValidSeo({
+    meta: {
+      title: 'Valdevra Billing Overview',
+      description: 'Manage workspace invoices, payment methods, and usage telemetry in Valdevra.js.',
+      canonical: 'https://valdevra.dev/billing',
+      openGraph: { image: '/og/billing.png' },
+    },
+  });
+
+  const tv = renderTestView(SeoView, { heading: 'Billing Overview' });
+  expect(tv).toHaveValidSeo({
+    allowWarnings: true,
+    meta: {
+      title: 'Valdevra Billing',
+      description: 'Inspect invoices, receipts, and subscription billing status in Valdevra.js.',
+    },
+  });
+  tv.unmount();
+
+  const unsafeOgReport = auditSeoMetadata({
+    title: 'Valdevra Unsafe OG Image Test',
+    description: 'Verifies that javascript: or protocol-relative og:image URLs fail validation.',
+    canonical: 'https://valdevra.dev/test',
+    openGraph: { image: 'javascript:alert(1)' },
+  });
+  assert.equal(unsafeOgReport.passed, false);
+  assert.ok(unsafeOgReport.issues.some((i) => i.code === 'SEO_INVALID_OG_IMAGE'));
+  expect({
+    html: '<main><h1>Test</h1></main>',
+    meta: {
+      title: 'Valdevra Unsafe OG Image Test',
+      description: 'Verifies that javascript: or protocol-relative og:image URLs fail validation.',
+      canonical: 'https://valdevra.dev/test',
+      openGraph: { image: 'javascript:alert(1)' },
+    },
+  }).not.toHaveValidSeo();
+
+  const badJsonLdDoc = `<!doctype html>
+  <html lang="en">
+    <head>
+      <title>Valdevra Malformed Structured Data</title>
+      <meta name="description" content="Verifies that malformed application/ld+json script blocks are rejected as SEO errors." />
+      <link rel="canonical" href="https://valdevra.dev/ld" />
+      <meta property="og:image" content="/og/ld.png" />
+      <script type="application/ld+json">{ "@type": "WebPage", invalid }</script>
+    </head>
+    <body><main><h1>LD</h1></main></body>
+  </html>`;
+  const badLdAudit = auditSeoMetadata({}, badJsonLdDoc);
+  assert.ok(badLdAudit.issues.some((i) => i.code === 'SEO_INVALID_JSON_LD'));
+  expect(badJsonLdDoc).not.toHaveValidSeo({ allowWarnings: true });
+  assert.throws(
+    () => expect(badJsonLdDoc).toHaveValidSeo({ allowWarnings: true }),
+    (err: unknown) => err instanceof Error && err.message.includes('SEO_INVALID_JSON_LD')
+  );
+  expect(badJsonLdDoc).toHaveValidSeo({
+    allowWarnings: true,
+    ignoreCodes: ['SEO_INVALID_JSON_LD'],
+  });
+});
+
+test('@valdevra/core Phase 46: exact title extraction, JSON-LD arrays & OpenGraph/Twitter URL validation', async () => {
+  const { extractSeoMetadataFromHtml } = await import('../../../src/valdevra/seoA11y.ts');
+
+  const shortTitleDoc = `<!doctype html>
+  <html lang="en">
+    <head>
+      <title>Valdevra Studio &amp; &#x27;Edge&#x27;</title>
+      <meta name="description" content="Complete zero-dependency web framework for edge, server, and reactive browser runtimes." />
+      <link rel="canonical" href="https://valdevra.dev/studio" />
+      <meta property="og:image" content="https://valdevra.dev/og.png" />
+      <meta property="og:url" content="https://valdevra.dev/studio" />
+      <meta name="twitter:image" content="/tw/studio.png" />
+      <script type="application/ld+json">
+        [
+          { "@context": "https://schema.org", "@type": "Organization", "name": "Valdevra" },
+          { "@context": "https://schema.org", "@type": "WebSite", "name": "Studio" }
+        ]
+      </SCRIPT >
+    </head>
+    <body><main><h1>Studio</h1></main></body>
+  </html>`;
+
+  const extracted = extractSeoMetadataFromHtml(shortTitleDoc);
+  assert.equal(extracted.title, "Valdevra Studio & 'Edge'");
+  assert.equal(extracted.jsonLd?.length, 2);
+  assert.equal(extracted.jsonLd?.[0]?.['@type'], 'Organization');
+  assert.equal(extracted.jsonLd?.[1]?.['@type'], 'WebSite');
+  expect(shortTitleDoc).toHaveValidSeo();
+
+  const unsafeOgUrl = auditSeoMetadata({
+    title: 'Valdevra Safe Title Here',
+    description: 'Verifies that javascript: or data: URLs on openGraph.url and twitter.image are rejected.',
+    canonical: 'https://valdevra.dev/safe',
+    openGraph: { image: '/ok.png', url: 'javascript:alert(1)' },
+    twitter: { image: 'data:text/html,<script>1</script>' },
+  });
+  assert.equal(unsafeOgUrl.passed, false);
+  assert.ok(unsafeOgUrl.issues.some((i) => i.code === 'SEO_INVALID_OG_URL'));
+  assert.ok(unsafeOgUrl.issues.some((i) => i.code === 'SEO_INVALID_TWITTER_IMAGE'));
+});
+
+test('@valdevra/core Phase 48: WCAG 2.1 computeContrastRatio, inline contrast errors, autofocus & generic link warnings', () => {
+  assert.equal(computeContrastRatio('#000000', '#ffffff'), 21);
+  assert.equal(computeContrastRatio('black', 'white'), 21);
+  const slateRatio = computeContrastRatio('#94a3b8', '#ffffff');
+  assert.ok(slateRatio !== null && slateRatio < 3.0);
+  const highRatio = computeContrastRatio('#0f172a', 'rgb(255 255 255)');
+  assert.ok(highRatio !== null && highRatio >= 17);
+  const alphaFgRatio = computeContrastRatio('rgba(0, 0, 0, 0.5)', '#ffffff');
+  assert.ok(alphaFgRatio !== null && alphaFgRatio > 3.5 && alphaFgRatio < 6);
+  assert.equal(computeContrastRatio('#000000', 'transparent'), null);
+
+  const contrastFailHtml = `<html lang="en"><body><main>
+    <h1>Release Notes</h1>
+    <p style="color: #94a3b8; background-color: #ffffff;">Low contrast inline text</p>
+    <input aria-label="Search" autofocus />
+    <a href="/next">click here</a>
+  </main></body></html>`;
+
+  const report = auditAccessibilityHtml(contrastFailHtml);
+  assert.equal(report.passed, false);
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_LOW_CONTRAST' && i.level === 'error'));
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_AUTOFOCUS' && i.level === 'warning'));
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_GENERIC_LINK_TEXT' && i.level === 'warning'));
+
+  expect(contrastFailHtml).not.toBeAccessible();
+
+  // Large bold 19px text with ~4.0:1 ratio (#767676 on #ffffff is 4.54:1; #808080 on #ffffff is 3.95:1 >= 3.0)
+  const largeTextPassHtml = `<html lang="en"><body><main>
+    <h1 style="font-size: 24px; color: #808080; background-color: #ffffff;">Large Heading</h1>
+    <a href="/docs" aria-label="Read Valdevra framework documentation">Read more</a>
+  </main></body></html>`;
+  expect(largeTextPassHtml).toBeAccessible();
+});
+
 
 
 

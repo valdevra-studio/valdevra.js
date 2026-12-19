@@ -10,6 +10,7 @@ import {
   createValdevraDevServer,
   formatValdevraProject,
   initValdevraProject,
+  lintValdevraProject,
   lookupValdevraDocs,
   runValdevraCli,
 } from './index.ts';
@@ -1616,6 +1617,211 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('CLI Phase 46: audit --strict warning enforcement, TLS bypass & DOM XSS static checks', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-p46-'));
+  try {
+    // 1. --strict escalates SEO & A11y warnings into non-zero exit codes
+    const warnHtmlDir = path.join(tmpRoot, 'warn-html');
+    fs.mkdirSync(warnHtmlDir, { recursive: true });
+    // Valid SEO structure with missing og:image + short description => warnings only (0 errors)
+    // Valid A11y with skipped heading level h1 -> h3 => warning only (0 errors)
+    fs.writeFileSync(
+      path.join(warnHtmlDir, 'index.html'),
+      [
+        '<!doctype html>',
+        '<html lang="en">',
+        '  <head>',
+        '    <title>Valdevra Studio</title>',
+        '    <meta name="description" content="Short description under 50 chars triggers warning." />',
+        '    <link rel="canonical" href="https://valdevra.dev/" />',
+        '  </head>',
+        '  <body><main><h1>Studio</h1><h3>Section</h3></main></body>',
+        '</html>',
+      ].join('\n'),
+      'utf8'
+    );
+
+    assert.equal(
+      await runValdevraCli(['audit', 'seo', warnHtmlDir, '--json'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: () => {},
+      }),
+      0
+    );
+    const strictSeoLogs: string[] = [];
+    assert.equal(
+      await runValdevraCli(['audit', 'seo', warnHtmlDir, '--strict', '--json'], {
+        cwd: tmpRoot,
+        log: (l) => strictSeoLogs.push(l),
+        error: () => {},
+      }),
+      1
+    );
+    const strictSeo = JSON.parse(strictSeoLogs.join('\n')) as {
+      strict: boolean;
+      report: { passed: boolean; errorCount: number; warningCount: number };
+    };
+    assert.equal(strictSeo.strict, true);
+    assert.equal(strictSeo.report.errorCount, 0);
+    assert.ok(strictSeo.report.warningCount >= 1);
+    assert.equal(strictSeo.report.passed, false);
+
+    assert.equal(
+      await runValdevraCli(['audit', 'a11y', warnHtmlDir, '--json'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: () => {},
+      }),
+      0
+    );
+    assert.equal(
+      await runValdevraCli(['audit', 'a11y', warnHtmlDir, '--strict', '--json'], {
+        cwd: tmpRoot,
+        log: () => {},
+        error: () => {},
+      }),
+      1
+    );
+
+    // 2. Security audit catches rejectUnauthorized: false, .innerHTML =, respects block comments & ignore directives
+    const secProj = path.join(tmpRoot, 'sec-proj');
+    fs.mkdirSync(path.join(secProj, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(secProj, 'src/client.ts'),
+      [
+        '/* Documentation example:',
+        ' * rejectUnauthorized: false',
+        ' */',
+        'export function connectInsecure(opts: { rejectUnauthorized?: boolean }) {',
+        '  return { ...opts, rejectUnauthorized: false };',
+        '}',
+        'export function injectUnsafe(el: { innerHTML: string }, html: string) {',
+        '  el.innerHTML = html;',
+        '}',
+        'export function injectAnnotated(el: { innerHTML: string }, safeHtml: string) {',
+        '  // valdevra-security-ignore SEC_STATIC_DANGEROUS_HTML',
+        '  el.innerHTML = safeHtml;',
+        '}',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const secLogs: string[] = [];
+    const secCode = await runValdevraCli(['audit', 'security', secProj, '--json'], {
+      cwd: tmpRoot,
+      log: (l) => secLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(secCode, 1);
+    const secOut = JSON.parse(secLogs.join('\n')) as {
+      errorCount: number;
+      warningCount: number;
+      issues: Array<{ code: string; line?: number }>;
+    };
+    const tlsFindings = secOut.issues.filter((i) => i.code === 'SEC_STATIC_TLS_BYPASS');
+    assert.equal(tlsFindings.length, 1);
+    assert.equal(tlsFindings[0]?.line, 5);
+    const domXssFindings = secOut.issues.filter((i) => i.code === 'SEC_STATIC_DANGEROUS_HTML');
+    assert.equal(domXssFindings.length, 1);
+    assert.equal(domXssFindings[0]?.line, 8);
+
+    const lintReport = lintValdevraProject(secProj);
+    assert.equal(lintReport.passed, false);
+    assert.ok(lintReport.issues.some((i) => i.code === 'VWF_LINT_TLS_BYPASS' && i.line === 5));
+    assert.ok(lintReport.issues.some((i) => i.code === 'VWF_LINT_RAW_HTML' && i.line === 8));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 47 CLI: deploy fly-io --health-path /readyz emits fly.toml, Dockerfile & secret-safe .dockerignore', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-deploy-'));
+  try {
+    const appDir = path.join(tmpRoot, 'container-app');
+    const codeCreate = await runValdevraCli(
+      ['create', 'container-app', '--target', 'node', '--port', '4200'],
+      { cwd: tmpRoot, log: () => {}, error: () => {} }
+    );
+    assert.equal(codeCreate, 0);
+
+    const deployLogs: string[] = [];
+    const codeDeploy = await runValdevraCli(
+      ['deploy', 'fly-io', appDir, '--health-path', '/readyz', '--write', '--json'],
+      { cwd: tmpRoot, log: (l) => deployLogs.push(l), error: () => {} }
+    );
+    assert.equal(codeDeploy, 0);
+    const plan = JSON.parse(deployLogs.join('\n')) as {
+      platform: string;
+      writtenFiles: string[];
+    };
+    assert.equal(plan.platform, 'fly-io');
+    assert.ok(plan.writtenFiles.includes('fly.toml'));
+    assert.ok(plan.writtenFiles.includes('Dockerfile'));
+    assert.ok(plan.writtenFiles.includes('.dockerignore'));
+
+    const flyToml = fs.readFileSync(path.join(appDir, 'fly.toml'), 'utf8');
+    const dockerfile = fs.readFileSync(path.join(appDir, 'Dockerfile'), 'utf8');
+    const dockerignore = fs.readFileSync(path.join(appDir, '.dockerignore'), 'utf8');
+    assert.match(flyToml, /path = "\/readyz"/);
+    assert.match(flyToml, /kill_signal = "SIGTERM"/);
+    assert.match(dockerfile, /STOPSIGNAL SIGTERM/);
+    assert.match(dockerfile, /http:\/\/127\.0\.0\.1:4200\/readyz/);
+    assert.match(dockerignore, /^\.env\.\*$/m);
+    assert.match(dockerignore, /^!\.env\.example$/m);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 48 CLI: bench --filter / --budget-ms and preview --smoke security header parity', async () => {
+  const benchLogs: string[] = [];
+  const codeBench = await runValdevraCli(
+    ['bench', '--filter', 'signals', '--budget-ms', '60000', '--json'],
+    { log: (l) => benchLogs.push(l), error: () => {} }
+  );
+  assert.equal(codeBench, 0);
+  const benchPayload = JSON.parse(benchLogs.join('\n')) as {
+    filter?: string;
+    budgetPassed?: boolean;
+    benchmarks: Array<{ id: string }>;
+  };
+  assert.equal(benchPayload.filter, 'signals');
+  assert.equal(benchPayload.budgetPassed, true);
+  assert.equal(benchPayload.benchmarks.length, 2);
+  assert.ok(benchPayload.benchmarks.every((b) => b.id.startsWith('signals-')));
+
+  const badFilterCode = await runValdevraCli(['bench', '--filter', 'nonexistent-suite'], {
+    log: () => {},
+    error: () => {},
+  });
+  assert.equal(badFilterCode, 1);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-preview-'));
+  try {
+    const distDir = path.join(tmpRoot, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html lang="en"><body><h1>Preview OK</h1></body></html>');
+    const previewLogs: string[] = [];
+    const previewCode = await runValdevraCli(['preview', tmpRoot, '--smoke', '--json'], {
+      cwd: tmpRoot,
+      log: (l) => previewLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(previewCode, 0);
+    const previewJson = JSON.parse(previewLogs.join('\n')) as {
+      passed: boolean;
+      securityHeaders: { xContentTypeOptions: boolean; xFrameOptions: boolean };
+    };
+    assert.equal(previewJson.passed, true);
+    assert.equal(previewJson.securityHeaders.xContentTypeOptions, true);
+    assert.equal(previewJson.securityHeaders.xFrameOptions, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

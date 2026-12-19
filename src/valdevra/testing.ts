@@ -10,7 +10,14 @@ import {
   type MountedViewHandle,
   type ValdevraElement,
 } from './view.ts';
-import { auditAccessibilityHtml, type A11yAuditReport } from './seoA11y.ts';
+import {
+  auditAccessibilityHtml,
+  auditSeoMetadata,
+  extractSeoMetadataFromHtml,
+  type A11yAuditReport,
+  type SeoAuditReport,
+  type SeoPageMetadata,
+} from './seoA11y.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Types & Contracts
@@ -163,6 +170,13 @@ export interface ExpectAccessibleOptions {
   allowWarnings?: boolean;
   ignoreCodes?: readonly string[];
   minScore?: number;
+}
+
+export interface ExpectSeoOptions {
+  allowWarnings?: boolean;
+  ignoreCodes?: readonly string[];
+  minScore?: number;
+  meta?: SeoPageMetadata;
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +583,7 @@ export interface SyncMatchers<T> {
   toHaveReturnedWith(expected: unknown): void;
   toMatchSnapshot(nameOrStore?: string | SnapshotStore, maybeStore?: SnapshotStore): void;
   toBeAccessible(options?: ExpectAccessibleOptions): void;
+  toHaveValidSeo(options?: ExpectSeoOptions): void;
 }
 
 export interface AsyncMatchers<T> {
@@ -596,6 +611,7 @@ export interface AsyncMatchers<T> {
   toThrow(expected?: string | RegExp | (new (...args: any[]) => Error)): Promise<void>;
   toMatchSnapshot(nameOrStore?: string | SnapshotStore, maybeStore?: SnapshotStore): Promise<void>;
   toBeAccessible(options?: ExpectAccessibleOptions): Promise<void>;
+  toHaveValidSeo(options?: ExpectSeoOptions): Promise<void>;
 }
 
 export interface Expectation<T> extends SyncMatchers<T> {
@@ -934,6 +950,72 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
         `Expected HTML not to be accessible, but accessibility audit passed cleanly (score ${report.score}/100)`
       );
     },
+    toHaveValidSeo(options: ExpectSeoOptions = {}) {
+      let htmlInput: string | undefined;
+      let directMeta: SeoPageMetadata | undefined;
+      if (typeof actual === 'string') {
+        htmlInput = actual;
+      } else if (isRecord(actual)) {
+        if (typeof actual['html'] === 'string') {
+          htmlInput = actual['html'] as string;
+        } else if (typeof actual['ssrHtml'] === 'string') {
+          htmlInput = actual['ssrHtml'] as string;
+        }
+        if (isRecord(actual['meta'])) {
+          directMeta = actual['meta'] as SeoPageMetadata;
+        }
+      }
+      if (htmlInput === undefined && directMeta === undefined && options.meta === undefined) {
+        return fail(
+          `toHaveValidSeo() requires an HTML string, renderViewToString()/renderTestView() output, or { html?, meta? }; received ${formatShort(actual)}`
+        );
+      }
+      const extractedMeta = htmlInput !== undefined ? extractSeoMetadataFromHtml(htmlInput) : {};
+      const resolvedMeta: SeoPageMetadata = {
+        ...extractedMeta,
+        ...(directMeta ?? {}),
+        ...(options.meta ?? {}),
+        openGraph:
+          extractedMeta.openGraph || directMeta?.openGraph || options.meta?.openGraph
+            ? {
+                ...(extractedMeta.openGraph ?? {}),
+                ...(directMeta?.openGraph ?? {}),
+                ...(options.meta?.openGraph ?? {}),
+              }
+            : undefined,
+        twitter:
+          extractedMeta.twitter || directMeta?.twitter || options.meta?.twitter
+            ? {
+                ...(extractedMeta.twitter ?? {}),
+                ...(directMeta?.twitter ?? {}),
+                ...(options.meta?.twitter ?? {}),
+              }
+            : undefined,
+      };
+      const report: SeoAuditReport = auditSeoMetadata(resolvedMeta, htmlInput);
+      const ignored = new Set(options.ignoreCodes ?? []);
+      const relevantIssues = report.issues.filter((issue) => {
+        if (ignored.has(issue.code)) return false;
+        if (options.allowWarnings && issue.level === 'warning') return false;
+        return true;
+      });
+      const meetsMinScore =
+        options.minScore !== undefined
+          ? report.score >= options.minScore
+          : ignored.size > 0 || options.allowWarnings
+            ? true
+            : report.score >= 100;
+      const passed = relevantIssues.length === 0 && meetsMinScore;
+      const issueSummary = relevantIssues
+        .slice(0, 6)
+        .map((i) => `  - [${i.code}]${i.line ? ` line ${i.line}:` : ''} ${i.message} (${i.remediation})`)
+        .join('\n');
+      verify(
+        passed,
+        `Expected document to pass SEO audit (score ${report.score}/100, ${relevantIssues.length} issue(s)):\n${issueSummary}`,
+        `Expected document not to have valid SEO, but SEO audit passed cleanly (score ${report.score}/100)`
+      );
+    },
   };
 }
 
@@ -1003,6 +1085,7 @@ function buildAsyncMatchers(
     toThrow: (expected) => settleAndRun('toThrow', [expected]),
     toMatchSnapshot: (nameOrStore, maybeStore) => settleAndRun('toMatchSnapshot', [nameOrStore, maybeStore]),
     toBeAccessible: (options) => settleAndRun('toBeAccessible', [options]),
+    toHaveValidSeo: (options) => settleAndRun('toHaveValidSeo', [options]),
   };
 }
 

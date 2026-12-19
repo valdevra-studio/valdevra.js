@@ -2713,3 +2713,97 @@ test('Phase 44 End-to-End: Integrated expect().toBeAccessible() matchers, WCAG d
     assert.equal(row.avgLatencyUs >= 0, true);
   }
 });
+
+test('Phase 45 End-to-End: Integrated expect().toHaveValidSeo() matchers & JSON-LD / OG image security diagnostics', async () => {
+  const { expect, renderTestView } = await import('./testing.ts');
+  const { buildJsonLdScript, auditSeoMetadata } = await import('./seoA11y.ts');
+  const { defineComponent, h } = await import('./view.ts');
+
+  const Page = defineComponent((props: { heading: string }) =>
+    h('main', null, h('h1', null, props.heading), h('p', null, 'Full-stack SEO diagnostics'))
+  );
+  const rv = renderTestView(Page, { heading: 'Release Notes' });
+  expect(rv).toHaveValidSeo({
+    meta: {
+      title: 'Valdevra.js Release Notes',
+      description: 'Read verified framework changelogs, compatibility baselines, and migration notes.',
+      canonical: 'https://valdevra.dev/releases',
+      openGraph: { image: '/og/releases.png' },
+    },
+  });
+  rv.unmount();
+
+  const validDoc = `<!doctype html><html lang="en"><head><title>Valdevra.js Studio Overview</title><meta name="description" content="Explore modular signals, SSR, OpenAPI, and WebSockets in the interactive Studio." /><link rel="canonical" href="https://valdevra.dev/" /><meta property="og:image" content="/og/home.png" />${buildJsonLdScript({ '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Valdevra.js' })}</head><body><main><h1>Studio</h1></main></body></html>`;
+  expect(validDoc).toHaveValidSeo();
+  await expect(Promise.resolve(validDoc)).resolves.toHaveValidSeo();
+
+  const badLd = validDoc.replace(
+    /<script type="application\/ld\+json">[\s\S]*?<\/script>/,
+    '<script type="application/ld+json">{ bad json }</script>'
+  );
+  assert.ok(auditSeoMetadata({}, badLd).issues.some((i) => i.code === 'SEO_INVALID_JSON_LD'));
+  expect(badLd).not.toHaveValidSeo({ allowWarnings: true });
+
+  const badOg = validDoc.replace('/og/home.png', 'data:text/html,<script>alert(1)</script>');
+  expect(badOg).not.toHaveValidSeo({ allowWarnings: true });
+});
+
+test('Phase 46 End-to-End: SEO extraction fidelity (no title slice loss, array JSON-LD) & strict OG/Twitter checks', async () => {
+  const { expect } = await import('./testing.ts');
+  const { extractSeoMetadataFromHtml } = await import('./seoA11y.ts');
+
+  const exactHtml = `<!doctype html><html lang="en"><head><title>Valdevra Studio</title><meta name="description" content="Zero-dependency full-stack TypeScript runtime with fine-grained signals and SSR." /><link rel="canonical" href="https://valdevra.dev/" /><meta property="og:image" content="/og.png" /><script type="application/ld+json">[{"@context":"https://schema.org","@type":"Organization","name":"Valdevra"}]</script></head><body><main><h1>Valdevra Studio</h1></main></body></html>`;
+  const parsed = extractSeoMetadataFromHtml(exactHtml);
+  assert.equal(parsed.title, 'Valdevra Studio');
+  assert.equal(parsed.jsonLd?.length, 1);
+  assert.equal(parsed.jsonLd?.[0]?.['@type'], 'Organization');
+  expect(exactHtml).toHaveValidSeo();
+  expect({
+    html: '<main><h1>Check</h1></main>',
+    meta: {
+      title: 'Valdevra Security Guard',
+      description: 'Validates that unsafe javascript: openGraph.url and twitter.image URLs are blocked.',
+      canonical: 'https://valdevra.dev/guard',
+      openGraph: { image: '/og.png', url: 'javascript:alert(1)' },
+      twitter: { image: 'javascript:alert(2)' },
+    },
+  }).not.toHaveValidSeo({ allowWarnings: true });
+});
+
+test('Phase 47 End-to-End: Container deploy plans enforce .env* isolation, SIGTERM drain, and sanitized /readyz probe', async () => {
+  const { createDeploymentPlan } = await import('./deployers.ts');
+  const { defineConfig } = await import('./config.ts');
+
+  const plan = createDeploymentPlan({
+    platform: 'fly-io',
+    config: defineConfig({ appName: 'edge-commerce', target: 'node', port: 3000 }),
+    region: 'fra',
+    healthPath: '/readyz',
+  });
+  assert.ok(plan.compatibilityChecks.some((c) => c.check === 'Container Secret & Layer Hygiene' && c.status === 'pass'));
+  assert.ok(plan.compatibilityChecks.some((c) => c.detail.includes('/readyz')));
+  const flyIgnore = plan.files.find((f) => f.path === '.dockerignore')?.content ?? '';
+  const flyToml = plan.files.find((f) => f.path === 'fly.toml')?.content ?? '';
+  assert.match(flyIgnore, /^\.env$/m);
+  assert.match(flyIgnore, /^!\.env\.example$/m);
+  assert.match(flyToml, /path = "\/readyz"/);
+});
+
+test('Phase 48 End-to-End: WCAG contrast audit, generic link/autofocus rules & filtered benchmark snapshots', async () => {
+  const { auditAccessibilityHtml, computeContrastRatio } = await import('./seoA11y.ts');
+  const { captureBenchmarkSnapshot } = await import('./benchmarks.ts');
+
+  assert.equal(computeContrastRatio('#000000', '#ffffff'), 21);
+  const a11y = auditAccessibilityHtml(
+    '<html lang="en"><body><main><h1>Docs</h1><p style="color:#94a3b8;background:#ffffff">Muted</p><a href="/a">read more</a></main></body></html>'
+  );
+  assert.equal(a11y.passed, false);
+  assert.ok(a11y.issues.some((i) => i.code === 'A11Y_LOW_CONTRAST'));
+  assert.ok(a11y.issues.some((i) => i.code === 'A11Y_GENERIC_LINK_TEXT'));
+
+  const snap = await captureBenchmarkSnapshot({ filter: 'router' });
+  assert.equal(snap.filter, 'router');
+  assert.equal(snap.benchmarks.length, 1);
+  assert.equal(snap.benchmarks[0]?.id, 'router-match');
+});
+

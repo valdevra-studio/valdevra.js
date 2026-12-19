@@ -792,6 +792,7 @@ export type {
   TestFixtureOptions,
   TestFixture,
   ExpectAccessibleOptions,
+  ExpectSeoOptions,
   SyncMatchers,
   AsyncMatchers,
   Expectation,
@@ -891,4 +892,12 @@ export type {
   CreateActionClientOptions,
   ActionClient,
 } from '../../../src/valdevra/data.ts';
+
+export type {
+  BenchmarkResult,
+  BenchmarkMemoryStats,
+  BenchmarkSnapshot,
+  BenchmarkRunOptions,
+} from '../../../src/valdevra/benchmarks.ts';
+
 

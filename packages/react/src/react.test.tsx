@@ -244,6 +244,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(cliHtml.includes('aria-invalid="false"'));
   assert.ok(cliHtml.includes('>Analyze<'));
   assert.ok(cliHtml.includes('>Audit<'));
+  assert.ok(cliHtml.includes('Fly.io (fly.toml + Dockerfile + .dockerignore)'));
+  assert.ok(cliHtml.includes('Docker Node.js (Dockerfile + .dockerignore)'));
 
   const benchHtml = renderToStaticMarkup(<BenchmarksView />);
   assert.ok(benchHtml.includes('Live Runtime Benchmarks'));
@@ -251,6 +253,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(benchHtml.includes('Node Server'));
   assert.ok(benchHtml.includes('Export JSON'));
   assert.ok(benchHtml.includes('Run 10-Suite Benchmark'));
+  assert.ok(benchHtml.includes('id="bench-filter-input"'));
+  assert.ok(benchHtml.includes('Filter suites'));
 
   const tenancyHtml = renderToStaticMarkup(<MultiTenancyCloudWorkbench />);
   assert.ok(tenancyHtml.includes('Multi-Tenancy, Cloud Storage (S3 / GCS) &amp; Edge Deployers'));
@@ -624,6 +628,16 @@ test('@valdevra/react Phase 38: useForm, useFormField & useFieldArray SSR and re
   assert.ok(updatedHtml.includes('data-slug-err="true"'));
   assert.ok(updatedHtml.includes('new@valdevra.dev'));
   form.destroy();
+
+  const seoPanelHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench initialTab="seo-a11y" />);
+  assert.ok(seoPanelHtml.includes('id="vwf-seo-og-image"'));
+  assert.ok(seoPanelHtml.includes('id="vwf-contrast-fg"'));
+  assert.ok(seoPanelHtml.includes('id="vwf-contrast-bg"'));
+  assert.ok(seoPanelHtml.includes('AA Normal (4.5:1): PASS'));
+  assert.ok(seoPanelHtml.includes('Load Contrast Issue'));
+  assert.ok(seoPanelHtml.includes('Open Graph Image URL'));
+  assert.ok(seoPanelHtml.includes('Run Server SEO &amp; A11y Audit'));
+  assert.match(seoPanelHtml, /focus-visible:outline-2[^>]*>Run Server SEO &amp; A11y Audit/);
 });
 
 
