@@ -40,7 +40,8 @@ import { createForm } from './form.ts';
 import { compileValdevraSource } from './compiler.ts';
 import { scopeCss } from './styles.ts';
 import { createI18n } from './i18n.ts';
-import { auditAccessibilityHtml, auditSeoMetadata } from './seoA11y.ts';
+import { auditAccessibilityHtml, auditSeoMetadata, computeContrastRatio } from './seoA11y.ts';
+import { expect as valdevraExpect } from './testing.ts';
 import {
   buildSecurityHeaders,
   constantTimeEqual,
@@ -877,10 +878,38 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           },
         });
         const a11yBad = auditAccessibilityHtml('<img src="/logo.png"><button></button>');
-        if (!seoReport.passed || a11yBad.passed || a11yBad.errorCount < 1) {
-          throw new Error('SEO pass or WCAG missing-alt/unlabeled-button failure detection failed');
+        const highContrast = computeContrastRatio('#0f172a', '#ffffff');
+        const lowContrast = computeContrastRatio('#cbd5e1', '#ffffff');
+        if (
+          !seoReport.passed ||
+          a11yBad.passed ||
+          a11yBad.errorCount < 1 ||
+          highContrast === null ||
+          highContrast < 17 ||
+          lowContrast === null ||
+          lowContrast >= 4.5
+        ) {
+          throw new Error('SEO pass, WCAG contrast math, or missing-alt/unlabeled-button check failed');
         }
-        return 'scopeCss, RTL/plural i18n, auditSeoMetadata & auditAccessibilityHtml passed';
+        valdevraExpect(
+          '<html lang="en"><body><main id="main"><h1>Audit</h1><button type="button">Run</button></main></body></html>'
+        ).toBeAccessible();
+        valdevraExpect({
+          meta: {
+            title: 'Valdevra.js Audit Page Title',
+            description:
+              'Comprehensive full-stack TypeScript framework audit verifying SEO metadata constraints and OpenGraph readiness.',
+            canonical: 'https://valdevra.dev/audit',
+            openGraph: {
+              title: 'Valdevra.js Audit',
+              description: 'OpenGraph verification description',
+              type: 'website',
+              url: 'https://valdevra.dev/audit',
+              image: '/og/audit.png',
+            },
+          },
+        }).toHaveValidSeo();
+        return 'scopeCss, RTL/plural i18n, WCAG contrast math & SEO/A11y matchers passed';
       }
     )
   );

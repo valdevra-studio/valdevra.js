@@ -1120,11 +1120,43 @@ const GENERIC_LINK_LABELS = new Set([
   'this link',
 ]);
 
+const INTERACTIVE_ARIA_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'tab',
+  'checkbox',
+  'radio',
+  'switch',
+]);
+
+function getElementInnerHtml(
+  html: string,
+  elements: ReturnType<typeof tokenizeHtmlElements>,
+  startIndex: number
+): string {
+  const el = elements[startIndex];
+  if (!el || el.selfClosing) return '';
+  let depth = 1;
+  for (let j = startIndex + 1; j < elements.length; j++) {
+    if (elements[j].tag === el.tag) {
+      if (elements[j].closing) depth -= 1;
+      else if (!elements[j].selfClosing) depth += 1;
+      if (depth === 0) {
+        return html.slice(el.innerStart, elements[j].tagEnd);
+      }
+    }
+  }
+  return '';
+}
+
 export function auditAccessibilityHtml(html: string): A11yAuditReport {
   const issues: DiagnosticIssue[] = [];
   const elements = tokenizeHtmlElements(html);
 
   const labelForIds = new Set<string>();
+  const labelForEntries: Array<{ id: string; line: number }> = [];
+  const inPageLinks: Array<{ targetId: string; line: number }> = [];
   const allElementIds = new Set<string>();
   const ariaRefChecks: Array<{ refIds: string[]; tag: string; line: number; attr: string }> = [];
   const seenIds = new Map<string, number>();
@@ -1273,7 +1305,9 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     }
 
     if (el.tag === 'label' && typeof el.attrs.for === 'string' && el.attrs.for.trim()) {
-      labelForIds.add(el.attrs.for.trim());
+      const targetForId = el.attrs.for.trim();
+      labelForIds.add(targetForId);
+      labelForEntries.push({ id: targetForId, line: el.line });
     }
 
     if (typeof el.attrs.tabindex === 'string') {
@@ -1507,18 +1541,33 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
-    if (el.tag === 'img') {
-      const hasAlt = Object.prototype.hasOwnProperty.call(el.attrs, 'alt');
-      const decorative = el.attrs['aria-hidden'] === 'true' || el.attrs.role === 'presentation';
+    const isImageInput =
+      el.tag === 'input' &&
+      typeof el.attrs.type === 'string' &&
+      el.attrs.type.trim().toLowerCase() === 'image';
+    if (el.tag === 'img' || isImageInput) {
+      const hasAlt = isImageInput
+        ? (typeof el.attrs.alt === 'string' && el.attrs.alt.trim().length > 0) ||
+          (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
+          (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
+          (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0)
+        : Object.prototype.hasOwnProperty.call(el.attrs, 'alt');
+      const decorative =
+        el.attrs['aria-hidden'] === 'true' ||
+        (!isImageInput && el.attrs.role === 'presentation');
       if (!hasAlt && !decorative) {
         issues.push({
           level: 'error',
           code: 'A11Y_IMG_MISSING_ALT',
           wcag: '1.1.1',
-          tag: 'img',
+          tag: el.tag,
           line: el.line,
-          message: '<img> element is missing an alt attribute.',
-          remediation: 'Add a descriptive alt="..." text or alt="" if strictly decorative.',
+          message: isImageInput
+            ? '<input type="image"> button is missing an alt attribute or accessible label.'
+            : '<img> element is missing an alt attribute.',
+          remediation: isImageInput
+            ? 'Add a descriptive alt="..." (or aria-label="...") to <input type="image">.'
+            : 'Add a descriptive alt="..." text or alt="" if strictly decorative.',
         });
       }
     }
@@ -1613,20 +1662,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
           (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
           (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
-        let headingInner = '';
-        if (!el.selfClosing) {
-          let depth = 1;
-          for (let j = i + 1; j < elements.length; j++) {
-            if (elements[j].tag === el.tag) {
-              if (elements[j].closing) depth -= 1;
-              else if (!elements[j].selfClosing) depth += 1;
-              if (depth === 0) {
-                headingInner = html.slice(el.innerStart, elements[j].tagEnd);
-                break;
-              }
-            }
-          }
-        }
+        const headingInner = getElementInnerHtml(html, elements, i);
         const headingText = stripTags(headingInner);
         const headingImgAlt = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(headingInner);
         if (!hasHeadingAria && !headingText && !headingImgAlt?.[1]) {
@@ -1643,38 +1679,50 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
-    // Check accessible name for <button> and <a href> using depth-balanced closing tag scan
-    if (el.tag === 'button' || (el.tag === 'a' && typeof el.attrs.href === 'string')) {
+    // Track in-page skip/hash links and check accessible name for <button>, <a href>, and interactive ARIA roles
+    const roleLower = typeof el.attrs.role === 'string' ? el.attrs.role.trim().toLowerCase() : '';
+    const isNativeActionControl = el.tag === 'button' || (el.tag === 'a' && typeof el.attrs.href === 'string');
+    if (el.tag === 'a' && typeof el.attrs.href === 'string') {
+      const trimmedHref = el.attrs.href.trim();
+      if (trimmedHref.startsWith('#') && trimmedHref.length > 1) {
+        inPageLinks.push({ targetId: trimmedHref.slice(1), line: el.line });
+      }
+    }
+    const isCustomInteractiveRole =
+      !isNativeActionControl &&
+      el.tag !== 'input' &&
+      el.tag !== 'select' &&
+      el.tag !== 'textarea' &&
+      INTERACTIVE_ARIA_ROLES.has(roleLower) &&
+      el.attrs['aria-hidden'] !== 'true' &&
+      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden');
+
+    if (isNativeActionControl || isCustomInteractiveRole) {
       const hasAriaName =
         (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
         (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
         (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
 
-      let innerHtml = '';
-      if (!el.selfClosing) {
-        let depth = 1;
-        for (let j = i + 1; j < elements.length; j++) {
-          if (elements[j].tag === el.tag) {
-            if (elements[j].closing) depth -= 1;
-            else if (!elements[j].selfClosing) depth += 1;
-            if (depth === 0) {
-              innerHtml = html.slice(el.innerStart, elements[j].tagEnd);
-              break;
-            }
-          }
-        }
-      }
+      const innerHtml = getElementInnerHtml(html, elements, i);
       const textContent = stripTags(innerHtml);
       const imgAltMatch = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(innerHtml);
       if (!hasAriaName && !textContent && !imgAltMatch?.[1]) {
         issues.push({
           level: 'error',
-          code: el.tag === 'button' ? 'A11Y_BUTTON_NAME' : 'A11Y_LINK_NAME',
+          code: isCustomInteractiveRole
+            ? 'A11Y_ROLE_INTERACTIVE_NAME'
+            : el.tag === 'button'
+            ? 'A11Y_BUTTON_NAME'
+            : 'A11Y_LINK_NAME',
           wcag: '4.1.2',
           tag: el.tag,
           line: el.line,
-          message: `<${el.tag}> control has no accessible text label.`,
-          remediation: `Provide visible text inside <${el.tag}> or add aria-label="...".`,
+          message: isCustomInteractiveRole
+            ? `<${el.tag} role="${roleLower}"> control has no accessible name.`
+            : `<${el.tag}> control has no accessible text label.`,
+          remediation: isCustomInteractiveRole
+            ? `Provide visible text inside <${el.tag} role="${roleLower}"> or add aria-label="..." / aria-labelledby="...".`
+            : `Provide visible text inside <${el.tag}> or add aria-label="...".`,
         });
       } else if (
         el.tag === 'a' &&
@@ -1711,6 +1759,34 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     }
   }
 
+  for (const link of inPageLinks) {
+    if (!allElementIds.has(link.targetId)) {
+      issues.push({
+        level: 'warning',
+        code: 'A11Y_BROKEN_SKIP_LINK',
+        wcag: '2.4.1',
+        tag: 'a',
+        line: link.line,
+        message: `In-page anchor href="#${link.targetId}" targets a missing element id.`,
+        remediation: `Ensure a target element with id="${link.targetId}" (e.g., <main id="${link.targetId}">) exists.`,
+      });
+    }
+  }
+
+  for (const lbl of labelForEntries) {
+    if (!allElementIds.has(lbl.id)) {
+      issues.push({
+        level: 'warning',
+        code: 'A11Y_ORPHAN_LABEL_FOR',
+        wcag: '1.3.1',
+        tag: 'label',
+        line: lbl.line,
+        message: `<label for="${lbl.id}"> does not match any element id in the document.`,
+        remediation: `Ensure the associated form control carries id="${lbl.id}".`,
+      });
+    }
+  }
+
   // Second pass for form controls (so <label for="..."> collected anywhere in document matches)
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
@@ -1719,7 +1795,11 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const inputType = typeof el.attrs.type === 'string' ? el.attrs.type.toLowerCase() : 'text';
       if (
         el.tag === 'input' &&
-        (inputType === 'hidden' || inputType === 'submit' || inputType === 'button' || inputType === 'reset')
+        (inputType === 'hidden' ||
+          inputType === 'submit' ||
+          inputType === 'button' ||
+          inputType === 'reset' ||
+          inputType === 'image')
       ) {
         continue;
       }
@@ -1795,6 +1875,17 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         remediation: 'Set dir="rtl" from i18n.getDocumentAttributes() on the root <html> element.',
       });
     }
+  }
+
+  if (hasHtmlRoot && !headingLevels.some((h) => h.level === 1)) {
+    issues.push({
+      level: 'warning',
+      code: 'A11Y_MISSING_H1',
+      wcag: '2.4.6',
+      tag: 'h1',
+      message: 'Document contains no top-level <h1> heading.',
+      remediation: 'Include one primary <h1> heading describing the rendered page.',
+    });
   }
 
   if (hasHtmlRoot && !hasMainLandmark) {

@@ -49,6 +49,7 @@ import App, { SectionLoader } from '../../../src/App.tsx';
 import { RuntimeInspectorPanel } from '../../../src/components/RuntimeInspectorPanel.tsx';
 import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorPanel.tsx';
 import { OverviewView } from '../../../src/components/OverviewView.tsx';
+import { CommandPalette } from '../../../src/components/CommandPalette.tsx';
 import { CliView } from '../../../src/components/CliView.tsx';
 import { BenchmarksView } from '../../../src/components/BenchmarksView.tsx';
 import { executeValdevraSnippet, STUDIO_PRESETS } from '../../../src/valdevra/sandbox.ts';
@@ -173,6 +174,12 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.match(studioHtml, /aria-label="Runtime execution inspector"/);
   assert.match(studioHtml, /id="studio-code-editor"[^>]*focus-visible:ring-2/);
   assert.match(studioHtml, /id="inspector-tab-output"[^>]*focus-visible:outline-2/);
+  assert.ok(studioHtml.includes('Copy editor TypeScript source'));
+  assert.ok(studioHtml.includes('lines'));
+
+  const modulesFilterHtml = renderToStaticMarkup(<ModulesView initialModule="signals" />);
+  assert.ok(modulesFilterHtml.includes('id="modules-sidebar-filter"'));
+  assert.ok(modulesFilterHtml.includes('Module 01 of 27'));
 
   const stylesI18nSeoTabHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench />);
   assert.match(
@@ -209,10 +216,16 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.match(aiPanelHtml, /focus-visible:outline-2[^>]*>[\s\S]*Run Agent Turn/);
 
   const overviewHtml = renderToStaticMarkup(
-    <OverviewView onNavigate={() => {}} onOpenModule={() => {}} />
+    <OverviewView onNavigate={() => {}} onOpenModule={() => {}} onOpenCommandPalette={() => {}} />
   );
   assert.ok(overviewHtml.includes('11 Packages'));
   assert.ok(overviewHtml.includes('npx @valdevra/cli create my-pro-app --target node'));
+  assert.ok(overviewHtml.includes('Full Subsystem Index'));
+  assert.ok(overviewHtml.includes('Filter subsystems by layer'));
+  assert.ok(overviewHtml.includes('Unified Request-to-Edge Execution Pipeline'));
+  assert.ok(overviewHtml.includes('Open command palette'));
+  assert.ok(overviewHtml.includes('Framework code examples'));
+  assert.ok(overviewHtml.includes('src/routes/orders.ts'));
   assert.ok(overviewHtml.includes('AI Agents, Workflows &amp; HITL Gates'));
   assert.ok(overviewHtml.includes('Multi-Tenancy &amp; S3/GCS Cloud Artifacts'));
   assert.ok(overviewHtml.includes('Edge &amp; Cloud Platform CLI Deployers'));
@@ -226,6 +239,41 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.match(overviewHtml, /focus-visible:outline-2[^>]*>Browse all APIs<\/button>/);
   assert.match(overviewHtml, /focus-visible:outline-2[^>]*>Run Live Benchmarks<\/button>/);
   assert.match(overviewHtml, /focus-visible:outline-2[^>]*>Try in Studio<\/button>/);
+
+  const paletteClosedHtml = renderToStaticMarkup(
+    <CommandPalette isOpen={false} actions={[]} onClose={() => {}} />
+  );
+  assert.equal(paletteClosedHtml, '');
+
+  const paletteOpenHtml = renderToStaticMarkup(
+    <CommandPalette
+      isOpen={true}
+      onClose={() => {}}
+      actions={[
+        {
+          id: 'nav-studio',
+          group: 'Workspaces',
+          label: 'Pro Studio',
+          description: 'Live in-browser TypeScript editor',
+          shortcut: '2',
+          onSelect: () => {},
+        },
+        {
+          id: 'mod-signals',
+          group: 'Modules',
+          label: '01. Signals',
+          description: 'Fine-grained reactivity & batching',
+          onSelect: () => {},
+        },
+      ]}
+    />
+  );
+  assert.ok(paletteOpenHtml.includes('role="dialog"'));
+  assert.ok(paletteOpenHtml.includes('aria-modal="true"'));
+  assert.ok(paletteOpenHtml.includes('id="vwf-command-palette-input"'));
+  assert.ok(paletteOpenHtml.includes('role="listbox"'));
+  assert.ok(paletteOpenHtml.includes('Pro Studio'));
+  assert.ok(paletteOpenHtml.includes('01. Signals'));
 
   const cliHtml = renderToStaticMarkup(<CliView />);
   assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
@@ -251,6 +299,7 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(benchHtml.includes('Live Runtime Benchmarks'));
   assert.ok(benchHtml.includes('Browser Thread'));
   assert.ok(benchHtml.includes('Node Server'));
+  assert.ok(benchHtml.includes('Sort benchmark results'));
   assert.ok(benchHtml.includes('Export JSON'));
   assert.ok(benchHtml.includes('Run 10-Suite Benchmark'));
   assert.ok(benchHtml.includes('id="bench-filter-input"'));
@@ -336,7 +385,25 @@ test('App shell provides a skip link to focusable main content and all Studio vi
   const viewsToAudit: Array<[string, string]> = [
     ['App', appHtml],
     ['SectionLoader', loaderHtml],
-    ['OverviewView', renderToStaticMarkup(<OverviewView onNavigate={() => {}} onOpenModule={() => {}} />)],
+    [
+      'CommandPalette',
+      renderToStaticMarkup(
+        <CommandPalette
+          isOpen={true}
+          onClose={() => {}}
+          actions={[
+            {
+              id: 'nav-overview',
+              group: 'Workspaces',
+              label: 'Overview',
+              description: 'Architectural overview',
+              onSelect: () => {},
+            },
+          ]}
+        />
+      ),
+    ],
+    ['OverviewView', renderToStaticMarkup(<OverviewView onNavigate={() => {}} onOpenModule={() => {}} onOpenCommandPalette={() => {}} />)],
     ['StudioView', renderToStaticMarkup(<StudioView isDark={false} onToggleTheme={() => {}} />)],
     ['ModulesView', renderToStaticMarkup(<ModulesView initialModule="signals" />)],
     ['BenchmarksView', renderToStaticMarkup(<BenchmarksView />)],
@@ -375,6 +442,7 @@ test('App shell provides a skip link to focusable main content and all Studio vi
   assert.match(appRendered, /aria-controls="mobile-nav-drawer"/);
   assert.match(appRendered, /aria-label="Open navigation menu"/);
   assert.match(appRendered, /aria-current="page"/);
+  assert.match(appRendered, /Command Palette/);
 
   const benchHtml = viewsToAudit.find(([n]) => n === 'BenchmarksView')![1];
   assert.match(benchHtml, /role="status" aria-live="polite"/);

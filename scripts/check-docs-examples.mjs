@@ -42,37 +42,79 @@ export function extractTypedExamples(markdown) {
   return examples;
 }
 
+function sweepStaleDocsScratch(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir)) {
+    if (
+      entry.startsWith('.docs-example-') ||
+      entry.startsWith('.docs-exec-') ||
+      entry.startsWith('.docs-tmp-')
+    ) {
+      fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+    }
+  }
+}
+
+function registerScratchCleanup(targetPath) {
+  const cleanup = () => {
+    try {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup on signal termination
+    }
+  };
+  const onSigInt = () => {
+    cleanup();
+    process.exit(130);
+  };
+  const onSigTerm = () => {
+    cleanup();
+    process.exit(143);
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+  return () => {
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    cleanup();
+  };
+}
+
 export function checkTypedExamples(root) {
   const absoluteRoot = path.resolve(root);
   const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
-  const examples = [];
+  sweepStaleDocsScratch(scriptsDirectory);
+
+  const extracted = [];
   for (const markdownFile of listMarkdownFiles(absoluteRoot)) {
     const source = fs.readFileSync(markdownFile, 'utf8');
     extractTypedExamples(source).forEach((example, index) => {
       const extension = example.language === 'tsx' ? '.tsx' : '.ts';
-      examples.push({
+      extracted.push({
         file: markdownFile,
-        path: path.join(
-          scriptsDirectory,
-          `.docs-example-${process.pid}-${examples.length}-${index}${extension}`
-        ),
+        filename: `example-${extracted.length}-${index}${extension}`,
         source: example.source,
       });
     });
   }
 
-  if (examples.length === 0) return { examplesChecked: 0, diagnostics: '' };
+  if (extracted.length === 0) return { examplesChecked: 0, diagnostics: '' };
 
-  const configPath = path.join(scriptsDirectory, `.docs-example-tsconfig-${process.pid}.json`);
+  const workDir = fs.mkdtempSync(path.join(scriptsDirectory, '.docs-tmp-'));
+  const cleanupScratch = registerScratchCleanup(workDir);
+  const configPath = path.join(workDir, 'tsconfig.json');
+  const examples = extracted.map((item) => ({
+    ...item,
+    path: path.join(workDir, item.filename),
+  }));
+
   try {
     for (const example of examples) fs.writeFileSync(example.path, example.source);
     fs.writeFileSync(
       configPath,
       JSON.stringify({
-        extends: '../tsconfig.json',
-        files: examples.map((example) =>
-          `./${path.relative(scriptsDirectory, example.path).split(path.sep).join('/')}`
-        ),
+        extends: '../../tsconfig.json',
+        files: examples.map((example) => `./${example.filename}`),
       })
     );
     const compilerPath = path.join(absoluteRoot, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -98,8 +140,7 @@ export function checkTypedExamples(root) {
       diagnostics,
     };
   } finally {
-    for (const example of examples) fs.rmSync(example.path, { force: true });
-    fs.rmSync(configPath, { force: true });
+    cleanupScratch();
   }
 }
 
@@ -119,11 +160,13 @@ export function executeTypedExample(root, example) {
   const runDir = fs.existsSync(path.join(absoluteRoot, 'scripts'))
     ? path.join(absoluteRoot, 'scripts')
     : absoluteRoot;
+  sweepStaleDocsScratch(runDir);
   const extension = example.language === 'tsx' ? '.tsx' : '.mts';
   const tempPath = path.join(
     runDir,
     `.docs-exec-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}${extension}`
   );
+  const cleanupScratch = registerScratchCleanup(tempPath);
   const tsxCli = resolveTsxCli(absoluteRoot);
 
   try {
@@ -140,7 +183,7 @@ export function executeTypedExample(root, example) {
       signal: result.signal ?? null,
     };
   } finally {
-    fs.rmSync(tempPath, { force: true });
+    cleanupScratch();
   }
 }
 

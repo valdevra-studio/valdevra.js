@@ -2829,26 +2829,26 @@ export function LayoutsSsgWorkbench() {
           )}
 
           {isrPayload && (
-            <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-              <div className="p-4">
+            <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-800">
+              <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
                 <p className="text-xs text-slate-500">X-Valdevra-Cache</p>
                 <p className="mt-1 font-mono text-lg font-bold text-slate-950 dark:text-slate-50">
                   {isrPayload.cacheStatus}
                 </p>
               </div>
-              <div className="p-4">
+              <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
                 <p className="text-xs text-slate-500">Generation Count</p>
                 <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                   #{isrPayload.generationCount}
                 </p>
               </div>
-              <div className="p-4">
+              <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
                 <p className="text-xs text-slate-500">Cache Hits / Misses</p>
                 <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                   {isrPayload.stats.hits} / {isrPayload.stats.misses}
                 </p>
               </div>
-              <div className="p-4">
+              <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
                 <p className="text-xs text-slate-500">Revalidations</p>
                 <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                   {isrPayload.stats.onDemandInvalidations}
@@ -3226,8 +3226,8 @@ export function FormsCompilerWorkbench() {
 
       {activeTab === 'forms' ? (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-            <div className="p-4">
+          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-800">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Validation Status</p>
               <p
                 className={`mt-1 font-mono text-base font-bold ${
@@ -3239,19 +3239,19 @@ export function FormsCompilerWorkbench() {
                 {formSnap.isValidating ? 'VALIDATING' : formSnap.isValid ? 'VALID' : 'INVALID'}
               </p>
             </div>
-            <div className="p-4">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Dirty State</p>
               <p className="mt-1 font-mono text-base font-bold text-slate-950 dark:text-slate-50">
                 {formSnap.isDirty ? 'MODIFIED' : 'PRISTINE'}
               </p>
             </div>
-            <div className="p-4">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Collaborators</p>
               <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-950 dark:text-slate-50">
                 {teamArray.length} members
               </p>
             </div>
-            <div className="p-4">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Submit Count</p>
               <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-950 dark:text-slate-50">
                 #{formSnap.submitCount}
@@ -3437,13 +3437,13 @@ export function FormsCompilerWorkbench() {
                           aria-label={`Collaborator ${item.index + 1} email`}
                           value={item.value.email}
                           onChange={(e) => form.setValue(emailPath, e.target.value)}
-                          className="min-w-[180px] flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          className="min-h-[40px] min-w-0 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-base text-slate-900 sm:min-h-0 sm:min-w-[180px] sm:w-auto sm:flex-1 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         />
                         <select
                           aria-label={`Collaborator ${item.index + 1} role`}
                           value={item.value.role}
                           onChange={(e) => form.setValue(`${item.path}.role`, e.target.value)}
-                          className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          className="min-h-[40px] rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-base text-slate-900 sm:min-h-0 sm:px-2 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         >
                           <option value="owner">owner</option>
                           <option value="developer">developer</option>
@@ -3452,7 +3452,7 @@ export function FormsCompilerWorkbench() {
                         <button
                           type="button"
                           onClick={() => teamArray.remove(item.index)}
-                          className="whitespace-nowrap shrink-0 rounded-md border border-slate-300 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-slate-700 dark:text-red-400"
+                          className="min-h-[40px] whitespace-nowrap shrink-0 rounded-md border border-slate-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 sm:min-h-0 sm:px-2 dark:border-slate-700 dark:text-red-400"
                         >
                           Remove
                         </button>
@@ -3697,32 +3697,32 @@ export function FormsCompilerWorkbench() {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white sm:grid-cols-5 sm:divide-y-0 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-            <div className="p-4">
+          <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 sm:grid-cols-3 lg:grid-cols-5 dark:border-slate-800 dark:bg-slate-800">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Templates / Hoists</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                 {sourceCompileResult.transforms.templatesCompiled} / {sourceCompileResult.transforms.hoistedNodes}
               </p>
             </div>
-            <div className="p-4">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Define Folds</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                 {sourceCompileResult.transforms.definedReplacements + sourceCompileResult.transforms.foldedConstants}
               </p>
             </div>
-            <div className="p-4">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Shared Chunks</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                 {projectCompileResult.manifest.dceReport.sharedChunksCount}
               </p>
             </div>
-            <div className="p-4">
+            <div className="bg-white p-3.5 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Tree-Shaken Exports</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-slate-50">
                 {projectCompileResult.manifest.dceReport.treeShakenExports}
               </p>
             </div>
-            <div className="p-4">
+            <div className="col-span-2 bg-white p-3.5 sm:col-span-1 sm:p-4 dark:bg-slate-900">
               <p className="text-xs text-slate-500">Project DCE Savings</p>
               <p className="mt-1 font-mono text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
                 {projectCompileResult.manifest.dceReport.savingsPct}%
@@ -4849,7 +4849,7 @@ export function StylesI18nSeoWorkbench({
                       computeLocalI18n(activeLocale, pluralCount, next, currencyCode, acceptHeader)
                     );
                   }}
-                  className="w-28 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  className="min-h-[40px] w-28 rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-base tabular-nums text-slate-900 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
 
@@ -4870,7 +4870,7 @@ export function StylesI18nSeoWorkbench({
                       computeLocalI18n(activeLocale, pluralCount, currencyAmount, next, acceptHeader)
                     );
                   }}
-                  className="px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  className="min-h-[40px] rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-base text-slate-900 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 >
                   <option value="USD">USD</option>
                   <option value="EUR">EUR</option>
@@ -4888,7 +4888,7 @@ export function StylesI18nSeoWorkbench({
                 type="button"
                 disabled={i18nBusy}
                 onClick={() => void applyLocaleAndEvaluate(activeLocale, true)}
-                className="whitespace-nowrap shrink-0 px-3.5 py-1.5 text-xs font-semibold rounded bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white disabled:opacity-60"
+                className="min-h-[40px] whitespace-nowrap shrink-0 rounded bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 sm:min-h-0 dark:bg-blue-600 dark:hover:bg-blue-500"
               >
                 {i18nBusy ? 'Negotiating...' : 'Evaluate on Node Server'}
               </button>
@@ -6335,18 +6335,18 @@ export function SecurityCacheWorkbench() {
               {cacheLog}
             </div>
 
-            <div className="grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+            <div className="grid grid-cols-1 gap-2 font-mono text-xs tabular-nums sm:grid-cols-3">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Hits / Misses</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
                   {cacheStats.hits} / {cacheStats.misses}
                 </div>
               </div>
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">LRU Evictions</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">{cacheStats.evictions}</div>
               </div>
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Tag Invalidations</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">{cacheStats.tagInvalidations}</div>
               </div>
@@ -6387,18 +6387,18 @@ export function SecurityCacheWorkbench() {
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 font-mono text-xs">
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+            <div className="grid grid-cols-1 gap-2 font-mono text-xs sm:grid-cols-3">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Service</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">{reactiveSnapshot.service}</div>
               </div>
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Replicas</div>
                 <div className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                   {reactiveSnapshot.replicas}
                 </div>
               </div>
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Canary</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
                   {reactiveSnapshot.canary ? 'ON' : 'OFF'}
@@ -6480,18 +6480,18 @@ export function SecurityCacheWorkbench() {
                 Refetch
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2 font-mono text-xs tabular-nums">
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+            <div className="grid grid-cols-1 gap-2 font-mono text-xs tabular-nums sm:grid-cols-3">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Status</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">{resourceView.status}</div>
               </div>
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Loading</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
                   {resourceView.loading ? 'true' : 'false'}
                 </div>
               </div>
-              <div className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <div className="min-w-0 rounded border border-slate-200 p-2.5 dark:border-slate-800">
                 <div className="text-slate-500">Aborted Stale</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">{resourceView.abortCount}</div>
               </div>

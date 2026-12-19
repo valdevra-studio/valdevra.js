@@ -238,7 +238,7 @@ export function CliView() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
           <span
             role="status"
             aria-live="polite"
@@ -255,7 +255,7 @@ export function CliView() {
           <button
             type="button"
             onClick={handleDownloadZip}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-[40px] sm:w-auto dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             <span>Download Starter (.zip)</span>
@@ -266,12 +266,12 @@ export function CliView() {
       {/* CLI Command Reference Bar */}
       <section
         aria-label="CLI command reference"
-        className="mt-6 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+        className="mt-5 flex flex-col gap-3 rounded-xl border border-slate-200/90 bg-white p-3.5 sm:mt-6 sm:p-4 dark:border-slate-800/90 dark:bg-[#101520]"
       >
         <div
           role="group"
           aria-label="CLI workflow presets"
-          className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
+          className="vwf-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 sm:flex-wrap dark:bg-slate-800"
         >
           {CLI_COMMAND_RECIPES.map((recipe) => (
             <button
@@ -279,7 +279,7 @@ export function CliView() {
               type="button"
               aria-pressed={activeCliRecipe.id === recipe.id}
               onClick={() => setActiveCliRecipeId(recipe.id)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+              className={`min-h-[40px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:focus-visible:outline-blue-400 ${
                 activeCliRecipe.id === recipe.id
                   ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -290,7 +290,7 @@ export function CliView() {
           ))}
         </div>
 
-        <div className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950">
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 sm:gap-3 dark:border-slate-800 dark:bg-slate-950">
           <div className="flex min-w-0 items-center gap-2.5">
             <Terminal className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
             <code className="truncate font-mono text-xs text-slate-800 dark:text-slate-200">
@@ -301,7 +301,7 @@ export function CliView() {
             type="button"
             onClick={() => void handleCopyCliRecipe()}
             aria-label={`Copy CLI command ${activeCliRecipe.cmd}`}
-            className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
           >
             {copiedCliCmd ? (
               <>
@@ -318,11 +318,11 @@ export function CliView() {
         </div>
       </section>
 
-      <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
+      <div className="mt-6 grid grid-cols-1 items-start gap-6 sm:gap-8 lg:grid-cols-12">
         {/* Left Config Form */}
         <section
           aria-label="Project configuration"
-          className="space-y-6 rounded-xl border border-slate-200 bg-white p-6 lg:col-span-4 dark:border-slate-800 dark:bg-slate-900"
+          className="space-y-5 rounded-xl border border-slate-200/90 bg-white p-4 sm:space-y-6 sm:p-6 lg:col-span-4 dark:border-slate-800/90 dark:bg-[#101520]"
         >
           <div>
             <label htmlFor="cli-app-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -336,7 +336,7 @@ export function CliView() {
               aria-describedby={nameError ? 'cli-app-name-error' : undefined}
               onChange={(e) => handleAppNameChange(e.target.value)}
               placeholder="my-valdevra-app"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus-visible:outline-blue-400"
+              className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus-visible:outline-blue-400"
             />
             {nameError && (
               <p id="cli-app-name-error" role="alert" className="mt-1.5 text-xs text-red-600 dark:text-red-400">
@@ -345,7 +345,7 @@ export function CliView() {
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="cli-target" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target
@@ -354,7 +354,7 @@ export function CliView() {
                 id="cli-target"
                 value={target}
                 onChange={(e) => setTarget(e.target.value as RuntimeTarget)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
               >
                 <option value="edge">Edge Worker</option>
                 <option value="node">Node.js</option>
@@ -370,7 +370,7 @@ export function CliView() {
                 id="cli-routing"
                 value={routing}
                 onChange={(e) => setRouting(e.target.value as RoutingMode)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
               >
                 <option value="file-based">File-based</option>
                 <option value="declarative">Declarative</option>
@@ -389,13 +389,13 @@ export function CliView() {
               max={65535}
               value={port}
               onChange={(e) => setPort(Number(e.target.value) || 3000)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+              className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
             />
           </div>
 
           <div>
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Pro Plugins</p>
-            <div className="mt-2.5 space-y-2">
+            <div className="mt-2.5 divide-y divide-slate-200/80 overflow-hidden rounded-lg border border-slate-200/90 dark:divide-slate-800/80 dark:border-slate-800/90">
               {(
                 [
                   ['auth', 'Bearer Auth & Route Guards'],
@@ -410,7 +410,7 @@ export function CliView() {
               ).map(([key, label]) => (
                 <label
                   key={key}
-                  className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800/50"
+                  className="flex min-h-[44px] cursor-pointer items-center justify-between px-3 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 sm:min-h-0 sm:py-2 dark:text-slate-200 dark:hover:bg-slate-800/40"
                 >
                   <span>{label}</span>
                   <input
@@ -425,7 +425,7 @@ export function CliView() {
           </div>
 
           <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <label className="flex min-h-[40px] cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 sm:min-h-0 dark:text-slate-300">
               <span>Include Resource CRUD Scaffold</span>
               <input
                 type="checkbox"
@@ -444,14 +444,14 @@ export function CliView() {
                   type="text"
                   value={scaffoldResource}
                   onChange={(e) => setScaffoldResource(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                 />
               </div>
             )}
           </div>
 
-          <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
-            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+          <div className="space-y-1 border-t border-slate-200 pt-4 sm:space-y-3 dark:border-slate-800">
+            <label className="flex min-h-[40px] cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 sm:min-h-0 dark:text-slate-300">
               <span>Include DI Module Scaffold</span>
               <input
                 type="checkbox"
@@ -460,7 +460,7 @@ export function CliView() {
                 className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
               />
             </label>
-            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <label className="flex min-h-[40px] cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 sm:min-h-0 dark:text-slate-300">
               <span>Include Native View &amp; Form Scaffold</span>
               <input
                 type="checkbox"
@@ -469,7 +469,7 @@ export function CliView() {
                 className="h-4 w-4 accent-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400"
               />
             </label>
-            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <label className="flex min-h-[40px] cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 sm:min-h-0 dark:text-slate-300">
               <span>Include i18n Locale Catalog (en / es)</span>
               <input
                 type="checkbox"
@@ -481,7 +481,7 @@ export function CliView() {
           </div>
 
           <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-            <label className="flex cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <label className="flex min-h-[40px] cursor-pointer items-center justify-between text-xs font-semibold text-slate-700 sm:min-h-0 dark:text-slate-300">
               <span>Include AI Agent &amp; Eval Scaffold</span>
               <input
                 type="checkbox"
@@ -500,7 +500,7 @@ export function CliView() {
                   type="text"
                   value={aiAgentName}
                   onChange={(e) => setAiAgentName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                 />
               </div>
             )}
@@ -514,7 +514,7 @@ export function CliView() {
               id="cli-deploy-platform"
               value={deployPlatform}
               onChange={(e) => setDeployPlatform(e.target.value as DeployPlatform | 'none')}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+              className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
             >
               <option value="cloudflare-workers">Cloudflare Workers (wrangler.toml)</option>
               <option value="vercel-edge">Vercel Edge (vercel.json)</option>
@@ -532,7 +532,7 @@ export function CliView() {
                   id="cli-health-path"
                   value={deployHealthPath}
                   onChange={(e) => setDeployHealthPath(e.target.value as '/api/health' | '/readyz')}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
+                  className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                 >
                   <option value="/api/health">/api/health (JSON probe)</option>
                   <option value="/readyz">/readyz (503 drain readiness)</option>
@@ -545,13 +545,13 @@ export function CliView() {
         {/* Right File Tree & Preview */}
         <section
           aria-label="Generated project files"
-          className="grid grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white md:grid-cols-12 lg:col-span-8 dark:border-slate-800 dark:bg-slate-900"
+          className="grid grid-cols-1 overflow-hidden rounded-xl border border-slate-200/90 bg-white md:h-[700px] md:grid-cols-12 lg:sticky lg:top-20 lg:col-span-8 dark:border-slate-800/90 dark:bg-[#101520]"
         >
-          <div className="border-b border-slate-200 p-4 md:col-span-5 md:border-r md:border-b-0 dark:border-slate-800">
+          <div className="vwf-scrollbar max-h-60 overflow-y-auto border-b border-slate-200/90 p-3.5 sm:p-4 md:col-span-5 md:h-full md:max-h-none md:border-r md:border-b-0 dark:border-slate-800/90">
             <p className="text-xs font-semibold text-slate-500 tabular-nums dark:text-slate-400">
               Generated Files ({files.length})
             </p>
-            <ul className="mt-3 space-y-1">
+            <ul className="mt-2.5 space-y-0.5 sm:mt-3">
               {files.map((file) => {
                 const isSelected = file.path === activeFile.path;
                 return (
@@ -560,13 +560,13 @@ export function CliView() {
                       type="button"
                       aria-current={isSelected ? 'true' : undefined}
                       onClick={() => setSelectedFilePath(file.path)}
-                      className={`flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left font-mono text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                      className={`flex min-h-[40px] w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:focus-visible:outline-blue-400 ${
                         isSelected
-                          ? 'bg-blue-50 font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                          ? 'bg-slate-100 font-semibold text-blue-700 dark:bg-slate-800/90 dark:text-blue-300'
+                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800/50 dark:hover:text-slate-100'
                       }`}
                     >
-                      <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
                       <span className="truncate">{file.path}</span>
                     </button>
                   </li>
@@ -575,14 +575,19 @@ export function CliView() {
             </ul>
           </div>
 
-          <div className="flex flex-col bg-slate-950 text-slate-100 md:col-span-7">
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-              <span className="font-mono text-xs text-slate-200">{activeFile.path}</span>
+          <div className="flex h-[340px] min-h-0 flex-col bg-[#0b0f17] text-slate-100 md:col-span-7 md:h-full">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800/90 px-4 py-2 sm:py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="truncate font-mono text-xs font-medium text-slate-100">{activeFile.path}</span>
+                <span className="hidden font-mono text-[11px] text-slate-400 tabular-nums sm:inline">
+                  {activeFile.content.split('\n').length} lines
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => void handleCopyActiveFile()}
                 aria-label={`Copy ${activeFile.path}`}
-                className="inline-flex items-center gap-1.5 rounded border border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 sm:min-h-0"
               >
                 {copiedFile ? (
                   <>
@@ -597,9 +602,19 @@ export function CliView() {
                 )}
               </button>
             </div>
-            <pre className="flex-1 overflow-auto p-4 font-mono text-xs leading-relaxed text-slate-200">
-              <code>{activeFile.content}</code>
-            </pre>
+            <div className="vwf-scrollbar flex min-h-0 flex-1 overflow-auto bg-[#0b0f17]">
+              <div
+                aria-hidden="true"
+                className="hidden select-none border-r border-slate-800/70 bg-[#090c12] px-3 py-4 text-right font-mono text-xs leading-relaxed text-slate-600 tabular-nums sm:block"
+              >
+                {activeFile.content.split('\n').map((_, idx) => (
+                  <div key={idx}>{idx + 1}</div>
+                ))}
+              </div>
+              <pre className="min-w-0 flex-1 p-4 font-mono text-xs leading-relaxed text-slate-200">
+                <code>{activeFile.content}</code>
+              </pre>
+            </div>
           </div>
         </section>
       </div>

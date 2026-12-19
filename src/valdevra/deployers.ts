@@ -184,7 +184,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
-RUN npm run build
+RUN npm run build && npm prune --omit=dev
 
 FROM node:22.18-alpine AS runner
 WORKDIR /app
@@ -296,7 +296,7 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
       status: 'pass',
       detail: isEdgePlatform
         ? 'Edge worker manifest isolates runtime bundle from local environment dotfiles'
-        : 'Generated .dockerignore excludes .env*, node_modules, dist, and .valdevra scratch directories',
+        : 'Dockerfile runs npm prune --omit=dev and .dockerignore excludes .env*, node_modules, dist, and .valdevra scratch directories',
     },
   ];
 

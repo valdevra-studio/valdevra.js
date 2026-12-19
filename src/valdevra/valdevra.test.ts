@@ -3565,3 +3565,48 @@ test('Audit Round 4 Regression: ToolExecutor, HITL bounds, Repository safety, Mi
   assert.equal(sbRes.ok, true);
   assert.match(sbRes.logs[0] ?? '', /\[Circular\]/);
 });
+
+test('Phase 49 end-to-end: starter drain-aware readiness, Dockerfile pruning, WCAG checks & audit suite matchers', async () => {
+  const { createDeploymentPlan } = await import('./deployers.ts');
+  const { auditAccessibilityHtml } = await import('./seoA11y.ts');
+
+  const cfg = defineConfig({
+    appName: 'p49-svc',
+    target: 'node',
+    port: 4410,
+    plugins: { realtime: false },
+  });
+  const files = generateProjectFiles(cfg);
+  const serverFile = files.find((f) => f.path === 'server.ts');
+  const coreBundle = files.find((f) => f.path === 'src/lib/valdevra-core.ts');
+  assert.ok(serverFile?.content.includes("'/livez'"));
+  assert.ok(serverFile?.content.includes("'/readyz'"));
+  assert.ok(serverFile?.content.includes('isShuttingDown()'));
+  assert.ok(coreBundle?.content.includes('isShuttingDown: () => closing'));
+
+  const plan = createDeploymentPlan({
+    platform: 'docker-node',
+    config: cfg,
+    healthPath: '/readyz',
+  });
+  const dockerfile = plan.files.find((f) => f.path === 'Dockerfile');
+  assert.ok(dockerfile?.content.includes('npm run build && npm prune --omit=dev'));
+  assert.ok(
+    plan.compatibilityChecks.some(
+      (c) => c.check === 'Container Secret & Layer Hygiene' && c.detail.includes('npm prune --omit=dev')
+    )
+  );
+
+  const a11yReport = auditAccessibilityHtml(
+    '<html lang="en"><body><a href="#missing">Skip</a><main><div role="tab"></div><input type="image" src="/x.png"></main></body></html>'
+  );
+  assert.equal(a11yReport.passed, false);
+  assert.ok(a11yReport.issues.some((i) => i.code === 'A11Y_BROKEN_SKIP_LINK'));
+  assert.ok(a11yReport.issues.some((i) => i.code === 'A11Y_MISSING_H1'));
+  assert.ok(a11yReport.issues.some((i) => i.code === 'A11Y_ROLE_INTERACTIVE_NAME'));
+  assert.ok(a11yReport.issues.some((i) => i.code === 'A11Y_IMG_MISSING_ALT' && i.tag === 'input'));
+
+  const audit = await runUniversalCoreAudit('node');
+  const seoA11yCheck = audit.checks.find((c) => c.id === 'styles-i18n-seo-a11y');
+  assert.equal(seoA11yCheck?.status, 'passed');
+});

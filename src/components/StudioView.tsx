@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { Moon, Play, RotateCcw, Sun } from 'lucide-react';
+import { Check, Copy, Moon, Play, RotateCcw, Sun } from 'lucide-react';
 import {
   executeValdevraSnippet,
   STUDIO_PRESETS,
@@ -24,6 +24,8 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
   const inspectorTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<SandboxExecutionResult | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [editorScrollTop, setEditorScrollTop] = useState(0);
 
   const handleInspectorTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -111,10 +113,22 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
     await handleRun(currentPreset.code);
   };
 
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      setCopiedCode(false);
+    }
+  };
+
+  const codeLineCount = Math.max(1, code.split('\n').length);
+
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Studio Workspace Header & Controls */}
-      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 lg:flex-row lg:items-center dark:border-slate-800">
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:pb-6 lg:flex-row lg:items-center dark:border-slate-800">
         <div className="min-w-0">
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl dark:text-slate-50">
             Valdevra.js Pro Studio
@@ -124,7 +138,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0 lg:flex-nowrap">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 lg:shrink-0 lg:flex-nowrap">
           <label htmlFor="studio-preset-select" className="sr-only">
             Select code preset
           </label>
@@ -132,7 +146,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             id="studio-preset-select"
             value={selectedPresetId}
             onChange={(e) => void handleSelectPreset(e.target.value)}
-            className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 lg:max-w-[230px] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus-visible:outline-blue-400"
+            className="min-h-[42px] w-full max-w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-[40px] sm:text-sm lg:w-auto lg:max-w-[230px] dark:border-slate-800 dark:bg-[#101520] dark:text-slate-100 dark:focus-visible:outline-blue-400"
           >
             {STUDIO_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
@@ -144,7 +158,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
           <button
             type="button"
             onClick={() => void handleResetCode()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:px-3.5 dark:border-slate-800 dark:bg-[#101520] dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
           >
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
             <span>Reset</span>
@@ -155,7 +169,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             onClick={onToggleTheme}
             aria-pressed={isDark}
             aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-800 dark:bg-[#101520] dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
           >
             {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             <span>{isDark ? 'Light' : 'Dark'}</span>
@@ -165,7 +179,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             type="button"
             onClick={() => void handleRun()}
             disabled={running}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
+            className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:flex-initial dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
           >
             <Play className="h-4 w-4" aria-hidden="true" />
             <span>{running ? 'Running...' : 'Run Runtime'}</span>
@@ -174,41 +188,80 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
       </div>
 
       {/* Split Editor + Live Inspector */}
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="mt-5 grid grid-cols-1 gap-5 sm:mt-6 sm:gap-6 lg:grid-cols-12">
         {/* Code Editor Pane */}
         <section
           aria-label="Framework code editor"
-          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-950 lg:col-span-7 dark:border-slate-800"
+          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] lg:col-span-7"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3 text-xs text-slate-400">
-            <span className="truncate font-mono text-slate-200">{currentPreset.filename}</span>
-            <span className="truncate">{currentPreset.subtitle}</span>
+          <div className="flex items-center justify-between gap-3 border-b border-slate-800/90 px-4 py-2 text-xs text-slate-400 sm:py-2.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="truncate font-mono font-medium text-slate-100">{currentPreset.filename}</span>
+              <span aria-hidden="true" className="hidden text-slate-600 sm:inline">·</span>
+              <span className="hidden truncate sm:inline">{currentPreset.subtitle}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                {codeLineCount} lines
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyCode()}
+                aria-label="Copy editor TypeScript source"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 sm:min-h-0 sm:px-2"
+              >
+                {copiedCode ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
           <label htmlFor="studio-code-editor" className="sr-only">
             Valdevra.js TypeScript source code
           </label>
-          <textarea
-            id="studio-code-editor"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            spellCheck={false}
-            rows={22}
-            className="h-full min-h-[460px] w-full resize-y bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 sm:text-sm"
-          />
+          <div className="flex h-[280px] min-h-0 overflow-hidden bg-[#0b0f17] sm:h-[360px] lg:h-[480px] lg:flex-1">
+            <div
+              aria-hidden="true"
+              className="hidden select-none overflow-hidden border-r border-slate-800/70 bg-[#090c12] px-3 py-4 text-right font-mono text-xs leading-relaxed text-slate-600 tabular-nums sm:block sm:text-sm"
+            >
+              <div style={{ transform: `translateY(-${editorScrollTop}px)` }}>
+                {Array.from({ length: codeLineCount }, (_, idx) => (
+                  <div key={idx}>{idx + 1}</div>
+                ))}
+              </div>
+            </div>
+            <textarea
+              id="studio-code-editor"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onScroll={(e) => setEditorScrollTop(e.currentTarget.scrollTop)}
+              spellCheck={false}
+              rows={12}
+              className="vwf-scrollbar h-full min-h-0 w-full flex-1 resize-none bg-[#0b0f17] p-3.5 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 sm:p-4 sm:text-sm"
+            />
+          </div>
         </section>
 
         {/* Runtime Inspector Pane */}
         <section
           aria-label="Runtime execution inspector"
-          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white lg:col-span-5 dark:border-slate-800/90 dark:bg-[#101520]"
         >
           {/* Segmented Tabs */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 dark:border-slate-800">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200/90 px-3 py-2 sm:px-4 sm:py-2.5 dark:border-slate-800/90">
             <div
               role="tablist"
               aria-label="Inspector views"
               aria-orientation="horizontal"
-              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800"
+              className="vwf-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80"
             >
               <button
                 ref={(element) => {
@@ -222,7 +275,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'output' ? 0 : -1}
                 onClick={() => setActiveTab('output')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 0)}
-                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'output'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -242,7 +295,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'signals' ? 0 : -1}
                 onClick={() => setActiveTab('signals')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 1)}
-                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'signals'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -262,7 +315,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'preview' ? 0 : -1}
                 onClick={() => setActiveTab('preview')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 2)}
-                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'preview'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -282,7 +335,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'runtime' ? 0 : -1}
                 onClick={() => setActiveTab('runtime')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 3)}
-                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'runtime'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -302,7 +355,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'ai' ? 0 : -1}
                 onClick={() => setActiveTab('ai')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 4)}
-                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'ai'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -455,21 +508,21 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 </div>
 
                 <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-lg border border-slate-200 bg-slate-50 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950">
-                  <div className="p-3">
+                  <div className="min-w-0 p-2.5 sm:p-3">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Licenses</p>
-                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                    <p className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 sm:text-lg dark:text-slate-50">
                       {previewState.licenses}
                     </p>
                   </div>
-                  <div className="p-3">
+                  <div className="min-w-0 p-2.5 sm:p-3">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Credit</p>
-                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                    <p className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900 sm:text-lg dark:text-slate-50">
                       ${previewState.credit}
                     </p>
                   </div>
-                  <div className="p-3">
+                  <div className="min-w-0 p-2.5 sm:p-3">
                     <p className="text-xs text-slate-500 dark:text-slate-400">Total ({taxPct}%)</p>
-                    <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-blue-700 dark:text-blue-400">
+                    <p className="mt-1 font-mono text-base font-semibold tabular-nums text-blue-700 sm:text-lg dark:text-blue-400">
                       ${totalComputed}
                     </p>
                   </div>
@@ -479,14 +532,14 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                   <button
                     type="button"
                     onClick={() => previewStore.actions.addLicense()}
-                    className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
+                    className="min-h-[40px] rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-3 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
                   >
                     Add License ($49)
                   </button>
                   <button
                     type="button"
                     onClick={() => previewStore.actions.applyPromo()}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-3 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Apply $15 Credit
                   </button>
@@ -494,7 +547,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                     type="button"
                     onClick={() => previewStore.undo()}
                     disabled={!previewStore.canUndo()}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-3 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Undo
                   </button>
@@ -502,14 +555,14 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                     type="button"
                     onClick={() => previewStore.redo()}
                     disabled={!previewStore.canRedo()}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-3 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Redo
                   </button>
                   <button
                     type="button"
                     onClick={() => previewStore.reset()}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-3 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
                   >
                     Reset
                   </button>

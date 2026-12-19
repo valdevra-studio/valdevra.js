@@ -28,6 +28,36 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'valdevra-ai',
+                test: /src[\\/]valdevra[\\/]ai[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'valdevra-cli',
+                test: /src[\\/]valdevra[\\/](cli|config|deployers|codegen|openapi)\.ts$/,
+                priority: 25,
+              },
+              {
+                name: 'valdevra-audit',
+                test: /src[\\/]valdevra[\\/](audit|benchmarks|sandbox|governance)\.ts$/,
+                priority: 20,
+              },
+              {
+                name: 'valdevra-web',
+                test: /src[\\/]valdevra[\\/](seoA11y|edgeHttp|security|ssr|view|compiler|form|i18n|styles|streaming|rsc|graphql|router|middleware|store|telemetry|auth|repository|jobs|realtime|workflow|artifacts|tenancy|data)\.ts$/,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

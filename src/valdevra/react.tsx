@@ -522,18 +522,18 @@ export function AiExecutionInspector({
             </p>
           </div>
           {onApprove && (
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex w-full items-center gap-2 sm:w-auto shrink-0">
               <button
                 type="button"
                 onClick={() => onApprove(true)}
-                className="rounded-md bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+                className="min-h-[40px] flex-1 rounded-md bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800 sm:min-h-0 sm:flex-initial"
               >
                 Approve Tool
               </button>
               <button
                 type="button"
                 onClick={() => onApprove(false)}
-                className="rounded-md border border-amber-400 bg-white px-3 py-1.5 font-medium text-amber-950 hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
+                className="min-h-[40px] flex-1 rounded-md border border-amber-400 bg-white px-3 py-1.5 font-medium text-amber-950 hover:bg-amber-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-800 sm:min-h-0 sm:flex-initial dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
               >
                 Reject
               </button>

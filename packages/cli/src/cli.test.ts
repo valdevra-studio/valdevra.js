@@ -1822,6 +1822,38 @@ test('Phase 48 CLI: bench --filter / --budget-ms and preview --smoke security he
   }
 });
 
+test('Phase 49 CLI: starter /livez & /readyz drain probes and Dockerfile devDependency pruning', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-cli-p49-'));
+  try {
+    const appDir = path.join(tmpRoot, 'starter-p49');
+    const createCode = await runValdevraCli(['create', 'starter-p49', '--target', 'node', '--port', '4310'], {
+      cwd: tmpRoot,
+      log: () => {},
+      error: () => {},
+    });
+    assert.equal(createCode, 0);
+
+    const serverTs = fs.readFileSync(path.join(appDir, 'server.ts'), 'utf8');
+    const localCore = fs.readFileSync(path.join(appDir, 'src', 'lib', 'valdevra-core.ts'), 'utf8');
+    assert.match(serverTs, /app\.get\('\/livez'/);
+    assert.match(serverTs, /app\.get\('\/readyz'/);
+    assert.match(serverTs, /shutdownHandle\.isShuttingDown\(\)/);
+    assert.match(serverTs, /status\(503\)\.json/);
+    assert.match(localCore, /isShuttingDown:\s*\(\)\s*=>\s*closing/);
+
+    const deployCode = await runValdevraCli(
+      ['deploy', 'docker-node', appDir, '--health-path', '/readyz', '--write'],
+      { cwd: appDir, log: () => {}, error: () => {} }
+    );
+    assert.equal(deployCode, 0);
+    const dockerfile = fs.readFileSync(path.join(appDir, 'Dockerfile'), 'utf8');
+    assert.match(dockerfile, /RUN npm run build && npm prune --omit=dev/);
+    assert.match(dockerfile, /http:\/\/127\.0\.0\.1:4310\/readyz/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

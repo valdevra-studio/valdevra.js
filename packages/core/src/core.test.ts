@@ -5997,6 +5997,42 @@ test('@valdevra/core Phase 48: WCAG 2.1 computeContrastRatio, inline contrast er
   expect(largeTextPassHtml).toBeAccessible();
 });
 
+test('@valdevra/core Phase 49: WCAG 2.1 broken skip links, orphan label[for], missing h1, interactive role names & input[type=image]', () => {
+  const brokenHtml = `<html lang="en"><body>
+    <a href="#main-content">Skip to main content</a>
+    <main>
+      <label for="missing-email">Email</label>
+      <div role="switch"></div>
+      <input type="image" src="/go.png" />
+    </main>
+  </body></html>`;
+
+  const report = auditAccessibilityHtml(brokenHtml);
+  assert.equal(report.passed, false);
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_BROKEN_SKIP_LINK' && i.level === 'warning'));
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_ORPHAN_LABEL_FOR' && i.level === 'warning'));
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_MISSING_H1' && i.level === 'warning'));
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_ROLE_INTERACTIVE_NAME' && i.level === 'error'));
+  assert.ok(report.issues.some((i) => i.code === 'A11Y_IMG_MISSING_ALT' && i.tag === 'input'));
+
+  const validHtml = `<html lang="en"><body>
+    <a href="#main-content">Skip to main content</a>
+    <main id="main-content">
+      <h1>Dashboard</h1>
+      <label for="user-email">Email</label>
+      <input id="user-email" type="email" />
+      <div role="switch" aria-label="Dark mode"></div>
+      <input type="image" src="/go.png" alt="Submit query" />
+    </main>
+  </body></html>`;
+
+  const validReport = auditAccessibilityHtml(validHtml);
+  assert.equal(validReport.passed, true);
+  assert.equal(validReport.errorCount, 0);
+  assert.equal(validReport.warningCount, 0);
+  expect(validHtml).toBeAccessible();
+});
+
 
 
 
