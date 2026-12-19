@@ -64,20 +64,43 @@ function nextSessionId(): string {
   return `sess_${Date.now().toString(36)}_${sessionSeq.toString(36)}`;
 }
 
+const UNSAFE_SESSION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeFiniteInt(value: number | undefined, fallback: number, min: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.floor(value));
+}
+
+function safeDefineSessionProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function parseStateDeltaKey(
   rawKey: string,
   appName: string,
   userId: string,
   sessionId: string
 ): { scope: StateScopeType; scopeId: string; key: string } | null {
-  if (rawKey.startsWith('temp:') || rawKey.startsWith('request:')) {
+  if (!rawKey || rawKey.startsWith('temp:') || rawKey.startsWith('request:')) {
     return null;
   }
   if (rawKey.startsWith('app:')) {
-    return { scope: 'app', scopeId: appName, key: rawKey.slice(4) };
+    const key = rawKey.slice(4);
+    if (!key || UNSAFE_SESSION_KEYS.has(key)) return null;
+    return { scope: 'app', scopeId: appName, key };
   }
   if (rawKey.startsWith('user:')) {
-    return { scope: 'user', scopeId: userId, key: rawKey.slice(5) };
+    const key = rawKey.slice(5);
+    if (!key || UNSAFE_SESSION_KEYS.has(key)) return null;
+    return { scope: 'user', scopeId: userId, key };
+  }
+  if (UNSAFE_SESSION_KEYS.has(rawKey)) {
+    return null;
   }
   return { scope: 'session', scopeId: sessionId, key: rawKey };
 }
@@ -90,13 +113,19 @@ function composeMergedSessionState(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(manager.snapshotScope('app', appName))) {
-    out[`app:${k}`] = v;
+    if (!UNSAFE_SESSION_KEYS.has(k)) {
+      safeDefineSessionProp(out, `app:${k}`, v);
+    }
   }
   for (const [k, v] of Object.entries(manager.snapshotScope('user', userId))) {
-    out[`user:${k}`] = v;
+    if (!UNSAFE_SESSION_KEYS.has(k)) {
+      safeDefineSessionProp(out, `user:${k}`, v);
+    }
   }
   for (const [k, v] of Object.entries(manager.snapshotScope('session', sessionId))) {
-    out[k] = v;
+    if (!UNSAFE_SESSION_KEYS.has(k)) {
+      safeDefineSessionProp(out, k, v);
+    }
   }
   return out;
 }
@@ -111,8 +140,8 @@ export function createMemorySessionService(
   options: CreateMemorySessionServiceOptions = {}
 ): AiSessionService {
   const stateManager = options.stateManager ?? createScopedStateManager();
-  const maxEventsPerSession = Math.max(10, options.maxEventsPerSession ?? 500);
-  const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? 500));
+  const maxEventsPerSession = sanitizeFiniteInt(options.maxEventsPerSession, 500, 10);
+  const maxSessions = sanitizeFiniteInt(options.maxSessions, 500, 1);
   const sessions = new Map<
     string,
     {
@@ -159,9 +188,13 @@ export function createMemorySessionService(
     },
     maxEvents?: number
   ): AiSession {
+    const boundedMaxEvents =
+      typeof maxEvents === 'number' && Number.isFinite(maxEvents) && maxEvents > 0
+        ? Math.floor(maxEvents)
+        : undefined;
     const slice =
-      maxEvents !== undefined && maxEvents > 0 && record.events.length > maxEvents
-        ? record.events.slice(-maxEvents)
+      boundedMaxEvents !== undefined && record.events.length > boundedMaxEvents
+        ? record.events.slice(-boundedMaxEvents)
         : record.events;
     return {
       id: record.id,
@@ -272,15 +305,24 @@ export function createMemorySessionService(
   };
 }
 
+function safeJsonLength(value: unknown): number {
+  try {
+    const serialized = JSON.stringify(value ?? null);
+    return serialized ? serialized.length : 4;
+  } catch {
+    return 64;
+  }
+}
+
 export function estimatePartTokens(part: AiPart): number {
   switch (part.type) {
     case 'text':
     case 'reasoning':
       return Math.max(1, Math.ceil(part.text.length / 4));
     case 'toolCall':
-      return Math.max(4, Math.ceil((part.name.length + JSON.stringify(part.args).length) / 4));
+      return Math.max(4, Math.ceil((part.name.length + safeJsonLength(part.args)) / 4));
     case 'toolResult':
-      return Math.max(4, Math.ceil((part.name.length + JSON.stringify(part.output ?? null).length) / 4));
+      return Math.max(4, Math.ceil((part.name.length + safeJsonLength(part.output ?? null)) / 4));
     case 'inlineData':
       return Math.max(85, Math.ceil(part.dataBase64.length / 32));
     case 'fileData':
@@ -340,15 +382,25 @@ export async function compactSessionMessages(
     return { messages: [], compactedCount: 0, summaryApplied: false, estimatedTokens: 0 };
   }
 
-  const maxMsgs = options.maxHistoryMessages;
-  const maxTokens = options.maxEstimatedTokens;
+  const maxMsgs =
+    typeof options.maxHistoryMessages === 'number' &&
+    Number.isFinite(options.maxHistoryMessages) &&
+    options.maxHistoryMessages > 0
+      ? Math.floor(options.maxHistoryMessages)
+      : undefined;
+  const maxTokens =
+    typeof options.maxEstimatedTokens === 'number' &&
+    Number.isFinite(options.maxEstimatedTokens) &&
+    options.maxEstimatedTokens > 0
+      ? Math.floor(options.maxEstimatedTokens)
+      : undefined;
 
   let startIdx = 0;
-  if (maxMsgs !== undefined && maxMsgs > 0 && all.length > maxMsgs) {
+  if (maxMsgs !== undefined && all.length > maxMsgs) {
     startIdx = all.length - maxMsgs;
   }
 
-  if (maxTokens !== undefined && maxTokens > 0) {
+  if (maxTokens !== undefined) {
     let running = 0;
     let tokenStart = all.length;
     for (let i = all.length - 1; i >= startIdx; i--) {

@@ -105,6 +105,31 @@ export function definePage<TData = unknown>(def: PageDefinition<TData>): PageDef
   return def;
 }
 
+export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
+  if (!ifNoneMatch) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (!trimmed) return false;
+  if (trimmed === '*') return true;
+  return trimmed.split(',').some((candidate) => {
+    const token = candidate.trim();
+    return token === '*' || token === etag;
+  });
+}
+
+function serializeSsrStateJson(state: unknown): string {
+  try {
+    const json = JSON.stringify(state ?? null);
+    return (json ?? 'null')
+      .replace(/</g, '\\u003c')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  } catch (err) {
+    throw new Error(
+      `Failed to serialize SSR state as JSON: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 export function renderSsrDocument(options: {
   title: string;
   description?: string;
@@ -113,7 +138,7 @@ export function renderSsrDocument(options: {
 }): string {
   const safeTitle = escapeHtml(options.title);
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
-  const serializedState = JSON.stringify(options.state ?? null).replace(/</g, '\\u003c');
+  const serializedState = serializeSsrStateJson(options.state);
 
   return `<!doctype html>
 <html lang="en">
@@ -147,7 +172,7 @@ function safeDecodeSegment(seg: string): string | null {
 
 const UNSAFE_SSR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function setSafeStringProp(target: Record<string, string>, key: string, value: string): void {
+function setSafeStringProp(target: Record<string, unknown>, key: string, value: unknown): void {
   if (!key || UNSAFE_SSR_KEYS.has(key)) return;
   Object.defineProperty(target, key, {
     value,
@@ -367,8 +392,9 @@ export function mountEndpoints(
       try {
         const normalizedHeaders: Record<string, string> = {};
         for (const [k, v] of Object.entries(req.headers ?? {})) {
-          if (typeof v === 'string') normalizedHeaders[k.toLowerCase()] = v;
-          else if (Array.isArray(v) && v.length > 0) normalizedHeaders[k.toLowerCase()] = String(v[0]);
+          const lowerKey = k.toLowerCase();
+          if (typeof v === 'string') setSafeStringProp(normalizedHeaders, lowerKey, v);
+          else if (Array.isArray(v) && v.length > 0) setSafeStringProp(normalizedHeaders, lowerKey, String(v[0]));
         }
 
         let verifiedUser: Record<string, unknown> | undefined;
@@ -402,7 +428,7 @@ export function mountEndpoints(
 
         let query: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(req.query ?? {})) {
-          if (typeof v === 'string') query[k] = v;
+          if (typeof v === 'string') setSafeStringProp(query, k, v);
         }
         if (ep.querySchema) {
           const parsedQuery = await adaptSchema(ep.querySchema).safeParseAsync(query);
@@ -411,6 +437,11 @@ export function mountEndpoints(
             return;
           }
           query = parsedQuery.data as Record<string, unknown>;
+        }
+
+        const safeParams: Record<string, string> = {};
+        for (const [k, v] of Object.entries(req.params ?? {})) {
+          if (typeof v === 'string') setSafeStringProp(safeParams, k, v);
         }
 
         let validatedHeaders: unknown = normalizedHeaders;
@@ -424,7 +455,7 @@ export function mountEndpoints(
         }
 
         const result = await ep.handler!({
-          params: (req.params ?? {}) as Record<string, string>,
+          params: safeParams,
           query: query as Record<string, string>,
           body: validatedBody,
           headers: validatedHeaders as Record<string, string>,
@@ -541,8 +572,16 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     result: { artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' },
     optionsOut: { status?: number; cacheControl?: string; contentType?: string } = {}
   ): Response {
+    const contentType = optionsOut.contentType ?? 'text/html; charset=utf-8';
+    if (/[\r\n\0]/.test(contentType)) {
+      throw new Error('Invalid render cache content-type header value');
+    }
+    if (optionsOut.cacheControl !== undefined && /[\r\n\0]/.test(optionsOut.cacheControl)) {
+      throw new Error('Invalid render cache cache-control header value');
+    }
+
     const headers = new Headers();
-    headers.set('content-type', optionsOut.contentType ?? 'text/html; charset=utf-8');
+    headers.set('content-type', contentType);
     headers.set('etag', result.artifact.etag);
     headers.set(
       'x-valdevra-cache',
@@ -560,10 +599,14 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     }
 
     const ifNoneMatch = request.headers.get('if-none-match');
-    if (ifNoneMatch && ifNoneMatch === result.artifact.etag) {
+    if (matchesIfNoneMatch(ifNoneMatch, result.artifact.etag)) {
+      headers.delete('content-length');
+      headers.delete('transfer-encoding');
       return new Response(null, { status: 304, headers });
     }
     if (request.method.toUpperCase() === 'HEAD') {
+      headers.delete('content-length');
+      headers.delete('transfer-encoding');
       return new Response(null, { status: optionsOut.status ?? 200, headers });
     }
     return new Response(result.artifact.html, { status: optionsOut.status ?? 200, headers });

@@ -63,8 +63,27 @@ export interface RetryPolicyOptions {
   onUsage?: (usage: AiUsage, response: AiModelResponse) => void;
 }
 
+function normalizeNonNegativeResilienceInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(0, Math.floor(fallback));
+  }
+  return Math.max(0, Math.floor(value));
+}
+
+function normalizePositiveResilienceInt(
+  value: number | undefined,
+  fallback: number,
+  min = 1
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(min, Math.floor(fallback));
+  }
+  const normalized = Math.floor(value);
+  return normalized >= min ? normalized : Math.max(min, Math.floor(fallback));
+}
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
+  if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));
@@ -97,9 +116,12 @@ export function wrapResilientModel(
   adapter: AiModelAdapter,
   options: RetryPolicyOptions = {}
 ): AiModelAdapter {
-  const maxRetries = Math.max(0, options.maxRetries ?? 2);
-  const baseDelayMs = Math.max(1, options.baseDelayMs ?? 150);
-  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 5_000);
+  const maxRetries = normalizeNonNegativeResilienceInt(options.maxRetries, 2);
+  const baseDelayMs = normalizePositiveResilienceInt(options.baseDelayMs, 150, 1);
+  const maxDelayMs = Math.max(
+    baseDelayMs,
+    normalizePositiveResilienceInt(options.maxDelayMs, 5_000, baseDelayMs)
+  );
   const useJitter = options.jitter ?? false;
 
   async function executeWithRetry<T>(
@@ -193,13 +215,16 @@ export async function generateStructuredObject<T>(options: {
 }): Promise<{ data: T; response: AiModelResponse }> {
   const jsonSchema = extractToolJsonSchema(options.schema as AiToolSchemaInput<unknown>);
   const validator = adaptSchema(options.schema as Schema<T>);
-  const maxRepairAttempts = Math.max(0, options.maxRepairAttempts ?? 1);
+  const maxRepairAttempts = normalizeNonNegativeResilienceInt(options.maxRepairAttempts, 1);
   const schemaName = options.schemaName ?? 'structured_output';
 
   let messages = [...options.request.messages];
   let lastErrorMsg = '';
 
   for (let attempt = 0; attempt <= maxRepairAttempts; attempt++) {
+    if (options.request.signal?.aborted) {
+      throw new ValdevraAiError('CANCELLED', `Structured output request aborted for model "${options.model.id}"`);
+    }
     const req: AiModelRequest = {
       ...options.request,
       model: options.request.model ?? options.model.id,

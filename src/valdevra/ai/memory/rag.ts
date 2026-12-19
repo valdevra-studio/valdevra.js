@@ -33,6 +33,33 @@ export interface ChunkDocumentOptions {
   strategy?: 'paragraph' | 'fixed';
 }
 
+function normalizePositiveRagInt(value: number | undefined, fallback: number, min = 1): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(min, Math.floor(fallback));
+  }
+  const n = Math.floor(value);
+  return n >= min ? n : Math.max(min, Math.floor(fallback));
+}
+
+function normalizeNonNegativeRagInt(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(0, Math.floor(fallback));
+  }
+  return Math.max(0, Math.floor(value));
+}
+
+function normalizeFiniteRagNumber(
+  value: number | undefined,
+  fallback: number,
+  min = -Infinity,
+  max = Infinity
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
 export function chunkDocument(
   doc: AiDocument,
   options: ChunkDocumentOptions = {}
@@ -40,8 +67,11 @@ export function chunkDocument(
   const text = doc.content.trim();
   if (!text) return [];
 
-  const maxChars = Math.max(64, options.maxChars ?? 800);
-  const overlapChars = Math.max(0, Math.min(Math.floor(maxChars / 2), options.overlapChars ?? 100));
+  const maxChars = normalizePositiveRagInt(options.maxChars, 800, 64);
+  const overlapChars = Math.min(
+    Math.floor(maxChars / 2),
+    normalizeNonNegativeRagInt(options.overlapChars, 100)
+  );
   const strategy = options.strategy ?? 'paragraph';
 
   const slices: string[] = [];
@@ -127,7 +157,7 @@ export function createInMemoryVectorStore(
   options: CreateInMemoryVectorStoreOptions = {}
 ): AiInMemoryVectorStore {
   const id = options.id ?? 'valdevra:memory-vector-store';
-  const vectorWeight = Math.max(0, Math.min(1, options.vectorWeight ?? 0.65));
+  const vectorWeight = normalizeFiniteRagNumber(options.vectorWeight, 0.65, 0, 1);
   const chunks = new Map<string, StoredChunk>();
 
   async function upsertChunks(input: readonly AiDocumentChunk[]): Promise<number> {
@@ -185,8 +215,8 @@ export function createInMemoryVectorStore(
     query: string,
     opts: { topK?: number; minScore?: number; filter?: Record<string, unknown> } = {}
   ): Promise<AiMemoryHit[]> {
-    const topK = Math.max(1, opts.topK ?? 5);
-    const minScore = opts.minScore ?? 0;
+    const topK = normalizePositiveRagInt(opts.topK, 5, 1);
+    const minScore = normalizeFiniteRagNumber(opts.minScore, 0);
 
     const pool = [...chunks.values()].filter((chunk) => {
       if (!opts.filter) return true;
@@ -259,13 +289,13 @@ export function createHybridRetriever(options: CreateHybridRetrieverOptions): Ai
   if (options.retrievers.length === 0) {
     throw new ValdevraAiError('INVALID_CONFIG', 'HybridRetriever requires at least one retriever');
   }
-  const rrfK = Math.max(1, options.rrfK ?? 60);
+  const rrfK = normalizePositiveRagInt(options.rrfK, 60, 1);
 
   return {
     id: options.id ?? 'valdevra:hybrid-retriever',
     async retrieve(query, opts = {}) {
-      const topK = Math.max(1, opts.topK ?? 5);
-      const minScore = opts.minScore ?? 0;
+      const topK = normalizePositiveRagInt(opts.topK, 5, 1);
+      const minScore = normalizeFiniteRagNumber(opts.minScore, 0);
 
       const results = await Promise.all(
         options.retrievers.map((r) => r.retrieve(query, { ...opts, topK: topK * 2 }))
@@ -273,7 +303,8 @@ export function createHybridRetriever(options: CreateHybridRetrieverOptions): Ai
 
       const fused = new Map<string, { hit: AiMemoryHit; rrf: number }>();
       for (let rIdx = 0; rIdx < results.length; rIdx++) {
-        const weight = options.weights?.[rIdx] ?? 1;
+        const rawWeight = options.weights?.[rIdx];
+        const weight = rawWeight !== undefined && Number.isFinite(rawWeight) ? rawWeight : 1;
         const list = results[rIdx];
         for (let rank = 0; rank < list.length; rank++) {
           const hit = list[rank];

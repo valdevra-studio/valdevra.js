@@ -345,10 +345,20 @@ function matchWildcardPattern(value: string, pattern: string): boolean {
   return true;
 }
 
+function normalizePositiveAdapterInt(value: number | undefined, fallback: number, min = 1): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return Math.max(min, Math.floor(fallback));
+  }
+  const n = Math.floor(value);
+  return n >= min ? n : Math.max(min, Math.floor(fallback));
+}
+
 export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}): CacheAdapter {
-  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 1000));
+  const maxEntries = normalizePositiveAdapterInt(options.maxEntries, 1000, 1);
   const maxMemoryBytes =
-    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
+    options.maxMemoryBytes !== undefined &&
+    Number.isFinite(options.maxMemoryBytes) &&
+    options.maxMemoryBytes > 0
       ? Math.floor(options.maxMemoryBytes)
       : undefined;
   const cloneValues = options.cloneValues ?? false;
@@ -438,7 +448,9 @@ export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}
     }
 
     const expiresAt =
-      ttlSeconds !== undefined && ttlSeconds > 0 ? nowMs + ttlSeconds * 1000 : null;
+      ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0
+        ? nowMs + ttlSeconds * 1000
+        : null;
     store.set(key, { value: storedVal, expiresAt, bytes });
     totalBytes += bytes;
   }
@@ -578,11 +590,12 @@ export function adaptRedisLikeCache(
   async function set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     const payload = JSON.stringify(value);
     const qk = qualify(key);
-    if (ttlSeconds !== undefined && ttlSeconds > 0) {
+    if (ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
+      const ttl = Math.max(1, Math.ceil(ttlSeconds));
       if (mode === 'node-redis') {
-        await client.set(qk, payload, { EX: Math.ceil(ttlSeconds) });
+        await client.set(qk, payload, { EX: ttl });
       } else {
-        await client.set(qk, payload, 'EX', Math.ceil(ttlSeconds));
+        await client.set(qk, payload, 'EX', ttl);
       }
       return;
     }

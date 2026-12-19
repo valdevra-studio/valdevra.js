@@ -642,6 +642,34 @@ export function isSafeRedirectTarget(
 }
 
 const UNSAFE_ROUTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.floor(value))
+    : fallback;
+}
+
+function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, value)
+    : fallback;
+}
+
+function sanitizeShallowRouterRecord(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (UNSAFE_ROUTER_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: v,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
 
 function sanitizeRouterPayload<T>(value: T, depth = 0): T {
   if (depth > 32 || value === null || typeof value !== 'object') return value;
@@ -964,10 +992,16 @@ function mergeChainMeta(chain: RouteDefinition<any, any, any, any, any>[]): Rout
   for (const item of chain) {
     if (!item.meta) continue;
     for (const [k, v] of Object.entries(item.meta)) {
+      if (UNSAFE_ROUTER_KEYS.has(k)) continue;
       if (k === 'tags' && Array.isArray(v)) {
         for (const t of v) tagSet.add(String(t));
       } else if (v !== undefined) {
-        merged[k] = v;
+        Object.defineProperty(merged, k, {
+          value: v,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
   }
@@ -1290,8 +1324,9 @@ export function createRouter(
   const rawInitPath = options.initialPath ?? '/';
   const initNormalized = stripBasePath(rawInitPath, basePath);
   const initialPath = initNormalized.matchedBasePath ? initNormalized.path : '/';
-  const maxPrefetchEntries = Math.max(1, Math.floor(options.maxPrefetchEntries ?? 200));
-  const maxTraces = Math.max(10, Math.floor(options.maxTraces ?? 250));
+  const maxPrefetchEntries = sanitizeFiniteInt(options.maxPrefetchEntries, 200, 1);
+  const maxTraces = sanitizeFiniteInt(options.maxTraces, 250, 10);
+  const defaultLoaderCacheTtlMs = sanitizeFiniteNumber(options.defaultLoaderCacheTtlMs, 0, 0);
   const dedupeLoaders = options.dedupeLoaders ?? true;
   const getNow = options.now ?? (() => Date.now());
 
@@ -1625,9 +1660,9 @@ export function createRouter(
     ctx: RouteContext
   ): Promise<unknown> {
     if (!item.loader) return undefined;
-    const maxAttempts = Math.min(5, Math.max(1, Math.floor(item.retry?.maxAttempts ?? 1)));
-    const baseDelay = Math.max(0, item.retry?.delayMs ?? 25);
-    const backoffFactor = Math.max(1, item.retry?.backoffFactor ?? 2);
+    const maxAttempts = Math.min(5, sanitizeFiniteInt(item.retry?.maxAttempts, 1, 1));
+    const baseDelay = sanitizeFiniteNumber(item.retry?.delayMs, 25, 0);
+    const backoffFactor = sanitizeFiniteNumber(item.retry?.backoffFactor, 2, 1);
 
     let lastErr: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1641,12 +1676,21 @@ export function createRouter(
         if (attempt >= maxAttempts || ctx.signal?.aborted) {
           throw err;
         }
-        const waitMs = Math.round(baseDelay * Math.pow(backoffFactor, attempt - 1));
+        const rawWait = Math.round(baseDelay * Math.pow(backoffFactor, attempt - 1));
+        const waitMs = Number.isFinite(rawWait)
+          ? Math.min(MAX_SAFE_TIMER_MS, Math.max(0, rawWait))
+          : MAX_SAFE_TIMER_MS;
         if (waitMs > 0) {
           await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, waitMs);
+            let onAbort: (() => void) | undefined;
+            const timer = setTimeout(() => {
+              if (ctx.signal && onAbort) {
+                ctx.signal.removeEventListener('abort', onAbort);
+              }
+              resolve();
+            }, waitMs);
             if (ctx.signal) {
-              const onAbort = () => {
+              onAbort = () => {
                 clearTimeout(timer);
                 resolve();
               };
@@ -1689,8 +1733,13 @@ export function createRouter(
     const settled = await Promise.all(loaderTasks);
     for (const entry of settled) {
       const routeKey = entry.item.name ?? entry.item.path;
-      if (entry.value !== undefined) {
-        loaderDataByRoute[routeKey] = entry.value;
+      if (entry.value !== undefined && !UNSAFE_ROUTER_KEYS.has(routeKey)) {
+        Object.defineProperty(loaderDataByRoute, routeKey, {
+          value: entry.value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       if (entry.isLeaf) {
         leafData = entry.value ?? null;
@@ -1725,14 +1774,16 @@ export function createRouter(
     swrMs: number;
     tags: string[];
   } {
-    let ttlMs = options.defaultLoaderCacheTtlMs ?? 0;
+    let ttlMs = defaultLoaderCacheTtlMs;
     let swrMs = 0;
     const tagSet = new Set<string>(matched.mergedMeta.tags ?? []);
 
     for (const seg of matched.matchedChain) {
-      if (seg.cache?.ttlMs !== undefined) ttlMs = Math.max(0, seg.cache.ttlMs);
+      if (seg.cache?.ttlMs !== undefined) {
+        ttlMs = sanitizeFiniteNumber(seg.cache.ttlMs, ttlMs, 0);
+      }
       if (seg.cache?.staleWhileRevalidateMs !== undefined) {
-        swrMs = Math.max(0, seg.cache.staleWhileRevalidateMs);
+        swrMs = sanitizeFiniteNumber(seg.cache.staleWhileRevalidateMs, swrMs, 0);
       }
       if (Array.isArray(seg.cache?.tags)) {
         for (const t of seg.cache.tags) tagSet.add(String(t));
@@ -1901,8 +1952,12 @@ export function createRouter(
     }
 
     const policy = resolveCachePolicy(matched);
-    const ttlMs = Math.max(0, prefetchOptions.ttlMs ?? (policy.ttlMs > 0 ? policy.ttlMs : 30_000));
-    const swrMs = Math.max(0, prefetchOptions.staleWhileRevalidateMs ?? policy.swrMs);
+    const ttlMs = sanitizeFiniteNumber(
+      prefetchOptions.ttlMs,
+      policy.ttlMs > 0 ? policy.ttlMs : 30_000,
+      0
+    );
+    const swrMs = sanitizeFiniteNumber(prefetchOptions.staleWhileRevalidateMs, policy.swrMs, 0);
     const tagSet = new Set<string>(policy.tags);
     for (const seg of matched.matchedChain) {
       if (typeof seg.cache?.tags === 'function') {
@@ -1934,6 +1989,7 @@ export function createRouter(
     const { pathname, query, searchParams } = normalizePath(cleanRaw);
     const visited = reqOptions._visitedRedirects ?? new Set<string>();
     const ac = new AbortController();
+    const onAbort = () => ac.abort();
     if (reqOptions.signal) {
       if (reqOptions.signal.aborted) {
         return {
@@ -1946,8 +2002,9 @@ export function createRouter(
           error: 'Request aborted',
         };
       }
-      reqOptions.signal.addEventListener('abort', () => ac.abort(), { once: true });
+      reqOptions.signal.addEventListener('abort', onAbort, { once: true });
     }
+    try {
 
     const matched = match(cleanRaw);
     if (!matched) {
@@ -2045,7 +2102,7 @@ export function createRouter(
       };
     }
 
-    const locals: Record<string, unknown> = { ...(reqOptions.locals ?? {}) };
+    const locals: Record<string, unknown> = sanitizeShallowRouterRecord(reqOptions.locals);
 
     try {
       for (const seg of matched.matchedChain) {
@@ -2244,6 +2301,11 @@ export function createRouter(
         error: errObj.message,
         ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
       };
+    }
+    } finally {
+      if (reqOptions.signal) {
+        reqOptions.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -2484,7 +2546,7 @@ export function createRouter(
       });
     }
 
-    const locals: Record<string, unknown> = { ...(navOptions.locals ?? {}) };
+    const locals: Record<string, unknown> = sanitizeShallowRouterRecord(navOptions.locals);
 
     // Validate params & query schemas along matchedChain
     try {
@@ -2995,124 +3057,131 @@ export function createRouter(
     }
 
     const ac = new AbortController();
+    const onAbort = () => ac.abort();
     if (actOptions.signal) {
       if (actOptions.signal.aborted) {
         return { ok: false, path: pathname, status: 499, error: 'Action aborted' };
       }
-      actOptions.signal.addEventListener('abort', () => ac.abort(), { once: true });
-    }
-
-    const locals: Record<string, unknown> = { ...(actOptions.locals ?? {}) };
-    const mwDecision = await runChainMiddleware(
-      matched,
-      pathname,
-      ac.signal,
-      locals,
-      actOptions.request
-    );
-    if (!mwDecision.allow) {
-      return {
-        ok: false,
-        path: pathname,
-        status: mwDecision.redirect ? (mwDecision.status ?? 302) : 403,
-        ...(mwDecision.redirect ? { redirectTo: mwDecision.redirect } : {}),
-        error: mwDecision.reason ?? 'Route action blocked by route middleware',
-      };
-    }
-
-    const ctx: RouteContext = {
-      path: pathname,
-      params: matched.params,
-      query,
-      searchParams,
-      locals,
-      signal: ac.signal,
-      meta: matched.mergedMeta,
-      ...(actOptions.request ? { request: actOptions.request } : {}),
-    };
-
-    for (const item of matched.matchedChain) {
-      if (item.guard) {
-        const decision = await item.guard(ctx);
-        if (!decision.allow) {
-          return {
-            ok: false,
-            path: pathname,
-            status: decision.redirect ? (decision.status ?? 302) : 403,
-            ...(decision.redirect ? { redirectTo: decision.redirect } : {}),
-            error: decision.reason ?? 'Route action blocked by route guard',
-          };
-        }
-      }
-    }
-
-    let validatedPayload: unknown = payload;
-    if (matched.route.actionSchema) {
-      const parsed = matched.route.actionSchema.safeParse(payload);
-      if (!parsed.success) {
-        return {
-          ok: false,
-          path: pathname,
-          status: 400,
-          error: `Action payload invalid: ${parsed.errors.map((e) => `${e.path}: ${e.message}`).join('; ')}`,
-        };
-      }
-      validatedPayload = parsed.data;
+      actOptions.signal.addEventListener('abort', onAbort, { once: true });
     }
 
     try {
-      const result = (await matched.route.action({
+      const locals: Record<string, unknown> = sanitizeShallowRouterRecord(actOptions.locals);
+      const mwDecision = await runChainMiddleware(
+        matched,
+        pathname,
+        ac.signal,
+        locals,
+        actOptions.request
+      );
+      if (!mwDecision.allow) {
+        return {
+          ok: false,
+          path: pathname,
+          status: mwDecision.redirect ? (mwDecision.status ?? 302) : 403,
+          ...(mwDecision.redirect ? { redirectTo: mwDecision.redirect } : {}),
+          error: mwDecision.reason ?? 'Route action blocked by route middleware',
+        };
+      }
+
+      const ctx: RouteContext = {
         path: pathname,
         params: matched.params,
         query,
         searchParams,
         locals,
-        payload: validatedPayload,
         signal: ac.signal,
+        meta: matched.mergedMeta,
         ...(actOptions.request ? { request: actOptions.request } : {}),
-      })) as TResult;
+      };
 
-      // Invalidate route cache & tagged entries after mutation
-      for (const tag of matched.mergedMeta.tags ?? []) {
-        invalidateTag(tag);
+      for (const item of matched.matchedChain) {
+        if (item.guard) {
+          const decision = await item.guard(ctx);
+          if (!decision.allow) {
+            return {
+              ok: false,
+              path: pathname,
+              status: decision.redirect ? (decision.status ?? 302) : 403,
+              ...(decision.redirect ? { redirectTo: decision.redirect } : {}),
+              error: decision.reason ?? 'Route action blocked by route guard',
+            };
+          }
+        }
       }
-      prefetchCache.clear();
-      cacheTags.clear();
 
-      let actionRedirectTo: string | undefined;
-      if (
-        result &&
-        typeof result === 'object' &&
-        'redirectTo' in result &&
-        typeof (result as { redirectTo?: unknown }).redirectTo === 'string'
-      ) {
-        const candidateRedirect = (result as { redirectTo: string }).redirectTo;
-        const safe = assertSafeRedirect(candidateRedirect);
-        if (!safe.ok) {
+      let validatedPayload: unknown = payload;
+      if (matched.route.actionSchema) {
+        const parsed = matched.route.actionSchema.safeParse(payload);
+        if (!parsed.success) {
           return {
             ok: false,
             path: pathname,
             status: 400,
-            error: safe.error,
+            error: `Action payload invalid: ${parsed.errors.map((e) => `${e.path}: ${e.message}`).join('; ')}`,
           };
         }
-        actionRedirectTo = candidateRedirect;
+        validatedPayload = parsed.data;
       }
 
-      return {
-        ok: true,
-        path: pathname,
-        status: 200,
-        data: result,
-        ...(actionRedirectTo ? { redirectTo: actionRedirectTo } : {}),
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        path: pathname,
-        status: 500,
-        error: err instanceof Error ? err.message : 'Route action execution failed',
-      };
+      try {
+        const result = (await matched.route.action({
+          path: pathname,
+          params: matched.params,
+          query,
+          searchParams,
+          locals,
+          payload: validatedPayload,
+          signal: ac.signal,
+          ...(actOptions.request ? { request: actOptions.request } : {}),
+        })) as TResult;
+
+        // Invalidate route cache & tagged entries after mutation
+        for (const tag of matched.mergedMeta.tags ?? []) {
+          invalidateTag(tag);
+        }
+        prefetchCache.clear();
+        cacheTags.clear();
+
+        let actionRedirectTo: string | undefined;
+        if (
+          result &&
+          typeof result === 'object' &&
+          'redirectTo' in result &&
+          typeof (result as { redirectTo?: unknown }).redirectTo === 'string'
+        ) {
+          const candidateRedirect = (result as { redirectTo: string }).redirectTo;
+          const safe = assertSafeRedirect(candidateRedirect);
+          if (!safe.ok) {
+            return {
+              ok: false,
+              path: pathname,
+              status: 400,
+              error: safe.error,
+            };
+          }
+          actionRedirectTo = candidateRedirect;
+        }
+
+        return {
+          ok: true,
+          path: pathname,
+          status: 200,
+          data: result,
+          ...(actionRedirectTo ? { redirectTo: actionRedirectTo } : {}),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          path: pathname,
+          status: 500,
+          error: err instanceof Error ? err.message : 'Route action execution failed',
+        };
+      }
+    } finally {
+      if (actOptions.signal) {
+        actOptions.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -3226,12 +3295,18 @@ export function createRouter(
     patch: QueryInput,
     queryOptions: { replace?: boolean } = {}
   ): Promise<RouterState> {
-    const merged: QueryInput = { ...(current.peek().query ?? {}) };
+    const merged: QueryInput = sanitizeShallowRouterRecord(current.peek().query) as QueryInput;
     for (const [key, val] of Object.entries(patch)) {
+      if (UNSAFE_ROUTER_KEYS.has(key)) continue;
       if (val === null || val === undefined) {
         delete merged[key];
       } else {
-        merged[key] = val;
+        Object.defineProperty(merged, key, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
     }
     return setQuery(merged, queryOptions);
@@ -3357,7 +3432,7 @@ export function bindBrowserRouter(
   const interceptLinks = options.interceptLinks ?? true;
   const prefetchOn = options.prefetchOn ?? 'intent';
   const scrollRestoration = options.scrollRestoration ?? 'auto';
-  const maxScrollEntries = Math.max(10, options.maxScrollEntries ?? 100);
+  const maxScrollEntries = sanitizeFiniteInt(options.maxScrollEntries, 100, 10);
 
   let entrySeq = 0;
   let activeEntryId = 0;
@@ -3630,15 +3705,51 @@ export function bindBrowserRouter(
 // Server Web Fetch Route Dispatcher & Client Remote Route Protocol
 // ---------------------------------------------------------------------------
 
+async function readLimitedActionBytes(
+  request: Request,
+  maxBodyBytes: number
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; error: string }> {
+  if (request.body && typeof request.body.getReader === 'function') {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBodyBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+        }
+        chunks.push(value);
+      }
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return { ok: true, bytes: merged };
+  }
+  const rawBuf = new Uint8Array(await request.arrayBuffer());
+  if (rawBuf.byteLength > maxBodyBytes) {
+    return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+  }
+  return { ok: true, bytes: rawBuf };
+}
+
 async function parseActionRequestPayload(
   request: Request,
   maxBodyBytes: number
 ): Promise<{ ok: true; payload: unknown } | { ok: false; status: number; error: string }> {
+  const safeLimit = sanitizeFiniteInt(maxBodyBytes, 1_048_576, 1024);
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader) {
     const declaredLen = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
-      return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+    if (Number.isFinite(declaredLen) && declaredLen > safeLimit) {
+      return { ok: false, status: 413, error: `Request payload exceeds ${safeLimit} byte limit` };
     }
   }
 
@@ -3650,7 +3761,12 @@ async function parseActionRequestPayload(
   if (contentType.includes('multipart/form-data')) {
     const fd = await request.formData();
     const out: Record<string, unknown> = {};
+    let totalSize = 0;
     for (const [key, val] of fd.entries()) {
+      totalSize += key.length + (typeof val === 'string' ? val.length : val.size);
+      if (totalSize > safeLimit) {
+        return { ok: false, status: 413, error: `Request payload exceeds ${safeLimit} byte limit` };
+      }
       if (UNSAFE_ROUTER_KEYS.has(key)) continue;
       if (Object.prototype.hasOwnProperty.call(out, key)) {
         const prev = out[key];
@@ -3672,10 +3788,9 @@ async function parseActionRequestPayload(
     return { ok: true, payload: out };
   }
 
-  const rawBuf = new Uint8Array(await request.arrayBuffer());
-  if (rawBuf.byteLength > maxBodyBytes) {
-    return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
-  }
+  const readRes = await readLimitedActionBytes(request, safeLimit);
+  if (!readRes.ok) return readRes;
+  const rawBuf = readRes.bytes;
   if (rawBuf.byteLength === 0) {
     return { ok: true, payload: {} };
   }
@@ -3714,7 +3829,11 @@ function defaultRouteDocumentHtml(state: RouterState, status: number): string {
     data: state.data,
     meta: state.meta,
     status: state.status,
-  }).replace(/</g, '\\u003c');
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 
   return `<!doctype html>
 <html lang="en">
@@ -3737,7 +3856,7 @@ export function createRouteRequestHandler(
 ): (request: Request) => Promise<Response> {
   const basePath = normalizeBasePath(options.basePath ?? router.basePath);
   const csrfProtect = options.csrfProtect ?? true;
-  const maxBodyBytes = Math.max(1024, options.maxBodyBytes ?? 1_048_576);
+  const maxBodyBytes = sanitizeFiniteInt(options.maxBodyBytes, 1_048_576, 1024);
 
   return async (request: Request): Promise<Response> => {
     const method = (request.method || 'GET').toUpperCase();
@@ -3983,8 +4102,12 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
           ...(reqOptions.headers ?? {}),
         },
       });
-      const json = (await res.json()) as RemoteRoutePayload<TData>;
-      return json;
+      const jsonText = await res.text();
+      try {
+        return JSON.parse(jsonText) as RemoteRoutePayload<TData>;
+      } catch {
+        throw new Error(`Invalid JSON route response from "${url}" (HTTP ${res.status})`);
+      }
     })().finally(() => {
       inflightGets.delete(url);
     });
@@ -4013,7 +4136,12 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
       },
       body: JSON.stringify(payload ?? {}),
     });
-    return (await res.json()) as RouteActionResult<TResult>;
+    const jsonText = await res.text();
+    try {
+      return JSON.parse(jsonText) as RouteActionResult<TResult>;
+    } catch {
+      throw new Error(`Invalid JSON action response from "${url}" (HTTP ${res.status})`);
+    }
   }
 
   return {

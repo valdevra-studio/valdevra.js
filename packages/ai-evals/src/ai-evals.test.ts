@@ -325,3 +325,58 @@ test('@valdevra/ai-evals: Multi-turn dataset evaluation, trajectory scoring & LL
   assert.ok(report.metricAverages.llm_judge >= 0.9);
   assert.equal(report.caseResults[0].turnOutputs.length, 2);
 });
+
+test('@valdevra/ai-evals Phase 60: Cyclic PII guardrail args, NaN length limits & prototype-safe stateAssertionMetric', async () => {
+  // 1. Cyclic args and __proto__ keys do not crash or pollute PII redaction guardrail
+  const pii = createPiiRedactionGuardrail({ mode: 'redact' });
+  const cyclicArgs: Record<string, unknown> = JSON.parse('{"__proto__":{"p":1},"email":"bob@example.com"}');
+  cyclicArgs.self = cyclicArgs;
+  const dummyTool = defineTool({ name: 't', description: 't', execute: () => ({}) });
+  const verdict = await pii.evaluateToolCall!(dummyTool, cyclicArgs, {} as never);
+  assert.equal(verdict.allowed, true);
+  assert.equal(verdict.modifiedArgs?.email, '[REDACTED_EMAIL]');
+  assert.equal(verdict.modifiedArgs?.self, '[Circular]');
+  assert.equal(Object.prototype.hasOwnProperty.call(verdict.modifiedArgs ?? {}, '__proto__'), false);
+  assert.equal(({} as { p?: number }).p, undefined);
+
+  // 2. Non-finite length limits do not corrupt input/output evaluation
+  const lenGuard = createLengthLimitGuardrail({
+    maxInputChars: Number.NaN,
+    maxOutputChars: Number.NaN,
+    truncateOutput: true,
+  });
+  const inVerdict = await lenGuard.evaluateInput!(createTextMessage('user', 'hello world'), {} as never);
+  const outVerdict = await lenGuard.evaluateOutput!(
+    { model: 'm', provider: 'mock', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, message: createTextMessage('assistant', 'response body') },
+    {} as never
+  );
+  assert.equal(inVerdict.allowed, true);
+  assert.equal(outVerdict.allowed, true);
+  assert.equal(outVerdict.modifiedText, undefined);
+
+  // 3. stateAssertionMetric does not resolve Object.prototype.toString and handles BigInt / cycles safely
+  const cyclicState: Record<string, unknown> = { count: 7n };
+  cyclicState.self = cyclicState;
+  const trace = {
+    evalCase: {
+      id: 'c1',
+      turns: ['hi'],
+      expectedFinalText: 'done',
+      expectedToolTrajectory: ['t1'],
+      expectedState: { toString: undefined, count: 7n },
+    },
+    sessionId: 's1',
+    turnOutputs: ['done'],
+    finalText: 'done',
+    observedTools: ['t1'],
+    finalState: cyclicState,
+    events: [],
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    latencyMs: 1,
+  };
+  const stateScore = await stateAssertionMetric().evaluate(trace);
+  assert.equal(stateScore.passed, true);
+  assert.equal((await toolTrajectoryMatchMetric({ threshold: Number.NaN }).evaluate(trace)).passed, true);
+  assert.equal((await tokenSimilarityMetric({ threshold: Number.NaN }).evaluate(trace)).passed, true);
+});
+

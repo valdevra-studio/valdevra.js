@@ -508,7 +508,12 @@ export function createMcpServer(config: McpServerConfig): McpServer {
 
   function createFetchHandler(options: McpServerFetchOptions = {}) {
     const targetPath = options.path ?? '/mcp';
-    const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
+    const maxBodyBytes =
+      typeof options.maxBodyBytes === 'number' &&
+      Number.isFinite(options.maxBodyBytes) &&
+      options.maxBodyBytes > 0
+        ? Math.floor(options.maxBodyBytes)
+        : 1_048_576;
     const activeSessions = new Set<string>();
     const maxSessions = 1_000;
 
@@ -746,7 +751,15 @@ export function createStreamableHttpMcpTransport(
           let lastMatching: McpJsonRpcResponse | undefined;
           for await (const frame of parseSseStream(res.body, { signal })) {
             if (!frame.data.trim()) continue;
-            const parsed = sanitizeJsonValue(JSON.parse(frame.data)) as McpJsonRpcResponse;
+            let parsed: McpJsonRpcResponse;
+            try {
+              parsed = sanitizeJsonValue(JSON.parse(frame.data)) as McpJsonRpcResponse;
+            } catch (err) {
+              throw new ValdevraAiError(
+                'TOOL_EXECUTION_ERROR',
+                `Malformed JSON-RPC SSE frame from MCP server: ${err instanceof Error ? err.message : String(err)}`
+              );
+            }
             if (request.id !== undefined && parsed.id === request.id) {
               return parsed;
             }

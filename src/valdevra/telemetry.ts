@@ -1,6 +1,36 @@
 import type { NamedMiddleware } from './middleware.ts';
 import { ValdevraValidationError } from './validator.ts';
 
+const UNSAFE_TELEMETRY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.floor(value))
+    : fallback;
+}
+
+function sanitizeSafeTimeoutMs(value: unknown, fallback: number, min = 10): number {
+  return Math.min(MAX_SAFE_TIMER_MS, sanitizeFiniteInt(value, fallback, min));
+}
+
+function sanitizeAttributes(
+  attrs?: Record<string, TraceAttributeValue>
+): Record<string, TraceAttributeValue> {
+  const out: Record<string, TraceAttributeValue> = {};
+  if (!attrs) return out;
+  for (const [k, v] of Object.entries(attrs)) {
+    if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: v,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
 function randomHex(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
   globalThis.crypto.getRandomValues(bytes);
@@ -12,8 +42,9 @@ function randomHex(byteLength: number): string {
 }
 
 function toUnixNanoString(epochMs: number): string {
-  const wholeMs = Math.trunc(epochMs);
-  const fracNs = Math.round((epochMs - wholeMs) * 1_000_000);
+  const safeMs = Number.isFinite(epochMs) ? epochMs : Date.now();
+  const wholeMs = Math.trunc(safeMs);
+  const fracNs = Math.round((safeMs - wholeMs) * 1_000_000);
   return (BigInt(wholeMs) * 1_000_000n + BigInt(fracNs)).toString();
 }
 
@@ -254,7 +285,7 @@ function toOtlpAttributes(attrs: Record<string, TraceAttributeValue>): OtlpKeyVa
 export function createTracer(options: TracerOptions = {}) {
   const service = options.service ?? 'valdevra-runtime';
   const serviceVersion = options.serviceVersion ?? '1.0.0';
-  const maxTraces = Math.max(5, options.maxTraces ?? 50);
+  const maxTraces = sanitizeFiniteInt(options.maxTraces, 50, 5);
   const completedTraces: TraceRecord[] = [];
 
   function startTrace(
@@ -287,7 +318,7 @@ export function createTracer(options: TracerOptions = {}) {
       const spanId = randomHex(8);
       const spanStartPerf = performance.now();
       const startOffsetMs = Number(Math.max(0, spanStartPerf - traceStartPerf).toFixed(3));
-      const spanAttrs: Record<string, TraceAttributeValue> = { ...attributes };
+      const spanAttrs: Record<string, TraceAttributeValue> = sanitizeAttributes(attributes);
       const spanEvents: TraceSpanEvent[] = [];
       let spanClosed = false;
 
@@ -295,20 +326,24 @@ export function createTracer(options: TracerOptions = {}) {
         spanId,
         traceparent: createTraceparent(traceId, spanId, sampled),
         setAttribute(key, value) {
-          if (!spanClosed) {
-            spanAttrs[key] = value;
+          if (!spanClosed && !UNSAFE_TELEMETRY_KEYS.has(key)) {
+            Object.defineProperty(spanAttrs, key, {
+              value,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
         },
         addEvent(eventName, eventAttrs) {
           if (spanClosed) return;
           const offsetMs = Number(Math.max(0, performance.now() - traceStartPerf).toFixed(3));
+          const safeAttrs = sanitizeAttributes(eventAttrs);
           spanEvents.push({
             name: eventName,
             offsetMs,
             timeUnixNano: toUnixNanoString(traceStartEpochMs + offsetMs),
-            ...(eventAttrs && Object.keys(eventAttrs).length > 0
-              ? { attributes: { ...eventAttrs } }
-              : {}),
+            ...(Object.keys(safeAttrs).length > 0 ? { attributes: safeAttrs } : {}),
           });
         },
         startChild(childName, childAttrs = {}) {
@@ -379,20 +414,24 @@ export function createTracer(options: TracerOptions = {}) {
       traceparent,
       ...(tracestate ? { tracestate } : {}),
       setAttribute(key, value) {
-        if (!ended) {
-          rootAttributes[key] = value;
+        if (!ended && !UNSAFE_TELEMETRY_KEYS.has(key)) {
+          Object.defineProperty(rootAttributes, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
         }
       },
       addEvent(eventName, eventAttrs) {
         if (ended) return;
         const offsetMs = Number(Math.max(0, performance.now() - traceStartPerf).toFixed(3));
+        const safeAttrs = sanitizeAttributes(eventAttrs);
         rootEvents.push({
           name: eventName,
           offsetMs,
           timeUnixNano: toUnixNanoString(traceStartEpochMs + offsetMs),
-          ...(eventAttrs && Object.keys(eventAttrs).length > 0
-            ? { attributes: { ...eventAttrs } }
-            : {}),
+          ...(Object.keys(safeAttrs).length > 0 ? { attributes: safeAttrs } : {}),
         });
       },
       startSpan,
@@ -521,28 +560,37 @@ function normalizeLabels(labels?: MetricLabels): Record<string, string> | null {
   if (keys.length === 0) return null;
   const out: Record<string, string> = {};
   for (const key of keys) {
-    out[sanitizeMetricName(key)] = String(labels[key]);
+    const cleanName = sanitizeMetricName(key);
+    if (UNSAFE_TELEMETRY_KEYS.has(cleanName)) continue;
+    Object.defineProperty(out, cleanName, {
+      value: String(labels[key]),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
-  return out;
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 function serializeLabeledKey(name: string, labels: Record<string, string>): string {
   return `${name}\u0000${JSON.stringify(labels)}`;
 }
 
+function escapePromLabelValue(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
 function formatPromLabels(labels: Record<string, string>): string {
-  const entries = Object.entries(labels).map(([k, v]) => {
-    const escaped = v
-      .replace(/\\/g, '\\\\')
-      .replace(/"/g, '\\"')
-      .replace(/\n/g, '\\n');
-    return `${k}="${escaped}"`;
-  });
+  const entries = Object.entries(labels).map(([k, v]) => `${k}="${escapePromLabelValue(v)}"`);
   return entries.length > 0 ? `{${entries.join(',')}}` : '';
 }
 
 export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } = {}) {
-  const maxSamples = Math.max(20, options.maxSamplesPerMetric ?? 500);
+  const maxSamples = sanitizeFiniteInt(options.maxSamplesPerMetric, 500, 20);
   const counters = new Map<string, number>();
   const labeledCounters = new Map<string, LabeledMetricSample>();
   const gauges = new Map<string, number>();
@@ -550,6 +598,7 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
   const samples = new Map<string, number[]>();
 
   function increment(name: string, delta = 1, labels?: MetricLabels) {
+    if (typeof delta !== 'number' || !Number.isFinite(delta)) return;
     const norm = normalizeLabels(labels);
     if (!norm) {
       counters.set(name, (counters.get(name) ?? 0) + delta);
@@ -565,6 +614,7 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
   }
 
   function setGauge(name: string, value: number, labels?: MetricLabels) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return;
     const norm = normalizeLabels(labels);
     if (!norm) {
       gauges.set(name, value);
@@ -575,6 +625,7 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
   }
 
   function incrementGauge(name: string, delta = 1, labels?: MetricLabels) {
+    if (typeof delta !== 'number' || !Number.isFinite(delta)) return;
     const norm = normalizeLabels(labels);
     if (!norm) {
       gauges.set(name, (gauges.get(name) ?? 0) + delta);
@@ -590,6 +641,7 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
   }
 
   function observeLatency(key: string, durationMs: number) {
+    if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) return;
     let bucket = samples.get(key);
     if (!bucket) {
       bucket = [];
@@ -623,11 +675,23 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
   function snapshot(): MetricsSnapshot {
     const counterObj: Record<string, number> = {};
     for (const [k, v] of counters.entries()) {
-      counterObj[k] = v;
+      if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
+      Object.defineProperty(counterObj, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     const gaugeObj: Record<string, number> = {};
     for (const [k, v] of gauges.entries()) {
-      gaugeObj[k] = v;
+      if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
+      Object.defineProperty(gaugeObj, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     const histograms = Array.from(samples.keys()).map((k) => getHistogram(k));
     return {
@@ -694,7 +758,7 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
       lines.push('# TYPE valdevra_http_request_duration_ms summary');
       for (const key of samples.keys()) {
         const hist = getHistogram(key);
-        const safeLabel = key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        const safeLabel = escapePromLabelValue(key);
         lines.push(`valdevra_http_request_duration_ms{route="${safeLabel}",quantile="0.5"} ${hist.p50Ms}`);
         lines.push(`valdevra_http_request_duration_ms{route="${safeLabel}",quantile="0.95"} ${hist.p95Ms}`);
         lines.push(`valdevra_http_request_duration_ms{route="${safeLabel}",quantile="0.99"} ${hist.p99Ms}`);
@@ -782,7 +846,7 @@ export interface HealthRunOptions {
 }
 
 export function createHealthRegistry(options: HealthRegistryOptions = {}) {
-  const defaultTimeoutMs = Math.max(10, options.defaultTimeoutMs ?? 3_000);
+  const defaultTimeoutMs = sanitizeSafeTimeoutMs(options.defaultTimeoutMs, 3_000, 10);
   const defaultFailOnDegraded = options.failOnDegraded ?? false;
 
   interface RegisteredProbe {
@@ -822,9 +886,10 @@ export function createHealthRegistry(options: HealthRegistryOptions = {}) {
     overrideTimeoutMs?: number,
     includeDetails = true
   ): Promise<HealthProbeCheck> {
-    const effectiveTimeoutMs = Math.max(
-      10,
-      overrideTimeoutMs ?? probe.timeoutMs ?? defaultTimeoutMs
+    const effectiveTimeoutMs = sanitizeSafeTimeoutMs(
+      overrideTimeoutMs ?? probe.timeoutMs,
+      defaultTimeoutMs,
+      10
     );
     const ac = new AbortController();
     const startPerf = performance.now();

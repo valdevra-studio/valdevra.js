@@ -250,10 +250,11 @@ export function combineAbortSignals(
       external.addEventListener('abort', onExternal, { once: true });
     }
   }
-  if (timeoutMs !== undefined && timeoutMs > 0) {
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
     timer = setTimeout(() => {
-      controller.abort(new ValdevraAiError('TIMEOUT', `Protocol request timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+      controller.abort(new ValdevraAiError('TIMEOUT', `Protocol request timed out after ${safeTimeoutMs}ms`));
+    }, safeTimeoutMs);
   }
 
   return {

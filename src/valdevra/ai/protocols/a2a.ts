@@ -179,7 +179,8 @@ export interface A2aServer {
   getTask(taskId: string): A2aTask | undefined;
   handleJsonRpc(
     rawRequest: unknown,
-    auth?: A2aAuthContext
+    auth?: A2aAuthContext,
+    exposeErrors?: boolean
   ): Promise<A2aJsonRpcResponse>;
   handleStreamJsonRpc(
     rawRequest: unknown,
@@ -353,6 +354,11 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
       typeof params.contextId === 'string' && params.contextId
         ? params.contextId
         : rawMsg.contextId || `ctx_${globalThis.crypto.randomUUID()}`;
+
+    if (activeControllers.has(taskId)) {
+      yield makeA2aRpcError(id, -32002, `Task "${taskId}" is already executing`);
+      return;
+    }
 
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
@@ -566,7 +572,8 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
   async function handleJsonRpc(
     rawRequest: unknown,
-    auth?: A2aAuthContext
+    auth?: A2aAuthContext,
+    exposeErrors = true
   ): Promise<A2aJsonRpcResponse> {
     if (typeof rawRequest !== 'object' || rawRequest === null || Array.isArray(rawRequest)) {
       return makeA2aRpcError(null, -32600, 'Invalid JSON-RPC request');
@@ -583,7 +590,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
     if (req.method === 'message/send') {
       let lastTaskId = '';
-      for await (const frame of executeTaskStream(id, params, auth)) {
+      for await (const frame of executeTaskStream(id, params, auth, undefined, exposeErrors)) {
         if (frame.error) return frame;
         const ev = frame.result as A2aStreamEvent | undefined;
         if (ev?.taskId) lastTaskId = ev.taskId;
@@ -664,7 +671,12 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
   function createFetchHandler(options: A2aServerFetchOptions = {}) {
     const rpcPath = options.rpcPath ?? '/';
-    const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
+    const maxBodyBytes =
+      typeof options.maxBodyBytes === 'number' &&
+      Number.isFinite(options.maxBodyBytes) &&
+      options.maxBodyBytes > 0
+        ? Math.floor(options.maxBodyBytes)
+        : 1_048_576;
 
     return async function handleA2aHttp(request: Request): Promise<Response> {
       let url: URL;
@@ -802,7 +814,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         });
       }
 
-      const rpcRes = await handleJsonRpc(parsed, auth);
+      const rpcRes = await handleJsonRpc(parsed, auth, Boolean(options.exposeErrors));
       if (rpcRes.error && !options.exposeErrors && rpcRes.error.code === -32603) {
         rpcRes.error = { code: -32603, message: 'Internal A2A server error' };
       }

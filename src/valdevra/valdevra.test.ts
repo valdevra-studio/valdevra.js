@@ -15,6 +15,7 @@ import {
   bearerAuth,
   buildPreloadLinks,
   buildZipArchive,
+  checkDatabaseHealth,
   clearSignalRegistry,
   compileAppRoutes,
   compileDeleteSql,
@@ -25,6 +26,7 @@ import {
   consumeDeferredStream,
   cookieCsrfGuard,
   cors,
+  createAccountLockoutManager,
   createActionClient,
   createActionCsrfManager,
   createActionHandler,
@@ -32,11 +34,14 @@ import {
   createApiKeyStore,
   createAuditLog,
   createCapabilityRegistry,
+  createConnectionPool,
   createContainer,
   createDataClient,
   createDataLoaderHandler,
+  createDatabaseRegistry,
   createEventBus,
   createFetchHandler,
+  createInstrumentedDriver,
   createJobQueue,
   createJwtManager,
   createLogger,
@@ -45,20 +50,29 @@ import {
   createMetricsRegistry,
   createMigrationRunner,
   createNodeHttpRequestListener,
+  createOAuth2Client,
+  createOneTimeTokenStore,
+  createPasswordHasher,
   createPipeline,
   createQueryClient,
+  createReadWriteDatabase,
   createRemoteRouteClient,
+  createRenderCache,
   createRepository,
   createRouteRequestHandler,
   createRouter,
   createScheduler,
   createSecretManager,
   createSelector,
+  createServerSessionStore,
   createSessionManager,
+  createSseStream,
   createStore,
   createTestHttpClient,
   createToken,
+  createTotpManager,
   createTracer,
+  createUnitOfWork,
   createValdevraApp,
   defineAction,
   defineCapability,
@@ -80,6 +94,7 @@ import {
   effectScope,
   errorBoundary,
   escapeHtml,
+  formatSseFrame,
   generateModuleScaffold,
   generateOpenApiSpec,
   generatePluginScaffold,
@@ -99,6 +114,7 @@ import {
   PublishMessageSchema,
   rateLimit,
   reactive,
+  renderSsrDocument,
   renderStreamingSsr,
   requestId,
   requirePermission,
@@ -121,13 +137,16 @@ import {
   validateQuery,
   VALDEVRA_SDK_VERSION,
   ValdevraCapabilityError,
+  ValdevraDatabaseError,
   ValdevraDIError,
   ValdevraEnvError,
   ValdevraHttpError,
+  ValdevraOAuthError,
   ValdevraRepositoryError,
   ValdevraTenantError,
   ValdevraValidationError,
   VwfLifecycleError,
+  withDatabaseRetry,
   writableComputed,
   type StandardSchemaV1,
 } from './index.ts';
@@ -4240,6 +4259,550 @@ test('Phase 57: Edge HTTP, Cookie/CSRF/CORS, Static/ISR & Storage bounds hardeni
   await disk.close();
 });
 
+test('Phase 58: Streaming SSR, SSE framing, RenderCache RFC, mountEndpoints & CacheAdapter bounds', async () => {
+  // 1. Streaming SSR: literal `$&`/`$1` replacement safety, unmatched </template> breakout guard, timeout & trace cap
+  const circularProps: Record<string, unknown> = {};
+  circularProps.self = circularProps;
+  assert.throws(() => defineIsland('BadIsland', circularProps), /serialize/i);
 
+  const slowAbort = new AbortController();
+  const ssrStream = renderStreamingSsr({
+    title: 'Phase 58 Stream',
+    shellHtml: '<div><!--island:fast--><!--island:slow--></div>',
+    timeoutMs: 25,
+    maxChunkTraces: 2,
+    islands: [
+      {
+        id: 'fast',
+        fallbackHtml: 'Price $& $1 $\' pending',
+        resolve: async () => ({ html: '<span>ok</span></template><script>evil()</script>' }),
+      },
+      {
+        id: 'slow',
+        fallbackHtml: 'Loading...',
+        resolve: () => new Promise((resolve) => setTimeout(() => resolve({ html: '<p>late</p>' }), 150)),
+      },
+    ],
+  });
+  const streamedHtml = await ssrStream.collectText();
+  assert.equal(streamedHtml.includes("Price $& $1 $' pending"), true);
+  assert.equal(streamedHtml.includes('&lt;/template><script>evil()</script>'), true);
+  assert.equal(streamedHtml.includes('data-island-timeout="true"'), true);
+  assert.equal(ssrStream.getChunkTraces().length <= 2, true);
+  slowAbort.abort();
 
+  // 2. SSE framing + createSseStream queue cap, NaN timer guard & header CRLF checks
+  const frame = formatSseFrame({
+    id: 'evt-1\r\nbad: x',
+    event: 'ping\0frame',
+    retry: Number.NaN,
+    data: undefined,
+  });
+  assert.equal(frame.includes('id: evt-1bad: x\n'), true);
+  assert.equal(frame.includes('event: pingframe\n'), true);
+  assert.equal(frame.includes('retry:'), false);
+  assert.equal(frame.includes('data: null\n'), true);
 
+  const sse = createSseStream({
+    heartbeatMs: Number.NaN,
+    retryMs: Number.POSITIVE_INFINITY,
+    maxQueueSize: 2,
+  });
+  sse.send({ id: '1', data: 'first-dropped' });
+  sse.send({ id: '2', data: 'second-kept' });
+  sse.send({ id: '3', data: 'third-kept' });
+  assert.throws(
+    () => sse.toResponse({ headers: { 'x-custom': 'ok\r\nX-Injected: 1' } }),
+    /control characters/i
+  );
+  sse.close();
+  const sseText = await new Response(sse.stream).text();
+  assert.equal(sseText.includes('first-dropped'), false);
+  assert.equal(sseText.includes('second-kept'), true);
+  assert.equal(sseText.includes('third-kept'), true);
+
+  // 3. SSR state serialization (\u2028/\u2029) & RenderCache multi-ETag 304 + CRLF guards
+  const docHtml = renderSsrDocument({
+    title: 'Doc',
+    bodyHtml: '<main>ok</main>',
+    state: { line: 'a\u2028b\u2029</script>' },
+  });
+  assert.equal(docHtml.includes('\\u2028'), true);
+  assert.equal(docHtml.includes('\\u2029'), true);
+  assert.equal(docHtml.includes('\\u003c/script>'), true);
+
+  const rc = createRenderCache();
+  const rendered = await rc.getOrRenderHtml('home', () => '<p>Hello Cache</p>', { tags: ['home'] });
+  const rc304 = rc.toResponse(
+    new Request('https://valdevra.dev/', {
+      headers: { 'if-none-match': `"stale", ${rendered.artifact.etag}` },
+    }),
+    rendered
+  );
+  assert.equal(rc304.status, 304);
+  assert.equal(rc304.headers.get('content-length'), null);
+  assert.throws(
+    () =>
+      rc.toResponse(new Request('https://valdevra.dev/'), rendered, {
+        cacheControl: 'public\r\nEvil: 1',
+      }),
+    /Invalid render cache cache-control/i
+  );
+  rc.close();
+
+  // 4. mountEndpoints prototype-pollution immunity
+  const registered: Array<{ path: string; handler: (req: any, res: any) => Promise<void> | void }> = [];
+  const fakeApp = {
+    get: (p: string, h: any) => registered.push({ path: p, handler: h }),
+    post: () => {},
+    put: () => {},
+    patch: () => {},
+    delete: () => {},
+  };
+  mountEndpoints(fakeApp, [
+    defineEndpoint({
+      id: 'ep-safe',
+      method: 'GET',
+      path: '/safe/:id',
+      summary: 'Safe endpoint',
+      handler: (ctx) => ({
+        hasProtoQuery: Object.prototype.hasOwnProperty.call(ctx.query, '__proto__'),
+        hasProtoParam: Object.prototype.hasOwnProperty.call(ctx.params, '__proto__'),
+        hasProtoHeader: Object.prototype.hasOwnProperty.call(ctx.headers ?? {}, '__proto__'),
+        id: ctx.params.id,
+        q: ctx.query.ok,
+      }),
+    }),
+  ]);
+  let epOut: { status: number; body: Record<string, unknown> } | undefined;
+  await registered[0].handler(
+    {
+      params: JSON.parse('{"id":"42","__proto__":{"p":1}}'),
+      query: JSON.parse('{"ok":"yes","__proto__":{"q":1}}'),
+      headers: JSON.parse('{"x-test":"1","__proto__":{"h":1}}'),
+    },
+    {
+      status(code: number) {
+        return {
+          json(body: Record<string, unknown>) {
+            epOut = { status: code, body };
+          },
+        };
+      },
+    }
+  );
+  assert.equal(epOut?.status, 200);
+  assert.equal(epOut?.body.hasProtoQuery, false);
+  assert.equal(epOut?.body.hasProtoParam, false);
+  assert.equal(epOut?.body.hasProtoHeader, false);
+  assert.equal(epOut?.body.id, '42');
+  assert.equal(epOut?.body.q, 'yes');
+  assert.equal(({} as { p?: unknown }).p, undefined);
+
+  // 5. CacheAdapter NaN/Infinity normalization
+  const memCache = createMemoryCacheAdapter({
+    maxEntries: Number.NaN,
+    maxMemoryBytes: Number.POSITIVE_INFINITY,
+  });
+  await memCache.set('k-inf', { v: 1 }, Number.POSITIVE_INFINITY);
+  assert.equal(await memCache.ttl?.('k-inf'), -1);
+  assert.equal(memCache.getStats?.().maxEntries, 1000);
+  assert.equal(memCache.getStats?.().maxMemoryBytes, undefined);
+
+  const redisSetCalls: unknown[][] = [];
+  const redisCache = adaptRedisLikeCache(
+    {
+      async get() {
+        return null;
+      },
+      async set(...args: unknown[]) {
+        redisSetCalls.push(args);
+        return 'OK';
+      },
+      async del() {
+        return 0;
+      },
+    },
+    { mode: 'ioredis' }
+  );
+  await redisCache.set('item', { ok: true }, Number.POSITIVE_INFINITY);
+  assert.equal(redisSetCalls[0].length, 2);
+});
+
+test('Phase 59: Auth, session, OAuth2/OIDC, repository SQL/pool & DB resilience hardening', async () => {
+  // 1. JWT NaN TTL/clockTolerance normalization & prototype-key claim immunity
+  const jwt = createJwtManager({
+    secret: 'phase59-jwt-secret',
+    defaultTtlSec: Number.NaN,
+    clockToleranceSec: Number.NaN,
+  });
+  const protoClaim = JSON.parse('{"sub":"u_59","__proto__":{"polluted":true}}') as { sub: string };
+  const signed = await jwt.sign(protoClaim, Number.NaN, 1_000_000);
+  const verified = await jwt.verify(signed, 1_000_000);
+  assert.equal(verified.valid, true);
+  if (verified.valid) {
+    assert.equal(Object.prototype.hasOwnProperty.call(verified.claims, '__proto__'), false);
+    assert.equal(Number.isFinite(verified.claims.exp), true);
+  }
+  const expired = await jwt.verify(signed, 1_000_000 + 3_700_000);
+  assert.equal(expired.valid, false);
+
+  // 2. API Key finite positive expiry & Password Hasher NaN fallback
+  const apiKeys = createApiKeyStore();
+  await assert.rejects(
+    () => apiKeys.issue({ ownerId: 'u_1', name: 'k', scopes: ['read'], expiresInSec: Number.NaN }),
+    /positive finite number/i
+  );
+  await assert.rejects(
+    () => apiKeys.issue({ ownerId: 'u_1', name: 'k', scopes: ['read'], expiresInSec: -1 }),
+    /positive finite number/i
+  );
+
+  const hasher = createPasswordHasher({
+    iterations: Number.NaN,
+    saltBytes: Number.NaN,
+    derivedKeyBytes: Number.NaN,
+  });
+  const hash = await hasher.hashPassword('correct horse battery staple');
+  assert.equal(await hasher.verifyPassword('correct horse battery staple', hash), true);
+
+  // 3. Lockout, TOTP, OneTimeToken & ServerSession NaN normalization + prototype isolation
+  const lockout = createAccountLockoutManager({
+    maxAttempts: Number.NaN,
+    windowMs: Number.NaN,
+    lockoutMs: Number.NaN,
+  });
+  for (let i = 0; i < 4; i++) {
+    assert.equal(lockout.recordFailure('user@example.com', 10_000 + i).locked, false);
+  }
+  assert.equal(lockout.recordFailure('user@example.com', 10_005).locked, true);
+
+  const totp = createTotpManager({ periodSec: Number.NaN, window: Number.NaN, secretBytes: Number.NaN });
+  const totpSecret = totp.generateSecret('u59@valdevra.dev');
+  const code = await totp.generateCode(totpSecret.secret, 1_700_000_000_000);
+  const totpRes = await totp.verifyCode(totpSecret.secret, code, {
+    nowMs: 1_700_000_000_000,
+    window: Number.NaN,
+    subjectId: 'u59',
+  });
+  assert.equal(totpRes.valid, true);
+  assert.equal((await totp.generateRecoveryCodes(Number.NaN)).plaintextCodes.length, 10);
+
+  const ott = createOneTimeTokenStore({ defaultTtlSec: Number.NaN, maxEntries: Number.NaN });
+  const issuedOtt = await ott.issue({
+    subjectId: 'u59',
+    purpose: 'reset',
+    ttlSec: Number.NaN,
+    metadata: JSON.parse('{"tag":"ok","__proto__":{"p":1}}'),
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(issuedOtt.record.metadata, '__proto__'), false);
+
+  const sessions = createServerSessionStore({
+    idleTimeoutSec: Number.NaN,
+    absoluteTtlSec: Number.NaN,
+    maxEntries: Number.NaN,
+  });
+  const createdSess = await sessions.create({
+    subjectId: 'u59',
+    data: JSON.parse('{"theme":"dark","__proto__":{"evil":1}}'),
+    idleTimeoutSec: Number.NaN,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(createdSess.record.data, '__proto__'), false);
+  assert.ok(sessions.buildSetCookieHeader(createdSess.sessionId, Number.NaN).includes('Max-Age=1800'));
+
+  // 4. OAuth2 NaN TTL/clockTolerance normalization & id_token finite expiry guard
+  const oauth = createOAuth2Client(
+    {
+      provider: 'custom',
+      clientId: 'cli_59',
+      redirectUri: 'https://app.example.com/cb',
+      authorizationEndpoint: 'https://idp.example.com/auth',
+      tokenEndpoint: 'https://idp.example.com/token',
+      issuer: 'https://idp.example.com',
+    },
+    {
+      stateTtlSec: Number.NaN,
+      clockToleranceSec: Number.NaN,
+      requireIdTokenSignature: false,
+    }
+  );
+  const authReq = await oauth.createAuthorizationUrl();
+  assert.ok(authReq.expiresAt);
+  const toB64Url = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const badExpJwt = `${toB64Url({ alg: 'RS256' })}.${toB64Url({
+    iss: 'https://idp.example.com',
+    sub: 's1',
+    aud: 'cli_59',
+    exp: null,
+  })}.sig`;
+  await assert.rejects(
+    () => oauth.verifyAndDecodeIdToken(badExpJwt),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'ID_TOKEN_EXPIRED'
+  );
+
+  // 5. Repository SQL LIKE contains escaping, cursor/migration bounds, pool/retry/replicas/registry/health
+  const itemsTable = defineTable<{ id: string; slug: string }>({
+    name: 'items',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), slug: v.string() }),
+  });
+  const itemRepo = createRepository(itemsTable);
+  const likeSql = compileSqlQuery<{ id: string; slug: string }>({
+    table: 'items',
+    where: { slug: { contains: '100%_a\\b' } },
+  });
+  assert.equal(likeSql.sql, "SELECT * FROM items WHERE slug LIKE $1 ESCAPE '\\'");
+  assert.deepEqual(likeSql.params, ['%100\\%\\_a\\\\b%']);
+  assert.throws(() => itemRepo.query().paginate({ limit: 5, field: '__proto__' as 'id' }), /Invalid SQL cursor column/i);
+
+  const migs = createMigrationRunner([
+    {
+      version: 1,
+      name: 'init',
+      sqlUp: 'SELECT 1',
+      sqlDown: 'SELECT 1',
+      up: () => {},
+      down: () => {},
+    },
+  ]);
+  await assert.rejects(() => migs.rollback(Number.NaN), ValdevraRepositoryError);
+
+  let connSeq = 0;
+  const pool = createConnectionPool(
+    {
+      dialect: 'postgres',
+      createConnection: () => ({
+        dialect: 'postgres',
+        query: async <Row extends Record<string, unknown> = Record<string, unknown>>() => ({
+          rows: [{ ok: ++connSeq }] as unknown as Row[],
+          rowCount: 1,
+        }),
+        execute: async () => ({ affectedRows: 1 }),
+        transaction: async (fn) =>
+          fn({
+            dialect: 'postgres',
+            query: async () => ({ rows: [], rowCount: 0 }),
+            execute: async () => ({ affectedRows: 0 }),
+            transaction: async () => undefined as never,
+          }),
+      }),
+    },
+    { max: Number.NaN, min: Number.NaN, maxQueueSize: Number.NaN, acquireTimeoutMs: Number.POSITIVE_INFINITY }
+  );
+  const health = await checkDatabaseHealth(pool, { timeoutMs: Number.POSITIVE_INFINITY });
+  assert.equal(health.status, 'healthy');
+  const inst = createInstrumentedDriver(pool, { slowQueryMs: Number.NaN, maxLogSqlLength: Number.NaN });
+  await inst.query('SELECT 1');
+  assert.equal(inst.getMetrics().totalQueries, 1);
+
+  let retryTries = 0;
+  const retryVal = await withDatabaseRetry(
+    async () => {
+      retryTries += 1;
+      if (retryTries < 2) throw { code: 'ECONNRESET', message: 'reset' };
+      return 'recovered';
+    },
+    { maxAttempts: Number.NaN, baseDelayMs: 0, maxDelayMs: Number.POSITIVE_INFINITY }
+  );
+  assert.equal(retryVal, 'recovered');
+
+  let rwClock = 1_000;
+  let replicaDown = true;
+  const rwDb = createReadWriteDatabase({
+    primary: pool,
+    replicas: [
+      {
+        dialect: 'postgres',
+        query: async <Row extends Record<string, unknown> = Record<string, unknown>>() => {
+          if (replicaDown) throw new Error('replica down');
+          return { rows: [{ src: 'replica' }] as unknown as Row[], rowCount: 1 };
+        },
+        execute: async () => ({ affectedRows: 0 }),
+        transaction: async () => undefined as never,
+      },
+    ],
+    replicaCooldownMs: Number.NaN,
+    now: () => rwClock,
+  });
+  await rwDb.query('SELECT 1');
+  replicaDown = false;
+  rwClock += 20_000;
+  const repStatus = rwDb.getReplicaStatus();
+  assert.equal(repStatus[0].healthy, true);
+
+  const dbReg = createDatabaseRegistry();
+  assert.throws(() => dbReg.register('__proto__', pool), ValdevraDatabaseError);
+
+  const uow = createUnitOfWork();
+  uow.addOperation(async () => {
+    await assert.rejects(() => uow.rollback(), ValdevraDatabaseError);
+  });
+  await uow.commit();
+  await pool.close();
+});
+
+test('Phase 60: Store, telemetry, data & router finite bounds, prototype safety, streaming caps & timer overflow', async () => {
+  const {
+    createTagCache,
+    createDistributedCache,
+    createCacheRegistry,
+    checkCacheHealth,
+  } = await import('./store.ts');
+  const { createTracer, createMetricsRegistry, createHealthRegistry } = await import('./telemetry.ts');
+  const {
+    serializeWireData,
+    deserializeWireData,
+    consumeDeferredStream,
+    createActionCsrfManager,
+    createActionHandler,
+    createActionRegistry,
+    defineAction,
+    ValdevraDataError,
+  } = await import('./data.ts');
+  const { createRouter, defineTypedRoute, createRouteRequestHandler } = await import('./router.ts');
+
+  // 1. Store/Cache finite bounds, prototype isolation & Infinity timer safety
+  const tagCache = createTagCache({
+    maxEntries: Number.NaN,
+    maxMemoryBytes: Number.NaN,
+    defaultTtlMs: Number.NaN,
+  });
+  tagCache.set('k1', { ok: true }, { tags: ['__proto__', 'products'] });
+  tagCache.set('k2', { ok: true }, { namespace: '__proto__', tags: ['constructor'] });
+  assert.equal(tagCache.pruneExpired(Number.NaN), 0);
+  const tagInspection = tagCache.inspect();
+  assert.equal(Object.prototype.hasOwnProperty.call(tagInspection.namespaces, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(tagInspection.namespaces, 'constructor'), false);
+  assert.equal(tagCache.get<{ ok: boolean }>('k1').value?.ok, true);
+
+  const distCache = createDistributedCache({
+    adapter: tagCache.asCacheAdapter(),
+    defaultTtlMs: Number.NaN,
+    defaultSwrMs: Number.NaN,
+  });
+  await distCache.set('dk1', { v: 1 }, { namespace: '__proto__', tags: ['__proto__', 'safe-tag'] });
+  const distInspect = await distCache.inspect();
+  assert.equal(Object.prototype.hasOwnProperty.call(distInspect.namespaces, '__proto__'), false);
+  assert.equal((await distCache.get<{ v: number }>('dk1', { namespace: '__proto__' })).value?.v, 1);
+
+  const cacheReg = createCacheRegistry();
+  assert.throws(() => cacheReg.register('__proto__', tagCache), /safe/i);
+  const cacheHealth = await checkCacheHealth(tagCache, { pingTimeoutMs: Number.POSITIVE_INFINITY });
+  assert.equal(cacheHealth.status, 'healthy');
+
+  // 2. Telemetry NaN bounds, Prometheus escaping, __proto__ labels & Infinity health timeout safety
+  const tracer = createTracer({ service: 'phase60', maxTraces: Number.NaN });
+  const tr = tracer.startTrace('op');
+  tr.setAttribute('__proto__', 'evil');
+  tr.addEvent('evt', JSON.parse('{"__proto__":{"polluted":1},"ok":true}'));
+  tr.end('ok');
+  assert.equal(tracer.getTraces().length, 1);
+  assert.equal(({} as { polluted?: number }).polluted, undefined);
+
+  const metrics = createMetricsRegistry({ maxSamplesPerMetric: Number.NaN });
+  metrics.increment('req_count', Number.NaN);
+  metrics.increment('req_count', 2);
+  metrics.setGauge('mem_gauge', Number.POSITIVE_INFINITY);
+  metrics.observeLatency('GET /items\r\nInjected: 1', 12.5);
+  const promText = metrics.toPrometheusText();
+  assert.match(promText, /valdevra_req_count_total 2/);
+  assert.equal(promText.includes('\r'), false);
+  assert.match(promText, /route="GET \/items\\r\\nInjected: 1"/);
+
+  const healthReg = createHealthRegistry({ defaultTimeoutMs: Number.POSITIVE_INFINITY });
+  healthReg.register('db', async () => {
+    await new Promise((r) => setTimeout(r, 15));
+    return { ok: true, detail: 'alive' };
+  });
+  const healthSummary = await healthReg.runAll();
+  assert.equal(healthSummary.status, 'healthy');
+
+  // 3. Data wire NaN bounds, malformed $Bytes, stream buffer cap & streaming action body limit
+  const wire = serializeWireData({ buf: new Uint8Array([1, 2, 3]) }, { maxDepth: Number.NaN, maxNodes: Number.NaN });
+  const decodedWire = deserializeWireData<{ buf: Uint8Array }>(wire, {
+    maxDepth: Number.NaN,
+    maxNodes: Number.NaN,
+  });
+  assert.deepEqual(Array.from(decodedWire.buf), [1, 2, 3]);
+  assert.throws(
+    () => deserializeWireData({ $vwf: 1, pool: [['$Bytes', '***not-base64***']] }),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'WIRE_DECODE_ERROR'
+  );
+
+  const oversizedNdjson = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode(`{"type":"critical","ok":true,"wire":{"$vwf":1,"pool":["${'a'.repeat(2048)}"]}}`));
+      ctrl.close();
+    },
+  });
+  await assert.rejects(
+    () => consumeDeferredStream(oversizedNdjson, { maxBufferBytes: 1024 }),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'STREAM_PROTOCOL_ERROR'
+  );
+
+  const csrf = createActionCsrfManager({ ttlSec: Number.NaN });
+  const tok = await csrf.issueToken();
+  assert.equal(await csrf.verifyToken(tok), true);
+
+  const actReg = createActionRegistry();
+  actReg.register(defineAction({ id: 'echo', handler: (v: unknown) => v }));
+  const actHandler = createActionHandler(actReg, { requireCsrf: false, maxBodyBytes: 64 });
+  const chunkedActionBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode('{"a":"' + 'x'.repeat(40) + '",'));
+      ctrl.enqueue(new TextEncoder().encode('"b":"' + 'y'.repeat(40) + '"}'));
+      ctrl.close();
+    },
+  });
+  const actRes413 = await actHandler(
+    new Request('https://app.test/_valdevra/actions/echo', {
+      method: 'POST',
+      headers: { origin: 'https://app.test', 'content-type': 'application/json' },
+      body: chunkedActionBody,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+  );
+  assert.equal(actRes413.status, 413);
+
+  // 4. Router NaN bounds, __proto__ meta/query stripping, streaming action body cap & HTML line-separator escape
+  const router = createRouter(
+    [
+      defineTypedRoute({
+        path: '/doc',
+        meta: JSON.parse('{"title":"Docs","__proto__":{"pollutedMeta":true}}'),
+        loader: () => ({ sep: 'a\u2028b</script>' }),
+        renderPage: () => '<main>docs</main>',
+      }),
+    ],
+    { maxPrefetchEntries: Number.NaN, maxTraces: Number.NaN }
+  );
+  const resolved = await router.resolveRequest('/doc');
+  assert.equal(resolved.status, 'matched');
+  assert.equal(({} as { pollutedMeta?: boolean }).pollutedMeta, undefined);
+  const routeHandler = createRouteRequestHandler(router, { csrfProtect: false, maxBodyBytes: 1024 });
+  const htmlRes = await routeHandler(
+    new Request('https://app.test/doc', { headers: { accept: 'text/html' } })
+  );
+  const htmlText = await htmlRes.text();
+  assert.equal(htmlText.includes('\u2028'), false);
+  assert.ok(htmlText.includes('\\u2028'));
+  assert.ok(htmlText.includes('\\u003c/script\\u003e'));
+
+  const chunkedRouteAction = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode('x='.repeat(400)));
+      ctrl.enqueue(new TextEncoder().encode('y='.repeat(400)));
+      ctrl.close();
+    },
+  });
+  const route413 = await routeHandler(
+    new Request('https://app.test/doc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: chunkedRouteAction,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' })
+  );
+  assert.equal(route413.status, 413);
+});

@@ -51,10 +51,17 @@ export interface AiRunnerCheckpointStore {
   delete(ticketId: string): Promise<boolean> | boolean;
 }
 
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+function sanitizeFiniteInt(value: number | undefined, fallback: number, min: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.floor(value));
+}
+
 export function createMemoryRunnerCheckpointStore(
   options: { maxCheckpoints?: number } = {}
 ): AiRunnerCheckpointStore {
-  const maxCheckpoints = Math.max(1, Math.floor(options.maxCheckpoints ?? 500));
+  const maxCheckpoints = sanitizeFiniteInt(options.maxCheckpoints, 500, 1);
   const map = new Map<string, AiRunnerCheckpoint>();
   return {
     get(ticketId) {
@@ -162,10 +169,11 @@ function combineSignals(
       external.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
-  if (timeoutMs !== undefined && timeoutMs > 0) {
+  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const safeDelayMs = Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(timeoutMs)));
     timer = setTimeout(() => {
-      controller.abort(new ValdevraAiError('TIMEOUT', `Runner timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+      controller.abort(new ValdevraAiError('TIMEOUT', `Runner timed out after ${safeDelayMs}ms`));
+    }, safeDelayMs);
   }
 
   return {

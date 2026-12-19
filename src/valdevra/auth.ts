@@ -55,6 +55,55 @@ async function sha256Hex(input: string): Promise<string> {
   return hex;
 }
 
+const UNSAFE_AUTH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeAuthInt(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max = Number.MAX_SAFE_INTEGER
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+function normalizeFiniteNowMs(
+  nowMs: number | undefined,
+  fallbackFn: () => number = () => Date.now()
+): number {
+  if (typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+    return nowMs;
+  }
+  const fb = fallbackFn();
+  return typeof fb === 'number' && Number.isFinite(fb) ? fb : Date.now();
+}
+
+function sanitizeAuthValue<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeAuthValue(item, depth + 1)) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_AUTH_KEYS.has(key)) continue;
+    Object.defineProperty(out, key, {
+      value: sanitizeAuthValue(val, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
+}
+
 export interface JwtClaims extends Record<string, unknown> {
   sub: string;
   jti?: string;
@@ -83,25 +132,39 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     secret,
     ...(options.rotatedSecrets ?? []).map((s) => s.trim()).filter(Boolean),
   ];
-  const defaultTtlSec = options.defaultTtlSec ?? 3600;
-  const clockToleranceSec = Math.max(0, options.clockToleranceSec ?? 0);
+  const defaultTtlSec = normalizeAuthInt(options.defaultTtlSec, 3600, 1);
+  const clockToleranceSec = normalizeAuthInt(options.clockToleranceSec, 0, 0);
   const autoJti = options.autoJti ?? true;
+  const maxRevokedEntries = 50_000;
   const revokedJtis = new Map<string, number>();
 
   function pruneRevoked(nowMs = Date.now()): void {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     for (const [jti, expMs] of revokedJtis.entries()) {
-      if (expMs <= nowMs) revokedJtis.delete(jti);
+      if (expMs <= safeNow) revokedJtis.delete(jti);
     }
   }
 
+  function recordRevokedJti(jti: string, expMs: number): void {
+    if (!revokedJtis.has(jti) && revokedJtis.size >= maxRevokedEntries) {
+      const oldest = revokedJtis.keys().next().value;
+      if (oldest !== undefined) revokedJtis.delete(oldest);
+    }
+    revokedJtis.set(jti, expMs);
+  }
+
   function isRevoked(jti: string, nowMs = Date.now()): boolean {
-    pruneRevoked(nowMs);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    pruneRevoked(safeNow);
     const expMs = revokedJtis.get(jti);
-    return expMs !== undefined && expMs > nowMs;
+    return expMs !== undefined && expMs > safeNow;
   }
 
   function revokeToken(tokenOrJti: string, ttlSec = defaultTtlSec, nowMs = Date.now()): string | null {
-    pruneRevoked(nowMs);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const safeTtlSec =
+      typeof ttlSec === 'number' && Number.isFinite(ttlSec) ? Math.max(1, Math.floor(ttlSec)) : defaultTtlSec;
+    pruneRevoked(safeNow);
     const trimmed = tokenOrJti.trim();
     if (!trimmed) return null;
     if (trimmed.split('.').length === 3) {
@@ -109,15 +172,20 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       if (!payloadBytes) return null;
       try {
         const claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as Partial<JwtClaims>;
-        if (!claims.jti) return null;
-        const expMs = typeof claims.exp === 'number' ? claims.exp * 1000 : nowMs + ttlSec * 1000;
-        revokedJtis.set(claims.jti, Math.max(expMs, nowMs + 1000));
+        if (!claims || typeof claims !== 'object' || typeof claims.jti !== 'string' || !claims.jti) {
+          return null;
+        }
+        const expMs =
+          typeof claims.exp === 'number' && Number.isFinite(claims.exp)
+            ? claims.exp * 1000
+            : safeNow + safeTtlSec * 1000;
+        recordRevokedJti(claims.jti, Math.max(expMs, safeNow + 1000));
         return claims.jti;
       } catch {
         return null;
       }
     }
-    revokedJtis.set(trimmed, nowMs + Math.max(1, ttlSec) * 1000);
+    recordRevokedJti(trimmed, safeNow + safeTtlSec * 1000);
     return trimmed;
   }
 
@@ -136,14 +204,18 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     ttlSec = defaultTtlSec,
     nowMs = Date.now()
   ): Promise<string> {
-    const iat = Math.floor(nowMs / 1000);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const safeTtl =
+      typeof ttlSec === 'number' && Number.isFinite(ttlSec) ? Math.floor(ttlSec) : defaultTtlSec;
+    const iat = Math.floor(safeNow / 1000);
     const headerJson = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
-    const generatedJti = claims.jti ?? (autoJti ? `jti_${generateRandomSecret(12)}` : undefined);
+    const sanitizedClaims = sanitizeAuthValue(claims);
+    const generatedJti = sanitizedClaims.jti ?? (autoJti ? `jti_${generateRandomSecret(12)}` : undefined);
     const payload: Record<string, unknown> = {
-      ...claims,
+      ...sanitizedClaims,
       ...(generatedJti ? { jti: generatedJti } : {}),
       iat,
-      exp: iat + ttlSec,
+      exp: iat + safeTtl,
       ...(options.issuer ? { iss: options.issuer } : {}),
       ...(options.audience ? { aud: options.audience } : {}),
     };
@@ -167,6 +239,7 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     | { valid: true; claims: TClaims; header: { alg: string; typ: string } }
     | { valid: false; reason: string }
   > {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     const parts = token.trim().split('.');
     if (parts.length !== 3) {
       return { valid: false, reason: 'Malformed JWT structure' };
@@ -179,14 +252,28 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       return { valid: false, reason: 'Invalid Base64URL encoding' };
     }
 
-    let header: { alg: string; typ: string };
-    let claims: TClaims;
+    let rawHeader: unknown;
+    let rawClaims: unknown;
     try {
-      header = JSON.parse(new TextDecoder().decode(headerBytes)) as { alg: string; typ: string };
-      claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as TClaims;
+      rawHeader = JSON.parse(new TextDecoder().decode(headerBytes));
+      rawClaims = JSON.parse(new TextDecoder().decode(payloadBytes));
     } catch {
       return { valid: false, reason: 'Corrupt JWT JSON payload' };
     }
+
+    if (
+      !rawHeader ||
+      typeof rawHeader !== 'object' ||
+      Array.isArray(rawHeader) ||
+      !rawClaims ||
+      typeof rawClaims !== 'object' ||
+      Array.isArray(rawClaims)
+    ) {
+      return { valid: false, reason: 'Malformed JWT JSON object' };
+    }
+
+    const header = sanitizeAuthValue(rawHeader as { alg: string; typ: string });
+    const claims = sanitizeAuthValue(rawClaims as TClaims);
 
     if (header.alg !== 'HS256') {
       return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
@@ -206,11 +293,17 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       return { valid: false, reason: 'JWT signature mismatch' };
     }
 
-    const nowSec = Math.floor(nowMs / 1000);
-    if (typeof claims.nbf === 'number' && nowSec + clockToleranceSec < claims.nbf) {
+    const nowSec = Math.floor(safeNow / 1000);
+    if (
+      typeof claims.nbf === 'number' &&
+      (!Number.isFinite(claims.nbf) || nowSec + clockToleranceSec < claims.nbf)
+    ) {
       return { valid: false, reason: 'JWT token not yet active' };
     }
-    if (typeof claims.exp === 'number' && nowSec - clockToleranceSec >= claims.exp) {
+    if (
+      typeof claims.exp === 'number' &&
+      (!Number.isFinite(claims.exp) || nowSec - clockToleranceSec >= claims.exp)
+    ) {
       return { valid: false, reason: 'JWT token expired' };
     }
     if (options.issuer && claims.iss !== options.issuer) {
@@ -219,7 +312,7 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     if (options.audience && claims.aud !== options.audience) {
       return { valid: false, reason: 'JWT audience mismatch' };
     }
-    if (typeof claims.jti === 'string' && isRevoked(claims.jti, nowMs)) {
+    if (typeof claims.jti === 'string' && isRevoked(claims.jti, safeNow)) {
       return { valid: false, reason: 'JWT token revoked' };
     }
 
@@ -234,16 +327,17 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     | { ok: true; token: string; revokedJti: string | null; claims: TClaims }
     | { ok: false; reason: string }
   > {
-    const verified = await verify<TClaims>(token, nowMs);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const verified = await verify<TClaims>(token, safeNow);
     if (!verified.valid) {
       return { ok: false, reason: verified.reason };
     }
-    const revokedJti = verified.claims.jti ? revokeToken(token, ttlSec, nowMs) : null;
+    const revokedJti = verified.claims.jti ? revokeToken(token, ttlSec, safeNow) : null;
     const { iat: _iat, exp: _exp, nbf: _nbf, jti: _oldJti, ...restClaims } = verified.claims;
     const freshToken = await sign(
       { ...restClaims, jti: `jti_${generateRandomSecret(12)}` } as unknown as TClaims,
       ttlSec,
-      nowMs
+      safeNow
     );
     return {
       ok: true,
@@ -298,6 +392,14 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     const rawKey = `${prefix}.${secretPart}`;
     const keyHash = await sha256Hex(rawKey);
     const now = Date.now();
+    if (
+      input.expiresInSec !== undefined &&
+      (typeof input.expiresInSec !== 'number' ||
+        !Number.isFinite(input.expiresInSec) ||
+        input.expiresInSec <= 0)
+    ) {
+      throw new Error('API key expiresInSec must be a positive finite number');
+    }
     const expiresAt =
       input.expiresInSec !== undefined
         ? new Date(now + input.expiresInSec * 1000).toISOString()
@@ -326,6 +428,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     rawKey: string,
     nowMs = Date.now()
   ): Promise<{ valid: true; record: ApiKeyPublicRecord } | { valid: false; reason: string }> {
+    const safeNowMs = normalizeFiniteNowMs(nowMs);
     const dotIdx = rawKey.indexOf('.');
     if (dotIdx <= 0) {
       return { valid: false, reason: 'Malformed API key' };
@@ -342,7 +445,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     if (stored.revokedAt) {
       return { valid: false, reason: 'API key revoked' };
     }
-    if (stored.expiresAt && nowMs >= Date.parse(stored.expiresAt)) {
+    if (stored.expiresAt && safeNowMs >= Date.parse(stored.expiresAt)) {
       return { valid: false, reason: 'API key expired' };
     }
 
@@ -573,9 +676,9 @@ export interface PasswordHasherOptions {
 }
 
 export function createPasswordHasher(options: PasswordHasherOptions = {}) {
-  const defaultIterations = Math.max(10_000, Math.floor(options.iterations ?? 100_000));
-  const saltBytes = Math.max(16, Math.floor(options.saltBytes ?? 16));
-  const derivedKeyBytes = Math.max(32, Math.floor(options.derivedKeyBytes ?? 32));
+  const defaultIterations = normalizeAuthInt(options.iterations, 100_000, 10_000, 2_000_000);
+  const saltBytes = normalizeAuthInt(options.saltBytes, 16, 16, 256);
+  const derivedKeyBytes = normalizeAuthInt(options.derivedKeyBytes, 32, 32, 256);
 
   async function derive(password: string, salt: Uint8Array, iterations: number, dkLen: number): Promise<Uint8Array> {
     const keyMaterial = await globalThis.crypto.subtle.importKey(
@@ -644,17 +747,19 @@ export interface LockoutStatus {
 }
 
 export function createAccountLockoutManager(
-  options: { maxAttempts?: number; windowMs?: number; lockoutMs?: number } = {}
+  options: { maxAttempts?: number; windowMs?: number; lockoutMs?: number; maxEntries?: number } = {}
 ) {
-  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 5));
-  const windowMs = Math.max(1000, Math.floor(options.windowMs ?? 15 * 60_000));
-  const lockoutMs = Math.max(1000, Math.floor(options.lockoutMs ?? 15 * 60_000));
+  const maxAttempts = normalizeAuthInt(options.maxAttempts, 5, 1);
+  const windowMs = normalizeAuthInt(options.windowMs, 15 * 60_000, 1000);
+  const lockoutMs = normalizeAuthInt(options.lockoutMs, 15 * 60_000, 1000);
+  const maxEntries = normalizeAuthInt(options.maxEntries, 100_000, 16);
   const records = new Map<
     string,
     { failures: number; windowStartedAt: number; lockedUntil: number | null }
   >();
 
   function getStatus(key: string, nowMs = Date.now()): LockoutStatus {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     const rec = records.get(key);
     if (!rec) {
       return {
@@ -666,17 +771,17 @@ export function createAccountLockoutManager(
         retryAfterMs: 0,
       };
     }
-    if (rec.lockedUntil !== null && nowMs < rec.lockedUntil) {
+    if (rec.lockedUntil !== null && safeNow < rec.lockedUntil) {
       return {
         key,
         locked: true,
         failures: rec.failures,
         attemptsRemaining: 0,
         lockedUntil: rec.lockedUntil,
-        retryAfterMs: rec.lockedUntil - nowMs,
+        retryAfterMs: rec.lockedUntil - safeNow,
       };
     }
-    if (rec.lockedUntil !== null && nowMs >= rec.lockedUntil) {
+    if (rec.lockedUntil !== null && safeNow >= rec.lockedUntil) {
       records.delete(key);
       return {
         key,
@@ -687,7 +792,7 @@ export function createAccountLockoutManager(
         retryAfterMs: 0,
       };
     }
-    if (nowMs - rec.windowStartedAt >= windowMs) {
+    if (safeNow - rec.windowStartedAt >= windowMs) {
       records.delete(key);
       return {
         key,
@@ -708,17 +813,37 @@ export function createAccountLockoutManager(
     };
   }
 
+  function pruneStaleLockouts(safeNow: number): void {
+    for (const [k, rec] of records.entries()) {
+      const lockExpired = rec.lockedUntil !== null && safeNow >= rec.lockedUntil;
+      const winExpired = rec.lockedUntil === null && safeNow - rec.windowStartedAt >= windowMs;
+      if (lockExpired || winExpired) {
+        records.delete(k);
+      }
+    }
+  }
+
   function recordFailure(key: string, nowMs = Date.now()): LockoutStatus {
-    const current = getStatus(key, nowMs);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const current = getStatus(key, safeNow);
     if (current.locked) return current;
+
+    if (!records.has(key) && records.size >= maxEntries) {
+      pruneStaleLockouts(safeNow);
+      while (records.size >= maxEntries) {
+        const oldest = records.keys().next().value;
+        if (oldest === undefined) break;
+        records.delete(oldest);
+      }
+    }
 
     const existing = records.get(key);
     const failures = (existing?.failures ?? 0) + 1;
-    const windowStartedAt = existing?.windowStartedAt ?? nowMs;
-    const lockedUntil = failures >= maxAttempts ? nowMs + lockoutMs : null;
+    const windowStartedAt = existing?.windowStartedAt ?? safeNow;
+    const lockedUntil = failures >= maxAttempts ? safeNow + lockoutMs : null;
 
     records.set(key, { failures, windowStartedAt, lockedUntil });
-    return getStatus(key, nowMs);
+    return getStatus(key, safeNow);
   }
 
   function recordSuccess(key: string): void {
@@ -726,7 +851,7 @@ export function createAccountLockoutManager(
   }
 
   function isLocked(key: string, nowMs = Date.now()): boolean {
-    return getStatus(key, nowMs).locked;
+    return getStatus(key, normalizeFiniteNowMs(nowMs)).locked;
   }
 
   function reset(key?: string): void {
@@ -830,11 +955,12 @@ export interface RecoveryCodeVerifyResult {
 export function createTotpManager(options: TotpManagerOptions = {}) {
   const defaultIssuer = (options.issuer ?? 'Valdevra.js').trim() || 'Valdevra.js';
   const digits: 6 | 8 = options.digits === 8 ? 8 : 6;
-  const periodSec = Math.max(5, Math.floor(options.periodSec ?? 30));
+  const periodSec = normalizeAuthInt(options.periodSec, 30, 5);
   const algorithm: 'SHA-1' | 'SHA-256' = options.algorithm === 'SHA-256' ? 'SHA-256' : 'SHA-1';
-  const defaultWindow = Math.max(0, Math.min(5, Math.floor(options.window ?? 1)));
-  const secretBytes = Math.max(16, Math.min(64, Math.floor(options.secretBytes ?? 20)));
+  const defaultWindow = normalizeAuthInt(options.window, 1, 0, 5);
+  const secretBytes = normalizeAuthInt(options.secretBytes, 20, 16, 64);
   const preventReplay = options.preventReplay ?? true;
+  const maxReplayEntries = 50_000;
   const lastAcceptedSteps = new Map<string, number>();
 
   function generateSecret(accountName: string, issuerOverride?: string): TotpSecretResult {
@@ -895,7 +1021,8 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     if (!decoded) {
       throw new Error('Invalid Base32 TOTP secret');
     }
-    const counter = Math.floor(nowMs / 1000 / periodSec);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const counter = Math.floor(safeNow / 1000 / periodSec);
     return hotpAtCounter(decoded, counter);
   }
 
@@ -918,8 +1045,8 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
       };
     }
 
-    const nowMs = verifyOptions.nowMs ?? Date.now();
-    const win = Math.max(0, Math.min(5, Math.floor(verifyOptions.window ?? defaultWindow)));
+    const nowMs = normalizeFiniteNowMs(verifyOptions.nowMs);
+    const win = normalizeAuthInt(verifyOptions.window, defaultWindow, 0, 5);
     const baseCounter = Math.floor(nowMs / 1000 / periodSec);
     const providedBytes = new TextEncoder().encode(normalizedCode);
 
@@ -957,6 +1084,10 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
           reason: 'TOTP code replay rejected for already-used time step',
         };
       }
+      if (!lastAcceptedSteps.has(replayKey) && lastAcceptedSteps.size >= maxReplayEntries) {
+        const oldest = lastAcceptedSteps.keys().next().value;
+        if (oldest !== undefined) lastAcceptedSteps.delete(oldest);
+      }
       lastAcceptedSteps.set(replayKey, matchedCounter);
     }
 
@@ -968,7 +1099,7 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
   }
 
   async function generateRecoveryCodes(count = 10): Promise<RecoveryCodesResult> {
-    const safeCount = Math.max(1, Math.min(20, Math.floor(count)));
+    const safeCount = normalizeAuthInt(count, 10, 1, 20);
     const plaintextCodes: string[] = [];
     const hashedCodes: string[] = [];
 
@@ -1072,8 +1203,8 @@ export type OneTimeTokenVerifyResult<TMetadata = Record<string, unknown>> =
 export function createOneTimeTokenStore<
   TMetadata extends Record<string, unknown> = Record<string, unknown>,
 >(options: OneTimeTokenStoreOptions = {}) {
-  const defaultTtlSec = Math.max(30, Math.floor(options.defaultTtlSec ?? 900));
-  const maxEntries = Math.max(16, Math.floor(options.maxEntries ?? 10_000));
+  const defaultTtlSec = normalizeAuthInt(options.defaultTtlSec, 900, 30);
+  const maxEntries = normalizeAuthInt(options.maxEntries, 10_000, 16);
   const singleActivePerSubject = options.singleActivePerSubject ?? true;
   const recordsByHash = new Map<string, StoredOneTimeToken<TMetadata>>();
   let seq = 0;
@@ -1084,9 +1215,10 @@ export function createOneTimeTokenStore<
   }
 
   function pruneExpired(nowMs = Date.now()): number {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     let removed = 0;
     for (const [hash, rec] of recordsByHash.entries()) {
-      if (nowMs >= rec.expiresAtMs) {
+      if (safeNow >= rec.expiresAtMs) {
         recordsByHash.delete(hash);
         removed += 1;
       }
@@ -1095,7 +1227,8 @@ export function createOneTimeTokenStore<
   }
 
   function revokeForSubject(subjectId: string, purpose?: string, nowMs = Date.now()): number {
-    const nowIso = new Date(nowMs).toISOString();
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const nowIso = new Date(safeNow).toISOString();
     let count = 0;
     for (const rec of recordsByHash.values()) {
       if (
@@ -1103,7 +1236,7 @@ export function createOneTimeTokenStore<
         (purpose === undefined || rec.purpose === purpose) &&
         !rec.consumedAt &&
         !rec.revokedAt &&
-        nowMs < rec.expiresAtMs
+        safeNow < rec.expiresAtMs
       ) {
         rec.revokedAt = nowIso;
         count += 1;
@@ -1125,7 +1258,7 @@ export function createOneTimeTokenStore<
       throw new Error('One-time token requires non-empty subjectId and purpose');
     }
 
-    const nowMs = input.nowMs ?? Date.now();
+    const nowMs = normalizeFiniteNowMs(input.nowMs);
     pruneExpired(nowMs);
 
     if (singleActivePerSubject) {
@@ -1137,11 +1270,13 @@ export function createOneTimeTokenStore<
       if (oldestHash !== undefined) recordsByHash.delete(oldestHash);
     }
 
-    const ttlSec = Math.max(1, Math.floor(input.ttlSec ?? defaultTtlSec));
+    const ttlSec = normalizeAuthInt(input.ttlSec, defaultTtlSec, 1);
     const token = `vwt_${generateRandomSecret(32)}`;
     const tokenHash = await sha256Hex(token);
     const tokenId = `tok_${++seq}_${nowMs.toString(36)}`;
     const expiresAtMs = nowMs + ttlSec * 1000;
+    const safeMetadata =
+      input.metadata !== undefined ? sanitizeAuthValue(input.metadata) : undefined;
 
     const stored: StoredOneTimeToken<TMetadata> = {
       tokenId,
@@ -1151,7 +1286,7 @@ export function createOneTimeTokenStore<
       expiresAt: new Date(expiresAtMs).toISOString(),
       consumedAt: null,
       revokedAt: null,
-      ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+      ...(safeMetadata !== undefined ? { metadata: safeMetadata } : {}),
       tokenHash,
       expiresAtMs,
     };
@@ -1168,6 +1303,7 @@ export function createOneTimeTokenStore<
     | { ok: true; stored: StoredOneTimeToken<TMetadata> }
     | { ok: false; code: OneTimeTokenErrorCode; reason: string }
   > {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     const trimmed = rawToken.trim();
     if (!trimmed || !trimmed.startsWith('vwt_')) {
       return { ok: false, code: 'TOKEN_MALFORMED', reason: 'Malformed verification token' };
@@ -1195,7 +1331,7 @@ export function createOneTimeTokenStore<
         reason: 'Verification token has already been used',
       };
     }
-    if (nowMs >= stored.expiresAtMs) {
+    if (safeNow >= stored.expiresAtMs) {
       return { ok: false, code: 'TOKEN_EXPIRED', reason: 'Verification token expired' };
     }
     if (expectedPurpose !== undefined && stored.purpose !== expectedPurpose.trim()) {
@@ -1225,11 +1361,12 @@ export function createOneTimeTokenStore<
     expectedPurpose?: string,
     nowMs = Date.now()
   ): Promise<OneTimeTokenVerifyResult<TMetadata>> {
-    const check = await checkRecord(rawToken, expectedPurpose, nowMs);
+    const safeNow = normalizeFiniteNowMs(nowMs);
+    const check = await checkRecord(rawToken, expectedPurpose, safeNow);
     if (!check.ok) {
       return { valid: false, code: check.code, reason: check.reason };
     }
-    check.stored.consumedAt = new Date(nowMs).toISOString();
+    check.stored.consumedAt = new Date(safeNow).toISOString();
     return { valid: true, record: toPublic(check.stored) };
   }
 
@@ -1326,7 +1463,7 @@ export interface SessionStorageBackend<
 export function createMemorySessionBackend<
   TData extends Record<string, unknown> = Record<string, unknown>,
 >(options: { maxEntries?: number } = {}): SessionStorageBackend<TData> {
-  const maxEntries = Math.max(16, Math.floor(options.maxEntries ?? 10_000));
+  const maxEntries = normalizeAuthInt(options.maxEntries, 10_000, 16);
   const byHash = new Map<string, StoredSessionRecord<TData>>();
   const hashByPublicId = new Map<string, string>();
 
@@ -1343,14 +1480,15 @@ export function createMemorySessionBackend<
       ...rec,
       roles: [...rec.roles],
       scopes: [...rec.scopes],
-      data: { ...rec.data },
+      data: sanitizeAuthValue(rec.data),
     };
   }
 
   async function pruneExpired(nowMs = Date.now()): Promise<number> {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     let removed = 0;
     for (const [hash, rec] of byHash.entries()) {
-      if (nowMs >= rec.expiresAtMs || nowMs >= rec.absoluteExpiresAtMs) {
+      if (safeNow >= rec.expiresAtMs || safeNow >= rec.absoluteExpiresAtMs) {
         deleteHashInternal(hash);
         removed += 1;
       }
@@ -1427,11 +1565,14 @@ export function createServerSessionStore<
 >(options: ServerSessionStoreOptions<TData> = {}) {
   const backend = options.backend ?? createMemorySessionBackend<TData>({ maxEntries: options.maxEntries });
   const cookieName = options.cookieName?.trim() || 'valdevra_sid';
-  const defaultIdleTimeoutSec = Math.max(5, Math.floor(options.idleTimeoutSec ?? 1800));
-  const defaultAbsoluteTtlSec = Math.max(defaultIdleTimeoutSec, Math.floor(options.absoluteTtlSec ?? 86_400));
+  const defaultIdleTimeoutSec = normalizeAuthInt(options.idleTimeoutSec, 1800, 5);
+  const defaultAbsoluteTtlSec = Math.max(
+    defaultIdleTimeoutSec,
+    normalizeAuthInt(options.absoluteTtlSec, 86_400, defaultIdleTimeoutSec)
+  );
   const sliding = options.sliding ?? true;
   const crossOriginPreview = options.crossOriginPreview ?? false;
-  const nowFn = options.now ?? (() => Date.now());
+  const nowFn = () => normalizeFiniteNowMs(options.now ? options.now() : Date.now());
   let seq = 0;
 
   function toPublic(rec: StoredSessionRecord<TData>): SessionPublicRecord<TData> {
@@ -1471,9 +1612,12 @@ export function createServerSessionStore<
     if (!subjectId) {
       throw new Error('Server session requires a non-empty subjectId');
     }
-    const nowMs = input.nowMs ?? nowFn();
-    const idleSec = Math.max(5, Math.floor(input.idleTimeoutSec ?? defaultIdleTimeoutSec));
-    const absSec = Math.max(idleSec, Math.floor(input.absoluteTtlSec ?? defaultAbsoluteTtlSec));
+    const nowMs = normalizeFiniteNowMs(input.nowMs, nowFn);
+    const idleSec = normalizeAuthInt(input.idleTimeoutSec, defaultIdleTimeoutSec, 5);
+    const absSec = Math.max(
+      idleSec,
+      normalizeAuthInt(input.absoluteTtlSec, defaultAbsoluteTtlSec, idleSec)
+    );
     const absExpMs = nowMs + absSec * 1000;
     const idleExpMs = Math.min(absExpMs, nowMs + idleSec * 1000);
 
@@ -1487,7 +1631,7 @@ export function createServerSessionStore<
       subjectId,
       roles: [...(input.roles ?? [])],
       scopes: [...(input.scopes ?? [])],
-      data: { ...((input.data ?? {}) as TData) },
+      data: sanitizeAuthValue((input.data ?? {}) as TData),
       createdAt: new Date(nowMs).toISOString(),
       lastAccessedAt: new Date(nowMs).toISOString(),
       idleExpiresAt: new Date(idleExpMs).toISOString(),
@@ -1511,7 +1655,7 @@ export function createServerSessionStore<
     rawToken: string,
     getOptions: { touch?: boolean; nowMs?: number } = {}
   ): Promise<SessionPublicRecord<TData> | null> {
-    const nowMs = getOptions.nowMs ?? nowFn();
+    const nowMs = normalizeFiniteNowMs(getOptions.nowMs, nowFn);
     const resolved = await resolveStoredByRawToken(rawToken);
     if (!resolved) return null;
 
@@ -1544,22 +1688,23 @@ export function createServerSessionStore<
     updater: Partial<TData> | ((current: TData) => TData),
     nowMs = nowFn()
   ): Promise<SessionPublicRecord<TData> | null> {
+    const safeNow = normalizeFiniteNowMs(nowMs, nowFn);
     const resolved = await resolveStoredByRawToken(rawToken);
     if (!resolved) return null;
     const { tokenHash, stored } = resolved;
-    if (nowMs >= effectiveExpiryMs(stored)) {
+    if (safeNow >= effectiveExpiryMs(stored)) {
       await backend.deleteByHash(tokenHash);
       return null;
     }
 
     const nextData =
       typeof updater === 'function'
-        ? updater({ ...stored.data })
-        : ({ ...stored.data, ...updater } as TData);
+        ? sanitizeAuthValue(updater(sanitizeAuthValue(stored.data)))
+        : sanitizeAuthValue({ ...stored.data, ...updater } as TData);
     stored.data = nextData;
-    stored.lastAccessedAt = new Date(nowMs).toISOString();
+    stored.lastAccessedAt = new Date(safeNow).toISOString();
     if (sliding) {
-      const nextIdleMs = Math.min(stored.absoluteExpiresAtMs, nowMs + defaultIdleTimeoutSec * 1000);
+      const nextIdleMs = Math.min(stored.absoluteExpiresAtMs, safeNow + defaultIdleTimeoutSec * 1000);
       stored.expiresAtMs = nextIdleMs;
       stored.idleExpiresAt = new Date(nextIdleMs).toISOString();
     }
@@ -1577,7 +1722,7 @@ export function createServerSessionStore<
       nowMs?: number;
     } = {}
   ): Promise<{ sessionId: string; record: SessionPublicRecord<TData> } | null> {
-    const nowMs = rotateOptions.nowMs ?? nowFn();
+    const nowMs = normalizeFiniteNowMs(rotateOptions.nowMs, nowFn);
     const resolved = await resolveStoredByRawToken(rawToken);
     if (!resolved) return null;
     const { tokenHash: oldHash, stored: oldStored } = resolved;
@@ -1609,7 +1754,7 @@ export function createServerSessionStore<
       subjectId: oldStored.subjectId,
       roles: [...(rotateOptions.roles ?? oldStored.roles)],
       scopes: [...(rotateOptions.scopes ?? oldStored.scopes)],
-      data: { ...(rotateOptions.data ?? oldStored.data) },
+      data: sanitizeAuthValue(rotateOptions.data ?? oldStored.data),
       createdAt: oldStored.createdAt,
       lastAccessedAt: new Date(nowMs).toISOString(),
       idleExpiresAt: new Date(nextIdleMs).toISOString(),
@@ -1631,13 +1776,14 @@ export function createServerSessionStore<
   }
 
   async function revoke(rawToken: string, nowMs = nowFn()): Promise<boolean> {
+    const safeNow = normalizeFiniteNowMs(nowMs, nowFn);
     const resolved = await resolveStoredByRawToken(rawToken);
     if (!resolved) return false;
     const deleted = await backend.deleteByHash(resolved.tokenHash);
     if (deleted) {
       emitAuthEventSafe(options.onAuthEvent, {
         type: 'session:revoked',
-        timestamp: new Date(nowMs).toISOString(),
+        timestamp: new Date(safeNow).toISOString(),
         subjectId: resolved.stored.subjectId,
         sessionId: resolved.stored.publicId,
       });
@@ -1647,13 +1793,14 @@ export function createServerSessionStore<
 
   async function revokeByPublicId(publicId: string, nowMs = nowFn()): Promise<boolean> {
     if (!backend.getByPublicId) return false;
+    const safeNow = normalizeFiniteNowMs(nowMs, nowFn);
     const stored = await backend.getByPublicId(publicId);
     if (!stored) return false;
     const deleted = await backend.deleteByHash(stored.tokenHash);
     if (deleted) {
       emitAuthEventSafe(options.onAuthEvent, {
         type: 'session:revoked',
-        timestamp: new Date(nowMs).toISOString(),
+        timestamp: new Date(safeNow).toISOString(),
         subjectId: stored.subjectId,
         sessionId: stored.publicId,
       });
@@ -1665,10 +1812,11 @@ export function createServerSessionStore<
     subjectId: string,
     nowMs = nowFn()
   ): Promise<Array<SessionPublicRecord<TData>>> {
+    const safeNow = normalizeFiniteNowMs(nowMs, nowFn);
     const list = await backend.listBySubject(subjectId);
     const active: Array<SessionPublicRecord<TData>> = [];
     for (const rec of list) {
-      if (nowMs >= effectiveExpiryMs(rec)) {
+      if (safeNow >= effectiveExpiryMs(rec)) {
         await backend.deleteByHash(rec.tokenHash);
       } else {
         active.push(toPublic(rec));
@@ -1681,7 +1829,7 @@ export function createServerSessionStore<
     subjectId: string,
     opts: { exceptPublicId?: string; nowMs?: number } = {}
   ): Promise<number> {
-    const nowMs = opts.nowMs ?? nowFn();
+    const nowMs = normalizeFiniteNowMs(opts.nowMs, nowFn);
     const count = await backend.deleteBySubject(subjectId, opts.exceptPublicId);
     if (count > 0) {
       emitAuthEventSafe(options.onAuthEvent, {
@@ -1695,7 +1843,7 @@ export function createServerSessionStore<
   }
 
   async function pruneExpired(nowMs = nowFn()): Promise<number> {
-    return backend.pruneExpired(nowMs);
+    return backend.pruneExpired(normalizeFiniteNowMs(nowMs, nowFn));
   }
 
   function buildSetCookieHeader(
@@ -1705,7 +1853,7 @@ export function createServerSessionStore<
   ): string {
     const maxAgeSec =
       typeof recordOrMaxAgeSec === 'number'
-        ? Math.max(0, Math.floor(recordOrMaxAgeSec))
+        ? normalizeAuthInt(recordOrMaxAgeSec, defaultIdleTimeoutSec, 0)
         : recordOrMaxAgeSec
           ? Math.max(0, Math.floor((effectiveExpiryMs({ ...recordOrMaxAgeSec, tokenHash: '' }) - nowFn()) / 1000))
           : defaultIdleTimeoutSec;
@@ -1988,18 +2136,28 @@ export async function verifyJwtWithJwks<
     return { valid: false, reason: 'Invalid JWT Base64URL encoding' };
   }
 
-  let header: { alg?: string; kid?: string; typ?: string };
-  let claims: TClaims;
+  let rawHeader: unknown;
+  let rawClaims: unknown;
   try {
-    header = JSON.parse(new TextDecoder().decode(headerBytes)) as {
-      alg?: string;
-      kid?: string;
-      typ?: string;
-    };
-    claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as TClaims;
+    rawHeader = JSON.parse(new TextDecoder().decode(headerBytes));
+    rawClaims = JSON.parse(new TextDecoder().decode(payloadBytes));
   } catch {
     return { valid: false, reason: 'Corrupt JWT JSON payload' };
   }
+
+  if (
+    !rawHeader ||
+    typeof rawHeader !== 'object' ||
+    Array.isArray(rawHeader) ||
+    !rawClaims ||
+    typeof rawClaims !== 'object' ||
+    Array.isArray(rawClaims)
+  ) {
+    return { valid: false, reason: 'Malformed JWT JSON object' };
+  }
+
+  const header = sanitizeAuthValue(rawHeader as { alg?: string; kid?: string; typ?: string });
+  const claims = sanitizeAuthValue(rawClaims as TClaims);
 
   const alg = header.alg;
   const allowedAlgs = options.allowedAlgs ?? DEFAULT_ALLOWED_JWKS_ALGS;
@@ -2111,7 +2269,14 @@ export async function fetchOidcDiscovery(
       res.status
     );
   }
-  const raw = (await res.json()) as Record<string, unknown>;
+  const rawJson = (await res.json()) as unknown;
+  if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
+    throw new ValdevraOAuthError(
+      'INVALID_PROVIDER_URL',
+      'OIDC discovery document must be a JSON object'
+    );
+  }
+  const raw = sanitizeAuthValue(rawJson as Record<string, unknown>);
   const issuer = typeof raw.issuer === 'string' ? raw.issuer : '';
   const authorizationEndpoint =
     typeof raw.authorization_endpoint === 'string' ? raw.authorization_endpoint : '';
@@ -2205,12 +2370,14 @@ export interface OAuthStateStore {
 }
 
 function createMemoryOAuthStateStore(maxEntries = 10_000): OAuthStateStore {
+  const safeMaxEntries = normalizeAuthInt(maxEntries, 10_000, 16);
   const entries = new Map<string, StoredOAuthPendingState>();
 
   async function pruneExpired(nowMs = Date.now()): Promise<number> {
+    const safeNow = normalizeFiniteNowMs(nowMs);
     let removed = 0;
     for (const [hash, rec] of entries.entries()) {
-      if (nowMs >= rec.expiresAtMs) {
+      if (safeNow >= rec.expiresAtMs) {
         entries.delete(hash);
         removed += 1;
       }
@@ -2223,9 +2390,9 @@ function createMemoryOAuthStateStore(maxEntries = 10_000): OAuthStateStore {
       return entries.get(stateHash) ?? null;
     },
     async set(stateHash, entry) {
-      if (entries.size >= maxEntries) {
+      if (!entries.has(stateHash) && entries.size >= safeMaxEntries) {
         await pruneExpired();
-        while (entries.size >= maxEntries) {
+        while (entries.size >= safeMaxEntries) {
           const oldest = entries.keys().next().value;
           if (oldest === undefined) break;
           entries.delete(oldest);
@@ -2424,9 +2591,9 @@ export function createOAuth2Client(
 
   const fetchFn: OAuthFetchFn = options.fetchFn ?? globalThis.fetch;
   const stateStore = options.stateStore ?? createMemoryOAuthStateStore();
-  const stateTtlSec = Math.max(30, Math.floor(options.stateTtlSec ?? 600));
-  const clockToleranceSec = Math.max(0, Math.floor(options.clockToleranceSec ?? 30));
-  const nowFn = options.now ?? (() => Date.now());
+  const stateTtlSec = normalizeAuthInt(options.stateTtlSec, 600, 30);
+  const clockToleranceSec = normalizeAuthInt(options.clockToleranceSec, 30, 0);
+  const nowFn = () => normalizeFiniteNowMs(options.now ? options.now() : Date.now());
   const usePkce = config.usePkce ?? true;
   const isOidc = config.oidc ?? (config.scopes ?? []).includes('openid');
   const requireIdTokenSignature =
@@ -2492,6 +2659,8 @@ export function createOAuth2Client(
       url.searchParams.set(k, val);
     }
 
+    const safeMetadata =
+      authorizeOptions.metadata !== undefined ? sanitizeAuthValue(authorizeOptions.metadata) : undefined;
     const expiresAtMs = nowMs + stateTtlSec * 1000;
     const stateHash = await sha256Hex(state);
     await stateStore.set(stateHash, {
@@ -2501,7 +2670,7 @@ export function createOAuth2Client(
       redirectUri,
       createdAtMs: nowMs,
       expiresAtMs,
-      metadata: authorizeOptions.metadata,
+      metadata: safeMetadata,
     });
 
     emitAuthEventSafe(options.onAuthEvent, {
@@ -2519,7 +2688,8 @@ export function createOAuth2Client(
     };
   }
 
-  function parseTokenPayload(raw: Record<string, unknown>): OAuthTokenSet {
+  function parseTokenPayload(rawInput: Record<string, unknown>): OAuthTokenSet {
+    const raw = sanitizeAuthValue(rawInput);
     const accessToken = typeof raw.access_token === 'string' ? raw.access_token : '';
     if (!accessToken) {
       throw new ValdevraOAuthError(
@@ -2530,7 +2700,10 @@ export function createOAuth2Client(
     return {
       accessToken,
       tokenType: typeof raw.token_type === 'string' ? raw.token_type : 'Bearer',
-      expiresIn: typeof raw.expires_in === 'number' ? raw.expires_in : undefined,
+      expiresIn:
+        typeof raw.expires_in === 'number' && Number.isFinite(raw.expires_in)
+          ? raw.expires_in
+          : undefined,
       refreshToken: typeof raw.refresh_token === 'string' ? raw.refresh_token : undefined,
       scope: typeof raw.scope === 'string' ? raw.scope : undefined,
       idToken: typeof raw.id_token === 'string' ? raw.id_token : undefined,
@@ -2597,12 +2770,16 @@ export function createOAuth2Client(
     if (!payloadBytes) {
       throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Invalid Base64URL encoding in id_token');
     }
-    let claims: OidcIdTokenClaims;
+    let rawClaims: unknown;
     try {
-      claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as OidcIdTokenClaims;
+      rawClaims = JSON.parse(new TextDecoder().decode(payloadBytes));
     } catch {
       throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Corrupt OIDC id_token JSON payload');
     }
+    if (!rawClaims || typeof rawClaims !== 'object' || Array.isArray(rawClaims)) {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Malformed OIDC id_token claims object');
+    }
+    const claims = sanitizeAuthValue(rawClaims as OidcIdTokenClaims);
 
     if (options.verifyIdTokenSignature) {
       const sigOk = await options.verifyIdTokenSignature(idToken, config);
@@ -2624,11 +2801,19 @@ export function createOAuth2Client(
       }
     }
 
-    const nowSec = Math.floor(nowMs / 1000);
-    if (typeof claims.exp !== 'number' || nowSec - clockToleranceSec >= claims.exp) {
+    const safeNowMs = normalizeFiniteNowMs(nowMs, nowFn);
+    const nowSec = Math.floor(safeNowMs / 1000);
+    if (
+      typeof claims.exp !== 'number' ||
+      !Number.isFinite(claims.exp) ||
+      nowSec - clockToleranceSec >= claims.exp
+    ) {
       throw new ValdevraOAuthError('ID_TOKEN_EXPIRED', 'OIDC id_token expired');
     }
-    if (typeof claims.nbf === 'number' && nowSec + clockToleranceSec < claims.nbf) {
+    if (
+      typeof claims.nbf === 'number' &&
+      (!Number.isFinite(claims.nbf) || nowSec + clockToleranceSec < claims.nbf)
+    ) {
       throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'OIDC id_token not yet active');
     }
     if (typeof claims.sub !== 'string' || !claims.sub.trim()) {
@@ -2686,7 +2871,10 @@ export function createOAuth2Client(
           res.status
         );
       }
-      rawProfile = (await res.json()) as Record<string, unknown>;
+      const fetched = (await res.json()) as unknown;
+      if (fetched && typeof fetched === 'object' && !Array.isArray(fetched)) {
+        rawProfile = sanitizeAuthValue(fetched as Record<string, unknown>);
+      }
     }
 
     return config.mapProfile

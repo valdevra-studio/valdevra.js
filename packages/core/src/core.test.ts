@@ -6063,22 +6063,56 @@ test('@valdevra/core Phase 55: createCapabilityRegistry normalizes NaN and non-p
   await p1;
 });
 
+test('@valdevra/core Phase 60: Store/telemetry NaN & Infinity timer bounds, data streaming caps & router prototype safety', async () => {
+  const tagCache = createTagCache({
+    maxEntries: Number.NaN,
+    maxMemoryBytes: Number.NaN,
+    defaultTtlMs: Number.NaN,
+  });
+  tagCache.set('item', { ok: true }, { namespace: '__proto__', tags: ['__proto__', 'catalog'] });
+  assert.equal(Object.prototype.hasOwnProperty.call(tagCache.inspect().namespaces, '__proto__'), false);
+  assert.equal(tagCache.get<{ ok: boolean }>('item', { namespace: '__proto__' }).value?.ok, true);
+  assert.equal(tagCache.pruneExpired(Number.NaN), 0);
 
+  const healthCheck = await checkCacheHealth(tagCache, { pingTimeoutMs: Number.POSITIVE_INFINITY });
+  assert.equal(healthCheck.status, 'healthy');
 
+  const tracer = createTracer({ service: 'core-60', maxTraces: Number.NaN });
+  const span = tracer.startTrace('core:op');
+  span.setAttribute('__proto__', 'bad');
+  span.end('ok');
+  assert.equal(tracer.getTraces().length, 1);
 
+  const metrics = createMetricsRegistry({ maxSamplesPerMetric: Number.NaN });
+  metrics.increment('hits', Number.NaN);
+  metrics.increment('hits', 3);
+  metrics.observeLatency('GET /a\r\nBad: 1', 2.5);
+  const prom = metrics.toPrometheusText();
+  assert.match(prom, /valdevra_hits_total 3/);
+  assert.equal(prom.includes('\r'), false);
 
+  const health = createHealthRegistry({ defaultTimeoutMs: Number.POSITIVE_INFINITY });
+  health.register('mem', async () => true);
+  assert.equal((await health.runAll()).status, 'healthy');
 
+  const wire = serializeWireData({ payload: new Uint8Array([9, 8]) }, { maxDepth: Number.NaN });
+  assert.deepEqual(Array.from(deserializeWireData<{ payload: Uint8Array }>(wire).payload), [9, 8]);
+  assert.throws(
+    () => deserializeWireData({ $vwf: 1, pool: [['$Bytes', '@@bad@@']] }),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'WIRE_DECODE_ERROR'
+  );
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+  const router = createRouter(
+    [
+      defineTypedRoute({
+        path: '/safe',
+        meta: JSON.parse('{"title":"Safe","__proto__":{"p":1}}'),
+        loader: () => ({ ok: true }),
+      }),
+    ],
+    { maxPrefetchEntries: Number.NaN, maxTraces: Number.NaN }
+  );
+  const routeRes = await router.resolveRequest('/safe');
+  assert.equal(routeRes.status, 'matched');
+  assert.equal(({} as { p?: number }).p, undefined);
+});

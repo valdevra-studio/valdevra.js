@@ -240,3 +240,34 @@ test('@valdevra/ai-memory: Runner + LlmAgent integration with memory, artifact, 
   const stored = await artifacts.load('brief.md');
   assert.equal(new TextDecoder().decode(stored!.data), 'eu-west-2 / 99.99%');
 });
+
+test('@valdevra/ai-memory Phase 58: RAG NaN/Infinity option normalization', async () => {
+  const chunks = chunkDocument(
+    {
+      id: 'rag-nan',
+      content: 'Valdevra supports edge streaming and reliable RAG indexing across workspaces. '.repeat(25),
+    },
+    {
+      maxChars: Number.NaN,
+      overlapChars: Number.POSITIVE_INFINITY,
+      strategy: 'fixed',
+    }
+  );
+  assert.equal(chunks.length >= 2, true);
+
+  const store = createInMemoryVectorStore({ vectorWeight: Number.NaN });
+  await store.upsertChunks(chunks);
+
+  const hybrid = createHybridRetriever({
+    retrievers: [store],
+    weights: [Number.NaN],
+    rrfK: Number.NaN,
+  });
+  const hits = await hybrid.retrieve('edge streaming', {
+    topK: Number.NaN,
+    minScore: Number.NaN,
+  });
+  assert.equal(hits.length >= 1, true);
+  assert.ok(Number.isFinite(hits[0].score));
+});
+

@@ -1,0 +1,34 @@
+# ADR-055: Store, Telemetry, Data, Router & AI Agent/Eval Bounds Hardening
+
+- **Status**: Accepted
+- **Date**: 2026-12-19
+- **Phase**: Phase 60
+- **Categories**: Category 1 (Project Foundation), Category 7 (Reactivity & State Engine), Category 10 (Routing & Navigation), Category 13 (Data Loading & Server Actions), Category 18 (Security Engine), Category 19 (Caching Engine), Category 28 (Observability & Diagnostics), Category 31 (Testing & Regression Coverage), Category 36 (Documentation)
+
+## Context
+
+Adversarial audits across caching/store (`src/valdevra/store.ts`), telemetry/health probes (`src/valdevra/telemetry.ts`), data wire/deferred streaming/actions (`src/valdevra/data.ts`), isomorphic routing (`src/valdevra/router.ts`), and the `@valdevra/ai-agents` / `@valdevra/ai-evals` runtime modules (`src/valdevra/ai/agents/{runner,session}.ts`, `src/valdevra/ai/evals/{guardrails,eval}.ts`) identified non-finite numeric bounds, 32-bit timer overflows, prototype-pollution vectors, orphaned rejection hazards, streaming buffer gaps, and cyclic-serialization crashes:
+
+1. **Store, Cache & Telemetry (`src/valdevra/store.ts`, `src/valdevra/telemetry.ts`)**:
+   - `createTagCache()`, `createDistributedCache()`, `createCacheRegistry()`, `checkCacheHealth()`, `createTracer()`, `createMetricsRegistry()`, and `createHealthRegistry()` accepted `NaN`/`Infinity`/non-positive bounds (`maxEntries`, `maxMemoryBytes`, `defaultTtlMs`, `defaultSwrMs`, `pingTimeoutMs`, `maxTraces`, `maxSamplesPerMetric`, `defaultTimeoutMs`), risking broken eviction/pruning, zero increments on `NaN`, non-finite Prometheus gauges, and 32-bit `setTimeout` overflow immediate aborts (`> 2,147,483,647 ms`).
+   - Cache namespaces/tags, registry keys, tracer attributes/events, and Prometheus metric labels needed prototype-key filtering (`__proto__`/`constructor`/`prototype`) and `\r`/`\n` escaping in Prometheus label values.
+2. **Data Loading, SafeWire, Deferred NDJSON & Server Actions (`src/valdevra/data.ts`)**:
+   - `serializeWireData()` / `deserializeWireData()` (`maxDepth`/`maxNodes`) and `createActionCsrfManager()` (`ttlSec`) lacked finite normalization, and invalid `$Bytes` Base64 needed uniform `ValdevraDataError('WIRE_DECODE_ERROR', ...)`.
+   - `consumeDeferredStream()` needed `maxBufferBytes` enforcement (`STREAM_PROTOCOL_ERROR`) and safe cleanup of the secondary `done` promise (`void done.catch(() => {})`) when `criticalPromise` rejects so Node does not crash with an unhandled rejection; `createActionHandler()` needed incremental chunked `maxBodyBytes` enforcement returning HTTP `413`.
+3. **Isomorphic Router (`src/valdevra/router.ts`)**:
+   - `createRouter()` (`maxPrefetchEntries`, `maxTraces`) and `createRouteRequestHandler()` (`maxBodyBytes`) lacked finite bound normalization and chunk-level streaming body enforcement (`413`), route `meta`/query extraction needed prototype-key stripping, and SSR HTML payload embedding needed `\u2028`/`\u2029`/`</script>` escaping.
+4. **AI Agent Runner, Session & Evals (`src/valdevra/ai/agents/{runner,session}.ts`, `src/valdevra/ai/evals/{guardrails,eval}.ts`)**:
+   - `createMemoryRunnerCheckpointStore({ maxCheckpoints })` and `combineSignals(external, timeoutMs)` allowed `NaN`/`Infinity` bounds, where `timeoutMs: Infinity` or values exceeding `2_147_483_647 ms` overflowed 32-bit timers and aborted agent runs immediately.
+   - `createMemorySessionService()` (`parseStateDeltaKey()`, `composeMergedSessionState()`, `maxEventsPerSession`, `maxSessions`, `compactSessionMessages()`) permitted `__proto__`/`constructor`/`prototype` state keys (including `app:`/`user:` prefixes), unguarded `NaN` limits, and unguarded `JSON.stringify()` calls on cyclic tool-call `args`/`output` inside `estimatePartTokens()`.
+   - `redactObjectValues()` in `guardrails.ts` lacked cyclic `WeakSet` tracking, depth bounds, and unsafe-key filtering; `createLengthLimitGuardrail()` corrupted/bypassed slices on `NaN`/`Infinity` limits; `stateAssertionMetric()` resolved inherited `Object.prototype` properties and crashed on `BigInt`/cyclic objects; and `toolTrajectoryMatchMetric`, `tokenSimilarityMetric`, and `createLlmJudgeMetric` needed `[0, 1]` finite threshold normalization.
+
+## Decision
+
+1. **Harden `src/valdevra/store.ts` & `src/valdevra/telemetry.ts`**: Normalize all cache, registry, tracer, metrics, and health-probe numeric bounds; clamp timer delays to `2_147_483_647 ms`; reject unsafe registry names (`__proto__`/`constructor`/`prototype`) and filter unsafe namespace/tag/attribute/event keys cleanly; and escape CR/LF characters inside Prometheus metric labels.
+2. **Harden `src/valdevra/data.ts` & `src/valdevra/router.ts`**: Normalize finite bounds across SafeWire serialization, action CSRF TTLs, and router prefetch/trace limits; enforce `maxBufferBytes` in `consumeDeferredStream()` while attaching `void done.catch(() => {})` on `criticalPromise` failures; enforce streaming `maxBodyBytes` HTTP `413` caps in `createActionHandler()` and `createRouteRequestHandler()`; strip prototype keys from route metadata/queries; and escape `\u2028`/`\u2029` + closing `</script>` tags in SSR HTML output.
+3. **Harden `src/valdevra/ai/agents/{runner,session}.ts` & `src/valdevra/ai/evals/{guardrails,eval}.ts`**: Normalize finite positive integers and clamp `combineSignals()` timeouts to `MAX_SAFE_TIMER_MS = 2_147_483_647`; block `__proto__`/`constructor`/`prototype` and empty scoped state keys in session delta composition via `Object.defineProperty()`; wrap `estimatePartTokens()` JSON sizing in `safeJsonLength()`; add `WeakSet` cycle detection (`'[Circular]'`), `MAX_GUARDRAIL_WALK_DEPTH = 64`, and unsafe-key filtering to `redactObjectValues()`; normalize `createLengthLimitGuardrail()` and `[0, 1]` metric thresholds; and harden `stateAssertionMetric()` with `Object.prototype.hasOwnProperty.call`, unsafe-key rejection, and cycle/`BigInt`-safe `safeCompareStringify()`.
+
+## Consequences
+
+- **Positive**: Eliminates `NaN`/`Infinity` cache/metric/eval/limit bypasses, 32-bit timer overflow immediate aborts across cache health/telemetry/agent runner timeouts, orphaned deferred-stream rejections, chunked action/router payload buffering bypasses, prototype pollution across store/telemetry/router/session/guardrail/eval state, and cyclic tool-arg/guardrail crashes while preserving zero external runtime dependencies.
+- **Verification**: Verified by Phase 60 regression suites across `src/valdevra/valdevra.test.ts` (`51/51` root suite), `packages/core/src/core.test.ts`, `packages/ai-agents/src/ai-agents.test.ts`, and `packages/ai-evals/src/ai-evals.test.ts` (`129/129` non-React + `7/7` React workspace tests), strict TypeScript checks (`npm run typecheck:strict`), `npm run test:compatibility`, `npm run release:dry-run`, `npm run docs:check`, and `npm run valdevra -- doctor` (`15/15`).

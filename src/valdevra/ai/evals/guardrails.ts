@@ -60,30 +60,48 @@ function redactWithRules(
   return { text: out, matchedLabels };
 }
 
+const UNSAFE_GUARDRAIL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_GUARDRAIL_WALK_DEPTH = 64;
+
 function redactObjectValues(
   obj: Record<string, unknown>,
   rules: readonly PiiRedactionRule[]
 ): { value: Record<string, unknown>; matchedLabels: string[] } {
   const matched = new Set<string>();
-  const walk = (node: unknown): unknown => {
+  const ancestors = new WeakSet<object>();
+  const walk = (node: unknown, depth: number): unknown => {
     if (typeof node === 'string') {
       const res = redactWithRules(node, rules);
       for (const l of res.matchedLabels) matched.add(l);
       return res.text;
     }
-    if (Array.isArray(node)) {
-      return node.map(walk);
+    if (depth >= MAX_GUARDRAIL_WALK_DEPTH || node === null || typeof node !== 'object') {
+      return node;
     }
-    if (node !== null && typeof node === 'object') {
+    if (ancestors.has(node)) {
+      return '[Circular]';
+    }
+    ancestors.add(node);
+    try {
+      if (Array.isArray(node)) {
+        return node.map((item) => walk(item, depth + 1));
+      }
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-        out[k] = walk(v);
+        if (UNSAFE_GUARDRAIL_KEYS.has(k)) continue;
+        Object.defineProperty(out, k, {
+          value: walk(v, depth + 1),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return out;
+    } finally {
+      ancestors.delete(node);
     }
-    return node;
   };
-  return { value: walk(obj) as Record<string, unknown>, matchedLabels: [...matched] };
+  return { value: walk(obj, 0) as Record<string, unknown>, matchedLabels: [...matched] };
 }
 
 /**
@@ -212,35 +230,42 @@ export function createTopicSafetyGuardrail(options: {
   };
 }
 
+function sanitizeLengthLimit(limit: number | undefined): number | undefined {
+  if (typeof limit !== 'number' || !Number.isFinite(limit)) return undefined;
+  return Math.max(0, Math.floor(limit));
+}
+
 export function createLengthLimitGuardrail(options: {
   id?: string;
   maxInputChars?: number;
   maxOutputChars?: number;
   truncateOutput?: boolean;
 }): AiGuardrail {
+  const maxInputChars = sanitizeLengthLimit(options.maxInputChars);
+  const maxOutputChars = sanitizeLengthLimit(options.maxOutputChars);
   return {
     id: options.id ?? 'valdevra:length-limit',
     evaluateInput(msg) {
-      if (options.maxInputChars === undefined) return { allowed: true };
+      if (maxInputChars === undefined) return { allowed: true };
       const text = extractTextFromParts(msg.parts);
-      if (text.length > options.maxInputChars) {
+      if (text.length > maxInputChars) {
         return {
           allowed: false,
-          reason: `Input length ${text.length} exceeds limit of ${options.maxInputChars} characters`,
+          reason: `Input length ${text.length} exceeds limit of ${maxInputChars} characters`,
         };
       }
       return { allowed: true };
     },
     evaluateOutput(res) {
-      if (options.maxOutputChars === undefined) return { allowed: true };
+      if (maxOutputChars === undefined) return { allowed: true };
       const text = extractTextFromParts(res.message.parts);
-      if (text.length <= options.maxOutputChars) return { allowed: true };
+      if (text.length <= maxOutputChars) return { allowed: true };
       if (options.truncateOutput) {
-        return { allowed: true, modifiedText: text.slice(0, options.maxOutputChars) };
+        return { allowed: true, modifiedText: text.slice(0, maxOutputChars) };
       }
       return {
         allowed: false,
-        reason: `Output length ${text.length} exceeds limit of ${options.maxOutputChars} characters`,
+        reason: `Output length ${text.length} exceeds limit of ${maxOutputChars} characters`,
       };
     },
   };

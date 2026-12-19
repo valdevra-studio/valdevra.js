@@ -3,12 +3,37 @@ import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
 const SAFE_SQL_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const UNSAFE_IDENTIFIER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SAFE_DB_TIMER_MS = 2_147_483_647;
 
 function assertSafeIdentifier(identifier: string, label: string): string {
   if (UNSAFE_IDENTIFIER_NAMES.has(identifier) || !SAFE_SQL_IDENTIFIER.test(identifier)) {
     throw new Error(`Invalid SQL ${label} identifier: "${identifier}"`);
   }
   return identifier;
+}
+
+function normalizeRepoInt(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max = Number.MAX_SAFE_INTEGER
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+function normalizeRepoNum(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max = Number.MAX_VALUE
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
 }
 
 export type SqlDialect = 'postgres' | 'sqlite';
@@ -155,8 +180,8 @@ function compileWhereClause<TRecord extends Record<string, unknown>>(
       clauses.push(`${field} <= ${placeholderFor(dialect, params.length)}`);
     }
     if (rawCondition.contains !== undefined) {
-      params.push(`%${rawCondition.contains}%`);
-      clauses.push(`${field} LIKE ${placeholderFor(dialect, params.length)}`);
+      params.push(`%${escapeLikePattern(rawCondition.contains)}%`);
+      clauses.push(`${field} LIKE ${placeholderFor(dialect, params.length)} ESCAPE '\\'`);
     }
     if (rawCondition.startsWith !== undefined) {
       params.push(`${escapeLikePattern(rawCondition.startsWith)}%`);
@@ -848,6 +873,15 @@ export function createRepository<TRecord extends Record<string, unknown>>(
       execute(): QueryExecutionResult<TRecord> {
         const start = performance.now();
         const activeWhere = effectiveWhere();
+        const compiled = compileSqlQuery({
+          table: tableDef.name,
+          select: state.select,
+          where: activeWhere,
+          orderBy: state.orderBy,
+          limit: state.limit,
+          offset: state.offset,
+          dialect,
+        });
         let matched = Array.from(rows.values()).filter((r) => matchesWhere(r, activeWhere));
         const totalCount = matched.length;
 
@@ -862,18 +896,14 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           if (!state.select || state.select.length === 0) return { ...r };
           const picked: Record<string, unknown> = {};
           for (const col of state.select) {
-            picked[col] = r[col];
+            Object.defineProperty(picked, col, {
+              value: r[col],
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
           return picked as TRecord;
-        });
-        const compiled = compileSqlQuery({
-          table: tableDef.name,
-          select: state.select,
-          where: activeWhere,
-          orderBy: state.orderBy,
-          limit: state.limit,
-          offset: state.offset,
-          dialect,
         });
 
         return {
@@ -1008,7 +1038,10 @@ export function createRepository<TRecord extends Record<string, unknown>>(
       },
       paginate(paginateOpts: CursorPaginateOptions<TRecord>): CursorPageResult<TRecord> {
         const start = performance.now();
-        const cursorField = (paginateOpts.field ?? tableDef.primaryKey) as keyof TRecord & string;
+        const cursorField = assertSafeIdentifier(
+          (paginateOpts.field ?? tableDef.primaryKey) as string,
+          'cursor column'
+        ) as keyof TRecord & string;
         const direction = paginateOpts.direction ?? 'asc';
         if (!Number.isFinite(paginateOpts.limit)) {
           throw new ValdevraRepositoryError('INVALID_QUERY', 'Pagination limit must be a finite number');
@@ -1359,11 +1392,15 @@ export function createMigrationRunner<TContext = unknown>(
   }
 
   async function rollback(steps = 1, ctx?: TContext): Promise<AppliedMigrationRecord[]> {
+    if (!Number.isFinite(steps)) {
+      throw new ValdevraRepositoryError('INVALID_QUERY', 'Migration rollback steps must be a finite number');
+    }
+    const safeSteps = Math.max(0, Math.floor(steps));
     const rolledBack: AppliedMigrationRecord[] = [];
     const descendingApplied = [...ordered]
       .reverse()
       .filter((m) => applied.has(m.version))
-      .slice(0, Math.max(0, steps));
+      .slice(0, safeSteps);
 
     for (const mig of descendingApplied) {
       const existing = applied.get(mig.version)!;
@@ -1379,12 +1416,16 @@ export function createMigrationRunner<TContext = unknown>(
     steps = 1,
     tableName = '_valdevra_migrations'
   ): Promise<AppliedMigrationRecord[]> {
+    if (!Number.isFinite(steps)) {
+      throw new ValdevraRepositoryError('INVALID_QUERY', 'Migration rollback steps must be a finite number');
+    }
+    const safeSteps = Math.max(0, Math.floor(steps));
     const safeTable = assertSafeIdentifier(tableName, 'migration table');
     const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
     const existingRes = await driver.query<{ version: number; name: string; applied_at: string }>(
       `SELECT version, name, applied_at FROM ${safeTable} ORDER BY version DESC`
     );
-    const toRevertRows = existingRes.rows.slice(0, Math.max(0, steps));
+    const toRevertRows = existingRes.rows.slice(0, safeSteps);
     const rolledBack: AppliedMigrationRecord[] = [];
     for (const row of toRevertRows) {
       const versionNum = Number(row.version);
@@ -1636,15 +1677,17 @@ export function createConnectionPool(
   factory: DatabaseConnectionFactory,
   options: DatabasePoolOptions = {}
 ): DatabaseConnectionPool {
-  const max = Math.max(1, Math.floor(options.max ?? 10));
-  const min = Math.min(max, Math.max(0, Math.floor(options.min ?? 0)));
-  const acquireTimeoutMs = Math.max(1, Math.floor(options.acquireTimeoutMs ?? 5000));
-  const idleTimeoutMs = Math.max(0, Math.floor(options.idleTimeoutMs ?? 30_000));
+  const max = normalizeRepoInt(options.max, 10, 1);
+  const min = normalizeRepoInt(options.min, 0, 0, max);
+  const acquireTimeoutMs = normalizeRepoInt(options.acquireTimeoutMs, 5000, 1, MAX_SAFE_DB_TIMER_MS);
+  const idleTimeoutMs = normalizeRepoInt(options.idleTimeoutMs, 30_000, 0);
   const maxLifetimeMs =
-    options.maxLifetimeMs !== undefined && options.maxLifetimeMs > 0
+    typeof options.maxLifetimeMs === 'number' &&
+    Number.isFinite(options.maxLifetimeMs) &&
+    options.maxLifetimeMs > 0
       ? Math.floor(options.maxLifetimeMs)
       : null;
-  const maxQueueSize = Math.max(1, Math.floor(options.maxQueueSize ?? 500));
+  const maxQueueSize = normalizeRepoInt(options.maxQueueSize, 500, 1);
   const validateOnAcquire = options.validateOnAcquire ?? false;
   const now = options.now ?? (() => Date.now());
   const dialect = factory.dialect ?? 'postgres';
@@ -1764,7 +1807,11 @@ export function createConnectionPool(
       if (draining || closed) {
         entry.status = 'destroyed';
         destroyedCount += 1;
-        await factory.destroyConnection?.(conn);
+        try {
+          await factory.destroyConnection?.(conn);
+        } catch {
+          // Ignore teardown errors during close race
+        }
         throw new ValdevraDatabaseError('POOL_CLOSED', 'Connection pool was closed during initialization');
       }
       entries.set(entry.id, entry);
@@ -1982,7 +2029,12 @@ export function createConnectionPool(
       );
     }
 
-    const effectiveTimeout = Math.max(1, Math.floor(acquireOpts.timeoutMs ?? acquireTimeoutMs));
+    const effectiveTimeout = normalizeRepoInt(
+      acquireOpts.timeoutMs,
+      acquireTimeoutMs,
+      1,
+      MAX_SAFE_DB_TIMER_MS
+    );
     const leasedEntry = await new Promise<PoolEntry>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       const waiter: AcquireWaiter = {
@@ -2276,7 +2328,8 @@ export function isTransientDatabaseError(err: unknown): boolean {
 }
 
 function defaultDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve();
+  const safeMs = normalizeRepoInt(ms, 0, 0, MAX_SAFE_DB_TIMER_MS);
+  if (safeMs <= 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new ValdevraDatabaseError('RETRY_EXHAUSTED', 'Database retry aborted'));
@@ -2285,7 +2338,7 @@ function defaultDelay(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       resolve();
-    }, ms);
+    }, safeMs);
     const onAbort = () => {
       clearTimeout(timer);
       reject(new ValdevraDatabaseError('RETRY_EXHAUSTED', 'Database retry aborted'));
@@ -2303,10 +2356,13 @@ export async function withDatabaseRetry<T>(
   const maxAttempts =
     opKind === 'mutation' && !mutationAllowed
       ? 1
-      : Math.max(1, Math.floor(options.maxAttempts ?? 3));
-  const baseDelayMs = Math.max(0, options.baseDelayMs ?? 25);
-  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 1000);
-  const jitterRatio = Math.min(1, Math.max(0, options.jitterRatio ?? 0.2));
+      : normalizeRepoInt(options.maxAttempts, 3, 1);
+  const baseDelayMs = normalizeRepoNum(options.baseDelayMs, 25, 0, MAX_SAFE_DB_TIMER_MS);
+  const maxDelayMs = Math.max(
+    baseDelayMs,
+    normalizeRepoNum(options.maxDelayMs, 1000, 0, MAX_SAFE_DB_TIMER_MS)
+  );
+  const jitterRatio = normalizeRepoNum(options.jitterRatio, 0.2, 0, 1);
   const checkRetryable = options.isRetryable ?? isTransientDatabaseError;
 
   let lastError: unknown;
@@ -2449,9 +2505,9 @@ export function createInstrumentedDriver(
   driver: DatabaseDriverAdapter,
   options: InstrumentedDriverOptions = {}
 ): InstrumentedDatabaseDriver {
-  const slowQueryMs = Math.max(0, options.slowQueryMs ?? 200);
+  const slowQueryMs = normalizeRepoNum(options.slowQueryMs, 200, 0);
   const exposeParams = options.exposeParams ?? false;
-  const maxLogSqlLength = Math.max(32, Math.floor(options.maxLogSqlLength ?? 1000));
+  const maxLogSqlLength = normalizeRepoInt(options.maxLogSqlLength, 1000, 32);
   const now = options.now ?? (() => performance.now());
 
   let totalQueries = 0;
@@ -2686,8 +2742,8 @@ export function createReadWriteDatabase(options: ReadWriteDatabaseOptions): Read
   const replicas = [...(options.replicas ?? [])];
   const strategy: ReplicaStrategy = options.strategy ?? 'round-robin';
   const fallbackToPrimary = options.fallbackToPrimary ?? true;
-  const stickToPrimaryMs = Math.max(0, options.stickToPrimaryMs ?? 0);
-  const replicaCooldownMs = Math.max(0, options.replicaCooldownMs ?? 15_000);
+  const stickToPrimaryMs = normalizeRepoNum(options.stickToPrimaryMs, 0, 0);
+  const replicaCooldownMs = normalizeRepoNum(options.replicaCooldownMs, 15_000, 0);
   const now = options.now ?? (() => Date.now());
 
   interface ReplicaState {
@@ -2900,8 +2956,13 @@ export function createDatabaseRegistry(): DatabaseRegistry {
   const api: DatabaseRegistry = {
     register(name, driver, opts = {}) {
       const trimmed = name.trim();
-      if (!trimmed) {
-        throw new ValdevraDatabaseError('CONNECTION_FAILED', 'Database connection name cannot be empty');
+      if (!trimmed || UNSAFE_IDENTIFIER_NAMES.has(trimmed)) {
+        throw new ValdevraDatabaseError(
+          'CONNECTION_FAILED',
+          trimmed
+            ? `Unsafe database connection name "${trimmed}"`
+            : 'Database connection name cannot be empty'
+        );
       }
       if (registry.has(trimmed) && !opts.overwrite) {
         throw new ValdevraDatabaseError(
@@ -2957,7 +3018,14 @@ export function createDatabaseRegistry(): DatabaseRegistry {
       const connections: Record<string, DatabaseHealthReport> = {};
       let overall: DatabaseHealthStatus = 'healthy';
       for (const [name, report] of reports) {
-        connections[name] = report;
+        if (!UNSAFE_IDENTIFIER_NAMES.has(name)) {
+          Object.defineProperty(connections, name, {
+            value: report,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
         if (report.status === 'unhealthy') {
           overall = 'unhealthy';
         } else if (report.status === 'degraded' && overall === 'healthy') {
@@ -3228,6 +3296,9 @@ export function createUnitOfWork(
       }
     },
     async rollback() {
+      if (status === 'committing') {
+        throw new ValdevraDatabaseError('UNIT_OF_WORK_ERROR', 'Cannot rollback UnitOfWork while committing');
+      }
       staged = [];
       status = 'rolled_back';
       await runRollbackHooks();
@@ -3301,7 +3372,7 @@ export async function checkDatabaseHealth(
   target: DatabaseDriverAdapter,
   options: DatabaseHealthOptions = {}
 ): Promise<DatabaseHealthReport> {
-  const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? 2000));
+  const timeoutMs = normalizeRepoInt(options.timeoutMs, 2000, 1, MAX_SAFE_DB_TIMER_MS);
   const probeSql = options.probeSql ?? 'SELECT 1';
   const start = performance.now();
   const checkedAt = new Date().toISOString();

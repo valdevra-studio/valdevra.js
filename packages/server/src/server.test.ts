@@ -4,7 +4,11 @@ import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { v } from '../../../src/valdevra/validator.ts';
-import { adaptSqlPool } from '../../../src/valdevra/adapters.ts';
+import {
+  adaptRedisLikeCache,
+  adaptSqlPool,
+  createMemoryCacheAdapter,
+} from '../../../src/valdevra/adapters.ts';
 import { createHealthRegistry, ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
 import {
   attachGracefulShutdown,
@@ -63,6 +67,7 @@ import {
   defineComponent,
   defineEndpoint,
   defineGraphqlSchema,
+  defineIsland,
   definePage,
   definePolicy,
   defineRoute,
@@ -94,6 +99,7 @@ import {
   parseRequestBody,
   rateLimit,
   renderRscFlightStream,
+  renderSsrDocument,
   renderStreamingSsr,
   renderValdevraPage,
   renderViewToStream,
@@ -5219,6 +5225,221 @@ test('@valdevra/server Phase 57: Edge HTTP, CORS/Compress, ISR & Storage boundar
   assert.equal(dl304.status, 304);
   await disk.close();
 });
+
+test('@valdevra/server Phase 58: Streaming SSR bounds, SSE CRLF/queue caps & RenderCache/mountEndpoints safety', async () => {
+  // 1. Streaming SSR fallback `$` pattern safety, unmatched </template> escaping & timeout fallback
+  const badProps: Record<string, unknown> = {};
+  badProps.loop = badProps;
+  assert.throws(() => defineIsland('Cyclic', badProps), /serialize/i);
+
+  const streamOut = renderStreamingSsr({
+    title: 'Server Phase 58',
+    shellHtml: '<div><!--island:a--><!--island:b--></div>',
+    timeoutMs: 25,
+    maxChunkTraces: 2,
+    islands: [
+      {
+        id: 'a',
+        fallbackHtml: 'Amount $$ $& $1',
+        resolve: async () => ({ html: '<b>A</b></template><script>bad()</script>' }),
+      },
+      {
+        id: 'b',
+        fallbackHtml: 'Wait...',
+        resolve: () => new Promise((r) => setTimeout(() => r({ html: '<i>late</i>' }), 150)),
+      },
+    ],
+  });
+  const html = await streamOut.collectText();
+  assert.equal(html.includes('Amount $$ $& $1'), true);
+  assert.equal(html.includes('&lt;/template><script>bad()</script>'), true);
+  assert.equal(html.includes('data-island-timeout="true"'), true);
+  assert.equal(streamOut.getChunkTraces().length <= 2, true);
+
+  // 2. SSE frame & stream bounds
+  const f = formatSseFrame({
+    id: 'id\r\n1',
+    event: 'ev\0',
+    retry: Number.NaN,
+    data: undefined,
+  });
+  assert.equal(f.includes('id: id1\n'), true);
+  assert.equal(f.includes('event: ev\n'), true);
+  assert.equal(f.includes('data: null\n'), true);
+  assert.equal(f.includes('retry:'), false);
+
+  const sse = createSseStream({
+    heartbeatMs: Number.NaN,
+    retryMs: Number.POSITIVE_INFINITY,
+    maxQueueSize: 2,
+  });
+  sse.send({ id: '1', data: 'drop-me' });
+  sse.send({ id: '2', data: 'keep-2' });
+  sse.send({ id: '3', data: 'keep-3' });
+  assert.throws(
+    () => sse.toResponse({ headers: { 'x-bad': '1\nInjected: yes' } }),
+    /control characters/i
+  );
+  sse.close();
+  const sseBody = await new Response(sse.stream).text();
+  assert.equal(sseBody.includes('drop-me'), false);
+  assert.equal(sseBody.includes('keep-2'), true);
+  assert.equal(sseBody.includes('keep-3'), true);
+
+  // 3. RenderCache multi-ETag 304 + CRLF guard + SSR JSON escaping
+  const ssrHtml = renderSsrDocument({
+    title: 'Srv',
+    bodyHtml: '<p>ok</p>',
+    state: { text: 'x\u2028y\u2029</script>' },
+  });
+  assert.equal(ssrHtml.includes('\\u2028'), true);
+  assert.equal(ssrHtml.includes('\\u003c/script>'), true);
+
+  const rc = createRenderCache();
+  const entry = await rc.getOrRenderHtml('k', () => '<p>Srv Cache</p>');
+  const res304 = rc.toResponse(
+    new Request('https://srv.valdevra.dev/', {
+      headers: { 'if-none-match': `"other", ${entry.artifact.etag}` },
+    }),
+    entry
+  );
+  assert.equal(res304.status, 304);
+  assert.throws(
+    () => rc.toResponse(new Request('https://srv.valdevra.dev/'), entry, { contentType: 'text/html\r\nBad: 1' }),
+    /Invalid render cache content-type/i
+  );
+  rc.close();
+
+  // 4. mountEndpoints prototype immunity & CacheAdapter NaN normalization
+  const routes: Array<(req: any, res: any) => unknown> = [];
+  mountEndpoints(
+    {
+      get: (_p, h) => routes.push(h),
+      post: () => {},
+      put: () => {},
+      patch: () => {},
+      delete: () => {},
+    },
+    [
+      defineEndpoint({
+        id: 'srv-ep',
+        method: 'GET',
+        path: '/srv/:id',
+        summary: 'Safe',
+        handler: (ctx) => ({
+          id: ctx.params.id,
+          protoParam: Object.prototype.hasOwnProperty.call(ctx.params, '__proto__'),
+          protoQuery: Object.prototype.hasOwnProperty.call(ctx.query, '__proto__'),
+        }),
+      }),
+    ]
+  );
+  let replyBody: Record<string, unknown> | undefined;
+  await routes[0](
+    {
+      params: JSON.parse('{"id":"99","__proto__":{"polluted":true}}'),
+      query: JSON.parse('{"__proto__":{"polluted":true}}'),
+      headers: {},
+    },
+    {
+      status: () => ({
+        json: (b: Record<string, unknown>) => {
+          replyBody = b;
+        },
+      }),
+    }
+  );
+  assert.equal(replyBody?.id, '99');
+  assert.equal(replyBody?.protoParam, false);
+  assert.equal(replyBody?.protoQuery, false);
+
+  const mem = createMemoryCacheAdapter({ maxEntries: Number.NaN });
+  await mem.set('a', 1, Number.NaN);
+  assert.equal(await mem.ttl?.('a'), -1);
+  assert.equal(mem.getStats?.().maxEntries, 1000);
+
+  const rCalls: unknown[][] = [];
+  const rCache = adaptRedisLikeCache(
+    {
+      get: async () => null,
+      set: async (...a: unknown[]) => {
+        rCalls.push(a);
+        return 'OK';
+      },
+      del: async () => 0,
+    },
+    { mode: 'node-redis' }
+  );
+  await rCache.set('k', 'v', Number.NaN);
+  assert.equal(rCalls[0].length, 2);
+});
+
+test('@valdevra/server Phase 59: Auth, OAuth/OIDC, repository LIKE escaping & DB infrastructure bounds', async () => {
+  const jwt = createJwtManager({
+    secret: 'srv-p59-secret',
+    defaultTtlSec: Number.NaN,
+    clockToleranceSec: Number.NaN,
+  });
+  const tok = await jwt.sign({ sub: 'srv_u1' }, Number.NaN, 1_000_000);
+  assert.equal((await jwt.verify(tok, 1_000_000)).valid, true);
+  assert.equal((await jwt.verify(tok, 5_000_000)).valid, false);
+
+  const apiKeys = createApiKeyStore();
+  await assert.rejects(
+    () => apiKeys.issue({ ownerId: 'srv_u1', name: 'bad', scopes: [], expiresInSec: Number.POSITIVE_INFINITY }),
+    /positive finite number/i
+  );
+
+  const lockout = createAccountLockoutManager({ maxAttempts: Number.NaN });
+  for (let i = 0; i < 5; i++) lockout.recordFailure('k', 50_000 + i);
+  assert.equal(lockout.isLocked('k', 50_006), true);
+
+  const sessions = createServerSessionStore({ idleTimeoutSec: Number.NaN, maxEntries: Number.NaN });
+  const created = await sessions.create({
+    subjectId: 'srv_u1',
+    data: JSON.parse('{"ok":true,"__proto__":{"bad":1}}'),
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(created.record.data, '__proto__'), false);
+
+  const t = defineTable<{ id: string; title: string }>({
+    name: 'articles',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), title: v.string() }),
+  });
+  const repo = createRepository(t);
+  const q = repo.query().where({ title: { contains: '50%_off' } }).toSql();
+  assert.equal(q.sql, "SELECT * FROM articles WHERE title LIKE $1 ESCAPE '\\'");
+  assert.deepEqual(q.params, ['%50\\%\\_off%']);
+
+  const pool = createConnectionPool(
+    {
+      dialect: 'postgres',
+      createConnection: () => ({
+        dialect: 'postgres',
+        query: async <Row extends Record<string, unknown> = Record<string, unknown>>() => ({
+          rows: [{ ok: 1 }] as unknown as Row[],
+          rowCount: 1,
+        }),
+        execute: async () => ({ affectedRows: 1 }),
+        transaction: async (fn) =>
+          fn({
+            dialect: 'postgres',
+            query: async () => ({ rows: [], rowCount: 0 }),
+            execute: async () => ({ affectedRows: 0 }),
+            transaction: async () => undefined as never,
+          }),
+      }),
+    },
+    { max: Number.NaN, maxQueueSize: Number.NaN, acquireTimeoutMs: Number.NaN }
+  );
+  const reg = createDatabaseRegistry();
+  assert.throws(() => reg.register('constructor', pool), ValdevraDatabaseError);
+  const health = await checkDatabaseHealth(pool, { timeoutMs: Number.POSITIVE_INFINITY });
+  assert.equal(health.status, 'healthy');
+  await pool.close();
+});
+
+
 
 
 

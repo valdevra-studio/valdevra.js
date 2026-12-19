@@ -29,18 +29,39 @@ type BoundActions<
 };
 
 const UNSAFE_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SAFE_TIMER_DELAY_MS = 2_147_483_647;
+
+function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.floor(value))
+    : fallback;
+}
+
+function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, value)
+    : fallback;
+}
+
+function sanitizeSafeTimerDelay(value: unknown, fallback: number, min = 10): number {
+  return Math.min(MAX_SAFE_TIMER_DELAY_MS, sanitizeFiniteInt(value, fallback, min));
+}
+
+function safeDefineStoreProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (UNSAFE_STORE_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
 
 function sanitizeStorePatch<T extends Record<string, unknown>>(raw: unknown): Partial<T> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, unknown> = {};
   for (const [k, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (UNSAFE_STORE_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: val,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    safeDefineStoreProp(out, k, val);
   }
   return out as Partial<T>;
 }
@@ -49,7 +70,7 @@ export function createStore<
   TState extends Record<string, unknown>,
   TActions extends Record<string, (state: TState, ...args: any[]) => TState | Partial<TState>>
 >(options: StoreOptions<TState, TActions>) {
-  const maxHistory = options.maxHistory ?? 25;
+  const maxHistory = sanitizeFiniteInt(options.maxHistory, 25, 0);
   const storage =
     options.storage ??
     (typeof globalThis !== 'undefined' && 'localStorage' in globalThis
@@ -172,7 +193,7 @@ export function createQueryClient() {
     fetcher: () => Promise<T>,
     options: { staleTimeMs?: number; force?: boolean } = {}
   ): Promise<{ data: T; source: 'cache' | 'network' | 'deduped' }> {
-    const staleTimeMs = options.staleTimeMs ?? 30_000;
+    const staleTimeMs = sanitizeFiniteNumber(options.staleTimeMs, 30_000, 0);
     const existing = cache.get(key) as CacheEntry<T> | undefined;
     const now = Date.now();
 
@@ -256,7 +277,7 @@ interface ScopedStateCell {
 }
 
 export function createScopedStateManager(options: { maxHistory?: number } = {}) {
-  const maxHistory = Math.max(10, options.maxHistory ?? 200);
+  const maxHistory = sanitizeFiniteInt(options.maxHistory, 200, 10);
   const entries = new Map<string, ScopedStateCell>();
   const history: ScopedStateChangeEvent[] = [];
   let seq = 0;
@@ -284,7 +305,9 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
     ttlSeconds?: number
   ): void {
     const expiresAt =
-      ttlSeconds !== undefined && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : null;
+      typeof ttlSeconds === 'number' && Number.isFinite(ttlSeconds) && ttlSeconds > 0
+        ? Date.now() + ttlSeconds * 1000
+        : null;
     entries.set(composeKey(scope, scopeId, key), { value: structuredClone(value), expiresAt });
     recordEvent(scope, scopeId, key, 'set');
   }
@@ -362,7 +385,8 @@ export type CacheKeyPart =
   | ReadonlyArray<unknown>
   | { readonly [key: string]: unknown };
 
-function canonicalSerializePart(part: unknown, seen = new WeakSet<object>()): string {
+function canonicalSerializePart(part: unknown, seen = new WeakSet<object>(), depth = 0): string {
+  if (depth > 64) return '[MaxDepth]';
   if (part === null) return 'null';
   if (part === undefined) return 'undefined';
   if (typeof part === 'string' || typeof part === 'number' || typeof part === 'boolean') {
@@ -382,7 +406,7 @@ function canonicalSerializePart(part: unknown, seen = new WeakSet<object>()): st
   if (Array.isArray(part)) {
     if (seen.has(part)) return '[Circular]';
     seen.add(part);
-    const out = `[${part.map((item) => canonicalSerializePart(item, seen)).join(',')}]`;
+    const out = `[${part.map((item) => canonicalSerializePart(item, seen, depth + 1)).join(',')}]`;
     seen.delete(part);
     return out;
   }
@@ -393,7 +417,7 @@ function canonicalSerializePart(part: unknown, seen = new WeakSet<object>()): st
       .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const out = `{${entries
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerializePart(v, seen)}`)
+      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerializePart(v, seen, depth + 1)}`)
       .join(',')}}`;
     seen.delete(part);
     return out;
@@ -418,7 +442,8 @@ export function buildCacheKey(
   return [...prefix, ...encodedParts].join(sep);
 }
 
-export function estimateCacheEntryBytes(value: unknown, seen = new WeakSet<object>()): number {
+export function estimateCacheEntryBytes(value: unknown, seen = new WeakSet<object>(), depth = 0): number {
+  if (depth > 64) return 32;
   if (value === null || value === undefined) return 8;
   const t = typeof value;
   if (t === 'boolean') return 4;
@@ -435,24 +460,24 @@ export function estimateCacheEntryBytes(value: unknown, seen = new WeakSet<objec
     let total = 32;
     if (Array.isArray(obj)) {
       for (let i = 0; i < obj.length; i++) {
-        total += 8 + estimateCacheEntryBytes(obj[i], seen);
+        total += 8 + estimateCacheEntryBytes(obj[i], seen, depth + 1);
       }
       return total;
     }
     if (obj instanceof Map) {
       for (const [k, v] of obj.entries()) {
-        total += estimateCacheEntryBytes(k, seen) + estimateCacheEntryBytes(v, seen) + 16;
+        total += estimateCacheEntryBytes(k, seen, depth + 1) + estimateCacheEntryBytes(v, seen, depth + 1) + 16;
       }
       return total;
     }
     if (obj instanceof Set) {
       for (const v of obj.values()) {
-        total += estimateCacheEntryBytes(v, seen) + 8;
+        total += estimateCacheEntryBytes(v, seen, depth + 1) + 8;
       }
       return total;
     }
     for (const [k, v] of Object.entries(obj)) {
-      total += k.length * 2 + 16 + estimateCacheEntryBytes(v, seen);
+      total += k.length * 2 + 16 + estimateCacheEntryBytes(v, seen, depth + 1);
     }
     return total;
   }
@@ -555,12 +580,14 @@ interface TagCacheRecord<T> {
 }
 
 export function createTagCache(options: TagCacheOptions = {}) {
-  const maxEntries = Math.max(4, Math.floor(options.maxEntries ?? 500));
+  const maxEntries = sanitizeFiniteInt(options.maxEntries, 500, 4);
   const maxMemoryBytes =
-    options.maxMemoryBytes !== undefined && options.maxMemoryBytes > 0
+    typeof options.maxMemoryBytes === 'number' &&
+    Number.isFinite(options.maxMemoryBytes) &&
+    options.maxMemoryBytes > 0
       ? Math.floor(options.maxMemoryBytes)
       : null;
-  const defaultTtlMs = options.defaultTtlMs ?? 60_000;
+  const defaultTtlMs = sanitizeFiniteNumber(options.defaultTtlMs, 60_000, 0);
   const ttlStrategy = options.ttlStrategy ?? 'fixed';
   const cloneOnRead = options.cloneOnRead ?? false;
   const cloneOnWrite = options.cloneOnWrite ?? false;
@@ -618,24 +645,26 @@ export function createTagCache(options: TagCacheOptions = {}) {
   }
 
   function pruneExpired(nowMs = getNow()): number {
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
     let removed = 0;
     for (const [fullKey, rec] of Array.from(entries.entries())) {
-      const expired = rec.expiresAt !== null && nowMs >= rec.expiresAt;
-      const withinSwr = rec.swrUntil !== null && nowMs < rec.swrUntil;
+      const expired = rec.expiresAt !== null && safeNow >= rec.expiresAt;
+      const withinSwr = rec.swrUntil !== null && safeNow < rec.swrUntil;
       if (expired && !withinSwr) {
         if (deleteInternal(fullKey, 'expired')) removed += 1;
       }
     }
-    lastPrunedAt = new Date(nowMs).toISOString();
+    lastPrunedAt = new Date(safeNow).toISOString();
     return removed;
   }
 
   function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
     const namespace = setOpts.namespace ?? 'default';
     const fullKey = buildFullKey(key, namespace);
-    const now = getNow();
-    const ttlMs = setOpts.ttlMs ?? defaultTtlMs;
-    const swrMs = Math.max(0, setOpts.swrMs ?? 0);
+    const rawNow = getNow();
+    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
+    const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
+    const swrMs = sanitizeFiniteNumber(setOpts.swrMs, 0, 0);
     const expiresAt = ttlMs > 0 ? now + ttlMs : null;
     const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
     const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
@@ -707,7 +736,11 @@ export function createTagCache(options: TagCacheOptions = {}) {
       return { hit: false, stale: false, tags: [] };
     }
 
-    const now = getOpts.nowMs ?? getNow();
+    const rawNow =
+      typeof getOpts.nowMs === 'number' && Number.isFinite(getOpts.nowMs)
+        ? getOpts.nowMs
+        : getNow();
+    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
     const expired = rec.expiresAt !== null && now >= rec.expiresAt;
     if (expired) {
       const withinSwr = Boolean(getOpts.allowStale && rec.swrUntil !== null && now < rec.swrUntil);
@@ -745,7 +778,10 @@ export function createTagCache(options: TagCacheOptions = {}) {
   ): Promise<{ value: T; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
     const namespace = opts.namespace ?? 'default';
     const fullKey = buildFullKey(key, namespace);
-    const cached = get<T>(key, { namespace, allowStale: (opts.swrMs ?? 0) > 0 });
+    const cached = get<T>(key, {
+      namespace,
+      allowStale: sanitizeFiniteNumber(opts.swrMs, 0, 0) > 0,
+    });
 
     const refresh = (isBackground: boolean) => {
       const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
@@ -859,19 +895,29 @@ export function createTagCache(options: TagCacheOptions = {}) {
   }
 
   function inspect(limit = 50): CacheInspectReport {
-    const now = getNow();
+    const safeLimit = sanitizeFiniteInt(limit, 50, 1);
+    const rawNow = getNow();
+    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
     const namespaces: Record<string, number> = {};
     const inspectedEntries: CacheInspectEntry[] = [];
     for (const rec of entries.values()) {
-      namespaces[rec.namespace] = (namespaces[rec.namespace] ?? 0) + 1;
-      if (inspectedEntries.length < limit) {
+      if (!UNSAFE_STORE_KEYS.has(rec.namespace)) {
+        const cur = Object.prototype.hasOwnProperty.call(namespaces, rec.namespace)
+          ? namespaces[rec.namespace]
+          : 0;
+        safeDefineStoreProp(namespaces, rec.namespace, cur + 1);
+      }
+      if (inspectedEntries.length < safeLimit) {
         inspectedEntries.push({
           key: rec.fullKey,
           namespace: rec.namespace,
           tags: [...rec.tags],
           approxBytes: rec.approxBytes,
           ageMs: Math.max(0, now - rec.createdAt),
-          expiresAt: rec.expiresAt !== null ? new Date(rec.expiresAt).toISOString() : null,
+          expiresAt:
+            rec.expiresAt !== null && Number.isFinite(rec.expiresAt)
+              ? new Date(rec.expiresAt).toISOString()
+              : null,
           stale: rec.expiresAt !== null && now >= rec.expiresAt,
         });
       }
@@ -899,7 +945,10 @@ export function createTagCache(options: TagCacheOptions = {}) {
       async set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
         set(key, value, {
           namespace,
-          ttlMs: ttlSeconds !== undefined ? ttlSeconds * 1000 : defaultTtlMs,
+          ttlMs:
+            typeof ttlSeconds === 'number' && Number.isFinite(ttlSeconds)
+              ? Math.max(0, ttlSeconds * 1000)
+              : defaultTtlMs,
         });
       },
       async del(key: string): Promise<boolean> {
@@ -1018,8 +1067,8 @@ export interface DistributedCacheStats {
 export function createDistributedCache(options: DistributedCacheOptions) {
   const adapter = options.adapter;
   const defaultNamespace = options.namespace ?? 'default';
-  const defaultTtlMs = options.defaultTtlMs ?? 60_000;
-  const defaultSwrMs = Math.max(0, options.defaultSwrMs ?? 0);
+  const defaultTtlMs = sanitizeFiniteNumber(options.defaultTtlMs, 60_000, 0);
+  const defaultSwrMs = sanitizeFiniteNumber(options.defaultSwrMs, 0, 0);
   const getNow = options.now ?? (() => Date.now());
 
   const inflight = new Map<string, Promise<unknown>>();
@@ -1051,9 +1100,10 @@ export function createDistributedCache(options: DistributedCacheOptions) {
 
   async function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): Promise<void> {
     const namespace = setOpts.namespace ?? defaultNamespace;
-    const ttlMs = setOpts.ttlMs ?? defaultTtlMs;
-    const swrMs = Math.max(0, setOpts.swrMs ?? defaultSwrMs);
-    const now = getNow();
+    const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
+    const swrMs = sanitizeFiniteNumber(setOpts.swrMs, defaultSwrMs, 0);
+    const rawNow = getNow();
+    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
     const expiresAt = ttlMs > 0 ? now + ttlMs : null;
     const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
     const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
@@ -1063,7 +1113,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const nsVersion = versions[0] ?? 0;
     const tagVersions: Record<string, number> = {};
     tags.forEach((tag, idx) => {
-      tagVersions[tag] = versions[idx + 1] ?? 0;
+      safeDefineStoreProp(tagVersions, tag, versions[idx + 1] ?? 0);
     });
 
     const envelope: DistributedCacheEnvelope<T> = {
@@ -1092,7 +1142,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const namespace = getOpts.namespace ?? defaultNamespace;
     const fullKey = entryKey(namespace, key);
     const env = await adapter.get<DistributedCacheEnvelope<T>>(fullKey);
-    if (!env || env.__vwfCache !== 1) {
+    if (!env || env.__vwfCache !== 1 || !Array.isArray(env.tags)) {
       misses += 1;
       return { hit: false, stale: false, tags: [] };
     }
@@ -1107,14 +1157,24 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     }
     for (let i = 0; i < env.tags.length; i++) {
       const tag = env.tags[i];
-      if ((currentVersions[i + 1] ?? 0) !== (env.tagVersions[tag] ?? 0)) {
+      const storedVer =
+        env.tagVersions &&
+        typeof env.tagVersions === 'object' &&
+        Object.prototype.hasOwnProperty.call(env.tagVersions, tag)
+          ? env.tagVersions[tag]
+          : 0;
+      if ((currentVersions[i + 1] ?? 0) !== (storedVer ?? 0)) {
         await adapter.del(fullKey);
         misses += 1;
         return { hit: false, stale: false, tags: [] };
       }
     }
 
-    const now = getOpts.nowMs ?? getNow();
+    const rawNow =
+      typeof getOpts.nowMs === 'number' && Number.isFinite(getOpts.nowMs)
+        ? getOpts.nowMs
+        : getNow();
+    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
     const expired = env.expiresAt !== null && now >= env.expiresAt;
     if (expired) {
       const withinSwr = Boolean(getOpts.allowStale && env.swrUntil !== null && now < env.swrUntil);
@@ -1141,7 +1201,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const fullKey = entryKey(namespace, key);
     const cached = await get<T>(key, {
       namespace,
-      allowStale: (opts.swrMs ?? defaultSwrMs) > 0,
+      allowStale: sanitizeFiniteNumber(opts.swrMs, defaultSwrMs, 0) > 0,
     });
 
     const refresh = (isBackground: boolean) => {
@@ -1252,7 +1312,10 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     for (const k of adapterKeys) {
       const rest = k.startsWith('entry:') ? k.slice(6) : k;
       const ns = rest.split(':')[0] || 'default';
-      namespaces[ns] = (namespaces[ns] ?? 0) + 1;
+      if (!UNSAFE_STORE_KEYS.has(ns)) {
+        const cur = Object.prototype.hasOwnProperty.call(namespaces, ns) ? namespaces[ns] : 0;
+        safeDefineStoreProp(namespaces, ns, cur + 1);
+      }
     }
     return {
       kind: 'distributed',
@@ -1346,7 +1409,10 @@ export function createTieredCache(options: TieredCacheOptions) {
     ? options.l2
     : createDistributedCache({ adapter: options.l2, namespace: options.namespace });
   const defaultNamespace = options.namespace ?? 'default';
-  const defaultL1TtlMs = options.l1TtlMs;
+  const defaultL1TtlMs =
+    typeof options.l1TtlMs === 'number' && Number.isFinite(options.l1TtlMs) && options.l1TtlMs >= 0
+      ? options.l1TtlMs
+      : undefined;
 
   const inflight = new Map<string, Promise<unknown>>();
   let l1Hits = 0;
@@ -1357,11 +1423,15 @@ export function createTieredCache(options: TieredCacheOptions) {
 
   async function set<T>(key: string, value: T, opts: TagCacheSetOptions = {}): Promise<void> {
     const namespace = opts.namespace ?? defaultNamespace;
+    const optTtl =
+      typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs) && opts.ttlMs >= 0
+        ? opts.ttlMs
+        : undefined;
     const l1Opts: TagCacheSetOptions = {
       ...opts,
       namespace,
       ...(defaultL1TtlMs !== undefined
-        ? { ttlMs: Math.min(opts.ttlMs ?? defaultL1TtlMs, defaultL1TtlMs) }
+        ? { ttlMs: Math.min(optTtl ?? defaultL1TtlMs, defaultL1TtlMs) }
         : {}),
     };
     l1.set(key, value, l1Opts);
@@ -1406,7 +1476,10 @@ export function createTieredCache(options: TieredCacheOptions) {
     opts: TagCacheSetOptions = {}
   ): Promise<{ value: T; source: 'l1' | 'l2' | 'miss' | 'deduped' }> {
     const namespace = opts.namespace ?? defaultNamespace;
-    const res = await get<T>(key, { namespace, allowStale: (opts.swrMs ?? 0) > 0 });
+    const res = await get<T>(key, {
+      namespace,
+      allowStale: sanitizeFiniteNumber(opts.swrMs, 0, 0) > 0,
+    });
     if (res.hit && !res.stale) {
       return { value: res.value as T, source: res.tier ?? 'l1' };
     }
@@ -1526,7 +1599,7 @@ export interface RequestCacheStats {
 }
 
 export function createRequestCache(options: RequestCacheOptions = {}) {
-  const maxEntries = Math.max(10, Math.floor(options.maxEntries ?? 250));
+  const maxEntries = sanitizeFiniteInt(options.maxEntries, 250, 10);
   const cloneValues = options.cloneValues ?? false;
   const cache = new Map<string, unknown>();
   const inflight = new Map<string, Promise<unknown>>();
@@ -1651,9 +1724,9 @@ export async function checkCacheHealth(
   options: CacheHealthOptions = {}
 ): Promise<CacheHealthReport> {
   const name = options.name ?? 'cache';
-  const pingTimeoutMs = Math.max(10, options.pingTimeoutMs ?? 2000);
-  const maxMemoryRatio = options.maxMemoryRatio ?? 0.9;
-  const maxEntryRatio = options.maxEntryRatio ?? 0.95;
+  const pingTimeoutMs = sanitizeSafeTimerDelay(options.pingTimeoutMs, 2000, 10);
+  const maxMemoryRatio = sanitizeFiniteNumber(options.maxMemoryRatio, 0.9, 0.01);
+  const maxEntryRatio = sanitizeFiniteNumber(options.maxEntryRatio, 0.95, 0.01);
 
   const start = performance.now();
   const provider =
@@ -1801,7 +1874,9 @@ export function createCacheRegistry(): CacheRegistry {
   const registry: CacheRegistry = {
     register<T extends CacheRegistryTarget>(name: string, cache: T): CacheRegistry {
       const clean = name.trim();
-      if (!clean) throw new Error('Cache name must be non-empty');
+      if (!clean || UNSAFE_STORE_KEYS.has(clean)) {
+        throw new Error('Cache name must be non-empty and safe');
+      }
       caches.set(clean, cache);
       if (!defaultName) defaultName = clean;
       return registry;
@@ -1837,7 +1912,7 @@ export function createCacheRegistry(): CacheRegistry {
       const out: Record<string, unknown> = {};
       for (const [name, c] of caches.entries()) {
         if ('invalidateTag' in c && typeof c.invalidateTag === 'function') {
-          out[name] = await c.invalidateTag(tag);
+          safeDefineStoreProp(out, name, await c.invalidateTag(tag));
         }
       }
       return out;
@@ -1855,11 +1930,11 @@ export function createCacheRegistry(): CacheRegistry {
       const out: Record<string, unknown> = {};
       for (const [name, c] of caches.entries()) {
         if ('inspect' in c && typeof c.inspect === 'function') {
-          out[name] = await c.inspect();
+          safeDefineStoreProp(out, name, await c.inspect());
         } else if ('getStats' in c && typeof c.getStats === 'function') {
-          out[name] = c.getStats();
+          safeDefineStoreProp(out, name, c.getStats());
         } else {
-          out[name] = { provider: 'provider' in c ? c.provider : 'custom' };
+          safeDefineStoreProp(out, name, { provider: 'provider' in c ? c.provider : 'custom' });
         }
       }
       return out;
@@ -1869,7 +1944,7 @@ export function createCacheRegistry(): CacheRegistry {
       let overall: CacheHealthStatus = 'healthy';
       for (const [name, c] of caches.entries()) {
         const rep = await checkCacheHealth(c, { ...options, name });
-        reportMap[name] = rep;
+        safeDefineStoreProp(reportMap, name, rep);
         if (rep.status === 'unhealthy') overall = 'unhealthy';
         else if (rep.status === 'degraded' && overall === 'healthy') overall = 'degraded';
       }

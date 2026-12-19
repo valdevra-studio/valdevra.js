@@ -64,6 +64,34 @@ export class ValdevraDataError extends Error {
 }
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.floor(value))
+    : fallback;
+}
+
+function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, value)
+    : fallback;
+}
+
+function sanitizeObjectKeys(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: v,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
 
 function issuesToFieldErrors(issues: readonly ValidationIssue[]): Record<string, string> {
   const fieldErrors: Record<string, string> = {};
@@ -147,8 +175,8 @@ export interface DeserializeWireOptions {
 }
 
 export function serializeWireData(value: unknown, options: SerializeWireOptions = {}): string {
-  const maxDepth = Math.max(1, options.maxDepth ?? 64);
-  const maxNodes = Math.max(1, options.maxNodes ?? 50_000);
+  const maxDepth = sanitizeFiniteInt(options.maxDepth, 64, 1);
+  const maxNodes = sanitizeFiniteInt(options.maxNodes, 50_000, 1);
   const strict = options.strict ?? true;
   const pool: unknown[] = [];
   const seen = new WeakMap<object, number>();
@@ -314,8 +342,8 @@ export function deserializeWireData<T = unknown>(
   payload: string | WirePayloadEnvelope,
   options: DeserializeWireOptions = {}
 ): T {
-  const maxDepth = Math.max(1, options.maxDepth ?? 64);
-  const maxNodes = Math.max(1, options.maxNodes ?? 50_000);
+  const maxDepth = sanitizeFiniteInt(options.maxDepth, 64, 1);
+  const maxNodes = sanitizeFiniteInt(options.maxNodes, 50_000, 1);
 
   let parsed: unknown;
   if (typeof payload === 'string') {
@@ -432,7 +460,11 @@ export function deserializeWireData<T = unknown>(
         return resolved[idx];
       case '$Bytes':
         hydrated[idx] = 1;
-        resolved[idx] = decodeBase64ToBytes(String(raw[1]));
+        try {
+          resolved[idx] = decodeBase64ToBytes(String(raw[1]));
+        } catch {
+          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire Bytes base64 payload', 400);
+        }
         return resolved[idx];
       case '$Arr': {
         const out: unknown[] = [];
@@ -599,7 +631,13 @@ export async function loadParallel<
     );
     const out = {} as { [K in keyof TTasks]: Awaited<ReturnType<TTasks[K]>> };
     for (const [k, v] of resolvedEntries) {
-      out[k] = v as Awaited<ReturnType<TTasks[typeof k]>>;
+      if (UNSAFE_OBJECT_KEYS.has(String(k))) continue;
+      Object.defineProperty(out, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   } finally {
@@ -783,26 +821,49 @@ export function streamDeferredData<
     },
   });
 
-  async function collectChunks(): Promise<DeferredStreamChunkFrame[]> {
+  async function collectChunks(collectOpts: { maxBufferBytes?: number } = {}): Promise<DeferredStreamChunkFrame[]> {
+    const maxBufferBytes = sanitizeFiniteInt(collectOpts.maxBufferBytes, 2_097_152, 1024);
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let buf = '';
     const frames: DeferredStreamChunkFrame[] = [];
+    const parseFrameLine = (line: string): DeferredStreamChunkFrame => {
+      try {
+        return JSON.parse(line) as DeferredStreamChunkFrame;
+      } catch {
+        throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
+      }
+    };
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
+      if (buf.length > maxBufferBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ValdevraDataError(
+          'STREAM_PROTOCOL_ERROR',
+          `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
+          413
+        );
+      }
       let nl = buf.indexOf('\n');
       while (nl !== -1) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (line) frames.push(JSON.parse(line) as DeferredStreamChunkFrame);
+        if (line) frames.push(parseFrameLine(line));
         nl = buf.indexOf('\n');
       }
     }
     buf += decoder.decode();
+    if (buf.length > maxBufferBytes) {
+      throw new ValdevraDataError(
+        'STREAM_PROTOCOL_ERROR',
+        `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
+        413
+      );
+    }
     if (buf.trim()) {
-      frames.push(JSON.parse(buf.trim()) as DeferredStreamChunkFrame);
+      frames.push(parseFrameLine(buf.trim()));
     }
     return frames;
   }
@@ -846,8 +907,10 @@ export async function consumeDeferredStream<
   options: {
     signal?: AbortSignal;
     onChunk?: (key: string, state: DeferredSlotState<unknown>) => void;
+    maxBufferBytes?: number;
   } = {}
 ): Promise<ConsumedDeferredStream<TCritical, TDeferred>> {
+  const maxBufferBytes = sanitizeFiniteInt(options.maxBufferBytes, 2_097_152, 1024);
   const stream =
     typeof Response !== 'undefined' && source instanceof Response
       ? source.body
@@ -901,14 +964,19 @@ export async function consumeDeferredStream<
     try {
       const handleLine = (line: string) => {
         if (!line) return;
-        const frame = JSON.parse(line) as DeferredStreamChunkFrame;
+        let frame: DeferredStreamChunkFrame;
+        try {
+          frame = JSON.parse(line) as DeferredStreamChunkFrame;
+        } catch {
+          throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
+        }
         if (frame.type === 'critical') {
           criticalValue = frame.wire ? deserializeWireData<TCritical>(frame.wire) : (undefined as TCritical);
           criticalResolved = true;
           resolveCritical(criticalValue);
           return;
         }
-        if (frame.type === 'chunk' && frame.key) {
+        if (frame.type === 'chunk' && frame.key && !UNSAFE_OBJECT_KEYS.has(frame.key)) {
           const slot = ensureSlot(frame.key);
           if (frame.ok) {
             const val = frame.wire ? deserializeWireData(frame.wire) : undefined;
@@ -938,6 +1006,14 @@ export async function consumeDeferredStream<
         const { value, done: streamDone } = await reader.read();
         if (streamDone) break;
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > maxBufferBytes) {
+          await reader.cancel().catch(() => {});
+          throw new ValdevraDataError(
+            'STREAM_PROTOCOL_ERROR',
+            `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
+            413
+          );
+        }
         let nl = buffer.indexOf('\n');
         while (nl !== -1) {
           const line = buffer.slice(0, nl).trim();
@@ -947,6 +1023,13 @@ export async function consumeDeferredStream<
         }
       }
       buffer += decoder.decode();
+      if (buffer.length > maxBufferBytes) {
+        throw new ValdevraDataError(
+          'STREAM_PROTOCOL_ERROR',
+          `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
+          413
+        );
+      }
       if (buffer.trim()) {
         handleLine(buffer.trim());
       }
@@ -966,13 +1049,19 @@ export async function consumeDeferredStream<
     }
   })();
 
-  const critical = await criticalPromise;
+  let critical: TCritical;
+  try {
+    critical = await criticalPromise;
+  } catch (err) {
+    void done.catch(() => {});
+    throw err;
+  }
 
   const slotsProxy = new Proxy(
     {} as { [K in keyof TDeferred]: Signal<DeferredSlotState<TDeferred[K]>> },
     {
       get(_target, prop) {
-        if (typeof prop === 'string') {
+        if (typeof prop === 'string' && !UNSAFE_OBJECT_KEYS.has(prop)) {
           return ensureSlot(prop);
         }
         return undefined;
@@ -1132,9 +1221,9 @@ async function runWithRetry<T>(
   policy: DataRetryPolicy | undefined,
   signalObj?: AbortSignal
 ): Promise<T> {
-  const maxAttempts = Math.min(8, Math.max(1, Math.floor(policy?.maxAttempts ?? 1)));
-  const baseDelay = Math.max(0, policy?.delayMs ?? 20);
-  const backoff = Math.max(1, policy?.backoffFactor ?? 2);
+  const maxAttempts = Math.min(8, sanitizeFiniteInt(policy?.maxAttempts, 1, 1));
+  const baseDelay = sanitizeFiniteNumber(policy?.delayMs, 20, 0);
+  const backoff = sanitizeFiniteNumber(policy?.backoffFactor, 2, 1);
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1151,12 +1240,19 @@ async function runWithRetry<T>(
       if (policy?.retryIf && !policy.retryIf(err, attempt)) {
         throw err;
       }
-      const waitMs = Math.round(baseDelay * Math.pow(backoff, attempt - 1));
+      const rawWait = Math.round(baseDelay * Math.pow(backoff, attempt - 1));
+      const waitMs = Number.isFinite(rawWait) ? Math.min(MAX_SAFE_TIMER_MS, Math.max(0, rawWait)) : MAX_SAFE_TIMER_MS;
       if (waitMs > 0) {
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, waitMs);
+          let onAbort: (() => void) | undefined;
+          const timer = setTimeout(() => {
+            if (signalObj && onAbort) {
+              signalObj.removeEventListener('abort', onAbort);
+            }
+            resolve();
+          }, waitMs);
           if (signalObj) {
-            const onAbort = () => {
+            onAbort = () => {
               clearTimeout(timer);
               resolve();
             };
@@ -1170,9 +1266,9 @@ async function runWithRetry<T>(
 }
 
 export function createDataClient(options: CreateDataClientOptions = {}): DataClient {
-  const maxEntries = Math.max(1, options.maxEntries ?? 256);
-  const defaultTtlMs = Math.max(0, options.defaultTtlMs ?? 30_000);
-  const defaultSwrMs = Math.max(0, options.defaultSwrMs ?? 0);
+  const maxEntries = sanitizeFiniteInt(options.maxEntries, 256, 1);
+  const defaultTtlMs = sanitizeFiniteNumber(options.defaultTtlMs, 30_000, 0);
+  const defaultSwrMs = sanitizeFiniteNumber(options.defaultSwrMs, 0, 0);
   const now = options.now ?? Date.now;
 
   const cache = new Map<string, DataCacheRecord>();
@@ -1295,8 +1391,12 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         controller.signal
       );
 
-      const ttlMs = opts.ttlMs ?? loader.cache?.ttlMs ?? defaultTtlMs;
-      const swrMs = opts.swrMs ?? opts.staleWhileRevalidateMs ?? loader.cache?.staleWhileRevalidateMs ?? defaultSwrMs;
+      const ttlMs = sanitizeFiniteNumber(opts.ttlMs ?? loader.cache?.ttlMs, defaultTtlMs, 0);
+      const swrMs = sanitizeFiniteNumber(
+        opts.swrMs ?? opts.staleWhileRevalidateMs ?? loader.cache?.staleWhileRevalidateMs,
+        defaultSwrMs,
+        0
+      );
       const dynamicTags =
         typeof loader.tags === 'function' ? loader.tags(validatedInput, result) : loader.tags ?? [];
       const mergedTags = Array.from(
@@ -1600,8 +1700,8 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       loaderId: typeof keyOrLoader === 'string' ? prev?.loaderId ?? 'manual' : keyOrLoader.id,
       value,
       updatedAt: ts,
-      ttlMs: setOpts.ttlMs ?? prev?.ttlMs ?? defaultTtlMs,
-      swrMs: setOpts.swrMs ?? prev?.swrMs ?? defaultSwrMs,
+      ttlMs: sanitizeFiniteNumber(setOpts.ttlMs, prev?.ttlMs ?? defaultTtlMs, 0),
+      swrMs: sanitizeFiniteNumber(setOpts.swrMs, prev?.swrMs ?? defaultSwrMs, 0),
       tags: mergedTags,
     });
     notifyHandles(key, value, false, ts);
@@ -1743,16 +1843,18 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
     let count = 0;
     for (const rec of parsed.entries) {
       if (!rec || typeof rec.key !== 'string') continue;
+      const safeUpdatedAt =
+        typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : now();
       writeRecord({
         key: rec.key,
         loaderId: String(rec.loaderId ?? 'hydrated'),
         value: rec.value,
-        updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : now(),
-        ttlMs: typeof rec.ttlMs === 'number' ? rec.ttlMs : defaultTtlMs,
-        swrMs: typeof rec.swrMs === 'number' ? rec.swrMs : defaultSwrMs,
+        updatedAt: safeUpdatedAt,
+        ttlMs: sanitizeFiniteNumber(rec.ttlMs, defaultTtlMs, 0),
+        swrMs: sanitizeFiniteNumber(rec.swrMs, defaultSwrMs, 0),
         tags: Array.isArray(rec.tags) ? rec.tags.map(String) : [],
       });
-      notifyHandles(rec.key, rec.value, false, rec.updatedAt);
+      notifyHandles(rec.key, rec.value, false, safeUpdatedAt);
       count += 1;
     }
     return count;
@@ -1983,7 +2085,7 @@ export function createActionCsrfManager(options: ActionCsrfManagerOptions = {}):
     globalThis.crypto.getRandomValues(randomBytes);
   }
   const secret = options.secret?.trim() || toBase64UrlBytes(randomBytes);
-  const ttlSec = Math.max(10, options.ttlSec ?? 3600);
+  const ttlSec = sanitizeFiniteInt(options.ttlSec, 3600, 10);
   const now = options.now ?? Date.now;
   const encoder = new TextEncoder();
 
@@ -2044,7 +2146,7 @@ export function createActionCsrfManager(options: ActionCsrfManagerOptions = {}):
           sub?: string;
           exp?: number;
         };
-        if (typeof claims.exp !== 'number') return false;
+        if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return false;
         const nowSec = Math.floor(now() / 1000);
         if (nowSec >= claims.exp) return false;
         if (expectedSubject !== undefined && claims.sub !== expectedSubject) return false;
@@ -2144,12 +2246,28 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
       const headers: Record<string, string> = {};
       if (execOpts.request) {
         execOpts.request.headers.forEach((v, k) => {
-          headers[k.toLowerCase()] = v;
+          const lower = k.toLowerCase();
+          if (!UNSAFE_OBJECT_KEYS.has(lower)) {
+            Object.defineProperty(headers, lower, {
+              value: v,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
         });
       }
       if (execOpts.headers) {
         for (const [k, v] of Object.entries(execOpts.headers)) {
-          headers[k.toLowerCase()] = v;
+          const lower = k.toLowerCase();
+          if (!UNSAFE_OBJECT_KEYS.has(lower)) {
+            Object.defineProperty(headers, lower, {
+              value: v,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
         }
       }
 
@@ -2196,8 +2314,8 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
           ? await options.createContext(execOpts.request, scope)
           : ({} as TContext);
         const mergedLocals = {
-          ...(baseLocals as Record<string, unknown>),
-          ...(execOpts.locals as Record<string, unknown>),
+          ...sanitizeObjectKeys(baseLocals),
+          ...sanitizeObjectKeys(execOpts.locals),
         } as TContext;
 
         const tagSet = new Set<string>(action.tags ?? []);
@@ -2420,19 +2538,47 @@ function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): bool
 }
 
 async function readLimitedText(request: Request, maxBodyBytes: number): Promise<string> {
+  const safeLimit = sanitizeFiniteInt(maxBodyBytes, 1_048_576, 1);
   const contentLength = request.headers.get('content-length');
-  if (contentLength && Number(contentLength) > maxBodyBytes) {
-    throw new ValdevraDataError(
-      'PAYLOAD_TOO_LARGE',
-      `Action body exceeds maxBodyBytes (${maxBodyBytes})`,
-      413
-    );
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > safeLimit) {
+      throw new ValdevraDataError(
+        'PAYLOAD_TOO_LARGE',
+        `Action body exceeds maxBodyBytes (${safeLimit})`,
+        413
+      );
+    }
+  }
+  if (request.body && typeof request.body.getReader === 'function') {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let text = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > safeLimit) {
+          await reader.cancel().catch(() => {});
+          throw new ValdevraDataError(
+            'PAYLOAD_TOO_LARGE',
+            `Action body exceeds maxBodyBytes (${safeLimit})`,
+            413
+          );
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+    }
+    text += decoder.decode();
+    return text;
   }
   const buf = await request.arrayBuffer();
-  if (buf.byteLength > maxBodyBytes) {
+  if (buf.byteLength > safeLimit) {
     throw new ValdevraDataError(
       'PAYLOAD_TOO_LARGE',
-      `Action body exceeds maxBodyBytes (${maxBodyBytes})`,
+      `Action body exceeds maxBodyBytes (${safeLimit})`,
       413
     );
   }
@@ -2452,11 +2598,19 @@ export function createActionHandler<TContext = Record<string, unknown>>(
   options: CreateActionHandlerOptions<TContext> = {}
 ): (request: Request) => Promise<Response> {
   const basePath = (options.basePath ?? '/_valdevra/actions').replace(/\/+$/, '');
-  const maxBodyBytes = Math.max(1, options.maxBodyBytes ?? 1_048_576);
+  const maxBodyBytes = sanitizeFiniteInt(options.maxBodyBytes, 1_048_576, 1);
   const requireCsrf = options.requireCsrf ?? true;
 
   return async (request: Request): Promise<Response> => {
-    const url = new URL(request.url, 'http://valdevra.local');
+    let url: URL;
+    try {
+      url = new URL(request.url, 'http://valdevra.local');
+    } catch {
+      return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
     const method = request.method.toUpperCase();
     const accept = (request.headers.get('accept') ?? '').toLowerCase();
     const isWireAccept = accept.includes('application/vnd.valdevra.wire+json');
@@ -2722,7 +2876,10 @@ export function createActionHandler<TContext = Record<string, unknown>>(
         }
       }
       if (!target || !isSafeRedirectTarget(target, { allowedOrigins: options.allowedOrigins })) {
-        target = options.defaultRedirectPath ?? '/';
+        const defaultTarget = options.defaultRedirectPath ?? '/';
+        target = isSafeRedirectTarget(defaultTarget, { allowedOrigins: options.allowedOrigins })
+          ? defaultTarget
+          : '/';
       }
       if (!result.ok && !result.redirectTo) {
         const u = new URL(target, url.origin);
@@ -3102,11 +3259,18 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
 
       const respCt = (response.headers.get('content-type') ?? '').toLowerCase();
       const rawText = await response.text();
-      const payload = respCt.includes('application/vnd.valdevra.wire+json')
-        ? deserializeWireData<ActionExecutionResult<TOutput>>(rawText)
-        : (JSON.parse(rawText) as ActionExecutionResult<TOutput>);
-
-      return payload;
+      if (respCt.includes('application/vnd.valdevra.wire+json')) {
+        return deserializeWireData<ActionExecutionResult<TOutput>>(rawText);
+      }
+      try {
+        return JSON.parse(rawText) as ActionExecutionResult<TOutput>;
+      } catch {
+        throw new ValdevraDataError(
+          'ACTION_EXECUTION_ERROR',
+          `Invalid JSON action response (HTTP ${response.status})`,
+          response.status || 502
+        );
+      }
     };
 
     try {

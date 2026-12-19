@@ -13,6 +13,7 @@ import { createSequentialAgent } from '../../ai-agents/src/orchestration.ts';
 import { generateOpenApiSpec } from '../../../src/valdevra/openapi.ts';
 import { defineEndpoint } from '../../../src/valdevra/ssr.ts';
 import {
+  combineAbortSignals,
   createA2aServer,
   createInMemoryMcpTransport,
   createMcpClient,
@@ -696,4 +697,93 @@ test('@valdevra/ai-protocols Round 4: Streaming 413 guards, MCP tool cleanup, an
     /canceled/i
   );
 });
+
+test('@valdevra/ai-protocols Phase 59: Timer overflow guard, MCP NaN limits & A2A non-streaming error redaction', async () => {
+  // 1. combineAbortSignals clamps Infinity instead of immediate 32-bit timer overflow
+  const infSig = combineAbortSignals(undefined, Number.POSITIVE_INFINITY);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(infSig.signal.aborted, false);
+  infSig.dispose();
+
+  // 2. MCP fetch handler normalizes NaN maxBodyBytes safely
+  const mcpServer = createMcpServer({ name: 'p59-mcp' });
+  const mcpFetch = mcpServer.createFetchHandler({ maxBodyBytes: Number.NaN });
+  const pingRes = await mcpFetch(
+    new Request('https://mcp.example.test/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    })
+  );
+  assert.equal(pingRes.status, 200);
+
+  // 3. A2A createFetchHandler with exposeErrors: false redacts internal errors in message/send & blocks concurrent duplicate taskId
+  const failingRunner = {
+    agent: createSimpleTextAgent({ name: 'fail_agent', handler: () => 'ok' }),
+    async *runAsync() {
+      yield createTextMessage('assistant', 'unreachable') as never;
+      throw new Error('SECRET_DB_PASSWORD=topsecret');
+    },
+  };
+  const a2a = createA2aServer({ runner: failingRunner as never });
+  const maskedFetch = a2a.createFetchHandler({ exposeErrors: false });
+  const sendRes = await maskedFetch(
+    new Request('https://a2a.example.test/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'err_1',
+        method: 'message/send',
+        params: {
+          message: { role: 'user', parts: [{ kind: 'text', text: 'trigger fail' }] },
+        },
+      }),
+    })
+  );
+  const sendJson = (await sendRes.json()) as {
+    result: { status: { state: string; message?: { parts: Array<{ text?: string }> } } };
+  };
+  assert.equal(sendJson.result.status.state, 'failed');
+  const errText = sendJson.result.status.message?.parts[0]?.text ?? '';
+  assert.equal(errText.includes('topsecret'), false);
+  assert.equal(errText, 'Internal A2A server error');
+
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>((resolve) => {
+    releaseSlow = resolve;
+  });
+  const gatedRunner = {
+    agent: createSimpleTextAgent({ name: 'gated_agent', handler: () => 'ok' }),
+    async *runAsync() {
+      await slowGate;
+      yield createTextMessage('assistant', 'done') as never;
+    },
+  };
+  const gatedA2a = createA2aServer({ runner: gatedRunner as never });
+  const firstCall = gatedA2a.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'dup_1',
+    method: 'message/send',
+    params: {
+      taskId: 'shared-task-59',
+      message: { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'first' }] },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  const dupCall = await gatedA2a.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'dup_2',
+    method: 'message/send',
+    params: {
+      taskId: 'shared-task-59',
+      message: { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'second' }] },
+    },
+  });
+  assert.equal(dupCall.error?.code, -32002);
+  releaseSlow();
+  const firstRes = await firstCall;
+  assert.equal((firstRes.result as { status: { state: string } }).status.state, 'completed');
+});
+
 

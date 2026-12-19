@@ -1,9 +1,49 @@
 import { ValdevraAiError } from '../types.ts';
 
+const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
+
 export interface SseFrame {
   event?: string;
   id?: string;
   data: string;
+}
+
+export interface ParseSseStreamOptions {
+  signal?: AbortSignal;
+  stopOnDone?: boolean;
+  maxBufferBytes?: number;
+}
+
+export interface ParseNdjsonStreamOptions {
+  signal?: AbortSignal;
+  maxBufferBytes?: number;
+}
+
+function normalizeMaxStreamBufferBytes(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value < 1) {
+    return DEFAULT_MAX_STREAM_BUFFER_BYTES;
+  }
+  return Math.floor(value);
+}
+
+function assertStreamBufferWithinLimit(
+  buffer: string,
+  maxBufferBytes: number,
+  encoder: TextEncoder,
+  format: 'SSE' | 'NDJSON'
+): void {
+  if (buffer.length > maxBufferBytes) {
+    throw new ValdevraAiError(
+      'MODEL_ERROR',
+      `${format} stream buffer exceeded maxBufferBytes (${maxBufferBytes})`
+    );
+  }
+  if (buffer.length * 4 > maxBufferBytes && encoder.encode(buffer).byteLength > maxBufferBytes) {
+    throw new ValdevraAiError(
+      'MODEL_ERROR',
+      `${format} stream buffer exceeded maxBufferBytes (${maxBufferBytes})`
+    );
+  }
 }
 
 /**
@@ -12,16 +52,36 @@ export interface SseFrame {
  */
 export async function* parseSseStream(
   body: ReadableStream<Uint8Array> | null,
-  options: { signal?: AbortSignal; stopOnDone?: boolean } = {}
+  options: ParseSseStreamOptions = {}
 ): AsyncIterable<SseFrame> {
   if (!body) return;
   const stopOnDone = options.stopOnDone ?? true;
+  const maxBufferBytes = normalizeMaxStreamBufferBytes(options.maxBufferBytes);
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let buffer = '';
   let currentEvent: string | undefined;
   let currentId: string | undefined;
   let dataLines: string[] = [];
+
+  const applySseLine = (rawLine: string): boolean => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line === '') {
+      return true;
+    }
+    if (!line.startsWith(':')) {
+      const colon = line.indexOf(':');
+      const field = colon === -1 ? line : line.slice(0, colon);
+      const rawVal = colon === -1 ? '' : line.slice(colon + 1);
+      const val = rawVal.startsWith(' ') ? rawVal.slice(1) : rawVal;
+
+      if (field === 'event') currentEvent = val;
+      else if (field === 'id') currentId = val;
+      else if (field === 'data') dataLines.push(val);
+    }
+    return false;
+  };
 
   const flushFrame = (): SseFrame | null => {
     if (dataLines.length === 0 && currentEvent === undefined && currentId === undefined) {
@@ -51,9 +111,7 @@ export async function* parseSseStream(
       while (nlIndex !== -1) {
         const rawLine = buffer.slice(0, nlIndex);
         buffer = buffer.slice(nlIndex + 1);
-        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-
-        if (line === '') {
+        if (applySseLine(rawLine)) {
           const frame = flushFrame();
           if (frame) {
             if (stopOnDone && frame.data.trim() === '[DONE]') {
@@ -61,28 +119,17 @@ export async function* parseSseStream(
             }
             yield frame;
           }
-        } else if (!line.startsWith(':')) {
-          const colon = line.indexOf(':');
-          const field = colon === -1 ? line : line.slice(0, colon);
-          const rawVal = colon === -1 ? '' : line.slice(colon + 1);
-          const val = rawVal.startsWith(' ') ? rawVal.slice(1) : rawVal;
-
-          if (field === 'event') currentEvent = val;
-          else if (field === 'id') currentId = val;
-          else if (field === 'data') dataLines.push(val);
         }
-
         nlIndex = buffer.indexOf('\n');
       }
+
+      assertStreamBufferWithinLimit(buffer, maxBufferBytes, encoder, 'SSE');
     }
 
     buffer += decoder.decode();
+    assertStreamBufferWithinLimit(buffer, maxBufferBytes, encoder, 'SSE');
     if (buffer.trim().length > 0) {
-      const line = buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer;
-      if (line.startsWith('data:')) {
-        const val = line.slice(5);
-        dataLines.push(val.startsWith(' ') ? val.slice(1) : val);
-      }
+      applySseLine(buffer);
     }
     const trailing = flushFrame();
     if (trailing && !(stopOnDone && trailing.data.trim() === '[DONE]')) {
@@ -102,11 +149,13 @@ export async function* parseSseStream(
  */
 export async function* parseNdjsonStream<T = Record<string, unknown>>(
   body: ReadableStream<Uint8Array> | null,
-  options: { signal?: AbortSignal } = {}
+  options: ParseNdjsonStreamOptions = {}
 ): AsyncIterable<T> {
   if (!body) return;
+  const maxBufferBytes = normalizeMaxStreamBufferBytes(options.maxBufferBytes);
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let buffer = '';
 
   try {
@@ -127,9 +176,12 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
         }
         nlIndex = buffer.indexOf('\n');
       }
+
+      assertStreamBufferWithinLimit(buffer, maxBufferBytes, encoder, 'NDJSON');
     }
 
     buffer += decoder.decode();
+    assertStreamBufferWithinLimit(buffer, maxBufferBytes, encoder, 'NDJSON');
     const rest = buffer.trim();
     if (rest.length > 0) {
       yield JSON.parse(rest) as T;

@@ -151,7 +151,9 @@ export type {
   PreloadAsset,
   StreamingIslandSlot,
   StreamChunkTrace,
+  RenderStreamingSsrOptions,
   SseEventPayload,
+  CreateSseStreamOptions,
 } from '../../../src/valdevra/streaming.ts';
 
 export type {

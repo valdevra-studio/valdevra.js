@@ -705,3 +705,79 @@ test('@valdevra/ai-agents: Memory session service and checkpoint store enforce L
   assert.equal(await checkpoints.get('t2'), null);
   assert.ok(await checkpoints.get('t3'));
 });
+
+test('@valdevra/ai-agents Phase 60: NaN/Infinity runner timeout & checkpoint bounds, session prototype safety & cyclic tokens', async () => {
+  // 1. Checkpoint store normalizes NaN maxCheckpoints
+  const cpStore = createMemoryRunnerCheckpointStore({ maxCheckpoints: Number.NaN });
+  for (let i = 0; i < 3; i++) {
+    await cpStore.save({
+      ticketId: `tk_${i}`,
+      appName: 'app',
+      userId: 'u1',
+      sessionId: 's1',
+      invocationId: 'inv',
+      agentName: 'agent',
+      pendingCall: { callId: `c_${i}`, toolName: 't', args: {}, ticketId: `tk_${i}` },
+      createdAt: new Date().toISOString(),
+    });
+  }
+  assert.ok(await cpStore.get('tk_0'));
+  assert.ok(await cpStore.get('tk_2'));
+
+  // 2. Runner with timeoutMs: Infinity does NOT immediately abort due to 32-bit timer overflow
+  const slowAgent = createSimpleTextAgent({
+    name: 'slow_ok',
+    async handler() {
+      await new Promise((r) => setTimeout(r, 15));
+      return 'completed cleanly';
+    },
+  });
+  const runner = createRunner({ appName: 'p60', agent: slowAgent });
+  const runRes = await runner.run({
+    userId: 'u1',
+    message: 'go',
+    runConfig: { timeoutMs: Number.POSITIVE_INFINITY },
+  });
+  assert.equal(runRes.finalText, 'completed cleanly');
+
+  // 3. SessionService blocks prototype keys across app:/user:/session scopes and handles NaN limits
+  const sessions = createMemorySessionService({
+    maxEventsPerSession: Number.NaN,
+    maxSessions: Number.NaN,
+  });
+  const created = await sessions.createSession({
+    appName: 'p60',
+    userId: 'u1',
+    sessionId: 's_proto',
+    initialState: JSON.parse(
+      '{"__proto__":{"polluted":1},"app:__proto__":"bad","user:constructor":"bad","safe":"yes"}'
+    ),
+  });
+  assert.equal(created.state.safe, 'yes');
+  assert.equal(Object.prototype.hasOwnProperty.call(created.state, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(created.state, 'app:__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(created.state, 'user:constructor'), false);
+  assert.equal(({} as { polluted?: number }).polluted, undefined);
+
+  // 4. Compact / estimate tokens handles cyclic toolCall args without crashing
+  const cyclicArgs: Record<string, unknown> = { topic: 'loop' };
+  cyclicArgs.self = cyclicArgs;
+  const cyclicEvent = createAiEvent({
+    invocationId: 'inv_cyc',
+    sessionId: 's_proto',
+    author: 'agent',
+    kind: 'model_response',
+    content: {
+      role: 'assistant',
+      parts: [{ type: 'toolCall', callId: 'c_cyc', name: 'tool', args: cyclicArgs }],
+    },
+  });
+  const compacted = await compactSessionMessages({
+    events: [cyclicEvent],
+    maxEstimatedTokens: 1000,
+    maxHistoryMessages: Number.NaN,
+  });
+  assert.equal(compacted.messages.length, 1);
+  assert.ok(compacted.estimatedTokens > 0);
+});
+

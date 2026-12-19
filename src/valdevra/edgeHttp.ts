@@ -8,7 +8,8 @@ import {
   type ValdevraRequest,
 } from './middleware.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
-import { compileAppRoutes } from './ssr.ts';
+import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
+export { matchesIfNoneMatch };
 import { generateOpenApiSpec } from './openapi.ts';
 import { adaptSchema } from './adapters.ts';
 import { ValdevraHttpError } from './telemetry.ts';
@@ -78,17 +79,6 @@ function assertCleanCookieAttr(value: string, label: string): string {
     throw new Error(`Invalid cookie ${label}: forbidden control characters or semicolon`);
   }
   return value;
-}
-
-export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const trimmed = ifNoneMatch.trim();
-  if (!trimmed) return false;
-  if (trimmed === '*') return true;
-  return trimmed.split(',').some((candidate) => {
-    const token = candidate.trim();
-    return token === '*' || token === etag;
-  });
 }
 
 export function serializeCookie(

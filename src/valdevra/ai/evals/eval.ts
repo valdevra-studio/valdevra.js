@@ -2,6 +2,50 @@ import { extractEventText, type AiEvent } from '../events.ts';
 import type { AiModelAdapter } from '../models.ts';
 import { emptyAiUsage, mergeAiUsage, type AiMessage, type AiUsage } from '../types.ts';
 
+const UNSAFE_EVAL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeUnitThreshold(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(1, Math.max(0, value));
+}
+
+function safeCompareStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? 'undefined';
+  } catch {
+    const ancestors = new Set<object>();
+    const normalize = (node: unknown, depth: number): unknown => {
+      if (typeof node === 'bigint') return `${node.toString()}n`;
+      if (node === null || typeof node !== 'object' || depth >= 64) return node;
+      if (ancestors.has(node)) return '[Circular]';
+      ancestors.add(node);
+      try {
+        if (Array.isArray(node)) {
+          return node.map((item) => normalize(item, depth + 1));
+        }
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          if (UNSAFE_EVAL_KEYS.has(k)) continue;
+          Object.defineProperty(out, k, {
+            value: normalize(v, depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return out;
+      } finally {
+        ancestors.delete(node);
+      }
+    };
+    try {
+      return JSON.stringify(normalize(value, 0)) ?? 'undefined';
+    } catch {
+      return '[Unserializable]';
+    }
+  }
+}
+
 export type TrajectoryMatchMode = 'exact' | 'in_order' | 'subset';
 
 export interface AiEvalCase {
@@ -183,7 +227,7 @@ export function toolTrajectoryMatchMetric(
   options: { defaultMode?: TrajectoryMatchMode; threshold?: number } = {}
 ): AiEvalMetric {
   const defaultMode = options.defaultMode ?? 'in_order';
-  const threshold = options.threshold ?? 1;
+  const threshold = sanitizeUnitThreshold(options.threshold, 1);
   return {
     id: 'tool_trajectory',
     evaluate(trace) {
@@ -248,7 +292,7 @@ export function responseContainsMetric(options: { caseSensitive?: boolean } = {}
 }
 
 export function tokenSimilarityMetric(options: { threshold?: number } = {}): AiEvalMetric {
-  const threshold = options.threshold ?? 0.5;
+  const threshold = sanitizeUnitThreshold(options.threshold, 0.5);
   const tokenize = (s: string) =>
     s
       .toLowerCase()
@@ -311,7 +355,17 @@ export function stateAssertionMetric(): AiEvalMetric {
       let matched = 0;
       const mismatches: string[] = [];
       for (const key of keys) {
-        if (JSON.stringify(trace.finalState[key]) === JSON.stringify(expected[key])) {
+        if (UNSAFE_EVAL_KEYS.has(key)) {
+          mismatches.push(key);
+          continue;
+        }
+        const hasOwnFinal = Object.prototype.hasOwnProperty.call(trace.finalState, key);
+        const actualVal = hasOwnFinal ? trace.finalState[key] : undefined;
+        const expectedVal = expected[key];
+        if (
+          (hasOwnFinal || expectedVal === undefined) &&
+          safeCompareStringify(actualVal) === safeCompareStringify(expectedVal)
+        ) {
           matched += 1;
         } else {
           mismatches.push(key);
@@ -338,7 +392,7 @@ export function createLlmJudgeMetric(options: {
   threshold?: number;
 }): AiEvalMetric {
   const metricId = options.id ?? 'llm_judge';
-  const threshold = options.threshold ?? 0.7;
+  const threshold = sanitizeUnitThreshold(options.threshold, 0.7);
 
   return {
     id: metricId,

@@ -9,6 +9,8 @@ import {
   createOllamaModel,
   createOpenAiCompatibleModel,
   generateStructuredObject,
+  parseNdjsonStream,
+  parseSseStream,
   wrapResilientModel,
 } from './index.ts';
 import { createOpenAiCompatibleModel as createOpenAiFromSubpath } from './openai.ts';
@@ -374,4 +376,82 @@ test('@valdevra/ai-models: Gemini generateStream assigns unique monotonic callId
   assert.equal(toolCalls[0]?.type === 'toolCall' ? toolCalls[0].callId : '', 'call_1');
   assert.equal(toolCalls[1]?.type === 'toolCall' ? toolCalls[1].callId : '', 'call_2');
 });
+
+test('@valdevra/ai-models Phase 58: NaN/Infinity resilience normalization and bounded SSE/NDJSON stream caps', async () => {
+  // 1. wrapResilientModel normalizes NaN/Infinity options cleanly
+  let tries = 0;
+  const flakyModel = createMockModel({
+    id: 'resilient-nan-mock',
+    responses: [
+      () => {
+        tries += 1;
+        if (tries === 1) {
+          throw new ValdevraAiError('MODEL_ERROR', 'Transient failure', { retryable: true });
+        }
+        return {
+          model: 'resilient-nan-mock',
+          provider: 'mock',
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          message: createTextMessage('assistant', 'Recovered after NaN config'),
+        };
+      },
+    ],
+  });
+  const wrapped = wrapResilientModel(flakyModel, {
+    maxRetries: Number.NaN,
+    baseDelayMs: 1,
+    maxDelayMs: Number.POSITIVE_INFINITY,
+  });
+  const res = await wrapped.generate({
+    model: wrapped.id,
+    messages: [createTextMessage('user', 'hi')],
+  });
+  assert.equal(tries, 2);
+  assert.equal(res.message.parts[0]?.type === 'text' ? res.message.parts[0].text : '', 'Recovered after NaN config');
+
+  // 2. generateStructuredObject normalizes NaN maxRepairAttempts to default 1
+  const repairModel = createMockModel({
+    id: 'structured-nan-mock',
+    responses: ['{bad', '{"name":"Valid"}'],
+  });
+  const SchemaOut = v.object({ name: v.string() });
+  const repaired = await generateStructuredObject({
+    model: repairModel,
+    schema: SchemaOut,
+    maxRepairAttempts: Number.NaN,
+    request: { messages: [createTextMessage('user', 'go')] },
+  });
+  assert.equal(repaired.data.name, 'Valid');
+
+  // 3. parseSseStream parses trailing EOF event/data without trailing blank line and enforces maxBufferBytes
+  const trailingSse = sseResponse(['event: final\ndata: {"done":true}']);
+  const trailingFrames = [];
+  for await (const frame of parseSseStream(trailingSse.body)) {
+    trailingFrames.push(frame);
+  }
+  assert.deepEqual(trailingFrames, [{ event: 'final', data: '{"done":true}' }]);
+
+  const oversizedSse = sseResponse(['data: ' + 'x'.repeat(80)]);
+  await assert.rejects(
+    async () => {
+      for await (const _frame of parseSseStream(oversizedSse.body, { maxBufferBytes: 32 })) {
+        // drain
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'MODEL_ERROR'
+  );
+
+  // 4. parseNdjsonStream enforces maxBufferBytes
+  const oversizedNdjson = sseResponse(['{"text":"' + 'y'.repeat(80) + '"}']);
+  await assert.rejects(
+    async () => {
+      for await (const _item of parseNdjsonStream(oversizedNdjson.body, { maxBufferBytes: 32 })) {
+        // drain
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'MODEL_ERROR'
+  );
+});
+
 
