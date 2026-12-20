@@ -15,6 +15,11 @@ export interface StaticRouteDefinition<TData = any> {
   mode?: StaticRenderMode;
   title: string | ((data: NoInfer<TData>, ctx: { path: string; params: Record<string, string> }) => string);
   description?: string;
+  lang?: string;
+  nonce?: string;
+  headTags?: string;
+  idPrefix?: string;
+  maxDepth?: number;
   revalidateSeconds?: number;
   staleWhileRevalidateSeconds?: number;
   tags?: string[] | ((data: NoInfer<TData>, params: Record<string, string>) => string[]);
@@ -309,16 +314,30 @@ async function renderStaticArtifact(
   if (typeof renderedOutput === 'string') {
     bodyHtml = renderedOutput;
   } else {
-    const viewRes = renderViewToString(renderedOutput);
+    const viewRes = renderViewToString(renderedOutput, {
+      maxDepth: route.maxDepth,
+      idPrefix: route.idPrefix,
+    });
     bodyHtml = viewRes.html;
   }
 
   const title =
     typeof route.title === 'function' ? route.title(data, { path: routePath, params }) : route.title;
 
+  let jsonData: string;
+  try {
+    jsonData = JSON.stringify(data ?? null);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new TypeError(`Route "${routePath}" loader returned non-serializable data: ${msg}`);
+  }
+
   const html = renderSsrDocument({
     title,
     description: route.description ?? `Rendered by Valdevra.js ${mode.toUpperCase()} Engine`,
+    lang: route.lang,
+    nonce: route.nonce,
+    headTags: route.headTags,
     bodyHtml,
     state: { mode, routePath, params, data },
   });
@@ -328,8 +347,6 @@ async function renderStaticArtifact(
     : typeof route.tags === 'function'
     ? route.tags(data, params)
     : [];
-
-  const jsonData = JSON.stringify(data ?? null);
   const etag = computeWeakEtag(html);
   const contentHash = fnvHashHex(html);
   const dataPath = routePath === '/' ? '/_valdevra/data/index.json' : `/_valdevra/data${routePath}.json`;
@@ -846,13 +863,15 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       deleteCachedPage(item.path);
       bumpInvalidationEpoch(item.path);
     }
-    // Also fence any matching tag-route that is currently in-flight before being cached
+    // Also fence any matching tag-route (or functional-tag route whose tags depend on loader data)
+    // that is currently in-flight before being cached
     for (const [inFlightPath] of inflight.entries()) {
       if (targetPaths.some((t) => t.path === inFlightPath)) continue;
       const matched = findMatchingRoute(inFlightPath);
       if (!matched) continue;
+      const hasDynamicTags = typeof matched.route.tags === 'function';
       const routeTags = Array.isArray(matched.route.tags) ? matched.route.tags : [];
-      if (routeTags.includes(tag)) {
+      if (hasDynamicTags || routeTags.includes(tag)) {
         bumpInvalidationEpoch(inFlightPath);
       }
     }

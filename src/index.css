@@ -86,9 +86,40 @@
   animation: vwf-loader-reveal 160ms ease-out 120ms both;
 }
 
+@keyframes vwf-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vwf-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.vwf-sheet-backdrop {
+  animation: vwf-backdrop-in 140ms ease-out both;
+}
+
+.vwf-sheet-panel {
+  animation: vwf-sheet-up 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .vwf-section-loader {
+  .vwf-section-loader,
+  .vwf-sheet-backdrop,
+  .vwf-sheet-panel {
     opacity: 1 !important;
+    transform: none !important;
     animation: none !important;
   }
 

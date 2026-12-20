@@ -7366,3 +7366,1036 @@ test('@valdevra/core Phase 73: Redis cache, deferred stream frames, CSRF token, 
   assert.equal(Object.prototype.hasOwnProperty.call(acted, '__proto__'), false);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
+
+test('@valdevra/core Phase 74: RenderHostAdapter wiring, CSS style hardening, resource hints, createRenderer(), and auditRenderTreeA11y()', async () => {
+  const {
+    auditRenderTreeA11y,
+    createRenderer,
+    dedupeRenderResources,
+    renderResourceHintTags,
+    renderValdevraPage,
+    useId,
+  } = await import('./view.ts');
+
+  // Lightweight in-memory node tree with NO DomDocumentAdapter passed to mountView/hydrateView
+  interface MiniNode {
+    nodeType: number;
+    parentNode: MiniEl | null;
+    data?: string;
+    remove(): void;
+  }
+  interface MiniText extends MiniNode {
+    data: string;
+  }
+  interface MiniEl extends MiniNode {
+    tagName: string;
+    childNodes: MiniNode[];
+    attrs: Map<string, string>;
+    listeners: Map<string, Array<{ fn: (ev: unknown) => void }>>;
+    textContent: string;
+    value?: string;
+    appendChild(n: MiniNode): MiniNode;
+    insertBefore(n: MiniNode, ref: MiniNode | null): MiniNode;
+    removeChild(n: MiniNode): MiniNode;
+    setAttribute(k: string, v: string): void;
+    removeAttribute(k: string): void;
+    getAttribute(k: string): string | null;
+    addEventListener(type: string, fn: (ev: unknown) => void): void;
+    removeEventListener(type: string, fn: (ev: unknown) => void): void;
+    querySelectorAll(selector: string): MiniEl[];
+  }
+
+  const makeText = (nodeType: number, data: string): MiniText => {
+    const t: MiniText = {
+      nodeType,
+      data,
+      parentNode: null,
+      remove() {
+        t.parentNode?.removeChild(t);
+      },
+    };
+    return t;
+  };
+
+  const makeEl = (tag: string): MiniEl => {
+    const el: MiniEl = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      parentNode: null,
+      childNodes: [],
+      attrs: new Map(),
+      listeners: new Map(),
+      get textContent() {
+        return el.childNodes
+          .map((c) => (c.nodeType === 3 ? (c as MiniText).data : c.nodeType === 1 ? (c as MiniEl).textContent : ''))
+          .join('');
+      },
+      set textContent(v: string) {
+        for (const c of el.childNodes) c.parentNode = null;
+        el.childNodes = [];
+        if (v) el.appendChild(makeText(3, v));
+      },
+      appendChild(n) {
+        n.parentNode?.removeChild(n);
+        n.parentNode = el;
+        el.childNodes.push(n);
+        return n;
+      },
+      insertBefore(n, ref) {
+        if (!ref) return el.appendChild(n);
+        n.parentNode?.removeChild(n);
+        const idx = el.childNodes.indexOf(ref);
+        if (idx < 0) return el.appendChild(n);
+        n.parentNode = el;
+        el.childNodes.splice(idx, 0, n);
+        return n;
+      },
+      removeChild(n) {
+        const idx = el.childNodes.indexOf(n);
+        if (idx >= 0) {
+          el.childNodes.splice(idx, 1);
+          n.parentNode = null;
+        }
+        return n;
+      },
+      setAttribute(k, v) {
+        el.attrs.set(k, v);
+      },
+      removeAttribute(k) {
+        el.attrs.delete(k);
+      },
+      getAttribute(k) {
+        return el.attrs.has(k) ? el.attrs.get(k)! : null;
+      },
+      addEventListener(type, fn) {
+        const list = el.listeners.get(type) ?? [];
+        list.push({ fn });
+        el.listeners.set(type, list);
+      },
+      removeEventListener(type, fn) {
+        const list = el.listeners.get(type);
+        if (!list) return;
+        const idx = list.findIndex((item) => item.fn === fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      querySelectorAll(selector) {
+        const found: MiniEl[] = [];
+        const matchAttr = selector === '[data-vwf-island]';
+        const visit = (node: MiniEl) => {
+          for (const child of node.childNodes) {
+            if (child.nodeType === 1) {
+              const ce = child as MiniEl;
+              if (matchAttr && ce.attrs.has('data-vwf-island')) found.push(ce);
+              visit(ce);
+            }
+          }
+        };
+        visit(el);
+        return found;
+      },
+      remove() {
+        el.parentNode?.removeChild(el);
+      },
+    };
+    return el;
+  };
+
+  const hostOps = {
+    createElement: 0,
+    createTextNode: 0,
+    createComment: 0,
+    setText: 0,
+    setAttribute: 0,
+    removeAttribute: 0,
+  };
+  const customHost = {
+    createElement(tag: string) {
+      hostOps.createElement += 1;
+      return makeEl(tag);
+    },
+    createTextNode(text: string) {
+      hostOps.createTextNode += 1;
+      return makeText(3, text);
+    },
+    createComment(data: string) {
+      hostOps.createComment += 1;
+      return makeText(8, data);
+    },
+    insertNode(parent: any, node: any, beforeRef: any) {
+      parent.insertBefore(node, beforeRef);
+    },
+    removeNode(node: any, parent?: any) {
+      const p = node.parentNode ?? parent;
+      if (p) p.removeChild(node);
+    },
+    setAttribute(el: any, name: string, value: string) {
+      hostOps.setAttribute += 1;
+      el.setAttribute(name, value);
+    },
+    removeAttribute(el: any, name: string) {
+      hostOps.removeAttribute += 1;
+      el.removeAttribute(name);
+    },
+    setText(node: any, value: string) {
+      hostOps.setText += 1;
+      node.data = value;
+    },
+    addEventListener(el: any, type: string, listener: (ev: any) => void) {
+      el.addEventListener(type, listener);
+    },
+    removeEventListener(el: any, type: string, listener: (ev: any) => void) {
+      el.removeEventListener(type, listener);
+    },
+  };
+
+  // 1. mountView, reactive updates, hydrateView, mismatch recovery, and hydrateIslands work with ONLY `host`
+  const count = signal(1);
+  const rootEl = makeEl('div');
+  const mHandle = mountView(rootEl as any, h('p', null, 'Count: ', () => count.get()), { host: customHost as any });
+  assert.ok(hostOps.createTextNode >= 2, 'Static and reactive text nodes must go through host.createTextNode');
+  assert.equal(rootEl.textContent, 'Count: 1');
+  count.set(2);
+  assert.ok(hostOps.setText >= 1, 'Reactive text update must go through host.setText');
+  assert.equal(rootEl.textContent, 'Count: 2');
+  mHandle.unmount();
+
+  const hydrateContainer = makeEl('div');
+  const ssrP = makeEl('p');
+  ssrP.appendChild(makeText(3, 'stale'));
+  hydrateContainer.appendChild(ssrP);
+  const prevSetText = hostOps.setText;
+  const mismatches: string[] = [];
+  const hHandle = hydrateView(
+    hydrateContainer as any,
+    h('p', null, () => 'fresh'),
+    { host: customHost as any, onMismatch: (info) => mismatches.push(info.reason) }
+  );
+  assert.deepEqual(mismatches, ['text-mismatch']);
+  assert.ok(hostOps.setText > prevSetText, 'Hydration mismatch text patch must go through host.setText');
+  assert.equal(hydrateContainer.textContent, 'fresh');
+  hHandle.unmount();
+
+  const islandsRoot = makeEl('div');
+  const islandEl = makeEl('div');
+  islandEl.setAttribute('data-vwf-island', 'Badge');
+  islandEl.setAttribute('data-vwf-props', JSON.stringify({ label: 'Live' }));
+  islandsRoot.appendChild(islandEl);
+  const islandHandles = hydrateIslands(
+    islandsRoot as any,
+    { Badge: (props: { label: string }) => h('span', null, props.label) },
+    { host: customHost as any }
+  );
+  assert.equal(islandHandles.length, 1);
+  assert.equal(islandEl.textContent, 'Live');
+  islandHandles[0].unmount();
+
+  // 2. Inline CSS style hardening (SSR & DOM)
+  const ssrStyle = renderViewToString(
+    h('div', {
+      style: {
+        color: 'red',
+        '--accent': '#2563eb',
+        background: 'url(javascript:alert(1))',
+        width: 'expression(alert(1))',
+        height: '10px;background:url(vbscript:x)',
+        border: '1px solid red</style><script>alert(1)</script>',
+        'bad prop': '1px',
+        padding: '4px\u0000',
+        backgroundImage: 'url(data:image/png;base64,AAAA)',
+      },
+    })
+  );
+  assert.ok(ssrStyle.html.includes('color:red'));
+  assert.ok(ssrStyle.html.includes('--accent:#2563eb'));
+  assert.ok(ssrStyle.html.includes('background-image:url(data:image/png;base64,AAAA)'));
+  assert.ok(!ssrStyle.html.includes('javascript:'));
+  assert.ok(!ssrStyle.html.includes('vbscript:'));
+  assert.ok(!ssrStyle.html.includes('expression('));
+  assert.ok(!ssrStyle.html.includes('</style'));
+  assert.ok(!ssrStyle.html.includes('bad prop'));
+
+  const ssrStyleStr = renderViewToString(
+    h('div', {
+      style: 'color: navy; behavior: url(evil.htc); background: url(data:image/svg+xml;base64,AAA); bad: expression(1); font-size: 14px',
+    })
+  );
+  assert.ok(ssrStyleStr.html.includes('color:navy'));
+  assert.ok(ssrStyleStr.html.includes('font-size:14px'));
+  assert.ok(ssrStyleStr.html.includes('data:image/svg+xml;base64,AAA'));
+  assert.ok(!ssrStyleStr.html.includes('behavior'));
+  assert.ok(!ssrStyleStr.html.includes('expression('));
+
+  const domStyleRoot = makeEl('div');
+  const styleHandle = mountView(
+    domStyleRoot as any,
+    h('span', { style: 'color: teal; background: url(javascript:alert(1))' }),
+    { host: customHost as any }
+  );
+  const styledSpan = domStyleRoot.childNodes[0] as MiniEl;
+  assert.equal(styledSpan.getAttribute('style'), 'color:teal');
+  styleHandle.unmount();
+
+  const domDropStyleRoot = makeEl('div');
+  const dropHandle = mountView(
+    domDropStyleRoot as any,
+    h('span', { style: 'background: url(javascript:alert(1))' }),
+    { host: customHost as any }
+  );
+  assert.equal((domDropStyleRoot.childNodes[0] as MiniEl).getAttribute('style'), null);
+  dropHandle.unmount();
+
+  // 3. Resource hint coordination + renderValdevraPage forwarding
+  const rawHints = [
+    { rel: 'preload' as const, href: '/app.js', as: 'script', fetchpriority: 'high' as const },
+    { rel: 'preload' as const, href: '/app.js', as: 'script', fetchpriority: 'high' as const },
+    { rel: 'stylesheet' as const, href: '/app.css', media: 'screen' },
+    { rel: 'preload' as const, href: 'javascript:alert(1)', as: 'script' },
+    { rel: 'icon' as any, href: '/favicon.ico' },
+    { rel: 'preconnect' as const, href: 'https://cdn.example.com', crossorigin: 'anonymous' as const },
+  ];
+  const deduped = dedupeRenderResources(rawHints);
+  assert.equal(deduped.length, 3);
+  const hintTags = renderResourceHintTags(rawHints, { nonce: 'n0nce' });
+  assert.ok(hintTags.includes('rel="preload" href="/app.js" as="script" fetchpriority="high" nonce="n0nce"'));
+  assert.ok(hintTags.includes('rel="stylesheet" href="/app.css" media="screen" nonce="n0nce"'));
+  assert.ok(hintTags.includes('rel="preconnect" href="https://cdn.example.com" crossorigin="anonymous"'));
+  assert.ok(!hintTags.includes('javascript:'));
+  assert.ok(!hintTags.includes('rel="icon"'));
+
+  const pageHtml = renderValdevraPage({
+    title: 'Valdevra Page',
+    nonce: 'csp-123',
+    idPrefix: 'pg',
+    maxDepth: 16,
+    headTags: renderResourceHintTags(rawHints, { nonce: 'csp-123' }),
+    body: () => h('div', { id: useId('box') }, 'Hello'),
+  });
+  assert.ok(pageHtml.includes('nonce="csp-123"'));
+  assert.ok(pageHtml.includes('id=":pg-box-0:"'));
+  assert.ok(pageHtml.includes('rel="preload" href="/app.js"'));
+  assert.ok(!pageHtml.includes('javascript:'));
+
+  // 4. createRenderer() unified coordinator, transaction batching, diagnostics & idempotent dispose
+  const renderer = createRenderer({ host: customHost as any, idPrefix: 'r1' });
+  const a = signal(1);
+  const b = signal(2);
+  let effectRuns = 0;
+  const rContainer = makeEl('div');
+  const rHandle = renderer.mount(
+    rContainer as any,
+    h('div', null, () => {
+      effectRuns += 1;
+      return `${a.get() + b.get()}`;
+    })
+  );
+  assert.equal(rContainer.textContent, '3');
+  assert.equal(effectRuns, 1);
+
+  renderer.transaction(() => {
+    a.set(10);
+    b.set(20);
+  });
+  assert.equal(rContainer.textContent, '30');
+  assert.equal(effectRuns, 2, 'transaction() must batch reactive writes into a single update');
+
+  assert.throws(() => renderer.transaction(() => { throw new Error('tx-boom'); }), /tx-boom/);
+
+  const ssrOut = renderer.renderToString(h('span', { id: 'ssr-id' }, 'ok'));
+  assert.ok(ssrOut.html.includes('ok'));
+  const stream = renderer.renderToStream(h('span', null, 'streamed'));
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let streamed = '';
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    streamed += decoder.decode(chunk.value, { stream: true });
+  }
+  streamed += decoder.decode();
+  assert.ok(streamed.includes('streamed'));
+
+  let scheduledRan = false;
+  renderer.schedule(() => {
+    scheduledRan = true;
+  }, { priority: 'sync' });
+  assert.equal(scheduledRan, true);
+
+  const statsBefore = renderer.getStats();
+  assert.equal(statsBefore.activeMounts, 1);
+  assert.equal(statsBefore.totalMounts, 1);
+  assert.equal(statsBefore.totalTransactions, 2);
+  assert.equal(statsBefore.disposed, false);
+  assert.ok(statsBefore.diagnostics.errors >= 1);
+
+  renderer.dispose();
+  renderer.dispose(); // idempotent
+  assert.equal(renderer.getStats().activeMounts, 0);
+  assert.equal(renderer.getStats().totalUnmounts, 1);
+  assert.equal(renderer.getStats().disposed, true);
+  assert.throws(() => renderer.transaction(() => 1), /dispose/i);
+  assert.throws(() => renderer.mount(rContainer as any, h('div')), /dispose/i);
+  rHandle.unmount(); // safe after renderer.dispose()
+
+  // 5. auditRenderTreeA11y() static tree accessibility audit
+  const cleanTree = h(
+    'main',
+    null,
+    h('img', { src: '/hero.png', alt: 'Hero diagram' }),
+    h('img', { src: '/spacer.png', alt: '' }),
+    h('button', { type: 'button' }, 'Save'),
+    h('button', { type: 'button', 'aria-label': 'Close' }),
+    h('a', { href: '/docs' }, 'Docs'),
+    h('label', { htmlFor: 'email-field' }, 'Email'),
+    h('input', { id: 'email-field', type: 'email' }),
+    h('label', null, 'Name', h('input', { type: 'text' })),
+    h('input', { type: 'hidden', name: 'csrf' }),
+    h('div', { 'aria-hidden': 'true' }, h('button', { tabIndex: -1, disabled: true }, 'Hidden'))
+  );
+  const cleanReport = auditRenderTreeA11y(cleanTree);
+  assert.equal(cleanReport.passed, true);
+  assert.equal(cleanReport.issues.length, 0);
+  assert.ok(cleanReport.checkedNodes > 0);
+
+  const dirtyTree = h(
+    'div',
+    null,
+    h('img', { src: '/no-alt.png' }),
+    h('button', { id: 'dup' }),
+    h('a', { href: '/empty', id: 'dup' }),
+    h('input', { type: 'text' }),
+    h('div', { 'aria-hidden': 'true' }, h('a', { href: '/trap' }, 'Trap'))
+  );
+  const dirtyReport = auditRenderTreeA11y(dirtyTree);
+  assert.equal(dirtyReport.passed, false);
+  const codes = new Set(dirtyReport.issues.map((i) => i.code));
+  assert.ok(codes.has('IMG_MISSING_ALT'));
+  assert.ok(codes.has('BUTTON_MISSING_NAME'));
+  assert.ok(codes.has('LINK_MISSING_NAME'));
+  assert.ok(codes.has('INPUT_MISSING_LABEL'));
+  assert.ok(codes.has('DUPLICATE_ID'));
+  assert.ok(codes.has('INVALID_ARIA_HIDDEN_FOCUSABLE'));
+
+  // Cycle and depth safety
+  const cyclic = h('div', null) as any;
+  cyclic.props.children = cyclic;
+  const cyclicReport = auditRenderTreeA11y(cyclic, { maxDepth: 8, maxNodes: 20 });
+  assert.equal(cyclicReport.passed, true);
+  assert.ok(cyclicReport.checkedNodes <= 20);
+});
+
+test('@valdevra/core Phase 75: Suspense hydration recovery, onMount throw cleanup safety, idempotent unmount, safe island JSON props & renderer.renderPage()', async () => {
+  const { createRenderer, onCleanup, onMount, Suspense, useId } = await import('./view.ts');
+
+  interface MiniNode {
+    nodeType: number;
+    parentNode: MiniEl | null;
+    data?: string;
+    remove(): void;
+  }
+  interface MiniText extends MiniNode {
+    data: string;
+  }
+  interface MiniEl extends MiniNode {
+    tagName: string;
+    childNodes: MiniNode[];
+    attrs: Map<string, string>;
+    textContent: string;
+    appendChild(n: MiniNode): MiniNode;
+    insertBefore(n: MiniNode, ref: MiniNode | null): MiniNode;
+    removeChild(n: MiniNode): MiniNode;
+    setAttribute(k: string, v: string): void;
+    removeAttribute(k: string): void;
+    getAttribute(k: string): string | null;
+    addEventListener(): void;
+    removeEventListener(): void;
+    querySelectorAll(selector: string): MiniEl[];
+  }
+  const makeText = (nodeType: number, data: string): MiniText => {
+    const t: MiniText = { nodeType, data, parentNode: null, remove() { t.parentNode?.removeChild(t); } };
+    return t;
+  };
+  const makeEl = (tag: string): MiniEl => {
+    const el: MiniEl = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      parentNode: null,
+      childNodes: [],
+      attrs: new Map(),
+      get textContent() {
+        return el.childNodes
+          .map((c) => (c.nodeType === 3 ? (c as MiniText).data : c.nodeType === 1 ? (c as MiniEl).textContent : ''))
+          .join('');
+      },
+      set textContent(v: string) {
+        for (const c of el.childNodes) c.parentNode = null;
+        el.childNodes = [];
+        if (v) el.appendChild(makeText(3, v));
+      },
+      appendChild(n) {
+        n.parentNode?.removeChild(n);
+        n.parentNode = el;
+        el.childNodes.push(n);
+        return n;
+      },
+      insertBefore(n, ref) {
+        if (!ref) return el.appendChild(n);
+        n.parentNode?.removeChild(n);
+        const idx = el.childNodes.indexOf(ref);
+        if (idx < 0) return el.appendChild(n);
+        n.parentNode = el;
+        el.childNodes.splice(idx, 0, n);
+        return n;
+      },
+      removeChild(n) {
+        const idx = el.childNodes.indexOf(n);
+        if (idx >= 0) {
+          el.childNodes.splice(idx, 1);
+          n.parentNode = null;
+        }
+        return n;
+      },
+      setAttribute(k, v) { el.attrs.set(k, v); },
+      removeAttribute(k) { el.attrs.delete(k); },
+      getAttribute(k) { return el.attrs.has(k) ? el.attrs.get(k)! : null; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelectorAll(selector) {
+        const out: MiniEl[] = [];
+        const match = selector === '[data-vwf-island]';
+        const visit = (n: MiniEl) => {
+          for (const c of n.childNodes) {
+            if (c.nodeType === 1) {
+              const ce = c as MiniEl;
+              if (match && ce.attrs.has('data-vwf-island')) out.push(ce);
+              visit(ce);
+            }
+          }
+        };
+        visit(el);
+        return out;
+      },
+      remove() { el.parentNode?.removeChild(el); },
+    };
+    return el;
+  };
+  const host = {
+    createElement: (tag: string) => makeEl(tag),
+    createTextNode: (text: string) => makeText(3, text),
+    createComment: (data: string) => makeText(8, data),
+    insertNode: (p: any, n: any, ref: any) => p.insertBefore(n, ref),
+    removeNode: (n: any, p?: any) => (n.parentNode ?? p)?.removeChild(n),
+    setAttribute: (el: any, k: string, v: string) => el.setAttribute(k, v),
+    removeAttribute: (el: any, k: string) => el.removeAttribute(k),
+    setText: (n: any, v: string) => { n.data = v; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  // 1. Suspense hydration adopts streamed vwf-b-* placeholder, preserves sibling, and swaps when resolved
+  let ready = false;
+  let resolveAsync!: () => void;
+  const pendingPromise = new Promise<void>((resolve) => {
+    resolveAsync = () => {
+      ready = true;
+      resolve();
+    };
+  });
+  const AsyncChild = () => {
+    if (!ready) throw pendingPromise;
+    return h('span', null, 'loaded');
+  };
+
+  const suspContainer = makeEl('div');
+  const placeholder = makeEl('div');
+  placeholder.setAttribute('id', 'vwf-b-1');
+  placeholder.appendChild(makeEl('span'));
+  (placeholder.childNodes[0] as MiniEl).appendChild(makeText(3, 'loading...'));
+  const trailing = makeEl('footer');
+  trailing.appendChild(makeText(3, '|tail'));
+  suspContainer.appendChild(placeholder);
+  suspContainer.appendChild(trailing);
+
+  const sHandle = hydrateView(
+    suspContainer as any,
+    h(
+      Fragment,
+      null,
+      h(Suspense, { fallback: h('span', null, 'loading...') }, h(AsyncChild, null)),
+      h('footer', null, '|tail')
+    ),
+    { host: host as any }
+  );
+  assert.equal(suspContainer.textContent, 'loading...|tail');
+  assert.equal(sHandle.getStats().nodesAdopted >= 2, true);
+
+  resolveAsync();
+  await pendingPromise;
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(suspContainer.textContent, 'loaded|tail');
+  sHandle.unmount();
+
+  // 2. Suspense hydration with synchronous child adopts in-place cleanly
+  const syncSusp = makeEl('div');
+  const syncSpan = makeEl('span');
+  syncSpan.appendChild(makeText(3, 'sync-ok'));
+  syncSusp.appendChild(syncSpan);
+  const syncHandle = hydrateView(
+    syncSusp as any,
+    h(Suspense, { fallback: h('span', null, 'fb') }, h('span', null, 'sync-ok')),
+    { host: host as any }
+  );
+  assert.equal(syncSusp.textContent, 'sync-ok');
+  assert.equal(syncHandle.getStats().hydrationMismatches, 0);
+  syncHandle.unmount();
+
+  // 3. onMount() throwing automatically disposes earlier cleanups & reactive effects
+  let cleaned = 0;
+  let effectRuns = 0;
+  const trigger = signal(0);
+  const Leaky = () => {
+    onCleanup(() => {
+      cleaned += 1;
+    });
+    onMount(() => {
+      return () => {
+        cleaned += 10;
+      };
+    });
+    onMount(() => {
+      throw new Error('mount-boom');
+    });
+    return h('div', null, () => {
+      trigger.get();
+      effectRuns += 1;
+      return 'x';
+    });
+  };
+  const leakRoot = makeEl('div');
+  assert.throws(() => mountView(leakRoot as any, h(Leaky, null), { host: host as any }), /mount-boom/);
+  assert.equal(cleaned, 11, 'onCleanup (+1) and prior onMount cleanup (+10) must run when mount throws');
+  const runsAfterThrow = effectRuns;
+  trigger.set(1);
+  assert.equal(effectRuns, runsAfterThrow, 'Reactive effect inside failed mount must be disposed');
+
+  // Idempotent unmount must not wipe out a subsequent mount in the same container
+  const okRoot = makeEl('div');
+  const h1 = mountView(okRoot as any, h('p', null, 'v1'), { host: host as any });
+  h1.unmount();
+  const h2 = mountView(okRoot as any, h('p', null, 'v2'), { host: host as any });
+  assert.equal(okRoot.textContent, 'v2');
+  h1.unmount();
+  assert.equal(okRoot.textContent, 'v2');
+  h2.unmount();
+  assert.equal(okRoot.textContent, '');
+
+  // 4. hydrateIslands() ignores non-object JSON props and forwards idPrefix
+  const islandHost = makeEl('div');
+  const badPropsIsland = makeEl('div');
+  badPropsIsland.setAttribute('data-vwf-island', 'Widget');
+  badPropsIsland.setAttribute('data-vwf-props', '[1,2,3]');
+  islandHost.appendChild(badPropsIsland);
+  const iHandles = hydrateIslands(
+    islandHost as any,
+    {
+      Widget: (props: Record<string, unknown>) =>
+        h('span', { id: useId('w') }, Object.keys(props).length === 0 ? 'empty-ok' : 'bad'),
+    },
+    { host: host as any, idPrefix: 'isl' }
+  );
+  assert.equal(iHandles.length, 1);
+  assert.equal(badPropsIsland.textContent, 'empty-ok');
+  assert.equal((badPropsIsland.childNodes[0] as MiniEl).getAttribute('id'), ':isl-w-0:');
+  iHandles[0].unmount();
+
+  // 5. createRenderer().renderPage() integrates resource hints, CSP nonce, idPrefix & diagnostics
+  const renderer = createRenderer({ host: host as any, idPrefix: 'rp' });
+  const page = renderer.renderPage({
+    title: 'Phase 75',
+    nonce: 'sec-nonce',
+    resources: [
+      { rel: 'modulepreload', href: '/entry.js' },
+      { rel: 'modulepreload', href: '/entry.js' },
+      { rel: 'preload', href: 'javascript:alert(1)', as: 'script' },
+    ],
+    headTags: '<meta name="theme-color" content="#0f172a" />',
+    body: () => h('main', { id: useId('m') }, 'Ready'),
+  });
+  assert.ok(page.includes('<title>Phase 75</title>'));
+  assert.ok(page.includes('id=":rp-m-0:"'));
+  assert.ok(page.includes('rel="modulepreload" href="/entry.js" nonce="sec-nonce"'));
+  assert.ok(page.includes('name="theme-color"'));
+  assert.ok(!page.includes('javascript:'));
+  assert.ok(renderer.getDiagnostics().updates >= 1);
+  renderer.dispose();
+});
+
+test('Phase 76: defineCustomElement supports RenderHostAdapter without global document (ADR-071)', () => {
+  interface HostNode {
+    nodeType: number;
+    nodeName: string;
+    tagName?: string;
+    data?: string;
+    textContent: string;
+    attrs: Map<string, string>;
+    childNodes: HostNode[];
+    parentNode: HostNode | null;
+    appendChild(child: HostNode): HostNode;
+    insertBefore(child: HostNode, ref: HostNode | null): HostNode;
+    removeChild(child: HostNode): HostNode;
+    setAttribute(k: string, v: string): void;
+    getAttribute(k: string): string | null;
+    removeAttribute(k: string): void;
+    addEventListener(): void;
+    removeEventListener(): void;
+  }
+
+  const makeHostNode = (tag: string, nodeType = 1): HostNode => {
+    const node: HostNode = {
+      nodeType,
+      nodeName: nodeType === 3 ? '#text' : nodeType === 8 ? '#comment' : tag.toUpperCase(),
+      tagName: nodeType === 1 ? tag.toUpperCase() : undefined,
+      data: nodeType === 3 || nodeType === 8 ? '' : undefined,
+      textContent: '',
+      attrs: new Map(),
+      childNodes: [],
+      parentNode: null,
+      appendChild(child) {
+        return node.insertBefore(child, null);
+      },
+      insertBefore(child, ref) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        const idx = ref ? node.childNodes.indexOf(ref) : -1;
+        if (idx >= 0) node.childNodes.splice(idx, 0, child);
+        else node.childNodes.push(child);
+        child.parentNode = node;
+        syncText(node);
+        return child;
+      },
+      removeChild(child) {
+        const idx = node.childNodes.indexOf(child);
+        if (idx >= 0) node.childNodes.splice(idx, 1);
+        child.parentNode = null;
+        syncText(node);
+        return child;
+      },
+      setAttribute(k, v) {
+        node.attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return node.attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        node.attrs.delete(k);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    return node;
+  };
+
+  const syncText = (n: HostNode) => {
+    if (n.nodeType === 1) {
+      n.textContent = n.childNodes
+        .map((c) => (c.nodeType === 3 ? (c.data ?? '') : c.nodeType === 1 ? c.textContent : ''))
+        .join('');
+    }
+    if (n.parentNode) syncText(n.parentNode);
+  };
+
+  const hostOps = {
+    createElement: (tag: string) => makeHostNode(tag, 1),
+    createTextNode: (text: string) => {
+      const n = makeHostNode('#text', 3);
+      n.data = text;
+      n.textContent = text;
+      return n;
+    },
+    createComment: (data: string) => {
+      const n = makeHostNode('#comment', 8);
+      n.data = data;
+      return n;
+    },
+    insertNode: (parent: HostNode, node: HostNode, beforeRef: HostNode | null) => {
+      parent.insertBefore(node, beforeRef);
+    },
+    removeNode: (node: HostNode, parent?: HostNode | null) => {
+      (parent ?? node.parentNode)?.removeChild(node);
+    },
+    setAttribute: (el: HostNode, name: string, value: string) => el.setAttribute(name, value),
+    removeAttribute: (el: HostNode, name: string) => el.removeAttribute(name),
+    setText: (node: HostNode, value: string) => {
+      node.data = value;
+      node.textContent = value;
+      if (node.parentNode) syncText(node.parentNode);
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const shadowRoot = makeHostNode('#shadow-root', 11);
+  let createdStyles = 0;
+  const origCreateElement = hostOps.createElement;
+  hostOps.createElement = (tag: string) => {
+    if (tag === 'style') createdStyles += 1;
+    return origCreateElement(tag);
+  };
+
+  class MockBaseElement {
+    shadowRoot: HostNode | null = null;
+    #attrs = new Map<string, string>();
+    getAttribute(name: string) {
+      return this.#attrs.get(name) ?? null;
+    }
+    setAttribute(name: string, val: string) {
+      const prev = this.getAttribute(name);
+      this.#attrs.set(name, val);
+      (this as any).attributeChangedCallback?.(name, prev, val);
+    }
+    attachShadow() {
+      this.shadowRoot = shadowRoot;
+      return shadowRoot;
+    }
+  }
+
+  const registryMap = new Map<string, CustomElementConstructor>();
+  const reg = defineCustomElement('vwf-host-card', (props: { label?: string }) =>
+    h('span', { class: 'card-label' }, String(props.label ?? 'empty')), {
+    observedAttributes: ['label'],
+    styles: '.card-label{font-weight:600}</style><script>bad</script>',
+    host: hostOps as any,
+    baseClass: MockBaseElement as any,
+    registry: {
+      get: (n) => registryMap.get(n),
+      define: (n, c) => {
+        registryMap.set(n, c);
+      },
+    },
+  });
+
+  assert.equal(reg.registered, true);
+  assert.ok(reg.elementClass);
+
+  const el = new (reg.elementClass as any)();
+  el.setAttribute('label', 'Alpha');
+  el.connectedCallback();
+  assert.equal(createdStyles, 1);
+  assert.ok(shadowRoot.childNodes[0].textContent.includes('<\\/style'));
+  assert.equal(shadowRoot.childNodes[1].textContent, 'Alpha');
+
+  el.setAttribute('label', 'Beta');
+  assert.equal(shadowRoot.childNodes[1].textContent, 'Beta');
+
+  el.disconnectedCallback();
+  assert.equal(el.getValdevraStats(), null);
+});
+
+test('Phase 77: createRenderer().hydrateIslands() forwards idPrefix and records errors (ADR-072)', async () => {
+  const { createRenderer, useId } = await import('./view.ts');
+  interface NodeLike {
+    nodeType: number;
+    nodeName: string;
+    tagName?: string;
+    data?: string;
+    textContent: string;
+    attrs: Map<string, string>;
+    childNodes: NodeLike[];
+    parentNode: NodeLike | null;
+    firstChild: NodeLike | null;
+    nextSibling: NodeLike | null;
+    appendChild(child: NodeLike): NodeLike;
+    insertBefore(child: NodeLike, ref: NodeLike | null): NodeLike;
+    removeChild(child: NodeLike): NodeLike;
+    setAttribute(k: string, v: string): void;
+    getAttribute(k: string): string | null;
+    removeAttribute(k: string): void;
+    addEventListener(): void;
+    removeEventListener(): void;
+    querySelectorAll(sel: string): NodeLike[];
+  }
+
+  const sync = (n: NodeLike) => {
+    for (let i = 0; i < n.childNodes.length; i++) {
+      n.childNodes[i].nextSibling = n.childNodes[i + 1] ?? null;
+    }
+    n.firstChild = n.childNodes[0] ?? null;
+    if (n.nodeType === 1) {
+      n.textContent = n.childNodes
+        .map((c) => (c.nodeType === 3 ? (c.data ?? '') : c.nodeType === 1 ? c.textContent : ''))
+        .join('');
+    }
+    if (n.parentNode) sync(n.parentNode);
+  };
+
+  const makeNode = (tag: string, nodeType = 1): NodeLike => {
+    const node: NodeLike = {
+      nodeType,
+      nodeName: nodeType === 3 ? '#text' : nodeType === 8 ? '#comment' : tag.toUpperCase(),
+      tagName: nodeType === 1 ? tag.toUpperCase() : undefined,
+      data: nodeType === 3 || nodeType === 8 ? '' : undefined,
+      textContent: '',
+      attrs: new Map(),
+      childNodes: [],
+      parentNode: null,
+      firstChild: null,
+      nextSibling: null,
+      appendChild(child) {
+        return node.insertBefore(child, null);
+      },
+      insertBefore(child, ref) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        const idx = ref ? node.childNodes.indexOf(ref) : -1;
+        if (idx >= 0) node.childNodes.splice(idx, 0, child);
+        else node.childNodes.push(child);
+        child.parentNode = node;
+        sync(node);
+        return child;
+      },
+      removeChild(child) {
+        const idx = node.childNodes.indexOf(child);
+        if (idx >= 0) node.childNodes.splice(idx, 1);
+        child.parentNode = null;
+        sync(node);
+        return child;
+      },
+      setAttribute(k, v) {
+        node.attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return node.attrs.get(k) ?? null;
+      },
+      removeAttribute(k) {
+        node.attrs.delete(k);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelectorAll(sel) {
+        if (sel !== '[data-vwf-island]') return [];
+        const out: NodeLike[] = [];
+        const walk = (curr: NodeLike) => {
+          for (const c of curr.childNodes) {
+            if (c.nodeType === 1 && c.attrs.has('data-vwf-island')) out.push(c);
+            walk(c);
+          }
+        };
+        walk(node);
+        return out;
+      },
+    };
+    return node;
+  };
+
+  const host = {
+    createElement: (tag: string) => makeNode(tag, 1),
+    createTextNode: (text: string) => {
+      const n = makeNode('#text', 3);
+      n.data = text;
+      n.textContent = text;
+      return n;
+    },
+    createComment: (data: string) => {
+      const n = makeNode('#comment', 8);
+      n.data = data;
+      return n;
+    },
+    insertNode: (p: NodeLike, n: NodeLike, ref: NodeLike | null) => p.insertBefore(n, ref),
+    removeNode: (n: NodeLike, p?: NodeLike | null) => (p ?? n.parentNode)?.removeChild(n),
+    setAttribute: (el: NodeLike, k: string, v: string) => el.setAttribute(k, v),
+    removeAttribute: (el: NodeLike, k: string) => el.removeAttribute(k),
+    setText: (n: NodeLike, v: string) => {
+      n.data = v;
+      n.textContent = v;
+      if (n.parentNode) sync(n.parentNode);
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const renderer = createRenderer({ host: host as any, idPrefix: 'rnd' });
+
+  // 1. idPrefix is forwarded to hydrated islands
+  const root = makeNode('div');
+  const island = makeNode('div');
+  island.setAttribute('data-vwf-island', 'Badge');
+  root.appendChild(island);
+  const handles = renderer.hydrateIslands(root as any, {
+    Badge: () => h('span', { id: useId('b') }, 'ok'),
+  });
+  assert.equal(handles.length, 1);
+  assert.equal(island.childNodes[0].getAttribute('id'), ':rnd-b-0:');
+
+  // 2. Thrown error during hydrateIslands() is recorded in diagnostics
+  const badRoot = makeNode('div');
+  const badIsland = makeNode('div');
+  badIsland.setAttribute('data-vwf-island', 'Boom');
+  badRoot.appendChild(badIsland);
+  assert.throws(() => {
+    renderer.hydrateIslands(badRoot as any, {
+      Boom: () => {
+        throw new Error('island init boom');
+      },
+    });
+  }, /island init boom/);
+  assert.equal(renderer.getDiagnostics().errors, 1);
+  renderer.dispose();
+});
+
+test('@valdevra/core Phase 78: Compiler tree-shake internal-reference guard, live-reload XSS/CSP nonce hardening & $-pattern-safe HTML injection', async () => {
+  const { compileValdevraProject } = await import('./compiler.ts');
+
+  // 1. treeShakeExports preserves internally referenced exports while pruning truly dead exports
+  const project = compileValdevraProject({
+    entry: 'src/main.ts',
+    treeShakeExports: true,
+    modules: [
+      {
+        file: 'src/main.ts',
+        source: `import { getEndpoint } from './shared';\nexport const result = getEndpoint();\n`,
+      },
+      {
+        file: 'src/shared.ts',
+        source: [
+          `export const API_VERSION = 'v2';`,
+          `export function formatPath(p: string) /* { brace in comment */ { return p; }`,
+          `export const UNUSED_CONST = 'drop-me';`,
+          `export function unusedHelper() { return 42; }`,
+          `export function getEndpoint() { return formatPath('/api/' + API_VERSION); }`,
+        ].join('\n'),
+      },
+    ],
+  });
+  const sharedAsset = project.assets.find((a) => a.code.includes('getEndpoint'));
+  assert.ok(sharedAsset, 'expected compiled bundle containing getEndpoint');
+  assert.ok(sharedAsset.code.includes('API_VERSION'), 'internally referenced export const must be preserved');
+  assert.ok(sharedAsset.code.includes('formatPath'), 'internally referenced export function must be preserved');
+  assert.equal(sharedAsset.code.includes('UNUSED_CONST'), false, 'truly unused export const should be pruned');
+  assert.equal(sharedAsset.code.includes('unusedHelper'), false, 'truly unused export function should be pruned');
+
+  // 2. createLiveReloadScript escapes script breakout, Unicode line separators, and applies CSP nonce
+  const evilTitle = '</script><script>alert("xss")</script>&\u2028\u2029';
+  const script = createLiveReloadScript({
+    ssePath: '/__hmr?a=1&b=</script>',
+    bannerTitle: evilTitle,
+    nonce: 'abc"def<g>',
+  });
+  assert.ok(script.startsWith('<script data-valdevra-hmr="1" nonce="abc&quot;def&lt;g&gt;">'));
+  assert.equal(script.includes('</script><script>'), false);
+  assert.ok(script.includes('\\u003c/script\\u003e'));
+  assert.ok(script.includes('\\u0026'));
+  assert.ok(script.includes('\\u2028'));
+  assert.ok(script.includes('\\u2029'));
+  assert.ok(script.includes('/^data:/i.test(href)'));
+  assert.ok(script.includes('href.indexOf("#")'));
+
+  // 3. injectLiveReloadHtml does not interpret $-replacement patterns inside bannerTitle/ssePath
+  const dollarHtml = injectLiveReloadHtml('<html><body><p>hi</p></body></html>', {
+    bannerTitle: 'Price $& $` $\' $$',
+    ssePath: '/__hmr/$&',
+  });
+  assert.ok(dollarHtml.includes('Price $\\u0026 $` $\' $$'));
+  assert.ok(dollarHtml.includes('/__hmr/$\\u0026'));
+  assert.ok(dollarHtml.endsWith('</script>\n</body></html>'));
+  assert.equal(dollarHtml.includes('</body></body>'), false);
+});
+
+

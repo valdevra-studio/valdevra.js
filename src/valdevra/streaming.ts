@@ -19,11 +19,15 @@ function isSafeAssetHref(href: string): boolean {
   }
 }
 
-export function buildPreloadLinks(assets: PreloadAsset[]): {
+export function buildPreloadLinks(
+  assets: PreloadAsset[],
+  options: { nonce?: string } = {}
+): {
   linkHeader: string;
   headTagsHtml: string;
 } {
   const safeAssets = assets.filter((a) => isSafeAssetHref(a.href));
+  const nonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const linkHeader = safeAssets
     .map((a) => {
       const rel = a.as === 'script' ? 'modulepreload' : 'preload';
@@ -36,7 +40,7 @@ export function buildPreloadLinks(assets: PreloadAsset[]): {
     .map((a) => {
       const rel = a.as === 'script' ? 'modulepreload' : 'preload';
       const co = a.crossOrigin ? ' crossorigin="anonymous"' : '';
-      return `<link rel="${rel}" href="${escapeHtml(a.href)}" as="${escapeHtml(a.as)}"${co} />`;
+      return `<link rel="${rel}" href="${escapeHtml(a.href)}" as="${escapeHtml(a.as)}"${co}${nonceAttr} />`;
     })
     .join('\n    ');
 
@@ -127,11 +131,14 @@ export interface StreamChunkTrace {
 
 export interface RenderStreamingSsrOptions {
   title: string;
+  lang?: string;
+  headTags?: string;
   shellHtml: string;
   preload?: PreloadAsset[];
   islands?: StreamingIslandSlot[];
   timeoutMs?: number;
   signal?: AbortSignal;
+  nonce?: string;
   maxChunkTraces?: number;
 }
 
@@ -140,7 +147,9 @@ const MAX_STREAM_TIMEOUT_MS = 2_147_483_647;
 export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
   const encoder = new TextEncoder();
   const islands = options.islands ?? [];
-  const { linkHeader, headTagsHtml } = buildPreloadLinks(options.preload ?? []);
+  const { linkHeader, headTagsHtml } = buildPreloadLinks(options.preload ?? [], {
+    nonce: options.nonce,
+  });
   const maxChunkTraces = normalizePositiveStreamInt(options.maxChunkTraces, 512);
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
@@ -226,13 +235,15 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         }
       }
 
+      const safeLang = escapeHtml(options.lang ?? 'en');
       const shellDoc = `<!doctype html>
-<html lang="en">
+<html lang="${safeLang}">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
     ${headTagsHtml}
+    ${options.headTags ?? ''}
   </head>
   <body>
     <div id="valdevra-stream-root">${resolvedShell}</div>`;
@@ -242,15 +253,17 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         return;
       }
 
+      const scriptNonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
+
       if (islands.length > 0 && !cancelled && !closed) {
         let abortSlotTimer: (() => void) | undefined;
-        let streamTimedOut = false;
+        let timeoutError: Error | null = null;
         const timeoutPromise =
           timeoutMs !== undefined
             ? new Promise<never>((_resolve, reject) => {
                 const timer = setTimeout(() => {
-                  streamTimedOut = true;
-                  reject(new Error(`Streaming island timed out after ${timeoutMs}ms`));
+                  timeoutError = new Error(`Streaming island timed out after ${timeoutMs}ms`);
+                  reject(timeoutError);
                 }, timeoutMs);
                 const clear = () => clearTimeout(timer);
                 cleanupCallbacks.add(clear);
@@ -278,14 +291,15 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
                 : out.html;
               const safeTemplateInner = neutralizeUnmatchedTemplateClose(fragmentHtml);
 
-              const chunkHtml = `\n<template id="v-chunk-${safeSlotId}">${safeTemplateInner}</template><script>(function(){var s=document.getElementById(${safeSwapIdJson});var t=document.getElementById(${safeContentIdJson});if(s&&t&&t.content){s.replaceWith(t.content.cloneNode(true));t.remove();}})();</script>`;
+              const chunkHtml = `\n<template id="v-chunk-${safeSlotId}">${safeTemplateInner}</template><script${scriptNonceAttr}>(function(){var s=document.getElementById(${safeSwapIdJson});var t=document.getElementById(${safeContentIdJson});if(s&&t&&t.content){s.replaceWith(t.content.cloneNode(true));t.remove();}})();</script>`;
               pushChunk(`island:${slot.id}`, chunkHtml);
             } catch (err) {
               if (cancelled || closed) return;
+              const slotTimedOut = timeoutError !== null && err === timeoutError;
               const defaultErrorHtml =
                 slot.errorHtml ??
                 `<div data-island-error="true" data-island-id="${safeSlotId}"${
-                  streamTimedOut ? ' data-island-timeout="true"' : ''
+                  slotTimedOut ? ' data-island-timeout="true"' : ''
                 }>Island temporarily unavailable</div>`;
               let recoveredHtml = defaultErrorHtml;
               if (slot.onError) {
@@ -296,8 +310,8 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
                 }
               }
               const safeErrInner = neutralizeUnmatchedTemplateClose(recoveredHtml);
-              const errChunkHtml = `\n<template id="v-chunk-${safeSlotId}">${safeErrInner}</template><script>(function(){var s=document.getElementById(${safeSwapIdJson});var t=document.getElementById(${safeContentIdJson});if(s&&t&&t.content){s.replaceWith(t.content.cloneNode(true));t.remove();}})();</script>`;
-              pushChunk(`${streamTimedOut ? 'island-timeout' : 'island-error'}:${slot.id}`, errChunkHtml);
+              const errChunkHtml = `\n<template id="v-chunk-${safeSlotId}">${safeErrInner}</template><script${scriptNonceAttr}>(function(){var s=document.getElementById(${safeSwapIdJson});var t=document.getElementById(${safeContentIdJson});if(s&&t&&t.content){s.replaceWith(t.content.cloneNode(true));t.remove();}})();</script>`;
+              pushChunk(`${slotTimedOut ? 'island-timeout' : 'island-error'}:${slot.id}`, errChunkHtml);
             }
           })
         );

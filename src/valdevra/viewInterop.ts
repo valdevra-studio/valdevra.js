@@ -1,11 +1,32 @@
-import { signal, type Signal } from './signals.ts';
+import { batch, signal, type Signal } from './signals.ts';
 import {
+  Fragment,
   h,
+  hydrateIslands,
+  hydrateView,
+  isValdevraElement,
   mountView,
+  renderValdevraPage,
+  renderViewToStream,
+  renderViewToString,
+  createRenderScheduler,
+  ValdevraViewError,
+  VWF_FRAGMENT,
   type ComponentType,
   type DomDocumentAdapter,
   type DomElementLike,
+  type HydrateIslandsOptions,
+  type HydrateViewOptions,
+  type HydrationMismatchInfo,
   type MountedViewHandle,
+  type MountViewOptions,
+  type RenderHostAdapter,
+  type RenderPriority,
+  type RenderScheduler,
+  type RenderSchedulerStats,
+  type RenderViewOptions,
+  type SsrViewRenderResult,
+  type StreamViewOptions,
   type ViewChild,
 } from './view.ts';
 
@@ -167,6 +188,8 @@ export interface CustomElementOptions<TProps extends Record<string, any>> {
   baseClass?: new (...args: any[]) => HTMLElement;
   /** Document adapter override for mounting. */
   document?: DomDocumentAdapter;
+  /** Optional low-level host adapter override for mounting and shadow container creation. */
+  host?: RenderHostAdapter;
   /** Skip registration if tag name is already defined. Default: `true`. */
   skipIfDefined?: boolean;
 }
@@ -253,13 +276,18 @@ export function defineCustomElement<
 
     #ensureMountTarget(): DomElementLike {
       if (this.#mountTarget) return this.#mountTarget;
+      const host = options.host;
       const doc = options.document ?? g.document;
-      if (shadowMode !== false && doc && typeof this.attachShadow === 'function') {
+      if (shadowMode !== false && (host || doc) && typeof this.attachShadow === 'function') {
         const shadow = this.shadowRoot ?? this.attachShadow({ mode: shadowMode });
-        const hostDiv = doc.createElement('div');
+        const hostDiv = host ? host.createElement('div') : doc!.createElement('div');
         if (safeStyles) {
-          const styleEl = doc.createElement('style');
-          styleEl.textContent = safeStyles;
+          const styleEl = host ? host.createElement('style') : doc!.createElement('style');
+          if (host) {
+            host.insertNode(styleEl, host.createTextNode(safeStyles), null);
+          } else {
+            styleEl.textContent = safeStyles;
+          }
           shadow.appendChild(styleEl as unknown as Node);
         }
         shadow.appendChild(hostDiv as unknown as Node);
@@ -272,8 +300,9 @@ export function defineCustomElement<
 
     connectedCallback(): void {
       if (this.#mountHandle) return;
+      const host = options.host;
       const doc = options.document ?? g.document;
-      if (!doc) return;
+      if (!host && !doc) return;
       const signals: Record<string, Signal<unknown>> = {};
       for (const attr of observed) {
         signals[attr] = this.#getOrCreateSignal(attr);
@@ -289,6 +318,7 @@ export function defineCustomElement<
       };
       this.#mountHandle = mountView(target, reactiveView, {
         document: doc,
+        host,
         clearContainer: shadowMode !== false,
       });
     }
@@ -431,4 +461,828 @@ export function createRenderDiagnosticsSession(
       maxDurationMs = 0;
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Central Renderer Instance & Transaction Coordinator
+// ---------------------------------------------------------------------------
+
+export interface CreateRendererOptions {
+  /** Optional platform-independent render host adapter (takes precedence over `document`). */
+  host?: RenderHostAdapter;
+  /** Optional DOM document adapter when running outside a browser global. */
+  document?: DomDocumentAdapter;
+  /** Optional external scheduler (not disposed when the renderer disposes). */
+  scheduler?: RenderScheduler;
+  /** Optional external diagnostics session. */
+  diagnostics?: RenderDiagnosticsSession;
+  /** Default SSR/hydration deterministic ID prefix. */
+  idPrefix?: string;
+  /** Default hydration mismatch callback. */
+  onMismatch?: (info: HydrationMismatchInfo) => void;
+  /** Default hydration mismatch strategy. */
+  onMismatchStrategy?: 'recover' | 'throw';
+}
+
+export interface RendererStats {
+  activeMounts: number;
+  totalMounts: number;
+  totalHydrations: number;
+  totalUnmounts: number;
+  totalTransactions: number;
+  disposed: boolean;
+  scheduler: RenderSchedulerStats;
+  diagnostics: RenderDiagnosticsSummary;
+}
+
+export interface RenderPageOptions {
+  title: string;
+  description?: string;
+  lang?: string;
+  body: ViewChild;
+  state?: unknown;
+  styles?: string;
+  nonce?: string;
+  headTags?: string;
+  resources?: RenderResourceHint[];
+  hydrationMarkers?: boolean;
+  maxDepth?: number;
+  idPrefix?: string;
+}
+
+export interface ValdevraRenderer {
+  mount(container: DomElementLike, root: ViewChild, options?: MountViewOptions): MountedViewHandle;
+  hydrate(container: DomElementLike, root: ViewChild, options?: HydrateViewOptions): MountedViewHandle;
+  hydrateIslands(
+    rootElement: DomElementLike,
+    registry: Record<string, ComponentType<any>>,
+    options?: HydrateIslandsOptions
+  ): MountedViewHandle[];
+  renderToString(root: ViewChild, options?: RenderViewOptions): SsrViewRenderResult;
+  renderToStream(root: ViewChild, options?: StreamViewOptions): ReadableStream<Uint8Array>;
+  renderPage(options: RenderPageOptions): string;
+  transaction<T>(fn: () => T): T;
+  schedule(task: () => void, options?: { key?: string; priority?: RenderPriority }): () => void;
+  getDiagnostics(): RenderDiagnosticsSummary;
+  getStats(): RendererStats;
+  dispose(): void;
+}
+
+function nowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+/**
+ * Creates a scoped, disposable Valdevra rendering engine instance that unifies
+ * host wiring, SSR/streaming, hydration, reactive batch transactions, priority
+ * scheduling, and headless diagnostics.
+ */
+export function createRenderer(options: CreateRendererOptions = {}): ValdevraRenderer {
+  const scheduler = options.scheduler ?? createRenderScheduler();
+  const ownsScheduler = !options.scheduler;
+  const diagnostics = options.diagnostics ?? createRenderDiagnosticsSession();
+  const activeHandles = new Set<MountedViewHandle>();
+
+  let disposed = false;
+  let totalMounts = 0;
+  let totalHydrations = 0;
+  let totalUnmounts = 0;
+  let totalTransactions = 0;
+
+  const assertAlive = (op: string) => {
+    if (disposed) {
+      throw new ValdevraViewError(
+        `Cannot call renderer.${op}() after renderer.dispose() has been called.`,
+        'RENDERER_DISPOSED'
+      );
+    }
+  };
+
+  const trackHandle = (inner: MountedViewHandle, componentName: string): MountedViewHandle => {
+    let unmounted = false;
+    const wrapped: MountedViewHandle = {
+      unmount() {
+        if (unmounted) return;
+        unmounted = true;
+        activeHandles.delete(wrapped);
+        totalUnmounts += 1;
+        const start = nowMs();
+        try {
+          inner.unmount();
+        } finally {
+          diagnostics.record({
+            kind: 'unmount',
+            component: componentName,
+            durationMs: Math.max(0, nowMs() - start),
+          });
+        }
+      },
+      getStats: () => inner.getStats(),
+    };
+    activeHandles.add(wrapped);
+    return wrapped;
+  };
+
+  const resolveRootName = (root: ViewChild): string => {
+    if (isValdevraElement(root)) {
+      if (typeof root.type === 'string') return root.type;
+      if (typeof root.type === 'function') return root.type.name || 'Component';
+    }
+    return 'Root';
+  };
+
+  const composeMismatch = (
+    override?: (info: HydrationMismatchInfo) => void
+  ): ((info: HydrationMismatchInfo) => void) => {
+    return (info) => {
+      diagnostics.record({
+        kind: 'mismatch',
+        component: info.path,
+        durationMs: 0,
+        detail: info.reason,
+      });
+      override?.(info);
+      options.onMismatch?.(info);
+    };
+  };
+
+  return {
+    mount(container, root, mountOpts = {}) {
+      assertAlive('mount');
+      const componentName = resolveRootName(root);
+      const start = nowMs();
+      try {
+        const handle = mountView(container, root, {
+          ...mountOpts,
+          host: mountOpts.host ?? options.host,
+          document: mountOpts.document ?? options.document,
+          idPrefix: mountOpts.idPrefix ?? options.idPrefix,
+        });
+        totalMounts += 1;
+        diagnostics.record({
+          kind: 'mount',
+          component: componentName,
+          durationMs: Math.max(0, nowMs() - start),
+        });
+        return trackHandle(handle, componentName);
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: componentName,
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    },
+
+    hydrate(container, root, hydrateOpts = {}) {
+      assertAlive('hydrate');
+      const componentName = resolveRootName(root);
+      const start = nowMs();
+      try {
+        const handle = hydrateView(container, root, {
+          ...hydrateOpts,
+          host: hydrateOpts.host ?? options.host,
+          document: hydrateOpts.document ?? options.document,
+          idPrefix: hydrateOpts.idPrefix ?? options.idPrefix,
+          onMismatch: composeMismatch(hydrateOpts.onMismatch),
+          onMismatchStrategy: hydrateOpts.onMismatchStrategy ?? options.onMismatchStrategy,
+        });
+        totalHydrations += 1;
+        diagnostics.record({
+          kind: 'hydrate',
+          component: componentName,
+          durationMs: Math.max(0, nowMs() - start),
+        });
+        return trackHandle(handle, componentName);
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: componentName,
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    },
+
+    hydrateIslands(rootElement, registry, islandOpts = {}) {
+      assertAlive('hydrateIslands');
+      const start = nowMs();
+      try {
+        const rawHandles = hydrateIslands(rootElement, registry, {
+          ...islandOpts,
+          host: islandOpts.host ?? options.host,
+          document: islandOpts.document ?? options.document,
+          idPrefix: islandOpts.idPrefix ?? options.idPrefix,
+          onMismatch: composeMismatch(islandOpts.onMismatch),
+          onMismatchStrategy: islandOpts.onMismatchStrategy ?? options.onMismatchStrategy,
+        });
+        const tracked = rawHandles.map((handle, idx) => {
+          totalHydrations += 1;
+          return trackHandle(handle, `Island#${idx}`);
+        });
+        diagnostics.record({
+          kind: 'hydrate',
+          component: 'Islands',
+          durationMs: Math.max(0, nowMs() - start),
+          detail: `${tracked.length} island(s)`,
+        });
+        return tracked;
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: 'Islands',
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    },
+
+    renderToString(root, renderOpts = {}) {
+      assertAlive('renderToString');
+      const result = renderViewToString(root, {
+        ...renderOpts,
+        idPrefix: renderOpts.idPrefix ?? options.idPrefix,
+      });
+      diagnostics.record({
+        kind: 'update',
+        component: `SSR:${resolveRootName(root)}`,
+        durationMs: result.durationMs,
+        detail: `${result.islands.length} island(s)`,
+      });
+      return result;
+    },
+
+    renderToStream(root, streamOpts = {}) {
+      assertAlive('renderToStream');
+      return renderViewToStream(root, {
+        ...streamOpts,
+        idPrefix: streamOpts.idPrefix ?? options.idPrefix,
+        onError: (err) => {
+          diagnostics.record({
+            kind: 'error',
+            component: `Stream:${resolveRootName(root)}`,
+            durationMs: 0,
+            detail: err.message,
+          });
+          streamOpts.onError?.(err);
+        },
+      });
+    },
+
+    renderPage(pageOpts) {
+      assertAlive('renderPage');
+      const start = nowMs();
+      const hintTags = pageOpts.resources
+        ? renderResourceHintTags(pageOpts.resources, { nonce: pageOpts.nonce })
+        : '';
+      const headTags = [hintTags, pageOpts.headTags ?? ''].filter(Boolean).join('\n    ');
+      const html = renderValdevraPage({
+        title: pageOpts.title,
+        description: pageOpts.description,
+        lang: pageOpts.lang,
+        body: pageOpts.body,
+        state: pageOpts.state,
+        styles: pageOpts.styles,
+        nonce: pageOpts.nonce,
+        headTags,
+        hydrationMarkers: pageOpts.hydrationMarkers,
+        maxDepth: pageOpts.maxDepth,
+        idPrefix: pageOpts.idPrefix ?? options.idPrefix,
+      });
+      diagnostics.record({
+        kind: 'update',
+        component: `Page:${pageOpts.title}`,
+        durationMs: Math.max(0, nowMs() - start),
+      });
+      return html;
+    },
+
+    transaction<T>(fn: () => T): T {
+      assertAlive('transaction');
+      totalTransactions += 1;
+      const start = nowMs();
+      try {
+        const result = batch(fn);
+        diagnostics.record({
+          kind: 'update',
+          component: 'transaction',
+          durationMs: Math.max(0, nowMs() - start),
+        });
+        return result;
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: 'transaction',
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
+    },
+
+    schedule(task, scheduleOpts) {
+      if (disposed) return () => {};
+      return scheduler.schedule(task, scheduleOpts);
+    },
+
+    getDiagnostics: () => diagnostics.getSummary(),
+
+    getStats(): RendererStats {
+      return {
+        activeMounts: activeHandles.size,
+        totalMounts,
+        totalHydrations,
+        totalUnmounts,
+        totalTransactions,
+        disposed,
+        scheduler: scheduler.getStats(),
+        diagnostics: diagnostics.getSummary(),
+      };
+    },
+
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const handle of Array.from(activeHandles)) {
+        handle.unmount();
+      }
+      activeHandles.clear();
+      if (ownsScheduler) {
+        scheduler.dispose();
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Static Native Render Tree Accessibility Audit
+// ---------------------------------------------------------------------------
+
+export type RenderA11yIssueCode =
+  | 'IMG_MISSING_ALT'
+  | 'BUTTON_MISSING_NAME'
+  | 'LINK_MISSING_NAME'
+  | 'INPUT_MISSING_LABEL'
+  | 'DUPLICATE_ID'
+  | 'INVALID_ARIA_HIDDEN_FOCUSABLE';
+
+export interface RenderA11yIssue {
+  code: RenderA11yIssueCode;
+  path: string;
+  tag: string;
+  message: string;
+}
+
+export interface RenderA11yOptions {
+  /** Maximum tree traversal depth (clamped to [1, 256]). Default: 64. */
+  maxDepth?: number;
+  /** Maximum nodes inspected (clamped to [1, 50_000]). Default: 10_000. */
+  maxNodes?: number;
+}
+
+export interface RenderA11yReport {
+  passed: boolean;
+  checkedNodes: number;
+  truncated: boolean;
+  issues: RenderA11yIssue[];
+}
+
+function readStaticProp(props: Record<string, unknown>, key: string): unknown {
+  const val = props[key];
+  if (typeof val === 'function') {
+    try {
+      return (val as () => unknown)();
+    } catch {
+      return undefined;
+    }
+  }
+  return val;
+}
+
+function hasNonEmptyStringProp(props: Record<string, unknown>, key: string): boolean {
+  const v = readStaticProp(props, key);
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function isAriaHidden(props: Record<string, unknown>): boolean {
+  const v = readStaticProp(props, 'aria-hidden');
+  return v === true || v === 'true';
+}
+
+function extractStaticAccessibleText(
+  node: ViewChild,
+  depth: number,
+  maxDepth: number,
+  ancestors: Set<object>
+): string {
+  if (depth > maxDepth || node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node).trim();
+  if (typeof node === 'function') {
+    try {
+      return extractStaticAccessibleText((node as () => ViewChild)(), depth + 1, maxDepth, ancestors);
+    } catch {
+      return '';
+    }
+  }
+  if (Array.isArray(node)) {
+    return node
+      .map((child) => extractStaticAccessibleText(child, depth + 1, maxDepth, ancestors))
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+  }
+  if (!isValdevraElement(node)) return '';
+  if (ancestors.has(node)) return '';
+  ancestors.add(node);
+  try {
+    const props = (node.props ?? {}) as Record<string, unknown>;
+    if (isAriaHidden(props)) return '';
+    if (hasNonEmptyStringProp(props, 'aria-label')) {
+      return String(readStaticProp(props, 'aria-label')).trim();
+    }
+    if (typeof node.type === 'string') {
+      const tag = node.type.toLowerCase();
+      if (tag === 'img' && hasNonEmptyStringProp(props, 'alt')) {
+        return String(readStaticProp(props, 'alt')).trim();
+      }
+      return extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, ancestors);
+    }
+    if (node.type === VWF_FRAGMENT || node.type === Fragment) {
+      return extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, ancestors);
+    }
+    if (typeof node.type === 'function') {
+      try {
+        const rendered = node.type(props);
+        return extractStaticAccessibleText(rendered, depth + 1, maxDepth, ancestors);
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  } finally {
+    ancestors.delete(node);
+  }
+}
+
+function isFocusableElement(tag: string, props: Record<string, unknown>): boolean {
+  const disabled = readStaticProp(props, 'disabled');
+  if (disabled === true || disabled === '' || disabled === 'disabled') return false;
+  const rawTabIndex = readStaticProp(props, 'tabindex') ?? readStaticProp(props, 'tabIndex');
+  if (rawTabIndex !== undefined && rawTabIndex !== null) {
+    const n = Number(rawTabIndex);
+    if (Number.isFinite(n)) return n >= 0;
+  }
+  if (tag === 'a') {
+    return typeof readStaticProp(props, 'href') === 'string' && String(readStaticProp(props, 'href')).length > 0;
+  }
+  if (tag === 'button' || tag === 'select' || tag === 'textarea') return true;
+  if (tag === 'input') {
+    const t = String(readStaticProp(props, 'type') ?? 'text').toLowerCase();
+    return t !== 'hidden';
+  }
+  return false;
+}
+
+/**
+ * Pure, cycle-safe, bounded static accessibility audit for native Valdevra view trees.
+ * Runs with zero DOM overhead on both server and client.
+ */
+export function auditRenderTreeA11y(
+  root: ViewChild,
+  options: RenderA11yOptions = {}
+): RenderA11yReport {
+  const maxDepth =
+    typeof options.maxDepth === 'number' && Number.isFinite(options.maxDepth)
+      ? Math.max(1, Math.min(256, Math.floor(options.maxDepth)))
+      : 64;
+  const maxNodes =
+    typeof options.maxNodes === 'number' && Number.isFinite(options.maxNodes)
+      ? Math.max(1, Math.min(50_000, Math.floor(options.maxNodes)))
+      : 10_000;
+
+  const issues: RenderA11yIssue[] = [];
+  const seenIds = new Map<string, string>();
+  const labelForIds = new Set<string>();
+  const pendingInputs: Array<{ id: string | null; path: string; tag: string }> = [];
+  const ancestors = new Set<object>();
+
+  let checkedNodes = 0;
+  let truncated = false;
+
+  const walk = (
+    node: ViewChild,
+    depth: number,
+    path: string,
+    inAriaHidden: boolean,
+    inLabel: boolean
+  ): void => {
+    if (checkedNodes >= maxNodes) {
+      truncated = true;
+      return;
+    }
+    if (depth > maxDepth) {
+      truncated = true;
+      return;
+    }
+    if (node === null || node === undefined || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') {
+      return;
+    }
+    if (typeof node === 'function') {
+      try {
+        walk((node as () => ViewChild)(), depth + 1, `${path}()`, inAriaHidden, inLabel);
+      } catch {
+        // Ignore dynamic evaluator failures during static audit
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        walk(node[i], depth + 1, `${path}[${i}]`, inAriaHidden, inLabel);
+        if (truncated) return;
+      }
+      return;
+    }
+    if (!isValdevraElement(node)) return;
+    if (ancestors.has(node)) return;
+
+    ancestors.add(node);
+    checkedNodes += 1;
+    try {
+      const props = (node.props ?? {}) as Record<string, unknown>;
+      if (node.type === VWF_FRAGMENT || node.type === Fragment) {
+        walk(props.children as ViewChild, depth + 1, `${path}.Fragment`, inAriaHidden, inLabel);
+        return;
+      }
+      if (typeof node.type === 'function') {
+        try {
+          const rendered = node.type(props);
+          walk(rendered, depth + 1, `${path}.${node.type.name || 'Component'}`, inAriaHidden, inLabel);
+        } catch {
+          // Ignore component throw during static inspection
+        }
+        return;
+      }
+      if (typeof node.type !== 'string') return;
+
+      const tag = node.type.toLowerCase();
+      const nodePath = `${path}.${tag}`;
+      const hiddenHere = inAriaHidden || isAriaHidden(props);
+      const role = String(readStaticProp(props, 'role') ?? '').toLowerCase();
+
+      // 1. Duplicate ID check
+      const rawId = readStaticProp(props, 'id');
+      const idStr = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : null;
+      if (idStr) {
+        const prev = seenIds.get(idStr);
+        if (prev) {
+          issues.push({
+            code: 'DUPLICATE_ID',
+            path: nodePath,
+            tag,
+            message: `Duplicate id "${idStr}" also used at ${prev}.`,
+          });
+        } else {
+          seenIds.set(idStr, nodePath);
+        }
+      }
+
+      // Track <label for/htmlFor> references
+      if (tag === 'label') {
+        const forVal = readStaticProp(props, 'htmlFor') ?? readStaticProp(props, 'for');
+        if (typeof forVal === 'string' && forVal.trim().length > 0) {
+          labelForIds.add(forVal.trim());
+        }
+      }
+
+      // 2. Focusable inside aria-hidden
+      if (hiddenHere && isFocusableElement(tag, props)) {
+        issues.push({
+          code: 'INVALID_ARIA_HIDDEN_FOCUSABLE',
+          path: nodePath,
+          tag,
+          message: `Focusable <${tag}> is inside or marked with aria-hidden="true".`,
+        });
+      }
+
+      // 3. <img> missing alt
+      if (tag === 'img' && !hiddenHere && role !== 'presentation' && role !== 'none') {
+        const altVal = readStaticProp(props, 'alt');
+        if (altVal === undefined || altVal === null) {
+          issues.push({
+            code: 'IMG_MISSING_ALT',
+            path: nodePath,
+            tag,
+            message: '<img> element is missing an alt attribute (use alt="" for decorative images).',
+          });
+        }
+      }
+
+      // 4. <button> missing accessible name
+      if (tag === 'button' && !hiddenHere) {
+        const hasName =
+          hasNonEmptyStringProp(props, 'aria-label') ||
+          hasNonEmptyStringProp(props, 'aria-labelledby') ||
+          hasNonEmptyStringProp(props, 'title') ||
+          extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
+        if (!hasName) {
+          issues.push({
+            code: 'BUTTON_MISSING_NAME',
+            path: nodePath,
+            tag,
+            message: '<button> has no accessible name (text content, aria-label, aria-labelledby, or title).',
+          });
+        }
+      }
+
+      // 5. <a href> missing accessible name
+      if (tag === 'a' && !hiddenHere) {
+        const href = readStaticProp(props, 'href');
+        if (typeof href === 'string' && href.trim().length > 0) {
+          const hasName =
+            hasNonEmptyStringProp(props, 'aria-label') ||
+            hasNonEmptyStringProp(props, 'aria-labelledby') ||
+            hasNonEmptyStringProp(props, 'title') ||
+            extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
+          if (!hasName) {
+            issues.push({
+              code: 'LINK_MISSING_NAME',
+              path: nodePath,
+              tag,
+              message: '<a href="..."> has no accessible name.',
+            });
+          }
+        }
+      }
+
+      // 6. Form controls missing label
+      if (!hiddenHere && (tag === 'input' || tag === 'select' || tag === 'textarea')) {
+        const inputType = tag === 'input' ? String(readStaticProp(props, 'type') ?? 'text').toLowerCase() : '';
+        const exempt =
+          tag === 'input' &&
+          (inputType === 'hidden' ||
+            inputType === 'submit' ||
+            inputType === 'reset' ||
+            inputType === 'button' ||
+            inputType === 'image');
+        if (!exempt && !inLabel) {
+          const hasDirectLabel =
+            hasNonEmptyStringProp(props, 'aria-label') ||
+            hasNonEmptyStringProp(props, 'aria-labelledby') ||
+            hasNonEmptyStringProp(props, 'title');
+          if (!hasDirectLabel) {
+            pendingInputs.push({ id: idStr, path: nodePath, tag });
+          }
+        }
+      }
+
+      walk(
+        props.children as ViewChild,
+        depth + 1,
+        nodePath,
+        hiddenHere,
+        inLabel || tag === 'label'
+      );
+    } finally {
+      ancestors.delete(node);
+    }
+  };
+
+  walk(root, 0, 'root', false, false);
+
+  for (const input of pendingInputs) {
+    if (!input.id || !labelForIds.has(input.id)) {
+      issues.push({
+        code: 'INPUT_MISSING_LABEL',
+        path: input.path,
+        tag: input.tag,
+        message: `<${input.tag}> is missing an associated label, aria-label, aria-labelledby, or title.`,
+      });
+    }
+  }
+
+  return {
+    passed: issues.length === 0,
+    checkedNodes,
+    truncated,
+    issues,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Resource & Asset Hint Coordination (SSR Head Links)
+// ---------------------------------------------------------------------------
+
+export type RenderResourceRel =
+  | 'preload'
+  | 'modulepreload'
+  | 'stylesheet'
+  | 'preconnect'
+  | 'dns-prefetch'
+  | 'prefetch';
+
+export interface RenderResourceHint {
+  rel: RenderResourceRel;
+  href: string;
+  as?: string;
+  type?: string;
+  crossorigin?: '' | 'anonymous' | 'use-credentials';
+  media?: string;
+  fetchpriority?: 'high' | 'low' | 'auto';
+  integrity?: string;
+  nonce?: string;
+}
+
+const ALLOWED_RESOURCE_RELS = new Set<RenderResourceRel>([
+  'preload',
+  'modulepreload',
+  'stylesheet',
+  'preconnect',
+  'dns-prefetch',
+  'prefetch',
+]);
+
+const ALLOWED_FETCH_PRIORITIES = new Set(['high', 'low', 'auto']);
+const ALLOWED_CROSSORIGIN = new Set(['', 'anonymous', 'use-credentials']);
+
+function escapeHintAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isSafeHintHref(href: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (!href || /[\u0000-\u001f\u007f]/.test(href)) return false;
+  // eslint-disable-next-line no-control-regex
+  const cleaned = href.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (cleaned.startsWith('javascript:') || cleaned.startsWith('vbscript:')) return false;
+  if (cleaned.startsWith('data:') && !cleaned.startsWith('data:image/')) return false;
+  return true;
+}
+
+/**
+ * Filters unsafe or invalid resource hints and removes duplicates deterministically.
+ */
+export function dedupeRenderResources(resources: RenderResourceHint[]): RenderResourceHint[] {
+  const seen = new Set<string>();
+  const out: RenderResourceHint[] = [];
+  for (const res of resources) {
+    if (!res || !ALLOWED_RESOURCE_RELS.has(res.rel)) continue;
+    const href = typeof res.href === 'string' ? res.href.trim() : '';
+    if (!isSafeHintHref(href)) continue;
+    const key = [res.rel, href, res.as ?? '', res.media ?? '', res.crossorigin ?? ''].join('\0');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...res, href });
+  }
+  return out;
+}
+
+/**
+ * Serializes validated, deduplicated resource hints into safe HTML `<link>` tags
+ * suitable for `renderValdevraPage({ headTags: ... })`.
+ */
+export function renderResourceHintTags(
+  resources: RenderResourceHint[],
+  options: { nonce?: string } = {}
+): string {
+  const deduped = dedupeRenderResources(resources);
+  const tags: string[] = [];
+  for (const res of deduped) {
+    const attrs: string[] = [`rel="${res.rel}"`, `href="${escapeHintAttr(res.href)}"`];
+    if (res.as && /^[a-z]+$/i.test(res.as)) {
+      attrs.push(`as="${escapeHintAttr(res.as)}"`);
+    }
+    if (res.type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(res.type)) {
+      attrs.push(`type="${escapeHintAttr(res.type)}"`);
+    }
+    if (res.crossorigin !== undefined && ALLOWED_CROSSORIGIN.has(res.crossorigin)) {
+      attrs.push(res.crossorigin === '' ? 'crossorigin' : `crossorigin="${res.crossorigin}"`);
+    }
+    if (res.media) {
+      attrs.push(`media="${escapeHintAttr(res.media)}"`);
+    }
+    if (res.fetchpriority && ALLOWED_FETCH_PRIORITIES.has(res.fetchpriority)) {
+      attrs.push(`fetchpriority="${res.fetchpriority}"`);
+    }
+    if (res.integrity) {
+      attrs.push(`integrity="${escapeHintAttr(res.integrity)}"`);
+    }
+    const nonceVal = res.nonce ?? options.nonce;
+    if (nonceVal && (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')) {
+      attrs.push(`nonce="${escapeHintAttr(nonceVal)}"`);
+    }
+    tags.push(`<link ${attrs.join(' ')} />`);
+  }
+  return tags.join('\n    ');
 }

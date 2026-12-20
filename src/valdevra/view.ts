@@ -662,11 +662,73 @@ function camelToKebabCss(key: string): string {
   return key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
 }
 
-function styleObjectToString(style: Record<string, string | number>): string {
-  return Object.entries(style)
-    .filter(([k, val]) => !UNSAFE_PROP_KEYS.has(k) && val !== null && val !== undefined && val !== '')
-    .map(([k, val]) => `${camelToKebabCss(k)}:${String(val)}`)
-    .join(';');
+const CSS_PROP_NAME_RE = /^(?:--[\w-]+|[a-zA-Z][\w-]*)$/;
+const CSS_URL_FN_RE = /url\(\s*(?:'([^']*)'|"([^"]*)"|([^)]*))\s*\)/gi;
+const UNSAFE_CSS_RE = /[\u0000-\u001f\u007f{}]|<\/?style|expression\s*\(|(?:^|[\s;])(?:behavior|-moz-binding)\s*:|javascript:|vbscript:/i;
+
+function isSafeCssProp(name: string): boolean {
+  if (!name || UNSAFE_PROP_KEYS.has(name)) return false;
+  const lo = name.toLowerCase();
+  return lo !== 'behavior' && lo !== '-moz-binding' && CSS_PROP_NAME_RE.test(name);
+}
+
+function isSafeStyleVal(val: string): boolean {
+  if (UNSAFE_CSS_RE.test(val)) return false;
+  CSS_URL_FN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CSS_URL_FN_RE.exec(val)) !== null) {
+    if (!isSafeAttrUrl('src', (m[1] ?? m[2] ?? m[3] ?? '').trim())) return false;
+  }
+  return true;
+}
+
+function splitCssDecls(raw: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let q = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (q) {
+      if (ch === '\\') i++;
+      else if (ch === q) q = '';
+    } else if (ch === '"' || ch === "'") q = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (ch === ';' && !depth) {
+      out.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < raw.length) out.push(raw.slice(start));
+  return out;
+}
+
+function formatSafeStyle(style: unknown): string {
+  const out: string[] = [];
+  if (style && typeof style === 'object') {
+    for (const [k, v] of Object.entries(style as Record<string, unknown>)) {
+      if (v != null && v !== '') {
+        const s = String(v);
+        if (isSafeCssProp(k) && splitCssDecls(s).length === 1 && isSafeStyleVal(s)) {
+          out.push(`${k[0] === '-' ? k : camelToKebabCss(k)}:${s}`);
+        }
+      }
+    }
+    return out.join(';');
+  }
+  const raw = String(style ?? '');
+  // eslint-disable-next-line no-control-regex
+  if (!raw || /[\u0000-\u001f\u007f]|<\/?style/i.test(raw)) return '';
+  for (const decl of splitCssDecls(raw)) {
+    const i = decl.indexOf(':');
+    if (i > 0) {
+      const p = decl.slice(0, i).trim();
+      const v = decl.slice(i + 1).trim();
+      if (p && v && isSafeCssProp(p) && isSafeStyleVal(v)) out.push(`${p}:${v}`);
+    }
+  }
+  return out.join(';');
 }
 
 export interface SerializedIslandMeta {
@@ -763,8 +825,8 @@ function renderIntrinsicAttrsToString(props: Record<string, unknown>): {
     if (resolved === false || resolved === null || resolved === undefined) continue;
     if (resolved === true) {
       attrs.push(attrName);
-    } else if (attrName === 'style' && typeof resolved === 'object') {
-      const css = styleObjectToString(resolved as Record<string, string | number>);
+    } else if (attrName === 'style') {
+      const css = formatSafeStyle(resolved);
       if (css) attrs.push(`style="${escapeHtmlAttr(css)}"`);
     } else {
       const strVal = String(resolved);
@@ -1171,9 +1233,13 @@ export function renderValdevraPage(options: {
   nonce?: string;
   headTags?: string;
   hydrationMarkers?: boolean;
+  maxDepth?: number;
+  idPrefix?: string;
 }): string {
   const rendered = renderViewToString(options.body, {
     hydrationMarkers: options.hydrationMarkers,
+    maxDepth: options.maxDepth,
+    idPrefix: options.idPrefix,
   });
   const safeTitle = escapeHtmlText(options.title);
   const safeDesc = escapeHtmlAttr(options.description ?? 'Rendered natively by Valdevra.js View Engine');
@@ -1365,12 +1431,14 @@ export interface HydrationMismatchInfo {
 
 export interface MountViewOptions {
   document?: DomDocumentAdapter;
+  host?: RenderHostAdapter;
   clearContainer?: boolean;
   idPrefix?: string;
 }
 
 export interface HydrateViewOptions {
   document?: DomDocumentAdapter;
+  host?: RenderHostAdapter;
   idPrefix?: string;
   onMismatch?: (info: HydrationMismatchInfo) => void;
   onMismatchStrategy?: 'recover' | 'throw';
@@ -1378,6 +1446,8 @@ export interface HydrateViewOptions {
 
 export interface HydrateIslandsOptions {
   document?: DomDocumentAdapter;
+  host?: RenderHostAdapter;
+  idPrefix?: string;
   mode?: 'auto' | 'hydrate' | 'remount';
   onMismatch?: (info: HydrationMismatchInfo) => void;
   onMismatchStrategy?: 'recover' | 'throw';
@@ -1437,7 +1507,7 @@ function computeLisIndexSet(positions: number[]): Set<number> {
 }
 
 function createCoreDomEngine(
-  doc: DomDocumentAdapter,
+  host: RenderHostAdapter,
   options: {
     idPrefix?: string;
     onMismatch?: (info: HydrationMismatchInfo) => void;
@@ -1456,7 +1526,6 @@ function createCoreDomEngine(
     hydrationMismatches: 0,
   };
 
-  const host = createRenderHost(doc);
   const namespaceStack: ElementNamespace[] = [];
 
   function currentNamespace(): ElementNamespace {
@@ -1637,9 +1706,11 @@ function createCoreDomEngine(
             host.setAttribute(el, attrName, '');
           }
           if (isBoolProp) (el as unknown as Record<string, boolean>)[attrName] = true;
-        } else if (attrName === 'style' && typeof val === 'object') {
-          const css = styleObjectToString(val as Record<string, string | number>);
-          if (!hydratingExisting || el.getAttribute?.('style') !== css) {
+        } else if (attrName === 'style') {
+          const css = formatSafeStyle(val);
+          if (!css) {
+            host.removeAttribute(el, 'style');
+          } else if (!hydratingExisting || el.getAttribute?.('style') !== css) {
             host.setAttribute(el, 'style', css);
           }
         } else {
@@ -1884,6 +1955,97 @@ function createCoreDomEngine(
     return outNodes;
   }
 
+  function mountSuspenseRegion(
+    parent: DomElementLike,
+    spProps: SuspenseProps,
+    disposers: Array<() => void>,
+    errSink: ErrorSink | null,
+    hydrationSlice?: {
+      anchor: DomTextLike;
+      ssrNodes: Array<DomElementLike | DomTextLike>;
+      path: string;
+    }
+  ): Array<DomElementLike | DomTextLike> {
+    const anchor = hydrationSlice ? hydrationSlice.anchor : makeMarker('vwf-suspense');
+    if (!hydrationSlice) {
+      insertNode(parent, anchor, null);
+    }
+    const retrySignal = signal(0);
+    let currentNodes: Array<DomElementLike | DomTextLike> = [];
+    let innerDisposers: Array<() => void> = [];
+    let isFirstRun = true;
+    let disposed = false;
+    const capturedContexts = contextStack.slice();
+
+    const stop = effect(() => withRestoredContexts(capturedContexts, () => {
+      retrySignal.get();
+      const firstHydrate = isFirstRun && hydrationSlice !== undefined;
+      if (!isFirstRun) stats.reactiveUpdates += 1;
+      isFirstRun = false;
+
+      const targetParent = anchor.parentNode ?? parent;
+      if (!firstHydrate) {
+        runDisposers(innerDisposers);
+        innerDisposers = [];
+        removeDomNodes(currentNodes, targetParent);
+        currentNodes = [];
+      }
+
+      try {
+        currentNodes = firstHydrate
+          ? hydrateIntoParentBeforeAnchor(
+              targetParent,
+              hydrationSlice!.ssrNodes,
+              anchor,
+              spProps.children ?? null,
+              innerDisposers,
+              errSink,
+              hydrationSlice!.path
+            )
+          : renderIntoArray(targetParent, anchor, spProps.children ?? null, innerDisposers, errSink);
+      } catch (err) {
+        if (isThenable(err)) {
+          runDisposers(innerDisposers);
+          innerDisposers = [];
+          removeDomNodes(currentNodes, targetParent);
+          currentNodes = firstHydrate && hydrationSlice!.ssrNodes.length > 0
+            ? hydrateIntoParentBeforeAnchor(
+                targetParent,
+                hydrationSlice!.ssrNodes,
+                anchor,
+                spProps.fallback,
+                innerDisposers,
+                errSink,
+                `${hydrationSlice!.path}:fallback`
+              )
+            : renderIntoArray(targetParent, anchor, spProps.fallback, innerDisposers, errSink);
+          void err.then(
+            () => {
+              if (!disposed) retrySignal.set((n) => n + 1);
+            },
+            () => {
+              if (!disposed) retrySignal.set((n) => n + 1);
+            }
+          );
+          return;
+        }
+        if (errSink && errSink(err)) {
+          return;
+        }
+        throw err;
+      }
+    }));
+
+    registerDisposer(disposers, () => {
+      disposed = true;
+      stop();
+      runDisposers(innerDisposers);
+      removeDomNodes(currentNodes, anchor.parentNode ?? parent);
+      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+    });
+    return [anchor, ...currentNodes];
+  }
+
   function mountErrorBoundary(
     parent: DomElementLike,
     ebProps: ErrorBoundaryProps,
@@ -2029,7 +2191,7 @@ function createCoreDomEngine(
     }
 
     if (typeof child === 'string' || typeof child === 'number') {
-      const txt = doc.createTextNode(String(child));
+      const txt = host.createTextNode(String(child));
       stats.nodesCreated += 1;
       parent.appendChild(txt);
       return [txt];
@@ -2075,10 +2237,12 @@ function createCoreDomEngine(
               nextVal === undefined ||
               typeof nextVal === 'boolean')
           ) {
-            textNodeSlot.data =
+            host.setText(
+              textNodeSlot,
               nextVal === null || nextVal === undefined || typeof nextVal === 'boolean'
                 ? ''
-                : String(nextVal);
+                : String(nextVal)
+            );
             prevMemoEl = null;
             return;
           }
@@ -2091,7 +2255,7 @@ function createCoreDomEngine(
 
           const targetParent = anchor.parentNode ?? parent;
           if (typeof nextVal === 'string' || typeof nextVal === 'number') {
-            const txt = doc.createTextNode(String(nextVal));
+            const txt = host.createTextNode(String(nextVal));
             stats.nodesCreated += 1;
             insertNode(targetParent, txt, anchor);
             textNodeSlot = txt;
@@ -2131,7 +2295,7 @@ function createCoreDomEngine(
     }
 
     if (!isValdevraElement(child)) {
-      const txt = doc.createTextNode(String(child));
+      const txt = host.createTextNode(String(child));
       stats.nodesCreated += 1;
       parent.appendChild(txt);
       return [txt];
@@ -2174,60 +2338,7 @@ function createCoreDomEngine(
     }
 
     if (child.type === Suspense) {
-      const spProps = child.props as unknown as SuspenseProps;
-      const anchor = makeMarker('vwf-suspense');
-      parent.appendChild(anchor);
-      const retrySignal = signal(0);
-      let currentNodes: Array<DomElementLike | DomTextLike> = [];
-      let innerDisposers: Array<() => void> = [];
-      let isFirstRun = true;
-      let disposed = false;
-      const capturedContexts = contextStack.slice();
-
-      const stop = effect(() => withRestoredContexts(capturedContexts, () => {
-        retrySignal.get();
-        if (!isFirstRun) stats.reactiveUpdates += 1;
-        isFirstRun = false;
-
-        runDisposers(innerDisposers);
-        innerDisposers = [];
-        removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-        currentNodes = [];
-
-        const targetParent = anchor.parentNode ?? parent;
-        try {
-          currentNodes = renderIntoArray(targetParent, anchor, spProps.children ?? null, innerDisposers, errSink);
-        } catch (err) {
-          if (isThenable(err)) {
-            runDisposers(innerDisposers);
-            innerDisposers = [];
-            removeDomNodes(currentNodes, targetParent);
-            currentNodes = renderIntoArray(targetParent, anchor, spProps.fallback, innerDisposers, errSink);
-            void err.then(
-              () => {
-                if (!disposed) retrySignal.set((n) => n + 1);
-              },
-              () => {
-                if (!disposed) retrySignal.set((n) => n + 1);
-              }
-            );
-            return;
-          }
-          if (errSink && errSink(err)) {
-            return;
-          }
-          throw err;
-        }
-      }));
-
-      registerDisposer(disposers, () => {
-        disposed = true;
-        stop();
-        runDisposers(innerDisposers);
-        removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-        if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
-      });
-      return [anchor, ...currentNodes];
+      return mountSuspenseRegion(parent, child.props as unknown as SuspenseProps, disposers, errSink);
     }
 
     // Component execution with isolated context, slots, error capture & lifecycle hooks
@@ -2340,7 +2451,7 @@ function createCoreDomEngine(
               expected: expectedText,
               actual: txt.data,
             });
-            txt.data = expectedText;
+            host.setText(txt, expectedText);
           }
           stats.nodesAdopted += 1;
           cursor += 1;
@@ -2353,7 +2464,7 @@ function createCoreDomEngine(
           expected: `text(${expectedText})`,
           actual: cur ? (cur.nodeType === 1 ? (cur as DomElementLike).tagName.toLowerCase() : `#node(${cur.nodeType})`) : 'eof',
         });
-        const txt = doc.createTextNode(expectedText);
+        const txt = host.createTextNode(expectedText);
         stats.nodesCreated += 1;
         insertNode(parent, txt, nextBeforeRef());
         resultNodes.push(txt);
@@ -2417,7 +2528,7 @@ function createCoreDomEngine(
                       expected: str,
                       actual: txt.data,
                     });
-                    txt.data = str;
+                    host.setText(txt, str);
                   }
                   stats.nodesAdopted += 1;
                   textNodeSlot = txt;
@@ -2449,7 +2560,7 @@ function createCoreDomEngine(
                       expected: str,
                       actual: txt.data,
                     });
-                    txt.data = str;
+                    host.setText(txt, str);
                   }
                   stats.nodesAdopted += 1;
                   cursor += 1;
@@ -2464,7 +2575,7 @@ function createCoreDomEngine(
                     actual: maybeText ? `#node(${maybeText.nodeType})` : 'eof',
                   });
                   insertNode(parent, anchor, nextBeforeRef());
-                  const txt = doc.createTextNode(str);
+                  const txt = host.createTextNode(str);
                   stats.nodesCreated += 1;
                   insertNode(parent, txt, anchor);
                   textNodeSlot = txt;
@@ -2514,10 +2625,12 @@ function createCoreDomEngine(
                 nextVal === undefined ||
                 typeof nextVal === 'boolean')
             ) {
-              textNodeSlot.data =
+              host.setText(
+                textNodeSlot,
                 nextVal === null || nextVal === undefined || typeof nextVal === 'boolean'
                   ? ''
-                  : String(nextVal);
+                  : String(nextVal)
+              );
               prevMemoEl = null;
               return;
             }
@@ -2530,7 +2643,7 @@ function createCoreDomEngine(
             textNodeSlot = null;
 
             if (typeof nextVal === 'string' || typeof nextVal === 'number') {
-              const txt = doc.createTextNode(String(nextVal));
+              const txt = host.createTextNode(String(nextVal));
               stats.nodesCreated += 1;
               insertNode(targetParent, txt, anchor);
               textNodeSlot = txt;
@@ -2704,9 +2817,42 @@ function createCoreDomEngine(
       }
 
       if (vNode.type === Suspense) {
-        // Hydrate children synchronously if resolved, or suspend
         const spProps = vNode.props as unknown as SuspenseProps;
-        walk(spProps.children ?? null, `${vPath}>Suspense`);
+        const cur = ssrNodes[cursor];
+        let spSlice: Array<DomElementLike | DomTextLike>;
+        if (
+          cur &&
+          cur.nodeType === 1 &&
+          typeof (cur as DomElementLike).getAttribute === 'function' &&
+          ((cur as DomElementLike).getAttribute?.('id') ?? '').startsWith('vwf-b-')
+        ) {
+          spSlice = Array.from((cur as DomElementLike).childNodes ?? []) as Array<DomElementLike | DomTextLike>;
+          const spAnchor = makeMarker('vwf-suspense');
+          insertNode(parent, spAnchor, nextBeforeRef());
+          // Move placeholder children out before the anchor so resolved content swaps cleanly
+          for (const ch of spSlice) {
+            insertNode(parent, ch, spAnchor);
+          }
+          removeDomNodes([cur], parent);
+          cursor += 1;
+          const mounted = mountSuspenseRegion(parent, spProps, disposers, errSink, {
+            anchor: spAnchor,
+            ssrNodes: spSlice,
+            path: `${vPath}>Suspense`,
+          });
+          resultNodes.push(...mounted);
+          return;
+        }
+        spSlice = ssrNodes.slice(cursor);
+        cursor = ssrNodes.length;
+        const spAnchor = makeMarker('vwf-suspense');
+        insertNode(parent, spAnchor, nextBeforeRef());
+        const mounted = mountSuspenseRegion(parent, spProps, disposers, errSink, {
+          anchor: spAnchor,
+          ssrNodes: spSlice,
+          path: `${vPath}>Suspense`,
+        });
+        resultNodes.push(...mounted);
         return;
       }
 
@@ -2810,10 +2956,6 @@ function createCoreDomEngine(
     } finally {
       contextStack.pop();
     }
-    for (const mFn of frame.mountCallbacks) {
-      const cleanup = mFn();
-      if (typeof cleanup === 'function') frame.cleanupCallbacks.push(cleanup);
-    }
     registerDisposer(disposers, () => {
       runDisposers(compDisposers);
       for (const cFn of frame.cleanupCallbacks) {
@@ -2824,6 +2966,10 @@ function createCoreDomEngine(
         }
       }
     });
+    for (const mFn of frame.mountCallbacks) {
+      const cleanup = mFn();
+      if (typeof cleanup === 'function') frame.cleanupCallbacks.push(cleanup);
+    }
     return result;
   }
 
@@ -2840,9 +2986,9 @@ function createMountedHandle(
   options: HydrateViewOptions & { clearContainer?: boolean },
   run: (engine: ReturnType<typeof createCoreDomEngine>, disposers: Array<() => void>) => void
 ): MountedViewHandle {
-  const doc = options.document ?? getDefaultDomAdapter();
+  const host = options.host ?? createRenderHost(options.document ?? getDefaultDomAdapter());
   const rootDisposers: Array<() => void> = [];
-  const engine = createCoreDomEngine(doc, {
+  const engine = createCoreDomEngine(host, {
     idPrefix: options.idPrefix,
     onMismatch: options.onMismatch,
     onMismatchStrategy: options.onMismatchStrategy,
@@ -2850,11 +2996,17 @@ function createMountedHandle(
   idScopeStack.push({ prefix: options.idPrefix ?? '', counter: 0 });
   try {
     run(engine, rootDisposers);
+  } catch (err) {
+    engine.runDisposers(rootDisposers);
+    throw err;
   } finally {
     idScopeStack.pop();
   }
+  let unmounted = false;
   return {
     unmount() {
+      if (unmounted) return;
+      unmounted = true;
       engine.runDisposers(rootDisposers);
       container.textContent = '';
     },
@@ -2929,7 +3081,10 @@ export function hydrateIslands(
     const rawProps = el.getAttribute?.('data-vwf-props');
     if (rawProps) {
       try {
-        parsedProps = mergeSafeProps(null, JSON.parse(rawProps) as Record<string, unknown>);
+        const parsed: unknown = JSON.parse(rawProps);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedProps = mergeSafeProps(null, parsed as Record<string, unknown>);
+        }
       } catch {
         parsedProps = {};
       }
@@ -2939,10 +3094,17 @@ export function hydrateIslands(
       shouldHydrate
         ? hydrateView(el, h(comp, parsedProps), {
             document: options.document,
+            host: options.host,
+            idPrefix: options.idPrefix,
             onMismatch: options.onMismatch,
             onMismatchStrategy: options.onMismatchStrategy,
           })
-        : mountView(el, h(comp, parsedProps), { document: options.document, clearContainer: true });
+        : mountView(el, h(comp, parsedProps), {
+            document: options.document,
+            host: options.host,
+            idPrefix: options.idPrefix,
+            clearContainer: true,
+          });
 
     const strategy = (el.getAttribute?.('data-vwf-hydrate') ?? 'load').toLowerCase() as IslandHydrationStrategy;
     if (strategy !== 'idle' && strategy !== 'visible' && strategy !== 'interaction' && strategy !== 'media') {

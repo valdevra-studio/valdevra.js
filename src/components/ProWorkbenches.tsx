@@ -1,4 +1,5 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { SelectSheet } from './SelectSheet';
 import {
   auditAccessibilityHtml,
   auditSecurityConfig,
@@ -508,19 +509,22 @@ export function RepositoryWorkbench() {
           />
         </div>
         <div className="sm:col-span-3">
-          <label htmlFor="repo-region" className="text-xs font-medium text-slate-700 dark:text-slate-300">
+          <label htmlFor="repo-region" className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
             Region
           </label>
-          <select
+          <SelectSheet
             id="repo-region"
+            title="Region"
             value={regionInput}
-            onChange={(e) => setRegionInput(e.target.value as 'us-east' | 'eu-west' | 'ap-south')}
-            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-          >
-            <option value="eu-west">eu-west</option>
-            <option value="us-east">us-east</option>
-            <option value="ap-south">ap-south</option>
-          </select>
+            mono
+            size="compact"
+            options={[
+              { value: 'eu-west', label: 'eu-west', description: 'Europe (Dublin)' },
+              { value: 'us-east', label: 'us-east', description: 'US East (Virginia)' },
+              { value: 'ap-south', label: 'ap-south', description: 'Asia Pacific (Mumbai)' },
+            ]}
+            onChange={(next) => setRegionInput(next as 'us-east' | 'eu-west' | 'ap-south')}
+          />
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="repo-replicas" className="text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -562,17 +566,22 @@ export function RepositoryWorkbench() {
           <label htmlFor="repo-filter-region" className="text-xs font-medium text-slate-700 dark:text-slate-300">
             Filter Region:
           </label>
-          <select
-            id="repo-filter-region"
-            value={filterRegion}
-            onChange={(e) => setFilterRegion(e.target.value as 'all' | 'us-east' | 'eu-west' | 'ap-south')}
-            className="rounded border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-          >
-            <option value="all">all</option>
-            <option value="eu-west">eu-west</option>
-            <option value="us-east">us-east</option>
-            <option value="ap-south">ap-south</option>
-          </select>
+          <div className="w-36">
+            <SelectSheet
+              id="repo-filter-region"
+              title="Filter by Region"
+              value={filterRegion}
+              mono
+              size="compact"
+              options={[
+                { value: 'all', label: 'all', description: 'Show all regions' },
+                { value: 'eu-west', label: 'eu-west' },
+                { value: 'us-east', label: 'us-east' },
+                { value: 'ap-south', label: 'ap-south' },
+              ]}
+              onChange={(next) => setFilterRegion(next as 'all' | 'us-east' | 'eu-west' | 'ap-south')}
+            />
+          </div>
 
           <label htmlFor="repo-min-replicas" className="text-xs font-medium text-slate-700 dark:text-slate-300">
             Min Replicas &ge;
@@ -880,20 +889,24 @@ export function AuthRbacWorkbench() {
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="rbac-role" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+        <div className="w-full sm:w-56">
+          <label htmlFor="rbac-role" className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
             Subject Role
           </label>
-          <select
+          <SelectSheet
             id="rbac-role"
+            title="Subject Role"
+            subtitle="Role claim embedded in the signed JWT."
             value={role}
-            onChange={(e) => setRole(e.target.value as 'admin' | 'developer' | 'viewer')}
-            className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
-          >
-            <option value="admin">admin (read + deploy)</option>
-            <option value="developer">developer (read only)</option>
-            <option value="viewer">viewer (denied)</option>
-          </select>
+            mono
+            size="compact"
+            options={[
+              { value: 'admin', label: 'admin', description: 'Read + deploy permissions' },
+              { value: 'developer', label: 'developer', description: 'Read-only access' },
+              { value: 'viewer', label: 'viewer', description: 'Denied by policy guard' },
+            ]}
+            onChange={(next) => setRole(next as 'admin' | 'developer' | 'viewer')}
+          />
         </div>
 
         <button
@@ -1555,17 +1568,22 @@ export function MultiTenancyCloudWorkbench() {
               </button>
             ))}
             {(deployPlatform === 'fly-io' || deployPlatform === 'docker-node') && (
-              <select
-                aria-label="Container health probe path"
-                value={deployHealthPath}
-                onChange={(e) =>
-                  handlePlatformChange(deployPlatform, e.target.value as '/api/health' | '/readyz')
-                }
-                className="rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-              >
-                <option value="/api/health">/api/health</option>
-                <option value="/readyz">/readyz</option>
-              </select>
+              <div className="w-36">
+                <SelectSheet
+                  ariaLabel="Container health probe path"
+                  title="Health Probe Path"
+                  value={deployHealthPath}
+                  mono
+                  size="compact"
+                  options={[
+                    { value: '/api/health', label: '/api/health', description: 'JSON liveness probe' },
+                    { value: '/readyz', label: '/readyz', description: '503 drain readiness' },
+                  ]}
+                  onChange={(next) =>
+                    handlePlatformChange(deployPlatform, next as '/api/health' | '/readyz')
+                  }
+                />
+              </div>
             )}
           </div>
         </div>
@@ -3528,20 +3546,25 @@ export function FormsCompilerWorkbench() {
                 <div>
                   <label
                     htmlFor={targetField.id}
-                    className="text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    className="mb-1 block text-xs font-semibold text-slate-800 dark:text-slate-200"
                   >
                     Runtime Target
                   </label>
-                  <select
-                    {...targetField.getA11yProps()}
+                  <SelectSheet
+                    id={targetField.id}
+                    ariaInvalid={targetField.getA11yProps()['aria-invalid']}
+                    ariaDescribedBy={targetField.getA11yProps()['aria-describedby']}
+                    title="Runtime Target"
                     value={formSnap.values.target}
-                    onChange={(e) => targetField.onChange(e)}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  >
-                    <option value="edge">edge</option>
-                    <option value="node">node</option>
-                    <option value="static">static (max 2 replicas)</option>
-                  </select>
+                    mono
+                    size="compact"
+                    options={[
+                      { value: 'edge', label: 'edge', description: 'Global edge worker pool' },
+                      { value: 'node', label: 'node', description: 'Standard Node.js runtime' },
+                      { value: 'static', label: 'static', description: 'Static output (max 2 replicas)' },
+                    ]}
+                    onChange={(next) => form.setValue('target', next as 'edge' | 'node' | 'static')}
+                  />
                 </div>
 
                 <div>
@@ -3638,16 +3661,21 @@ export function FormsCompilerWorkbench() {
                           onChange={(e) => form.setValue(emailPath, e.target.value)}
                           className="min-h-[40px] min-w-0 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-base text-slate-900 sm:min-h-0 sm:min-w-[180px] sm:w-auto sm:flex-1 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         />
-                        <select
-                          aria-label={`Collaborator ${item.index + 1} role`}
-                          value={item.value.role}
-                          onChange={(e) => form.setValue(`${item.path}.role`, e.target.value)}
-                          className="min-h-[40px] rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-base text-slate-900 sm:min-h-0 sm:px-2 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        >
-                          <option value="owner">owner</option>
-                          <option value="developer">developer</option>
-                          <option value="viewer">viewer</option>
-                        </select>
+                        <div className="w-full sm:w-32">
+                          <SelectSheet
+                            ariaLabel={`Collaborator ${item.index + 1} role`}
+                            title="Collaborator Role"
+                            value={item.value.role}
+                            mono
+                            size="compact"
+                            options={[
+                              { value: 'owner', label: 'owner', description: 'Full workspace control' },
+                              { value: 'developer', label: 'developer', description: 'Edit & deploy access' },
+                              { value: 'viewer', label: 'viewer', description: 'Read-only access' },
+                            ]}
+                            onChange={(next) => form.setValue(`${item.path}.role`, next)}
+                          />
+                        </div>
                         <button
                           type="button"
                           onClick={() => teamArray.remove(item.index)}
@@ -5059,23 +5087,27 @@ export function StylesI18nSeoWorkbench({
                 >
                   Currency
                 </label>
-                <select
-                  id="vwf-i18n-currency"
-                  value={currencyCode}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setCurrencyCode(next);
-                    setI18nOutput(
-                      computeLocalI18n(activeLocale, pluralCount, currencyAmount, next, acceptHeader)
-                    );
-                  }}
-                  className="min-h-[40px] rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-base text-slate-900 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                >
-                  <option value="USD">USD</option>
-                  <option value="EUR">EUR</option>
-                  <option value="SAR">SAR</option>
-                  <option value="JPY">JPY</option>
-                </select>
+                <div className="w-28">
+                  <SelectSheet
+                    id="vwf-i18n-currency"
+                    title="Currency"
+                    value={currencyCode}
+                    mono
+                    size="compact"
+                    options={[
+                      { value: 'USD', label: 'USD', description: 'US Dollar' },
+                      { value: 'EUR', label: 'EUR', description: 'Euro' },
+                      { value: 'SAR', label: 'SAR', description: 'Saudi Riyal' },
+                      { value: 'JPY', label: 'JPY', description: 'Japanese Yen' },
+                    ]}
+                    onChange={(next) => {
+                      setCurrencyCode(next);
+                      setI18nOutput(
+                        computeLocalI18n(activeLocale, pluralCount, currencyAmount, next, acceptHeader)
+                      );
+                    }}
+                  />
+                </div>
               </div>
             </div>
 

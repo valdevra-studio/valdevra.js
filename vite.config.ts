@@ -50,7 +50,7 @@ export default defineConfig(() => {
               },
               {
                 name: 'valdevra-web',
-                test: /src[\\/]valdevra[\\/](seoA11y|edgeHttp|security|ssr|view|compiler|form|i18n|styles|streaming|rsc|graphql|router|middleware|store|telemetry|auth|repository|jobs|realtime|workflow|artifacts|tenancy|data)\.ts$/,
+                test: /src[\\/]valdevra[\\/](seoA11y|edgeHttp|security|ssr|view|viewInterop|compiler|form|i18n|styles|streaming|rsc|graphql|router|middleware|store|telemetry|auth|repository|jobs|realtime|workflow|artifacts|tenancy|data)\.ts$/,
                 priority: 15,
               },
             ],

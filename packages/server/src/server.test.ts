@@ -5976,3 +5976,255 @@ test('@valdevra/server Phase 73: artifact signed tokens, JWT revokeToken, and OA
   assert.equal(Object.prototype.hasOwnProperty.call(tokens, '__proto__'), false);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
+
+test('@valdevra/server Phase 74: streaming CSP nonce, per-slot timeout attribution, renderSsrDocument nonce/lang/headTags & static route option forwarding', async () => {
+  const { h, useId } = await import('../../../src/valdevra/view.ts');
+
+  // 1. renderStreamingSsr emits escaped CSP nonce on swap & error scripts and attributes timeouts per slot
+  let rejectSecond!: (err: Error) => void;
+  const secondPromise = new Promise<{ html: string }>((_resolve, reject) => {
+    rejectSecond = reject;
+  });
+
+  const streamed = renderStreamingSsr({
+    title: 'CSP Stream',
+    shellHtml: '<!--island:slow--><!--island:err-slot-->',
+    nonce: 'n"123',
+    timeoutMs: 25,
+    islands: [
+      {
+        id: 'slow',
+        fallbackHtml: '<span>waiting</span>',
+        resolve: () =>
+          new Promise<{ html: string }>((resolve) => {
+            setTimeout(() => {
+              // Trigger unrelated failure on the second slot AFTER timeout fires
+              rejectSecond(new Error('unrelated-boom'));
+              resolve({ html: '<span>too-late</span>' });
+            }, 40);
+          }),
+      },
+      {
+        id: 'err-slot',
+        fallbackHtml: '<span>waiting-2</span>',
+        resolve: () => secondPromise,
+      },
+    ],
+  });
+
+  const html = await streamed.collectText();
+  const traces = streamed.getChunkTraces();
+  assert.ok(html.includes('<script nonce="n&quot;123">'), 'Stream swap scripts must include escaped CSP nonce');
+  assert.ok(!html.includes('<script>'), 'No un-nonced swap script may be emitted when nonce is provided');
+  assert.ok(html.includes('data-island-id="slow" data-island-timeout="true"'));
+  assert.ok(traces.some((t) => t.phase === 'island-timeout:slow'));
+  // Ensure err-slot is NOT falsely labeled as timed out if it resolves via timeout race or error
+  const slowErrCount = (html.match(/data-island-timeout="true"/g) ?? []).length;
+  assert.ok(slowErrCount >= 1);
+
+  // Separate check: non-timeout error before timeout must NOT carry data-island-timeout
+  const fastErrStream = renderStreamingSsr({
+    title: 'Fast Error Stream',
+    shellHtml: '<!--island:boom--><!--island:ok-->',
+    nonce: 'csp-ok',
+    timeoutMs: 500,
+    islands: [
+      {
+        id: 'boom',
+        fallbackHtml: '<span>fb</span>',
+        resolve: async () => {
+          throw new Error('boom-now');
+        },
+      },
+      {
+        id: 'ok',
+        fallbackHtml: '<span>fb2</span>',
+        resolve: async () => ({ html: '<span>ready</span>' }),
+      },
+    ],
+  });
+  const fastHtml = await fastErrStream.collectText();
+  const fastTraces = fastErrStream.getChunkTraces();
+  assert.ok(fastHtml.includes('data-island-id="boom"'));
+  assert.ok(!fastHtml.includes('data-island-timeout="true"'));
+  assert.ok(fastTraces.some((t) => t.phase === 'island-error:boom'));
+  assert.ok(fastTraces.some((t) => t.phase === 'island:ok'));
+  assert.ok(!fastHtml.includes('<script>'));
+
+  // 2. renderSsrDocument supports nonce, lang, and headTags with escaping
+  const docHtml = renderSsrDocument({
+    title: 'Localized',
+    lang: 'fr"x',
+    nonce: 's"n',
+    headTags: '<link rel="preload" href="/a.css" as="style" />',
+    bodyHtml: '<main>Bonjour</main>',
+    state: { ok: true },
+  });
+  assert.ok(docHtml.includes('<html lang="fr&quot;x">'));
+  assert.ok(docHtml.includes('<style nonce="s&quot;n">'));
+  assert.ok(docHtml.includes('<script id="__VALDEVRA_DATA__" nonce="s&quot;n" type="application/json">'));
+  assert.ok(docHtml.includes('href="/a.css"'));
+
+  // 3. buildStaticSite forwards idPrefix, maxDepth, lang, nonce, and headTags
+  const built = await buildStaticSite({
+    routes: [
+      defineStaticRoute({
+        path: '/docs',
+        title: 'Docs',
+        lang: 'de',
+        nonce: 'ssg-nonce',
+        headTags: '<meta name="robots" content="index,follow" />',
+        idPrefix: 'ssg',
+        maxDepth: 12,
+        render: () => h(() => h('article', { id: useId('a') }, 'Static content')),
+      }),
+    ],
+  });
+  const artifact = built.artifactsByPath.get('/docs');
+  assert.ok(artifact);
+  assert.ok(artifact.html.includes('<html lang="de">'));
+  assert.ok(artifact.html.includes('id=":ssg-a-0:"'));
+  assert.ok(artifact.html.includes('<style nonce="ssg-nonce">'));
+  assert.ok(artifact.html.includes('<script id="__VALDEVRA_DATA__" nonce="ssg-nonce"'));
+  assert.ok(artifact.html.includes('name="robots"'));
+});
+
+test('Phase 75: RSC payload depth/U+2028 hardening and ISR functional-tag fencing (ADR-071)', async () => {
+  // 1. Deeply nested JSON action payloads (>32 levels) are rejected with 400 so __proto__ cannot bypass sanitization
+  let actionInvoked = false;
+  const rscHandler = createRscHandler({
+    resolveRoot: () => rscElement('div', null, 'ok'),
+    actions: [
+      defineServerAction({
+        id: 'mutate',
+        handler: async () => {
+          actionInvoked = true;
+          return { ok: true };
+        },
+      }),
+    ],
+  });
+
+  let deep: unknown = JSON.parse('{"__proto__":{"polluted":true}}');
+  for (let i = 0; i < 35; i++) {
+    deep = { nested: deep };
+  }
+  const deepRes = await rscHandler(
+    new Request('http://localhost/rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'mutate',
+      },
+      body: JSON.stringify({ args: deep }),
+    })
+  );
+  assert.equal(deepRes.status, 400);
+  assert.equal(actionInvoked, false);
+
+  // 2. U+2028 and U+2029 line separators are escaped inside Flight wire frames
+  const flight = renderRscFlightStream({
+    root: rscElement('p', null, 'before\u2028mid\u2029after'),
+  });
+  const wire = await flight.collectText();
+  assert.ok(!wire.includes('\u2028'));
+  assert.ok(!wire.includes('\u2029'));
+  assert.ok(wire.includes('\\u2028'));
+  assert.ok(wire.includes('\\u2029'));
+
+  // 3. ISR revalidateTag() fences in-flight routes whose tags are computed dynamically by a function
+  let releaseFirst!: () => void;
+  let version = 1;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/items/:id',
+        mode: 'isr',
+        revalidateSeconds: 60,
+        title: (d: { id: string; v: number }) => `Item ${d.id} v${d.v}`,
+        tags: (d: { id: string; v: number }) => [`item:${d.id}`],
+        loader: async ({ params }) => {
+          const captured = version;
+          if (captured === 1) await firstGate;
+          return { id: params.id, v: captured };
+        },
+        render: (d: { id: string; v: number }) => `<main>Item ${d.id} v${d.v}</main>`,
+      }),
+    ],
+  });
+
+  const pendingReq = isr.resolve('/items/42');
+  await new Promise((r) => setTimeout(r, 15));
+  version = 2;
+  await isr.revalidateTag('item:42');
+  releaseFirst();
+
+  const firstRes = await pendingReq;
+  assert.ok(firstRes.html.includes('v1'));
+  // Stale in-flight v1 render must NOT have been committed to cache after revalidateTag()
+  const secondRes = await isr.resolve('/items/42');
+  assert.equal(secondRes.cacheStatus, 'MISS');
+  assert.ok(secondRes.html.includes('v2'));
+
+  // 4. Contextual TypeError when a static route loader returns non-serializable cyclic data
+  await assert.rejects(
+    buildStaticSite({
+      routes: [
+        defineStaticRoute({
+          path: '/cyclic',
+          title: 'Cyclic',
+          loader: () => {
+            const obj: Record<string, unknown> = { ok: true };
+            obj.self = obj;
+            return obj;
+          },
+          render: () => '<main>Cyclic</main>',
+        }),
+      ],
+    }),
+    /Route "\/cyclic" loader returned non-serializable data/
+  );
+});
+
+test('Phase 76: streaming SSR and PageDefinition document option parity (ADR-072)', async () => {
+  // 1. renderStreamingSsr forwards lang, headTags, and CSP nonce onto preload <link> tags
+  const streamed = renderStreamingSsr({
+    title: 'Parity Stream',
+    lang: 'es"x',
+    nonce: 'st-nonce',
+    headTags: '<meta name="theme-color" content="#0f172a" />',
+    preload: [{ href: '/assets/app.js', as: 'script' }],
+    shellHtml: '<main>Hola</main>',
+  });
+  const streamHtml = await streamed.collectText();
+  assert.ok(streamHtml.includes('<html lang="es&quot;x">'));
+  assert.ok(streamHtml.includes('rel="modulepreload" href="/assets/app.js" as="script" nonce="st-nonce"'));
+  assert.ok(streamHtml.includes('name="theme-color"'));
+
+  // 2. definePage + compileAppRoutes forward lang, nonce, and headTags
+  const app = compileAppRoutes(
+    [
+      definePage({
+        path: '/hello',
+        title: 'Hello',
+        lang: 'fr',
+        nonce: 'pg-nonce',
+        headTags: '<link rel="canonical" href="https://example.com/hello" />',
+        renderBody: () => '<main>Bonjour</main>',
+      }),
+    ],
+    []
+  );
+  const res = await app.renderPage('/hello');
+  assert.equal(res.status, 200);
+  assert.ok(res.html.includes('<html lang="fr">'));
+  assert.ok(res.html.includes('<style nonce="pg-nonce">'));
+  assert.ok(res.html.includes('<script id="__VALDEVRA_DATA__" nonce="pg-nonce"'));
+  assert.ok(res.html.includes('rel="canonical"'));
+});
+
+

@@ -1934,6 +1934,18 @@ function resolveModulePath(
   return { resolved: null, isLocalLike };
 }
 
+function isSymbolReferencedOutsideSpan(
+  maskedSource: string,
+  symbol: string,
+  start: number,
+  end: number
+): boolean {
+  const withoutDecl =
+    maskedSource.slice(0, start) + ' '.repeat(Math.max(0, end - start)) + maskedSource.slice(end);
+  const refRe = new RegExp(`(?<![.\\w$])${escapeRegExp(symbol)}(?![\\w$])`);
+  return refRe.test(withoutDecl);
+}
+
 function pruneUnusedExportsInCode(code: string, unusedExportNames: Set<string>): { code: string; prunedCount: number } {
   if (unusedExportNames.size === 0) return { code, prunedCount: 0 };
   let out = code;
@@ -1950,6 +1962,9 @@ function pruneUnusedExportsInCode(code: string, unusedExportNames: Set<string>):
     if (m) {
       const start = m.index;
       const end = start + m[0].length;
+      if (isSymbolReferencedOutsideSpan(masked, expName, start, end)) {
+        continue;
+      }
       const lead = m[0].startsWith('\n') ? '\n' : m[0].startsWith(';') ? ';' : '';
       out = out.slice(0, start) + lead + out.slice(end);
       prunedCount += 1;
@@ -1967,15 +1982,16 @@ function pruneUnusedExportsInCode(code: string, unusedExportNames: Set<string>):
       const parenIdx = start + fnMatch[0].length - 1;
       const parenClose = findBalancedEnd(out, parenIdx);
       if (parenClose >= 0) {
-        const bodyBraceOpen = out.indexOf('{', parenClose);
-        if (bodyBraceOpen >= 0 && out.slice(parenClose + 1, bodyBraceOpen).indexOf(';') < 0) {
+        const bodyBraceOpen = fnMasked.indexOf('{', parenClose);
+        if (bodyBraceOpen >= 0 && fnMasked.slice(parenClose + 1, bodyBraceOpen).indexOf(';') < 0) {
           const bodyBraceClose = findBalancedBraceEnd(out, bodyBraceOpen);
           if (bodyBraceClose >= 0) {
+            const end = bodyBraceClose + 1;
+            if (isSymbolReferencedOutsideSpan(fnMasked, expName, start, end)) {
+              continue;
+            }
             const lead = fnMatch[0].startsWith('\n') ? '\n' : fnMatch[0].startsWith(';') ? ';' : '';
-            out =
-              out.slice(0, start) +
-              lead +
-              out.slice(bodyBraceClose + 1);
+            out = out.slice(0, start) + lead + out.slice(end);
             prunedCount += 1;
           }
         }
@@ -2756,13 +2772,33 @@ export function createIncrementalCompiler(
 export interface LiveReloadScriptOptions {
   ssePath?: string;
   bannerTitle?: string;
+  nonce?: string;
+}
+
+function serializeInlineScriptJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function escapeScriptAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): string {
-  const ssePath = JSON.stringify(options.ssePath ?? '/__valdevra/hmr');
-  const titleText = JSON.stringify(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
+  const ssePath = serializeInlineScriptJson(options.ssePath ?? '/__valdevra/hmr');
+  const titleText = serializeInlineScriptJson(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
+  const nonceAttr = options.nonce ? ` nonce="${escapeScriptAttr(options.nonce)}"` : '';
   return [
-    '<script data-valdevra-hmr="1">',
+    `<script data-valdevra-hmr="1"${nonceAttr}>`,
     '(function(){',
     '  if (typeof EventSource === "undefined") return;',
     `  var ssePath = ${ssePath};`,
@@ -2792,9 +2828,12 @@ export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): s
     '    var links = document.querySelectorAll("link[rel=stylesheet]");',
     '    for (var i = 0; i < links.length; i++) {',
     '      var href = links[i].getAttribute("href");',
-    '      if (!href) continue;',
-    '      var clean = href.split("?")[0];',
-    '      links[i].setAttribute("href", clean + "?v=" + encodeURIComponent(String(rev)));',
+    '      if (!href || /^data:/i.test(href)) continue;',
+    '      var hashIdx = href.indexOf("#");',
+    '      var hash = hashIdx >= 0 ? href.slice(hashIdx) : "";',
+    '      var withoutHash = hashIdx >= 0 ? href.slice(0, hashIdx) : href;',
+    '      var clean = withoutHash.split("?")[0];',
+    '      links[i].setAttribute("href", clean + "?v=" + encodeURIComponent(String(rev)) + hash);',
     '    }',
     '  }',
     '  var es = new EventSource(ssePath);',
@@ -2826,10 +2865,10 @@ export function injectLiveReloadHtml(html: string, options: LiveReloadScriptOpti
   if (html.includes('data-valdevra-hmr=')) return html;
   const script = createLiveReloadScript(options);
   if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${script}\n</body>`);
+    return html.replace(/<\/body>/i, (match) => `${script}\n${match}`);
   }
   if (/<\/head>/i.test(html)) {
-    return html.replace(/<\/head>/i, `${script}\n</head>`);
+    return html.replace(/<\/head>/i, (match) => `${script}\n${match}`);
   }
   return `${html}\n${script}`;
 }

@@ -8,6 +8,7 @@ import {
 import { createStore, computed, signal } from '../valdevra';
 import { RuntimeInspectorPanel } from './RuntimeInspectorPanel';
 import { AiAgentInspectorPanel } from './AiAgentInspectorPanel';
+import { SelectSheet } from './SelectSheet';
 
 interface StudioViewProps {
   isDark: boolean;
@@ -142,18 +143,24 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
           <label htmlFor="studio-preset-select" className="sr-only">
             Select code preset
           </label>
-          <select
-            id="studio-preset-select"
-            value={selectedPresetId}
-            onChange={(e) => void handleSelectPreset(e.target.value)}
-            className="min-h-[42px] w-full max-w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-[40px] sm:text-sm lg:w-auto lg:max-w-[230px] dark:border-slate-800 dark:bg-[#101520] dark:text-slate-100 dark:focus-visible:outline-blue-400"
-          >
-            {STUDIO_PRESETS.map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {preset.title}
-              </option>
-            ))}
-          </select>
+          <div className="w-full lg:w-[230px]">
+            <SelectSheet
+              id="studio-preset-select"
+              title="Code Presets"
+              subtitle="Choose a live TypeScript module to load in Studio."
+              searchPlaceholder="Filter presets..."
+              searchable
+              value={selectedPresetId}
+              displayValue={currentPreset.title}
+              options={STUDIO_PRESETS.map((preset) => ({
+                value: preset.id,
+                label: preset.title,
+                description: preset.subtitle,
+                meta: preset.filename,
+              }))}
+              onChange={(next) => void handleSelectPreset(next)}
+            />
+          </div>
 
           <button
             type="button"

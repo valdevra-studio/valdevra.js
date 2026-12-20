@@ -209,7 +209,7 @@ export default function App() {
       {
         id: 'action-run-benchmarks',
         group: 'Actions',
-        label: 'Run 10-Suite Runtime Benchmarks',
+        label: 'Run 12-Suite Runtime Benchmarks',
         description: 'Open live ops/s and latency benchmark comparison suite',
         keywords: 'performance speed telemetry ops',
         onSelect: () => handleNavigate('benchmarks'),

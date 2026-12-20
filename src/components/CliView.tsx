@@ -19,6 +19,7 @@ import {
   type RuntimeTarget,
   type ValdevraPluginConfig,
 } from '../valdevra';
+import { SelectSheet } from './SelectSheet';
 
 const CLI_COMMAND_RECIPES = [
   { id: 'init', label: 'Init', cmd: 'npx valdevra init . --target edge' },
@@ -347,34 +348,38 @@ export function CliView() {
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="cli-target" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label htmlFor="cli-target" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Target
               </label>
-              <select
+              <SelectSheet
                 id="cli-target"
+                title="Runtime Target"
+                subtitle="Select the deployment target for scaffolded files."
                 value={target}
-                onChange={(e) => setTarget(e.target.value as RuntimeTarget)}
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-              >
-                <option value="edge">Edge Worker</option>
-                <option value="node">Node.js</option>
-                <option value="static">Static SPA</option>
-              </select>
+                options={[
+                  { value: 'edge', label: 'Edge Worker', description: 'Zero-cold-start Web Fetch worker bundle' },
+                  { value: 'node', label: 'Node.js', description: 'Long-lived HTTP/2 Node server output' },
+                  { value: 'static', label: 'Static SPA', description: 'Prerendered static assets for CDN hosting' },
+                ]}
+                onChange={(next) => setTarget(next as RuntimeTarget)}
+              />
             </div>
 
             <div>
-              <label htmlFor="cli-routing" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <label htmlFor="cli-routing" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Routing
               </label>
-              <select
+              <SelectSheet
                 id="cli-routing"
+                title="Routing Mode"
+                subtitle="Choose how routes are registered in the generated app."
                 value={routing}
-                onChange={(e) => setRouting(e.target.value as RoutingMode)}
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-              >
-                <option value="file-based">File-based</option>
-                <option value="declarative">Declarative</option>
-              </select>
+                options={[
+                  { value: 'file-based', label: 'File-based', description: 'Automatic route discovery from src/routes/' },
+                  { value: 'declarative', label: 'Declarative', description: 'Explicit route table with defineRoute()' },
+                ]}
+                onChange={(next) => setRouting(next as RoutingMode)}
+              />
             </div>
           </div>
 
@@ -507,36 +512,44 @@ export function CliView() {
           </div>
 
           <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-            <label htmlFor="cli-deploy-platform" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+            <label htmlFor="cli-deploy-platform" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
               Edge / Cloud Deployer Manifest
             </label>
-            <select
+            <SelectSheet
               id="cli-deploy-platform"
+              title="Deployer Manifest"
+              subtitle="Choose platform deployment configuration files to include."
+              searchPlaceholder="Filter platforms..."
               value={deployPlatform}
-              onChange={(e) => setDeployPlatform(e.target.value as DeployPlatform | 'none')}
-              className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-            >
-              <option value="cloudflare-workers">Cloudflare Workers (wrangler.toml)</option>
-              <option value="vercel-edge">Vercel Edge (vercel.json)</option>
-              <option value="deno-deploy">Deno Deploy (deno.json)</option>
-              <option value="fly-io">Fly.io (fly.toml + Dockerfile + .dockerignore)</option>
-              <option value="docker-node">Docker Node.js (Dockerfile + .dockerignore)</option>
-              <option value="none">None</option>
-            </select>
+              size="compact"
+              options={[
+                { value: 'cloudflare-workers', label: 'Cloudflare Workers', meta: 'wrangler.toml' },
+                { value: 'vercel-edge', label: 'Vercel Edge', meta: 'vercel.json' },
+                { value: 'deno-deploy', label: 'Deno Deploy', meta: 'deno.json' },
+                { value: 'fly-io', label: 'Fly.io', description: 'Dockerfile + .dockerignore', meta: 'fly.toml' },
+                { value: 'docker-node', label: 'Docker Node.js', description: 'Container image build', meta: 'Dockerfile' },
+                { value: 'none', label: 'None', description: 'Omit deployment manifests' },
+              ]}
+              onChange={(next) => setDeployPlatform(next as DeployPlatform | 'none')}
+            />
             {(deployPlatform === 'fly-io' || deployPlatform === 'docker-node') && (
               <div className="mt-3">
-                <label htmlFor="cli-health-path" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label htmlFor="cli-health-path" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Container Readiness Probe Path
                 </label>
-                <select
+                <SelectSheet
                   id="cli-health-path"
+                  title="Readiness Probe Path"
+                  subtitle="Endpoint queried by orchestrators before routing traffic."
                   value={deployHealthPath}
-                  onChange={(e) => setDeployHealthPath(e.target.value as '/api/health' | '/readyz')}
-                  className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-                >
-                  <option value="/api/health">/api/health (JSON probe)</option>
-                  <option value="/readyz">/readyz (503 drain readiness)</option>
-                </select>
+                  mono
+                  size="compact"
+                  options={[
+                    { value: '/api/health', label: '/api/health', description: 'JSON liveness probe' },
+                    { value: '/readyz', label: '/readyz', description: '503 drain-aware readiness probe' },
+                  ]}
+                  onChange={(next) => setDeployHealthPath(next as '/api/health' | '/readyz')}
+                />
               </div>
             )}
           </div>

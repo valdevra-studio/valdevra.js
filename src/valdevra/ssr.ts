@@ -57,6 +57,9 @@ export interface PageDefinition<TData = unknown> {
   path: string;
   title: string;
   description?: string;
+  lang?: string;
+  nonce?: string;
+  headTags?: string;
   loader?: (ctx: { params: Record<string, string>; query: Record<string, string> }) => Promise<TData> | TData;
   renderBody: (data: TData, ctx: { path: string; params: Record<string, string> }) => string;
 }
@@ -133,21 +136,27 @@ function serializeSsrStateJson(state: unknown): string {
 export function renderSsrDocument(options: {
   title: string;
   description?: string;
+  lang?: string;
+  nonce?: string;
+  headTags?: string;
   bodyHtml: string;
   state: unknown;
 }): string {
   const safeTitle = escapeHtml(options.title);
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
+  const safeLang = escapeHtml(options.lang ?? 'en');
+  const nonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const serializedState = serializeSsrStateJson(options.state);
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${safeLang}">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
     <meta name="description" content="${safeDesc}" />
-    <style>
+    ${options.headTags ?? ''}
+    <style${nonceAttr}>
       body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
       main { max-width: 720px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }
       h1 { margin: 0 0 8px; font-size: 1.5rem; }
@@ -157,7 +166,7 @@ export function renderSsrDocument(options: {
   </head>
   <body>
     <div id="valdevra-ssr-root">${options.bodyHtml}</div>
-    <script id="__VALDEVRA_DATA__" type="application/json">${serializedState}</script>
+    <script id="__VALDEVRA_DATA__"${nonceAttr} type="application/json">${serializedState}</script>
   </body>
 </html>`;
 }
@@ -306,6 +315,9 @@ export function compileAppRoutes(
       const html = renderSsrDocument({
         title: matched.title,
         description: matched.description,
+        lang: matched.lang,
+        nonce: matched.nonce,
+        headTags: matched.headTags,
         bodyHtml,
         state: data,
       });

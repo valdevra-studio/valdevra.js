@@ -323,8 +323,9 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(cliHtml.includes('aria-invalid="false"'));
   assert.ok(cliHtml.includes('>Analyze<'));
   assert.ok(cliHtml.includes('>Audit<'));
-  assert.ok(cliHtml.includes('Fly.io (fly.toml + Dockerfile + .dockerignore)'));
-  assert.ok(cliHtml.includes('Docker Node.js (Dockerfile + .dockerignore)'));
+  assert.ok(cliHtml.includes('id="cli-deploy-platform"'));
+  assert.ok(cliHtml.includes('aria-haspopup="dialog"'));
+  assert.ok(cliHtml.includes('Cloudflare Workers'));
 
   const benchHtml = renderToStaticMarkup(<BenchmarksView />);
   assert.ok(benchHtml.includes('Live Runtime Benchmarks'));
@@ -332,7 +333,7 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(benchHtml.includes('Node Server'));
   assert.ok(benchHtml.includes('Sort benchmark results'));
   assert.ok(benchHtml.includes('Export JSON'));
-  assert.ok(benchHtml.includes('Run 10-Suite Benchmark'));
+  assert.ok(benchHtml.includes('Run 12-Suite Benchmark'));
   assert.ok(benchHtml.includes('id="bench-filter-input"'));
   assert.ok(benchHtml.includes('Filter suites'));
 

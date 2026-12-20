@@ -130,22 +130,41 @@ function digestErrorMessage(message: string): string {
 
 const UNSAFE_RSC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function sanitizeRscPayload<T = unknown>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeRscPayload(item, depth + 1)) as unknown as T;
+const MAX_RSC_PAYLOAD_DEPTH = 32;
+
+function sanitizeRscPayload<T = unknown>(
+  value: T,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet<object>()
+): T {
+  if (depth > MAX_RSC_PAYLOAD_DEPTH) {
+    throw new RangeError(
+      `RSC payload exceeded maximum nesting depth (${MAX_RSC_PAYLOAD_DEPTH})`
+    );
   }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_RSC_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeRscPayload(v, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+  if (value === null || typeof value !== 'object') return value;
+  if (ancestors.has(value)) {
+    throw new TypeError('Cyclic object reference detected in RSC payload');
   }
-  return clean as T;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeRscPayload(item, depth + 1, ancestors)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_RSC_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeRscPayload(v, depth + 1, ancestors),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return clean as T;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 const MAX_RSC_TIMEOUT_MS = 2_147_483_647;
@@ -213,7 +232,10 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
 
       const emitFrame = (chunkId: number, tag: 'M' | 'S' | 'J' | 'E', payload: unknown) => {
         if (cancelled || closed) return;
-        const line = `${chunkId}:${tag === 'J' ? '' : tag}${JSON.stringify(payload)}\n`;
+        const json = JSON.stringify(payload)
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
+        const line = `${chunkId}:${tag === 'J' ? '' : tag}${json}\n`;
         const bytes = encoder.encode(line);
         traces.push({
           chunkId,

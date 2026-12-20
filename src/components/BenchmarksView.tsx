@@ -158,7 +158,7 @@ export function BenchmarksView() {
             className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-[40px] sm:flex-initial dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
           >
             <Play className="h-4 w-4" aria-hidden="true" />
-            <span>{running ? 'Running Suite...' : 'Run 10-Suite Benchmark'}</span>
+            <span>{running ? 'Running Suite...' : 'Run 12-Suite Benchmark'}</span>
           </button>
         </div>
       </div>
@@ -177,7 +177,7 @@ export function BenchmarksView() {
         <div className="min-w-0 bg-white p-3.5 sm:p-5 dark:bg-[#101520]">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Suites Executed</p>
           <p className="mt-1 font-mono text-xs font-semibold leading-snug tabular-nums text-slate-950 sm:mt-1.5 sm:text-[13px] dark:text-slate-100">
-            {results.length || 10} Suites · {totalElapsedMs.toFixed(1)} ms
+            {results.length || 12} Suites · {totalElapsedMs.toFixed(1)} ms
           </p>
         </div>
         <div className="min-w-0 bg-white p-3.5 sm:p-5 dark:bg-[#101520]">
@@ -322,7 +322,7 @@ export function BenchmarksView() {
       <div className="mt-3 overflow-hidden rounded-xl border border-slate-200/90 bg-white dark:border-slate-800/90 dark:bg-[#101520]">
         {running && results.length === 0 ? (
           <div className="divide-y divide-slate-200/80 p-4 sm:p-6 dark:divide-slate-800/80">
-            {Array.from({ length: 10 }).map((_, i) => (
+            {Array.from({ length: 12 }).map((_, i) => (
               <div key={i} className="flex items-center justify-between gap-4 py-3">
                 <div className="h-4 flex-1 rounded bg-slate-200 sm:max-w-xs dark:bg-slate-800" />
                 <div className="h-4 w-24 rounded bg-slate-200 sm:w-28 dark:bg-slate-800" />

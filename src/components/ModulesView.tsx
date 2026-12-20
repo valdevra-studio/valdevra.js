@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { SelectSheet } from './SelectSheet';
 import {
   batch,
   bearerAuth,
@@ -1535,16 +1536,21 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                     placeholder="billing-worker"
                     className="min-h-[42px] min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:min-w-[180px] sm:w-auto sm:flex-1 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
-                  <select
-                    aria-label="Deployment target"
-                    value={newProjTarget}
-                    onChange={(e) => setNewProjTarget(e.target.value as 'edge' | 'node' | 'static')}
-                    className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-                  >
-                    <option value="edge">edge</option>
-                    <option value="node">node</option>
-                    <option value="static">static</option>
-                  </select>
+                  <div className="w-full sm:w-28">
+                    <SelectSheet
+                      ariaLabel="Deployment target"
+                      title="Deployment Target"
+                      value={newProjTarget}
+                      size="compact"
+                      mono
+                      options={[
+                        { value: 'edge', label: 'edge', description: 'Edge Worker runtime' },
+                        { value: 'node', label: 'node', description: 'Node.js runtime' },
+                        { value: 'static', label: 'static', description: 'Static prerendered site' },
+                      ]}
+                      onChange={(next) => setNewProjTarget(next as 'edge' | 'node' | 'static')}
+                    />
+                  </div>
                   <button
                     type="submit"
                     disabled={ssrLoading}
@@ -1993,20 +1999,22 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-4">
-                <div>
-                  <label htmlFor="cfg-target" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                <div className="w-full sm:w-36">
+                  <label htmlFor="cfg-target" className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Target Runtime
                   </label>
-                  <select
+                  <SelectSheet
                     id="cfg-target"
+                    title="Target Runtime"
                     value={cfgTarget}
-                    onChange={(e) => setCfgTarget(e.target.value as 'edge' | 'node' | 'static')}
-                    className="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-                  >
-                    <option value="edge">edge</option>
-                    <option value="node">node</option>
-                    <option value="static">static</option>
-                  </select>
+                    mono
+                    options={[
+                      { value: 'edge', label: 'edge', description: 'Edge Worker runtime' },
+                      { value: 'node', label: 'node', description: 'Node.js runtime' },
+                      { value: 'static', label: 'static', description: 'Static prerendered output' },
+                    ]}
+                    onChange={(next) => setCfgTarget(next as 'edge' | 'node' | 'static')}
+                  />
                 </div>
 
                 <div>
@@ -2184,24 +2192,30 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <div className="min-w-0 w-full sm:w-auto sm:flex-1">
                     <label
                       htmlFor="job-topic-select"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
                       Worker Topic
                     </label>
-                    <select
-                      id="job-topic-select"
-                      value={selectedJobTopic}
-                      onChange={(e) =>
-                        setSelectedJobTopic(
-                          e.target.value as 'email:send' | 'webhook:flaky' | 'sync:broken'
-                        )
-                      }
-                      className="mt-1 min-h-[42px] w-full max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:w-auto sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
-                    >
-                      <option value="email:send">email:send (succeeds 1st attempt)</option>
-                      <option value="webhook:flaky">webhook:flaky (fails once, retries &amp; recovers)</option>
-                      <option value="sync:broken">sync:broken (exhausts retries to Dead-Letter Queue)</option>
-                    </select>
+                    <div className="w-full sm:max-w-sm">
+                      <SelectSheet
+                        id="job-topic-select"
+                        title="Worker Topic"
+                        subtitle="Select a queue topic simulation to enqueue and drain."
+                        value={selectedJobTopic}
+                        mono
+                        size="compact"
+                        options={[
+                          { value: 'email:send', label: 'email:send', description: 'Succeeds on the 1st attempt' },
+                          { value: 'webhook:flaky', label: 'webhook:flaky', description: 'Fails once, retries, and recovers' },
+                          { value: 'sync:broken', label: 'sync:broken', description: 'Exhausts retries to Dead-Letter Queue' },
+                        ]}
+                        onChange={(next) =>
+                          setSelectedJobTopic(
+                            next as 'email:send' | 'webhook:flaky' | 'sync:broken'
+                          )
+                        }
+                      />
+                    </div>
                   </div>
                   <button
                     type="button"
