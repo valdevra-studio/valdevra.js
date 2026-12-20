@@ -22,6 +22,7 @@ import {
   compileValdevraProject,
   compileValdevraSource,
   computeContrastRatio,
+  computeVirtualWindow,
   computed,
   createAuditLog,
   createAsyncResource,
@@ -43,6 +44,8 @@ import {
   createMemorySecretProvider,
   createMetricsRegistry,
   createRef,
+  createRenderHost,
+  createRenderScheduler,
   createRequestCache,
   createRovingTabindex,
   createSafeFetch,
@@ -90,6 +93,7 @@ import {
   hydrateView,
   inferAssetMimeType,
   injectLiveReloadHtml,
+  inspectRenderTree,
   isProxy,
   isReactive,
   isReadonly,
@@ -98,6 +102,7 @@ import {
   lazyComponent,
   localizePath,
   markRaw,
+  MATHML_NAMESPACE,
   memoComponent,
   mergePageMetadata,
   minifyCss,
@@ -126,6 +131,7 @@ import {
   renderViewToStream,
   renderViewToString,
   resolveAssetUrl,
+  resolveElementNamespace,
   resolveSafePath,
   sanitizeFilename,
   sanitizeHtmlSubset,
@@ -140,6 +146,7 @@ import {
   Slot,
   stripLocalePrefix,
   Suspense,
+  SVG_NAMESPACE,
   toRaw,
   tracingMiddleware,
   untrack,
@@ -292,6 +299,12 @@ import {
   sanitizeUrl,
   validateOutboundUrlAsync,
 } from './security.ts';
+import {
+  createRenderDiagnosticsSession,
+  defineCustomElement,
+  isValidCustomElementTag,
+  runViewTransition,
+} from './view.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -6165,3 +6178,722 @@ test('@valdevra/core Phase 61: WAI-ARIA 1.2 combobox attributes & nested interac
   assert.equal(validDescReport.score, 100);
 });
 
+test('@valdevra/core Phase 63: Core foundation security, i18n, styles, DI multi-binding/async disposal, and timer/numeric bounds', async () => {
+  // 1. Security: NaN nonce, HSTS max-age, filename, maxDepth + cycle, maxBytes, CSRF CRLF/NaN, RequestSigner NaN, RateLimiter NaN, SafeFetch listener cleanup
+  const nonce = generateCspNonce(Number.NaN);
+  assert.ok(nonce.length >= 16);
+
+  const secHeaders = buildSecurityHeaders({
+    strictTransportSecurity: { maxAgeSec: Number.NaN },
+  });
+  assert.match(secHeaders['strict-transport-security'], /max-age=31536000/);
+
+  assert.equal(sanitizeFilename('report.pdf', Number.NaN), 'report.pdf');
+
+  const cleanedNested = sanitizeObjectKeys({ a: { b: { c: 1 } } }, { maxDepth: Number.NaN });
+  assert.deepEqual(cleanedNested, { a: { b: { c: 1 } } });
+  const cyclic: Record<string, unknown> = { ok: true };
+  cyclic.self = cyclic;
+  assert.throws(
+    () => sanitizeObjectKeys(cyclic, { maxDepth: Number.NaN }),
+    (err: unknown) => err instanceof ValdevraSecurityError && err.code === 'CIRCULAR_REFERENCE'
+  );
+
+  assert.equal(safeJsonParse<{ k: string }>('{"k":"value"}', { maxBytes: Number.NaN }).k, 'value');
+  assert.throws(
+    () => safeJsonParse('{"k":"this is longer than 10 bytes"}', { maxBytes: 10 }),
+    (err: unknown) => err instanceof ValdevraSecurityError && err.code === 'JSON_PAYLOAD_TOO_LARGE'
+  );
+
+  assert.throws(
+    () => createCsrfTokenManager({ cookieName: 'bad;name' }),
+    (err: unknown) => err instanceof ValdevraSecurityError && err.code === 'COOKIE_INJECTION'
+  );
+  const csrf = createCsrfTokenManager({ secret: 'super-secret-csrf-key-12345', ttlMs: Number.NaN });
+  const csrfIssued = await csrf.issueToken('u1', Number.NaN);
+  assert.ok(Number.isFinite(csrfIssued.expiresAt));
+  assert.equal(csrf.issueCookieHeader(csrfIssued.token).includes('Max-Age=NaN'), false);
+  assert.throws(
+    () => csrf.issueCookieHeader(csrfIssued.token, { path: '/\r\nSet-Cookie: evil=1' }),
+    (err: unknown) => err instanceof ValdevraSecurityError && err.code === 'COOKIE_INJECTION'
+  );
+  assert.equal((await csrf.verifyToken(csrfIssued.token, csrfIssued.token, Number.NaN)).valid, false);
+
+  const signer = createRequestSigner({ secret: 'super-secret-signing-key-67890', toleranceMs: Number.NaN });
+  await assert.rejects(
+    () => signer.sign('body', Number.NaN),
+    (err: unknown) => err instanceof ValdevraSecurityError && err.code === 'INVALID_TIMESTAMP'
+  );
+  const signed = await signer.sign('body', 1_000_000);
+  assert.equal((await signer.verify({ payload: 'body', headerValue: signed.headerValue, nowMs: Number.NaN })).valid, false);
+  assert.equal((await signer.verify({ payload: 'body', headerValue: signed.headerValue, nowMs: 1_005_000 })).valid, true);
+
+  const limiter = createRateLimiter({ windowMs: Number.NaN, max: Number.NaN, maxEntries: Number.NaN });
+  const nanDecision = limiter.consume('ip:1', Number.NaN, 1000);
+  assert.equal(nanDecision.allowed, false);
+  const okDecision = limiter.consume('ip:1', 1, 1000);
+  assert.equal(okDecision.allowed, true);
+  assert.equal(limiter.consume('ip:1', 1, 1001).allowed, false);
+
+  const callerController = new AbortController();
+  let addCount = 0;
+  let removeCount = 0;
+  const origAdd = callerController.signal.addEventListener.bind(callerController.signal);
+  const origRemove = callerController.signal.removeEventListener.bind(callerController.signal);
+  callerController.signal.addEventListener = ((...args: Parameters<typeof origAdd>) => {
+    addCount += 1;
+    return origAdd(...args);
+  }) as typeof callerController.signal.addEventListener;
+  callerController.signal.removeEventListener = ((...args: Parameters<typeof origRemove>) => {
+    removeCount += 1;
+    return origRemove(...args);
+  }) as typeof callerController.signal.removeEventListener;
+  const safeFetch = createSafeFetch({
+    timeoutMs: Number.POSITIVE_INFINITY,
+    maxRedirects: Number.NaN,
+    fetchImpl: async () => new Response('ok', { status: 200 }),
+  });
+  const fetchRes = await safeFetch('https://example.com/data', { signal: callerController.signal });
+  assert.equal(fetchRes.status, 200);
+  assert.equal(addCount, 1);
+  assert.equal(removeCount, 1);
+
+  // 2. i18n: CRLF/semicolon cookie guards, non-finite maxAge, unsafe catalog keys
+  assert.throws(() => serializeLocaleCookie('en', { path: '/; HttpOnly' }));
+  assert.throws(() => serializeLocaleCookie('en', { sameSite: 'Invalid' as 'Lax' }));
+  assert.equal(serializeLocaleCookie('en', { maxAgeSeconds: Number.NaN }).includes('Max-Age=NaN'), false);
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    messages: JSON.parse('{"en":{"hello":"Hello"},"__proto__":{"polluted":"yes"}}'),
+  });
+  assert.equal(i18n.hasKey('polluted', '__proto__'), false);
+  assert.equal(i18n.t('hello'), 'Hello');
+
+  // 3. styles: non-finite width/height skipped in renderResponsivePicture
+  const pic = renderResponsivePicture({
+    src: '/img/hero.png',
+    alt: 'Hero',
+    widths: [400],
+    width: Number.NaN,
+    height: Number.POSITIVE_INFINITY,
+  });
+  assert.equal(pic.includes('NaN'), false);
+  assert.equal(pic.includes('Infinity'), false);
+
+  // 4. DI: multi-binding captive/missing/circular validation, async resolve-after-dispose cleanup, resilient disposal, parent scope propagation
+  const T_MISSING = createToken<string>('MissingDep');
+  const T_REQ = createToken<{ id: string }>('ReqDep');
+  const T_PLUGIN = createToken<string>('PluginMulti');
+  const multiContainer = createContainer({ strict: true });
+  multiContainer.register(T_REQ, () => ({ id: 'req' }), { lifetime: 'scoped' });
+  multiContainer.register(T_PLUGIN, () => 'bad-first', {
+    lifetime: 'singleton',
+    dependencies: [T_REQ],
+    multi: true,
+  });
+  multiContainer.register(T_PLUGIN, () => 'clean-second', {
+    lifetime: 'singleton',
+    multi: true,
+  });
+  assert.equal(multiContainer.detectCaptiveDependencies().length, 1);
+  assert.throws(
+    () => multiContainer.validateGraph({ checkCaptiveDependencies: true }),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CAPTIVE_DEPENDENCY'
+  );
+
+  const missingMultiContainer = createContainer();
+  missingMultiContainer.register(T_PLUGIN, () => 'bad-missing', {
+    dependencies: [T_MISSING],
+    multi: true,
+  });
+  missingMultiContainer.register(T_PLUGIN, () => 'clean-second', { multi: true });
+  assert.throws(
+    () => missingMultiContainer.validateGraph(),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'MISSING_SERVICE'
+  );
+
+  const asyncContainer = createContainer();
+  const T_SLOW = createToken<{ dispose(): void }>('SlowSvc');
+  let slowDisposed = false;
+  let releaseFactory!: () => void;
+  const factoryStarted = new Promise<void>((resolve) => {
+    asyncContainer.registerAsync(T_SLOW, async () => {
+      resolve();
+      await new Promise<void>((r) => {
+        releaseFactory = r;
+      });
+      return {
+        dispose() {
+          slowDisposed = true;
+        },
+      };
+    });
+  });
+  const pendingResolve = asyncContainer.resolveAsync(T_SLOW);
+  await factoryStarted;
+  await asyncContainer.dispose();
+  releaseFactory();
+  await assert.rejects(
+    () => pendingResolve,
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CONTAINER_DISPOSED'
+  );
+  assert.equal(slowDisposed, true);
+
+  const resilientContainer = createContainer();
+  const T_A = createToken<{ dispose(): void }>('SvcA');
+  const T_B = createToken<{ dispose(): void }>('SvcB');
+  const disposedOrder: string[] = [];
+  resilientContainer.register(T_A, () => ({
+    dispose() {
+      disposedOrder.push('A');
+    },
+  }));
+  resilientContainer.register(T_B, () => ({
+    dispose() {
+      disposedOrder.push('B');
+      throw new Error('boom-B');
+    },
+  }));
+  resilientContainer.resolve(T_A);
+  resilientContainer.resolve(T_B);
+  const childScope = resilientContainer.createScope();
+  assert.equal(childScope.isDisposed(), false);
+  await assert.rejects(() => resilientContainer.dispose(), /boom-B/);
+  assert.deepEqual(disposedOrder, ['B', 'A']);
+  assert.equal(childScope.isDisposed(), true);
+
+  // 5. form: NaN file size rejected in validateFormFiles; non-finite size normalized
+  const nanFileErr = validateFormFiles(
+    [{ name: 'bad.bin', size: Number.NaN, type: 'application/octet-stream' }],
+    { maxBytesPerFile: 100 }
+  );
+  assert.match(nanFileErr ?? '', /invalid file size/i);
+  const form = createForm({
+    initialValues: { name: 'Ada' },
+    persistDraft: { key: 'phase63-draft', debounceMs: Number.POSITIVE_INFINITY },
+  });
+  form.destroy();
+
+  // 6. view & runtime: non-finite / huge timeoutMs clamped safely without overflow
+  const stream = renderViewToStream(h('div', null, 'hello'), { timeoutMs: Number.POSITIVE_INFINITY });
+  const reader = stream.getReader();
+  let html = '';
+  const dec = new TextDecoder();
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    html += dec.decode(chunk.value);
+  }
+  assert.match(html, /hello/);
+
+  const app = createValdevraApp({ healthCheckTimeoutMs: Number.POSITIVE_INFINITY });
+  app.registerHealthCheck('ok-probe', async () => true);
+  const report = await app.checkHealth();
+  assert.equal(report.healthy, true);
+  await app.stop();
+});
+
+test('@valdevra/core Phase 64 (ADR-059): Rendering engine namespaces (SVG/MathML), host adapter, form properties, event options, SSR guards, progressive islands, scheduler, virtualization & tree inspector', async () => {
+  // 1. Namespaces & createElementNS via RenderHostAdapter
+  assert.equal(resolveElementNamespace('svg', 'html'), 'svg');
+  assert.equal(resolveElementNamespace('path', 'svg'), 'svg');
+  assert.equal(resolveElementNamespace('foreignObject', 'svg'), 'html');
+  assert.equal(resolveElementNamespace('math', 'html'), 'mathml');
+  assert.equal(resolveElementNamespace('mi', 'mathml'), 'mathml');
+
+  type MockEl = DomElementLike & {
+    attrs: Map<string, string>;
+    listeners: Array<{ type: string; fn: (ev: any) => void; opts?: boolean | AddEventListenerOptions }>;
+    removedListeners: Array<{ type: string; fn: (ev: any) => void; opts?: boolean | EventListenerOptions }>;
+    childrenList: Array<DomElementLike | DomTextLike>;
+    tag: string;
+  };
+  const makeEl = (tag: string, namespaceURI: string | null = null): MockEl => {
+    const attrs = new Map<string, string>();
+    const listeners: MockEl['listeners'] = [];
+    const removedListeners: MockEl['removedListeners'] = [];
+    const childrenList: Array<DomElementLike | DomTextLike> = [];
+    const el: MockEl = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      tag,
+      namespaceURI,
+      textContent: '',
+      childNodes: childrenList,
+      childrenList,
+      attrs,
+      listeners,
+      removedListeners,
+      parentNode: null,
+      setAttribute(name, value) {
+        attrs.set(name, value);
+      },
+      removeAttribute(name) {
+        attrs.delete(name);
+      },
+      getAttribute(name) {
+        return attrs.has(name) ? attrs.get(name)! : null;
+      },
+      appendChild(node) {
+        childrenList.push(node);
+        node.parentNode = el;
+        return node;
+      },
+      insertBefore(node, ref) {
+        const idx = ref ? childrenList.indexOf(ref) : -1;
+        if (idx >= 0) childrenList.splice(idx, 0, node);
+        else childrenList.push(node);
+        node.parentNode = el;
+        return node;
+      },
+      removeChild(node) {
+        const idx = childrenList.indexOf(node);
+        if (idx >= 0) childrenList.splice(idx, 1);
+        node.parentNode = null;
+      },
+      addEventListener(type, fn, opts) {
+        listeners.push({ type, fn, opts });
+      },
+      removeEventListener(type, fn, opts) {
+        removedListeners.push({ type, fn, opts });
+      },
+    };
+    return el;
+  };
+  const createdNS: Array<{ ns: string; tag: string }> = [];
+  const doc: DomDocumentAdapter = {
+    createElement: (tag) => makeEl(tag, null),
+    createElementNS: (ns, tag) => {
+      createdNS.push({ ns, tag });
+      return makeEl(tag, ns);
+    },
+    createTextNode: (text) => ({ nodeType: 3, data: text, parentNode: null }),
+  };
+
+  const host = createRenderHost(doc);
+  const directSvg = host.createElement('svg', 'svg');
+  assert.equal(directSvg.namespaceURI, SVG_NAMESPACE);
+  assert.equal(host.createElement('math', 'mathml').namespaceURI, MATHML_NAMESPACE);
+
+  const rootEl = makeEl('div');
+  const checkedSig = signal(true);
+  const valSig = signal<string | null>('hello');
+  let wheelHits = 0;
+  const wheelHandler = () => {
+    wheelHits += 1;
+  };
+  const handle = mountView(
+    rootEl,
+    h(
+      'div',
+      null,
+      h(
+        'svg',
+        null,
+        h('path', { d: 'M0 0' }),
+        h('foreignObject', null, h('div', { id: 'fo' }, 'html-in-svg'))
+      ),
+      h('math', null, h('mi', null, 'x')),
+      h('input', {
+        type: 'checkbox',
+        checked: () => checkedSig.get(),
+        value: () => valSig.get(),
+        disabled: true,
+        onWheel: { handler: wheelHandler, passive: true, capture: true, once: true },
+      })
+    ),
+    { document: doc }
+  );
+  assert.ok(createdNS.some((c) => c.ns === SVG_NAMESPACE && c.tag === 'svg'));
+  assert.ok(createdNS.some((c) => c.ns === SVG_NAMESPACE && c.tag === 'path'));
+  assert.ok(createdNS.some((c) => c.ns === MATHML_NAMESPACE && c.tag === 'mi'));
+  const wrapper = rootEl.childrenList[0] as MockEl;
+  const svgEl = wrapper.childrenList[0] as MockEl;
+  const foreignObj = svgEl.childrenList[1] as MockEl;
+  assert.equal((foreignObj.childrenList[0] as MockEl).namespaceURI, null);
+
+  const inputEl = wrapper.childrenList[2] as MockEl;
+  assert.equal(inputEl.checked, true);
+  assert.equal(inputEl.disabled, true);
+  assert.equal(inputEl.value, 'hello');
+  assert.deepEqual(inputEl.listeners[0].opts, { capture: true, once: true, passive: true });
+  checkedSig.set(false);
+  valSig.set(null);
+  assert.equal(inputEl.checked, false);
+  assert.equal(inputEl.value, '');
+  handle.unmount();
+  assert.deepEqual(inputEl.removedListeners[0].opts, { capture: true });
+  assert.equal(wheelHits, 0);
+
+  // 2. SSR maxDepth clamping & page state/style breakout guards
+  const ssrRes = renderViewToString(h('p', null, 'safe'), { maxDepth: Number.NaN });
+  assert.equal(ssrRes.html, '<p>safe</p>');
+  const pageHtml = renderValdevraPage({
+    title: 'Test',
+    body: h('div', null, 'ok'),
+    state: { sep: 'a\u2028b\u2029c' },
+    styles: 'body{color:red}</style><script>alert(1)</script>',
+  });
+  assert.equal(pageHtml.includes('\u2028'), false);
+  assert.equal(pageHtml.includes('\u2029'), false);
+  assert.equal(pageHtml.includes('</style><script>'), false);
+  const cyclicState: Record<string, unknown> = {};
+  cyclicState.self = cyclicState;
+  assert.throws(
+    () => renderValdevraPage({ title: 'Bad', body: h('div'), state: cyclicState }),
+    (err: unknown) => err instanceof ValdevraViewError && err.code === 'STATE_SERIALIZATION_ERROR'
+  );
+
+  // 3. Progressive hydrateIslands (interaction trigger + unmount cancellation)
+  const islandActive = makeEl('div');
+  islandActive.setAttribute('data-vwf-island', 'Counter');
+  islandActive.setAttribute('data-vwf-hydrate', 'interaction');
+  islandActive.setAttribute('data-vwf-props', '{"label":"Live"}');
+  const islandCancelled = makeEl('div');
+  islandCancelled.setAttribute('data-vwf-island', 'Counter');
+  islandCancelled.setAttribute('data-vwf-hydrate', 'interaction');
+  let islandRenders = 0;
+  const Counter = defineComponent<{ label?: string }>(
+    (props) => {
+      islandRenders += 1;
+      return h('button', null, props.label ?? 'Btn');
+    },
+    { name: 'Counter', island: true }
+  );
+  const hostRoot = makeEl('div');
+  hostRoot.querySelectorAll = () => [islandActive, islandCancelled];
+  const islandHandles = hydrateIslands(hostRoot, { Counter }, { document: doc });
+  assert.equal(islandHandles.length, 2);
+  assert.equal(islandRenders, 0);
+  // Cancel second before interaction
+  islandHandles[1].unmount();
+  assert.ok(islandCancelled.removedListeners.length >= 1);
+  // Trigger first via click listener
+  const clickEntry = islandActive.listeners.find((l) => l.type === 'click');
+  assert.ok(clickEntry);
+  clickEntry.fn({});
+  assert.equal(islandRenders, 1);
+  assert.equal(islandHandles[0].getStats().nodesCreated >= 1, true);
+  islandHandles[0].unmount();
+
+  // 4. Priority Render Scheduler
+  const scheduler = createRenderScheduler();
+  const order: string[] = [];
+  scheduler.schedule(() => order.push('sync'), { priority: 'sync' });
+  scheduler.schedule(() => order.push('old'), { key: 'k', priority: 'microtask' });
+  scheduler.schedule(() => order.push('new'), { key: 'k', priority: 'microtask' });
+  const cancelFrame = scheduler.schedule(() => order.push('cancelled'), { priority: 'frame' });
+  cancelFrame();
+  scheduler.flush();
+  assert.deepEqual(order, ['sync', 'new']);
+  assert.equal(scheduler.getStats().deduplicated, 1);
+  assert.equal(scheduler.getStats().cancelled, 1);
+  scheduler.dispose();
+
+  // 5. Virtual Window Calculator (fixed + dynamic + NaN bounds)
+  const fixedWin = computeVirtualWindow({
+    itemCount: 1000,
+    scrollTop: 500,
+    viewportHeight: 200,
+    itemHeight: 50,
+    overscan: 1,
+  });
+  assert.equal(fixedWin.totalHeight, 50_000);
+  assert.equal(fixedWin.startIndex, 9);
+  assert.equal(fixedWin.endIndex, 15);
+  assert.equal(fixedWin.offsetTop, 450);
+
+  const dynWin = computeVirtualWindow({
+    itemCount: 5,
+    scrollTop: 60,
+    viewportHeight: 100,
+    itemHeight: (i) => (i % 2 === 0 ? 40 : 60),
+    overscan: 0,
+  });
+  assert.equal(dynWin.totalHeight, 240);
+  assert.equal(dynWin.startIndex, 1);
+  assert.equal(dynWin.endIndex, 4);
+
+  const nanWin = computeVirtualWindow({
+    itemCount: Number.NaN,
+    scrollTop: Number.NaN,
+    viewportHeight: Number.NaN,
+    itemHeight: Number.NaN,
+  });
+  assert.equal(nanWin.totalHeight, 0);
+  assert.equal(nanWin.visibleCount, 0);
+
+  // 6. Render Tree Inspector (counts, warnings & cycle safety)
+  const inspection = inspectRenderTree(
+    h(
+      'main',
+      null,
+      h(Counter, { label: 'One' }),
+      h('img', { src: '/a.png' }),
+      For({ each: [1, 2], children: (n) => h('li', null, String(n)) })
+    )
+  );
+  assert.equal(inspection.componentCount, 1);
+  assert.equal(inspection.islandCount, 1);
+  assert.equal(inspection.forRegionCount, 1);
+  assert.ok(inspection.components.includes('Counter'));
+  assert.ok(inspection.warnings.some((w) => w.includes('missing an alt')));
+  assert.ok(inspection.warnings.some((w) => w.includes('Unkeyed <For>')));
+});
+
+test('@valdevra/core Phase 65 (ADR-060): View transitions, custom elements interop & render diagnostics', async () => {
+  // 1. runViewTransition fallback & native invocation
+  const fb = runViewTransition(() => 42, { document: {} });
+  assert.equal(fb.supported, false);
+  assert.equal(await fb.finished, 42);
+
+  const disabledRes = runViewTransition(() => 'sync', {
+    disabled: true,
+    document: { startViewTransition: () => ({ finished: Promise.resolve() }) },
+  });
+  assert.equal(disabledRes.supported, false);
+  assert.equal(await disabledRes.finished, 'sync');
+
+  const aborted = new AbortController();
+  aborted.abort();
+  let abortRan = false;
+  const abortRes = runViewTransition(() => {
+    abortRan = true;
+    return 'nope';
+  }, { signal: aborted.signal });
+  assert.equal(abortRan, false);
+  assert.equal(await abortRes.finished, undefined);
+
+  let skipped = false;
+  const liveAc = new AbortController();
+  let capturedErr: unknown = null;
+  const vt = runViewTransition(
+    () => 'transitioned',
+    {
+      signal: liveAc.signal,
+      document: {
+        startViewTransition(cb) {
+          return {
+            finished: Promise.resolve().then(() => cb()),
+            skipTransition() {
+              skipped = true;
+            },
+          };
+        },
+      },
+      onError(err) {
+        capturedErr = err;
+      },
+    }
+  );
+  assert.equal(vt.supported, true);
+  assert.equal(await vt.finished, 'transitioned');
+  assert.equal(capturedErr, null);
+  liveAc.abort();
+  assert.equal(skipped, false);
+
+  // 2. isValidCustomElementTag & defineCustomElement SSR/mock registration
+  assert.equal(isValidCustomElementTag('vwf-counter'), true);
+  assert.equal(isValidCustomElementTag('Counter'), false);
+  assert.equal(isValidCustomElementTag('counter'), false);
+
+  const Badge = defineComponent<{ label?: string }>((props) => h('span', null, () => String(props.label ?? '')), {
+    name: 'Badge',
+  });
+  assert.throws(() => defineCustomElement('invalid', Badge), /Invalid custom element tag/);
+
+  const definedMap = new Map<string, CustomElementConstructor>();
+  const mockRegistry = {
+    get: (name: string) => definedMap.get(name),
+    define: (name: string, ctor: CustomElementConstructor) => {
+      definedMap.set(name, ctor);
+    },
+  };
+
+  class MockNode {
+    nodeType = 1;
+    tagName = 'DIV';
+    childNodes: MockNode[] = [];
+    parentNode: MockNode | null = null;
+    textContent: string | null = '';
+    data = '';
+    attrs = new Map<string, string>();
+    constructor(tag = 'DIV') {
+      this.tagName = tag.toUpperCase();
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    appendChild<T extends MockNode>(n: T): T {
+      n.parentNode = this;
+      this.childNodes.push(n);
+      return n;
+    }
+    removeChild(n: MockNode) {
+      const i = this.childNodes.indexOf(n);
+      if (i >= 0) this.childNodes.splice(i, 1);
+      n.parentNode = null;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+
+  const mockDoc = {
+    createElement: (tag: string) => new MockNode(tag),
+    createTextNode: (text: string) => {
+      const n = new MockNode('#text');
+      n.nodeType = 3;
+      n.data = text;
+      return n;
+    },
+    createComment: (data: string) => {
+      const n = new MockNode('#comment');
+      n.nodeType = 8;
+      n.data = data;
+      return n;
+    },
+  };
+
+  class MockHost extends MockNode {
+    shadowRoot: MockNode | null = null;
+    attachShadow() {
+      this.shadowRoot = new MockNode('#shadow');
+      return this.shadowRoot;
+    }
+  }
+
+  const reg = defineCustomElement('vwf-badge', Badge, {
+    observedAttributes: ['label'],
+    styles: 'span{color:blue}</style><script>alert(1)</script>',
+    registry: mockRegistry,
+    baseClass: MockHost as unknown as new (...args: any[]) => HTMLElement,
+    document: mockDoc as any,
+  });
+  assert.equal(reg.registered, true);
+  assert.equal(reg.alreadyDefined, false);
+
+  const dupReg = defineCustomElement('vwf-badge', Badge, {
+    registry: mockRegistry,
+    baseClass: MockHost as unknown as new (...args: any[]) => HTMLElement,
+  });
+  assert.equal(dupReg.registered, false);
+  assert.equal(dupReg.alreadyDefined, true);
+
+  const ElCtor = reg.elementClass as unknown as {
+    new (): MockHost & {
+      connectedCallback(): void;
+      attributeChangedCallback(name: string, o: string | null, n: string | null): void;
+      disconnectedCallback(): void;
+      getValdevraStats(): { activeDisposers: number } | null;
+    };
+    observedAttributes: string[];
+  };
+  assert.deepEqual(ElCtor.observedAttributes, ['label']);
+  const inst = new ElCtor();
+  inst.setAttribute('label', 'Alpha');
+  inst.connectedCallback();
+  const shadow = inst.shadowRoot!;
+  assert.equal(shadow.childNodes.length, 2);
+  assert.ok(!String(shadow.childNodes[0].textContent).includes('</style><script>'));
+  const mountDiv = shadow.childNodes[1];
+  const findText = (n: MockNode): string =>
+    n.nodeType === 3 ? n.data : n.childNodes.map(findText).join('');
+  assert.equal(findText(mountDiv), 'Alpha');
+  inst.attributeChangedCallback('label', 'Alpha', 'Beta');
+  assert.equal(findText(mountDiv), 'Beta');
+  assert.ok((inst.getValdevraStats()?.activeDisposers ?? 0) > 0);
+  inst.disconnectedCallback();
+  assert.equal(inst.getValdevraStats(), null);
+
+  // 3. createRenderDiagnosticsSession ring buffer & clamping
+  const diag = createRenderDiagnosticsSession({ maxEvents: 2 });
+  diag.record({ kind: 'mount', component: 'App', durationMs: 2 });
+  diag.record({ kind: 'hydrate', component: 'Hero', durationMs: Number.NaN });
+  diag.record({ kind: 'update', component: 'List', durationMs: 4 });
+  const sum = diag.getSummary();
+  assert.equal(sum.totalEvents, 3);
+  assert.equal(sum.mounts, 1);
+  assert.equal(sum.hydrations, 1);
+  assert.equal(sum.updates, 1);
+  assert.equal(sum.avgDurationMs, 2);
+  assert.equal(sum.maxDurationMs, 4);
+  assert.equal(sum.recent.length, 2);
+  assert.equal(sum.recent[0].component, 'Hero');
+  diag.reset();
+  assert.equal(diag.getSummary().totalEvents, 0);
+});
+
+test('@valdevra/core Phase 66 (ADR-061): runViewTransition reports errors once & defineCustomElement filters unsafe attributes', async () => {
+  let onErrorCount = 0;
+  const failDoc = {
+    startViewTransition(cb: () => void | Promise<void>) {
+      const p = Promise.resolve().then(() => cb());
+      return { finished: p, skipTransition() {} };
+    },
+  };
+  const vtHandle = runViewTransition(
+    () => {
+      throw new Error('vt-boom');
+    },
+    {
+      document: failDoc,
+      onError: () => {
+        onErrorCount += 1;
+      },
+    }
+  );
+  await assert.rejects(() => vtHandle.finished, /vt-boom/);
+  assert.equal(onErrorCount, 1);
+
+  const regMap = new Map<string, CustomElementConstructor>();
+  const mockRegistry = {
+    get: (name: string) => regMap.get(name),
+    define: (name: string, ctor: CustomElementConstructor) => {
+      regMap.set(name, ctor);
+    },
+  };
+  class BaseEl {
+    attachShadow() {
+      return { appendChild() {} };
+    }
+  }
+  const SafeComp = defineComponent(() => h('span', null, 'ok'), { name: 'SafeComp' });
+  const reg = defineCustomElement('vwf-safe-el', SafeComp, {
+    observedAttributes: ['label', '__proto__', 'constructor', 'prototype', ''],
+    shadow: 'invalid' as any,
+    registry: mockRegistry,
+    baseClass: BaseEl as unknown as new (...args: any[]) => HTMLElement,
+  });
+  assert.equal(reg.registered, true);
+  assert.deepEqual(
+    (reg.elementClass as unknown as { observedAttributes: string[] }).observedAttributes,
+    ['label']
+  );
+  // Missing document should gracefully fall back without throwing during connectedCallback
+  const el = new (reg.elementClass as unknown as new () => {
+    connectedCallback(): void;
+    disconnectedCallback(): void;
+    appendChild(): void;
+    removeChild(): void;
+    insertBefore(): void;
+    addEventListener(): void;
+    removeEventListener(): void;
+    childNodes: unknown[];
+  })();
+  el.childNodes = [];
+  el.appendChild = () => {};
+  el.removeChild = () => {};
+  el.insertBefore = () => {};
+  el.addEventListener = () => {};
+  el.removeEventListener = () => {};
+  assert.doesNotThrow(() => {
+    el.connectedCallback();
+    el.disconnectedCallback();
+  });
+});

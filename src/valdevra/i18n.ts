@@ -374,13 +374,26 @@ export function serializeLocaleCookie(
     secure?: boolean;
   } = {}
 ): string {
-  const name = (options.cookieName ?? 'vwf_locale').replace(/[^a-zA-Z0-9_-]/g, '');
+  const name = (options.cookieName ?? 'vwf_locale').replace(/[^a-zA-Z0-9_-]/g, '') || 'vwf_locale';
+  const rawPath = options.path ?? '/';
+  if (/[\r\n;\x00]/.test(rawPath)) {
+    throw new Error(`Invalid locale cookie path containing control or delimiter characters: "${rawPath}"`);
+  }
+  const sameSite = options.sameSite ?? 'Lax';
+  if (sameSite !== 'Lax' && sameSite !== 'Strict' && sameSite !== 'None') {
+    throw new Error(`Invalid locale cookie SameSite attribute: "${String(sameSite)}"`);
+  }
+  const rawMaxAge = options.maxAgeSeconds;
+  const maxAgeSeconds =
+    rawMaxAge !== undefined && Number.isFinite(rawMaxAge)
+      ? Math.max(0, Math.floor(rawMaxAge))
+      : 60 * 60 * 24 * 365;
   const value = encodeURIComponent(normalizeLocale(locale));
   const parts = [
     `${name}=${value}`,
-    `Path=${options.path ?? '/'}`,
-    `Max-Age=${Math.max(0, Math.floor(options.maxAgeSeconds ?? 60 * 60 * 24 * 365))}`,
-    `SameSite=${options.sameSite ?? 'Lax'}`,
+    `Path=${rawPath}`,
+    `Max-Age=${maxAgeSeconds}`,
+    `SameSite=${sameSite}`,
   ];
   if (options.secure !== false) {
     parts.push('Secure');
@@ -477,7 +490,11 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
   const fallbackLocale = normalizeLocale(options.fallbackLocale ?? defaultLocale);
   const initialMessages: TranslationCatalogs = {};
   for (const [loc, msgs] of Object.entries(options.messages)) {
-    initialMessages[normalizeLocale(loc)] = msgs;
+    const rawLoc = loc.trim();
+    if (!rawLoc || UNSAFE_KEYS.has(rawLoc)) continue;
+    const norm = normalizeLocale(rawLoc);
+    if (!norm || UNSAFE_KEYS.has(norm)) continue;
+    initialMessages[norm] = msgs;
   }
 
   const supportedLocales = Array.from(
@@ -520,8 +537,11 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
   };
 
   const hasKey = (key: string, targetLocale?: string): boolean => {
+    const rawTarget = targetLocale?.trim();
+    if (rawTarget && UNSAFE_KEYS.has(rawTarget)) return false;
     const loc = normalizeLocale(targetLocale ?? localeSignal.get());
-    const catalog = catalogsSignal.peek()[loc];
+    const catalogs = catalogsSignal.peek();
+    const catalog = Object.prototype.hasOwnProperty.call(catalogs, loc) ? catalogs[loc] : undefined;
     return resolveMessageNode(catalog, key) !== undefined;
   };
 
@@ -550,6 +570,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     if (!candidates.includes(defaultLocale)) candidates.push(defaultLocale);
 
     for (const candidate of candidates) {
+      if (!Object.prototype.hasOwnProperty.call(catalogs, candidate)) continue;
       const found = resolveMessageNode(catalogs[candidate], key);
       if (found !== undefined) {
         return { resolvedLeaf: found, activeLocale, resolvedInLocale: candidate };
@@ -600,9 +621,12 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
   };
 
   const mergeMessages = (locale: string, nextMessages: TranslationMessages): void => {
-    const norm = normalizeLocale(locale);
+    const rawLoc = locale.trim();
+    if (!rawLoc || UNSAFE_KEYS.has(rawLoc)) return;
+    const norm = normalizeLocale(rawLoc);
+    if (!norm || UNSAFE_KEYS.has(norm)) return;
     const current = catalogsSignal.peek();
-    const existing = current[norm] ?? {};
+    const existing = Object.prototype.hasOwnProperty.call(current, norm) ? current[norm] : {};
     catalogsSignal.set({
       ...current,
       [norm]: deepMergeCatalog(existing, nextMessages),

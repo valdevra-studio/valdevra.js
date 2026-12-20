@@ -568,9 +568,9 @@ test('Config, Project Scaffolder, ZIP Archive, and Live Benchmarks', async () =>
   assert.equal(zip[3], 0x04);
 
   const bench = await runValdevraBenchmarks();
-  assert.equal(bench.length, 10);
+  assert.equal(bench.length, 12);
   assert.ok(bench.every((b) => b.opsPerSec > 0));
-  for (const id of ['view-ssr', 'compiler-transform', 'compiler-cache', 'tag-cache-lru', 'isr-engine-hit']) {
+  for (const id of ['view-ssr', 'view-virtual-window', 'view-tree-inspect', 'compiler-transform', 'compiler-cache', 'tag-cache-lru', 'isr-engine-hit']) {
     assert.ok(bench.some((b) => b.id === id), `Missing benchmark suite ${id}`);
   }
 });
@@ -2725,7 +2725,7 @@ test('Phase 44 End-to-End: Integrated expect().toBeAccessible() matchers, WCAG d
 
   const { captureBenchmarkSnapshot } = await import('./benchmarks.ts');
   const snapshot = await captureBenchmarkSnapshot();
-  assert.equal(snapshot.benchmarks.length, 10);
+  assert.equal(snapshot.benchmarks.length, 12);
   assert.equal(Number.isNaN(Date.parse(snapshot.measuredAt)), false);
   for (const row of snapshot.benchmarks) {
     assert.equal(row.opsPerSec > 0, true);

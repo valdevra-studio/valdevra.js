@@ -159,7 +159,7 @@ Commands:
     --write                   Rewrite files in place with canonical formatting
     --json                    Output machine-readable formatting report
   lint [dir]                  Run Valdevra static architecture, security & cycle linter (--typecheck, --json)
-  bench                       Run 10-suite runtime performance & memory benchmark (--filter, --warmup, --budget-ms, --json)
+  bench                       Run 12-suite runtime performance & memory benchmark (--filter, --warmup, --budget-ms, --json)
   analyze [dir]               Analyze bundle chunks, gzip footprint, DCE & asset budgets
     --target <client|server|node|edge>
     --entry <file>

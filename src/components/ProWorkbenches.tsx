@@ -149,6 +149,8 @@ import {
   ValdevraRscOutlet,
   type DecodedRscPayload,
 } from '../valdevra/react';
+import { computeVirtualWindow, inspectRenderTree } from '../valdevra/view';
+import { createRenderDiagnosticsSession, runViewTransition } from '../valdevra/viewInterop';
 
 type ServiceRecord = {
   id: string;
@@ -2013,7 +2015,7 @@ export function GraphqlRscWorkbench() {
   );
 }
 
-type NativePresetId = 'counter' | 'list' | 'boundary' | 'context';
+type NativePresetId = 'counter' | 'list' | 'boundary' | 'context' | 'svg-virtual' | 'diagnostics';
 
 const ThemeCtx = createComponentContext<{ badge: string }>({ badge: 'emerald' }, 'ThemeCtx');
 
@@ -2047,7 +2049,12 @@ export function NativeViewWorkbench() {
   });
   const [ssrPreview, setSsrPreview] = useState('');
   const [serverSnapshot, setServerSnapshot] = useState('');
+  const [diagnosticsSummary, setDiagnosticsSummary] = useState('');
   const sandboxRef = useRef<HTMLDivElement | null>(null);
+  const diagSessionRef = useRef<ReturnType<typeof createRenderDiagnosticsSession> | null>(null);
+  if (!diagSessionRef.current) {
+    diagSessionRef.current = createRenderDiagnosticsSession({ maxEvents: 25 });
+  }
 
   const loadServerNativeView = async () => {
     try {
@@ -2211,6 +2218,175 @@ export function NativeViewWorkbench() {
         );
       }
 
+      if (preset === 'svg-virtual') {
+        const scrollTop = signal(320);
+        const totalItems = 10_000;
+        const itemHeight = 32;
+        const viewportHeight = 160;
+        const series = [18, 34, 29, 48, 41, 63, 57, 74, 68, 86];
+        const polylinePoints = series
+          .map((val, idx) => `${idx * 24 + 8},${56 - Math.round((val / 100) * 44)}`)
+          .join(' ');
+        const SvgVirtualDemo = defineComponent(
+          () =>
+            h(
+              'div',
+              { className: 'space-y-3' },
+              h(
+                'div',
+                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                h('span', { className: 'text-xs font-semibold text-slate-800 dark:text-slate-200' }, 'Native SVG Namespace & 10k Virtual Window'),
+                h(
+                  'svg',
+                  {
+                    width: '232',
+                    height: '60',
+                    viewBox: '0 0 232 60',
+                    role: 'img',
+                    'aria-label': 'Native SVG throughput sparkline',
+                    className: 'rounded border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900',
+                  },
+                  h('polyline', {
+                    fill: 'none',
+                    stroke: '#1d4ed8',
+                    'stroke-width': '2.5',
+                    'stroke-linecap': 'round',
+                    'stroke-linejoin': 'round',
+                    points: polylinePoints,
+                  }),
+                  ...series.map((val, idx) =>
+                    h('circle', {
+                      cx: String(idx * 24 + 8),
+                      cy: String(56 - Math.round((val / 100) * 44)),
+                      r: '2.5',
+                      fill: '#2563eb',
+                    })
+                  )
+                )
+              ),
+              h(
+                'label',
+                { className: 'block space-y-1 text-xs text-slate-700 dark:text-slate-300' },
+                h('span', null, () => {
+                  const win = computeVirtualWindow({
+                    itemCount: totalItems,
+                    itemHeight,
+                    viewportHeight,
+                    scrollTop: scrollTop.get(),
+                    overscan: 1,
+                  });
+                  return `Scroll offset: ${scrollTop.get()}px · rows ${win.startIndex}–${win.endIndex} of ${totalItems.toLocaleString()} (offsetTop=${win.offsetTop}px, total=${win.totalHeight.toLocaleString()}px)`;
+                }),
+                h('input', {
+                  type: 'range',
+                  min: '0',
+                  max: String(totalItems * itemHeight - viewportHeight),
+                  step: String(itemHeight),
+                  value: () => String(scrollTop.get()),
+                  'aria-label': 'Virtual window scroll offset',
+                  className: 'w-full accent-blue-700',
+                  onInput: (ev: Event) => {
+                    const next = Number((ev.target as HTMLInputElement)?.value ?? 0);
+                    if (Number.isFinite(next)) scrollTop.set(next);
+                  },
+                })
+              ),
+              h(
+                'ul',
+                { className: 'space-y-1 font-mono text-xs text-slate-700 dark:text-slate-300' },
+                h(For<number>, {
+                  each: () => {
+                    const win = computeVirtualWindow({
+                      itemCount: totalItems,
+                      itemHeight,
+                      viewportHeight,
+                      scrollTop: scrollTop.get(),
+                      overscan: 1,
+                    });
+                    const indices: number[] = [];
+                    for (let i = win.startIndex; i < Math.min(win.endIndex, win.startIndex + 4); i += 1) {
+                      indices.push(i);
+                    }
+                    return indices;
+                  },
+                  keyFn: (i) => i,
+                  children: (i) =>
+                    h(
+                      'li',
+                      { className: 'rounded border border-slate-200 bg-white px-2.5 py-1 dark:border-slate-800 dark:bg-slate-900' },
+                      `row[${i}] · y=${i * itemHeight}px · edge-worker-${String(i % 64).padStart(2, '0')}`
+                    ),
+                })
+              )
+            ),
+          { name: 'SvgVirtualDemo', island: true }
+        );
+        return h(SvgVirtualDemo, null);
+      }
+
+      if (preset === 'diagnostics') {
+        const phase = signal<'idle' | 'active'>('idle');
+        const diagRev = signal(0);
+        const session = diagSessionRef.current!;
+        const DiagnosticsDemo = defineComponent(
+          () =>
+            h(
+              'div',
+              { className: 'space-y-3' },
+              h(
+                'div',
+                { className: 'flex flex-wrap items-center gap-2' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
+                    onClick: () => {
+                      const t0 = performance.now();
+                      void runViewTransition(() => {
+                        phase.set((p) => (p === 'idle' ? 'active' : 'idle'));
+                      }).finished.finally(() => {
+                        session.record({
+                          kind: 'update',
+                          component: 'DiagnosticsDemo',
+                          durationMs: Math.max(0.01, performance.now() - t0),
+                          detail: `phase=${phase.get()}`,
+                        });
+                        diagRev.set((r) => r + 1);
+                        setDiagnosticsSummary(JSON.stringify(session.getSummary(), null, 2));
+                      });
+                    },
+                  },
+                  'Run View Transition'
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200',
+                    onClick: () => {
+                      session.reset();
+                      diagRev.set((r) => r + 1);
+                      setDiagnosticsSummary(JSON.stringify(session.getSummary(), null, 2));
+                    },
+                  },
+                  'Reset Diagnostics'
+                )
+              ),
+              h(
+                'p',
+                { className: 'rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200' },
+                () => {
+                  diagRev.get();
+                  return `Transition state: ${phase.get()} · recorded events in session: ${session.getSummary().totalEvents}`;
+                }
+              )
+            ),
+          { name: 'DiagnosticsDemo', island: true }
+        );
+        return h(DiagnosticsDemo, null);
+      }
+
       const ContextProviderDemo = defineComponent(
         () => {
           provideContext(ThemeCtx, { badge: 'native-edge-pro' });
@@ -2228,16 +2404,35 @@ export function NativeViewWorkbench() {
       return h(ContextProviderDemo, null);
     };
 
+    const t0 = performance.now();
     const tree = buildTree();
     const ssr = renderViewToString(tree);
     setSsrPreview(ssr.html);
 
     const handle = mountView(host as any, tree);
-    setDomStats(handle.getStats());
+    const session = diagSessionRef.current!;
+    session.record({
+      kind: 'mount',
+      component: preset,
+      durationMs: Math.max(0.01, performance.now() - t0),
+    });
+    const treeReport = inspectRenderTree(tree);
+    setDiagnosticsSummary(
+      JSON.stringify({ tree: treeReport, session: session.getSummary() }, null, 2)
+    );
 
-    const timer = window.setInterval(() => {
-      setDomStats(handle.getStats());
-    }, 120);
+    let lastKey = '';
+    const syncStats = () => {
+      const next = handle.getStats();
+      const key = `${next.nodesCreated}|${next.nodesAdopted}|${next.nodesReused}|${next.nodesMoved}|${next.nodesRemoved}|${next.reactiveUpdates}|${next.activeDisposers}|${next.errorsRecovered}|${next.hydrationMismatches}`;
+      if (key !== lastKey) {
+        lastKey = key;
+        setDomStats(next);
+      }
+    };
+    syncStats();
+
+    const timer = window.setInterval(syncStats, 150);
 
     return () => {
       window.clearInterval(timer);
@@ -2268,10 +2463,12 @@ export function NativeViewWorkbench() {
       <div className="flex flex-wrap gap-2">
         {(
           [
-            ['counter', 'Counter Island (O(1))'],
+            ['counter', 'Counter Island'],
             ['list', 'Keyed List (<For>)'],
-            ['boundary', 'ErrorBoundary Recovery'],
+            ['boundary', 'ErrorBoundary'],
             ['context', 'Context & Show'],
+            ['svg-virtual', 'SVG & Virtual'],
+            ['diagnostics', 'Diagnostics'],
           ] as Array<[NativePresetId, string]>
         ).map(([id, label]) => (
           <button
@@ -2291,11 +2488,11 @@ export function NativeViewWorkbench() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <span className="whitespace-nowrap text-xs font-semibold text-slate-700 dark:text-slate-300">
               Live Native DOM Mount (mountView)
             </span>
-            <span className="font-mono text-xs tabular-nums text-slate-500">
+            <span className="whitespace-nowrap font-mono text-xs tabular-nums text-slate-500">
               nodes={domStats.nodesCreated} · reused={domStats.nodesReused} · updates={domStats.reactiveUpdates}
             </span>
           </div>
@@ -2314,13 +2511,15 @@ export function NativeViewWorkbench() {
           </div>
         </div>
 
-        <div className="min-w-0 space-y-1.5">
-          <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-            Live Node Server SSR (GET /api/valdevra/native-view)
-          </span>
-          <pre className="h-[268px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-800">
-            <code>{serverSnapshot || 'Fetching /api/valdevra/native-view...'}</code>
-          </pre>
+        <div className="min-w-0 space-y-3">
+          <div className="space-y-1.5">
+            <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {preset === 'diagnostics' ? 'Tree Inspector & Diagnostics Session' : 'Live Node Server SSR (GET /api/valdevra/native-view)'}
+            </span>
+            <pre className="h-[268px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-slate-100 dark:border-slate-800">
+              <code>{preset === 'diagnostics' ? (diagnosticsSummary || 'Collecting diagnostics...') : (serverSnapshot || 'Fetching /api/valdevra/native-view...')}</code>
+            </pre>
+          </div>
         </div>
       </div>
     </div>

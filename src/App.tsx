@@ -175,7 +175,7 @@ export default function App() {
         id: 'nav-benchmarks',
         group: 'Workspaces',
         label: 'Live Runtime Benchmarks',
-        description: '10-suite Browser Thread and Node Server micro-benchmarks',
+        description: '12-suite Browser Thread and Node Server micro-benchmarks',
         shortcut: '4',
         onSelect: () => handleNavigate('benchmarks'),
       },

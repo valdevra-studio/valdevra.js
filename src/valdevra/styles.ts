@@ -1375,8 +1375,12 @@ export function renderResponsivePicture(options: ResponsivePictureOptions): stri
     `srcset="${escapeAttrValue(imgSrcSet.srcSet)}"`,
     `sizes="${escapeAttrValue(imgSrcSet.sizes)}"`,
   ];
-  if (options.width !== undefined) imgAttrs.push(`width="${Math.floor(options.width)}"`);
-  if (options.height !== undefined) imgAttrs.push(`height="${Math.floor(options.height)}"`);
+  if (options.width !== undefined && Number.isFinite(options.width) && options.width > 0) {
+    imgAttrs.push(`width="${Math.floor(options.width)}"`);
+  }
+  if (options.height !== undefined && Number.isFinite(options.height) && options.height > 0) {
+    imgAttrs.push(`height="${Math.floor(options.height)}"`);
+  }
   if (options.loading) imgAttrs.push(`loading="${options.loading}"`);
   if (options.decoding) imgAttrs.push(`decoding="${options.decoding}"`);
   if (options.fetchPriority) imgAttrs.push(`fetchpriority="${options.fetchPriority}"`);

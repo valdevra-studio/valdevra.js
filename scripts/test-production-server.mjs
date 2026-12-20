@@ -326,7 +326,7 @@ try {
     throw new Error(`Unexpected /api/valdevra/benchmarks status (${benchRes.status}).`);
   }
   const benchJson = await benchRes.json();
-  if (!Array.isArray(benchJson?.benchmarks) || benchJson.benchmarks.length < 10) {
+  if (!Array.isArray(benchJson?.benchmarks) || benchJson.benchmarks.length < 12) {
     throw new Error(`Production /api/valdevra/benchmarks missing suite results: ${JSON.stringify(benchJson)}`);
   }
 

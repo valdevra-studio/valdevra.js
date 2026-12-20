@@ -169,6 +169,7 @@ interface InternalContainerHooks {
   getDescriptorChain(id: symbol): { owner: InternalContainerHooks; descriptor: ServiceDescriptor<unknown> } | undefined;
   getMultiDescriptors(id: symbol): Array<{ owner: InternalContainerHooks; descriptor: ServiceDescriptor<unknown> }>;
   getAllDescriptors(): Map<symbol, { owner: InternalContainerHooks; descriptor: ServiceDescriptor<unknown>; multiCount: number }>;
+  getAllDescriptorEntries(): Map<symbol, ServiceDescriptor<unknown>[]>;
   resolveOwnedSync<T>(
     token: InjectionToken<T>,
     descriptor: ServiceDescriptor<unknown>,
@@ -397,6 +398,22 @@ function createInternalContainer(
       }
       return combined;
     },
+    getAllDescriptorEntries() {
+      const combined = parentHooks
+        ? parentHooks.getAllDescriptorEntries()
+        : new Map<symbol, ServiceDescriptor<unknown>[]>();
+      for (const [id, descriptor] of registry.entries()) {
+        const localMulti = multiRegistry.get(id);
+        if (localMulti && localMulti.length > 0) {
+          const existing = combined.get(id);
+          const inheritedMulti = existing ? existing.filter((d) => d.multi) : [];
+          combined.set(id, [...inheritedMulti, ...localMulti]);
+        } else {
+          combined.set(id, [descriptor]);
+        }
+      }
+      return combined;
+    },
     resolveOwnedSync<T>(
       token: InjectionToken<T>,
       descriptor: ServiceDescriptor<unknown>,
@@ -530,6 +547,24 @@ function createInternalContainer(
           )
         );
         const instance = (await descriptor.factory(...resolvedDeps)) as T;
+        if (disposed || parentHooks?.isDisposed()) {
+          if (descriptor.lifetime === 'singleton') {
+            if (descriptor.multi) multiSingletonPromises.delete(descriptor);
+            else singletonPromises.delete(token.id);
+          } else if (descriptor.lifetime === 'scoped') {
+            if (descriptor.multi) getMultiScopedPromises(scopedCache).delete(descriptor);
+            else scopedAsyncInFlight.delete(token.id);
+          }
+          try {
+            await disposeInstance(instance);
+          } catch {
+            // Preserve CONTAINER_DISPOSED as the primary rejection reason.
+          }
+          throw new ValdevraDIError(
+            `Cannot finish resolving service "${token.name}" because DI container has been disposed.`,
+            'CONTAINER_DISPOSED'
+          );
+        }
         descriptor.resolvedCount += 1;
 
         if (descriptor.lifetime === 'singleton') {
@@ -576,7 +611,7 @@ function createInternalContainer(
 
       return execPromise;
     },
-    isDisposed: () => disposed,
+    isDisposed: () => disposed || Boolean(parentHooks?.isDisposed()),
   };
 
   function resolveSyncByToken<T>(
@@ -765,7 +800,7 @@ function createInternalContainer(
           scopedTransientDisposables
         );
       },
-      isDisposed: () => scopeDisposed || disposed,
+      isDisposed: () => scopeDisposed || disposed || Boolean(parentHooks?.isDisposed()),
       async dispose() {
         if (scopeDisposed) return;
         scopeDisposed = true;
@@ -775,11 +810,24 @@ function createInternalContainer(
         scopedAsyncInFlight.clear();
         scopedTransientDisposables.length = 0;
 
+        const errors: unknown[] = [];
         for (const instance of transientEntries) {
-          await disposeInstance(instance);
+          try {
+            await disposeInstance(instance);
+          } catch (err) {
+            errors.push(err);
+          }
         }
         for (const instance of scopedEntries) {
-          await disposeInstance(instance);
+          try {
+            await disposeInstance(instance);
+          } catch (err) {
+            errors.push(err);
+          }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) {
+          throw new AggregateError(errors, 'One or more scoped DI service disposers failed.');
         }
       },
       clear: () => {
@@ -836,21 +884,25 @@ function createInternalContainer(
   }
 
   function detectCaptiveDependencies(): CaptiveDependencyIssue[] {
-    const all = hooks.getAllDescriptors();
+    const allEntries = hooks.getAllDescriptorEntries();
     const issues: CaptiveDependencyIssue[] = [];
-    for (const { descriptor } of all.values()) {
-      if (descriptor.lifetime !== 'singleton') continue;
-      for (const dep of descriptor.dependencies) {
-        const depEntry = all.get(dep.id);
-        if (!depEntry) continue;
-        if (depEntry.descriptor.lifetime === 'scoped' || depEntry.descriptor.lifetime === 'transient') {
-          issues.push({
-            parent: descriptor.token.name,
-            parentLifetime: descriptor.lifetime,
-            dependency: dep.name,
-            dependencyLifetime: depEntry.descriptor.lifetime,
-            message: `Captive dependency detected: singleton "${descriptor.token.name}" depends on ${depEntry.descriptor.lifetime} service "${dep.name}".`,
-          });
+    for (const descriptors of allEntries.values()) {
+      for (const descriptor of descriptors) {
+        if (descriptor.lifetime !== 'singleton') continue;
+        for (const dep of descriptor.dependencies) {
+          const depDescriptors = allEntries.get(dep.id);
+          if (!depDescriptors) continue;
+          for (const depDescriptor of depDescriptors) {
+            if (depDescriptor.lifetime === 'scoped' || depDescriptor.lifetime === 'transient') {
+              issues.push({
+                parent: descriptor.token.name,
+                parentLifetime: descriptor.lifetime,
+                dependency: dep.name,
+                dependencyLifetime: depDescriptor.lifetime,
+                message: `Captive dependency detected: singleton "${descriptor.token.name}" depends on ${depDescriptor.lifetime} service "${dep.name}".`,
+              });
+            }
+          }
         }
       }
     }
@@ -858,42 +910,44 @@ function createInternalContainer(
   }
 
   function validateGraph(validateOpts: ValidateGraphOptions = {}): ServiceGraphNode[] {
-    const all = hooks.getAllDescriptors();
+    const allEntries = hooks.getAllDescriptorEntries();
     const visited = new Set<symbol>();
     const visiting = new Set<symbol>();
 
     function visit(id: symbol, chain: string[]) {
       if (visited.has(id)) return;
-      const entry = all.get(id);
-      if (!entry) return;
-      const descriptor = entry.descriptor;
+      const descriptors = allEntries.get(id);
+      if (!descriptors || descriptors.length === 0) return;
+      const tokenName = descriptors[0].token.name;
       if (visiting.has(id)) {
         throw new ValdevraDIError(
-          `Circular dependency detected: ${[...chain, descriptor.token.name].join(' -> ')}`,
+          `Circular dependency detected: ${[...chain, tokenName].join(' -> ')}`,
           'CIRCULAR_DEPENDENCY'
         );
       }
       visiting.add(id);
-      for (const dep of descriptor.dependencies) {
-        if (!all.has(dep.id)) {
-          throw new ValdevraDIError(
-            `Service "${descriptor.token.name}" depends on unregistered service "${dep.name}".`,
-            'MISSING_SERVICE'
-          );
+      for (const descriptor of descriptors) {
+        for (const dep of descriptor.dependencies) {
+          if (!allEntries.has(dep.id)) {
+            throw new ValdevraDIError(
+              `Service "${descriptor.token.name}" depends on unregistered service "${dep.name}".`,
+              'MISSING_SERVICE'
+            );
+          }
+          if (visiting.has(dep.id)) {
+            throw new ValdevraDIError(
+              `Circular dependency detected: ${[...chain, descriptor.token.name, dep.name].join(' -> ')}`,
+              'CIRCULAR_DEPENDENCY'
+            );
+          }
+          visit(dep.id, [...chain, descriptor.token.name]);
         }
-        if (visiting.has(dep.id)) {
-          throw new ValdevraDIError(
-            `Circular dependency detected: ${[...chain, descriptor.token.name, dep.name].join(' -> ')}`,
-            'CIRCULAR_DEPENDENCY'
-          );
-        }
-        visit(dep.id, [...chain, descriptor.token.name]);
       }
       visiting.delete(id);
       visited.add(id);
     }
 
-    for (const id of all.keys()) {
+    for (const id of allEntries.keys()) {
       visit(id, []);
     }
 
@@ -919,11 +973,24 @@ function createInternalContainer(
     singletonPromises.clear();
     rootTransientDisposables.length = 0;
 
+    const errors: unknown[] = [];
     for (const instance of transientEntries) {
-      await disposeInstance(instance);
+      try {
+        await disposeInstance(instance);
+      } catch (err) {
+        errors.push(err);
+      }
     }
     for (const instance of singletonEntries) {
-      await disposeInstance(instance);
+      try {
+        await disposeInstance(instance);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) {
+      throw new AggregateError(errors, 'One or more DI service disposers failed.');
     }
   }
 
@@ -957,7 +1024,7 @@ function createInternalContainer(
     findByTag,
     detectCaptiveDependencies,
     validateGraph,
-    isDisposed: () => disposed,
+    isDisposed: () => disposed || Boolean(parentHooks?.isDisposed()),
     dispose,
     inspectGraph,
   };

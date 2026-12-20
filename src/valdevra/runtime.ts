@@ -474,7 +474,11 @@ export function createValdevraApp(options: {
 } = {}) {
   const sdkVersion = options.sdkVersion ?? VALDEVRA_SDK_VERSION;
   const strictDi = options.strictDi ?? false;
-  const defaultHealthTimeoutMs = Math.max(10, options.healthCheckTimeoutMs ?? 5000);
+  const rawHealthTimeout = options.healthCheckTimeoutMs;
+  const defaultHealthTimeoutMs =
+    rawHealthTimeout !== undefined && Number.isFinite(rawHealthTimeout)
+      ? Math.min(2_147_483_647, Math.max(10, Math.floor(rawHealthTimeout)))
+      : 5000;
   const allowedPermissions = options.allowedPluginPermissions
     ? new Set(options.allowedPluginPermissions)
     : null;
@@ -649,11 +653,12 @@ export function createValdevraApp(options: {
       const probePromise = Promise.resolve().then(() => entry.probe(controller.signal));
       const racePromise = new Promise<{ ok: boolean; detail?: string } | boolean>((resolve, reject) => {
         if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+          const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
           timer = setTimeout(() => {
             timedOut = true;
             controller.abort();
-            reject(new Error(`Health check timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
+            reject(new Error(`Health check timed out after ${safeTimeoutMs}ms`));
+          }, safeTimeoutMs);
         }
         probePromise.then(resolve, reject);
       });

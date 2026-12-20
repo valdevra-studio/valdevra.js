@@ -667,7 +667,7 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
       benchmarks: Array<{ id: string; opsPerSec: number }>;
       memory: { rssMb: number; heapUsedMb: number } | null;
     };
-    assert.equal(benchOut.benchmarks.length, 10);
+    assert.equal(benchOut.benchmarks.length, 12);
     assert.ok(benchOut.benchmarks.every((b) => b.opsPerSec > 0));
     assert.ok(benchOut.memory !== null && benchOut.memory.heapUsedMb > 0);
 

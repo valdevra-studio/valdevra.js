@@ -630,11 +630,13 @@ export function parseFormData<TValues extends Record<string, unknown> = Record<s
     if (isFileEntryLike(rawValue)) {
       if (rawValue.name === '' && rawValue.size === 0) continue;
       if (!files[canonPath]) files[canonPath] = [];
+      const rawSize = Number(rawValue.size);
+      const rawLastMod = Number(rawValue.lastModified ?? 0);
       files[canonPath].push({
         name: String(rawValue.name),
-        size: Math.max(0, Number(rawValue.size)),
+        size: Number.isFinite(rawSize) ? Math.max(0, rawSize) : 0,
         type: String(rawValue.type ?? 'application/octet-stream'),
-        lastModified: Number(rawValue.lastModified ?? 0),
+        lastModified: Number.isFinite(rawLastMod) ? Math.max(0, rawLastMod) : 0,
       });
       continue;
     }
@@ -710,12 +712,16 @@ export function normalizeFormFiles(
     : isFileInputListLike(input)
       ? Array.from({ length: input.length }, (_, i) => input[i]).filter(Boolean)
       : [];
-  return rawList.map((file) => ({
-    name: String(file.name ?? 'unnamed'),
-    size: Math.max(0, Number(file.size ?? 0)),
-    type: String(file.type ?? 'application/octet-stream'),
-    lastModified: Number(file.lastModified ?? 0),
-  }));
+  return rawList.map((file) => {
+    const rawSize = Number(file.size ?? 0);
+    const rawLastMod = Number(file.lastModified ?? 0);
+    return {
+      name: String(file.name ?? 'unnamed'),
+      size: Number.isFinite(rawSize) ? Math.max(0, rawSize) : 0,
+      type: String(file.type ?? 'application/octet-stream'),
+      lastModified: Number.isFinite(rawLastMod) ? Math.max(0, rawLastMod) : 0,
+    };
+  });
 }
 
 export function validateFormFiles(
@@ -730,8 +736,12 @@ export function validateFormFiles(
   }
   let totalBytes = 0;
   for (const file of files) {
-    totalBytes += file.size;
-    if (rules.maxBytesPerFile !== undefined && file.size > rules.maxBytesPerFile) {
+    const fileSize = Number(file.size);
+    if (!Number.isFinite(fileSize) || fileSize < 0) {
+      return `"${file.name}" has an invalid file size`;
+    }
+    totalBytes += fileSize;
+    if (rules.maxBytesPerFile !== undefined && fileSize > rules.maxBytesPerFile) {
       return `"${file.name}" exceeds max file size (${rules.maxBytesPerFile} bytes)`;
     }
     if (rules.accept && rules.accept.length > 0) {
@@ -1140,7 +1150,10 @@ export function createForm<
     const key = canon(name);
     const asyncRule = getAsyncValidator(key);
     if (!asyncRule) return;
-    const debounceMs = asyncRule.debounceMs ?? 0;
+    const rawDebounce = asyncRule.debounceMs ?? 0;
+    const debounceMs = Number.isFinite(rawDebounce)
+      ? Math.min(2_147_483_647, Math.max(0, Math.floor(rawDebounce)))
+      : 0;
     clearAsyncFieldTimerAndAbort(key);
     if (debounceMs <= 0) {
       void runAsyncFieldValidator(key);
@@ -2206,7 +2219,10 @@ export function createForm<
     if (draftConfig.restoreOnInit !== false) {
       restoreDraft();
     }
-    const debounceMs = draftConfig.debounceMs ?? 120;
+    const rawDebounce = draftConfig.debounceMs ?? 120;
+    const debounceMs = Number.isFinite(rawDebounce)
+      ? Math.min(2_147_483_647, Math.max(0, Math.floor(rawDebounce)))
+      : 120;
     draftWatcherStop = watch(() => {
       if (draftTimer !== null) clearTimeout(draftTimer);
       if (debounceMs <= 0) {

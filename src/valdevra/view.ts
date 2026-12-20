@@ -13,6 +13,48 @@ export const VWF_COMPONENT = Symbol.for('valdevra.component');
 export const VWF_FOR = Symbol.for('valdevra.for');
 export const VWF_PORTAL = Symbol.for('valdevra.portal');
 export const VWF_MEMO = Symbol.for('valdevra.memo');
+export const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+export const MATHML_NAMESPACE = 'http://www.w3.org/1998/Math/MathML';
+
+export type ElementNamespace = 'html' | 'svg' | 'mathml';
+
+export function resolveElementNamespace(
+  tag: string,
+  parentNamespace: ElementNamespace = 'html'
+): ElementNamespace {
+  const lower = tag.toLowerCase();
+  if (lower === 'svg') return 'svg';
+  if (lower === 'math') return 'mathml';
+  if (parentNamespace === 'svg' && lower === 'foreignobject') return 'html';
+  return parentNamespace;
+}
+
+function clampMaxDepth(value: number | undefined, fallback = 64): number {
+  const num = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback;
+  return Math.max(1, Math.min(512, num));
+}
+
+function safeSerializeJsonState(value: unknown): string {
+  try {
+    const json = JSON.stringify(value ?? null);
+    return (json ?? 'null')
+      .replace(/</g, '\\u003c')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  } catch (err) {
+    throw new ValdevraViewError(
+      `Failed to serialize page state: ${err instanceof Error ? err.message : String(err)}`,
+      'STATE_SERIALIZATION_ERROR'
+    );
+  }
+}
+
+export interface ViewEventBinding<TEvent = any> {
+  handler: (event: TEvent) => void;
+  capture?: boolean;
+  once?: boolean;
+  passive?: boolean;
+}
 
 export type ViewPrimitive = string | number | boolean | null | undefined;
 export interface ViewAccessor<T = ViewChild> {
@@ -741,6 +783,65 @@ function resolveForChildren<T>(forProps: ForProps<T>, depth: number): ViewChild 
   });
 }
 
+function wrapIslandHtml(
+  compFn: ComponentType<any>,
+  props: Record<string, unknown>,
+  seq: number,
+  innerHtml: string
+): { html: string; meta: SerializedIslandMeta } {
+  const id = `vwf_island_${seq}`;
+  const name = compFn.displayName || compFn.name || 'Island';
+  const serializableProps = buildSerializableIslandProps(compFn, props);
+  const encodedProps = escapeHtmlAttr(JSON.stringify(serializableProps));
+  return {
+    html: `<div data-vwf-island="${escapeHtmlAttr(name)}" data-vwf-island-id="${id}" data-vwf-props="${encodedProps}">${innerHtml}</div>`,
+    meta: { id, name, props: serializableProps },
+  };
+}
+
+function renderOpeningTag(
+  rawType: unknown,
+  props: Record<string, unknown>
+): { tag: string; open: string; isVoid: boolean; trustedHtml: string | null } | null {
+  const tag = String(rawType).replace(/[^a-zA-Z0-9:-]/g, '');
+  if (!tag) return null;
+  const { attrs, trustedHtml } = renderIntrinsicAttrsToString(props);
+  return {
+    tag,
+    open: attrs.length > 0 ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`,
+    isVoid: VOID_HTML_TAGS.has(tag.toLowerCase()),
+    trustedHtml,
+  };
+}
+
+function pushComponentScope(compFn: ComponentType<any>, props: Record<string, unknown>): ActiveComponentFrame {
+  const scopeMap = new Map<symbol, unknown>();
+  const slotsMap = createComponentSlotsMap(props);
+  if (compFn !== Slot) scopeMap.set(ACTIVE_SLOTS_CTX.id, slotsMap);
+  const frame: ActiveComponentFrame = {
+    mountCallbacks: [],
+    cleanupCallbacks: [],
+    errorCapturedHandlers: [],
+    slots: slotsMap,
+  };
+  contextStack.push(scopeMap);
+  componentFrameStack.push(frame);
+  return frame;
+}
+
+function notifyErrorCaptured(frame: ActiveComponentFrame, err: unknown): boolean {
+  if (isThenable(err)) return false;
+  const errObj = err instanceof Error ? err : new Error(String(err));
+  for (const hFn of frame.errorCapturedHandlers) {
+    try {
+      if (hFn(errObj) === false) return true;
+    } catch {
+      // ignore hook errors
+    }
+  }
+  return false;
+}
+
 export function renderViewToString(
   root: ViewChild,
   options: RenderViewOptions = {}
@@ -749,7 +850,7 @@ export function renderViewToString(
   const islands: SerializedIslandMeta[] = [];
   let errorCount = 0;
   let islandSeq = 0;
-  const maxDepth = options.maxDepth ?? 64;
+  const maxDepth = clampMaxDepth(options.maxDepth, 64);
   const withMarkers = Boolean(options.hydrationMarkers);
 
   function renderNode(node: ViewChild, depth: number): string {
@@ -825,46 +926,19 @@ export function renderViewToString(
     // Function / Component execution
     if (typeof node.type === 'function') {
       const compFn = node.type;
-      const scopeMap = new Map<symbol, unknown>();
-      const slotsMap = createComponentSlotsMap(node.props as Record<string, unknown>);
-      if (compFn !== Slot) {
-        scopeMap.set(ACTIVE_SLOTS_CTX.id, slotsMap);
-      }
-      const frame: ActiveComponentFrame = {
-        mountCallbacks: [],
-        cleanupCallbacks: [],
-        errorCapturedHandlers: [],
-        slots: slotsMap,
-      };
-      contextStack.push(scopeMap);
-      componentFrameStack.push(frame);
+      const frame = pushComponentScope(compFn, node.props as Record<string, unknown>);
       try {
         const rendered = compFn(node.props);
         const innerHtml = renderNode(rendered, depth + 1);
         if (compFn.island) {
           islandSeq += 1;
-          const islandId = `vwf_island_${islandSeq}`;
-          const islandName = compFn.displayName || compFn.name || 'Island';
-          const serializableProps = buildSerializableIslandProps(
-            compFn,
-            node.props as Record<string, unknown>
-          );
-          islands.push({ id: islandId, name: islandName, props: serializableProps });
-          const encodedProps = escapeHtmlAttr(JSON.stringify(serializableProps));
-          return `<div data-vwf-island="${escapeHtmlAttr(islandName)}" data-vwf-island-id="${islandId}" data-vwf-props="${encodedProps}">${innerHtml}</div>`;
+          const wrapped = wrapIslandHtml(compFn, node.props as Record<string, unknown>, islandSeq, innerHtml);
+          islands.push(wrapped.meta);
+          return wrapped.html;
         }
         return innerHtml;
       } catch (err) {
-        if (!isThenable(err)) {
-          const errObj = err instanceof Error ? err : new Error(String(err));
-          for (const handler of frame.errorCapturedHandlers) {
-            try {
-              if (handler(errObj) === false) break;
-            } catch {
-              // ignore secondary error hook throw
-            }
-          }
-        }
+        notifyErrorCaptured(frame, err);
         throw err;
       } finally {
         componentFrameStack.pop();
@@ -873,21 +947,12 @@ export function renderViewToString(
     }
 
     // Intrinsic HTML tag
-    const tag = String(node.type).replace(/[^a-zA-Z0-9:-]/g, '');
-    if (!tag) return '';
-
-    const { attrs, trustedHtml } = renderIntrinsicAttrsToString(
-      node.props as Record<string, unknown>
-    );
-
-    const openTag = attrs.length > 0 ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
-    if (VOID_HTML_TAGS.has(tag.toLowerCase())) {
-      return openTag;
-    }
-
+    const elMeta = renderOpeningTag(node.type, node.props as Record<string, unknown>);
+    if (!elMeta) return '';
+    if (elMeta.isVoid) return elMeta.open;
     const childrenHtml =
-      trustedHtml !== null ? trustedHtml : renderNode(node.props.children ?? null, depth + 1);
-    return `${openTag}${childrenHtml}</${tag}>`;
+      elMeta.trustedHtml !== null ? elMeta.trustedHtml : renderNode(node.props.children ?? null, depth + 1);
+    return `${elMeta.open}${childrenHtml}</${elMeta.tag}>`;
   }
 
   const rootScope = new Map<symbol, unknown>();
@@ -912,7 +977,7 @@ export function renderViewToStream(
   options: StreamViewOptions = {}
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  const maxDepth = options.maxDepth ?? 64;
+  const maxDepth = clampMaxDepth(options.maxDepth, 64);
   const withMarkers = Boolean(options.hydrationMarkers);
   let suspenseSeq = 0;
   let islandSeq = 0;
@@ -994,31 +1059,12 @@ export function renderViewToStream(
 
     if (typeof node.type === 'function') {
       const compFn = node.type;
-      const scopeMap = new Map<symbol, unknown>();
-      const slotsMap = createComponentSlotsMap(node.props as Record<string, unknown>);
-      if (compFn !== Slot) {
-        scopeMap.set(ACTIVE_SLOTS_CTX.id, slotsMap);
-      }
-      const frame: ActiveComponentFrame = {
-        mountCallbacks: [],
-        cleanupCallbacks: [],
-        errorCapturedHandlers: [],
-        slots: slotsMap,
-      };
-      contextStack.push(scopeMap);
-      componentFrameStack.push(frame);
+      pushComponentScope(compFn, node.props as Record<string, unknown>);
       try {
         const innerHtml = renderStreamingNode(compFn(node.props), depth + 1);
         if (compFn.island) {
           islandSeq += 1;
-          const islandId = `vwf_island_${islandSeq}`;
-          const islandName = compFn.displayName || compFn.name || 'Island';
-          const serializableProps = buildSerializableIslandProps(
-            compFn,
-            node.props as Record<string, unknown>
-          );
-          const encodedProps = escapeHtmlAttr(JSON.stringify(serializableProps));
-          return `<div data-vwf-island="${escapeHtmlAttr(islandName)}" data-vwf-island-id="${islandId}" data-vwf-props="${encodedProps}">${innerHtml}</div>`;
+          return wrapIslandHtml(compFn, node.props as Record<string, unknown>, islandSeq, innerHtml).html;
         }
         return innerHtml;
       } finally {
@@ -1027,16 +1073,14 @@ export function renderViewToStream(
       }
     }
 
-    const tag = String(node.type).replace(/[^a-zA-Z0-9:-]/g, '');
-    if (!tag) return '';
-    const { attrs, trustedHtml } = renderIntrinsicAttrsToString(
-      node.props as Record<string, unknown>
-    );
-    const open = attrs.length > 0 ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
-    if (VOID_HTML_TAGS.has(tag.toLowerCase())) return open;
+    const elMeta = renderOpeningTag(node.type, node.props as Record<string, unknown>);
+    if (!elMeta) return '';
+    if (elMeta.isVoid) return elMeta.open;
     const innerHtml =
-      trustedHtml !== null ? trustedHtml : renderStreamingNode(node.props.children ?? null, depth + 1);
-    return `${open}${innerHtml}</${tag}>`;
+      elMeta.trustedHtml !== null
+        ? elMeta.trustedHtml
+        : renderStreamingNode(node.props.children ?? null, depth + 1);
+    return `${elMeta.open}${innerHtml}</${elMeta.tag}>`;
   }
 
   let cancelled = false;
@@ -1085,8 +1129,10 @@ export function renderViewToStream(
       }
 
       const deadlineAt =
-        typeof options.timeoutMs === 'number' && options.timeoutMs > 0
-          ? Date.now() + options.timeoutMs
+        typeof options.timeoutMs === 'number' &&
+        Number.isFinite(options.timeoutMs) &&
+        options.timeoutMs > 0
+          ? Date.now() + Math.min(2_147_483_647, Math.max(1, Math.floor(options.timeoutMs)))
           : null;
 
       while (pending.length > 0) {
@@ -1101,7 +1147,7 @@ export function renderViewToStream(
             try {
               const racers: Array<Promise<unknown>> = [boundary.promise.catch(() => {})];
               if (deadlineAt !== null) {
-                const remaining = Math.max(0, deadlineAt - Date.now());
+                const remaining = Math.min(2_147_483_647, Math.max(0, deadlineAt - Date.now()));
                 racers.push(
                   new Promise<void>((resolve) => {
                     timerId = setTimeout(() => {
@@ -1167,7 +1213,8 @@ export function renderValdevraPage(options: {
   const safeTitle = escapeHtmlText(options.title);
   const safeDesc = escapeHtmlAttr(options.description ?? 'Rendered natively by Valdevra.js View Engine');
   const lang = escapeHtmlAttr(options.lang ?? 'en');
-  const safeState = JSON.stringify(options.state ?? null).replace(/</g, '\\u003c');
+  const safeState = safeSerializeJsonState(options.state);
+  const safeStyles = options.styles ? options.styles.replace(/<\/style/gi, '<\\/style') : '';
   const nonceAttr = options.nonce ? ` nonce="${escapeHtmlAttr(options.nonce)}"` : '';
 
   return `<!doctype html>
@@ -1178,7 +1225,7 @@ export function renderValdevraPage(options: {
     <title>${safeTitle}</title>
     <meta name="description" content="${safeDesc}" />
     ${options.headTags ?? ''}
-    ${options.styles ? `<style${nonceAttr}>${options.styles}</style>` : ''}
+    ${safeStyles ? `<style${nonceAttr}>${safeStyles}</style>` : ''}
   </head>
   <body>
     <div id="valdevra-root" data-vwf-ssr="native">${rendered.html}</div>
@@ -1215,17 +1262,116 @@ export interface DomElementLike {
     ref: DomElementLike | DomTextLike | null
   ): T;
   removeChild(node: DomElementLike | DomTextLike): void;
-  addEventListener(type: string, listener: (ev: any) => void): void;
-  removeEventListener(type: string, listener: (ev: any) => void): void;
+  addEventListener(
+    type: string,
+    listener: (ev: any) => void,
+    options?: boolean | AddEventListenerOptions
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: (ev: any) => void,
+    options?: boolean | EventListenerOptions
+  ): void;
   querySelectorAll?(selector: string): ArrayLike<DomElementLike>;
   remove?: () => void;
+  namespaceURI?: string | null;
   value?: string;
+  checked?: boolean;
+  selected?: boolean;
+  disabled?: boolean;
+  multiple?: boolean;
 }
 
 export interface DomDocumentAdapter {
   createElement(tag: string): DomElementLike;
+  createElementNS?(namespaceURI: string, qualifiedName: string): DomElementLike;
   createTextNode(text: string): DomTextLike;
   createComment?(data: string): DomTextLike;
+}
+
+export interface RenderHostAdapter {
+  createElement(tag: string, namespace?: ElementNamespace): DomElementLike;
+  createTextNode(text: string): DomTextLike;
+  createComment(data: string): DomTextLike;
+  insertNode(
+    parent: DomElementLike,
+    node: DomElementLike | DomTextLike,
+    beforeRef: DomElementLike | DomTextLike | null
+  ): void;
+  removeNode(node: DomElementLike | DomTextLike, parent?: DomElementLike | null): void;
+  setAttribute(el: DomElementLike, name: string, value: string): void;
+  removeAttribute(el: DomElementLike, name: string): void;
+  setText(node: DomTextLike, value: string): void;
+  addEventListener(
+    el: DomElementLike,
+    type: string,
+    listener: (ev: any) => void,
+    options?: boolean | AddEventListenerOptions
+  ): void;
+  removeEventListener(
+    el: DomElementLike,
+    type: string,
+    listener: (ev: any) => void,
+    options?: boolean | EventListenerOptions
+  ): void;
+}
+
+export function createRenderHost(doc: DomDocumentAdapter): RenderHostAdapter {
+  return {
+    createElement(tag, namespace = 'html') {
+      if (namespace === 'svg' && doc.createElementNS) {
+        return doc.createElementNS(SVG_NAMESPACE, tag);
+      }
+      if (namespace === 'mathml' && doc.createElementNS) {
+        return doc.createElementNS(MATHML_NAMESPACE, tag);
+      }
+      return doc.createElement(tag);
+    },
+    createTextNode(text) {
+      return doc.createTextNode(text);
+    },
+    createComment(data) {
+      return doc.createComment ? doc.createComment(data) : doc.createTextNode('');
+    },
+    insertNode(parent, node, beforeRef) {
+      if (beforeRef && parent.insertBefore) {
+        parent.insertBefore(node, beforeRef);
+      } else {
+        parent.appendChild(node);
+      }
+    },
+    removeNode(node, parent) {
+      const p = node.parentNode ?? parent;
+      if (p) {
+        p.removeChild(node);
+      } else if (typeof node.remove === 'function') {
+        node.remove();
+      }
+    },
+    setAttribute(el, name, value) {
+      el.setAttribute(name, value);
+    },
+    removeAttribute(el, name) {
+      el.removeAttribute(name);
+    },
+    setText(node, value) {
+      node.data = value;
+    },
+    addEventListener(el, type, listener, options) {
+      if (options !== undefined) {
+        el.addEventListener(type, listener, options);
+      } else {
+        el.addEventListener(type, listener);
+      }
+    },
+    removeEventListener(el, type, listener, options) {
+      if (options !== undefined) {
+        el.removeEventListener(type, listener, options);
+      } else {
+        el.removeEventListener(type, listener);
+      }
+    },
+  };
 }
 
 export interface MountStats {
@@ -1345,8 +1491,15 @@ function createCoreDomEngine(
     hydrationMismatches: 0,
   };
 
+  const host = createRenderHost(doc);
+  const namespaceStack: ElementNamespace[] = [];
+
+  function currentNamespace(): ElementNamespace {
+    return namespaceStack.length > 0 ? namespaceStack[namespaceStack.length - 1] : 'html';
+  }
+
   function makeMarker(label: string): DomTextLike {
-    const node = doc.createComment ? doc.createComment(label) : doc.createTextNode('');
+    const node = host.createComment(label);
     stats.nodesCreated += 1;
     return node;
   }
@@ -1368,26 +1521,12 @@ function createCoreDomEngine(
     }
   }
 
-  function insertNode(
-    parent: DomElementLike,
-    node: DomElementLike | DomTextLike,
-    beforeRef: DomElementLike | DomTextLike | null
-  ) {
-    if (beforeRef && parent.insertBefore) {
-      parent.insertBefore(node, beforeRef);
-    } else {
-      parent.appendChild(node);
-    }
-  }
+  const insertNode = host.insertNode;
 
   function removeDomNodes(nodes: Array<DomElementLike | DomTextLike>, parent: DomElementLike | null | undefined) {
     for (const n of nodes) {
-      const p = n.parentNode ?? parent;
-      if (p) {
-        p.removeChild(n);
-        stats.nodesRemoved += 1;
-      } else if (typeof n.remove === 'function') {
-        n.remove();
+      if (n.parentNode ?? parent ?? (typeof n.remove === 'function')) {
+        host.removeNode(n, parent);
         stats.nodesRemoved += 1;
       }
     }
@@ -1491,38 +1630,60 @@ function createCoreDomEngine(
         continue;
       }
 
-      if (rawKey.startsWith('on') && typeof rawVal === 'function') {
-        const eventName = rawKey.slice(2).toLowerCase();
-        const handler = rawVal as (ev: any) => void;
-        el.addEventListener(eventName, handler);
-        registerDisposer(disposers, () => el.removeEventListener(eventName, handler));
-        continue;
+      if (rawKey.startsWith('on')) {
+        const binding =
+          typeof rawVal === 'function'
+            ? { handler: rawVal as (ev: any) => void }
+            : typeof rawVal === 'object' && rawVal !== null && typeof (rawVal as ViewEventBinding).handler === 'function'
+              ? (rawVal as ViewEventBinding)
+              : null;
+        if (binding) {
+          const eventName = rawKey.slice(2).toLowerCase();
+          const hasOpts =
+            binding.capture !== undefined || binding.once !== undefined || binding.passive !== undefined;
+          const opts = hasOpts
+            ? {
+                ...(binding.capture !== undefined ? { capture: !!binding.capture } : {}),
+                ...(binding.once !== undefined ? { once: !!binding.once } : {}),
+                ...(binding.passive !== undefined ? { passive: !!binding.passive } : {}),
+              }
+            : undefined;
+          host.addEventListener(el, eventName, binding.handler, opts);
+          registerDisposer(disposers, () =>
+            host.removeEventListener(el, eventName, binding.handler, opts?.capture ? { capture: true } : undefined)
+          );
+          continue;
+        }
       }
 
       const attrName = rawKey === 'className' ? 'class' : rawKey === 'htmlFor' ? 'for' : rawKey;
       if (!isSafeAttrName(attrName)) continue;
 
+      const isBoolProp =
+        attrName === 'checked' || attrName === 'selected' || attrName === 'disabled' || attrName === 'multiple';
+
       const applyAttr = (val: unknown) => {
         if (val === false || val === null || val === undefined) {
-          el.removeAttribute(attrName);
+          host.removeAttribute(el, attrName);
+          if (attrName === 'value') el.value = '';
+          else if (isBoolProp) (el as unknown as Record<string, boolean>)[attrName] = false;
         } else if (val === true) {
           if (!hydratingExisting || el.getAttribute?.(attrName) !== '') {
-            el.setAttribute(attrName, '');
+            host.setAttribute(el, attrName, '');
           }
+          if (isBoolProp) (el as unknown as Record<string, boolean>)[attrName] = true;
         } else if (attrName === 'style' && typeof val === 'object') {
           const css = styleObjectToString(val as Record<string, string | number>);
           if (!hydratingExisting || el.getAttribute?.('style') !== css) {
-            el.setAttribute('style', css);
+            host.setAttribute(el, 'style', css);
           }
         } else {
           const strVal = String(val);
           if (!isSafeAttrUrl(attrName, strVal)) return;
           if (!hydratingExisting || el.getAttribute?.(attrName) !== strVal) {
-            el.setAttribute(attrName, strVal);
+            host.setAttribute(el, attrName, strVal);
           }
-          if (attrName === 'value') {
-            el.value = strVal;
-          }
+          if (attrName === 'value') el.value = strVal;
         }
       };
 
@@ -1660,20 +1821,16 @@ function createCoreDomEngine(
           desiredItems.push({ key: finalKey, item, idx, view: preRendered });
         }
 
+        const resolveItemView = (d: { key: string | number; item: any; idx: number; view?: ViewChild }): ViewChild => {
+          if (d.view !== undefined) return d.view;
+          const child = forProps.children(d.item, d.idx);
+          return forProps.keyFn && isValdevraElement(child) && (child.key === null || child.key === undefined)
+            ? { ...child, key: d.key }
+            : child;
+        };
+
         if (isFirstRun && adoptedInitial?.hydrateNodes) {
-          const hydratedItems = desiredItems.map((d) => ({
-            key: d.key,
-            view:
-              d.view !== undefined
-                ? d.view
-                : (() => {
-                    const child = forProps.children(d.item, d.idx);
-                    if (forProps.keyFn && isValdevraElement(child) && (child.key === null || child.key === undefined)) {
-                      return { ...child, key: d.key };
-                    }
-                    return child;
-                  })(),
-          }));
+          const hydratedItems = desiredItems.map((d) => ({ key: d.key, view: resolveItemView(d) }));
           currentEntries = adoptedInitial.hydrateNodes(adoptedInitial.nodes, hydratedItems, targetParent);
           isFirstRun = false;
           return;
@@ -1682,23 +1839,11 @@ function createCoreDomEngine(
 
         // Fast initial mount when no previous entries exist
         if (currentEntries.length === 0) {
-          const nextEntries: KeyedEntry[] = [];
-          for (const d of desiredItems) {
+          currentEntries = desiredItems.map((d) => {
             const itemDisposers: Array<() => void> = [];
-            const view =
-              d.view !== undefined
-                ? d.view
-                : (() => {
-                    const c = forProps.children(d.item, d.idx);
-                    if (forProps.keyFn && isValdevraElement(c) && (c.key === null || c.key === undefined)) {
-                      return { ...c, key: d.key };
-                    }
-                    return c;
-                  })();
-            const createdNodes = renderIntoArray(targetParent, endAnchor, view, itemDisposers, errSink);
-            nextEntries.push({ key: d.key, nodes: createdNodes, disposers: itemDisposers });
-          }
-          currentEntries = nextEntries;
+            const createdNodes = renderIntoArray(targetParent, endAnchor, resolveItemView(d), itemDisposers, errSink);
+            return { key: d.key, nodes: createdNodes, disposers: itemDisposers };
+          });
           return;
         }
 
@@ -1716,11 +1861,7 @@ function createCoreDomEngine(
           }
         }
 
-        const prevPositions = new Array<number>(desiredItems.length);
-        for (let i = 0; i < desiredItems.length; i++) {
-          const found = prevMap.get(desiredItems[i].key);
-          prevPositions[i] = found ? found.index : -1;
-        }
+        const prevPositions = desiredItems.map((d) => prevMap.get(d.key)?.index ?? -1);
         const stableSet = computeLisIndexSet(prevPositions);
 
         const nextEntries = new Array<KeyedEntry>(desiredItems.length);
@@ -1734,33 +1875,18 @@ function createCoreDomEngine(
             const entry = found.entry;
             stats.nodesReused += entry.nodes.length;
             if (!stableSet.has(i)) {
-              for (let nIdx = 0; nIdx < entry.nodes.length; nIdx++) {
-                insertNode(targetParent, entry.nodes[nIdx], cursorRef);
+              for (const n of entry.nodes) {
+                insertNode(targetParent, n, cursorRef);
                 stats.nodesMoved += 1;
               }
             }
             nextEntries[i] = entry;
-            if (entry.nodes.length > 0) {
-              cursorRef = entry.nodes[0];
-            }
+            if (entry.nodes.length > 0) cursorRef = entry.nodes[0];
           } else {
             const itemDisposers: Array<() => void> = [];
-            const view =
-              d.view !== undefined
-                ? d.view
-                : (() => {
-                    const c = forProps.children(d.item, d.idx);
-                    if (forProps.keyFn && isValdevraElement(c) && (c.key === null || c.key === undefined)) {
-                      return { ...c, key: d.key };
-                    }
-                    return c;
-                  })();
-            const createdNodes = renderIntoArray(targetParent, cursorRef, view, itemDisposers, errSink);
-            const entry: KeyedEntry = { key: d.key, nodes: createdNodes, disposers: itemDisposers };
-            nextEntries[i] = entry;
-            if (createdNodes.length > 0) {
-              cursorRef = createdNodes[0];
-            }
+            const createdNodes = renderIntoArray(targetParent, cursorRef, resolveItemView(d), itemDisposers, errSink);
+            nextEntries[i] = { key: d.key, nodes: createdNodes, disposers: itemDisposers };
+            if (createdNodes.length > 0) cursorRef = createdNodes[0];
           }
         }
 
@@ -2137,91 +2263,27 @@ function createCoreDomEngine(
 
     // Component execution with isolated context, slots, error capture & lifecycle hooks
     if (typeof child.type === 'function') {
-      const scopeMap = new Map<symbol, unknown>();
-      const slotsMap = createComponentSlotsMap(child.props as Record<string, unknown>);
-      if (child.type !== Slot) {
-        scopeMap.set(ACTIVE_SLOTS_CTX.id, slotsMap);
-      }
-      const frame: ActiveComponentFrame = {
-        mountCallbacks: [],
-        cleanupCallbacks: [],
-        errorCapturedHandlers: [],
-        slots: slotsMap,
-      };
-      const compDisposers: Array<() => void> = [];
-      contextStack.push(scopeMap);
-      componentFrameStack.push(frame);
-
-      const compErrSink: ErrorSink | null = (err) => {
-        if (!isThenable(err)) {
-          const errObj = err instanceof Error ? err : new Error(String(err));
-          for (const hFn of frame.errorCapturedHandlers) {
-            try {
-              if (hFn(errObj) === false) {
-                return true;
-              }
-            } catch {
-              // ignore hook errors
-            }
-          }
-        }
-        return errSink ? errSink(err) : false;
-      };
-
-      let rendered: ViewChild = null;
-      try {
-        rendered = child.type(child.props);
-      } catch (err) {
-        componentFrameStack.pop();
-        contextStack.pop();
-        if (!isThenable(err)) {
-          const errObj = err instanceof Error ? err : new Error(String(err));
-          for (const hFn of frame.errorCapturedHandlers) {
-            if (hFn(errObj) === false) {
-              return [];
-            }
-          }
-        }
-        throw err;
-      }
-      componentFrameStack.pop();
-
-      let mountedNodes: Array<DomElementLike | DomTextLike> = [];
-      try {
-        mountedNodes = appendChildView(parent, rendered, compDisposers, compErrSink);
-      } finally {
-        contextStack.pop();
-      }
-
-      for (const mFn of frame.mountCallbacks) {
-        const maybeCleanup = mFn();
-        if (typeof maybeCleanup === 'function') {
-          frame.cleanupCallbacks.push(maybeCleanup);
-        }
-      }
-      registerDisposer(disposers, () => {
-        runDisposers(compDisposers);
-        for (const cFn of frame.cleanupCallbacks) {
-          try {
-            cFn();
-          } catch {
-            // ignore
-          }
-        }
-      });
-      return mountedNodes;
+      return runComponent(child.type, child.props, disposers, errSink, (rendered, compDisposers, compErrSink) =>
+        appendChildView(parent, rendered, compDisposers, compErrSink)
+      ) ?? [];
     }
 
-    // Intrinsic DOM Element
+    // Intrinsic DOM Element (HTML / SVG / MathML namespace-aware)
     const tag = String(child.type).replace(/[^a-zA-Z0-9:-]/g, '');
     if (!tag) return [];
-    const el = doc.createElement(tag);
+    const nextNs = resolveElementNamespace(tag, currentNamespace());
+    const el = host.createElement(tag, nextNs);
     stats.nodesCreated += 1;
 
     bindElementProps(el, child.props as Record<string, unknown>, disposers, errSink, false);
 
     if (child.props.children !== undefined) {
-      appendChildView(el, child.props.children, disposers, errSink);
+      namespaceStack.push(nextNs);
+      try {
+        appendChildView(el, child.props.children, disposers, errSink);
+      } finally {
+        namespaceStack.pop();
+      }
     }
 
     parent.appendChild(el);
@@ -2681,53 +2743,8 @@ function createCoreDomEngine(
 
       if (typeof vNode.type === 'function') {
         const compFn = vNode.type;
-        const scopeMap = new Map<symbol, unknown>();
-        const slotsMap = createComponentSlotsMap(vNode.props as Record<string, unknown>);
-        if (compFn !== Slot) {
-          scopeMap.set(ACTIVE_SLOTS_CTX.id, slotsMap);
-        }
-        const frame: ActiveComponentFrame = {
-          mountCallbacks: [],
-          cleanupCallbacks: [],
-          errorCapturedHandlers: [],
-          slots: slotsMap,
-        };
-        const compDisposers: Array<() => void> = [];
-        contextStack.push(scopeMap);
-        componentFrameStack.push(frame);
-
-        const compErrSink: ErrorSink | null = (err) => {
-          if (!isThenable(err)) {
-            const errObj = err instanceof Error ? err : new Error(String(err));
-            for (const hFn of frame.errorCapturedHandlers) {
-              try {
-                if (hFn(errObj) === false) return true;
-              } catch {
-                // ignore hook error
-              }
-            }
-          }
-          return errSink ? errSink(err) : false;
-        };
-
-        let rendered: ViewChild = null;
-        try {
-          rendered = compFn(vNode.props);
-        } catch (err) {
-          componentFrameStack.pop();
-          contextStack.pop();
-          if (!isThenable(err)) {
-            const errObj = err instanceof Error ? err : new Error(String(err));
-            for (const hFn of frame.errorCapturedHandlers) {
-              if (hFn(errObj) === false) return;
-            }
-          }
-          throw err;
-        }
-        componentFrameStack.pop();
-
         const compName = compFn.displayName || compFn.name || 'Component';
-        try {
+        runComponent(compFn, vNode.props, disposers, errSink, (rendered, compDisposers, compErrSink) => {
           const innerSub = hydrateSlice(
             parent,
             ssrNodes.slice(cursor),
@@ -2739,31 +2756,13 @@ function createCoreDomEngine(
           );
           cursor += innerSub.consumed;
           resultNodes.push(...innerSub.adoptedAndCreated);
-        } finally {
-          contextStack.pop();
-        }
-
-        for (const mFn of frame.mountCallbacks) {
-          const maybeCleanup = mFn();
-          if (typeof maybeCleanup === 'function') {
-            frame.cleanupCallbacks.push(maybeCleanup);
-          }
-        }
-        registerDisposer(disposers, () => {
-          runDisposers(compDisposers);
-          for (const cFn of frame.cleanupCallbacks) {
-            try {
-              cFn();
-            } catch {
-              // ignore
-            }
-          }
         });
         return;
       }
 
-      // Intrinsic HTML element hydration
+      // Intrinsic HTML/SVG/MathML element hydration
       const expectedTag = String(vNode.type).toLowerCase();
+      const nextNs = resolveElementNamespace(expectedTag, currentNamespace());
       const cur = ssrNodes[cursor];
       if (cur && cur.nodeType === 1 && (cur as DomElementLike).tagName.toLowerCase() === expectedTag) {
         const el = cur as DomElementLike;
@@ -2772,15 +2771,20 @@ function createCoreDomEngine(
         bindElementProps(el, vNode.props as Record<string, unknown>, disposers, errSink, true);
         if (vNode.props.children !== undefined && vNode.props.trustedHtml === undefined && vNode.props.sanitizedHtml === undefined) {
           const childSnapshot = Array.from(el.childNodes ?? []) as Array<DomElementLike | DomTextLike>;
-          hydrateIntoParentBeforeAnchor(
-            el,
-            childSnapshot,
-            null,
-            vNode.props.children,
-            disposers,
-            errSink,
-            `${vPath}>${expectedTag}`
-          );
+          namespaceStack.push(nextNs);
+          try {
+            hydrateIntoParentBeforeAnchor(
+              el,
+              childSnapshot,
+              null,
+              vNode.props.children,
+              disposers,
+              errSink,
+              `${vPath}>${expectedTag}`
+            );
+          } finally {
+            namespaceStack.pop();
+          }
         }
         resultNodes.push(el);
         return;
@@ -2810,6 +2814,50 @@ function createCoreDomEngine(
     return { consumed: cursor, adoptedAndCreated: resultNodes };
   }
 
+  function runComponent<T>(
+    compFn: ComponentType<any>,
+    props: Record<string, any>,
+    disposers: Array<() => void>,
+    errSink: ErrorSink | null,
+    mountRendered: (rendered: ViewChild, compDisposers: Array<() => void>, compErrSink: ErrorSink) => T
+  ): T | undefined {
+    const frame = pushComponentScope(compFn, props);
+    const compDisposers: Array<() => void> = [];
+    const compErrSink: ErrorSink = (err) =>
+      notifyErrorCaptured(frame, err) || (errSink ? errSink(err) : false);
+    let rendered: ViewChild = null;
+    try {
+      rendered = compFn(props);
+    } catch (err) {
+      componentFrameStack.pop();
+      contextStack.pop();
+      if (notifyErrorCaptured(frame, err)) return undefined;
+      throw err;
+    }
+    componentFrameStack.pop();
+    let result: T;
+    try {
+      result = mountRendered(rendered, compDisposers, compErrSink);
+    } finally {
+      contextStack.pop();
+    }
+    for (const mFn of frame.mountCallbacks) {
+      const cleanup = mFn();
+      if (typeof cleanup === 'function') frame.cleanupCallbacks.push(cleanup);
+    }
+    registerDisposer(disposers, () => {
+      runDisposers(compDisposers);
+      for (const cFn of frame.cleanupCallbacks) {
+        try {
+          cFn();
+        } catch {
+          // ignore
+        }
+      }
+    });
+    return result;
+  }
+
   return {
     stats,
     runDisposers,
@@ -2818,41 +2866,10 @@ function createCoreDomEngine(
   };
 }
 
-export function mountView(
+function createMountedHandle(
   container: DomElementLike,
-  root: ViewChild,
-  options: MountViewOptions = {}
-): MountedViewHandle {
-  const doc = options.document ?? getDefaultDomAdapter();
-  const rootDisposers: Array<() => void> = [];
-  const engine = createCoreDomEngine(doc, { idPrefix: options.idPrefix });
-
-  if (options.clearContainer !== false) {
-    container.textContent = '';
-  }
-
-  idScopeStack.push({ prefix: options.idPrefix ?? '', counter: 0 });
-  try {
-    engine.appendChildView(container, root, rootDisposers, null);
-  } finally {
-    idScopeStack.pop();
-  }
-
-  return {
-    unmount() {
-      engine.runDisposers(rootDisposers);
-      container.textContent = '';
-    },
-    getStats() {
-      return { ...engine.stats };
-    },
-  };
-}
-
-export function hydrateView(
-  container: DomElementLike,
-  root: ViewChild,
-  options: HydrateViewOptions = {}
+  options: HydrateViewOptions & { clearContainer?: boolean },
+  run: (engine: ReturnType<typeof createCoreDomEngine>, disposers: Array<() => void>) => void
 ): MountedViewHandle {
   const doc = options.document ?? getDefaultDomAdapter();
   const rootDisposers: Array<() => void> = [];
@@ -2861,25 +2878,58 @@ export function hydrateView(
     onMismatch: options.onMismatch,
     onMismatchStrategy: options.onMismatchStrategy,
   });
-
-  const ssrChildren = Array.from(container.childNodes ?? []) as Array<DomElementLike | DomTextLike>;
   idScopeStack.push({ prefix: options.idPrefix ?? '', counter: 0 });
   try {
-    engine.hydrateIntoParentBeforeAnchor(container, ssrChildren, null, root, rootDisposers, null, 'root');
+    run(engine, rootDisposers);
   } finally {
     idScopeStack.pop();
   }
-
   return {
     unmount() {
       engine.runDisposers(rootDisposers);
       container.textContent = '';
     },
-    getStats() {
-      return { ...engine.stats };
-    },
+    getStats: () => ({ ...engine.stats }),
   };
 }
+
+export function mountView(
+  container: DomElementLike,
+  root: ViewChild,
+  options: MountViewOptions = {}
+): MountedViewHandle {
+  return createMountedHandle(container, options, (engine, rootDisposers) => {
+    if (options.clearContainer !== false) container.textContent = '';
+    engine.appendChildView(container, root, rootDisposers, null);
+  });
+}
+
+export function hydrateView(
+  container: DomElementLike,
+  root: ViewChild,
+  options: HydrateViewOptions = {}
+): MountedViewHandle {
+  const ssrChildren = Array.from(container.childNodes ?? []) as Array<DomElementLike | DomTextLike>;
+  return createMountedHandle(container, options, (engine, rootDisposers) => {
+    engine.hydrateIntoParentBeforeAnchor(container, ssrChildren, null, root, rootDisposers, null, 'root');
+  });
+}
+
+function createEmptyMountStats(): MountStats {
+  return {
+    nodesCreated: 0,
+    nodesAdopted: 0,
+    nodesReused: 0,
+    nodesMoved: 0,
+    nodesRemoved: 0,
+    reactiveUpdates: 0,
+    activeDisposers: 0,
+    errorsRecovered: 0,
+    hydrationMismatches: 0,
+  };
+}
+
+export type IslandHydrationStrategy = 'load' | 'idle' | 'visible' | 'interaction' | 'media';
 
 export function hydrateIslands(
   rootElement: DomElementLike,
@@ -2889,43 +2939,414 @@ export function hydrateIslands(
   const handles: MountedViewHandle[] = [];
   if (!rootElement.querySelectorAll) return handles;
   const mode = options.mode ?? 'auto';
-  const targets = rootElement.querySelectorAll('[data-vwf-island]');
-  for (let i = 0; i < targets.length; i++) {
-    const el = targets[i];
+  const g = globalThis as {
+    requestIdleCallback?: (cb: () => void) => number;
+    cancelIdleCallback?: (id: number) => void;
+    IntersectionObserver?: new (
+      cb: (entries: Array<{ isIntersecting?: boolean }>) => void
+    ) => { observe(t: unknown): void; disconnect(): void };
+    matchMedia?: (q: string) => {
+      matches: boolean;
+      addEventListener?: (t: string, cb: (ev: { matches: boolean }) => void) => void;
+      removeEventListener?: (t: string, cb: (ev: { matches: boolean }) => void) => void;
+    };
+  };
+
+  for (const el of Array.from(rootElement.querySelectorAll('[data-vwf-island]'))) {
     const name = el.getAttribute?.('data-vwf-island');
-    if (!name || UNSAFE_PROP_KEYS.has(name)) continue;
+    if (!name || UNSAFE_PROP_KEYS.has(name) || !registry[name]) continue;
     const comp = registry[name];
-    if (!comp) continue;
     let parsedProps: Record<string, unknown> = {};
     const rawProps = el.getAttribute?.('data-vwf-props');
     if (rawProps) {
       try {
-        const rawParsed = JSON.parse(rawProps) as Record<string, unknown>;
-        parsedProps = mergeSafeProps(null, rawParsed);
+        parsedProps = mergeSafeProps(null, JSON.parse(rawProps) as Record<string, unknown>);
       } catch {
         parsedProps = {};
       }
     }
-    const hasExistingDom = (el.childNodes?.length ?? 0) > 0;
-    const shouldHydrate =
-      mode === 'hydrate' || (mode === 'auto' && hasExistingDom);
+    const shouldHydrate = mode === 'hydrate' || (mode === 'auto' && (el.childNodes?.length ?? 0) > 0);
+    const activateNow = (): MountedViewHandle =>
+      shouldHydrate
+        ? hydrateView(el, h(comp, parsedProps), {
+            document: options.document,
+            onMismatch: options.onMismatch,
+            onMismatchStrategy: options.onMismatchStrategy,
+          })
+        : mountView(el, h(comp, parsedProps), { document: options.document, clearContainer: true });
 
-    if (shouldHydrate) {
-      handles.push(
-        hydrateView(el, h(comp, parsedProps), {
-          document: options.document,
-          onMismatch: options.onMismatch,
-          onMismatchStrategy: options.onMismatchStrategy,
-        })
-      );
-    } else {
-      handles.push(
-        mountView(el, h(comp, parsedProps), {
-          document: options.document,
-          clearContainer: true,
-        })
-      );
+    const strategy = (el.getAttribute?.('data-vwf-hydrate') ?? 'load').toLowerCase() as IslandHydrationStrategy;
+    if (strategy !== 'idle' && strategy !== 'visible' && strategy !== 'interaction' && strategy !== 'media') {
+      handles.push(activateNow());
+      continue;
     }
+
+    let activeHandle: MountedViewHandle | null = null;
+    let cancelled = false;
+    let cancelPending: (() => void) | null = null;
+    const stopPending = () => {
+      cancelPending?.();
+      cancelPending = null;
+    };
+    const trigger = () => {
+      if (cancelled || activeHandle) return;
+      stopPending();
+      activeHandle = activateNow();
+    };
+
+    if (strategy === 'idle') {
+      if (g.requestIdleCallback) {
+        const id = g.requestIdleCallback(trigger);
+        cancelPending = () => g.cancelIdleCallback?.(id);
+      } else {
+        const id = setTimeout(trigger, 1);
+        cancelPending = () => clearTimeout(id);
+      }
+    } else if (strategy === 'visible') {
+      if (g.IntersectionObserver) {
+        const obs = new g.IntersectionObserver((es) => {
+          if (es.some((e) => e.isIntersecting)) trigger();
+        });
+        obs.observe(el);
+        cancelPending = () => obs.disconnect();
+      } else {
+        trigger();
+      }
+    } else if (strategy === 'interaction') {
+      const evts = ['pointerdown', 'focusin', 'keydown', 'click'];
+      for (const e of evts) el.addEventListener(e, trigger, { capture: true, passive: true, once: true });
+      cancelPending = () => evts.forEach((e) => el.removeEventListener(e, trigger, { capture: true }));
+    } else {
+      const q = el.getAttribute?.('data-vwf-media') ?? '';
+      if (q && g.matchMedia) {
+        const mql = g.matchMedia(q);
+        if (mql.matches) trigger();
+        else if (mql.addEventListener) {
+          const onChange = (ev: { matches: boolean }) => ev.matches && trigger();
+          mql.addEventListener('change', onChange);
+          cancelPending = () => mql.removeEventListener?.('change', onChange);
+        }
+      } else {
+        trigger();
+      }
+    }
+
+    handles.push({
+      unmount() {
+        cancelled = true;
+        stopPending();
+        activeHandle?.unmount();
+        activeHandle = null;
+      },
+      getStats() {
+        return activeHandle ? activeHandle.getStats() : createEmptyMountStats();
+      },
+    });
   }
   return handles;
+}
+
+// ---------------------------------------------------------------------------
+// Priority Render Scheduler, Virtual Windowing & Tree Diagnostics (R4 / R11 / R12)
+// ---------------------------------------------------------------------------
+
+export type RenderPriority = 'sync' | 'microtask' | 'frame' | 'idle';
+
+export interface RenderSchedulerStats {
+  scheduled: number;
+  executed: number;
+  deduplicated: number;
+  cancelled: number;
+  pending: number;
+  flushes: number;
+}
+
+export interface RenderScheduler {
+  schedule(task: () => void, options?: { key?: string; priority?: RenderPriority }): () => void;
+  flush(priority?: RenderPriority): number;
+  clear(): void;
+  dispose(): void;
+  getStats(): RenderSchedulerStats;
+}
+
+export function createRenderScheduler(): RenderScheduler {
+  type AsyncPrio = Exclude<RenderPriority, 'sync'>;
+  const queues: Record<AsyncPrio, Map<string | symbol, () => void>> = {
+    microtask: new Map(),
+    frame: new Map(),
+    idle: new Map(),
+  };
+  const timers: Record<AsyncPrio, number | ReturnType<typeof setTimeout> | boolean | null> = {
+    microtask: false,
+    frame: null,
+    idle: null,
+  };
+  const g = globalThis as {
+    requestAnimationFrame?: (cb: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+    requestIdleCallback?: (cb: () => void) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  let disposed = false;
+  const stats: RenderSchedulerStats = {
+    scheduled: 0,
+    executed: 0,
+    deduplicated: 0,
+    cancelled: 0,
+    pending: 0,
+    flushes: 0,
+  };
+  const syncPending = () => {
+    stats.pending = queues.microtask.size + queues.frame.size + queues.idle.size;
+  };
+  const runQueue = (p: AsyncPrio): number => {
+    const q = queues[p];
+    if (!q.size) return 0;
+    const tasks = [...q.values()];
+    q.clear();
+    syncPending();
+    stats.flushes += 1;
+    let n = 0;
+    for (const fn of tasks) {
+      try {
+        fn();
+      } finally {
+        stats.executed += 1;
+        n += 1;
+      }
+    }
+    return n;
+  };
+  const trigger = (p: AsyncPrio) => {
+    if (timers[p]) return;
+    const cb = () => {
+      timers[p] = p === 'microtask' ? false : null;
+      if (!disposed) runQueue(p);
+    };
+    if (p === 'microtask') {
+      timers[p] = true;
+      queueMicrotask(cb);
+    } else if (p === 'frame') {
+      timers[p] = g.requestAnimationFrame ? g.requestAnimationFrame(cb) : setTimeout(cb, 16);
+    } else {
+      timers[p] = g.requestIdleCallback ? g.requestIdleCallback(cb) : setTimeout(cb, 1);
+    }
+  };
+  const cancelTimer = (p: 'frame' | 'idle') => {
+    const id = timers[p];
+    if (id === null || typeof id === 'boolean') return;
+    const cancel = p === 'frame' ? g.cancelAnimationFrame : g.cancelIdleCallback;
+    if (cancel && typeof id === 'number') cancel(id);
+    else clearTimeout(id as ReturnType<typeof setTimeout>);
+    timers[p] = null;
+  };
+  const clearAll = (countCancel: boolean) => {
+    if (countCancel) stats.cancelled += queues.microtask.size + queues.frame.size + queues.idle.size;
+    queues.microtask.clear();
+    queues.frame.clear();
+    queues.idle.clear();
+    syncPending();
+  };
+
+  return {
+    schedule(task, options = {}) {
+      if (disposed) return () => {};
+      const priority = options.priority ?? 'microtask';
+      stats.scheduled += 1;
+      if (priority === 'sync') {
+        task();
+        stats.executed += 1;
+        return () => {};
+      }
+      const key = options.key ?? Symbol();
+      const q = queues[priority];
+      if (q.has(key)) stats.deduplicated += 1;
+      q.set(key, task);
+      syncPending();
+      trigger(priority);
+      return () => {
+        if (q.delete(key)) {
+          stats.cancelled += 1;
+          syncPending();
+        }
+      };
+    },
+    flush(priority) {
+      if (disposed || priority === 'sync') return 0;
+      return priority ? runQueue(priority) : runQueue('microtask') + runQueue('frame') + runQueue('idle');
+    },
+    clear: () => clearAll(true),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelTimer('frame');
+      cancelTimer('idle');
+      clearAll(false);
+    },
+    getStats: () => ({ ...stats }),
+  };
+}
+
+export interface VirtualWindowInput {
+  itemCount: number;
+  scrollTop: number;
+  viewportHeight: number;
+  itemHeight: number | ((index: number) => number);
+  overscan?: number;
+}
+
+export interface VirtualWindowResult {
+  startIndex: number;
+  endIndex: number;
+  offsetTop: number;
+  offsetBottom: number;
+  totalHeight: number;
+  visibleCount: number;
+}
+
+export function computeVirtualWindow(input: VirtualWindowInput): VirtualWindowResult {
+  const nn = (v: number | undefined, fb = 0) => (v !== undefined && Number.isFinite(v) ? Math.max(0, v) : fb);
+  const pos = (v: number) => (Number.isFinite(v) && v > 0 ? v : 1);
+  const count = Math.floor(nn(input.itemCount));
+  const scrollTop = nn(input.scrollTop);
+  const viewportHeight = nn(input.viewportHeight);
+  const overscan = Math.floor(nn(input.overscan, 2));
+
+  if (count === 0) {
+    return { startIndex: 0, endIndex: 0, offsetTop: 0, offsetBottom: 0, totalHeight: 0, visibleCount: 0 };
+  }
+
+  if (typeof input.itemHeight !== 'function') {
+    const h = pos(input.itemHeight);
+    const totalHeight = count * h;
+    const startIndex = Math.max(0, Math.min(count - 1, Math.floor(scrollTop / h) - overscan));
+    const endIndex = Math.max(startIndex, Math.min(count, Math.ceil((scrollTop + viewportHeight) / h) + overscan));
+    const offsetTop = startIndex * h;
+    return {
+      startIndex,
+      endIndex,
+      offsetTop,
+      offsetBottom: Math.max(0, totalHeight - endIndex * h),
+      totalHeight,
+      visibleCount: endIndex - startIndex,
+    };
+  }
+
+  const tops = new Array<number>(count + 1);
+  tops[0] = 0;
+  let startFound = -1;
+  let endFound = count;
+  const viewBottom = scrollTop + viewportHeight;
+  for (let i = 0; i < count; i++) {
+    const prev = tops[i];
+    const next = prev + pos(input.itemHeight(i));
+    tops[i + 1] = next;
+    if (startFound === -1 && next > scrollTop) startFound = i;
+    if (startFound !== -1 && prev >= viewBottom && endFound === count) endFound = i;
+  }
+  if (startFound === -1) startFound = count - 1;
+  const startIndex = Math.max(0, startFound - overscan);
+  const endIndex = Math.max(startIndex, Math.min(count, endFound + overscan));
+  const totalHeight = tops[count];
+  return {
+    startIndex,
+    endIndex,
+    offsetTop: tops[startIndex],
+    offsetBottom: Math.max(0, totalHeight - tops[endIndex]),
+    totalHeight,
+    visibleCount: endIndex - startIndex,
+  };
+}
+
+export interface RenderTreeInspection {
+  nodeCount: number;
+  elementCount: number;
+  textCount: number;
+  componentCount: number;
+  islandCount: number;
+  portalCount: number;
+  forRegionCount: number;
+  dynamicAccessorCount: number;
+  maxDepth: number;
+  components: string[];
+  warnings: string[];
+}
+
+export function inspectRenderTree(
+  root: ViewChild,
+  options: { maxDepth?: number } = {}
+): RenderTreeInspection {
+  const maxDepth = clampMaxDepth(options.maxDepth, 64);
+  const seen = new WeakSet<object>();
+  const componentSet = new Set<string>();
+  const warnings: string[] = [];
+  const s = {
+    nodeCount: 0,
+    elementCount: 0,
+    textCount: 0,
+    componentCount: 0,
+    islandCount: 0,
+    portalCount: 0,
+    forRegionCount: 0,
+    dynamicAccessorCount: 0,
+    maxDepth: 0,
+  };
+
+  function visit(node: ViewChild, depth: number): void {
+    if (node === null || node === undefined || typeof node === 'boolean') return;
+    if (depth > maxDepth) {
+      warnings.push(`Render tree exceeded maxDepth (${maxDepth}).`);
+      return;
+    }
+    if (depth > s.maxDepth) s.maxDepth = depth;
+    s.nodeCount += 1;
+
+    if (typeof node === 'string' || typeof node === 'number') {
+      s.textCount += 1;
+      return;
+    }
+    if (typeof node === 'function') {
+      s.dynamicAccessorCount += 1;
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (seen.has(node)) {
+      warnings.push('Circular node detected in render tree.');
+      return;
+    }
+    const isArr = Array.isArray(node);
+    if (!isArr && !isValdevraElement(node)) return;
+    seen.add(node);
+    try {
+      if (isArr) {
+        for (const item of node) visit(item, depth + 1);
+      } else if (node.type === VWF_FRAGMENT) {
+        visit(node.props.children, depth + 1);
+      } else if (node.type === VWF_FOR) {
+        s.forRegionCount += 1;
+        const fp = node.props as ForProps<any>;
+        if (!fp.keyFn) warnings.push('Unkeyed <For> region detected; provide keyFn for optimal LIS reconciliation.');
+        if (fp.fallback !== undefined) visit(fp.fallback, depth + 1);
+      } else if (node.type === VWF_PORTAL) {
+        s.portalCount += 1;
+        visit(node.props.children, depth + 1);
+      } else if (typeof node.type === 'function') {
+        s.componentCount += 1;
+        componentSet.add(node.type.displayName || node.type.name || 'AnonymousComponent');
+        if (node.type.island) s.islandCount += 1;
+        visit(node.props.children, depth + 1);
+      } else {
+        s.elementCount += 1;
+        if (String(node.type).toLowerCase() === 'img' && node.props.alt === undefined) {
+          warnings.push('<img> element is missing an alt attribute.');
+        }
+        visit(node.props.children, depth + 1);
+      }
+    } finally {
+      seen.delete(node);
+    }
+  }
+
+  visit(root, 0);
+  return { ...s, components: [...componentSet], warnings };
 }

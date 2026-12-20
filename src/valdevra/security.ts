@@ -46,8 +46,20 @@ export function constantTimeEqual(a: string | Uint8Array, b: string | Uint8Array
   return diff === 0;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  const num = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function clampFinite(value: number | undefined, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  const num = value !== undefined && Number.isFinite(value) ? value : fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
 function randomTokenHex(byteLength = 16): string {
-  const buf = new Uint8Array(Math.max(8, Math.min(64, Math.floor(byteLength))));
+  const buf = new Uint8Array(clampInt(byteLength, 16, 8, 64));
   globalThis.crypto.getRandomValues(buf);
   return bytesToHex(buf);
 }
@@ -76,7 +88,7 @@ async function hmacSignBytes(
 }
 
 export function generateCspNonce(byteLength = 16): string {
-  const safeBytes = Math.max(12, Math.min(64, Math.floor(byteLength)));
+  const safeBytes = clampInt(byteLength, 16, 12, 64);
   const buf = new Uint8Array(safeBytes);
   globalThis.crypto.getRandomValues(buf);
   return bytesToBase64(buf);
@@ -225,7 +237,7 @@ export function buildSecurityHeaders(config: SecurityHeadersConfig = {}): Record
         config.strictTransportSecurity
       );
     } else {
-      const maxAge = Math.max(0, Math.floor(config.strictTransportSecurity.maxAgeSec ?? 31_536_000));
+      const maxAge = clampInt(config.strictTransportSecurity.maxAgeSec, 31_536_000, 0, Number.MAX_SAFE_INTEGER);
       const parts = [`max-age=${maxAge}`];
       if (config.strictTransportSecurity.includeSubDomains !== false) {
         parts.push('includeSubDomains');
@@ -716,7 +728,7 @@ function stripSensitiveRedirectHeaders(headersInit: HeadersInit | undefined): He
 
 export function createSafeFetch(options: SafeFetchOptions = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const maxRedirects = Math.max(0, Math.min(5, options.maxRedirects ?? 3));
+  const maxRedirects = clampInt(options.maxRedirects, 3, 0, 5);
 
   return async function safeFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
     let currentUrl = typeof input === 'string' ? input : input.toString();
@@ -745,14 +757,18 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
 
       const controller = new AbortController();
       let timeoutId: ReturnType<typeof setTimeout> | undefined;
-      if (options.timeoutMs && options.timeoutMs > 0) {
-        timeoutId = setTimeout(() => controller.abort(), options.timeoutMs);
+      if (options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0) {
+        const safeTimeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs)));
+        timeoutId = setTimeout(() => controller.abort(), safeTimeoutMs);
       }
-      if (currentInit.signal) {
-        if (currentInit.signal.aborted) {
+      const callerSignal = currentInit.signal;
+      let onCallerAbort: (() => void) | undefined;
+      if (callerSignal) {
+        if (callerSignal.aborted) {
           controller.abort();
         } else {
-          currentInit.signal.addEventListener('abort', () => controller.abort(), { once: true });
+          onCallerAbort = () => controller.abort();
+          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
         }
       }
 
@@ -765,6 +781,9 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         });
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
+        if (callerSignal && onCallerAbort) {
+          callerSignal.removeEventListener('abort', onCallerAbort);
+        }
       }
 
       if (response.status >= 300 && response.status < 400) {
@@ -798,7 +817,7 @@ export function sanitizeFilename(rawName: string, maxLength = 120): string {
     .replace(/[\x00-\x1f\x7f<>:"|?*]/g, '_')
     .replace(/\s+/g, '_')
     .replace(/^\.+/, '')
-    .slice(0, Math.max(8, maxLength))
+    .slice(0, clampInt(maxLength, 120, 8, 4096))
     .replace(/\.+$/g, '');
 
   if (!cleaned || cleaned === '.' || cleaned === '..') {
@@ -1504,11 +1523,12 @@ export interface SanitizeObjectOptions {
 }
 
 export function sanitizeObjectKeys<T>(value: T, options: SanitizeObjectOptions = {}): T {
-  const maxDepth = Math.max(1, options.maxDepth ?? 32);
+  const maxDepth = clampInt(options.maxDepth, 32, 1, 1024);
   const blockedKeys = new Set(DEFAULT_FORBIDDEN_OBJECT_KEYS);
   for (const k of options.stripKeys ?? []) {
     blockedKeys.add(k);
   }
+  const ancestors = new WeakSet<object>();
 
   function cloneSafe(node: unknown, depth: number): unknown {
     if (depth > maxDepth) {
@@ -1521,23 +1541,35 @@ export function sanitizeObjectKeys<T>(value: T, options: SanitizeObjectOptions =
     if (node === null || typeof node !== 'object') {
       return node;
     }
-    if (Array.isArray(node)) {
-      return node.map((item) => cloneSafe(item, depth + 1));
-    }
     if (node instanceof Date || node instanceof RegExp || node instanceof Uint8Array) {
       return node;
     }
-    const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      if (blockedKeys.has(k)) continue;
-      Object.defineProperty(clean, k, {
-        value: cloneSafe(v, depth + 1),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+    if (ancestors.has(node)) {
+      throw new ValdevraSecurityError(
+        'CIRCULAR_REFERENCE',
+        'Circular reference detected while sanitizing object payload',
+        400
+      );
     }
-    return clean;
+    ancestors.add(node);
+    try {
+      if (Array.isArray(node)) {
+        return node.map((item) => cloneSafe(item, depth + 1));
+      }
+      const clean: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (blockedKeys.has(k)) continue;
+        Object.defineProperty(clean, k, {
+          value: cloneSafe(v, depth + 1),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return clean;
+    } finally {
+      ancestors.delete(node);
+    }
   }
 
   return cloneSafe(value, 0) as T;
@@ -1548,7 +1580,7 @@ export interface SafeJsonParseOptions extends SanitizeObjectOptions {
 }
 
 export function safeJsonParse<T = unknown>(raw: string, options: SafeJsonParseOptions = {}): T {
-  const maxBytes = Math.max(1, options.maxBytes ?? 1_048_576);
+  const maxBytes = clampInt(options.maxBytes, 1_048_576, 1, Number.MAX_SAFE_INTEGER);
   const str = String(raw ?? '');
   if (textEncoder.encode(str).byteLength > maxBytes) {
     throw new ValdevraSecurityError(
@@ -1589,9 +1621,16 @@ export interface CsrfVerifyResult {
 
 export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
   const secret = options.secret?.trim() || `vwf_csrf_${randomTokenHex(24)}`;
-  const ttlMs = Math.max(1_000, options.ttlMs ?? 3_600_000);
+  const ttlMs = clampFinite(options.ttlMs, 3_600_000, 1_000, Number.MAX_SAFE_INTEGER);
   const cookieName = options.cookieName ?? 'vwf_csrf';
-  const headerName = options.headerName ?? 'x-csrf-token';
+  if (!cookieName || /[\r\n;\x00=\s]/.test(cookieName)) {
+    throw new ValdevraSecurityError(
+      'COOKIE_INJECTION',
+      `Invalid CSRF cookieName containing control or delimiter characters: "${cookieName}"`,
+      400
+    );
+  }
+  const headerName = sanitizeHeaderValue('x-csrf-header-name', options.headerName ?? 'x-csrf-token');
 
   async function issueToken(subject = 'anon', nowMs = Date.now()): Promise<{
     token: string;
@@ -1599,8 +1638,9 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     cookieName: string;
     headerName: string;
   }> {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
     const nonce = randomTokenHex(16);
-    const expiresAt = nowMs + ttlMs;
+    const expiresAt = Math.floor(safeNow + ttlMs);
     const payload = `${nonce}.${expiresAt}.${encodeURIComponent(subject)}`;
     const sig = bytesToBase64Url(await hmacSignBytes(secret, payload));
     return {
@@ -1616,6 +1656,9 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     submittedToken: string | undefined,
     nowMs = Date.now()
   ): Promise<CsrfVerifyResult> {
+    if (!Number.isFinite(nowMs)) {
+      return { valid: false, reason: 'Invalid verification timestamp' };
+    }
     if (!cookieToken || !submittedToken) {
       return { valid: false, reason: 'Missing CSRF cookie or submitted token' };
     }
@@ -1645,10 +1688,26 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     token: string,
     opts: { secure?: boolean; sameSite?: 'Strict' | 'Lax' | 'None'; path?: string } = {}
   ): string {
+    const rawPath = opts.path ?? '/';
+    if (/[\r\n;\x00]/.test(rawPath)) {
+      throw new ValdevraSecurityError(
+        'COOKIE_INJECTION',
+        `Invalid CSRF cookie Path containing control or delimiter characters: "${rawPath}"`,
+        400
+      );
+    }
+    const sameSite = opts.sameSite ?? 'Lax';
+    if (sameSite !== 'Strict' && sameSite !== 'Lax' && sameSite !== 'None') {
+      throw new ValdevraSecurityError(
+        'COOKIE_INJECTION',
+        `Invalid CSRF cookie SameSite attribute: "${String(sameSite)}"`,
+        400
+      );
+    }
     const attrs = [
       `${cookieName}=${encodeURIComponent(token)}`,
-      `Path=${opts.path ?? '/'}`,
-      `SameSite=${opts.sameSite ?? 'Lax'}`,
+      `Path=${rawPath}`,
+      `SameSite=${sameSite}`,
       `Max-Age=${Math.floor(ttlMs / 1000)}`,
     ];
     if (opts.secure !== false) attrs.push('Secure');
@@ -1685,7 +1744,7 @@ export function createRequestSigner(options: RequestSignerOptions) {
     );
   }
   const secret = options.secret;
-  const toleranceMs = Math.max(1_000, options.toleranceMs ?? 300_000);
+  const toleranceMs = clampFinite(options.toleranceMs, 300_000, 1_000, Number.MAX_SAFE_INTEGER);
   const algorithm = options.algorithm ?? 'SHA-256';
 
   async function sign(payload: string, timestampMs = Date.now()): Promise<{
@@ -1693,6 +1752,13 @@ export function createRequestSigner(options: RequestSignerOptions) {
     signature: string;
     headerValue: string;
   }> {
+    if (!Number.isFinite(timestampMs)) {
+      throw new ValdevraSecurityError(
+        'INVALID_TIMESTAMP',
+        'Request signing timestampMs must be a finite number',
+        400
+      );
+    }
     const ts = Math.floor(timestampMs);
     const sigBytes = await hmacSignBytes(secret, `${ts}.${payload}`, algorithm);
     const signature = bytesToHex(sigBytes);
@@ -1711,6 +1777,9 @@ export function createRequestSigner(options: RequestSignerOptions) {
     nowMs?: number;
   }): Promise<RequestVerifyResult> {
     const nowMs = input.nowMs ?? Date.now();
+    if (!Number.isFinite(nowMs)) {
+      return { valid: false, reason: 'Invalid verification timestamp' };
+    }
     let ts = input.timestampMs;
     let sig = input.signature;
 
@@ -1760,9 +1829,9 @@ export interface RateLimitDecision {
 }
 
 export function createRateLimiter(options: SecurityRateLimiterOptions) {
-  const windowMs = Math.max(100, options.windowMs);
-  const max = Math.max(1, options.max);
-  const maxEntries = Math.max(16, options.maxEntries ?? 10_000);
+  const windowMs = clampFinite(options.windowMs, 60_000, 100, Number.MAX_SAFE_INTEGER);
+  const max = clampInt(options.max, 1, 1, Number.MAX_SAFE_INTEGER);
+  const maxEntries = clampInt(options.maxEntries, 10_000, 16, Number.MAX_SAFE_INTEGER);
   const buckets = new Map<string, { count: number; resetAt: number }>();
 
   function evictIfNeeded(nowMs: number) {
@@ -1777,11 +1846,23 @@ export function createRateLimiter(options: SecurityRateLimiterOptions) {
   }
 
   function consume(key: string, cost = 1, nowMs = Date.now()): RateLimitDecision {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    if (!Number.isFinite(cost)) {
+      const existing = buckets.get(key);
+      const resetAt = existing && safeNow < existing.resetAt ? existing.resetAt : safeNow + windowMs;
+      return {
+        allowed: false,
+        limit: max,
+        remaining: existing && safeNow < existing.resetAt ? Math.max(0, max - existing.count) : max,
+        resetAt,
+        retryAfterMs: Math.max(0, resetAt - safeNow),
+      };
+    }
     const step = Math.max(1, Math.floor(cost));
     const entry = buckets.get(key);
-    if (!entry || nowMs >= entry.resetAt) {
-      evictIfNeeded(nowMs);
-      const resetAt = nowMs + windowMs;
+    if (!entry || safeNow >= entry.resetAt) {
+      evictIfNeeded(safeNow);
+      const resetAt = safeNow + windowMs;
       if (step > max) {
         return {
           allowed: false,
@@ -1802,7 +1883,7 @@ export function createRateLimiter(options: SecurityRateLimiterOptions) {
     }
 
     if (entry.count + step > max) {
-      const retryAfterMs = Math.max(0, entry.resetAt - nowMs);
+      const retryAfterMs = Math.max(0, entry.resetAt - safeNow);
       return {
         allowed: false,
         limit: max,

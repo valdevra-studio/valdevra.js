@@ -887,7 +887,7 @@ console.log('REACT_PACK_SMOKE_OK');
       encoding: 'utf8',
     })
   );
-  assert.equal(cliBenchOut.benchmarks.length, 10);
+  assert.equal(cliBenchOut.benchmarks.length, 12);
   const cliLintOut = JSON.parse(
     execFileSync(process.execPath, [cliBin, 'lint', '--json'], {
       cwd: consumerDir,

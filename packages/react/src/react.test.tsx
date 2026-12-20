@@ -348,7 +348,9 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(nativeViewHtml.includes('Valdevra Native Component &amp; Independent Rendering Engine'));
   assert.ok(nativeViewHtml.includes('Live Native DOM Mount (mountView)'));
   assert.ok(nativeViewHtml.includes('Fetch Server SSR'));
-  assert.ok(nativeViewHtml.includes('Counter Island (O(1))'));
+  assert.ok(nativeViewHtml.includes('Counter Island'));
+  assert.ok(nativeViewHtml.includes('SVG &amp; Virtual'));
+  assert.ok(nativeViewHtml.includes('Diagnostics'));
 
   const layoutsSsgHtml = renderToStaticMarkup(<LayoutsSsgWorkbench />);
   assert.ok(layoutsSsgHtml.includes('Nested Layouts, Route Groups, Actions &amp; SSG/ISR Engine'));

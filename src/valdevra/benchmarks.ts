@@ -2,7 +2,7 @@ import { batch, computed, signal } from './signals.ts';
 import { createRouter } from './router.ts';
 import { v } from './validator.ts';
 import { createPipeline, cors } from './middleware.ts';
-import { defineComponent, h, renderViewToString } from './view.ts';
+import { computeVirtualWindow, defineComponent, h, inspectRenderTree, renderViewToString } from './view.ts';
 import { compileValdevraProject, compileValdevraSource, createCompilerCache } from './compiler.ts';
 import { createTagCache } from './store.ts';
 import { buildStaticSite, createIsrEngine, defineStaticRoute } from './staticRender.ts';
@@ -462,6 +462,76 @@ export function MetricCard() {
     results.push({
       id: 'isr-engine-hit',
       suite: 'ISR Single-Flight Cache HIT Resolution',
+      iterations,
+      elapsedMs: Number(elapsedMs.toFixed(2)),
+      opsPerSec: Math.round((iterations / elapsedMs) * 1000),
+      avgLatencyUs: Number(((elapsedMs * 1000) / iterations).toFixed(3)),
+    });
+  }
+
+  // 11. Virtual Window Calculation Benchmark (R13.3)
+  if (shouldRun('view-virtual-window', 'Virtual Window Range Calculation (10k Rows)')) {
+    const iterations = 25_000;
+    let sum = 0;
+    if (warmup) {
+      for (let i = 0; i < 64; i++) {
+        sum += computeVirtualWindow({
+          itemCount: 10_000,
+          scrollTop: (i * 173) % 350_000,
+          viewportHeight: 640,
+          itemHeight: 36,
+          overscan: 3,
+        }).visibleCount;
+      }
+    }
+    const start = performance.now();
+    for (let i = 0; i < iterations; i++) {
+      const win = computeVirtualWindow({
+        itemCount: 10_000,
+        scrollTop: (i * 173) % 350_000,
+        viewportHeight: 640,
+        itemHeight: 36,
+        overscan: 3,
+      });
+      sum += win.endIndex - win.startIndex;
+    }
+    const elapsedMs = Math.max(0.01, performance.now() - start);
+    if (sum <= 0) throw new Error('Expected non-zero virtual window count');
+    results.push({
+      id: 'view-virtual-window',
+      suite: 'Virtual Window Range Calculation (10k Rows)',
+      iterations,
+      elapsedMs: Number(elapsedMs.toFixed(2)),
+      opsPerSec: Math.round((iterations / elapsedMs) * 1000),
+      avgLatencyUs: Number(((elapsedMs * 1000) / iterations).toFixed(3)),
+    });
+  }
+
+  // 12. Render Tree Diagnostics Inspection Benchmark (R13.3)
+  if (shouldRun('view-tree-inspect', 'Render Tree Cycle-Safe Inspection')) {
+    const iterations = 10_000;
+    const Panel = defineComponent<{ children?: unknown }>((p) => h('section', null, p.children as any), {
+      name: 'BenchPanel',
+    });
+    const tree = h(
+      Panel,
+      null,
+      h('header', null, h('h1', null, 'Title')),
+      h('ul', null, ...Array.from({ length: 12 }, (_, i) => h('li', { key: i }, `Row ${i}`)))
+    );
+    let nodes = 0;
+    if (warmup) {
+      for (let i = 0; i < 32; i++) nodes += inspectRenderTree(tree).nodeCount;
+    }
+    const start = performance.now();
+    for (let i = 0; i < iterations; i++) {
+      nodes += inspectRenderTree(tree).nodeCount;
+    }
+    const elapsedMs = Math.max(0.01, performance.now() - start);
+    if (nodes <= 0) throw new Error('Expected inspected node count');
+    results.push({
+      id: 'view-tree-inspect',
+      suite: 'Render Tree Cycle-Safe Inspection',
       iterations,
       elapsedMs: Number(elapsedMs.toFixed(2)),
       opsPerSec: Math.round((iterations / elapsedMs) * 1000),

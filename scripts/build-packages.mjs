@@ -20,6 +20,7 @@ const CORE_FILES = new Set([
   'adapters.ts',
   'governance.ts',
   'view.ts',
+  'viewInterop.ts',
   'form.ts',
   'compiler.ts',
   'styles.ts',

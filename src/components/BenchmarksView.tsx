@@ -136,7 +136,7 @@ export function BenchmarksView() {
             Live Runtime Benchmarks
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            10-suite micro-benchmarks across signals, routing, validator, middleware, native view SSR, compiler, tag LRU cache, and ISR.
+            12-suite micro-benchmarks across signals, routing, validator, middleware, native view SSR, virtual windowing, tree inspection, compiler, tag LRU cache, and ISR.
           </p>
         </div>
 
@@ -307,10 +307,10 @@ export function BenchmarksView() {
             {exportStatus
               ? exportStatus
               : running
-              ? `Running 10-suite benchmark on ${source}...`
+              ? `Running 12-suite benchmark on ${source}...`
               : lastRunAt
               ? `Last run: ${lastRunAt}`
-              : 'Ready to run 10-suite benchmark'}
+              : 'Ready to run 12-suite benchmark'}
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
           <span className="whitespace-nowrap">
@@ -335,7 +335,7 @@ export function BenchmarksView() {
               No benchmark suites matched &ldquo;{suiteFilter.trim()}&rdquo;.
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Clear the filter to view all 10 runtime microbenchmarks.
+              Clear the filter to view all 12 runtime microbenchmarks.
             </p>
             <button
               type="button"
