@@ -225,10 +225,13 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
     const bytes = fromBase64Url(rawPayload);
     if (!bytes) return null;
     try {
-      const parsed = JSON.parse(new TextDecoder().decode(bytes)) as SessionEnvelope<TClaims>;
+      const parsed = sanitizeParsedJson(
+        JSON.parse(new TextDecoder().decode(bytes))
+      ) as SessionEnvelope<TClaims>;
       if (
         typeof parsed !== 'object' ||
         parsed === null ||
+        Array.isArray(parsed) ||
         typeof parsed.exp !== 'number' ||
         !Number.isFinite(parsed.exp) ||
         parsed.claims === undefined

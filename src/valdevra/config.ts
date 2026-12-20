@@ -242,47 +242,26 @@ export function createRouter(routes: Array<{ path: string; meta?: { title?: stri
   };
 }
 
+const isUnsafeKey = (key: string) => key === '__proto__' || key === 'constructor' || key === 'prototype';
 export function createFetchHandler(options: {
   endpoints: Array<ReturnType<typeof defineEndpoint<any, any>>>;
 }) {
+  const jr=(d:unknown,s=200,h?:Record<string,string>)=>new Response(JSON.stringify(d),{status:s,headers:{'content-type':'application/json; charset=utf-8',...h}});
+  const strip=(v:unknown,d=0):unknown=>d>32||!v||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>strip(x,d+1)):Object.fromEntries(Object.entries(v).filter(([k])=>!isUnsafeKey(k)).map(([k,x])=>[k,strip(x,d+1)]));
   return async function handleFetch(request: Request): Promise<Response> {
-    const url = new URL(request.url, 'http://localhost');
-    const method = request.method.toUpperCase();
-    const ep = options.endpoints.find((e) => e.method === method && e.path === url.pathname);
-    if (!ep) {
-      return new Response(JSON.stringify({ error: 'Not Found', path: url.pathname }), {
-        status: 404,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
+    const url=new URL(request.url,'http://localhost'),method=request.method.toUpperCase();
+    const ep=options.endpoints.find(e=>e.method===method&&e.path===url.pathname);
+    if(!ep)return jr({error:'Not Found',path:url.pathname},404);
+    let body:unknown;
+    if(method!=='GET'&&method!=='DELETE'&&request.body!==null){
+      const t=await request.text();
+      if(t.length>1048576||(t.length>262144&&new TextEncoder().encode(t).byteLength>1048576))return jr({error:'Payload too large'},413);
+      try{body=t?strip(JSON.parse(t)):undefined;}catch{return jr({error:'Invalid JSON'},400);}
     }
-    let body: unknown = undefined;
-    if (method !== 'GET' && method !== 'DELETE' && request.body !== null) {
-      try {
-        const text = await request.text();
-        body = text ? JSON.parse(text) : undefined;
-      } catch {
-        return new Response(JSON.stringify({ error: 'Invalid JSON' }), { status: 400 });
-      }
-    }
-    if (ep.requestSchema) {
-      const parsed = ep.requestSchema.safeParse(body);
-      if (!parsed.success) {
-        return new Response(JSON.stringify({ error: 'Validation failed', issues: parsed.errors }), {
-          status: 400,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        });
-      }
-      body = parsed.data;
-    }
-    const query: Record<string, string> = {};
-    url.searchParams.forEach((val, key) => {
-      query[key] = val;
-    });
-    const out = await ep.handler({ params: {}, query, body });
-    return new Response(JSON.stringify(out), {
-      status: method === 'POST' ? 201 : 200,
-      headers: { 'content-type': 'application/json; charset=utf-8', 'x-powered-by': 'Valdevra.js Edge' },
-    });
+    if(ep.requestSchema){const p=ep.requestSchema.safeParse(body);if(!p.success)return jr({error:'Validation failed',issues:p.errors},400);body=p.data;}
+    const query:Record<string,string>={};
+    url.searchParams.forEach((v,k)=>{if(!isUnsafeKey(k))query[k]=v;});
+    return jr(await ep.handler({params:{},query,body}),method==='POST'?201:200,{'x-powered-by':'Valdevra.js Edge'});
   };
 }
 
@@ -293,7 +272,7 @@ export function parseCookies(header: string | null | undefined): Record<string, 
     const i = part.indexOf('=');
     if (i <= 0) continue;
     const key = part.slice(0, i).trim();
-    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (!key || isUnsafeKey(key)) continue;
     const rawVal = part.slice(i + 1).trim();
     let decoded = rawVal;
     try {

@@ -21,7 +21,7 @@ import {
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
-import { parseSseStream } from './sse.ts';
+import { parseSseStream, sanitizeModelJson } from './sse.ts';
 
 export interface OpenAiCompatibleModelOptions {
   model: string;
@@ -183,7 +183,7 @@ function buildPayload(
 function safeParseJsonArgs(raw: string): Record<string, unknown> {
   if (!raw.trim()) return {};
   try {
-    const parsed = JSON.parse(raw);
+    const parsed = sanitizeModelJson(JSON.parse(raw));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : { value: parsed };

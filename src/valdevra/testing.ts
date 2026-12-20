@@ -528,14 +528,23 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
     exportJson: () => {
       const sorted: Record<string, string> = {};
       for (const k of Array.from(snapshots.keys()).sort()) {
-        sorted[k] = snapshots.get(k)!;
+        Object.defineProperty(sorted, k, {
+          value: snapshots.get(k)!,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return JSON.stringify(sorted, null, 2);
     },
     importJson: (json: string) => {
-      const parsed = JSON.parse(json) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(json);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new TypeError('Snapshot JSON must be a plain object mapping snapshot names to strings.');
+      }
       snapshots.clear();
-      for (const [k, val] of Object.entries(parsed)) {
+      for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
         if (typeof val === 'string') snapshots.set(k, val);
       }
     },

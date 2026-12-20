@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/react",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "React 18/19 bindings, hooks, error/suspense boundaries, islands, and SSR helpers for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -59,7 +59,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.1.0",
+    "@valdevra/core": "^1.1.1",
     "react": "^18.0.0 || ^19.0.0",
     "react-dom": "^18.0.0 || ^19.0.0"
   }

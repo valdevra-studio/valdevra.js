@@ -5478,4 +5478,501 @@ test('@valdevra/server Phase 61: deploy manifests include security headers, heal
   assert.match(dockerfile, /\/api\/valdevra\/ready/);
 });
 
+test('@valdevra/server Phase 68: RSC Flight stream abort/timeout bounds, cancel short-circuit & non-object action payloads', async () => {
+  // 1. Pre-aborted signal skips invoking root() and closes cleanly with zero frames
+  let preAbortedRootCalled = false;
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('already-aborted'));
+  const preFlight = renderRscFlightStream({
+    root: () => {
+      preAbortedRootCalled = true;
+      return rscElement('div', null, 'should-not-run');
+    },
+    signal: preAborted.signal,
+  });
+  const preText = await preFlight.collectText();
+  assert.equal(preAbortedRootCalled, false);
+  assert.equal(preText, '');
+  assert.equal(preFlight.getFrameTraces().length, 0);
 
+  // 2. Mid-stream AbortSignal emits redacted error frame by default and stops further chunks
+  const midAbort = new AbortController();
+  let resolveSlow!: (value: string) => void;
+  const slowPromise = new Promise<string>((resolve) => {
+    resolveSlow = resolve;
+  });
+  const midFlight = renderRscFlightStream({
+    root: rscElement('div', null, slowPromise),
+    signal: midAbort.signal,
+  });
+  const midReader = midFlight.stream.getReader();
+  const midDecoder = new TextDecoder();
+  let midOut = '';
+  const firstRead = await midReader.read();
+  assert.equal(firstRead.done, false);
+  midOut += midDecoder.decode(firstRead.value, { stream: true });
+  midAbort.abort(new Error('secret-internal-abort-detail'));
+  while (true) {
+    const chunk = await midReader.read();
+    if (chunk.done) break;
+    midOut += midDecoder.decode(chunk.value, { stream: true });
+  }
+  resolveSlow('late-value');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(!midOut.includes('secret-internal-abort-detail'));
+  assert.ok(midOut.includes('0:E{"message":"RSC stream aborted"'));
+  assert.ok(!midOut.includes('late-value'));
+  assert.equal(midFlight.getFrameTraces().some((t) => t.tag === 'E' && t.chunkId === 0), true);
+
+  // 3. timeoutMs emits an error frame cleanly when exposeErrors is true
+  const timedFlight = renderRscFlightStream({
+    root: rscElement('div', null, new Promise<string>(() => undefined)),
+    timeoutMs: 25,
+    exposeErrors: true,
+  });
+  const timedText = await timedFlight.collectText();
+  assert.match(timedText, /0:E\{"message":"RSC stream timed out after 25ms"/);
+
+  // 4. Stream cancel() prevents late async chunks from doing serialization work
+  let lateGetterCalled = false;
+  let resolveCancelled!: (value: Record<string, unknown>) => void;
+  const cancelFlight = renderRscFlightStream({
+    root: rscElement('div', {
+      data: new Promise<Record<string, unknown>>((resolve) => {
+        resolveCancelled = resolve;
+      }),
+    }),
+    timeoutMs: 5000,
+  });
+  const cancelReader = cancelFlight.stream.getReader();
+  await cancelReader.read();
+  await cancelReader.cancel('client-gone');
+  const lateObj: Record<string, unknown> = {};
+  Object.defineProperty(lateObj, 'payload', {
+    enumerable: true,
+    get() {
+      lateGetterCalled = true;
+      return 'boom';
+    },
+  });
+  resolveCancelled(lateObj);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(lateGetterCalled, false);
+
+  // 5. createRscHandler passes valid non-object JSON payloads (string, number, array, null) through with x-valdevra-action
+  const handler = createRscHandler({
+    resolveRoot: () => rscElement('main', null, 'ok'),
+    actions: [
+      defineServerAction({
+        id: 'deleteItem',
+        inputSchema: v.string().min(1),
+        handler: async (id) => ({ deleted: id }),
+      }),
+      defineServerAction({
+        id: 'sumAll',
+        inputSchema: v.array(v.number()),
+        handler: async (nums) => nums.reduce((a, b) => a + b, 0),
+      }),
+      defineServerAction({
+        id: 'echoRaw',
+        handler: async (raw) => ({ raw }),
+      }),
+    ],
+  });
+
+  const strRes = await handler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'deleteItem',
+      },
+      body: JSON.stringify('item-123'),
+    })
+  );
+  assert.equal(strRes.status, 200);
+  assert.deepEqual(await strRes.json(), {
+    ok: true,
+    actionId: 'deleteItem',
+    result: { deleted: 'item-123' },
+  });
+
+  const arrRes = await handler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'sumAll',
+      },
+      body: JSON.stringify([2, 3, 5]),
+    })
+  );
+  assert.equal(arrRes.status, 200);
+  assert.deepEqual(await arrRes.json(), { ok: true, actionId: 'sumAll', result: 10 });
+
+  const nullRes = await handler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'echoRaw',
+      },
+      body: JSON.stringify(null),
+    })
+  );
+  assert.equal(nullRes.status, 200);
+  assert.deepEqual(await nullRes.json(), {
+    ok: true,
+    actionId: 'echoRaw',
+    result: { raw: null },
+  });
+
+  const numValidationRes = await handler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'deleteItem',
+      },
+      body: JSON.stringify(42),
+    })
+  );
+  assert.equal(numValidationRes.status, 400);
+  const numValidationJson = (await numValidationRes.json()) as { error: string };
+  assert.equal(numValidationJson.error, 'Server action validation failed');
+});
+
+test('@valdevra/server Phase 69: streaming timer clamps, throwing island onError, pre-aborted SSE retry & SWR background rejection safety', async () => {
+  // 1. renderStreamingSsr clamps huge timeoutMs without firing at 1ms and isolates throwing slot.onError
+  const ssrRes = renderStreamingSsr({
+    title: 'Phase 69',
+    shellHtml: '<!--island:good--><!--island:bad-->',
+    timeoutMs: 1e12,
+    islands: [
+      {
+        id: 'good',
+        fallbackHtml: '<span>loading good</span>',
+        resolve: async () => {
+          await new Promise((r) => setTimeout(r, 15));
+          return { html: '<p>good-ok</p>' };
+        },
+      },
+      {
+        id: 'bad',
+        fallbackHtml: '<span>loading bad</span>',
+        resolve: async () => {
+          throw new Error('island-boom');
+        },
+        onError: () => {
+          throw new Error('onError-boom');
+        },
+      },
+    ],
+  });
+  const ssrHtml = await ssrRes.collectText();
+  assert.ok(ssrHtml.includes('<p>good-ok</p>'));
+  assert.ok(ssrHtml.includes('data-island-error="true"'));
+  assert.ok(ssrHtml.includes('Island temporarily unavailable'));
+  assert.ok(ssrHtml.includes('</html>'));
+
+  // 2. createSseStream suppresses retry: frame when signal is pre-aborted and clamps huge heartbeatMs
+  const aborted = new AbortController();
+  aborted.abort();
+  const sseAborted = createSseStream({ signal: aborted.signal, retryMs: 3000, heartbeatMs: 1e12 });
+  const abortedText = await new Response(sseAborted.stream).text();
+  assert.equal(abortedText, '');
+  assert.equal(sseAborted.isClosed(), true);
+
+  const sseHuge = createSseStream({ heartbeatMs: 1e12 });
+  sseHuge.send({ event: 'ping', data: { ok: true } });
+  sseHuge.close();
+  const hugeText = await new Response(sseHuge.stream).text();
+  assert.ok(hugeText.includes('event: ping'));
+  assert.ok(!hugeText.includes(': heartbeat'));
+
+  // 3. createIsrEngine catches failing background SWR revalidation without unhandled rejection
+  let clockMs = 1000;
+  let loadCalls = 0;
+  const isr = createIsrEngine({
+    now: () => clockMs,
+    routes: [
+      defineStaticRoute({
+        path: '/swr-safe',
+        mode: 'isr',
+        title: 'SWR Safe',
+        revalidateSeconds: 5,
+        staleWhileRevalidateSeconds: 60,
+        loader: async () => {
+          loadCalls += 1;
+          if (loadCalls > 1) throw new Error('transient-upstream-failure');
+          return { version: 1 };
+        },
+        render: (data) => `<p>v${data.version}</p>`,
+      }),
+    ],
+  });
+  const first = await isr.resolve('/swr-safe');
+  assert.equal(first.status, 200);
+  assert.equal(first.cacheStatus, 'MISS');
+  clockMs += 10_000; // Enter SWR window (stale, within 5 + 60s)
+  const stale = await isr.resolve('/swr-safe');
+  assert.equal(stale.status, 200);
+  assert.equal(stale.cacheStatus, 'STALE');
+  assert.ok(stale.html.includes('<p>v1</p>'));
+  await isr.waitForPendingRevalidations();
+  assert.equal(loadCalls, 2);
+});
+
+test('@valdevra/server Phase 70: testHttp honors RFC Max-Age <= 0 cookie deletion & blocks unsafe keys', async () => {
+  const pipe = createPipeline();
+  let seenQueryKeys: string[] = [];
+  let seenFormKeys: string[] = [];
+  const client = createTestHttpClient({
+    pipeline: pipe,
+    finalHandler: (ctx) => {
+      seenQueryKeys = Object.keys(ctx.req.query ?? {});
+      seenFormKeys =
+        ctx.req.body && typeof ctx.req.body === 'object'
+          ? Object.keys(ctx.req.body as Record<string, unknown>)
+          : [];
+      ctx.res.status = 200;
+      ctx.res.headers['set-cookie'] =
+        ctx.req.path === '/expire-neg'
+          ? 'sid=gone; Max-Age=-1; Path=/'
+          : ctx.req.path === '/expire-zero-pad'
+          ? 'theme=gone; Max-Age=00; Path=/'
+          : 'sid=active; Path=/';
+      ctx.res.body = { ok: true };
+    },
+  });
+
+  client.setCookie('__proto__', 'bad');
+  client.setCookie('sid', 'seed');
+  assert.equal(Object.prototype.hasOwnProperty.call(client.getCookies(), '__proto__'), false);
+
+  await client.post('/submit?__proto__=x&safe=1', {
+    form: { safeField: 'yes', constructor: 'bad' },
+  });
+  assert.deepEqual(seenQueryKeys, ['safe']);
+  assert.deepEqual(seenFormKeys, ['safeField']);
+
+  await client.get('/expire-neg');
+  assert.equal(client.getCookies().sid, undefined);
+
+  client.setCookie('theme', 'dark');
+  await client.get('/expire-zero-pad');
+  assert.equal(client.getCookies().theme, undefined);
+
+  const unsafeResClient = createTestHttpClient(async () => {
+    const headers = new Headers();
+    headers.append('set-cookie', '__proto__=polluted; Path=/');
+    headers.append('set-cookie', 'ok=1; Path=/');
+    return new Response('ok', { status: 200, headers });
+  });
+  const res = await unsafeResClient.get('/cookies');
+  assert.equal(Object.prototype.hasOwnProperty.call(res.cookies, '__proto__'), false);
+  assert.equal(res.cookies.ok, '1');
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test('@valdevra/server Phase 71: codegen escapes quotes/backslashes/newlines and clamps non-finite revalidateSeconds', async () => {
+  const { generatePluginScaffold, generateRouteScaffold, generateModuleScaffold } =
+    await import('../../../src/valdevra/codegen.ts');
+
+  const resFiles = generateResourceScaffold({
+    resourceName: 'AuditNote',
+    fields: [{ name: 'status', type: 'enum', enumValues: ["a'b\\c\nd", 'ok'] }],
+  });
+  const schemaContent = resFiles[0].content;
+  assert.ok(schemaContent.includes("'a\\'b\\\\c\\nd'"));
+  assert.equal(schemaContent.includes("a'b\\c\nd"), false);
+
+  const pluginFiles = generatePluginScaffold({
+    pluginId: 'safe-plugin',
+    name: "O'Reilly \\ Core\nPlugin",
+    author: "A'B\\C",
+  });
+  assert.ok(pluginFiles[0].content.includes("O\\'Reilly \\\\ Core\\nPlugin"));
+  assert.ok(pluginFiles[0].content.includes("A\\'B\\\\C"));
+
+  const isrFiles = generateRouteScaffold({
+    routeName: 'catalog',
+    routePath: "/cat'alog\\main",
+    isr: true,
+    revalidateSeconds: Number.POSITIVE_INFINITY,
+  });
+  assert.ok(isrFiles[0].content.includes("path: '/cat\\'alog\\\\main'"));
+  assert.ok(isrFiles[0].content.includes('revalidateSeconds: 60'));
+
+  const modFiles = generateModuleScaffold({
+    moduleName: 'edge-mod',
+    version: "1.0.0'beta",
+    dependencies: ["core'dep\\1"],
+  });
+  assert.ok(modFiles[0].content.includes("version: '1.0.0\\'beta'"));
+  assert.ok(modFiles[0].content.includes("'core\\'dep\\\\1'"));
+});
+
+test('@valdevra/server Phase 72: session manager and storage sidecar/signed-token sanitize JSON and reject array envelopes', async () => {
+  const { createSessionManager, signValue } = await import('../../../src/valdevra/edgeHttp.ts');
+  const { createLocalStorageAdapter } = await import('../../../src/valdevra/storage.ts');
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+
+  const secret = 'phase-72-test-secret-key';
+  const sessions = createSessionManager<Record<string, unknown>>({ secret, ttlSec: 3600 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const toB64Url = (str: string) => Buffer.from(str, 'utf8').toString('base64url');
+
+  // 1. Valid envelope containing __proto__/constructor keys is sanitized
+  const protoPayload = JSON.stringify({
+    claims: JSON.parse('{"user":"ada","__proto__":{"polluted":true},"nested":{"constructor":"x","ok":1}}'),
+    iat: nowSec,
+    exp: nowSec + 300,
+  });
+  const protoToken = await signValue(toB64Url(protoPayload), secret);
+  const verified = await sessions.verifyToken(protoToken);
+  assert.ok(verified);
+  assert.equal(verified.claims.user, 'ada');
+  assert.equal(Object.prototype.hasOwnProperty.call(verified.claims, '__proto__'), false);
+  const nested = verified.claims.nested as Record<string, unknown>;
+  assert.equal(nested.ok, 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(nested, 'constructor'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 2. Signed JSON array envelope is rejected
+  const arrayPayload = toB64Url(JSON.stringify([{ claims: { user: 'bad' }, exp: nowSec + 300 }]));
+  assert.equal(await sessions.verifyToken(await signValue(arrayPayload, secret)), null);
+
+  // 3. Storage signed token rejects array claims and strips __proto__ keys
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'valdevra-p72-storage-'));
+  try {
+    const adapter = createLocalStorageAdapter({ rootDir });
+    const disk = createStorageDisk({ name: 'p72disk', adapter, signingSecret: secret });
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const signStorage = async (jsonStr: string) => {
+      const b64 = toB64Url(jsonStr);
+      const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(b64)));
+      return `${b64}.${Buffer.from(sig).toString('base64url')}`;
+    };
+
+    const arrayClaimsToken = await signStorage(JSON.stringify([1, 2, 3]));
+    assert.equal(await disk.verifySignedToken(arrayClaimsToken), null);
+
+    const protoClaimsToken = await signStorage(
+      `{"v":1,"disk":"p72disk","key":"notes/a.txt","action":"get","jti":"j1","exp":${nowSec + 300},"__proto__":{"polluted":1},"constructor":"bad"}`
+    );
+    const verifiedClaims = await disk.verifySignedToken(protoClaimsToken);
+    assert.ok(verifiedClaims);
+    assert.equal(verifiedClaims.key, 'notes/a.txt');
+    assert.equal(Object.prototype.hasOwnProperty.call(verifiedClaims, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(verifiedClaims, 'constructor'), false);
+
+    // 4. Local sidecar metadata JSON with __proto__ does not pollute prototype and is sanitized
+    const metaDir = path.join(rootDir, '.valdevra-meta');
+    await fs.mkdir(metaDir, { recursive: true });
+    await fs.writeFile(path.join(rootDir, 'hello.txt'), 'hi', 'utf8');
+    await fs.writeFile(
+      path.join(metaDir, 'hello.txt.meta.json'),
+      '{"key":"hello.txt","sizeBytes":2,"contentType":"text/plain","etag":"\\"1\\"","sha256":"abc","acl":"private","customMetadata":{"__proto__":{"polluted":2},"role":"ok"},"__proto__":{"polluted":3},"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}',
+      'utf8'
+    );
+    const head = await adapter.head('hello.txt');
+    assert.ok(head);
+    assert.equal(head.customMetadata.role, 'ok');
+    assert.equal(Object.prototype.hasOwnProperty.call(head, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(head.customMetadata, '__proto__'), false);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  } finally {
+    await fs.rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('@valdevra/server Phase 73: artifact signed tokens, JWT revokeToken, and OAuth2 token responses harden JSON parsing', async () => {
+  const { createArtifactStore } = await import('../../../src/valdevra/artifacts.ts');
+  const { createJwtManager, createOAuth2Client, ValdevraOAuthError } = await import('../../../src/valdevra/auth.ts');
+
+  const secret = 'phase-73-secret-key';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const toB64Url = (str: string) => Buffer.from(str, 'utf8').toString('base64url');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signPayload = async (jsonStr: string) => {
+    const b64 = toB64Url(jsonStr);
+    const sig = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(b64))).toString('base64url');
+    return `${b64}.${sig}`;
+  };
+
+  // 1. Artifact signed tokens reject array claims and strip __proto__/constructor
+  const artifacts = createArtifactStore({ signingSecret: secret });
+  assert.equal(await artifacts.verifySignedAccessToken(await signPayload('[1,2,3]')), null);
+  const protoArtToken = await signPayload(
+    `{"key":"reports/q1.txt","actorId":"u1","exp":${nowSec + 300},"__proto__":{"polluted":1},"constructor":"bad"}`
+  );
+  const verifiedArt = await artifacts.verifySignedAccessToken(protoArtToken);
+  assert.ok(verifiedArt);
+  assert.equal(verifiedArt.key, 'reports/q1.txt');
+  assert.equal(Object.prototype.hasOwnProperty.call(verifiedArt, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(verifiedArt, 'constructor'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 2. JWT revokeToken ignores JSON array payload segments
+  const jwt = createJwtManager({ secret });
+  const arrJwt = `${toB64Url('{"alg":"HS256"}')}.${toB64Url('["not-claims"]')}.sig`;
+  assert.equal(jwt.revokeToken(arrJwt), null);
+
+  // 3. OAuth2 token endpoint rejects non-object JSON ("null" / "[]") and strips __proto__
+  for (const body of ['null', '[]']) {
+    const oauthBad = createOAuth2Client(
+      {
+        provider: 'test',
+        clientId: 'cid',
+        clientSecret: 'csec',
+        redirectUri: 'https://app.example/cb',
+        authorizationEndpoint: 'https://idp.example/auth',
+        tokenEndpoint: 'https://idp.example/token',
+      },
+      {
+        fetchFn: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }),
+      }
+    );
+    await assert.rejects(
+      () => oauthBad.refreshAccessToken('rt_1'),
+      (err: unknown) => err instanceof ValdevraOAuthError && /non-object JSON/.test(err.message)
+    );
+  }
+
+  const oauthProto = createOAuth2Client(
+    {
+      provider: 'test',
+      clientId: 'cid',
+      clientSecret: 'csec',
+      redirectUri: 'https://app.example/cb',
+      authorizationEndpoint: 'https://idp.example/auth',
+      tokenEndpoint: 'https://idp.example/token',
+    },
+    {
+      fetchFn: async () =>
+        new Response(
+          '{"access_token":"tok_ok","token_type":"Bearer","expires_in":3600,"__proto__":{"polluted":2}}',
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        ),
+    }
+  );
+  const tokens = await oauthProto.refreshAccessToken('rt_1');
+  assert.equal(tokens.accessToken, 'tok_ok');
+  assert.equal(Object.prototype.hasOwnProperty.call(tokens, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});

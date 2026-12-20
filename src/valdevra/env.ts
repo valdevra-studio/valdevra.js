@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from './adapters.ts';
+import { sanitizeObjectKeys } from './security.ts';
 import type { JsonSchemaNode, Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -378,7 +379,7 @@ export function interpolateEnv(
     }
 
     if (!Object.prototype.hasOwnProperty.call(values, key)) {
-      return baseEnv[key];
+      return Object.prototype.hasOwnProperty.call(baseEnv, key) ? baseEnv[key] : undefined;
     }
 
     const raw = values[key];
@@ -664,8 +665,9 @@ function coerceEnvValueForSchema(raw: string, schema: Schema<unknown>): unknown 
   const jsonType = jsonSchema.type;
   if (jsonType === 'number' || jsonType === 'integer') {
     const trimmed = raw.trim();
-    if (trimmed !== '' && !Number.isNaN(Number(trimmed))) {
-      return Number(trimmed);
+    const num = Number(trimmed);
+    if (trimmed !== '' && Number.isFinite(num)) {
+      return num;
     }
     return raw;
   }
@@ -681,7 +683,7 @@ function coerceEnvValueForSchema(raw: string, schema: Schema<unknown>): unknown 
     const trimmed = raw.trim();
     if (trimmed.startsWith('[')) {
       try {
-        const parsed = JSON.parse(trimmed);
+        const parsed = sanitizeObjectKeys(JSON.parse(trimmed));
         if (Array.isArray(parsed)) return parsed;
       } catch {
         // fallback to CSV
@@ -698,7 +700,7 @@ function coerceEnvValueForSchema(raw: string, schema: Schema<unknown>): unknown 
     const trimmed = raw.trim();
     if (trimmed.startsWith('{')) {
       try {
-        return JSON.parse(trimmed);
+        return sanitizeObjectKeys(JSON.parse(trimmed));
       } catch {
         return raw;
       }
@@ -716,7 +718,8 @@ export function defineEnv<S extends Record<string, Schema<unknown>>>(
   const errors: string[] = [];
 
   for (const [key, schema] of Object.entries(shape)) {
-    const raw = source[key];
+    if (UNSAFE_CONFIG_KEYS.has(key)) continue;
+    const raw = Object.prototype.hasOwnProperty.call(source, key) ? source[key] : undefined;
     const candidate = typeof raw === 'string' ? coerceEnvValueForSchema(raw, schema) : raw;
 
     const parsed = schema.safeParse(candidate, key);
@@ -955,7 +958,7 @@ function parseEnvBindingValue(raw: string, binding: EnvConfigBinding, dotPath: s
   if (parser === 'number' || parser === 'integer') {
     const trimmed = raw.trim();
     const num = Number(trimmed);
-    if (trimmed === '' || Number.isNaN(num)) {
+    if (trimmed === '' || !Number.isFinite(num)) {
       throw new ValdevraConfigError(
         `Environment binding "${binding.env}" for "${dotPath}" expected ${parser}, got "${raw}".`,
         [{ path: dotPath, message: `Invalid ${parser} from env var ${binding.env}` }]
@@ -989,7 +992,7 @@ function parseEnvBindingValue(raw: string, binding: EnvConfigBinding, dotPath: s
   }
   if (parser === 'json') {
     try {
-      return JSON.parse(raw);
+      return sanitizeObjectKeys(JSON.parse(raw));
     } catch {
       throw new ValdevraConfigError(
         `Environment binding "${binding.env}" for "${dotPath}" contained invalid JSON.`,
@@ -1117,9 +1120,10 @@ export function createConfigStore<TConfig extends Record<string, any>>(
     const buildLayer = (options.build as Record<string, unknown> | undefined) ?? {};
     recordLayer(options.build as Record<string, unknown> | undefined, 'build', 'build');
 
-    const envSpecificLayer = options.environments?.[environment] as
-      | Record<string, unknown>
-      | undefined;
+    const envSpecificLayer =
+      options.environments && Object.prototype.hasOwnProperty.call(options.environments, environment)
+        ? (options.environments[environment] as Record<string, unknown> | undefined)
+        : undefined;
     recordLayer(envSpecificLayer, 'environment', `environments.${environment}`);
 
     const envVarsLayer: Record<string, unknown> = {};
@@ -1127,7 +1131,9 @@ export function createConfigStore<TConfig extends Record<string, any>>(
     const envBindingsApplied: ConfigDiagnosticReport['envBindingsApplied'] = [];
 
     for (const [dotPath, binding] of Object.entries(options.envBindings ?? {})) {
-      const rawVal = envMap[binding.env];
+      const rawVal = Object.prototype.hasOwnProperty.call(envMap, binding.env)
+        ? envMap[binding.env]
+        : undefined;
       const secret = Boolean(binding.secret) || isSecretPath(dotPath, secretSet);
       if (rawVal !== undefined) {
         const parsed = parseEnvBindingValue(rawVal, binding, dotPath);

@@ -1,6 +1,25 @@
 import { ValdevraAiError } from '../types.ts';
 
 const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
+const UNSAFE_MODEL_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function sanitizeModelJson<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeModelJson(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_MODEL_JSON_KEYS.has(key)) continue;
+    Object.defineProperty(clean, key, {
+      value: sanitizeModelJson(entry, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
 
 export interface SseFrame {
   event?: string;
@@ -172,7 +191,8 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
         const line = buffer.slice(0, nlIndex).trim();
         buffer = buffer.slice(nlIndex + 1);
         if (line.length > 0) {
-          yield JSON.parse(line) as T;
+          assertStreamBufferWithinLimit(line, maxBufferBytes, encoder, 'NDJSON');
+          yield sanitizeModelJson(JSON.parse(line) as T);
         }
         nlIndex = buffer.indexOf('\n');
       }
@@ -184,7 +204,7 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
     assertStreamBufferWithinLimit(buffer, maxBufferBytes, encoder, 'NDJSON');
     const rest = buffer.trim();
     if (rest.length > 0) {
-      yield JSON.parse(rest) as T;
+      yield sanitizeModelJson(JSON.parse(rest) as T);
     }
   } finally {
     try {

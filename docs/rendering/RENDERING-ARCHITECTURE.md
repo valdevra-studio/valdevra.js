@@ -15,7 +15,8 @@ Valdevra.js ships an independent, zero-dependency, hybrid rendering engine in `@
 ## Module Map
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| Core View, DOM, Host, Scheduler, Hydration, Diagnostics | `src/valdevra/view.ts` (`@valdevra/core/view`) | Elements, components, slots, context, lifecycle, LIS `<For>`, `Portal`, `ErrorBoundary`, `Suspense`, SSR string/stream/page, `createRenderHost()`, `createRenderScheduler()`, `hydrateView()`, progressive `hydrateIslands()`, `computeVirtualWindow()`, `inspectRenderTree()` |
+| Core View, DOM, Host, Scheduler, Hydration, Diagnostics | `src/valdevra/view.ts` (`@valdevra/core/view`) | Elements, components, slots, context, lifecycle, LIS `<For>`, `Portal`, `ErrorBoundary`, `Suspense`, shared SSR string/stream renderer, `createRenderHost()`, `createRenderScheduler()`, `hydrateView()`, progressive `hydrateIslands()`, `computeVirtualWindow()`, `inspectRenderTree()` |
+| View Interop, Transitions & Diagnostics Session | `src/valdevra/viewInterop.ts` (`@valdevra/core/view`) | `defineCustomElement()`, `isValidCustomElementTag()`, `runViewTransition()`, `createRenderDiagnosticsSession()` |
 | Signals Kernel | `src/valdevra/signals.ts` (`@valdevra/core/signals`) | Push-Pull DAG, `signal()`, `computed()`, `effect()`, `batch()`, `effectScope()` |
 | SSR Document & Cache | `src/valdevra/ssr.ts` (`@valdevra/server`) | `renderSsrDocument()`, `escapeHtml()`, `createRenderCache()`, `mountEndpoints()` |
 | Streaming SSR & SSE | `src/valdevra/streaming.ts` (`@valdevra/server`) | `renderStreamingSsr()`, `defineIsland()`, `buildPreloadLinks()`, `createSseStream()` |
@@ -23,3 +24,11 @@ Valdevra.js ships an independent, zero-dependency, hybrid rendering engine in `@
 | Server Components (RSC) | `src/valdevra/rsc.ts` (`@valdevra/server`) | `defineClientReference()`, `renderRscFlightStream()`, `createRscHandler()` |
 | Compiler Integration | `src/valdevra/compiler.ts` (`@valdevra/core/compiler`) | `<vwf-template>` lowering, lexical masking, static hoisting, VLQ source maps |
 | Optional React Bridge | `src/valdevra/react.tsx` (`@valdevra/react`) | Optional interoperability hooks & `ValdevraIsland` |
+
+## Documentation Index
+- [Rendering Core](./RENDERING-CORE.md) · [Component Rendering](./COMPONENT-RENDERING.md) · [Rendering Primitives](./RENDERING-PRIMITIVES.md)
+- [Reactive Rendering](./REACTIVE-RENDERING.md) · [DOM Rendering](./DOM-RENDERING.md) · [Hydration](./HYDRATION.md)
+- [Server Rendering](./SERVER-RENDERING.md) · [Static Rendering](./STATIC-RENDERING.md) · [Streaming](./STREAMING.md)
+- [Async Rendering](./ASYNC-RENDERING.md) · [Error Recovery](./ERROR-RECOVERY.md) · [Rendering Security](./RENDERING-SECURITY.md)
+- [Rendering Performance](./RENDERING-PERFORMANCE.md) · [Rendering Testing](./RENDERING-TESTING.md) · [Rendering API Reference](./RENDERING-API.md)
+- [Rendering Implementation Status](./RENDERING-IMPLEMENTATION-STATUS.md)

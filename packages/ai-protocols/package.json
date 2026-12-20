@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/ai-protocols",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Portable Model Context Protocol (MCP) client/server, OpenAPI 3.0/3.1 toolset generator, and Agent-to-Agent (A2A) protocol runtime for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -73,7 +73,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.1.0",
-    "@valdevra/ai-core": "^1.1.0"
+    "@valdevra/core": "^1.1.1",
+    "@valdevra/ai-core": "^1.1.1"
   }
 }

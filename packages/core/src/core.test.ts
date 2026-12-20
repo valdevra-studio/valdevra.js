@@ -6897,3 +6897,472 @@ test('@valdevra/core Phase 66 (ADR-061): runViewTransition reports errors once &
     el.disconnectedCallback();
   });
 });
+
+test('@valdevra/core Phase 67: Rendering engine security, stream parity, Suspense context/idScope, caret stability & custom element guard', async () => {
+  // 1. SSR blocks srcdoc, SVG xlink:href javascript:, and background javascript:
+  const unsafeHtml = renderViewToString(
+    h(
+      'div',
+      null,
+      h('iframe', { srcdoc: '<script>alert(1)</script>', title: 'Frame' }),
+      h('a', { 'xlink:href': 'javascript:alert(1)' }, 'SVG Link'),
+      h('div', { background: 'javascript:alert(1)' }, 'Bg'),
+      h('a', { 'xlink:href': '#safe-ref' }, 'Safe SVG Ref')
+    )
+  ).html;
+  assert.ok(!unsafeHtml.includes('srcdoc'));
+  assert.ok(!unsafeHtml.includes('javascript:alert'));
+  assert.ok(unsafeHtml.includes('xlink:href="#safe-ref"'));
+
+  // 2. DOM binding removes stale href on unsafe reactive URL update & skips redundant input.value writes
+  const linkUrl = signal('https://example.com');
+  const inputVal = signal('hello');
+  let valueWriteCount = 0;
+  const attrs = new Map<string, string>();
+  const makeTestDoc = () => {
+    const createEl = (tag: string): any => {
+      let _value = '';
+      const node: any = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        childNodes: [] as any[],
+        textContent: '',
+        parentNode: null,
+        setAttribute(k: string, v: string) {
+          if (tag.toLowerCase() === 'a') attrs.set(k, v);
+          node[`attr:${k}`] = v;
+        },
+        removeAttribute(k: string) {
+          if (tag.toLowerCase() === 'a') attrs.delete(k);
+          delete node[`attr:${k}`];
+        },
+        getAttribute(k: string) {
+          return node[`attr:${k}`] ?? null;
+        },
+        appendChild(c: any) {
+          c.parentNode = node;
+          node.childNodes.push(c);
+          return c;
+        },
+        insertBefore(c: any, ref: any) {
+          c.parentNode = node;
+          const idx = ref ? node.childNodes.indexOf(ref) : -1;
+          if (idx >= 0) node.childNodes.splice(idx, 0, c);
+          else node.childNodes.push(c);
+          return c;
+        },
+        removeChild(c: any) {
+          const idx = node.childNodes.indexOf(c);
+          if (idx >= 0) node.childNodes.splice(idx, 1);
+          c.parentNode = null;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      if (tag.toLowerCase() === 'input') {
+        Object.defineProperty(node, 'value', {
+          get() {
+            return _value;
+          },
+          set(next: string) {
+            valueWriteCount += 1;
+            _value = next;
+          },
+        });
+      }
+      return node;
+    };
+    return {
+      createElement: createEl,
+      createElementNS: (_ns: string, tag: string) => createEl(tag),
+      createTextNode: (text: string) => ({ nodeType: 3, data: text, parentNode: null }),
+      createComment: (data: string) => ({ nodeType: 8, data, parentNode: null }),
+    };
+  };
+
+  const doc = makeTestDoc();
+  const rootEl = doc.createElement('div');
+  const mountHandle = mountView(
+    rootEl,
+    h(
+      'div',
+      null,
+      h('a', { href: () => linkUrl.get() }, 'Go'),
+      h('input', { type: 'text', value: () => inputVal.get() })
+    ),
+    { document: doc }
+  );
+  assert.equal(attrs.get('href'), 'https://example.com');
+  assert.equal(valueWriteCount, 1);
+
+  // Setting same input value through external sync + triggering update should not rewrite matching value
+  linkUrl.set('javascript:alert(1)');
+  assert.equal(attrs.has('href'), false);
+  const inputNode = rootEl.childNodes[0].childNodes[1];
+  inputNode.value = 'typed';
+  valueWriteCount = 0;
+  inputVal.set('typed');
+  assert.equal(valueWriteCount, 0);
+  mountHandle.unmount();
+
+  // 3. renderViewToStream parity: context + idScope in async Suspense, template close neutralization, EB markers, onErrorCaptured
+  const ThemeCtx = createComponentContext('light', 'StreamTheme');
+  let ready = false;
+  let resolveGate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resolveGate = resolve;
+  });
+  const streamCapturedErrors: string[] = [];
+
+  const AsyncLeaf = defineComponent(() => {
+    if (!ready) throw gate;
+    const theme = useComponentContext(ThemeCtx);
+    const id = useId('leaf');
+    return h('p', { id, 'data-theme': theme, trustedHtml: 'ok</template><script>bad()</script>' });
+  });
+
+  const StreamBoundaryHost = defineComponent(() => {
+    return h(ErrorBoundary, {
+      fallback: (err) => h('span', null, `Recovered:${err.message}`),
+      children: h(Suspense, {
+        fallback: h('span', null, 'Loading...'),
+        children: h(AsyncLeaf, null),
+      }),
+    });
+  });
+
+  const CapturedStreamComp = defineComponent(() => {
+    onErrorCaptured((err) => {
+      streamCapturedErrors.push(err.message);
+      return false;
+    });
+    throw new Error('stream-capture');
+  });
+
+  const StreamApp = defineComponent(() => {
+    provideContext(ThemeCtx, 'obsidian');
+    return h(StreamBoundaryHost, null);
+  });
+
+  const stream = renderViewToStream(h(StreamApp, null), {
+    hydrationMarkers: true,
+    idPrefix: 'st',
+  });
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let streamed = '';
+  const firstChunk = await reader.read();
+  assert.equal(firstChunk.done, false);
+  streamed += decoder.decode(firstChunk.value, { stream: true });
+  assert.ok(streamed.includes('<!--vwf-eb-->'));
+  assert.ok(streamed.includes('Loading...'));
+
+  ready = true;
+  resolveGate();
+  while (true) {
+    const next = await reader.read();
+    if (next.done) break;
+    streamed += decoder.decode(next.value, { stream: true });
+  }
+  streamed += decoder.decode();
+  assert.ok(streamed.includes('data-theme="obsidian"'));
+  assert.ok(streamed.includes('id=":st-s1-leaf-0:"'));
+  assert.ok(streamed.includes('ok&lt;/template><script>bad()</script>'));
+
+  const throwingStream = renderViewToStream(h(CapturedStreamComp, null));
+  await assert.rejects(() => throwingStream.getReader().read(), /stream-capture/);
+  assert.deepEqual(streamCapturedErrors, ['stream-capture']);
+
+  // 4. Client Suspense restores ancestor context after async resolution
+  let clientReady = false;
+  let resolveClientGate!: () => void;
+  const clientGate = new Promise<void>((resolve) => {
+    resolveClientGate = resolve;
+  });
+  const ClientLeaf = defineComponent(() => {
+    if (!clientReady) throw clientGate;
+    return h('span', null, `ctx=${useComponentContext(ThemeCtx)}`);
+  });
+  const ClientApp = defineComponent(() => {
+    provideContext(ThemeCtx, 'cobalt');
+    return h(Suspense, {
+      fallback: h('span', null, 'pending'),
+      children: h(ClientLeaf, null),
+    });
+  });
+  const clientDoc = makeTestDoc();
+  const clientRoot = clientDoc.createElement('div');
+  const clientHandle = mountView(clientRoot, h(ClientApp, null), { document: clientDoc });
+  const textOf = (n: any): string =>
+    n.nodeType === 3 ? n.data : (n.childNodes ?? []).map(textOf).join('');
+  assert.equal(textOf(clientRoot), 'pending');
+  clientReady = true;
+  resolveClientGate();
+  await clientGate;
+  await Promise.resolve();
+  assert.equal(textOf(clientRoot), 'ctx=cobalt');
+  clientHandle.unmount();
+
+  // 5. defineCustomElement ignores unsafe attributeChangedCallback keys
+  const regMap = new Map<string, CustomElementConstructor>();
+  const seenAttrs: string[] = [];
+  class AttrBaseEl {
+    attachShadow() {
+      return { appendChild() {} };
+    }
+  }
+  const AttrComp = defineComponent((props: Record<string, unknown>) => {
+    seenAttrs.push(...Object.keys(props));
+    return h('span', null, 'safe');
+  });
+  const reg = defineCustomElement('vwf-attr-guard', AttrComp, {
+    observedAttributes: ['title'],
+    registry: {
+      get: (name) => regMap.get(name),
+      define: (name, ctor) => {
+        regMap.set(name, ctor);
+      },
+    },
+    baseClass: AttrBaseEl as unknown as new (...args: any[]) => HTMLElement,
+    document: clientDoc,
+  });
+  const ce = new (reg.elementClass as unknown as new () => {
+    attributeChangedCallback(name: string, oldVal: string | null, newVal: string | null): void;
+  })();
+  ce.attributeChangedCallback('__proto__', null, 'polluted');
+  ce.attributeChangedCallback('constructor', null, 'polluted');
+  ce.attributeChangedCallback('prototype', null, 'polluted');
+  ce.attributeChangedCallback('', null, 'empty');
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 6. Phase 69: runViewTransition fallback path invokes onError on async rejection
+  const fallbackErrors: string[] = [];
+  const asyncFallbackHandle = runViewTransition(
+    async () => {
+      throw new Error('async-fallback-boom');
+    },
+    {
+      disabled: true,
+      onError: (err) => {
+        fallbackErrors.push(err instanceof Error ? err.message : String(err));
+      },
+    }
+  );
+  assert.equal(asyncFallbackHandle.supported, false);
+  await assert.rejects(() => asyncFallbackHandle.finished, /async-fallback-boom/);
+  assert.deepEqual(fallbackErrors, ['async-fallback-boom']);
+});
+
+test('@valdevra/core Phase 70: finite env coercion, JSON prototype stripping & own-property env lookups', () => {
+  // 1. defineEnv rejects Infinity / -Infinity strings for number/integer schemas
+  assert.throws(
+    () => defineEnv({ PORT: v.number() }, { PORT: 'Infinity' }),
+    ValdevraEnvError
+  );
+  assert.throws(
+    () => defineEnv({ LIMIT: v.number() }, { LIMIT: '-Infinity' }),
+    ValdevraEnvError
+  );
+
+  // 2. defineEnv strips __proto__/constructor/prototype keys from JSON env values and ignores inherited keys
+  const parsedEnv = defineEnv(
+    {
+      CFG: v.object({ name: v.string() }),
+      MISSING_TO_STRING: v.string().default('safe-default'),
+    },
+    {
+      CFG: '{"name":"ok","__proto__":{"polluted":true}}',
+    }
+  );
+  assert.equal(parsedEnv.CFG.name, 'ok');
+  assert.equal(Object.prototype.hasOwnProperty.call(parsedEnv.CFG, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(parsedEnv.MISSING_TO_STRING, 'safe-default');
+
+  // 3. interpolateEnv does not leak inherited prototype properties from baseEnv
+  const expanded = interpolateEnv({ VAL: '${toString}' }, { baseEnv: {} });
+  assert.equal(expanded.VAL, '');
+
+  // 4. createConfigStore rejects Infinity number bindings and strips prototype keys from JSON bindings
+  assert.throws(
+    () =>
+      createConfigStore({
+        schema: v.object({ port: v.number() }),
+        envBindings: { port: { env: 'APP_PORT', parser: 'number' } },
+        envSource: { APP_PORT: 'Infinity' },
+      }),
+    ValdevraConfigError
+  );
+  const store = createConfigStore({
+    schema: v.object({ meta: v.object({ env: v.string() }) }),
+    envBindings: { meta: { env: 'APP_META', parser: 'json' } },
+    envSource: { APP_META: '{"env":"prod","__proto__":{"polluted":true}}' },
+  });
+  assert.equal(store.get().meta.env, 'prod');
+  assert.equal(Object.prototype.hasOwnProperty.call(store.get().meta, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test('@valdevra/core Phase 71: own-property config env lookups, safe Fetch handler & snapshot store JSON safety', async () => {
+  // 1. createConfigStore ignores inherited prototype properties on environments and envBindings
+  const cfgStore = createConfigStore({
+    schema: v.object({ flag: v.string().default('safe-default') }),
+    environment: 'toString',
+    environments: {},
+    envBindings: { flag: { env: 'toString', parser: 'string' } },
+    envSource: {},
+  });
+  assert.equal(cfgStore.get().flag, 'safe-default');
+
+  // 2. Generated starter valdevra-core.ts createFetchHandler is self-contained, strips __proto__ JSON/query keys, and returns 413 on oversized bodies
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const coreFile = generateProjectFiles(defineConfig({ appName: 'p71-starter', target: 'edge' })).find(
+    (f) => f.path === 'src/lib/valdevra-core.ts'
+  )!;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-p71-'));
+  try {
+    const modPath = path.join(tmpDir, 'valdevra-core.ts');
+    fs.writeFileSync(modPath, coreFile.content, 'utf8');
+    const starterCore = (await import(pathToFileURL(modPath).href)) as {
+      createFetchHandler: (opts: { endpoints: unknown[] }) => (req: Request) => Promise<Response>;
+      defineEndpoint: (def: {
+        id: string;
+        method: 'POST';
+        path: string;
+        summary: string;
+        handler: (ctx: { params: Record<string, string>; query: Record<string, string>; body: unknown }) => unknown;
+      }) => unknown;
+    };
+    let seenBodyKeys: string[] = [];
+    let seenQueryKeys: string[] = [];
+    const coreHandler = starterCore.createFetchHandler({
+      endpoints: [
+        starterCore.defineEndpoint({
+          id: 'echoSafe',
+          method: 'POST',
+          path: '/echo',
+          summary: 'Echo sanitized JSON and query keys',
+          handler: ({ body, query }) => {
+            seenBodyKeys = Object.keys((body ?? {}) as Record<string, unknown>);
+            seenQueryKeys = Object.keys(query);
+            return { ok: true };
+          },
+        }),
+      ],
+    });
+    const okRes = await coreHandler(
+      new Request('https://example.test/echo?safe=1&__proto__=x&constructor=y', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"ok":true,"__proto__":{"polluted":true}}',
+      })
+    );
+    assert.equal(okRes.status, 201);
+    assert.deepEqual(seenBodyKeys, ['ok']);
+    assert.deepEqual(seenQueryKeys, ['safe']);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+    const bigRes = await coreHandler(
+      new Request('https://example.test/echo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pad: 'x'.repeat(1_100_000) }),
+      })
+    );
+    assert.equal(bigRes.status, 413);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. createSnapshotStore rejects non-object JSON without clearing existing snapshots and ignores unsafe keys
+  const snap = createSnapshotStore();
+  snap.set('keep', 'hello');
+  assert.throws(() => snap.importJson('null'), TypeError);
+  assert.throws(() => snap.importJson('["a","b"]'), TypeError);
+  assert.equal(snap.get('keep'), 'hello');
+
+  snap.importJson('{"__proto__":"evil","constructor":"evil","valid":"snap-ok"}');
+  assert.equal(snap.get('valid'), 'snap-ok');
+  assert.equal(snap.has('__proto__'), false);
+  assert.equal(snap.has('constructor'), false);
+
+  snap.set('__proto__', 'data-prop');
+  const exported = snap.exportJson();
+  assert.ok(exported.includes('"__proto__": "data-prop"'));
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
+test('@valdevra/core Phase 73: Redis cache, deferred stream frames, CSRF token, and remote route/action clients sanitize JSON and reject non-object frames', async () => {
+  const { adaptRedisLikeCache } = await import('../../../src/valdevra/adapters.ts');
+  const { createActionCsrfManager } = await import('../../../src/valdevra/data.ts');
+
+  // 1. adaptRedisLikeCache strips prototype-polluting keys on get()
+  const kv = new Map<string, string>();
+  const redisCache = adaptRedisLikeCache({
+    async get(key) {
+      return kv.get(key) ?? null;
+    },
+    async set(key, value) {
+      kv.set(key, value);
+    },
+    async del(...keys) {
+      let n = 0;
+      for (const k of keys) if (kv.delete(k)) n++;
+      return n;
+    },
+  });
+  kv.set('valdevra:user', '{"name":"Ada","__proto__":{"polluted":1},"nested":{"constructor":"x","ok":true}}');
+  const cached = await redisCache.get<Record<string, unknown>>('user');
+  assert.ok(cached);
+  assert.equal(cached.name, 'Ada');
+  assert.equal(Object.prototype.hasOwnProperty.call(cached, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cached.nested as Record<string, unknown>, 'constructor'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 2. consumeDeferredStream rejects non-object NDJSON frame ("null" / "[]") with STREAM_PROTOCOL_ERROR
+  for (const badFrame of ['null\n', '[]\n']) {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(badFrame));
+        controller.close();
+      },
+    });
+    await assert.rejects(
+      () => consumeDeferredStream(new Response(body)),
+      (err: unknown) => err instanceof Error && /Malformed deferred stream NDJSON frame/.test(err.message)
+    );
+  }
+
+  // 3. createActionCsrfManager rejects valid HMAC-signed JSON array payload
+  const csrf = createActionCsrfManager({ secret: 'p73-csrf-secret' });
+  const nowSec = Math.floor(Date.now() / 1000);
+  const badBody = Buffer.from(JSON.stringify([{ sub: 'u1', exp: nowSec + 300 }]), 'utf8').toString('base64url');
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode('p73-csrf-secret'),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(badBody))).toString('base64url');
+  assert.equal(await csrf.verifyToken(`${badBody}.${sig}`, 'u1'), false);
+
+  // 4. createRemoteRouteClient strips __proto__ from load() and submitAction() JSON payloads
+  const remoteClient = createRemoteRouteClient({
+    baseUrl: 'https://example.test',
+    fetch: async () =>
+      new Response('{"ok":true,"data":{"title":"Hi","__proto__":{"polluted":2}},"__proto__":{"polluted":3}}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const loaded = await remoteClient.load<Record<string, unknown>>('/docs');
+  assert.equal(Object.prototype.hasOwnProperty.call(loaded, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(loaded.data as Record<string, unknown>, '__proto__'), false);
+  const acted = await remoteClient.submitAction<Record<string, unknown>>('/docs', { save: 1 });
+  assert.equal(Object.prototype.hasOwnProperty.call(acted, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});

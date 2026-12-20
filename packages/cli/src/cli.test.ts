@@ -27,7 +27,7 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
       error: (e) => errors.push(e),
     });
     assert.equal(verCode, 0);
-    assert.ok(logs.some((l) => l.includes('valdevra 1.1.0')));
+    assert.ok(logs.some((l) => l.includes('valdevra 1.1.1')));
 
     const docCode = await runValdevraCli(['doctor'], {
       cwd: tmpRoot,
@@ -1532,8 +1532,8 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
     const upgSubPkg = JSON.parse(fs.readFileSync(path.join(upgDir, 'packages/sub/package.json'), 'utf8')) as {
       dependencies: Record<string, string>;
     };
-    assert.equal(upgRootPkg.dependencies['@valdevra/core'], '^1.1.0');
-    assert.equal(upgSubPkg.dependencies['@valdevra/types'], '^1.1.0');
+    assert.equal(upgRootPkg.dependencies['@valdevra/core'], '^1.1.1');
+    assert.equal(upgSubPkg.dependencies['@valdevra/types'], '^1.1.1');
 
     // 5. valdevra docs (--list, topic lookup, --search & unknown topic exit code)
     const docsListLogs: string[] = [];
@@ -2428,7 +2428,7 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
     // 5. Declaring @valdevra/core in package.json suppresses the hint
     const pkgPath = path.join(starterDir, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, string> };
-    pkg.dependencies = { ...(pkg.dependencies ?? {}), '@valdevra/core': '^1.1.0' };
+    pkg.dependencies = { ...(pkg.dependencies ?? {}), '@valdevra/core': '^1.1.1' };
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2), 'utf8');
 
     const pluginDeclaredLogs: string[] = [];

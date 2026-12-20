@@ -1,6 +1,6 @@
 # Valdevra Web Framework Pro (VWF) — Capability Audit & Architecture Matrix
 
-This document audits **Valdevra.js (`1.1.0`)** across **16 architectural groups** covering the core Web Framework Pro kernel, Edge/Node server primitives, React 18/19 bindings, CLI tooling, and the opt-in 6-package **Valdevra AI Platform** (`@valdevra/ai-*`). Every row tracks verified workspace implementation, automated `node:test` coverage, and `npm pack` / `NodeNext` `.d.ts` verification.
+This document audits **Valdevra.js (`1.1.1`)** across **16 architectural groups** covering the core Web Framework Pro kernel, Edge/Node server primitives, React 18/19 bindings, CLI tooling, and the opt-in 6-package **Valdevra AI Platform** (`@valdevra/ai-*`). Every row tracks verified workspace implementation, automated `node:test` coverage, and `npm pack` / `NodeNext` `.d.ts` verification.
 
 For user setup, package selection, and a first portable endpoint, see [Getting Started](./GETTING_STARTED.md). This document is evidence/status reporting, not a usage tutorial or independent certification.
 
@@ -25,8 +25,8 @@ This is a repository/source-and-test evidence checkpoint, not a third-party cert
 
 | # | Category | Implementation and behavior evidence | Status | Remaining validation |
 |---:|---|---|---|---|
-| 1 | Project foundation and governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/workflows/`, `VALDEVRA-DECISIONS/` (`ADR-013`–`ADR-057`); `workflows:check` (`6/6`) | `TESTED` | Enable GitHub Dependabot vulnerability alerts & automated security fixes (admin action) |
-| 2 | Monorepo and package infrastructure | 11 zero-external-dep `@valdevra/*` workspaces (`1.1.0`), `scripts/{build-packages,verify-pack,check-declarations,bump-version}.mjs`, `test:compatibility`, `pack:check` | `TESTED` | Publish `1.1.0` to npm when authorized; run hosted Ubuntu CI matrix |
+| 1 | Project foundation and governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/workflows/`, `VALDEVRA-DECISIONS/` (`ADR-013`–`ADR-067`); `workflows:check` (`6/6`) | `TESTED` | Enable GitHub Dependabot vulnerability alerts & automated security fixes (admin action) |
+| 2 | Monorepo and package infrastructure | 11 zero-external-dep `@valdevra/*` workspaces (`1.1.1`), `scripts/{build-packages,verify-pack,check-declarations,bump-version}.mjs`, `test:compatibility`, `pack:check` | `TESTED` | Publish `1.1.1` to npm when authorized; run hosted Ubuntu CI matrix |
 | 3 | Core SDK | `src/valdevra/{runtime,di,governance}.ts`, `packages/core` (`19` granular subpaths); `valdevra.test.ts` Pro Core SDK and cleanup-failure tests | `TESTED` | Hosted matrix and external application integration |
 | 4 | Native runtime engine | `src/valdevra/runtime.ts`; runtime engine, lifecycle, startup rollback, `strictDi`, restartability, and request-scope tests | `TESTED` | Cross-platform hosted lifecycle run |
 | 5 | Component system | `src/valdevra/view.ts`; `packages/core/src/core.test.ts` Phases 13 and 37 | `TESTED` | Browser assistive-technology and real-app hydration coverage |
@@ -191,7 +191,7 @@ Per VWF architectural boundaries:
 | Capability | Pattern | VWF Implementation | Package | Status |
 | --- | --- | --- | --- | --- |
 | Standard Schema & Adapter Subpaths | Bi-directional validator/adapter bridges | `StandardSchemaV1` (`~standard`) + `@valdevra/core/adapters` & `@valdevra/server/adapters` | `@valdevra/core` / `@valdevra/server` | `PRODUCTION VERIFIED` |
-| 11 Zero-Dep Workspace Packages | Strict ESM/CJS/.d.ts distribution | All 11 `@valdevra/*` packages (`1.1.0`), `0` external runtime deps, OIDC provenance pipeline | All | `PRODUCTION VERIFIED` |
+| 11 Zero-Dep Workspace Packages | Strict ESM/CJS/.d.ts distribution | All 11 `@valdevra/*` packages (`1.1.1`), `0` external runtime deps, OIDC provenance pipeline | All | `PRODUCTION VERIFIED` |
 
 ### Group 14 — AI Models, Tools & Stateful Agents
 | Capability | Pattern | VWF Implementation | Package | Status |

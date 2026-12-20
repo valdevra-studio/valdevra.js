@@ -158,6 +158,24 @@ function assertValidArtifactVersion(version: number | undefined): void {
 
 const UNSAFE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function sanitizeArtifactJson<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeArtifactJson(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_META_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeArtifactJson(v, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
 function sanitizeArtifactMetadata(
   input: Record<string, string | number | boolean> | undefined
 ): Record<string, string | number | boolean> {
@@ -398,9 +416,13 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     const payloadBytes = fromBase64UrlBytes(payload);
     if (!payloadBytes) return null;
     try {
-      const parsed = JSON.parse(new TextDecoder().decode(payloadBytes)) as SignedArtifactClaims;
+      const parsed = sanitizeArtifactJson(
+        JSON.parse(new TextDecoder().decode(payloadBytes))
+      ) as SignedArtifactClaims;
       if (
         !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
         typeof parsed.key !== 'string' ||
         typeof parsed.actorId !== 'string' ||
         !parsed.actorId.trim() ||

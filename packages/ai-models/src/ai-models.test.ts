@@ -454,4 +454,115 @@ test('@valdevra/ai-models Phase 58: NaN/Infinity resilience normalization and bo
   );
 });
 
+test('@valdevra/ai-models Phase 72: NDJSON per-line maxBufferBytes and model JSON sanitization across structured/tool outputs', async () => {
+  // 1. Single oversized NDJSON line terminated by newline is rejected before JSON.parse
+  const oversizedLine = sseResponse(['{"text":"' + 'z'.repeat(80) + '"}\n']);
+  await assert.rejects(
+    async () => {
+      for await (const _item of parseNdjsonStream(oversizedLine.body, { maxBufferBytes: 32 })) {
+        // drain
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'MODEL_ERROR'
+  );
+
+  // 2. NDJSON items strip __proto__/constructor keys
+  const protoNdjson = sseResponse([
+    '{"ok":true,"__proto__":{"polluted":1},"nested":{"constructor":"x","v":2}}\n',
+  ]);
+  const items: Record<string, unknown>[] = [];
+  for await (const item of parseNdjsonStream<Record<string, unknown>>(protoNdjson.body)) {
+    items.push(item);
+  }
+  assert.equal(items.length, 1);
+  assert.equal(items[0].ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(items[0], '__proto__'), false);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(items[0].nested as Record<string, unknown>, 'constructor'),
+    false
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 3. generateStructuredObject strips prototype-polluting keys
+  const protoStructModel = createMockModel({
+    id: 'mock-proto-struct',
+    capabilities: { structuredOutput: true },
+    responses: ['{"name":"Ada","__proto__":{"polluted":2},"constructor":"bad"}'],
+  });
+  const structOut = await generateStructuredObject({
+    model: protoStructModel,
+    schema: v.object({ name: v.string() }),
+    request: { messages: [createTextMessage('user', 'go')] },
+  });
+  assert.equal(structOut.data.name, 'Ada');
+  assert.equal(Object.prototype.hasOwnProperty.call(structOut.data, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 4. OpenAI tool_call arguments strip __proto__
+  const openAiModel = createOpenAiCompatibleModel({
+    model: 'gpt-test',
+    apiKey: 'test-key',
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          model: 'gpt-test',
+          choices: [
+            {
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'tc_1',
+                    type: 'function',
+                    function: {
+                      name: 'probe',
+                      arguments: '{"safe":"yes","__proto__":{"polluted":3}}',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      ),
+  });
+  const openAiRes = await openAiModel.generate({ model: 'gpt-test', messages: [createTextMessage('user', 'hi')] });
+  const openAiCall = openAiRes.message.parts.find((p) => p.type === 'toolCall');
+  assert.ok(openAiCall && openAiCall.type === 'toolCall');
+  assert.equal(openAiCall.args.safe, 'yes');
+  assert.equal(Object.prototype.hasOwnProperty.call(openAiCall.args, '__proto__'), false);
+
+  // 5. Anthropic streamed tool_use strips __proto__ and wraps non-object JSON args as { value }
+  const anthropicModel = createAnthropicModel({
+    model: 'claude-test',
+    apiKey: 'test-key',
+    fetch: async () =>
+      sseResponse([
+        'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-test","usage":{"input_tokens":2}}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"arr_tool"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"[1,2]"}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_2","name":"obj_tool"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"ok\\":1,\\"__proto__\\":{\\"polluted\\":4}}"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+  });
+  let streamedParts: typeof openAiRes.message.parts = [];
+  for await (const chunk of anthropicModel.generateStream!({ model: 'claude-test', messages: [createTextMessage('user', 'hi')] })) {
+    if (chunk.finalResponse) streamedParts = chunk.finalResponse.message.parts;
+  }
+  const arrCall = streamedParts.find((p) => p.type === 'toolCall' && p.name === 'arr_tool');
+  const objCall = streamedParts.find((p) => p.type === 'toolCall' && p.name === 'obj_tool');
+  assert.ok(arrCall && arrCall.type === 'toolCall');
+  assert.deepEqual(arrCall.args, { value: [1, 2] });
+  assert.ok(objCall && objCall.type === 'toolCall');
+  assert.equal(objCall.args.ok, 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(objCall.args, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+
 

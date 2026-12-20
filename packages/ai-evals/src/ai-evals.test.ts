@@ -380,3 +380,29 @@ test('@valdevra/ai-evals Phase 60: Cyclic PII guardrail args, NaN length limits 
   assert.equal((await tokenSimilarityMetric({ threshold: Number.NaN }).evaluate(trace)).passed, true);
 });
 
+test('@valdevra/ai-evals Phase 72: LLM-as-judge handles null and array JSON outputs without TypeError', async () => {
+  const trace = {
+    evalCase: { id: 'c_null', turns: ['hi'] },
+    sessionId: 's_null',
+    turnOutputs: ['hello'],
+    finalText: 'hello',
+    observedTools: [],
+    finalState: {},
+    events: [],
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    latencyMs: 1,
+  };
+
+  for (const payload of ['null', '[]']) {
+    const judgeModel = createMockModel({
+      id: `judge-${payload}`,
+      responses: [payload],
+    });
+    const metric = createLlmJudgeMetric({ model: judgeModel, rubric: 'accuracy' });
+    const score = await metric.evaluate(trace);
+    assert.equal(score.score, 0);
+    assert.equal(score.passed, false);
+    assert.ok(score.reason.includes('non-object JSON output'));
+  }
+});
+

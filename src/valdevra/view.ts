@@ -610,10 +610,20 @@ const VOID_HTML_TAGS = new Set([
   'wbr',
 ]);
 
-const URL_BEARING_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'poster', 'cite', 'data']);
+const URL_BEARING_ATTRS = new Set([
+  'href',
+  'xlink:href',
+  'src',
+  'action',
+  'formaction',
+  'poster',
+  'cite',
+  'data',
+  'background',
+]);
 
 function isSafeAttrName(name: string): boolean {
-  if (!name || UNSAFE_PROP_KEYS.has(name)) return false;
+  if (!name || UNSAFE_PROP_KEYS.has(name) || name.toLowerCase() === 'srcdoc') return false;
   if (/[\s/>="'`\u0000-\u001f]/.test(name)) return false;
   if (/^on[a-z]/i.test(name)) return false;
   return true;
@@ -842,98 +852,131 @@ function notifyErrorCaptured(frame: ActiveComponentFrame, err: unknown): boolean
   return false;
 }
 
-export function renderViewToString(
-  root: ViewChild,
-  options: RenderViewOptions = {}
-): SsrViewRenderResult {
-  const start = performance.now();
-  const islands: SerializedIslandMeta[] = [];
-  let errorCount = 0;
+function neutralizeUnmatchedTemplateClose(html: string): string {
+  let depth = 0;
+  return html.replace(/<\/?template\b/gi, (match) => {
+    if (match.startsWith('</')) {
+      if (depth > 0) {
+        depth -= 1;
+        return match;
+      }
+      return '&lt;/template';
+    }
+    depth += 1;
+    return match;
+  });
+}
+
+function createSerializedTreeRenderer(config: {
+  maxDepth: number;
+  withMarkers: boolean;
+  islands?: SerializedIslandMeta[];
+  pending?: PendingSuspenseBoundary[];
+  onBoundaryError?: (error: Error) => void;
+  onRecoveredError?: () => void;
+}) {
   let islandSeq = 0;
-  const maxDepth = clampMaxDepth(options.maxDepth, 64);
-  const withMarkers = Boolean(options.hydrationMarkers);
+  let suspenseSeq = 0;
 
   function renderNode(node: ViewChild, depth: number): string {
-    if (depth > maxDepth) {
-      throw new ValdevraViewError(`Maximum view render depth (${maxDepth}) exceeded`, 'MAX_RENDER_DEPTH');
+    if (depth > config.maxDepth) {
+      throw new ValdevraViewError(
+        `Maximum view render depth (${config.maxDepth}) exceeded`,
+        'MAX_RENDER_DEPTH'
+      );
     }
-    if (node === null || node === undefined || typeof node === 'boolean') {
-      return '';
-    }
-    if (typeof node === 'string' || typeof node === 'number') {
-      return escapeHtmlText(String(node));
-    }
+    if (node === null || node === undefined || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return escapeHtmlText(String(node));
     if (typeof node === 'function') {
       const inner = renderNode((node as ViewAccessor)(), depth + 1);
-      return withMarkers ? `<!--vwf-d-->${inner}<!--/vwf-d-->` : inner;
+      return config.withMarkers ? `<!--vwf-d-->${inner}<!--/vwf-d-->` : inner;
     }
-    if (Array.isArray(node)) {
-      return node.map((item) => renderNode(item, depth + 1)).join('');
-    }
-    if (!isValdevraElement(node)) {
-      return escapeHtmlText(String(node));
-    }
-
+    if (Array.isArray(node)) return node.map((item) => renderNode(item, depth + 1)).join('');
+    if (!isValdevraElement(node)) return escapeHtmlText(String(node));
     if (node.type === VWF_FRAGMENT || node.type === Fragment) {
       return renderNode(node.props.children ?? null, depth + 1);
     }
-
     if (node.type === VWF_PORTAL || node.type === Portal) {
       const portalProps = node.props as unknown as PortalProps;
-      return portalProps.ssrFallback !== undefined ? renderNode(portalProps.ssrFallback, depth + 1) : '';
+      return portalProps.ssrFallback !== undefined
+        ? renderNode(portalProps.ssrFallback, depth + 1)
+        : '';
     }
-
     if (node.type === VWF_FOR || node.type === For) {
       const forProps = node.props as unknown as ForProps<any>;
-      const resolved = resolveForChildren(forProps, depth);
-      const inner = renderNode(resolved, depth + 1);
-      return withMarkers ? `<!--vwf-for-->${inner}<!--/vwf-for-->` : inner;
+      const inner = renderNode(resolveForChildren(forProps, depth), depth + 1);
+      return config.withMarkers ? `<!--vwf-for-->${inner}<!--/vwf-for-->` : inner;
     }
-
-    // ErrorBoundary handling
     if (node.type === ErrorBoundary) {
       const ebProps = node.props as unknown as ErrorBoundaryProps;
       try {
         const inner = renderNode(ebProps.children ?? null, depth + 1);
-        return withMarkers ? `<!--vwf-eb-->${inner}<!--/vwf-eb-->` : inner;
+        return config.withMarkers ? `<!--vwf-eb-->${inner}<!--/vwf-eb-->` : inner;
       } catch (err) {
         if (isThenable(err)) throw err;
-        errorCount += 1;
+        config.onRecoveredError?.();
         const errObj = err instanceof Error ? err : new Error(String(err));
         ebProps.onError?.(errObj);
+        config.onBoundaryError?.(errObj);
         const fb =
           typeof ebProps.fallback === 'function'
             ? ebProps.fallback(errObj, () => {})
             : ebProps.fallback;
         const innerFb = renderNode(fb, depth + 1);
-        return withMarkers ? `<!--vwf-eb-->${innerFb}<!--/vwf-eb-->` : innerFb;
+        return config.withMarkers ? `<!--vwf-eb-->${innerFb}<!--/vwf-eb-->` : innerFb;
       }
     }
-
-    // Suspense fallback during synchronous SSR
     if (node.type === Suspense) {
       const spProps = node.props as unknown as SuspenseProps;
       try {
         return renderNode(spProps.children ?? null, depth + 1);
       } catch (err) {
         if (isThenable(err)) {
-          return renderNode(spProps.fallback, depth + 1);
+          if (!config.pending) return renderNode(spProps.fallback, depth + 1);
+          suspenseSeq += 1;
+          const sid = suspenseSeq;
+          const capturedContexts = contextStack.slice();
+          const currentIdScope = idScopeStack[idScopeStack.length - 1];
+          const boundaryPrefix = `${currentIdScope?.prefix ? `${currentIdScope.prefix}-` : ''}s${sid}`;
+          const fallbackHtml = renderNode(spProps.fallback, depth + 1);
+          config.pending.push({
+            id: sid,
+            promise: err,
+            renderResolved: () => {
+              const prevCtx = contextStack.splice(0, contextStack.length, ...capturedContexts);
+              idScopeStack.push({ prefix: boundaryPrefix, counter: 0 });
+              try {
+                return renderNode(spProps.children ?? null, depth + 1);
+              } catch (innerErr) {
+                const errObj =
+                  innerErr instanceof Error ? innerErr : new Error('Async boundary failed');
+                config.onBoundaryError?.(errObj);
+                return `<div data-vwf-stream-error="true">${escapeHtmlText(errObj.message)}</div>`;
+              } finally {
+                idScopeStack.pop();
+                contextStack.splice(0, contextStack.length, ...prevCtx);
+              }
+            },
+          });
+          return `<div id="vwf-b-${sid}">${fallbackHtml}</div>`;
         }
         throw err;
       }
     }
-
-    // Function / Component execution
     if (typeof node.type === 'function') {
       const compFn = node.type;
       const frame = pushComponentScope(compFn, node.props as Record<string, unknown>);
       try {
-        const rendered = compFn(node.props);
-        const innerHtml = renderNode(rendered, depth + 1);
+        const innerHtml = renderNode(compFn(node.props), depth + 1);
         if (compFn.island) {
           islandSeq += 1;
-          const wrapped = wrapIslandHtml(compFn, node.props as Record<string, unknown>, islandSeq, innerHtml);
-          islands.push(wrapped.meta);
+          const wrapped = wrapIslandHtml(
+            compFn,
+            node.props as Record<string, unknown>,
+            islandSeq,
+            innerHtml
+          );
+          config.islands?.push(wrapped.meta);
           return wrapped.html;
         }
         return innerHtml;
@@ -945,15 +988,34 @@ export function renderViewToString(
         contextStack.pop();
       }
     }
-
-    // Intrinsic HTML tag
     const elMeta = renderOpeningTag(node.type, node.props as Record<string, unknown>);
     if (!elMeta) return '';
     if (elMeta.isVoid) return elMeta.open;
     const childrenHtml =
-      elMeta.trustedHtml !== null ? elMeta.trustedHtml : renderNode(node.props.children ?? null, depth + 1);
+      elMeta.trustedHtml !== null
+        ? elMeta.trustedHtml
+        : renderNode(node.props.children ?? null, depth + 1);
     return `${elMeta.open}${childrenHtml}</${elMeta.tag}>`;
   }
+
+  return renderNode;
+}
+
+export function renderViewToString(
+  root: ViewChild,
+  options: RenderViewOptions = {}
+): SsrViewRenderResult {
+  const start = performance.now();
+  const islands: SerializedIslandMeta[] = [];
+  let errorCount = 0;
+  const renderNode = createSerializedTreeRenderer({
+    maxDepth: clampMaxDepth(options.maxDepth, 64),
+    withMarkers: Boolean(options.hydrationMarkers),
+    islands,
+    onRecoveredError: () => {
+      errorCount += 1;
+    },
+  });
 
   const rootScope = new Map<symbol, unknown>();
   contextStack.push(rootScope);
@@ -977,111 +1039,14 @@ export function renderViewToStream(
   options: StreamViewOptions = {}
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  const maxDepth = clampMaxDepth(options.maxDepth, 64);
-  const withMarkers = Boolean(options.hydrationMarkers);
-  let suspenseSeq = 0;
-  let islandSeq = 0;
   const pending: PendingSuspenseBoundary[] = [];
   const streamNonceAttr = options.nonce ? ` nonce="${escapeHtmlAttr(options.nonce)}"` : '';
-
-  function renderStreamingNode(node: ViewChild, depth: number): string {
-    if (depth > maxDepth) {
-      throw new ValdevraViewError(`Maximum view render depth (${maxDepth}) exceeded`, 'MAX_RENDER_DEPTH');
-    }
-    if (node === null || node === undefined || typeof node === 'boolean') return '';
-    if (typeof node === 'string' || typeof node === 'number') return escapeHtmlText(String(node));
-    if (typeof node === 'function') {
-      const inner = renderStreamingNode((node as ViewAccessor)(), depth + 1);
-      return withMarkers ? `<!--vwf-d-->${inner}<!--/vwf-d-->` : inner;
-    }
-    if (Array.isArray(node)) return node.map((c) => renderStreamingNode(c, depth + 1)).join('');
-    if (!isValdevraElement(node)) return escapeHtmlText(String(node));
-    if (node.type === VWF_FRAGMENT || node.type === Fragment) {
-      return renderStreamingNode(node.props.children ?? null, depth + 1);
-    }
-    if (node.type === VWF_PORTAL || node.type === Portal) {
-      const portalProps = node.props as unknown as PortalProps;
-      return portalProps.ssrFallback !== undefined
-        ? renderStreamingNode(portalProps.ssrFallback, depth + 1)
-        : '';
-    }
-    if (node.type === VWF_FOR || node.type === For) {
-      const forProps = node.props as unknown as ForProps<any>;
-      const inner = renderStreamingNode(resolveForChildren(forProps, depth), depth + 1);
-      return withMarkers ? `<!--vwf-for-->${inner}<!--/vwf-for-->` : inner;
-    }
-
-    if (node.type === ErrorBoundary) {
-      const ebProps = node.props as unknown as ErrorBoundaryProps;
-      try {
-        return renderStreamingNode(ebProps.children ?? null, depth + 1);
-      } catch (err) {
-        if (isThenable(err)) throw err;
-        const errObj = err instanceof Error ? err : new Error(String(err));
-        ebProps.onError?.(errObj);
-        options.onError?.(errObj);
-        const fb =
-          typeof ebProps.fallback === 'function'
-            ? ebProps.fallback(errObj, () => {})
-            : ebProps.fallback;
-        return renderStreamingNode(fb, depth + 1);
-      }
-    }
-
-    if (node.type === Suspense) {
-      const spProps = node.props as unknown as SuspenseProps;
-      try {
-        return renderStreamingNode(spProps.children ?? null, depth + 1);
-      } catch (err) {
-        if (isThenable(err)) {
-          suspenseSeq += 1;
-          const sid = suspenseSeq;
-          const fallbackHtml = renderStreamingNode(spProps.fallback, depth + 1);
-          pending.push({
-            id: sid,
-            promise: err,
-            renderResolved: () => {
-              try {
-                return renderStreamingNode(spProps.children ?? null, depth + 1);
-              } catch (innerErr) {
-                const errObj =
-                  innerErr instanceof Error ? innerErr : new Error('Async boundary failed');
-                options.onError?.(errObj);
-                return `<div data-vwf-stream-error="true">${escapeHtmlText(errObj.message)}</div>`;
-              }
-            },
-          });
-          return `<div id="vwf-b-${sid}">${fallbackHtml}</div>`;
-        }
-        throw err;
-      }
-    }
-
-    if (typeof node.type === 'function') {
-      const compFn = node.type;
-      pushComponentScope(compFn, node.props as Record<string, unknown>);
-      try {
-        const innerHtml = renderStreamingNode(compFn(node.props), depth + 1);
-        if (compFn.island) {
-          islandSeq += 1;
-          return wrapIslandHtml(compFn, node.props as Record<string, unknown>, islandSeq, innerHtml).html;
-        }
-        return innerHtml;
-      } finally {
-        componentFrameStack.pop();
-        contextStack.pop();
-      }
-    }
-
-    const elMeta = renderOpeningTag(node.type, node.props as Record<string, unknown>);
-    if (!elMeta) return '';
-    if (elMeta.isVoid) return elMeta.open;
-    const innerHtml =
-      elMeta.trustedHtml !== null
-        ? elMeta.trustedHtml
-        : renderStreamingNode(node.props.children ?? null, depth + 1);
-    return `${elMeta.open}${innerHtml}</${elMeta.tag}>`;
-  }
+  const renderStreamingNode = createSerializedTreeRenderer({
+    maxDepth: clampMaxDepth(options.maxDepth, 64),
+    withMarkers: Boolean(options.hydrationMarkers),
+    pending,
+    onBoundaryError: options.onError,
+  });
 
   let cancelled = false;
   let closed = false;
@@ -1180,7 +1145,7 @@ export function renderViewToStream(
 
             const resolvedHtml = timedOut
               ? `<div data-vwf-stream-timeout="true">Streaming boundary timed out</div>`
-              : boundary.renderResolved();
+              : neutralizeUnmatchedTemplateClose(boundary.renderResolved());
             const chunk = `<template id="vwf-t-${boundary.id}">${resolvedHtml}</template><script${streamNonceAttr}>(function(){var b=document.getElementById("vwf-b-${boundary.id}"),t=document.getElementById("vwf-t-${boundary.id}");if(b&&t){b.replaceWith(t.content);t.remove();}})();</script>`;
             enqueueSafe(chunk);
           })
@@ -1679,11 +1644,14 @@ function createCoreDomEngine(
           }
         } else {
           const strVal = String(val);
-          if (!isSafeAttrUrl(attrName, strVal)) return;
+          if (!isSafeAttrUrl(attrName, strVal)) {
+            host.removeAttribute(el, attrName);
+            return;
+          }
           if (!hydratingExisting || el.getAttribute?.(attrName) !== strVal) {
             host.setAttribute(el, attrName, strVal);
           }
-          if (attrName === 'value') el.value = strVal;
+          if (attrName === 'value' && el.value !== strVal) el.value = strVal;
         }
       };
 
@@ -2214,8 +2182,9 @@ function createCoreDomEngine(
       let innerDisposers: Array<() => void> = [];
       let isFirstRun = true;
       let disposed = false;
+      const capturedContexts = contextStack.slice();
 
-      const stop = effect(() => {
+      const stop = effect(() => withRestoredContexts(capturedContexts, () => {
         retrySignal.get();
         if (!isFirstRun) stats.reactiveUpdates += 1;
         isFirstRun = false;
@@ -2249,7 +2218,7 @@ function createCoreDomEngine(
           }
           throw err;
         }
-      });
+      }));
 
       registerDisposer(disposers, () => {
         disposed = true;

@@ -15,6 +15,7 @@ import {
   extractTextFromParts,
   type AiUsage,
 } from '../types.ts';
+import { sanitizeModelJson } from './sse.ts';
 
 export type FetchLike = (
   input: string | URL | Request,
@@ -247,7 +248,7 @@ export async function generateStructuredObject<T>(options: {
 
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(rawText);
+      parsedJson = sanitizeModelJson(JSON.parse(rawText));
     } catch (err) {
       lastErrorMsg = `Invalid JSON returned by model: ${err instanceof Error ? err.message : String(err)}`;
       if (attempt < maxRepairAttempts) {

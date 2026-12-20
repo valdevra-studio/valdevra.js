@@ -128,12 +128,30 @@ export function useStore<TState>(store: {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+const UNSAFE_SSR_DATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeSsrJson(value: unknown, depth = 0): unknown {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeSsrJson(item, depth + 1));
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_SSR_DATA_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeSsrJson(v, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean;
+}
+
 export function readValdevraSsrData<T = unknown>(scriptId = '__VALDEVRA_DATA__'): T | null {
   if (typeof document === 'undefined') return null;
   const el = document.getElementById(scriptId);
   if (!el || !el.textContent) return null;
   try {
-    return JSON.parse(el.textContent) as T;
+    return sanitizeSsrJson(JSON.parse(el.textContent)) as T;
   } catch {
     return null;
   }

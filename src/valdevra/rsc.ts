@@ -148,16 +148,24 @@ function sanitizeRscPayload<T = unknown>(value: T, depth = 0): T {
   return clean as T;
 }
 
+const MAX_RSC_TIMEOUT_MS = 2_147_483_647;
+
 export function renderRscFlightStream<TContext = Record<string, unknown>>(options: {
   root: RscNode | (() => RscNode | Promise<RscNode>);
   context?: TContext;
   exposeErrors?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }): RscRenderStreamResult {
   const encoder = new TextEncoder();
   const traces: FlightFrameTrace[] = [];
   const startMs = performance.now();
   const exposeErrors = options.exposeErrors ?? false;
   const ctx = (options.context ?? {}) as TContext;
+  const timeoutMs =
+    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.min(Math.trunc(options.timeoutMs), MAX_RSC_TIMEOUT_MS)
+      : undefined;
 
   let nextChunkId = 1;
   const emittedModuleIds = new Map<string, number>();
@@ -165,13 +173,44 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
   const pendingPromises: Array<Promise<void>> = [];
   let cancelled = false;
   let closed = false;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  let abortListener: (() => void) | undefined;
+
+  const cleanup = () => {
+    if (timeoutTimer !== undefined) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = undefined;
+    }
+    if (abortListener && options.signal) {
+      options.signal.removeEventListener('abort', abortListener);
+      abortListener = undefined;
+    }
+  };
 
   const stream = new ReadableStream<Uint8Array>({
     cancel() {
       cancelled = true;
       closed = true;
+      cleanup();
     },
     async start(controller) {
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        try {
+          controller.close();
+        } catch {
+          // Stream already closed or cancelled
+        }
+      };
+
+      if (cancelled || options.signal?.aborted) {
+        cancelled = true;
+        closeStream();
+        return;
+      }
+
       const emitFrame = (chunkId: number, tag: 'M' | 'S' | 'J' | 'E', payload: unknown) => {
         if (cancelled || closed) return;
         const line = `${chunkId}:${tag === 'J' ? '' : tag}${JSON.stringify(payload)}\n`;
@@ -212,14 +251,46 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         return `$${suspenseSymbolChunkId}`;
       };
 
+      const abortWithError = (rawReason: string) => {
+        if (cancelled || closed) return;
+        emitFrame(0, 'E', {
+          message: exposeErrors ? rawReason : 'RSC stream aborted',
+          digest: digestErrorMessage(rawReason),
+        });
+        cancelled = true;
+        closeStream();
+      };
+
+      if (options.signal) {
+        abortListener = () => {
+          const reason =
+            options.signal?.reason instanceof Error
+              ? options.signal.reason.message
+              : typeof options.signal?.reason === 'string' && options.signal.reason
+                ? options.signal.reason
+                : 'RSC stream aborted by signal';
+          abortWithError(reason);
+        };
+        options.signal.addEventListener('abort', abortListener, { once: true });
+      }
+
+      if (timeoutMs !== undefined) {
+        timeoutTimer = setTimeout(() => {
+          abortWithError(`RSC stream timed out after ${timeoutMs}ms`);
+        }, timeoutMs);
+      }
+
       const enqueueAsyncChunk = (promise: Promise<unknown>): string => {
         const asyncChunkId = nextChunkId++;
         const task = promise
           .then(async (resolved) => {
+            if (cancelled || closed) return;
             const serialized = await serializeValue(resolved, 0, new WeakSet<object>());
+            if (cancelled || closed) return;
             emitFrame(asyncChunkId, 'J', serialized);
           })
           .catch((err) => {
+            if (cancelled || closed) return;
             const rawMsg = err instanceof Error ? err.message : 'Server component failed';
             emitFrame(asyncChunkId, 'E', {
               message: exposeErrors ? rawMsg : 'Server component render error',
@@ -255,6 +326,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         depth = 0,
         ancestors: WeakSet<object> = new WeakSet<object>()
       ): Promise<unknown> => {
+        if (cancelled || closed) return null;
         if (value === null || value === undefined) return null;
         if (depth > MAX_RSC_DEPTH) {
           throw new Error(`RSC Flight serialization exceeded maximum nesting depth (${MAX_RSC_DEPTH})`);
@@ -352,14 +424,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
           });
         }
       } finally {
-        if (!closed) {
-          closed = true;
-          try {
-            controller.close();
-          } catch {
-            // Stream already closed or cancelled
-          }
-        }
+        closeStream();
       }
     },
   });
@@ -523,11 +588,16 @@ export function createRscHandler<TContext = Record<string, unknown>>(
         }
         const raw = body.text;
         if (raw) {
-          const parsed = sanitizeRscPayload(JSON.parse(raw)) as { actionId?: unknown; args?: unknown };
-          if (!actionId && typeof parsed.actionId === 'string') {
-            actionId = parsed.actionId;
+          const parsed = sanitizeRscPayload(JSON.parse(raw)) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const record = parsed as { actionId?: unknown; args?: unknown };
+            if (!actionId && typeof record.actionId === 'string') {
+              actionId = record.actionId;
+            }
+            payload = 'args' in record ? record.args : record;
+          } else {
+            payload = parsed;
           }
-          payload = 'args' in parsed ? parsed.args : parsed;
         }
       } catch {
         return new Response(JSON.stringify({ ok: false, error: 'Invalid RSC action JSON' }), {

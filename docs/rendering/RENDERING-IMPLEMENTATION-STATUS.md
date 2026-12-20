@@ -24,3 +24,5 @@ This document reflects **actual implemented and verified** functionality in the 
 | Progressive View Transitions (`runViewTransition`) (`R11.3`) | `VERIFIED` | `src/valdevra/viewInterop.ts` (`@valdevra/core/view`) + `core.test.ts` + Chromium |
 | Headless Render Diagnostics Session (`createRenderDiagnosticsSession`) (`R12.3`) | `VERIFIED` | `src/valdevra/viewInterop.ts` (`@valdevra/core/view`) + `core.test.ts` |
 | Virtual Window & Tree Inspection Micro-Benchmarks (`R13.3`) | `VERIFIED` | `src/valdevra/benchmarks.ts` (`view-virtual-window`, `view-tree-inspect`) |
+| Phase 67 Hardening (SSR/stream shared renderer parity, `ErrorBoundary` stream markers, `onErrorCaptured()` in stream, async `Suspense` context/`useId` restoration, unmatched `</template` neutralization, `srcdoc`/`xlink:href`/`background` guards, reactive unsafe URL removal, controlled `input.value` caret stability, custom element `attributeChangedCallback` unsafe-key guard) | `VERIFIED` | `src/valdevra/{view,viewInterop}.ts` + `core.test.ts` Phase 67 |
+| Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

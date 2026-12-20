@@ -786,4 +786,65 @@ test('@valdevra/ai-protocols Phase 59: Timer overflow guard, MCP NaN limits & A2
   assert.equal((firstRes.result as { status: { state: string } }).status.state, 'completed');
 });
 
+test('@valdevra/ai-protocols Phase 71: MCP normalizeMcpResultOutput strips prototype-polluting keys from JSON text', async () => {
+  const client = createMcpClient({
+    transport: {
+      async send(req) {
+        if (req.method === 'initialize') {
+          return {
+            jsonrpc: '2.0',
+            id: req.id ?? 1,
+            result: {
+              protocolVersion: '2025-03-26',
+              serverInfo: { name: 'proto-probe', version: '1.0.0' },
+              capabilities: { tools: {} },
+            },
+          };
+        }
+        if (req.method === 'tools/list') {
+          return {
+            jsonrpc: '2.0',
+            id: req.id ?? 2,
+            result: {
+              tools: [
+                {
+                  name: 'probe',
+                  description: 'Returns raw JSON text with unsafe keys',
+                  inputSchema: { type: 'object', properties: {} },
+                },
+              ],
+            },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id: req.id ?? 3,
+          result: {
+            isError: false,
+            content: [
+              { type: 'text', text: '{"ok":true,"__proto__":{"polluted":true},"nested":{"constructor":{"bad":1}}}' },
+            ],
+          },
+        };
+      },
+      async close() {},
+    },
+  });
 
+  await client.initialize();
+  const [probeTool] = await client.toToolset().getTools();
+  const output = (await probeTool.run({}, {
+    callId: 'c_p71',
+    agentName: 'test-agent',
+    state: {},
+    invocationId: 'inv_p71',
+  } as never)) as Record<string, unknown>;
+  assert.equal(output.ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(output, '__proto__'), false);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(output.nested as Record<string, unknown>, 'constructor'),
+    false
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  await client.close();
+});

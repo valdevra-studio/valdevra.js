@@ -434,12 +434,17 @@ export function createLlmJudgeMetric(options: {
       let reason = rawText;
       try {
         const cleaned = rawText.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
-        const parsed = JSON.parse(cleaned) as { score?: unknown; reason?: unknown };
-        if (typeof parsed.score === 'number' && Number.isFinite(parsed.score)) {
-          score = Math.min(1, Math.max(0, Number(parsed.score.toFixed(4))));
-        }
-        if (typeof parsed.reason === 'string') {
-          reason = parsed.reason;
+        const parsed = JSON.parse(cleaned) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const obj = parsed as { score?: unknown; reason?: unknown };
+          if (typeof obj.score === 'number' && Number.isFinite(obj.score)) {
+            score = Math.min(1, Math.max(0, Number(obj.score.toFixed(4))));
+          }
+          if (typeof obj.reason === 'string') {
+            reason = obj.reason;
+          }
+        } else {
+          reason = `Judge returned non-object JSON output: ${rawText.slice(0, 120)}`;
         }
       } catch {
         reason = `Judge returned non-JSON output: ${rawText.slice(0, 120)}`;

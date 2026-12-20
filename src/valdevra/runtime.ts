@@ -17,8 +17,8 @@ import {
   type ValdevraLoggerAdapter,
 } from './adapters.ts';
 
-export const VALDEVRA_SDK_VERSION = '1.1.0';
-export const VALDEVRA_RELEASE = '1.1.0';
+export const VALDEVRA_SDK_VERSION = '1.1.1';
+export const VALDEVRA_RELEASE = '1.1.1';
 
 function parseSemverTuple(raw: string): [number, number, number] | null {
   const match = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);

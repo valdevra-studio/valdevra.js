@@ -64,7 +64,10 @@ export function runViewTransition<T = void>(
       const res = update();
       return {
         supported: false,
-        finished: Promise.resolve(res),
+        finished: Promise.resolve(res).catch((err) => {
+          options.onError?.(err);
+          throw err;
+        }),
         skipTransition() {},
       };
     } catch (err) {
@@ -291,6 +294,7 @@ export function defineCustomElement<
     }
 
     attributeChangedCallback(name: string, _oldValue: string | null, newValue: string | null): void {
+      if (!name || UNSAFE_ATTR_KEYS.has(name)) return;
       const next = options.parseAttribute ? options.parseAttribute(name, newValue) : newValue;
       this.#getOrCreateSignal(name).set(next);
     }

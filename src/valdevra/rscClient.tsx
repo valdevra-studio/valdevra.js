@@ -30,21 +30,83 @@ export interface DecodedRscPayload {
   frames: RscFlightFrame[];
 }
 
+const UNSAFE_FLIGHT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_INTRINSIC_PROPS = new Set([
+  'dangerouslySetInnerHTML',
+  'srcdoc',
+  'srcDoc',
+  'innerHTML',
+  'outerHTML',
+]);
+const URL_BEARING_PROPS = new Set([
+  'href',
+  'src',
+  'action',
+  'formaction',
+  'xlink:href',
+  'xlinkhref',
+  'background',
+  'poster',
+  'data',
+]);
+const NON_NEGATIVE_INT_RE = /^\d+$/;
+const MAX_FLIGHT_RECONSTRUCT_DEPTH = 64;
+
+function sanitizeFlightJson<T = unknown>(value: T, depth = 0): T {
+  if (depth > MAX_FLIGHT_RECONSTRUCT_DEPTH || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeFlightJson(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_FLIGHT_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeFlightJson(v, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
+function isSafeFlightUrl(rawUrl: string): boolean {
+  const normalized = rawUrl.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
+  if (!normalized) return true;
+  if (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html') ||
+    normalized.startsWith('data:image/svg+xml')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasOwn(obj: object, key: string | number): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 export function parseRscFlightLine(line: string): RscFlightFrame | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
   const colonIdx = trimmed.indexOf(':');
   if (colonIdx <= 0) return null;
 
-  const chunkId = Number.parseInt(trimmed.slice(0, colonIdx), 10);
-  if (!Number.isFinite(chunkId)) return null;
+  const idPart = trimmed.slice(0, colonIdx);
+  if (!NON_NEGATIVE_INT_RE.test(idPart)) return null;
+  const chunkId = Number.parseInt(idPart, 10);
+  if (!Number.isSafeInteger(chunkId) || chunkId < 0) return null;
 
   const body = trimmed.slice(colonIdx + 1);
   if (!body) return null;
 
   const first = body[0];
   if (first === 'M' || first === 'S' || first === 'E') {
-    const parsed = JSON.parse(body.slice(1));
+    const parsed = sanitizeFlightJson(JSON.parse(body.slice(1)));
     if (first === 'M') {
       return { chunkId, tag: 'M', payload: parsed as FlightModuleChunkPayload, raw: trimmed };
     }
@@ -57,7 +119,7 @@ export function parseRscFlightLine(line: string): RscFlightFrame | null {
   return {
     chunkId,
     tag: 'J',
-    payload: JSON.parse(body),
+    payload: sanitizeFlightJson(JSON.parse(body)),
     raw: trimmed,
   };
 }
@@ -163,7 +225,7 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
     },
     body: JSON.stringify({
       actionId: options.actionId,
-      args: options.args ?? {},
+      args: options.args !== undefined ? options.args : {},
     }),
   });
   return (await res.json()) as {
@@ -184,8 +246,13 @@ function reconstructFlightNode(
   node: unknown,
   payload: DecodedRscPayload,
   clientRegistry: RscClientComponentMap,
-  keySeed = '0'
+  keySeed = '0',
+  depth = 0,
+  activeChunks: Set<number> = new Set()
 ): React.ReactNode {
+  if (depth > MAX_FLIGHT_RECONSTRUCT_DEPTH) {
+    return null;
+  }
   if (node === null || node === undefined || typeof node === 'boolean') {
     return null;
   }
@@ -197,8 +264,10 @@ function reconstructFlightNode(
       return node.slice(1);
     }
     if (node.startsWith('$@')) {
-      const targetChunk = Number.parseInt(node.slice(2), 10);
-      if (targetChunk in payload.errors) {
+      const idStr = node.slice(2);
+      if (!NON_NEGATIVE_INT_RE.test(idStr)) return null;
+      const targetChunk = Number.parseInt(idStr, 10);
+      if (hasOwn(payload.errors, targetChunk)) {
         const errInfo = payload.errors[targetChunk];
         return createElement(
           'div',
@@ -210,13 +279,23 @@ function reconstructFlightNode(
           `${errInfo.message}${errInfo.digest ? ` (${errInfo.digest})` : ''}`
         );
       }
-      if (targetChunk in payload.chunks) {
-        return reconstructFlightNode(
-          payload.chunks[targetChunk],
-          payload,
-          clientRegistry,
-          `chunk-${targetChunk}`
-        );
+      if (hasOwn(payload.chunks, targetChunk)) {
+        if (activeChunks.has(targetChunk)) {
+          return null;
+        }
+        activeChunks.add(targetChunk);
+        try {
+          return reconstructFlightNode(
+            payload.chunks[targetChunk],
+            payload,
+            clientRegistry,
+            `chunk-${targetChunk}`,
+            depth + 1,
+            activeChunks
+          );
+        } finally {
+          activeChunks.delete(targetChunk);
+        }
       }
       return null;
     }
@@ -227,26 +306,47 @@ function reconstructFlightNode(
     if (node[0] === '$' && typeof node[1] === 'string') {
       const rawType = node[1];
       const elemKey = (node[2] as string | null | undefined) ?? keySeed;
-      const rawProps = (node[3] ?? {}) as Record<string, unknown>;
+      const rawProps = (node[3] && typeof node[3] === 'object' && !Array.isArray(node[3])
+        ? node[3]
+        : {}) as Record<string, unknown>;
 
       // Resolve Suspense symbol ($<chunkId>)
       if (/^\$\d+$/.test(rawType)) {
         const symId = Number.parseInt(rawType.slice(1), 10);
-        if (payload.symbols[symId] === 'react.suspense') {
+        if (hasOwn(payload.symbols, symId) && payload.symbols[symId] === 'react.suspense') {
           const children = rawProps.children;
           const fallback = rawProps.fallback;
-          const isPending =
+          const childChunkId =
             typeof children === 'string' &&
             children.startsWith('$@') &&
-            !(Number.parseInt(children.slice(2), 10) in payload.chunks) &&
-            !(Number.parseInt(children.slice(2), 10) in payload.errors);
+            NON_NEGATIVE_INT_RE.test(children.slice(2))
+              ? Number.parseInt(children.slice(2), 10)
+              : null;
+          const isPending =
+            childChunkId !== null &&
+            !hasOwn(payload.chunks, childChunkId) &&
+            !hasOwn(payload.errors, childChunkId);
           if (isPending) {
-            return reconstructFlightNode(fallback, payload, clientRegistry, `${elemKey}-fb`);
+            return reconstructFlightNode(
+              fallback,
+              payload,
+              clientRegistry,
+              `${elemKey}-fb`,
+              depth + 1,
+              activeChunks
+            );
           }
           return createElement(
             Fragment,
             { key: elemKey },
-            reconstructFlightNode(children, payload, clientRegistry, `${elemKey}-ch`)
+            reconstructFlightNode(
+              children,
+              payload,
+              clientRegistry,
+              `${elemKey}-ch`,
+              depth + 1,
+              activeChunks
+            )
           );
         }
       }
@@ -255,22 +355,55 @@ function reconstructFlightNode(
         rawProps.children !== undefined
           ? Array.isArray(rawProps.children) && rawProps.children[0] !== '$'
             ? rawProps.children.map((ch, idx) =>
-                reconstructFlightNode(ch, payload, clientRegistry, `${elemKey}-${idx}`)
+                reconstructFlightNode(
+                  ch,
+                  payload,
+                  clientRegistry,
+                  `${elemKey}-${idx}`,
+                  depth + 1,
+                  activeChunks
+                )
               )
-            : reconstructFlightNode(rawProps.children, payload, clientRegistry, `${elemKey}-child`)
+            : reconstructFlightNode(
+                rawProps.children,
+                payload,
+                clientRegistry,
+                `${elemKey}-child`,
+                depth + 1,
+                activeChunks
+              )
           : undefined;
 
+      const isClientRef = rawType.startsWith('$L');
       const cleanProps: Record<string, unknown> = { key: elemKey };
       for (const [k, v] of Object.entries(rawProps)) {
-        if (k === 'children' || k === 'fallback') continue;
-        cleanProps[k] = v;
+        if (k === 'children' || k === 'fallback' || UNSAFE_FLIGHT_KEYS.has(k)) continue;
+        if (!isClientRef) {
+          if (UNSAFE_INTRINSIC_PROPS.has(k)) continue;
+          if (/^on[A-Za-z]/.test(k) && typeof v !== 'function') continue;
+          if (URL_BEARING_PROPS.has(k.toLowerCase()) && typeof v === 'string' && !isSafeFlightUrl(v)) {
+            continue;
+          }
+        }
+        Object.defineProperty(cleanProps, k, {
+          value: v,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
       }
 
       // Client Reference ($L<chunkId>)
-      if (rawType.startsWith('$L')) {
-        const modChunkId = Number.parseInt(rawType.slice(2), 10);
-        const modInfo = payload.modules[modChunkId];
-        const Comp = modInfo ? clientRegistry[modInfo.id] ?? clientRegistry[modInfo.name] : undefined;
+      if (isClientRef) {
+        const modIdStr = rawType.slice(2);
+        const modInfo =
+          NON_NEGATIVE_INT_RE.test(modIdStr) && hasOwn(payload.modules, Number.parseInt(modIdStr, 10))
+            ? payload.modules[Number.parseInt(modIdStr, 10)]
+            : undefined;
+        const Comp = modInfo
+          ? (hasOwn(clientRegistry, modInfo.id) ? clientRegistry[modInfo.id] : undefined) ??
+            (hasOwn(clientRegistry, modInfo.name) ? clientRegistry[modInfo.name] : undefined)
+          : undefined;
         if (Comp) {
           return resolvedChildren !== undefined
             ? createElement(Comp, cleanProps, resolvedChildren)
@@ -296,7 +429,14 @@ function reconstructFlightNode(
       Fragment,
       { key: keySeed },
       node.map((item, idx) =>
-        reconstructFlightNode(item, payload, clientRegistry, `${keySeed}-${idx}`)
+        reconstructFlightNode(
+          item,
+          payload,
+          clientRegistry,
+          `${keySeed}-${idx}`,
+          depth + 1,
+          activeChunks
+        )
       )
     );
   }

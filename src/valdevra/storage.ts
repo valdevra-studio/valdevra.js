@@ -551,6 +551,24 @@ function randomTokenHex(byteCount = 12): string {
 
 const UNSAFE_STORAGE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function sanitizeStorageJson<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeStorageJson(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_STORAGE_META_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeStorageJson(v, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
 function sanitizeCustomMetadata(
   raw?: Record<string, string | number | boolean> | null
 ): Record<string, string | number | boolean> {
@@ -1072,8 +1090,12 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
   ): Promise<StorageObjectMetadata | null> {
     try {
       const raw = await io.fs.readFile(metaPath);
-      const parsed = JSON.parse(new TextDecoder().decode(raw)) as StorageObjectMetadata;
-      if (parsed && typeof parsed.key === 'string') return cloneMeta(parsed);
+      const parsed = sanitizeStorageJson(
+        JSON.parse(new TextDecoder().decode(raw))
+      ) as StorageObjectMetadata;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.key === 'string') {
+        return cloneMeta(parsed);
+      }
     } catch {
       // Fallback to raw data file stat if sidecar was omitted
     }
@@ -2632,12 +2654,21 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
 
     let claims: SignedStorageClaims;
     try {
-      claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as SignedStorageClaims;
+      claims = sanitizeStorageJson(
+        JSON.parse(new TextDecoder().decode(payloadBytes))
+      ) as SignedStorageClaims;
     } catch {
       return null;
     }
 
-    if (!claims || claims.v !== 1 || claims.disk !== name || typeof claims.key !== 'string') {
+    if (
+      !claims ||
+      typeof claims !== 'object' ||
+      Array.isArray(claims) ||
+      claims.v !== 1 ||
+      claims.disk !== name ||
+      typeof claims.key !== 'string'
+    ) {
       return null;
     }
     const nowSec = Math.floor(Date.now() / 1000);

@@ -93,6 +93,22 @@ function sanitizeObjectKeys(raw: unknown): Record<string, unknown> {
   return out;
 }
 
+function sanitizeJsonTree<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeJsonTree(item, depth + 1)) as unknown as T;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: sanitizeJsonTree(v, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
 function issuesToFieldErrors(issues: readonly ValidationIssue[]): Record<string, string> {
   const fieldErrors: Record<string, string> = {};
   for (const issue of issues) {
@@ -829,7 +845,11 @@ export function streamDeferredData<
     const frames: DeferredStreamChunkFrame[] = [];
     const parseFrameLine = (line: string): DeferredStreamChunkFrame => {
       try {
-        return JSON.parse(line) as DeferredStreamChunkFrame;
+        const parsed = sanitizeJsonTree(JSON.parse(line)) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('non-object');
+        }
+        return parsed as DeferredStreamChunkFrame;
       } catch {
         throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
       }
@@ -966,7 +986,11 @@ export async function consumeDeferredStream<
         if (!line) return;
         let frame: DeferredStreamChunkFrame;
         try {
-          frame = JSON.parse(line) as DeferredStreamChunkFrame;
+          const parsed = sanitizeJsonTree(JSON.parse(line)) as unknown;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('non-object');
+          }
+          frame = parsed as DeferredStreamChunkFrame;
         } catch {
           throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
         }
@@ -2146,6 +2170,7 @@ export function createActionCsrfManager(options: ActionCsrfManagerOptions = {}):
           sub?: string;
           exp?: number;
         };
+        if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return false;
         if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return false;
         const nowSec = Math.floor(now() / 1000);
         if (nowSec >= claims.exp) return false;
@@ -2729,22 +2754,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
           if (contentType.includes('application/vnd.valdevra.wire+json')) {
             rawInput = deserializeWireData(rawText);
           } else {
-            const sanitizeActionJson = (value: unknown, depth = 0): unknown => {
-              if (depth > 32 || value === null || typeof value !== 'object') return value;
-              if (Array.isArray(value)) return value.map((item) => sanitizeActionJson(item, depth + 1));
-              const clean: Record<string, unknown> = {};
-              for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-                if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-                Object.defineProperty(clean, k, {
-                  value: sanitizeActionJson(v, depth + 1),
-                  enumerable: true,
-                  writable: true,
-                  configurable: true,
-                });
-              }
-              return clean;
-            };
-            const parsed = sanitizeActionJson(JSON.parse(rawText)) as Record<string, unknown>;
+            const parsed = sanitizeJsonTree(JSON.parse(rawText)) as Record<string, unknown>;
             if (
               parsed &&
               typeof parsed === 'object' &&
@@ -2917,22 +2927,6 @@ export function createDataLoaderHandler(
   }
   const basePath = (options.basePath ?? '/_valdevra/data').replace(/\/+$/, '');
 
-  const sanitizeLoaderJson = (value: unknown, depth = 0): unknown => {
-    if (depth > 32 || value === null || typeof value !== 'object') return value;
-    if (Array.isArray(value)) return value.map((item) => sanitizeLoaderJson(item, depth + 1));
-    const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-      Object.defineProperty(clean, k, {
-        value: sanitizeLoaderJson(v, depth + 1),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
-    return clean;
-  };
-
   return async (request: Request): Promise<Response> => {
     let url: URL;
     try {
@@ -2975,7 +2969,7 @@ export function createDataLoaderHandler(
       const inputJson = url.searchParams.get('input');
       if (inputJson) {
         try {
-          rawInput = sanitizeLoaderJson(JSON.parse(inputJson));
+          rawInput = sanitizeJsonTree(JSON.parse(inputJson));
         } catch {
           return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON input query parameter' }), {
             status: 400,
@@ -2999,7 +2993,7 @@ export function createDataLoaderHandler(
     } else {
       try {
         const text = await readLimitedText(request, 1_048_576);
-        rawInput = text.trim() ? sanitizeLoaderJson(JSON.parse(text)) : undefined;
+        rawInput = text.trim() ? sanitizeJsonTree(JSON.parse(text)) : undefined;
       } catch (err) {
         const status = err instanceof ValdevraDataError ? err.status : 400;
         return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON loader input' }), {
@@ -3263,7 +3257,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         return deserializeWireData<ActionExecutionResult<TOutput>>(rawText);
       }
       try {
-        return JSON.parse(rawText) as ActionExecutionResult<TOutput>;
+        return sanitizeJsonTree(JSON.parse(rawText)) as ActionExecutionResult<TOutput>;
       } catch {
         throw new ValdevraDataError(
           'ACTION_EXECUTION_ERROR',

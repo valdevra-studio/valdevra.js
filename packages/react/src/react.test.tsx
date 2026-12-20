@@ -7,8 +7,10 @@ import { computed, signal } from '../../../src/valdevra/signals.ts';
 import { createStore } from '../../../src/valdevra/store.ts';
 import {
   AiExecutionInspector,
+  callRscAction,
   consumeRscFlightStream,
   decodeRscFlightText,
+  parseRscFlightLine,
   readValdevraSsrData,
   useAiAgentRun,
   useComputed,
@@ -752,6 +754,86 @@ test('@valdevra/react Phase 38: useForm, useFormField & useFieldArray SSR and re
   assert.ok(seoPanelHtml.includes('Open Graph Image URL'));
   assert.ok(seoPanelHtml.includes('Run Server SEO &amp; A11y Audit'));
   assert.match(seoPanelHtml, /focus-visible:outline-2[^>]*>Run Server SEO &amp; A11y Audit/);
+});
+
+test('@valdevra/react Phase 69: rscClient rejects non-integer chunk IDs, strips unsafe keys/props/URLs, guards cycles & preserves null action args', async () => {
+  // 1. Strict non-negative integer chunk IDs only
+  assert.equal(parseRscFlightLine('-1:"bad"'), null);
+  assert.equal(parseRscFlightLine('1abc:"bad"'), null);
+  assert.deepEqual(parseRscFlightLine('0:{"ok":true}'), {
+    chunkId: 0,
+    tag: 'J',
+    payload: { ok: true },
+    raw: '0:{"ok":true}',
+  });
+
+  // 2. Prototype-polluting keys stripped during JSON parse
+  const protoFrame = parseRscFlightLine('0:{"__proto__":{"polluted":true},"safe":"yes"}');
+  assert.ok(protoFrame && protoFrame.tag === 'J');
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(protoFrame.payload, '__proto__'), false);
+
+  // 3. Cyclic $@ chunk references do not overflow the stack
+  const cyclicFlight = [
+    '0:["$","div",null,{"children":"$@1"}]',
+    '1:["$","span",null,{"children":"$@2"}]',
+    '2:["$","em",null,{"children":"$@1"}]',
+  ].join('\n');
+  const cyclicHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={cyclicFlight} />);
+  assert.ok(cyclicHtml.includes('<div><span><em></em></span></div>'));
+
+  // 4. Intrinsic DOM elements drop dangerouslySetInnerHTML, srcdoc, string on* handlers, and unsafe URLs
+  const xssFlight =
+    '0:["$","div",null,{"dangerouslySetInnerHTML":{"__html":"<img src=x>"},"onClick":"alert(1)","children":[["$","a","l1",{"href":"javascript:alert(1)","children":"bad"}],["$","a","l2",{"href":"https://example.com","children":"good"}],["$","iframe","f1",{"srcdoc":"<b>x</b>","title":"safe-frame"}]]}]';
+  const xssHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={xssFlight} />);
+  assert.ok(!xssHtml.includes('javascript:'));
+  assert.ok(!xssHtml.includes('alert(1)'));
+  assert.ok(!xssHtml.includes('srcdoc'));
+  assert.ok(!xssHtml.includes('<img src=x>'));
+  assert.ok(xssHtml.includes('href="https://example.com"'));
+  assert.ok(xssHtml.includes('title="safe-frame"'));
+
+  // 5. callRscAction preserves explicit null args instead of coercing to {}
+  let capturedBody = '';
+  const actionRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'echoNull',
+    args: null,
+    fetchImpl: async (_url, init) => {
+      capturedBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ ok: true, actionId: 'echoNull', result: null }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(actionRes.ok, true);
+  assert.deepEqual(JSON.parse(capturedBody), { actionId: 'echoNull', args: null });
+});
+
+test('@valdevra/react Phase 70: readValdevraSsrData strips prototype-polluting JSON keys', () => {
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = {
+    getElementById: (id: string) =>
+      id === '__VALDEVRA_DATA__'
+        ? { textContent: '{"user":"ada","nested":{"__proto__":{"polluted":true},"role":"admin"},"__proto__":{"polluted":true}}' }
+        : null,
+  };
+  try {
+    const data = readValdevraSsrData<{ user: string; nested: { role: string } }>();
+    assert.ok(data);
+    assert.equal(data.user, 'ada');
+    assert.equal(data.nested.role, 'admin');
+    assert.equal(Object.prototype.hasOwnProperty.call(data, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(data.nested, '__proto__'), false);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  }
 });
 
 

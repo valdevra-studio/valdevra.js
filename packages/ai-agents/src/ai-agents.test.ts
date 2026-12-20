@@ -781,3 +781,66 @@ test('@valdevra/ai-agents Phase 60: NaN/Infinity runner timeout & checkpoint bou
   assert.ok(compacted.estimatedTokens > 0);
 });
 
+test('@valdevra/ai-agents Phase 72: llmAgent handles BigInt/circular instruction state and strips __proto__ from JSON output', async () => {
+  let capturedInstruction = '';
+  const baseModel = createMockModel({
+    id: 'mock-p72-agent',
+    responses: ['```json\n{"answer":"ok","__proto__":{"polluted":1},"constructor":"bad"}\n```'],
+  });
+  const model = {
+    ...baseModel,
+    async generate(req: Parameters<typeof baseModel.generate>[0]) {
+      capturedInstruction = req.systemInstruction ?? '';
+      return baseModel.generate(req);
+    },
+  };
+
+  const models = createModelRegistry();
+  models.register(model);
+  const sessionService = createMemorySessionService();
+
+  const cyclicMeta: Record<string, unknown> = { count: 9n };
+  cyclicMeta.self = cyclicMeta;
+
+  const agent = createLlmAgent({
+    name: 'p72_agent',
+    model: 'mock-p72-agent',
+    instruction: 'count={big} meta={meta}',
+    outputSchema: v.object({ answer: v.string() }),
+    outputKey: 'result',
+  });
+
+  const runner = createRunner({
+    appName: 'p72-app',
+    agent,
+    models,
+    sessionService,
+  });
+
+  await sessionService.createSession({
+    appName: 'p72-app',
+    userId: 'u1',
+    sessionId: 's_p72',
+    initialState: { big: 42n, meta: cyclicMeta },
+  });
+
+  const res = await runner.run({
+    userId: 'u1',
+    sessionId: 's_p72',
+    message: 'go',
+  });
+
+  assert.ok(capturedInstruction.includes('count=42'));
+  assert.ok(capturedInstruction.includes('[Circular]'));
+  const session = await sessionService.getSession({
+    appName: 'p72-app',
+    userId: 'u1',
+    sessionId: res.sessionId,
+  });
+  const result = session?.state.result as Record<string, unknown>;
+  assert.equal(result.answer, 'ok');
+  assert.equal(Object.prototype.hasOwnProperty.call(result, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(result, 'constructor'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+});
+

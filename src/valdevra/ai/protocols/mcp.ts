@@ -851,7 +851,7 @@ function normalizeMcpResultOutput(result: McpToolCallResult): unknown {
   if (result.content.length === 1 && result.content[0].type === 'text') {
     const text = result.content[0].text ?? '';
     try {
-      return JSON.parse(text) as unknown;
+      return sanitizeJsonValue(JSON.parse(text)) as unknown;
     } catch {
       return text;
     }

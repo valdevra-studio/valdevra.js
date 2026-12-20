@@ -4104,7 +4104,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
       });
       const jsonText = await res.text();
       try {
-        return JSON.parse(jsonText) as RemoteRoutePayload<TData>;
+        return sanitizeRouterPayload(JSON.parse(jsonText)) as RemoteRoutePayload<TData>;
       } catch {
         throw new Error(`Invalid JSON route response from "${url}" (HTTP ${res.status})`);
       }
@@ -4138,7 +4138,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
     });
     const jsonText = await res.text();
     try {
-      return JSON.parse(jsonText) as RouteActionResult<TResult>;
+      return sanitizeRouterPayload(JSON.parse(jsonText)) as RouteActionResult<TResult>;
     } catch {
       throw new Error(`Invalid JSON action response from "${url}" (HTTP ${res.status})`);
     }

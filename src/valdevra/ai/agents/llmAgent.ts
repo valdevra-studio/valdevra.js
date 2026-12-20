@@ -88,16 +88,52 @@ export interface PendingResumeToolCall {
   rejectedReason?: string;
 }
 
+const UNSAFE_AGENT_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeAgentJson<T>(value: T, depth = 0): T {
+  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeAgentJson(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_AGENT_JSON_KEYS.has(key)) continue;
+    Object.defineProperty(clean, key, {
+      value: sanitizeAgentJson(entry, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean as T;
+}
+
+function safeStringifyStateValue(val: unknown): string {
+  const seen = new WeakSet<object>();
+  try {
+    return JSON.stringify(val, (_k, v) => {
+      if (typeof v === 'bigint') return v.toString();
+      if (v && typeof v === 'object') {
+        if (seen.has(v)) return '[Circular]';
+        seen.add(v);
+      }
+      return v;
+    });
+  } catch {
+    return String(val);
+  }
+}
+
 function interpolateInstruction(template: string, state: AiStateAccessor): string {
   return template.replace(/\{([a-zA-Z0-9_.:-]+)(\??)\}/g, (full, key: string, opt: string) => {
     const val = state.get(key);
     if (val === undefined) {
       return opt === '?' ? '' : full;
     }
-    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+    if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') {
       return String(val);
     }
-    return JSON.stringify(val);
+    return safeStringifyStateValue(val);
   });
 }
 
@@ -107,7 +143,7 @@ function parseJsonPayload(rawText: string): unknown {
   if (fenceMatch) {
     cleaned = fenceMatch[1].trim();
   }
-  return JSON.parse(cleaned);
+  return sanitizeAgentJson(JSON.parse(cleaned));
 }
 
 function resolveModelAdapter(

@@ -696,7 +696,9 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       if (revalSec !== null && swrSec > 0 && ageSeconds <= revalSec + swrSec) {
         staleHits += 1;
         const alreadyInFlight = inflight.has(pathname);
-        const bgPromise = regeneratePath(pathname, matched, query, existing.generationCount).then(() => {});
+        const bgPromise = regeneratePath(pathname, matched, query, existing.generationCount)
+          .then(() => {})
+          .catch(() => {});
         pendingRevalidations.add(bgPromise);
         void bgPromise.finally(() => pendingRevalidations.delete(bgPromise));
 

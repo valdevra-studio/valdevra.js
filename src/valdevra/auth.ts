@@ -172,7 +172,7 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       if (!payloadBytes) return null;
       try {
         const claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as Partial<JwtClaims>;
-        if (!claims || typeof claims !== 'object' || typeof claims.jti !== 'string' || !claims.jti) {
+        if (!claims || typeof claims !== 'object' || Array.isArray(claims) || typeof claims.jti !== 'string' || !claims.jti) {
           return null;
         }
         const expMs =
@@ -2738,10 +2738,15 @@ export function createOAuth2Client(
     const text = await res.text();
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
+      const raw = JSON.parse(text) as unknown;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new ValdevraOAuthError(errorCode, 'Token endpoint returned non-object JSON payload', res.status);
+      }
+      parsed = sanitizeAuthValue(raw as Record<string, unknown>);
+    } catch (err) {
+      if (err instanceof ValdevraOAuthError) throw err;
       const qs = new URLSearchParams(text);
-      parsed = Object.fromEntries(qs.entries());
+      parsed = sanitizeAuthValue(Object.fromEntries(qs.entries()));
     }
 
     if (!res.ok || typeof parsed.error === 'string') {

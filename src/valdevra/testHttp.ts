@@ -99,6 +99,18 @@ function extractSetCookieHeaders(headers: Headers): string[] {
   return raw ? [raw] : [];
 }
 
+const UNSAFE_TEST_HTTP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setSafeTestHttpProp(target: Record<string, string>, key: string, value: string): void {
+  if (!key || UNSAFE_TEST_HTTP_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function parseSetCookiePair(headerLine: string): { name: string; value: string; maxAgeZero: boolean } | null {
   const parts = headerLine.split(';').map((p) => p.trim());
   const first = parts[0];
@@ -106,6 +118,7 @@ function parseSetCookiePair(headerLine: string): { name: string; value: string; 
   const eq = first.indexOf('=');
   if (eq <= 0) return null;
   const name = first.slice(0, eq).trim();
+  if (!name || UNSAFE_TEST_HTTP_KEYS.has(name)) return null;
   const rawVal = first.slice(eq + 1).trim();
   let value = rawVal;
   try {
@@ -113,7 +126,10 @@ function parseSetCookiePair(headerLine: string): { name: string; value: string; 
   } catch {
     value = rawVal;
   }
-  const maxAgeZero = parts.slice(1).some((attr) => /^max-age=0$/i.test(attr));
+  const maxAgeZero = parts.slice(1).some((attr) => {
+    const match = /^max-age=(-?\d+)$/i.exec(attr);
+    return match !== null && Number(match[1]) <= 0;
+  });
   return { name, value, maxAgeZero: maxAgeZero || value === '' };
 }
 
@@ -126,11 +142,11 @@ function buildFetchFromPipeline(
     const method = request.method.toUpperCase() as ValdevraRequest['method'];
     const headers: Record<string, string> = {};
     request.headers.forEach((v, k) => {
-      headers[k.toLowerCase()] = v;
+      setSafeTestHttpProp(headers, k.toLowerCase(), v);
     });
     const query: Record<string, string> = {};
     url.searchParams.forEach((v, k) => {
-      query[k] = v;
+      setSafeTestHttpProp(query, k, v);
     });
 
     let body: unknown = undefined;
@@ -143,7 +159,7 @@ function buildFetchFromPipeline(
           const params = new URLSearchParams(rawText);
           const formObj: Record<string, string> = {};
           params.forEach((v, k) => {
-            formObj[k] = v;
+            setSafeTestHttpProp(formObj, k, v);
           });
           body = formObj;
         } else {
@@ -226,10 +242,10 @@ export function createTestHttpClient(
 
     const mergedCookies: Record<string, string> = {};
     if (useCookieJar) {
-      for (const [k, v] of jar.entries()) mergedCookies[k] = v;
+      for (const [k, v] of jar.entries()) setSafeTestHttpProp(mergedCookies, k, v);
     }
     for (const [k, v] of Object.entries(options.cookies ?? {})) {
-      mergedCookies[k] = v;
+      setSafeTestHttpProp(mergedCookies, k, v);
     }
     if (Object.keys(mergedCookies).length > 0 && !headers.has('cookie')) {
       headers.set(
@@ -270,7 +286,7 @@ export function createTestHttpClient(
     for (const line of setCookies) {
       const parsed = parseSetCookiePair(line);
       if (!parsed) continue;
-      parsedCookies[parsed.name] = parsed.value;
+      setSafeTestHttpProp(parsedCookies, parsed.name, parsed.value);
       if (useCookieJar) {
         if (parsed.maxAgeZero) jar.delete(parsed.name);
         else jar.set(parsed.name, parsed.value);
@@ -379,6 +395,7 @@ export function createTestHttpClient(
     options: (path, opts) => request('OPTIONS', path, opts),
     getCookies: () => Object.fromEntries(jar.entries()),
     setCookie: (name, value) => {
+      if (!name || UNSAFE_TEST_HTTP_KEYS.has(name)) return;
       jar.set(name, value);
     },
     clearCookies: () => {

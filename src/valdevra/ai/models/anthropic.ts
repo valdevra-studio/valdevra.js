@@ -21,7 +21,7 @@ import {
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
-import { parseSseStream } from './sse.ts';
+import { parseSseStream, sanitizeModelJson } from './sse.ts';
 
 export interface AnthropicModelOptions {
   model: string;
@@ -348,7 +348,11 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
           let args: Record<string, unknown> = {};
           if (blk.jsonRaw.trim()) {
             try {
-              args = JSON.parse(blk.jsonRaw) as Record<string, unknown>;
+              const parsed = sanitizeModelJson(JSON.parse(blk.jsonRaw));
+              args =
+                parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                  ? (parsed as Record<string, unknown>)
+                  : { value: parsed };
             } catch {
               args = { _rawArguments: blk.jsonRaw };
             }

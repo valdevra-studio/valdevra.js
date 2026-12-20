@@ -135,6 +135,8 @@ export interface RenderStreamingSsrOptions {
   maxChunkTraces?: number;
 }
 
+const MAX_STREAM_TIMEOUT_MS = 2_147_483_647;
+
 export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
   const encoder = new TextEncoder();
   const islands = options.islands ?? [];
@@ -142,7 +144,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
   const maxChunkTraces = normalizePositiveStreamInt(options.maxChunkTraces, 512);
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.max(1, Math.floor(options.timeoutMs))
+      ? Math.min(MAX_STREAM_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs)))
       : undefined;
   const chunkTraces: StreamChunkTrace[] = [];
   const startMs = performance.now();
@@ -280,12 +282,19 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
               pushChunk(`island:${slot.id}`, chunkHtml);
             } catch (err) {
               if (cancelled || closed) return;
-              const recoveredHtml = slot.onError
-                ? slot.onError(err)
-                : slot.errorHtml ??
-                  `<div data-island-error="true" data-island-id="${safeSlotId}"${
-                    streamTimedOut ? ' data-island-timeout="true"' : ''
-                  }>Island temporarily unavailable</div>`;
+              const defaultErrorHtml =
+                slot.errorHtml ??
+                `<div data-island-error="true" data-island-id="${safeSlotId}"${
+                  streamTimedOut ? ' data-island-timeout="true"' : ''
+                }>Island temporarily unavailable</div>`;
+              let recoveredHtml = defaultErrorHtml;
+              if (slot.onError) {
+                try {
+                  recoveredHtml = slot.onError(err);
+                } catch {
+                  recoveredHtml = defaultErrorHtml;
+                }
+              }
               const safeErrInner = neutralizeUnmatchedTemplateClose(recoveredHtml);
               const errChunkHtml = `\n<template id="v-chunk-${safeSlotId}">${safeErrInner}</template><script>(function(){var s=document.getElementById(${safeSwapIdJson});var t=document.getElementById(${safeContentIdJson});if(s&&t&&t.content){s.replaceWith(t.content.cloneNode(true));t.remove();}})();</script>`;
               pushChunk(`${streamTimedOut ? 'island-timeout' : 'island-error'}:${slot.id}`, errChunkHtml);
@@ -391,7 +400,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
       : undefined;
   const heartbeatMs =
     options.heartbeatMs !== undefined && Number.isFinite(options.heartbeatMs) && options.heartbeatMs > 0
-      ? Math.max(1, Math.floor(options.heartbeatMs))
+      ? Math.min(MAX_STREAM_TIMEOUT_MS, Math.max(1, Math.floor(options.heartbeatMs)))
       : undefined;
 
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -469,9 +478,6 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     {
       start(controller) {
         controllerRef = controller;
-        if (retryMs !== undefined) {
-          controller.enqueue(encoder.encode(`retry: ${retryMs}\n\n`));
-        }
         if (closed) {
           queue.length = 0;
           try {
@@ -480,6 +486,9 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
             // Ignore double close
           }
           return;
+        }
+        if (retryMs !== undefined) {
+          controller.enqueue(encoder.encode(`retry: ${retryMs}\n\n`));
         }
         if (heartbeatMs !== undefined) {
           heartbeatTimer = setInterval(() => {
