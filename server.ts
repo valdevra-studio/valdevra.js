@@ -1007,8 +1007,9 @@ async function startServer() {
     res.send(serverMetrics.toPrometheusText());
   });
 
-  app.get('/api/valdevra/benchmarks', asyncRoute(async (_req, res) => {
-    const snapshot = await captureBenchmarkSnapshot();
+  app.get('/api/valdevra/benchmarks', asyncRoute(async (req, res) => {
+    const warmup = req.query.warmup !== '0' && req.query.warmup !== 'false';
+    const snapshot = await captureBenchmarkSnapshot({ warmup });
     res.setHeader('cache-control', 'no-store');
     res.json({
       ok: true,

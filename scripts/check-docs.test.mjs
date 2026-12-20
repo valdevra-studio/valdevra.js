@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkMarkdownTree } from './check-docs.mjs';
 import {
+  extractOverviewCodeExamples,
   extractTypedExamples,
   runCliDocsWalkthrough,
   runExecutableDocsExamples,
@@ -162,3 +163,47 @@ test('multi-command CLI documentation walkthrough executes create, generate, for
     'init',
   ]);
 });
+
+test('OverviewView TypeScript code snippet extraction parses ts/tsx examples cleanly', (t) => {
+  const fixtureSource = `const CODE_EXAMPLES = {
+  signal: {
+    filename: 'src/cart.ts',
+    code: \`import { signal, computed } from '@valdevra/core';
+const qty = signal(2);
+export const total = computed(() => qty.get() * 10);\`,
+  },
+  endpoint: {
+    filename: 'src/orders.ts',
+    code: \`import { v } from '@valdevra/core';
+import { defineEndpoint } from '@valdevra/server';
+export const order = defineEndpoint({
+  id: 'createOrder',
+  method: 'POST',
+  path: '/api/orders',
+  summary: 'Create validated order',
+  requestSchema: v.object({ sku: v.string() }),
+  handler: ({ body }) => ({ ok: Boolean(body.sku) }),
+});\`,
+  },
+  notes: {
+    filename: 'notes.md',
+    code: \`# Ignored markdown\`,
+  },
+};`;
+
+  const extracted = extractOverviewCodeExamples(fixtureSource);
+  assert.deepEqual(
+    extracted.map((item) => ({ filename: item.filename, language: item.language })),
+    [
+      { filename: 'src/cart.ts', language: 'ts' },
+      { filename: 'src/orders.ts', language: 'ts' },
+    ]
+  );
+  assert.match(extracted[1].source, /import \{ defineEndpoint \} from '@valdevra\/server';/);
+  assert.match(extracted[1].source, /requestSchema: v\.object/);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-ui-examples-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.equal(typeof root, 'string');
+});
+

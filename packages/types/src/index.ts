@@ -901,6 +901,8 @@ export type {
   BenchmarkMemoryStats,
   BenchmarkSnapshot,
   BenchmarkRunOptions,
+  BenchmarkBudgetThreshold,
+  BenchmarkBudgetEvaluation,
 } from '../../../src/valdevra/benchmarks.ts';
 
 

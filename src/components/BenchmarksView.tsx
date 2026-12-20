@@ -47,7 +47,7 @@ export function BenchmarksView() {
         setMeasuredAtIso(data.measuredAt);
         setLastRunAt(new Date(data.measuredAt).toLocaleTimeString());
       } else {
-        const snapshot = await captureBenchmarkSnapshot();
+        const snapshot = await captureBenchmarkSnapshot({ warmup: true });
         let browserMem: BenchmarkMemoryStats | null = snapshot.memory;
         const perfMem = (
           performance as unknown as {

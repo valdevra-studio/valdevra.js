@@ -303,13 +303,15 @@ export default defineConfig({
     id: 'endpoint',
     filename: 'src/routes/orders.ts',
     label: 'Typed Endpoint & Schema',
-    code: `import { defineEndpoint, v } from '@valdevra/core';
+    code: `import { v } from '@valdevra/core';
+import { defineEndpoint } from '@valdevra/server';
 
 export const createOrder = defineEndpoint({
   id: 'createOrder',
   method: 'POST',
   path: '/api/orders',
-  bodySchema: v.object({
+  summary: 'Create validated storefront order',
+  requestSchema: v.object({
     sku: v.string().min(3),
     quantity: v.number().int().min(1).max(50),
   }),

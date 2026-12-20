@@ -1191,8 +1191,13 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     const insideAriaHidden =
       el.attrs['aria-hidden'] === 'true' || openTagStack.some((node) => node.ariaHidden);
     const insideInteractiveContainer = openTagStack.some((node) => node.interactiveContainer);
+    const elRoleLower = typeof el.attrs.role === 'string' ? el.attrs.role.trim().toLowerCase() : '';
     const isInteractiveContainer =
-      el.tag === 'button' || (el.tag === 'a' && typeof el.attrs.href === 'string');
+      el.tag === 'button' ||
+      (el.tag === 'a' && typeof el.attrs.href === 'string') ||
+      elRoleLower === 'option' ||
+      elRoleLower === 'tab' ||
+      elRoleLower === 'menuitem';
 
     if (!el.selfClosing && !VOID_HTML_TAGS.has(el.tag)) {
       openTagStack.push({
@@ -1220,7 +1225,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
-    for (const refAttr of ['aria-labelledby', 'aria-describedby'] as const) {
+    for (const refAttr of ['aria-labelledby', 'aria-describedby', 'aria-activedescendant'] as const) {
       const refVal = el.attrs[refAttr];
       if (typeof refVal === 'string' && refVal.trim()) {
         ariaRefChecks.push({
@@ -1647,6 +1652,35 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           line: el.line,
           message: 'Element with role="tabpanel" is missing aria-labelledby or aria-label.',
           remediation: 'Associate each tabpanel with its controlling tab via aria-labelledby="..." or aria-label="...".',
+        });
+      }
+    }
+
+    if (
+      elRoleLower === 'combobox' &&
+      el.attrs['aria-hidden'] !== 'true' &&
+      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden')
+    ) {
+      const hasExpanded =
+        el.attrs['aria-expanded'] === 'true' || el.attrs['aria-expanded'] === 'false';
+      const hasControls =
+        typeof el.attrs['aria-controls'] === 'string' && el.attrs['aria-controls'].trim().length > 0;
+      if (!hasExpanded || !hasControls) {
+        issues.push({
+          level: 'error',
+          code: 'A11Y_COMBOBOX_ATTRS',
+          wcag: '4.1.2',
+          tag: el.tag,
+          line: el.line,
+          message: `<${el.tag} role="combobox"> is missing required ${
+            !hasExpanded && !hasControls
+              ? 'aria-expanded and aria-controls'
+              : !hasExpanded
+              ? 'aria-expanded ("true" | "false")'
+              : 'aria-controls'
+          } attribute(s).`,
+          remediation:
+            'Add aria-expanded="true"|"false" and aria-controls="<listbox-id>" to elements with role="combobox".',
         });
       }
     }

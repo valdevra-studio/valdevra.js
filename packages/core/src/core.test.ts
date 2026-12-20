@@ -6116,3 +6116,52 @@ test('@valdevra/core Phase 60: Store/telemetry NaN & Infinity timer bounds, data
   assert.equal(routeRes.status, 'matched');
   assert.equal(({} as { p?: number }).p, undefined);
 });
+
+test('@valdevra/core Phase 61: WAI-ARIA 1.2 combobox attributes & nested interactive role="option|tab|menuitem" diagnostics', () => {
+  const brokenComboboxHtml = `<html lang="en"><body><main>
+    <h1>Command Launcher</h1>
+    <input type="text" role="combobox" aria-label="Search commands" />
+    <ul role="listbox">
+      <li role="option" aria-selected="true"><button type="button">Overview</button></li>
+    </ul>
+    <div role="tablist" aria-label="Sections">
+      <div role="tab" aria-selected="true"><a href="/first">First tab</a></div>
+    </div>
+  </main></body></html>`;
+
+  const brokenReport = auditAccessibilityHtml(brokenComboboxHtml);
+  assert.equal(brokenReport.passed, false);
+  assert.ok(brokenReport.issues.some((i) => i.code === 'A11Y_COMBOBOX_ATTRS' && i.level === 'error'));
+  assert.ok(brokenReport.issues.filter((i) => i.code === 'A11Y_NESTED_INTERACTIVE').length >= 2);
+  expect(brokenComboboxHtml).not.toBeAccessible();
+
+  const validComboboxHtml = `<html lang="en"><body><main>
+    <h1>Command Launcher</h1>
+    <input type="text" role="combobox" aria-label="Search commands" aria-expanded="true" aria-haspopup="listbox" aria-controls="cmd-list" />
+    <ul id="cmd-list" role="listbox" aria-label="Command results">
+      <li role="none"><button type="button" role="option" aria-selected="true">Overview</button></li>
+    </ul>
+  </main></body></html>`;
+
+  const validReport = auditAccessibilityHtml(validComboboxHtml);
+  assert.equal(validReport.passed, true);
+  assert.equal(validReport.errorCount, 0);
+  expect(validComboboxHtml).toBeAccessible();
+
+  const staleActiveDescendantHtml = `<html lang="en"><body><main>
+    <h1>Command Launcher</h1>
+    <input type="text" role="combobox" aria-label="Search" aria-expanded="true" aria-controls="opts" aria-activedescendant="opt-missing" />
+    <ul id="opts" role="listbox" aria-label="Options"><li role="none"><button id="opt-1" type="button" role="option" aria-selected="true">One</button></li></ul>
+  </main></body></html>`;
+  const staleDescReport = auditAccessibilityHtml(staleActiveDescendantHtml);
+  assert.ok(
+    staleDescReport.issues.some(
+      (i) => i.code === 'A11Y_BROKEN_ARIA_REF' && i.message.includes('aria-activedescendant="opt-missing"')
+    )
+  );
+  const validDescReport = auditAccessibilityHtml(
+    staleActiveDescendantHtml.replace('aria-activedescendant="opt-missing"', 'aria-activedescendant="opt-1"')
+  );
+  assert.equal(validDescReport.score, 100);
+});
+

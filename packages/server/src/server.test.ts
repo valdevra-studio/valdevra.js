@@ -5439,13 +5439,43 @@ test('@valdevra/server Phase 59: Auth, OAuth/OIDC, repository LIKE escaping & DB
   await pool.close();
 });
 
+test('@valdevra/server Phase 61: deploy manifests include security headers, health path vars & Dockerfile source maps', () => {
+  const edgeCfg = defineConfig({ appName: 'pro-edge-app', target: 'edge', routing: 'file-based', port: 3000 });
+  const nodeCfg = defineConfig({ appName: 'pro-node-app', target: 'node', routing: 'file-based', port: 4100 });
 
+  const cfBundle = generateDeployBundle({
+    platform: 'cloudflare-workers',
+    config: edgeCfg,
+    healthPath: '/readyz',
+  });
+  const wrangler = cfBundle.find((f) => f.path === 'wrangler.toml')?.content ?? '';
+  assert.match(wrangler, /VALDEVRA_HEALTH_PATH = "\/readyz"/);
 
+  const vercelPlan = createDeploymentPlan({
+    platform: 'vercel-edge',
+    config: edgeCfg,
+  });
+  const vercelJsonRaw = vercelPlan.files.find((f) => f.path === 'vercel.json')?.content ?? '{}';
+  const vercelJson = JSON.parse(vercelJsonRaw) as {
+    headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  };
+  const rootHeaders = vercelJson.headers?.find((rule) => rule.source === '/(.*)')?.headers ?? [];
+  assert.equal(rootHeaders.find((h) => h.key === 'X-Content-Type-Options')?.value, 'nosniff');
+  assert.equal(rootHeaders.find((h) => h.key === 'X-Frame-Options')?.value, 'SAMEORIGIN');
+  assert.equal(rootHeaders.find((h) => h.key === 'Referrer-Policy')?.value, 'strict-origin-when-cross-origin');
+  assert.match(
+    vercelPlan.compatibilityChecks.find((c) => c.check === 'Container Secret & Layer Hygiene')?.detail ?? '',
+    /security headers/i
+  );
 
-
-
-
-
-
+  const dockerPlan = createDeploymentPlan({
+    platform: 'docker-node',
+    config: nodeCfg,
+    healthPath: '/api/valdevra/ready',
+  });
+  const dockerfile = dockerPlan.files.find((f) => f.path === 'Dockerfile')?.content ?? '';
+  assert.match(dockerfile, /ENV NODE_OPTIONS="--enable-source-maps"/);
+  assert.match(dockerfile, /\/api\/valdevra\/ready/);
+});
 
 

@@ -10,7 +10,7 @@ import zlib from 'node:zlib';
 const NODE_BUILTIN_SET = new Set(builtinModules.map((m) => m.replace(/^node:/, '')));
 import { analyzeBundle, type BundleReport } from './analyzer.ts';
 import { runUniversalCoreAudit } from './audit.ts';
-import { captureBenchmarkSnapshot } from './benchmarks.ts';
+import { captureBenchmarkSnapshot, evaluateBenchmarkBudgets } from './benchmarks.ts';
 import {
   generateAgentScaffold,
   generateAiToolScaffold,
@@ -159,7 +159,7 @@ Commands:
     --write                   Rewrite files in place with canonical formatting
     --json                    Output machine-readable formatting report
   lint [dir]                  Run Valdevra static architecture, security & cycle linter (--typecheck, --json)
-  bench                       Run 10-suite runtime performance & memory benchmark (--filter, --budget-ms, --json)
+  bench                       Run 10-suite runtime performance & memory benchmark (--filter, --warmup, --budget-ms, --json)
   analyze [dir]               Analyze bundle chunks, gzip footprint, DCE & asset budgets
     --target <client|server|node|edge>
     --entry <file>
@@ -3078,11 +3078,12 @@ export async function runValdevraCli(
   if (command === 'bench') {
     const benchOptions = {
       filter: { type: 'string' },
+      warmup: { type: 'boolean', default: false },
       'budget-ms': { type: 'string' },
       json: { type: 'boolean', default: false },
     } as const;
     let parsed: {
-      values: { filter?: string; 'budget-ms'?: string; json: boolean };
+      values: { filter?: string; warmup: boolean; 'budget-ms'?: string; json: boolean };
       positionals: string[];
     };
     try {
@@ -3106,15 +3107,16 @@ export async function runValdevraCli(
 
     let snapshot;
     try {
-      snapshot = await captureBenchmarkSnapshot({ filter });
+      snapshot = await captureBenchmarkSnapshot({ filter, warmup: parsed.values.warmup });
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 1;
     }
-    const totalElapsedMs = Number(
-      snapshot.benchmarks.reduce((sum, item) => sum + item.elapsedMs, 0).toFixed(2)
-    );
-    const budgetExceeded = budgetMs !== undefined && totalElapsedMs > budgetMs;
+    const budgetEval = evaluateBenchmarkBudgets(snapshot.benchmarks, {
+      maxTotalElapsedMs: budgetMs,
+    });
+    const totalElapsedMs = budgetEval.totalElapsedMs;
+    const budgetExceeded = !budgetEval.passed;
 
     if (parsed.values.json) {
       log(

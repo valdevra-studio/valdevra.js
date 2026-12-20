@@ -92,6 +92,7 @@ compatibility_flags = ["nodejs_compat"]
 VALDEVRA_ENV = "production"
 VALDEVRA_APP = "${appSlug}"
 VALDEVRA_ROUTING = "${routingSafe}"
+VALDEVRA_HEALTH_PATH = "${healthPath}"
 
 # Optional R2 / KV bindings for tenant sessions and @valdevra/server artifacts:
 # [[r2_buckets]]
@@ -125,6 +126,16 @@ export default {
         buildCommand: 'npm run build',
         outputDirectory: 'dist',
         rewrites: [{ source: '/api/(.*)', destination: '/api/valdevra-edge' }],
+        headers: [
+          {
+            source: '/(.*)',
+            headers: [
+              { key: 'X-Content-Type-Options', value: 'nosniff' },
+              { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+              { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+            ],
+          },
+        ],
       },
       null,
       2
@@ -189,6 +200,7 @@ RUN npm run build && npm prune --omit=dev
 FROM node:22.18-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+ENV NODE_OPTIONS="--enable-source-maps"
 ENV PORT=${port}
 RUN addgroup -S valdevra && adduser -S valdevra -G valdevra
 COPY --from=builder --chown=valdevra:valdevra /app/package*.json ./
@@ -295,8 +307,10 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
       check: 'Container Secret & Layer Hygiene',
       status: 'pass',
       detail: isEdgePlatform
-        ? 'Edge worker manifest isolates runtime bundle from local environment dotfiles'
-        : 'Dockerfile runs npm prune --omit=dev and .dockerignore excludes .env*, node_modules, dist, and .valdevra scratch directories',
+        ? `Edge worker manifest isolates runtime bundle from local environment dotfiles${
+            platform === 'vercel-edge' ? ' and attaches HTTP security headers' : ''
+          }`
+        : 'Dockerfile runs npm prune --omit=dev with source maps enabled and .dockerignore excludes .env*, node_modules, dist, and .valdevra scratch directories',
     },
   ];
 

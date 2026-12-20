@@ -103,7 +103,9 @@ export default function App() {
     setPaletteOpen(false);
     if (restoreFocus && lastFocusRef.current) {
       const target = lastFocusRef.current;
-      window.setTimeout(() => target.focus(), 0);
+      window.setTimeout(() => {
+        if (target.isConnected) target.focus();
+      }, 0);
     }
   };
 
@@ -112,10 +114,19 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen((prev) => {
-          if (!prev && document.activeElement instanceof HTMLElement) {
+          if (prev) {
+            const target = lastFocusRef.current;
+            if (target) {
+              window.setTimeout(() => {
+                if (target.isConnected) target.focus();
+              }, 0);
+            }
+            return false;
+          }
+          if (document.activeElement instanceof HTMLElement) {
             lastFocusRef.current = document.activeElement;
           }
-          return !prev;
+          return true;
         });
       }
     };

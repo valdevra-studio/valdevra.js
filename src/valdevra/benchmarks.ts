@@ -27,16 +27,93 @@ export interface BenchmarkSnapshot {
   benchmarks: BenchmarkResult[];
   memory: BenchmarkMemoryStats | null;
   filter?: string;
+  warmup?: boolean;
 }
 
 export interface BenchmarkRunOptions {
   filter?: string;
+  warmup?: boolean;
+}
+
+export interface BenchmarkBudgetThreshold {
+  maxTotalElapsedMs?: number;
+  maxSuiteElapsedMs?: number;
+  minOpsPerSec?: Record<string, number>;
+}
+
+export interface BenchmarkBudgetEvaluation {
+  passed: boolean;
+  totalElapsedMs: number;
+  violations: Array<{
+    suiteId: string;
+    metric: 'totalElapsedMs' | 'elapsedMs' | 'opsPerSec';
+    actual: number;
+    limit: number;
+    message: string;
+  }>;
+}
+
+export function evaluateBenchmarkBudgets(
+  results: readonly BenchmarkResult[],
+  budgets: BenchmarkBudgetThreshold = {}
+): BenchmarkBudgetEvaluation {
+  const violations: BenchmarkBudgetEvaluation['violations'] = [];
+  const totalElapsedMs = Number(
+    results.reduce((sum, item) => sum + item.elapsedMs, 0).toFixed(2)
+  );
+
+  if (
+    budgets.maxTotalElapsedMs !== undefined &&
+    Number.isFinite(budgets.maxTotalElapsedMs) &&
+    totalElapsedMs > budgets.maxTotalElapsedMs
+  ) {
+    violations.push({
+      suiteId: 'all',
+      metric: 'totalElapsedMs',
+      actual: totalElapsedMs,
+      limit: budgets.maxTotalElapsedMs,
+      message: `Total elapsed ${totalElapsedMs} ms exceeded budget ${budgets.maxTotalElapsedMs} ms`,
+    });
+  }
+
+  for (const item of results) {
+    if (
+      budgets.maxSuiteElapsedMs !== undefined &&
+      Number.isFinite(budgets.maxSuiteElapsedMs) &&
+      item.elapsedMs > budgets.maxSuiteElapsedMs
+    ) {
+      violations.push({
+        suiteId: item.id,
+        metric: 'elapsedMs',
+        actual: item.elapsedMs,
+        limit: budgets.maxSuiteElapsedMs,
+        message: `Suite "${item.id}" took ${item.elapsedMs} ms (> ${budgets.maxSuiteElapsedMs} ms)`,
+      });
+    }
+    const minOps = budgets.minOpsPerSec?.[item.id];
+    if (minOps !== undefined && Number.isFinite(minOps) && item.opsPerSec < minOps) {
+      violations.push({
+        suiteId: item.id,
+        metric: 'opsPerSec',
+        actual: item.opsPerSec,
+        limit: minOps,
+        message: `Suite "${item.id}" achieved ${item.opsPerSec} ops/s (< ${minOps} ops/s)`,
+      });
+    }
+  }
+
+  return {
+    passed: violations.length === 0,
+    totalElapsedMs,
+    violations,
+  };
 }
 
 export async function runValdevraBenchmarks(
   options: BenchmarkRunOptions = {}
 ): Promise<BenchmarkResult[]> {
   const filter = options.filter?.trim().toLowerCase() ?? '';
+  const warmup = options.warmup === true;
   const shouldRun = (id: string, suite: string): boolean =>
     !filter || id.toLowerCase().includes(filter) || suite.toLowerCase().includes(filter);
   const results: BenchmarkResult[] = [];
@@ -48,6 +125,13 @@ export async function runValdevraBenchmarks(
     const doubled = computed(() => count.get() * 2);
     const quadrupled = computed(() => doubled.get() * 2);
     let sink = 0;
+    if (warmup) {
+      for (let i = 1; i <= 32; i++) {
+        count.set(i);
+        sink += quadrupled.get();
+      }
+      count.set(0);
+    }
 
     const start = performance.now();
     for (let i = 1; i <= iterations; i++) {
@@ -114,6 +198,12 @@ export async function runValdevraBenchmarks(
       '/docs/guides/zero-config/signals',
     ];
 
+    if (warmup) {
+      for (let i = 0; i < 32; i++) {
+        router.match(paths[i % paths.length]);
+      }
+    }
+
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
       const m = router.match(paths[i % paths.length]);
@@ -149,6 +239,12 @@ export async function runValdevraBenchmarks(
       tags: ['edge', 'pro'],
     };
 
+    if (warmup) {
+      for (let i = 0; i < 24; i++) {
+        UserSchema.safeParse(sample);
+      }
+    }
+
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
       const res = UserSchema.safeParse(sample);
@@ -175,6 +271,14 @@ export async function runValdevraBenchmarks(
         ctx.state.requestId = 'req_bench';
         await next();
       });
+
+    if (warmup) {
+      for (let i = 0; i < 8; i++) {
+        await pipeline.handle({ method: 'GET', path: '/api/health' }, (ctx) => {
+          ctx.res.body = { ok: true };
+        });
+      }
+    }
 
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
@@ -213,6 +317,11 @@ export async function runValdevraBenchmarks(
     );
     const items = ['alpha', 'beta', 'gamma', 'delta'];
     let bytes = 0;
+    if (warmup) {
+      for (let i = 0; i < 8; i++) {
+        renderViewToString(h(Card, { title: `Warmup #${i}`, items }));
+      }
+    }
 
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
@@ -242,6 +351,11 @@ export function MetricCard() {
   return <vwf-template><section className="card"><h3>Latency</h3><span data-win={windowMs}>{n()}</span></section></vwf-template>;
 }`;
     let outLen = 0;
+    if (warmup) {
+      for (let i = 0; i < 8; i++) {
+        compileValdevraSource({ file: `src/Warm${i}.tsx`, source: sampleSrc, target: 'client' });
+      }
+    }
 
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
@@ -385,6 +499,7 @@ export async function captureBenchmarkSnapshot(
     benchmarks,
     memory,
     ...(options.filter?.trim() ? { filter: options.filter.trim() } : {}),
+    ...(options.warmup === true ? { warmup: true } : {}),
   };
 }
 

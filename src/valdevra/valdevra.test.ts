@@ -4806,3 +4806,29 @@ test('Phase 60: Store, telemetry, data & router finite bounds, prototype safety,
   );
   assert.equal(route413.status, 413);
 });
+
+test('Phase 62 End-to-End: Warmup-stabilized benchmark snapshots & evaluateBenchmarkBudgets thresholds', async () => {
+  const { captureBenchmarkSnapshot, evaluateBenchmarkBudgets } = await import('./benchmarks.ts');
+
+  const snap = await captureBenchmarkSnapshot({ filter: 'signals', warmup: true });
+  assert.equal(snap.warmup, true);
+  assert.equal(snap.filter, 'signals');
+  assert.equal(snap.benchmarks.length, 2);
+  assert.ok(snap.benchmarks.every((b) => b.opsPerSec > 0));
+
+  const passingEval = evaluateBenchmarkBudgets(snap.benchmarks, {
+    maxTotalElapsedMs: 60_000,
+    maxSuiteElapsedMs: 60_000,
+    minOpsPerSec: { 'signals-propagation': 100 },
+  });
+  assert.equal(passingEval.passed, true);
+  assert.equal(passingEval.violations.length, 0);
+
+  const failingEval = evaluateBenchmarkBudgets(snap.benchmarks, {
+    maxTotalElapsedMs: 0.001,
+    minOpsPerSec: { 'signals-propagation': 999_999_999 },
+  });
+  assert.equal(failingEval.passed, false);
+  assert.ok(failingEval.violations.some((v) => v.metric === 'totalElapsedMs'));
+  assert.ok(failingEval.violations.some((v) => v.metric === 'opsPerSec' && v.suiteId === 'signals-propagation'));
+});

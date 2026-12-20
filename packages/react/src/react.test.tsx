@@ -180,6 +180,13 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   const modulesFilterHtml = renderToStaticMarkup(<ModulesView initialModule="signals" />);
   assert.ok(modulesFilterHtml.includes('id="modules-sidebar-filter"'));
   assert.ok(modulesFilterHtml.includes('Module 01 of 27'));
+  assert.ok(modulesFilterHtml.includes('aria-label="01. Signals workbench"'));
+  assert.equal(modulesFilterHtml.includes('aria-labelledby="module-nav-'), false);
+  const modulesPanelAudit = auditAccessibilityHtml(
+    `<html lang="en"><body><main><h1>Modules</h1>${modulesFilterHtml}</main></body></html>`
+  );
+  assert.equal(modulesPanelAudit.score, 100);
+  assert.equal(modulesPanelAudit.issues.length, 0);
 
   const stylesI18nSeoTabHtml = renderToStaticMarkup(<StylesI18nSeoWorkbench />);
   assert.match(
@@ -271,9 +278,31 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(paletteOpenHtml.includes('role="dialog"'));
   assert.ok(paletteOpenHtml.includes('aria-modal="true"'));
   assert.ok(paletteOpenHtml.includes('id="vwf-command-palette-input"'));
+  assert.ok(paletteOpenHtml.includes('role="combobox"'));
+  assert.ok(paletteOpenHtml.includes('aria-expanded="true"'));
+  assert.ok(paletteOpenHtml.includes('aria-haspopup="listbox"'));
+  assert.ok(paletteOpenHtml.includes('aria-controls="vwf-command-palette-list"'));
+  assert.ok(paletteOpenHtml.includes('aria-activedescendant="vwf-cmd-nav-studio"'));
   assert.ok(paletteOpenHtml.includes('role="listbox"'));
+  assert.match(
+    paletteOpenHtml,
+    /<li role="none"><button id="vwf-cmd-nav-studio" role="option" aria-selected="true"[^>]*type="button"/
+  );
   assert.ok(paletteOpenHtml.includes('Pro Studio'));
   assert.ok(paletteOpenHtml.includes('01. Signals'));
+
+  const paletteEmptyHtml = renderToStaticMarkup(
+    <CommandPalette isOpen={true} actions={[]} onClose={() => {}} />
+  );
+  assert.ok(paletteEmptyHtml.includes('aria-expanded="false"'));
+  assert.ok(paletteEmptyHtml.includes('No commands match'));
+  for (const paletteMarkup of [paletteOpenHtml, paletteEmptyHtml]) {
+    const paletteAudit = auditAccessibilityHtml(
+      `<html lang="en"><body><main><h1>Launcher</h1>${paletteMarkup}</main></body></html>`
+    );
+    assert.equal(paletteAudit.score, 100);
+    assert.equal(paletteAudit.issues.length, 0);
+  }
 
   const cliHtml = renderToStaticMarkup(<CliView />);
   assert.ok(cliHtml.includes('Include AI Agent &amp; Eval Scaffold'));
@@ -433,8 +462,23 @@ test('App shell provides a skip link to focusable main content and all Studio vi
 
   const modulesHtml = viewsToAudit.find(([n]) => n === 'ModulesView')![1];
   assert.match(modulesHtml, /aria-controls="module-active-panel"/);
-  assert.match(modulesHtml, /<section id="module-active-panel" aria-labelledby="module-nav-signals"/);
+  assert.match(modulesHtml, /<section id="module-active-panel" aria-label="01\. Signals workbench"/);
   assert.ok(modulesHtml.includes('focus-visible:outline-2'));
+
+  const paletteHtml = viewsToAudit.find(([n]) => n === 'CommandPalette')![1];
+  assert.match(paletteHtml, /role="combobox"/);
+  assert.match(paletteHtml, /aria-haspopup="listbox"/);
+  assert.match(paletteHtml, /<li role="none"><button[^>]*role="option"/);
+
+  const emptyPaletteHtml = renderToStaticMarkup(
+    <CommandPalette isOpen={true} onClose={() => {}} actions={[]} />
+  );
+  assert.equal(auditAccessibilityHtml(emptyPaletteHtml).score, 100);
+
+  const overviewHtml = viewsToAudit.find(([n]) => n === 'OverviewView')![1];
+  assert.match(overviewHtml, /valdevra\.config\.ts/);
+  assert.match(overviewHtml, /src\/views\/counter\.view\.ts/);
+  assert.match(overviewHtml, /defineConfig/);
 
   const appRendered = viewsToAudit.find(([n]) => n === 'App')![1];
   assert.match(appRendered, /<nav aria-label="Primary navigation"/);

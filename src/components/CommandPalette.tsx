@@ -21,6 +21,7 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
 
   const filtered = useMemo(() => {
@@ -76,6 +77,29 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
       return;
     }
 
+    if (event.key === 'Tab' && dialogRef.current) {
+      const focusable = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusable.length > 0) {
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const current = document.activeElement;
+        if (event.shiftKey) {
+          if (current === first || !dialogRef.current.contains(current)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (current === last || !dialogRef.current.contains(current)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+      return;
+    }
+
     if (filtered.length === 0) return;
 
     if (event.key === 'ArrowDown') {
@@ -91,6 +115,8 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
       event.preventDefault();
       setActiveIndex(filtered.length - 1);
     } else if (event.key === 'Enter') {
+      const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
+      if (activeTag === 'button') return;
       event.preventDefault();
       executeItem(filtered[activeIndex]);
     }
@@ -106,6 +132,7 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -121,6 +148,9 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
             ref={inputRef}
             id="vwf-command-palette-input"
             type="search"
+            role="combobox"
+            aria-expanded={filtered.length > 0}
+            aria-haspopup="listbox"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -149,10 +179,10 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
           id="vwf-command-palette-list"
           role="listbox"
           aria-label="Command palette results"
-          className="vwf-scrollbar max-h-[58vh] overflow-y-auto divide-y divide-slate-200/60 sm:max-h-80 dark:divide-slate-800/70"
+          className="vwf-scrollbar max-h-[58vh] scroll-py-1 overflow-y-auto divide-y divide-slate-200/60 sm:max-h-[324px] dark:divide-slate-800/70"
         >
           {filtered.length === 0 ? (
-            <li className="px-4 py-8 text-center">
+            <li role="none" className="px-4 py-8 text-center">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
                 No commands matched &ldquo;{query.trim()}&rdquo;.
               </p>
@@ -172,9 +202,11 @@ export function CommandPalette({ isOpen, actions, onClose }: CommandPaletteProps
             filtered.map((item, idx) => {
               const isSelected = idx === activeIndex;
               return (
-                <li key={item.id} role="option" aria-selected={isSelected}>
+                <li key={item.id} role="none">
                   <button
                     id={`vwf-cmd-${item.id}`}
+                    role="option"
+                    aria-selected={isSelected}
                     data-cmd-index={idx}
                     type="button"
                     onMouseEnter={() => setActiveIndex(idx)}

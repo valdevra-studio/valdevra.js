@@ -1783,16 +1783,18 @@ test('Phase 47 CLI: deploy fly-io --health-path /readyz emits fly.toml, Dockerfi
 test('Phase 48 CLI: bench --filter / --budget-ms and preview --smoke security header parity', async () => {
   const benchLogs: string[] = [];
   const codeBench = await runValdevraCli(
-    ['bench', '--filter', 'signals', '--budget-ms', '60000', '--json'],
+    ['bench', '--filter', 'signals', '--warmup', '--budget-ms', '60000', '--json'],
     { log: (l) => benchLogs.push(l), error: () => {} }
   );
   assert.equal(codeBench, 0);
   const benchPayload = JSON.parse(benchLogs.join('\n')) as {
     filter?: string;
+    warmup?: boolean;
     budgetPassed?: boolean;
     benchmarks: Array<{ id: string }>;
   };
   assert.equal(benchPayload.filter, 'signals');
+  assert.equal(benchPayload.warmup, true);
   assert.equal(benchPayload.budgetPassed, true);
   assert.equal(benchPayload.benchmarks.length, 2);
   assert.ok(benchPayload.benchmarks.every((b) => b.id.startsWith('signals-')));

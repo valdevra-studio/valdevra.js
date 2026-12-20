@@ -80,6 +80,25 @@ function registerScratchCleanup(targetPath) {
   };
 }
 
+export function extractOverviewCodeExamples(sourceText) {
+  const examples = [];
+  const blockRe =
+    /filename:\s*'([^']+)'[\s\S]*?code:\s*`([\s\S]*?)`(?=\s*,?\s*\n\s*\})/g;
+  let match;
+  while ((match = blockRe.exec(sourceText)) !== null) {
+    const filename = match[1];
+    const code = match[2].replace(/\\`/g, '`').replace(/\\\$\{/g, '${');
+    if (filename.endsWith('.ts') || filename.endsWith('.tsx')) {
+      examples.push({
+        filename,
+        language: filename.endsWith('.tsx') ? 'tsx' : 'ts',
+        source: code,
+      });
+    }
+  }
+  return examples;
+}
+
 export function checkTypedExamples(root) {
   const absoluteRoot = path.resolve(root);
   const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -93,6 +112,19 @@ export function checkTypedExamples(root) {
       extracted.push({
         file: markdownFile,
         filename: `example-${extracted.length}-${index}${extension}`,
+        source: example.source,
+      });
+    });
+  }
+
+  const overviewPath = path.join(absoluteRoot, 'src', 'components', 'OverviewView.tsx');
+  if (fs.existsSync(overviewPath)) {
+    const overviewSource = fs.readFileSync(overviewPath, 'utf8');
+    extractOverviewCodeExamples(overviewSource).forEach((example, index) => {
+      const extension = example.language === 'tsx' ? '.tsx' : '.ts';
+      extracted.push({
+        file: overviewPath,
+        filename: `ui-example-${extracted.length}-${index}${extension}`,
         source: example.source,
       });
     });

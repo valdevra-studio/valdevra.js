@@ -113,6 +113,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
 
   const activeModuleMeta = MODULES.find((m) => m.id === activeModule) ?? MODULES[0];
   const activeModuleIndex = MODULES.findIndex((m) => m.id === activeModuleMeta.id);
+  moduleButtonRefs.current.length = visibleModules.length;
 
   const handleModuleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (visibleModules.length === 0) return;
@@ -925,9 +926,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
       <div className="mt-8 grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
         {/* Module Navigation Sidebar */}
         <aside className="min-w-0 rounded-xl border border-slate-200/90 bg-white p-3 lg:col-span-3 lg:sticky lg:top-20 dark:border-slate-800/90 dark:bg-[#101520]">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 lg:hidden dark:text-slate-400">
+          <p className="mb-2 text-xs font-medium text-slate-500 lg:hidden dark:text-slate-400">
             Modules ({visibleModules.length}) · Swipe to switch
           </p>
+          <span className="sr-only" role="status" aria-live="polite">
+            {normalizedModuleQuery
+              ? `Showing ${visibleModules.length} of ${MODULES.length} modules`
+              : ''}
+          </span>
           <div className="mb-2.5 flex items-center gap-2">
             <label htmlFor="modules-sidebar-filter" className="sr-only">
               Filter framework modules
@@ -1002,7 +1008,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
         {/* Active Module Interactive Workbench */}
         <section
           id="module-active-panel"
-          aria-labelledby={`module-nav-${activeModule}`}
+          aria-label={`${activeModuleMeta.name} workbench`}
           className="min-w-0 self-start rounded-xl border border-slate-200/90 bg-white p-4 sm:p-6 lg:col-span-9 lg:p-7 dark:border-slate-800/90 dark:bg-[#101520]"
         >
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-3 text-xs text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
