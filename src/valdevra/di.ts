@@ -203,6 +203,7 @@ function createInternalContainer(
   const rootTransientDisposables: unknown[] = [];
   const strictCaptiveDefault = Boolean(options.strict || options.checkCaptiveDependencies);
   let disposed = false;
+  let disposeEpoch = 0;
 
   function assertActive(action: string): void {
     if (disposed || parentHooks?.isDisposed()) {
@@ -532,6 +533,7 @@ function createInternalContainer(
 
       const nextIds = [...idStack, token.id];
       const nextNames = [...nameStack, token.name];
+      const startEpoch = disposeEpoch;
 
       const execPromise = (async () => {
         const resolvedDeps = await Promise.all(
@@ -547,7 +549,7 @@ function createInternalContainer(
           )
         );
         const instance = (await descriptor.factory(...resolvedDeps)) as T;
-        if (disposed || parentHooks?.isDisposed()) {
+        if (disposed || disposeEpoch !== startEpoch || parentHooks?.isDisposed()) {
           if (descriptor.lifetime === 'singleton') {
             if (descriptor.multi) multiSingletonPromises.delete(descriptor);
             else singletonPromises.delete(token.id);
@@ -745,8 +747,8 @@ function createInternalContainer(
 
   function createScope(): ServiceScope {
     assertActive('create scope');
-    const scopedInstances = new Map<symbol, unknown>();
-    const scopedAsyncInFlight = new Map<symbol, Promise<unknown>>();
+    let scopedInstances = new Map<symbol, unknown>();
+    let scopedAsyncInFlight = new Map<symbol, Promise<unknown>>();
     const scopedTransientDisposables: unknown[] = [];
     let scopeDisposed = false;
 
@@ -831,8 +833,8 @@ function createInternalContainer(
         }
       },
       clear: () => {
-        scopedInstances.clear();
-        scopedAsyncInFlight.clear();
+        scopedInstances = new Map();
+        scopedAsyncInFlight = new Map();
         scopedTransientDisposables.length = 0;
       },
     };
@@ -964,6 +966,7 @@ function createInternalContainer(
 
   async function dispose(disposeOpts: { keepAlive?: boolean } = {}): Promise<void> {
     if (disposed) return;
+    disposeEpoch += 1;
     if (!disposeOpts.keepAlive) {
       disposed = true;
     }

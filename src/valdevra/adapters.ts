@@ -589,7 +589,7 @@ export function adaptRedisLikeCache(
   }
 
   async function set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-    const payload = JSON.stringify(value);
+    const payload = JSON.stringify(value) ?? 'null';
     const qk = qualify(key);
     if (ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
       const ttl = Math.max(1, Math.ceil(ttlSeconds));
@@ -790,16 +790,20 @@ export function adaptSqlPool(
     async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
       const client = await connectFn();
       const txAdapter = wrapQueryExecutor(client, dialect);
-      await client.query('BEGIN');
+      let begun = false;
       try {
+        await client.query('BEGIN');
+        begun = true;
         const result = await fn(txAdapter);
         await client.query('COMMIT');
         return result;
       } catch (err) {
-        try {
-          await client.query('ROLLBACK');
-        } catch {
-          // Preserve original transaction failure error
+        if (begun) {
+          try {
+            await client.query('ROLLBACK');
+          } catch {
+            // Preserve original transaction failure error
+          }
         }
         throw err;
       } finally {
@@ -826,13 +830,13 @@ export function authenticateWithProvider<TPrincipal = Record<string, unknown>>(
   return {
     name: `auth:${provider.name}`,
     handler: async (ctx, next) => {
-      const authHeader = ctx.req.headers?.['authorization'] ?? '';
-      if (!authHeader.startsWith('Bearer ')) {
+      const m = /^Bearer\s+(.*)$/i.exec(ctx.req.headers?.['authorization'] ?? '');
+      const token = m?.[1]?.trim() ?? '';
+      if (!token) {
         ctx.res.status = 401;
         ctx.res.body = { error: `Missing Bearer token (${provider.name})` };
         return;
       }
-      const token = authHeader.slice(7).trim();
       const principal = await provider.verifyToken(token);
       if (!principal) {
         ctx.res.status = 403;

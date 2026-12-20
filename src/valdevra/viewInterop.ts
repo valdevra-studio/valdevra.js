@@ -1,17 +1,23 @@
 import { batch, signal, type Signal } from './signals.ts';
 import {
+  ErrorBoundary,
+  For,
   Fragment,
   h,
   hydrateIslands,
   hydrateView,
   isValdevraElement,
   mountView,
+  Portal,
   renderValdevraPage,
   renderViewToStream,
   renderViewToString,
+  Suspense,
   createRenderScheduler,
   ValdevraViewError,
+  VWF_FOR,
   VWF_FRAGMENT,
+  VWF_PORTAL,
   type ComponentType,
   type DomDocumentAdapter,
   type DomElementLike,
@@ -263,13 +269,20 @@ export function defineCustomElement<
     #attrSignals = new Map<string, Signal<unknown>>();
     #mountTarget: DomElementLike | null = null;
 
-    #getOrCreateSignal(name: string): Signal<unknown> {
+    #getOrCreateSignal(name: string, hasExplicit = false, explicitRaw: string | null = null): Signal<unknown> {
       let sig = this.#attrSignals.get(name);
       if (!sig) {
-        const raw = typeof this.getAttribute === 'function' ? this.getAttribute(name) : null;
+        const raw = hasExplicit
+          ? explicitRaw
+          : typeof this.getAttribute === 'function'
+            ? this.getAttribute(name)
+            : null;
         const initial = options.parseAttribute ? options.parseAttribute(name, raw) : raw;
         sig = signal<unknown>(initial);
         this.#attrSignals.set(name, sig);
+      } else if (hasExplicit) {
+        const next = options.parseAttribute ? options.parseAttribute(name, explicitRaw) : explicitRaw;
+        sig.set(next);
       }
       return sig;
     }
@@ -325,8 +338,7 @@ export function defineCustomElement<
 
     attributeChangedCallback(name: string, _oldValue: string | null, newValue: string | null): void {
       if (!name || UNSAFE_ATTR_KEYS.has(name)) return;
-      const next = options.parseAttribute ? options.parseAttribute(name, newValue) : newValue;
-      this.#getOrCreateSignal(name).set(next);
+      this.#getOrCreateSignal(name, true, newValue);
     }
 
     disconnectedCallback(): void {
@@ -604,8 +616,23 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
         durationMs: 0,
         detail: info.reason,
       });
-      override?.(info);
-      options.onMismatch?.(info);
+      let firstErr: unknown;
+      let hasErr = false;
+      try {
+        override?.(info);
+      } catch (err) {
+        firstErr = err;
+        hasErr = true;
+      }
+      try {
+        options.onMismatch?.(info);
+      } catch (err) {
+        if (!hasErr) {
+          firstErr = err;
+          hasErr = true;
+        }
+      }
+      if (hasErr) throw firstErr;
     };
   };
 
@@ -706,17 +733,29 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
 
     renderToString(root, renderOpts = {}) {
       assertAlive('renderToString');
-      const result = renderViewToString(root, {
-        ...renderOpts,
-        idPrefix: renderOpts.idPrefix ?? options.idPrefix,
-      });
-      diagnostics.record({
-        kind: 'update',
-        component: `SSR:${resolveRootName(root)}`,
-        durationMs: result.durationMs,
-        detail: `${result.islands.length} island(s)`,
-      });
-      return result;
+      const componentName = `SSR:${resolveRootName(root)}`;
+      const start = nowMs();
+      try {
+        const result = renderViewToString(root, {
+          ...renderOpts,
+          idPrefix: renderOpts.idPrefix ?? options.idPrefix,
+        });
+        diagnostics.record({
+          kind: 'update',
+          component: componentName,
+          durationMs: result.durationMs,
+          detail: `${result.islands.length} island(s)`,
+        });
+        return result;
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: componentName,
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
     },
 
     renderToStream(root, streamOpts = {}) {
@@ -739,29 +778,39 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
     renderPage(pageOpts) {
       assertAlive('renderPage');
       const start = nowMs();
-      const hintTags = pageOpts.resources
-        ? renderResourceHintTags(pageOpts.resources, { nonce: pageOpts.nonce })
-        : '';
-      const headTags = [hintTags, pageOpts.headTags ?? ''].filter(Boolean).join('\n    ');
-      const html = renderValdevraPage({
-        title: pageOpts.title,
-        description: pageOpts.description,
-        lang: pageOpts.lang,
-        body: pageOpts.body,
-        state: pageOpts.state,
-        styles: pageOpts.styles,
-        nonce: pageOpts.nonce,
-        headTags,
-        hydrationMarkers: pageOpts.hydrationMarkers,
-        maxDepth: pageOpts.maxDepth,
-        idPrefix: pageOpts.idPrefix ?? options.idPrefix,
-      });
-      diagnostics.record({
-        kind: 'update',
-        component: `Page:${pageOpts.title}`,
-        durationMs: Math.max(0, nowMs() - start),
-      });
-      return html;
+      try {
+        const hintTags = pageOpts.resources
+          ? renderResourceHintTags(pageOpts.resources, { nonce: pageOpts.nonce })
+          : '';
+        const headTags = [hintTags, pageOpts.headTags ?? ''].filter(Boolean).join('\n    ');
+        const html = renderValdevraPage({
+          title: pageOpts.title,
+          description: pageOpts.description,
+          lang: pageOpts.lang,
+          body: pageOpts.body,
+          state: pageOpts.state,
+          styles: pageOpts.styles,
+          nonce: pageOpts.nonce,
+          headTags,
+          hydrationMarkers: pageOpts.hydrationMarkers,
+          maxDepth: pageOpts.maxDepth,
+          idPrefix: pageOpts.idPrefix ?? options.idPrefix,
+        });
+        diagnostics.record({
+          kind: 'update',
+          component: `Page:${pageOpts.title}`,
+          durationMs: Math.max(0, nowMs() - start),
+        });
+        return html;
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: `Page:${pageOpts.title}`,
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
     },
 
     transaction<T>(fn: () => T): T {
@@ -810,13 +859,26 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const handle of Array.from(activeHandles)) {
-        handle.unmount();
+      let firstErr: unknown;
+      let hasErr = false;
+      try {
+        for (const handle of Array.from(activeHandles)) {
+          try {
+            handle.unmount();
+          } catch (err) {
+            if (!hasErr) {
+              firstErr = err;
+              hasErr = true;
+            }
+          }
+        }
+      } finally {
+        activeHandles.clear();
+        if (ownsScheduler) {
+          scheduler.dispose();
+        }
       }
-      activeHandles.clear();
-      if (ownsScheduler) {
-        scheduler.dispose();
-      }
+      if (hasErr) throw firstErr;
     },
   };
 }
@@ -914,8 +976,40 @@ function extractStaticAccessibleText(
       }
       return extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, ancestors);
     }
-    if (node.type === VWF_FRAGMENT || node.type === Fragment) {
+    if (
+      node.type === VWF_FRAGMENT ||
+      node.type === Fragment ||
+      node.type === VWF_PORTAL ||
+      node.type === Portal
+    ) {
       return extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, ancestors);
+    }
+    if (node.type === VWF_FOR || node.type === For) {
+      const parts: string[] = [];
+      try {
+        const eachRaw = typeof props.each === 'function' ? (props.each as () => unknown)() : props.each;
+        if (Array.isArray(eachRaw) && typeof props.children === 'function') {
+          const renderItem = props.children as (item: unknown, idx: number) => ViewChild;
+          for (let i = 0; i < eachRaw.length; i++) {
+            const text = extractStaticAccessibleText(renderItem(eachRaw[i], i), depth + 1, maxDepth, ancestors);
+            if (text) parts.push(text);
+          }
+        } else if (props.fallback !== undefined) {
+          const fb = extractStaticAccessibleText(props.fallback as ViewChild, depth + 1, maxDepth, ancestors);
+          if (fb) parts.push(fb);
+        }
+      } catch {
+        // Ignore dynamic <For> evaluator failures
+      }
+      return parts.join(' ').trim();
+    }
+    if (node.type === ErrorBoundary || node.type === Suspense) {
+      const main = extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, ancestors);
+      if (main) return main;
+      if (props.fallback !== undefined && typeof props.fallback !== 'function') {
+        return extractStaticAccessibleText(props.fallback as ViewChild, depth + 1, maxDepth, ancestors);
+      }
+      return '';
     }
     if (typeof node.type === 'function') {
       try {
@@ -1018,6 +1112,42 @@ export function auditRenderTreeA11y(
       const props = (node.props ?? {}) as Record<string, unknown>;
       if (node.type === VWF_FRAGMENT || node.type === Fragment) {
         walk(props.children as ViewChild, depth + 1, `${path}.Fragment`, inAriaHidden, inLabel);
+        return;
+      }
+      if (node.type === VWF_PORTAL || node.type === Portal) {
+        walk(props.children as ViewChild, depth + 1, `${path}.Portal`, inAriaHidden, inLabel);
+        return;
+      }
+      if (node.type === VWF_FOR || node.type === For) {
+        if (props.fallback !== undefined) {
+          walk(props.fallback as ViewChild, depth + 1, `${path}.For.fallback`, inAriaHidden, inLabel);
+        }
+        try {
+          const eachRaw = typeof props.each === 'function' ? (props.each as () => unknown)() : props.each;
+          if (Array.isArray(eachRaw) && typeof props.children === 'function') {
+            const renderItem = props.children as (item: unknown, idx: number) => ViewChild;
+            for (let i = 0; i < eachRaw.length; i++) {
+              walk(renderItem(eachRaw[i], i), depth + 1, `${path}.For[${i}]`, inAriaHidden, inLabel);
+              if (truncated) return;
+            }
+          }
+        } catch {
+          // Ignore dynamic <For> evaluator failures during static audit
+        }
+        return;
+      }
+      if (node.type === ErrorBoundary) {
+        if (props.fallback !== undefined && typeof props.fallback !== 'function') {
+          walk(props.fallback as ViewChild, depth + 1, `${path}.ErrorBoundary.fallback`, inAriaHidden, inLabel);
+        }
+        walk(props.children as ViewChild, depth + 1, `${path}.ErrorBoundary`, inAriaHidden, inLabel);
+        return;
+      }
+      if (node.type === Suspense) {
+        if (props.fallback !== undefined) {
+          walk(props.fallback as ViewChild, depth + 1, `${path}.Suspense.fallback`, inAriaHidden, inLabel);
+        }
+        walk(props.children as ViewChild, depth + 1, `${path}.Suspense`, inAriaHidden, inLabel);
         return;
       }
       if (typeof node.type === 'function') {
@@ -1225,8 +1355,11 @@ function isSafeHintHref(href: string): boolean {
   if (!href || /[\u0000-\u001f\u007f]/.test(href)) return false;
   // eslint-disable-next-line no-control-regex
   const cleaned = href.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (cleaned.startsWith('//')) return false;
   if (cleaned.startsWith('javascript:') || cleaned.startsWith('vbscript:')) return false;
-  if (cleaned.startsWith('data:') && !cleaned.startsWith('data:image/')) return false;
+  if (cleaned.startsWith('data:') && (!cleaned.startsWith('data:image/') || cleaned.startsWith('data:image/svg+xml'))) {
+    return false;
+  }
   return true;
 }
 

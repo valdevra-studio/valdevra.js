@@ -66,6 +66,39 @@ function sanitizeStorePatch<T extends Record<string, unknown>>(raw: unknown): Pa
   return out as Partial<T>;
 }
 
+function createEpochFence(inflight: Map<string, Promise<unknown>>) {
+  let g = 0;
+  const k = new Map<string, number>();
+  const n = new Map<string, number>();
+  return {
+    snap: (key: string, ns?: string): [number, number, number] => [
+      g,
+      ns === undefined ? 0 : (n.get(ns) ?? 0),
+      k.get(key) ?? 0,
+    ],
+    ok: (s: [number, number, number], key: string, ns?: string): boolean =>
+      g === s[0] && (ns === undefined || (n.get(ns) ?? 0) === s[1]) && (k.get(key) ?? 0) === s[2],
+    bumpKey: (key: string): void => {
+      k.set(key, (k.get(key) ?? 0) + 1);
+      inflight.delete(key);
+    },
+    bumpNs: (ns: string, prefix: string): void => {
+      n.set(ns, (n.get(ns) ?? 0) + 1);
+      for (const key of Array.from(inflight.keys())) {
+        if (key.startsWith(prefix)) inflight.delete(key);
+      }
+    },
+    bumpAll: (reset = true): void => {
+      g += 1;
+      inflight.clear();
+      if (reset) {
+        k.clear();
+        n.clear();
+      }
+    },
+  };
+}
+
 export function createStore<
   TState extends Record<string, unknown>,
   TActions extends Record<string, (state: TState, ...args: any[]) => TState | Partial<TState>>
@@ -161,7 +194,11 @@ export function createStore<
       past.length = 0;
       future.length = 0;
       if (options.persistKey && storage?.removeItem) {
-        storage.removeItem(options.persistKey);
+        try {
+          storage.removeItem(options.persistKey);
+        } catch {
+          // Ignore storage removal errors
+        }
       }
       return commit({ ...options.initialState }, false);
     },
@@ -185,6 +222,7 @@ export interface QueryStats {
 export function createQueryClient() {
   const cache = new Map<string, CacheEntry<unknown>>();
   const inflight = new Map<string, Promise<unknown>>();
+  const fence = createEpochFence(inflight);
   let hits = 0;
   let misses = 0;
 
@@ -211,14 +249,18 @@ export function createQueryClient() {
     }
 
     misses += 1;
-    const promise = fetcher()
+    const epoch = fence.snap(key);
+    let promise: Promise<T>;
+    promise = fetcher()
       .then((data) => {
-        cache.set(key, { data, updatedAt: Date.now(), staleTimeMs, hits: 0 });
-        inflight.delete(key);
+        if (fence.ok(epoch, key)) {
+          cache.set(key, { data, updatedAt: Date.now(), staleTimeMs, hits: 0 });
+        }
+        if (inflight.get(key) === promise) inflight.delete(key);
         return data;
       })
       .catch((err) => {
-        inflight.delete(key);
+        if (inflight.get(key) === promise) inflight.delete(key);
         throw err;
       });
 
@@ -230,6 +272,7 @@ export function createQueryClient() {
   function invalidate(keyOrPrefix?: string): number {
     if (!keyOrPrefix) {
       const count = cache.size;
+      fence.bumpAll();
       cache.clear();
       return count;
     }
@@ -237,7 +280,13 @@ export function createQueryClient() {
     for (const key of Array.from(cache.keys())) {
       if (key === keyOrPrefix || key.startsWith(keyOrPrefix)) {
         cache.delete(key);
+        fence.bumpKey(key);
         removed += 1;
+      }
+    }
+    for (const key of Array.from(inflight.keys())) {
+      if (key === keyOrPrefix || key.startsWith(keyOrPrefix)) {
+        fence.bumpKey(key);
       }
     }
     return removed;
@@ -304,6 +353,7 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
     value: T,
     ttlSeconds?: number
   ): void {
+    if (UNSAFE_STORE_KEYS.has(key)) return;
     const expiresAt =
       typeof ttlSeconds === 'number' && Number.isFinite(ttlSeconds) && ttlSeconds > 0
         ? Date.now() + ttlSeconds * 1000
@@ -597,8 +647,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
   const tagIndex = new Map<string, Set<string>>();
   const inflight = new Map<string, Promise<unknown>>();
   const pendingRevalidations = new Set<Promise<void>>();
-  const keyEpochs = new Map<string, number>();
-  let globalEpoch = 0;
+  const fence = createEpochFence(inflight);
 
   let totalBytes = 0;
   let hits = 0;
@@ -610,10 +659,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
   let revalidationErrors = 0;
   let lastPrunedAt: string | null = null;
 
-  function bumpKeyEpoch(fullKey: string): void {
-    keyEpochs.set(fullKey, (keyEpochs.get(fullKey) ?? 0) + 1);
-    inflight.delete(fullKey);
-  }
+  const bumpKeyEpoch = fence.bumpKey;
 
   const buildFullKey = (key: string, namespace = 'default') => `${namespace}:${key}`;
 
@@ -658,7 +704,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
     return removed;
   }
 
-  function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
+  function writeEntry<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
     const namespace = setOpts.namespace ?? 'default';
     const fullKey = buildFullKey(key, namespace);
     const rawNow = getNow();
@@ -724,6 +770,12 @@ export function createTagCache(options: TagCacheOptions = {}) {
     }
   }
 
+  function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
+    const namespace = setOpts.namespace ?? 'default';
+    bumpKeyEpoch(buildFullKey(key, namespace));
+    writeEntry(key, value, setOpts);
+  }
+
   function get<T = unknown>(
     key: string,
     getOpts: { namespace?: string; allowStale?: boolean; nowMs?: number } = {}
@@ -786,13 +838,12 @@ export function createTagCache(options: TagCacheOptions = {}) {
     const refresh = (isBackground: boolean) => {
       const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
       if (existingFlight) return { promise: existingFlight, deduped: true };
-      const startGlobal = globalEpoch;
-      const startKeyEpoch = keyEpochs.get(fullKey) ?? 0;
+      const epoch = fence.snap(fullKey);
       let promise: Promise<T>;
       promise = fetcher()
         .then((val) => {
-          if (globalEpoch === startGlobal && (keyEpochs.get(fullKey) ?? 0) === startKeyEpoch) {
-            set(key, val, opts);
+          if (fence.ok(epoch, fullKey)) {
+            writeEntry(key, val, opts);
           }
           if (isBackground) revalidations += 1;
           if (inflight.get(fullKey) === promise) {
@@ -860,8 +911,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
   }
 
   function clear(): void {
-    globalEpoch += 1;
-    inflight.clear();
+    fence.bumpAll();
     entries.clear();
     tagIndex.clear();
     totalBytes = 0;
@@ -1073,7 +1123,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
 
   const inflight = new Map<string, Promise<unknown>>();
   const pendingRevalidations = new Set<Promise<void>>();
-  const keyEpochs = new Map<string, number>();
+  const fence = createEpochFence(inflight);
 
   let hits = 0;
   let misses = 0;
@@ -1098,7 +1148,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     return vals.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
   }
 
-  async function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): Promise<void> {
+  async function writeEnvelope<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): Promise<void> {
     const namespace = setOpts.namespace ?? defaultNamespace;
     const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
     const swrMs = sanitizeFiniteNumber(setOpts.swrMs, defaultSwrMs, 0);
@@ -1133,6 +1183,11 @@ export function createDistributedCache(options: DistributedCacheOptions) {
         : undefined;
     await adapter.set(entryKey(namespace, key), envelope, totalRetentionSec);
     writes += 1;
+  }
+
+  async function set<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): Promise<void> {
+    fence.bumpKey(entryKey(setOpts.namespace ?? defaultNamespace, key));
+    await writeEnvelope(key, value, setOpts);
   }
 
   async function get<T = unknown>(
@@ -1199,6 +1254,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
   ): Promise<{ value: T; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
     const namespace = opts.namespace ?? defaultNamespace;
     const fullKey = entryKey(namespace, key);
+    const epoch = fence.snap(fullKey, namespace);
     const cached = await get<T>(key, {
       namespace,
       allowStale: sanitizeFiniteNumber(opts.swrMs, defaultSwrMs, 0) > 0,
@@ -1207,12 +1263,11 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const refresh = (isBackground: boolean) => {
       const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
       if (existingFlight) return { promise: existingFlight, deduped: true };
-      const startEpoch = keyEpochs.get(fullKey) ?? 0;
       let promise: Promise<T>;
       promise = fetcher()
         .then(async (val) => {
-          if ((keyEpochs.get(fullKey) ?? 0) === startEpoch) {
-            await set(key, val, opts);
+          if (fence.ok(epoch, fullKey, namespace)) {
+            await writeEnvelope(key, val, opts);
           }
           if (isBackground) revalidations += 1;
           if (inflight.get(fullKey) === promise) inflight.delete(fullKey);
@@ -1247,8 +1302,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
 
   async function del(key: string, namespace = defaultNamespace): Promise<boolean> {
     const fullKey = entryKey(namespace, key);
-    keyEpochs.set(fullKey, (keyEpochs.get(fullKey) ?? 0) + 1);
-    inflight.delete(fullKey);
+    fence.bumpKey(fullKey);
     const removed = await adapter.del(fullKey);
     if (removed) deletes += 1;
     return removed;
@@ -1257,6 +1311,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
   async function invalidateTag(tag: string): Promise<number> {
     const clean = tag.trim();
     if (!clean) return 0;
+    fence.bumpAll(false);
     const vk = tagVerKey(clean);
     const cur = (await adapter.get<number>(vk)) ?? 0;
     await adapter.set(vk, cur + 1);
@@ -1265,17 +1320,19 @@ export function createDistributedCache(options: DistributedCacheOptions) {
   }
 
   async function invalidateNamespace(namespace = defaultNamespace): Promise<number> {
+    const nsPrefix = `entry:${namespace}:`;
+    fence.bumpNs(namespace, nsPrefix);
     const nvk = nsVerKey(namespace);
     const cur = (await adapter.get<number>(nvk)) ?? 0;
     await adapter.set(nvk, cur + 1);
     if (typeof adapter.delByPrefix === 'function') {
-      return await adapter.delByPrefix(`entry:${namespace}:`);
+      return await adapter.delByPrefix(nsPrefix);
     }
     return 1;
   }
 
   async function clear(): Promise<void> {
-    inflight.clear();
+    fence.bumpAll();
     if (typeof adapter.clear === 'function') {
       await adapter.clear();
     } else if (typeof adapter.delByPrefix === 'function') {
@@ -1415,13 +1472,14 @@ export function createTieredCache(options: TieredCacheOptions) {
       : undefined;
 
   const inflight = new Map<string, Promise<unknown>>();
+  const fence = createEpochFence(inflight);
   let l1Hits = 0;
   let l2Hits = 0;
   let misses = 0;
   let writes = 0;
   let invalidations = 0;
 
-  async function set<T>(key: string, value: T, opts: TagCacheSetOptions = {}): Promise<void> {
+  async function writeBoth<T>(key: string, value: T, opts: TagCacheSetOptions = {}): Promise<void> {
     const namespace = opts.namespace ?? defaultNamespace;
     const optTtl =
       typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs) && opts.ttlMs >= 0
@@ -1437,6 +1495,11 @@ export function createTieredCache(options: TieredCacheOptions) {
     l1.set(key, value, l1Opts);
     await l2.set(key, value, { ...opts, namespace });
     writes += 1;
+  }
+
+  async function set<T>(key: string, value: T, opts: TagCacheSetOptions = {}): Promise<void> {
+    fence.bumpKey(`${opts.namespace ?? defaultNamespace}:${key}`);
+    await writeBoth(key, value, opts);
   }
 
   async function get<T = unknown>(
@@ -1476,6 +1539,8 @@ export function createTieredCache(options: TieredCacheOptions) {
     opts: TagCacheSetOptions = {}
   ): Promise<{ value: T; source: 'l1' | 'l2' | 'miss' | 'deduped' }> {
     const namespace = opts.namespace ?? defaultNamespace;
+    const flightKey = `${namespace}:${key}`;
+    const epoch = fence.snap(flightKey, namespace);
     const res = await get<T>(key, {
       namespace,
       allowStale: sanitizeFiniteNumber(opts.swrMs, 0, 0) > 0,
@@ -1484,16 +1549,18 @@ export function createTieredCache(options: TieredCacheOptions) {
       return { value: res.value as T, source: res.tier ?? 'l1' };
     }
 
-    const flightKey = `${namespace}:${key}`;
     const existing = inflight.get(flightKey) as Promise<T> | undefined;
     if (existing) {
       const value = await existing;
       return { value, source: 'deduped' };
     }
 
-    const task = fetcher()
+    let task: Promise<T>;
+    task = fetcher()
       .then(async (val) => {
-        await set(key, val, { ...opts, namespace });
+        if (fence.ok(epoch, flightKey, namespace)) {
+          await writeBoth(key, val, { ...opts, namespace });
+        }
         if (inflight.get(flightKey) === task) inflight.delete(flightKey);
         return val;
       })
@@ -1507,6 +1574,7 @@ export function createTieredCache(options: TieredCacheOptions) {
   }
 
   async function del(key: string, namespace = defaultNamespace): Promise<boolean> {
+    fence.bumpKey(`${namespace}:${key}`);
     const r1 = l1.delete(key, namespace);
     const r2 = await l2.delete(key, namespace);
     invalidations += 1;
@@ -1514,6 +1582,7 @@ export function createTieredCache(options: TieredCacheOptions) {
   }
 
   async function invalidateTag(tag: string): Promise<{ l1Count: number; l2Version: number }> {
+    fence.bumpAll(false);
     const l1Count = l1.invalidateTag(tag);
     const l2Version = await l2.invalidateTag(tag);
     invalidations += 1;
@@ -1521,13 +1590,14 @@ export function createTieredCache(options: TieredCacheOptions) {
   }
 
   async function invalidateNamespace(namespace = defaultNamespace): Promise<void> {
+    fence.bumpNs(namespace, `${namespace}:`);
     l1.invalidateNamespace(namespace);
     await l2.invalidateNamespace(namespace);
     invalidations += 1;
   }
 
   async function clear(): Promise<void> {
-    inflight.clear();
+    fence.bumpAll();
     l1.clear();
     await l2.clear();
   }
@@ -1603,6 +1673,7 @@ export function createRequestCache(options: RequestCacheOptions = {}) {
   const cloneValues = options.cloneValues ?? false;
   const cache = new Map<string, unknown>();
   const inflight = new Map<string, Promise<unknown>>();
+  const fence = createEpochFence(inflight);
   let hits = 0;
   let misses = 0;
   let deduped = 0;
@@ -1612,13 +1683,18 @@ export function createRequestCache(options: RequestCacheOptions = {}) {
 
   const deliver = <T>(val: T): T => (cloneValues ? safeCloneCacheValue(val) : val);
 
-  function set<T>(keyOrParts: string | ReadonlyArray<CacheKeyPart>, value: T): void {
-    const key = normalizeKey(keyOrParts);
+  function writeInternal<T>(key: string, value: T): void {
     if (!cache.has(key) && cache.size >= maxEntries) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);
     }
     cache.set(key, deliver(value));
+  }
+
+  function set<T>(keyOrParts: string | ReadonlyArray<CacheKeyPart>, value: T): void {
+    const key = normalizeKey(keyOrParts);
+    fence.bumpKey(key);
+    writeInternal(key, value);
   }
 
   function get<T = unknown>(keyOrParts: string | ReadonlyArray<CacheKeyPart>): T | undefined {
@@ -1637,7 +1713,7 @@ export function createRequestCache(options: RequestCacheOptions = {}) {
 
   function del(keyOrParts: string | ReadonlyArray<CacheKeyPart>): boolean {
     const key = normalizeKey(keyOrParts);
-    inflight.delete(key);
+    fence.bumpKey(key);
     return cache.delete(key);
   }
 
@@ -1656,10 +1732,12 @@ export function createRequestCache(options: RequestCacheOptions = {}) {
       return { value: deliver(await existing), source: 'deduped' };
     }
     misses += 1;
-    const promise = Promise.resolve()
+    const epoch = fence.snap(key);
+    let promise: Promise<T>;
+    promise = Promise.resolve()
       .then(() => loader())
       .then((val) => {
-        set(key, val);
+        if (fence.ok(epoch, key)) writeInternal(key, val);
         if (inflight.get(key) === promise) inflight.delete(key);
         return deliver(val);
       })
@@ -1672,7 +1750,7 @@ export function createRequestCache(options: RequestCacheOptions = {}) {
   }
 
   function clear(): void {
-    inflight.clear();
+    fence.bumpAll();
     cache.clear();
   }
 
@@ -1864,10 +1942,22 @@ export function createCacheRegistry(): CacheRegistry {
     const list = Array.from(caches.values());
     caches.clear();
     defaultName = undefined;
+    let firstError: unknown;
+    let hasError = false;
     for (const c of list) {
       if ('close' in c && typeof c.close === 'function') {
-        await c.close();
+        try {
+          await c.close();
+        } catch (err) {
+          if (!hasError) {
+            firstError = err;
+            hasError = true;
+          }
+        }
       }
+    }
+    if (hasError) {
+      throw firstError;
     }
   }
 

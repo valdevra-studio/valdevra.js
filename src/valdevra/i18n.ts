@@ -322,13 +322,17 @@ export function stripLocalePrefix(
   supportedLocales: readonly string[]
 ): { locale: string | null; path: string } {
   const clean = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-  const segments = clean.split('/');
+  const suffixIdx = clean.search(/[?#]/);
+  const pathname = suffixIdx >= 0 ? clean.slice(0, suffixIdx) : clean;
+  const suffix = suffixIdx >= 0 ? clean.slice(suffixIdx) : '';
+  const segments = pathname.split('/');
   const first = segments[1] ?? '';
   if (!first) return { locale: null, path: clean };
   const matched = matchSupportedLocale(first, supportedLocales);
   if (!matched) return { locale: null, path: clean };
   const remaining = `/${segments.slice(2).join('/')}`;
-  return { locale: matched, path: remaining === '/' ? '/' : remaining.replace(/\/+$/, '') || '/' };
+  const normalizedPath = remaining === '/' ? '/' : remaining.replace(/\/+$/, '') || '/';
+  return { locale: matched, path: `${normalizedPath}${suffix}` };
 }
 
 export function buildHreflangAlternates(options: {
@@ -376,7 +380,7 @@ export function serializeLocaleCookie(
 ): string {
   const name = (options.cookieName ?? 'vwf_locale').replace(/[^a-zA-Z0-9_-]/g, '') || 'vwf_locale';
   const rawPath = options.path ?? '/';
-  if (/[\r\n;\x00]/.test(rawPath)) {
+  if (/[\u0000-\u001f\u007f;]/.test(rawPath)) {
     throw new Error(`Invalid locale cookie path containing control or delimiter characters: "${rawPath}"`);
   }
   const sameSite = options.sameSite ?? 'Lax';
@@ -516,6 +520,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
 
   const inFlightLoads = new Map<string, Promise<void>>();
   const missingLookups: MissingTranslationEvent[] = [];
+  let totalMissingLookups = 0;
 
   const selectPluralTemplate = (
     leaf: TranslationLeaf,
@@ -523,7 +528,13 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     countParam: unknown
   ): string => {
     if (typeof leaf === 'string') return leaf;
-    const num = typeof countParam === 'number' ? countParam : Number(countParam ?? 1);
+    const rawNum =
+      countParam === null || countParam === undefined || countParam === '' || typeof countParam === 'boolean'
+        ? 1
+        : typeof countParam === 'number'
+          ? countParam
+          : Number(countParam);
+    const num = Number.isFinite(rawNum) ? rawNum : 1;
     if (num === 0 && leaf.zero !== undefined) {
       return leaf.zero;
     }
@@ -591,6 +602,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
         key,
         timestamp: new Date().toISOString(),
       };
+      totalMissingLookups += 1;
       missingLookups.push(event);
       if (missingLookups.length > 50) missingLookups.shift();
       options.onMissingTranslation?.(event);
@@ -637,7 +649,10 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     locale: string,
     loader: () => Promise<TranslationMessages> | TranslationMessages
   ): Promise<void> => {
-    const norm = normalizeLocale(locale);
+    const rawLoc = locale.trim();
+    if (!rawLoc || UNSAFE_KEYS.has(rawLoc)) return;
+    const norm = normalizeLocale(rawLoc);
+    if (!norm || UNSAFE_KEYS.has(norm)) return;
     const existingPromise = inFlightLoads.get(norm);
     if (existingPromise) return existingPromise;
 
@@ -775,7 +790,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
       defaultLocale,
       defaultKeyCount: baseKeys.length,
       locales: localesReport,
-      missingLookupCount: missingLookups.length,
+      missingLookupCount: totalMissingLookups,
       recentMissingLookups: [...missingLookups],
     };
   };

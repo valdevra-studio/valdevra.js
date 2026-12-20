@@ -141,9 +141,11 @@ function escapeXmlAndHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 function isSafeHttpOrRelativeUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!trimmed) return false;
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
   try {
     const parsed = new URL(trimmed);
@@ -154,8 +156,10 @@ function isSafeHttpOrRelativeUrl(url: string): boolean {
 }
 
 function isSafeAbsoluteHttpUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return false;
   try {
-    const parsed = new URL(url.trim());
+    const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
@@ -170,7 +174,7 @@ export function mergePageMetadata(
   const template = child.titleTemplate ?? parent.titleTemplate;
   const resolvedTitle =
     rawTitle && template && !rawTitle.includes('|') && template.includes('%s')
-      ? template.replace('%s', rawTitle)
+      ? template.replace('%s', () => rawTitle)
       : rawTitle;
 
   const keywords = Array.from(
@@ -195,17 +199,35 @@ export function mergePageMetadata(
   };
 }
 
-export function buildJsonLdScript(schemaObject: Record<string, unknown>): string {
-  const safeJson = JSON.stringify(schemaObject)
+export function buildJsonLdScript(
+  schemaObject: Record<string, unknown>,
+  options: { nonce?: string } = {}
+): string {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(schemaObject);
+  } catch (err) {
+    throw new TypeError(
+      `Failed to serialize JSON-LD payload: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (serialized === undefined) {
+    throw new TypeError('Failed to serialize JSON-LD payload: value is undefined.');
+  }
+  const safeJson = serialized
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-  return `<script type="application/ld+json">${safeJson}</script>`;
+  const nonceAttr = options.nonce ? ` nonce="${escapeXmlAndHtml(options.nonce)}"` : '';
+  return `<script type="application/ld+json"${nonceAttr}>${safeJson}</script>`;
 }
 
-export function renderSeoHeadTags(meta: SeoPageMetadata): string {
+export function renderSeoHeadTags(
+  meta: SeoPageMetadata,
+  options: { nonce?: string } = {}
+): string {
   const lines: string[] = [];
 
   if (meta.title) {
@@ -297,7 +319,7 @@ export function renderSeoHeadTags(meta: SeoPageMetadata): string {
 
   if (meta.jsonLd) {
     for (const block of meta.jsonLd) {
-      lines.push(buildJsonLdScript(block));
+      lines.push(buildJsonLdScript(block, options));
     }
   }
 
@@ -323,8 +345,11 @@ export function generateSitemapXml(entries: readonly SitemapEntry[]): string {
       parts.push(`    <changefreq>${entry.changefreq}</changefreq>`);
     }
     if (entry.priority !== undefined) {
-      const clamped = Math.min(1, Math.max(0, Number(entry.priority)));
-      parts.push(`    <priority>${clamped.toFixed(1)}</priority>`);
+      const numericPriority = Number(entry.priority);
+      if (Number.isFinite(numericPriority)) {
+        const clamped = Math.min(1, Math.max(0, numericPriority));
+        parts.push(`    <priority>${clamped.toFixed(1)}</priority>`);
+      }
     }
     if (entry.alternates) {
       for (const alt of entry.alternates) {
@@ -351,7 +376,7 @@ export function generateRobotsTxt(options: RobotsTxtOptions): string {
     for (const path of group.disallow ?? []) {
       lines.push(`Disallow: ${path.replace(/[\r\n]/g, '')}`);
     }
-    if (group.crawlDelay !== undefined && group.crawlDelay >= 0) {
+    if (group.crawlDelay !== undefined && Number.isFinite(group.crawlDelay) && group.crawlDelay >= 0) {
       lines.push(`Crawl-delay: ${Math.floor(group.crawlDelay)}`);
     }
     blocks.push(lines.join('\n'));
@@ -378,7 +403,7 @@ export function normalizeCanonicalUrl(
   options: CanonicalUrlOptions = {}
 ): string {
   const trimmed = rawUrl.trim();
-  const isRelative = trimmed.startsWith('/');
+  const isRelative = trimmed.startsWith('/') && !trimmed.startsWith('//');
   const parsed = new URL(trimmed, 'https://valdevra.local');
 
   if (options.stripHash !== false) {

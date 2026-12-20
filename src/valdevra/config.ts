@@ -24,15 +24,18 @@ export interface GeneratedProjectFile {
   language: 'typescript' | 'json' | 'markdown';
 }
 
+const sq = (s: string): string =>
+  `'${s.replace(/[\\'\r\n\u2028\u2029]/g, (c) => ({ '\\': '\\\\', "'": "\\'", '\r': '\\r', '\n': '\\n', '\u2028': '\\u2028', '\u2029': '\\u2029' })[c] ?? c)}'`;
+
 export function generateConfigSource(config: ResolvedValdevraConfig): string {
   return `import { defineConfig } from './src/lib/valdevra-core.ts';
 
 export default defineConfig({
-  appName: '${config.appName}',
-  entry: '${config.entry}',
-  target: '${config.target}',
+  appName: ${sq(config.appName)},
+  entry: ${sq(config.entry)},
+  target: ${sq(config.target)},
   port: ${config.port},
-  routing: '${config.routing}',
+  routing: ${sq(config.routing)},
   plugins: {
     auth: ${config.plugins.auth},
     cache: ${config.plugins.cache},
@@ -54,8 +57,7 @@ export default defineConfig({
 }
 
 function buildLocalCoreBundleSource(): string {
-  return `// Self-contained Valdevra.js Pro Core Runtime (Node.js 22+, Edge Workers, Browser)
-// Generated for offline execution with zero external framework dependencies.
+  return `// Valdevra.js Pro Core Runtime (zero external deps)
 
 export type ValidatorIssue = { path: string; message: string };
 export type ParseResult<T> = { success: true; data: T } | { success: false; errors: ValidatorIssue[] };
@@ -177,7 +179,7 @@ export const v = {
       const out: Record<string, unknown> = {};
       const errors: ValidatorIssue[] = [];
       for (const [k, schema] of Object.entries(shape)) {
-        const res = schema.safeParse(record[k], path ? \`\${path}.\${k}\` : k);
+        const res = schema.safeParse(Object.prototype.hasOwnProperty.call(record, k) ? record[k] : undefined, path ? \`\${path}.\${k}\` : k);
         if (!res.success) errors.push(...res.errors);
         else if (res.data !== undefined) out[k] = res.data;
       }
@@ -233,7 +235,7 @@ export function defineEndpoint<TReq = unknown, TRes = unknown>(def: {
 export function createRouter(routes: Array<{ path: string; meta?: { title?: string }; loader?: (ctx: { params: Record<string, string>; query: Record<string, string> }) => unknown }>) {
   return {
     async navigate(rawPath: string) {
-      const [pathname] = rawPath.split('?');
+      const [pathname] = rawPath.split(/[?#]/, 1);
       const matched = routes.find((r) => r.path === pathname);
       if (!matched) return { path: pathname, status: 'not_found', data: null };
       const data = matched.loader ? await matched.loader({ params: {}, query: {} }) : null;
@@ -303,11 +305,7 @@ export function attachGracefulShutdown(
     if (closing) return;
     closing = true;
     for (const hook of hooks) {
-      try {
-        await hook();
-      } catch {
-        // Isolate shutdown hook failures so remaining cleanup and server.close() still run
-      }
+      try { await hook(); } catch {}
     }
     await new Promise<void>((resolve) => {
       let done = false;
@@ -318,19 +316,11 @@ export function attachGracefulShutdown(
         resolve();
       };
       const timer = setTimeout(() => {
-        try {
-          server.closeAllConnections?.();
-        } catch {
-          // Ignore unsupported runtime socket cleanup
-        }
+        try { server.closeAllConnections?.(); } catch {}
         finish();
       }, 5000);
       server.close(() => finish());
-      try {
-        server.closeIdleConnections?.();
-      } catch {
-        // Ignore unsupported runtime socket cleanup
-      }
+      try { server.closeIdleConnections?.(); } catch {}
     });
   };
   if (typeof process !== 'undefined' && typeof process.on === 'function') {
@@ -529,12 +519,12 @@ export const doubledCount = computed(() => requestCount.get() * 2);
 
 export const indexRoute = defineRoute({
   path: '/',
-  meta: { title: '${config.appName} — Home' },
+  meta: { title: ${sq(`${config.appName} — Home`)} },
   loader: async () => {
     requestCount.set((n) => n + 1);
     return {
-      app: '${config.appName}',
-      target: '${config.target}',
+      app: ${sq(config.appName)},
+      target: ${sq(config.target)},
       requests: requestCount.peek(),
     };
   },
@@ -559,7 +549,7 @@ export const healthEndpoint = defineEndpoint({
   summary: 'Runtime health check',
   ${config.plugins.validation ? 'responseSchema: HealthResponse,\n  ' : ''}handler: async () => ({
     ok: true,
-    target: '${config.target}',
+    target: ${sq(config.target)},
     timestamp: new Date().toISOString(),
   }),
 });
@@ -680,13 +670,13 @@ import assert from 'node:assert/strict';
 import { createFetchHandler } from './lib/valdevra-core.ts';
 import { healthEndpoint } from './routes/api/health.ts';
 
-test('${config.appName}: portable Edge Fetch and health endpoint work offline', async () => {
+test(${sq(`${config.appName}: portable Edge Fetch and health endpoint work offline`)}, async () => {
   const handleFetch = createFetchHandler({ endpoints: [healthEndpoint] });
   const res = await handleFetch(new Request('http://localhost/api/health'));
   assert.equal(res.status, 200);
   const body = (await res.json()) as { ok: boolean; target: string };
   assert.equal(body.ok, true);
-  assert.equal(body.target, '${config.target}');
+  assert.equal(body.target, ${sq(config.target)});
 });
 `;
 
@@ -748,7 +738,7 @@ export function buildZipArchive(files: Array<{ path: string; content: string }>)
     const lv = new DataView(localHeader.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
     lv.setUint16(8, 0, true); // store (uncompressed)
     lv.setUint16(10, 0, true);
     lv.setUint16(12, 0, true);
@@ -767,7 +757,7 @@ export function buildZipArchive(files: Array<{ path: string; content: string }>)
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0, true);
+    cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
     cv.setUint16(10, 0, true);
     cv.setUint16(12, 0, true);
     cv.setUint16(14, 0, true);

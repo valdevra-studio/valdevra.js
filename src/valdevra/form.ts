@@ -1677,9 +1677,11 @@ export function createForm<
     const unsubWatcher = watcher.subscribe(() => {
       syncElementDomState(el, key);
     });
+    watchCleanups.add(unsubWatcher);
 
     const cleanup = () => {
       unsubWatcher();
+      watchCleanups.delete(unsubWatcher);
       el.removeEventListener?.('input', onInputOrChange);
       el.removeEventListener?.('change', onInputOrChange);
       el.removeEventListener?.('blur', onBlur);
@@ -1848,6 +1850,21 @@ export function createForm<
       return out;
     };
 
+    const nextSyncOwned = new Set<string>();
+    for (const k of syncOwnedErrors) {
+      const m = k.match(re);
+      if (!m) {
+        nextSyncOwned.add(k);
+        continue;
+      }
+      const nextIdx = remapIndex(Number(m[1]));
+      if (nextIdx !== null && nextIdx >= 0) {
+        nextSyncOwned.add(`${arrayPath}[${nextIdx}]${m[2]}`);
+      }
+    }
+    syncOwnedErrors.clear();
+    for (const k of nextSyncOwned) syncOwnedErrors.add(k);
+
     fieldErrors.set(remapRecord(fieldErrors.peek()));
     touchedFields.set(remapRecord(touchedFields.peek()));
     validatingFields.set(remapRecord(validatingFields.peek()));
@@ -1942,7 +1959,8 @@ export function createForm<
       },
       insert(index: number, item: TItem) {
         const list = getArray();
-        const clamped = Math.max(0, Math.min(index, list.length));
+        const safeIdx = Number.isFinite(index) ? Math.floor(index) : list.length;
+        const clamped = Math.max(0, Math.min(safeIdx, list.length));
         const keys = [...ensureArrayKeys(arrayPath, list.length)];
         keys.splice(clamped, 0, `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`);
         list.splice(clamped, 0, cloneValue(item));
@@ -2145,15 +2163,42 @@ export function createForm<
     };
   }
 
+  function omitFormPath(root: Record<string, unknown>, path: string): void {
+    let segs: Array<string | number>;
+    try {
+      segs = parseFormPath(path);
+    } catch {
+      return;
+    }
+    if (segs.length === 0) return;
+    let cur: unknown = root;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const seg = segs[i];
+      if (cur === null || typeof cur !== 'object') return;
+      if (typeof seg === 'number') {
+        if (!Array.isArray(cur)) return;
+        cur = cur[seg];
+      } else {
+        if (UNSAFE_PATH_KEYS.has(seg) || !Object.prototype.hasOwnProperty.call(cur, seg)) return;
+        cur = (cur as Record<string, unknown>)[seg];
+      }
+    }
+    const leaf = segs[segs.length - 1];
+    if (cur === null || typeof cur !== 'object') return;
+    if (typeof leaf === 'number') {
+      if (Array.isArray(cur) && leaf >= 0 && leaf < cur.length) {
+        cur[leaf] = undefined;
+      }
+    } else if (!UNSAFE_PATH_KEYS.has(leaf) && Object.prototype.hasOwnProperty.call(cur, leaf)) {
+      delete (cur as Record<string, unknown>)[leaf];
+    }
+  }
+
   function saveDraft(): boolean {
     if (!draftConfig || !draftStorage) return false;
     const current = cloneValue(values.peek()) as Record<string, unknown>;
     for (const exPath of draftExcluded) {
-      try {
-        setFormPathValue(current, exPath, undefined);
-      } catch {
-        // Ignore invalid path
-      }
+      omitFormPath(current, exPath);
     }
     const stripUndefined = (obj: unknown): unknown => {
       if (obj === null || typeof obj !== 'object' || obj instanceof Date) return obj;
@@ -2171,15 +2216,19 @@ export function createForm<
       }
       return out;
     };
-    draftStorage.setItem(
-      draftConfig.key,
-      JSON.stringify({
-        version: 1,
-        savedAt: new Date().toISOString(),
-        values: stripUndefined(current),
-      })
-    );
-    return true;
+    try {
+      draftStorage.setItem(
+        draftConfig.key,
+        JSON.stringify({
+          version: 1,
+          savedAt: new Date().toISOString(),
+          values: stripUndefined(current),
+        })
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function restoreDraft(): boolean {
@@ -2191,11 +2240,13 @@ export function createForm<
       if (!parsed || typeof parsed.values !== 'object' || parsed.values === null || Array.isArray(parsed.values)) {
         return false;
       }
-      const sanitized = sanitizeClonedTree(cloneValue(parsed.values));
+      let sanitized = sanitizeClonedTree(cloneValue(parsed.values)) as Record<string, unknown>;
       for (const exPath of draftExcluded) {
         const origVal = cloneValue(getFormPathValue(initialBaseline, exPath));
         if (origVal !== undefined) {
-          setFormPathValue(sanitized, exPath, origVal);
+          sanitized = setFormPathValue(sanitized, exPath, origVal);
+        } else {
+          omitFormPath(sanitized, exPath);
         }
       }
       setValues(sanitized as Partial<TValues> & Record<string, unknown>, { deep: true });
@@ -2475,7 +2526,12 @@ export function createForm<
 
   function subscribe(listener: (snap: FormSnapshot<TValues, TResult>) => void): () => void {
     const watcher = computed(() => snapshot(), { name: `${id}.watcher` });
-    return watcher.subscribe((snap) => listener(snap));
+    const unsub = watcher.subscribe((snap) => listener(snap));
+    watchCleanups.add(unsub);
+    return () => {
+      unsub();
+      watchCleanups.delete(unsub);
+    };
   }
 
   function destroy(): void {

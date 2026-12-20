@@ -2104,6 +2104,7 @@ export function NativeViewWorkbench() {
     const count = signal(1);
     const items = signal<string[]>(['edge-router', 'signal-dom']);
     const shouldFail = signal(false);
+    const diagHook: { bump?: () => void } = {};
 
     const buildTree = () => {
       if (preset === 'counter') {
@@ -2345,6 +2346,7 @@ export function NativeViewWorkbench() {
       if (preset === 'diagnostics') {
         const phase = signal<'idle' | 'active'>('idle');
         const diagRev = signal(0);
+        diagHook.bump = () => diagRev.set((r) => r + 1);
         const session = diagSessionRef.current!;
         const DiagnosticsDemo = defineComponent(
           () =>
@@ -2434,6 +2436,7 @@ export function NativeViewWorkbench() {
       component: preset,
       durationMs: Math.max(0.01, performance.now() - t0),
     });
+    diagHook.bump?.();
     const treeReport = inspectRenderTree(tree);
     setDiagnosticsSummary(
       JSON.stringify({ tree: treeReport, session: session.getSummary() }, null, 2)

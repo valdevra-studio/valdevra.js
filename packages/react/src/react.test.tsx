@@ -837,4 +837,75 @@ test('@valdevra/react Phase 70: readValdevraSsrData strips prototype-polluting J
   }
 });
 
+test('@valdevra/react Phase 71: rscClient malformed-frame resilience, data: URL/tag guards, stream bounds & non-JSON action errors (ADR-075)', async () => {
+  // 1. Malformed JSON frame returns null instead of crashing decoder
+  assert.equal(parseRscFlightLine('0:{truncated'), null);
+  assert.equal(parseRscFlightLine('1:M{bad'), null);
+
+  // 2. Non-image data: URLs and disallowed intrinsic tags are stripped
+  const hardenedFlight = [
+    '0:["$","div",null,{"children":[',
+    '["$","script",null,{"children":"alert(1)"}],',
+    '["$","object",null,{"data":"data:application/xhtml+xml,<html/>"}],',
+    '["$","a","a1",{"href":"data:text/javascript,alert(1)","children":"bad"}],',
+    '["$","a","a2",{"href":"data:image/png;base64,iVBOR","children":"ok"}],',
+    '["$","div bad",null,{"children":"invalid"}]',
+    ']}]',
+  ].join('');
+  const html = renderToStaticMarkup(<ValdevraRscOutlet payload={hardenedFlight} />);
+  assert.ok(!html.includes('<script'));
+  assert.ok(!html.includes('<object'));
+  assert.ok(!html.includes('data:text/javascript'));
+  assert.ok(!html.includes('data:application/xhtml+xml'));
+  assert.ok(html.includes('data:image/png;base64,iVBOR'));
+
+  // 3. consumeRscFlightStream enforces maxBufferBytes, maxFrames, and AbortSignal
+  const encoder = new TextEncoder();
+  const oversized = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(encoder.encode(`0:${JSON.stringify('x'.repeat(200))}\n`));
+      c.close();
+    },
+  });
+  await assert.rejects(
+    consumeRscFlightStream(oversized, undefined, { maxBufferBytes: 64 }),
+    /exceeded 64 bytes/
+  );
+
+  const manyFrames = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(encoder.encode('0:"a"\n1:"b"\n2:"c"\n'));
+      c.close();
+    },
+  });
+  await assert.rejects(
+    consumeRscFlightStream(manyFrames, undefined, { maxFrames: 2 }),
+    /maxFrames \(2\)/
+  );
+
+  const ac = new AbortController();
+  ac.abort();
+  const abortedState = await consumeRscFlightStream(
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(encoder.encode('0:"late"\n'));
+        c.close();
+      },
+    }),
+    undefined,
+    { signal: ac.signal }
+  );
+  assert.equal(abortedState.root, null);
+
+  // 4. callRscAction handles non-JSON gateway error responses gracefully
+  const badRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'save',
+    fetchImpl: async () => new Response('<html>502 Bad Gateway</html>', { status: 502 }),
+  });
+  assert.equal(badRes.ok, false);
+  assert.equal(badRes.actionId, 'save');
+  assert.equal(badRes.error, 'RSC action request failed (502)');
+});
+
 

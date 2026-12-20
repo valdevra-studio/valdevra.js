@@ -243,16 +243,37 @@ export function effectScope(detached = false): EffectScope {
         scope.parent.children.delete(scope);
       }
 
+      let firstError: unknown;
+      let hasError = false;
+
       for (const child of Array.from(scope.children)) {
-        child.stop();
+        try {
+          child.stop();
+        } catch (err) {
+          if (!hasError) {
+            firstError = err;
+            hasError = true;
+          }
+        }
       }
       scope.children.clear();
 
       for (let i = scope.cleanups.length - 1; i >= 0; i--) {
-        scope.cleanups[i]();
+        try {
+          scope.cleanups[i]();
+        } catch (err) {
+          if (!hasError) {
+            firstError = err;
+            hasError = true;
+          }
+        }
       }
       scope.cleanups.length = 0;
       scope.effects.clear();
+
+      if (hasError) {
+        throw firstError;
+      }
     },
     dispose(): void {
       scope.stop();
@@ -1580,11 +1601,13 @@ export function watch<T>(
   const disposeAll = () => {
     if (stopped) return;
     stopped = true;
-    if (userCleanup) {
-      userCleanup();
-      userCleanup = undefined;
+    const cleanup = userCleanup;
+    userCleanup = undefined;
+    try {
+      cleanup?.();
+    } finally {
+      stop();
     }
-    stop();
   };
 
   registerScopeCleanup(disposeAll);
@@ -1640,12 +1663,15 @@ export function watchEffect(
   );
 
   return () => {
+    if (stopped) return;
     stopped = true;
-    if (userCleanup) {
-      userCleanup();
-      userCleanup = undefined;
+    const cleanup = userCleanup;
+    userCleanup = undefined;
+    try {
+      cleanup?.();
+    } finally {
+      stop();
     }
-    stop();
   };
 }
 

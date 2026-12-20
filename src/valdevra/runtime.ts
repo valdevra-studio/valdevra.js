@@ -624,8 +624,13 @@ export function createValdevraApp(options: {
     probeOptions: { critical?: boolean; timeoutMs?: number } = {}
   ) {
     const normalized = name.trim();
-    if (!normalized) {
-      throw new VwfLifecycleError('INVALID_HEALTH_CHECK', 'Health check name must be non-empty');
+    if (
+      !normalized ||
+      normalized === '__proto__' ||
+      normalized === 'constructor' ||
+      normalized === 'prototype'
+    ) {
+      throw new VwfLifecycleError('INVALID_HEALTH_CHECK', 'Health check name must be non-empty and safe');
     }
     healthChecks.set(normalized, {
       probe,
@@ -865,7 +870,13 @@ export function createValdevraApp(options: {
     return {
       name: 'vwfRequestScope',
       handler: async (ctx, next) => {
-        const reqId = ctx.req.headers?.['x-request-id'];
+        const rawReqId = ctx.req.headers?.['x-request-id'];
+        const reqId =
+          typeof rawReqId === 'string' &&
+          rawReqId.length <= 128 &&
+          !/[\u0000-\u001f\u007f]/.test(rawReqId)
+            ? rawReqId
+            : undefined;
         const traceId = typeof ctx.state.traceId === 'string' ? ctx.state.traceId : undefined;
         await runInRequestScope(
           { requestId: reqId, traceId },
@@ -1243,11 +1254,12 @@ export function createValdevraApp(options: {
 
         const reverseModules = wasIdle ? [] : [...orderedModules].reverse();
         for (const mod of reverseModules) {
+          const entry = modules.get(mod.id);
+          if (!entry || entry.status === 'registered' || entry.status === 'destroyed') continue;
           if (mod.onDestroy) {
             await attemptCleanup(`destruction of module "${mod.id}"`, () => mod.onDestroy!(context));
           }
-          const entry = modules.get(mod.id);
-          if (entry) entry.status = 'destroyed';
+          entry.status = 'destroyed';
         }
 
         await attemptCleanup('application container disposal', () => container.dispose({ keepAlive: true }));

@@ -1,3 +1,14 @@
+const hasOwn = (obj: object, key: PropertyKey): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
+const isObjRecord = (val: unknown): val is Record<string, unknown> =>
+  typeof val === 'object' && val !== null && !Array.isArray(val);
+const isUnsafeObjKey = (key: string): boolean =>
+  key === '__proto__' || key === 'constructor' || key === 'prototype';
+const errResult = (path: string, message: string, code: string) => ({
+  success: false as const,
+  errors: [{ path: path || 'root', message, code }],
+});
+
 export interface ValidationIssue {
   path: string;
   message: string;
@@ -676,7 +687,6 @@ export class NumberSchema extends BaseSchema<number> {
 
   positive(message?: string): NumberSchema {
     const next = this.clone();
-    next.minVal = 1;
     next.checks.push((val) =>
       val <= 0 ? { path: '', message: message ?? 'Must be positive (> 0)', code: 'not_positive' } : null
     );
@@ -812,23 +822,29 @@ export class DateSchema extends BaseSchema<Date> {
   readonly _type = 'date';
   private minDate?: Date;
   private maxDate?: Date;
+  private minMsg?: string;
+  private maxMsg?: string;
 
   private clone(): DateSchema {
     const next = new DateSchema();
     next.minDate = this.minDate;
     next.maxDate = this.maxDate;
+    next.minMsg = this.minMsg;
+    next.maxMsg = this.maxMsg;
     return next;
   }
 
-  min(date: Date, _message?: string): DateSchema {
+  min(date: Date, message?: string): DateSchema {
     const next = this.clone();
     next.minDate = date;
+    next.minMsg = message;
     return next;
   }
 
-  max(date: Date, _message?: string): DateSchema {
+  max(date: Date, message?: string): DateSchema {
     const next = this.clone();
     next.maxDate = date;
+    next.maxMsg = message;
     return next;
   }
 
@@ -854,13 +870,13 @@ export class DateSchema extends BaseSchema<Date> {
     if (this.minDate && candidate.getTime() < this.minDate.getTime()) {
       return {
         success: false,
-        errors: [{ path: path || 'root', message: `Date must be >= ${this.minDate.toISOString()}`, code: 'too_small' }],
+        errors: [{ path: path || 'root', message: this.minMsg ?? `Date must be >= ${this.minDate.toISOString()}`, code: 'too_small' }],
       };
     }
     if (this.maxDate && candidate.getTime() > this.maxDate.getTime()) {
       return {
         success: false,
-        errors: [{ path: path || 'root', message: `Date must be <= ${this.maxDate.toISOString()}`, code: 'too_big' }],
+        errors: [{ path: path || 'root', message: this.maxMsg ?? `Date must be <= ${this.maxDate.toISOString()}`, code: 'too_big' }],
       };
     }
     return { success: true, data: candidate };
@@ -1125,7 +1141,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
   pick<K extends keyof S>(keys: readonly K[]): ObjectSchema<Pick<S, K>> {
     const picked = {} as Pick<S, K>;
     for (const key of keys) {
-      if (key in this.shape) {
+      if (hasOwn(this.shape, key)) {
         picked[key] = this.shape[key];
       }
     }
@@ -1157,21 +1173,24 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
     return this.shape;
   }
 
-  _parse(input: unknown, path: string): SafeParseResult<ShapeOutput<S>> {
-    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected object', code: 'invalid_type' }],
-      };
-    }
+  private pushUnknown(errors: ValidationIssue[], fieldPath: string, key: string): void {
+    errors.push({
+      path: fieldPath,
+      message: `Unrecognized key "${key}" in strict object`,
+      code: 'unrecognized_key',
+    });
+  }
 
-    const record = input as Record<string, unknown>;
+  _parse(input: unknown, path: string): SafeParseResult<ShapeOutput<S>> {
+    if (!isObjRecord(input)) return errResult(path, 'Expected object', 'invalid_type');
+
     const errors: ValidationIssue[] = [];
     const output: Record<string, unknown> = {};
 
     for (const key of Object.keys(this.shape)) {
       const fieldPath = path ? `${path}.${key}` : key;
-      const parsed = this.shape[key].safeParse(record[key], fieldPath);
+      const rawVal = hasOwn(input, key) ? input[key] : undefined;
+      const parsed = this.shape[key].safeParse(rawVal, fieldPath);
       if (!parsed.success) {
         errors.push(...parsed.errors);
       } else if (parsed.data !== undefined) {
@@ -1179,21 +1198,17 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
       }
     }
 
-    for (const key of Object.keys(record)) {
-      if (key in this.shape || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    for (const key of Object.keys(input)) {
+      if (hasOwn(this.shape, key) || isUnsafeObjKey(key)) continue;
       const fieldPath = path ? `${path}.${key}` : key;
       if (this.isStrict) {
-        errors.push({
-          path: fieldPath,
-          message: `Unrecognized key "${key}" in strict object`,
-          code: 'unrecognized_key',
-        });
+        this.pushUnknown(errors, fieldPath, key);
       } else if (this.catchallSchema) {
-        const extra = this.catchallSchema.safeParse(record[key], fieldPath);
+        const extra = this.catchallSchema.safeParse(input[key], fieldPath);
         if (!extra.success) errors.push(...extra.errors);
         else if (extra.data !== undefined) output[key] = extra.data;
       } else if (this.allowPassthrough) {
-        output[key] = record[key];
+        output[key] = input[key];
       }
     }
 
@@ -1202,13 +1217,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<ShapeOutput<S>>> {
-    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected object', code: 'invalid_type' }],
-      };
-    }
-    const record = input as Record<string, unknown>;
+    if (!isObjRecord(input)) return errResult(path, 'Expected object', 'invalid_type');
     const errors: ValidationIssue[] = [];
     const output: Record<string, unknown> = {};
 
@@ -1216,7 +1225,8 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
     const parsedEntries = await Promise.all(
       keys.map(async (key) => {
         const fieldPath = path ? `${path}.${key}` : key;
-        const parsed = await this.shape[key].safeParseAsync(record[key], fieldPath);
+        const rawVal = hasOwn(input, key) ? input[key] : undefined;
+        const parsed = await this.shape[key].safeParseAsync(rawVal, fieldPath);
         return { key, parsed };
       })
     );
@@ -1225,21 +1235,17 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
       else if (parsed.data !== undefined) output[key] = parsed.data;
     }
 
-    for (const key of Object.keys(record)) {
-      if (key in this.shape || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    for (const key of Object.keys(input)) {
+      if (hasOwn(this.shape, key) || isUnsafeObjKey(key)) continue;
       const fieldPath = path ? `${path}.${key}` : key;
       if (this.isStrict) {
-        errors.push({
-          path: fieldPath,
-          message: `Unrecognized key "${key}" in strict object`,
-          code: 'unrecognized_key',
-        });
+        this.pushUnknown(errors, fieldPath, key);
       } else if (this.catchallSchema) {
-        const extra = await this.catchallSchema.safeParseAsync(record[key], fieldPath);
+        const extra = await this.catchallSchema.safeParseAsync(input[key], fieldPath);
         if (!extra.success) errors.push(...extra.errors);
         else if (extra.data !== undefined) output[key] = extra.data;
       } else if (this.allowPassthrough) {
-        output[key] = record[key];
+        output[key] = input[key];
       }
     }
 
@@ -1357,16 +1363,13 @@ export class DiscriminatedUnionSchema<
   private resolveVariant(input: unknown, path: string):
     | { ok: true; schema: ObjectSchema<Record<string, Schema<unknown>>> }
     | { ok: false; result: SafeParseResult<any> } {
-    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    if (!isObjRecord(input)) {
       return {
         ok: false,
-        result: {
-          success: false,
-          errors: [{ path: path || 'root', message: 'Expected object for discriminated union', code: 'invalid_type' }],
-        },
+        result: errResult(path, 'Expected object for discriminated union', 'invalid_type'),
       };
     }
-    const discVal = (input as Record<string, unknown>)[this.discriminator];
+    const discVal = hasOwn(input, this.discriminator) ? input[this.discriminator] : undefined;
     const matched = this.variantMap.get(discVal as string | number | boolean);
     if (!matched) {
       const discPath = path ? `${path}.${this.discriminator}` : this.discriminator;
@@ -1510,26 +1513,12 @@ export class IntersectionSchema<A, B> extends BaseSchema<A & B> {
 
   private mergeOutputs(a: A, b: B, path: string): SafeParseResult<A & B> {
     if (Object.is(a, b)) return { success: true, data: a as A & B };
-    if (
-      typeof a === 'object' &&
-      a !== null &&
-      !Array.isArray(a) &&
-      typeof b === 'object' &&
-      b !== null &&
-      !Array.isArray(b)
-    ) {
+    if (a instanceof Date && b instanceof Date) {
+      if (a.getTime() === b.getTime()) return { success: true, data: a as A & B };
+    } else if (isObjRecord(a) && !(a instanceof Date) && isObjRecord(b) && !(b instanceof Date)) {
       return { success: true, data: { ...a, ...b } as A & B };
     }
-    return {
-      success: false,
-      errors: [
-        {
-          path: path || 'root',
-          message: 'Intersection branches produced incompatible non-object values',
-          code: 'invalid_intersection',
-        },
-      ],
-    };
+    return errResult(path, 'Intersection branches produced incompatible non-object values', 'invalid_intersection');
   }
 
   _parse(input: unknown, path: string): SafeParseResult<A & B> {

@@ -195,7 +195,9 @@ function matchPagePattern(
   pattern: string,
   rawUrl: string
 ): { params: Record<string, string>; query: Record<string, string>; score: number } | null {
-  const [rawPath, rawQuery = ''] = rawUrl.split('?');
+  const hashIdx = rawUrl.indexOf('#');
+  const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const [rawPath, rawQuery = ''] = withoutHash.split('?');
   const normalizedPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
   const query: Record<string, string> = {};
   if (rawQuery) {
@@ -311,7 +313,9 @@ export function compileAppRoutes(
       const data = matched.loader
         ? await matched.loader({ params: resolvedParams, query: resolvedQuery })
         : null;
-      const bodyHtml = matched.renderBody(data, { path: rawPath, params: resolvedParams });
+      const hashIdx = rawPath.indexOf('#');
+      const cleanRawPath = hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath;
+      const bodyHtml = matched.renderBody(data, { path: cleanRawPath, params: resolvedParams });
       const html = renderSsrDocument({
         title: matched.title,
         description: matched.description,

@@ -20,6 +20,7 @@ export interface StaticRouteDefinition<TData = any> {
   headTags?: string;
   idPrefix?: string;
   maxDepth?: number;
+  hydrationMarkers?: boolean;
   revalidateSeconds?: number;
   staleWhileRevalidateSeconds?: number;
   tags?: string[] | ((data: NoInfer<TData>, params: Record<string, string>) => string[]);
@@ -156,7 +157,9 @@ function stripGroups(rawPattern: string): string {
 }
 
 function normalizeRoutePath(rawUrl: string): { pathname: string; query: Record<string, string> } {
-  const [rawPath, rawQuery = ''] = rawUrl.split('?');
+  const hashIdx = rawUrl.indexOf('#');
+  const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const [rawPath, rawQuery = ''] = withoutHash.split('?');
   const cleaned = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
   const pathname = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
   const query: Record<string, string> = {};
@@ -317,6 +320,7 @@ async function renderStaticArtifact(
     const viewRes = renderViewToString(renderedOutput, {
       maxDepth: route.maxDepth,
       idPrefix: route.idPrefix,
+      hydrationMarkers: route.hydrationMarkers,
     });
     bodyHtml = viewRes.html;
   }
@@ -901,9 +905,10 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     }
   }
 
-  function toFetchResponse(res: IsrResolveResult): Response {
+  function toFetchResponse(res: IsrResolveResult, options: { method?: string } = {}): Response {
     const headers = { ...res.headers };
-    if (res.status === 304 || res.status === 204) {
+    const isHead = options.method?.toUpperCase() === 'HEAD';
+    if (res.status === 304 || res.status === 204 || isHead) {
       delete headers['content-length'];
       delete headers['transfer-encoding'];
       return new Response(null, { status: res.status, headers });

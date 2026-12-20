@@ -7,9 +7,12 @@ export interface PreloadAsset {
 }
 
 function isSafeAssetHref(href: string): boolean {
-  if (/[\r\n\0<>]/.test(href)) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f<>]/.test(href)) return false;
   const trimmed = href.trim();
-  if (!trimmed) return false;
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  const pathPart = trimmed.split('?')[0].split('#')[0];
+  if (/[;,\\]/.test(pathPart)) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
   try {
     const parsed = new URL(trimmed);
@@ -26,7 +29,9 @@ export function buildPreloadLinks(
   linkHeader: string;
   headTagsHtml: string;
 } {
-  const safeAssets = assets.filter((a) => isSafeAssetHref(a.href));
+  const safeAssets = assets
+    .filter((a) => typeof a?.href === 'string' && isSafeAssetHref(a.href))
+    .map((a) => ({ ...a, href: a.href.trim() }));
   const nonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const linkHeader = safeAssets
     .map((a) => {
@@ -395,8 +400,16 @@ export function formatSseFrame(payload: SseEventPayload): string {
   if (typeof payload.data === 'string') {
     serialized = payload.data;
   } else {
-    const json = JSON.stringify(payload.data);
-    serialized = json ?? 'null';
+    try {
+      const json = JSON.stringify(payload.data);
+      serialized = (json ?? 'null')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+    } catch (err) {
+      throw new TypeError(
+        `Failed to serialize SSE event data: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
   const dataLines = serialized.split(/\r?\n/);
   for (const line of dataLines) {
@@ -429,7 +442,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
       heartbeatTimer = null;
     }
     if (options.signal) {
-      options.signal.removeEventListener('abort', close);
+      options.signal.removeEventListener('abort', abortClose);
     }
   };
 
@@ -480,11 +493,16 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     }
   };
 
+  const abortClose = () => {
+    queue.length = 0;
+    close();
+  };
+
   if (options.signal) {
     if (options.signal.aborted) {
       closed = true;
     } else {
-      options.signal.addEventListener('abort', close, { once: true });
+      options.signal.addEventListener('abort', abortClose, { once: true });
     }
   }
 

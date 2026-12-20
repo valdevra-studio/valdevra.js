@@ -34,7 +34,7 @@ function clampMaxDepth(value: number | undefined, fallback = 64): number {
   return Math.max(1, Math.min(512, num));
 }
 
-function safeSerializeJsonState(value: unknown): string {
+function safeSerializeJsonState(value: unknown, label = 'page state'): string {
   try {
     const json = JSON.stringify(value ?? null);
     return (json ?? 'null')
@@ -43,7 +43,7 @@ function safeSerializeJsonState(value: unknown): string {
       .replace(/\u2029/g, '\\u2029');
   } catch (err) {
     throw new ValdevraViewError(
-      `Failed to serialize page state: ${err instanceof Error ? err.message : String(err)}`,
+      `Failed to serialize ${label}: ${err instanceof Error ? err.message : String(err)}`,
       'STATE_SERIALIZATION_ERROR'
     );
   }
@@ -864,7 +864,7 @@ function wrapIslandHtml(
   const id = `vwf_island_${seq}`;
   const name = compFn.displayName || compFn.name || 'Island';
   const serializableProps = buildSerializableIslandProps(compFn, props);
-  const encodedProps = escapeHtmlAttr(JSON.stringify(serializableProps));
+  const encodedProps = escapeHtmlAttr(safeSerializeJsonState(serializableProps, `island "${name}" props`));
   return {
     html: `<div data-vwf-island="${escapeHtmlAttr(name)}" data-vwf-island-id="${id}" data-vwf-props="${encodedProps}">${innerHtml}</div>`,
     meta: { id, name, props: serializableProps },
@@ -2434,6 +2434,38 @@ function createCoreDomEngine(
       return cursor < ssrNodes.length ? ssrNodes[cursor] : trailingRef;
     }
 
+    function consumeCommentRegion(
+      openTag: string,
+      closeTag: string,
+      fallbackTag: string,
+      vPath: string
+    ): { slice: Array<DomElementLike | DomTextLike>; anchor: DomTextLike; closed: boolean } | null {
+      const cur = ssrNodes[cursor];
+      if (!cur || cur.nodeType !== 8 || (cur as DomTextLike).data !== openTag) return null;
+      const endIdx = findCommentMarkerEnd(ssrNodes, cursor, openTag, closeTag);
+      if (endIdx > cursor) {
+        const slice = ssrNodes.slice(cursor + 1, endIdx);
+        const anchor = ssrNodes[endIdx] as DomTextLike;
+        stats.nodesAdopted += 1;
+        removeDomNodes([cur], parent);
+        cursor = endIdx + 1;
+        return { slice, anchor, closed: true };
+      }
+      reportMismatch({ path: vPath, reason: 'marker-missing', expected: `<!--${closeTag}-->`, actual: 'missing' });
+      const anchor = makeMarker(fallbackTag);
+      insertNode(parent, anchor, nextBeforeRef());
+      return { slice: [], anchor, closed: false };
+    }
+
+    function adoptText(txt: DomTextLike, expected: string, vPath: string): DomTextLike {
+      if (txt.data !== expected) {
+        reportMismatch({ path: vPath, reason: 'text-mismatch', expected, actual: txt.data });
+        host.setText(txt, expected);
+      }
+      stats.nodesAdopted += 1;
+      return txt;
+    }
+
     function walk(vNode: ViewChild, vPath: string): void {
       if (vNode === null || vNode === undefined || typeof vNode === 'boolean') {
         return;
@@ -2443,17 +2475,7 @@ function createCoreDomEngine(
         const expectedText = String(vNode);
         const cur = ssrNodes[cursor];
         if (cur && cur.nodeType === 3) {
-          const txt = cur as DomTextLike;
-          if (txt.data !== expectedText) {
-            reportMismatch({
-              path: vPath,
-              reason: 'text-mismatch',
-              expected: expectedText,
-              actual: txt.data,
-            });
-            host.setText(txt, expectedText);
-          }
-          stats.nodesAdopted += 1;
+          const txt = adoptText(cur as DomTextLike, expectedText, vPath);
           cursor += 1;
           resultNodes.push(txt);
           return;
@@ -2473,25 +2495,9 @@ function createCoreDomEngine(
 
       // Reactive accessor in hydration
       if (typeof vNode === 'function') {
-        const cur = ssrNodes[cursor];
-        let markedSlice: Array<DomElementLike | DomTextLike> | null = null;
-        let anchor: DomTextLike;
-
-        if (cur && cur.nodeType === 8 && (cur as DomTextLike).data === 'vwf-d') {
-          const endIdx = findCommentMarkerEnd(ssrNodes, cursor, 'vwf-d', '/vwf-d');
-          if (endIdx > cursor) {
-            markedSlice = ssrNodes.slice(cursor + 1, endIdx);
-            anchor = ssrNodes[endIdx] as DomTextLike;
-            stats.nodesAdopted += 1;
-            removeDomNodes([cur], parent);
-            cursor = endIdx + 1;
-          } else {
-            anchor = makeMarker('vwf-dyn');
-            insertNode(parent, anchor, nextBeforeRef());
-          }
-        } else {
-          anchor = makeMarker('vwf-dyn');
-        }
+        const region = consumeCommentRegion('vwf-d', '/vwf-d', 'vwf-dyn', vPath);
+        const markedSlice = region?.closed ? region.slice : null;
+        const anchor = region ? region.anchor : makeMarker('vwf-dyn');
 
         let currentNodes: Array<DomElementLike | DomTextLike> = [];
         let innerDisposers: Array<() => void> = [];
@@ -2519,18 +2525,7 @@ function createCoreDomEngine(
                   markedSlice[0].nodeType === 3 &&
                   (typeof nextVal === 'string' || typeof nextVal === 'number')
                 ) {
-                  const txt = markedSlice[0] as DomTextLike;
-                  const str = String(nextVal);
-                  if (txt.data !== str) {
-                    reportMismatch({
-                      path: vPath,
-                      reason: 'text-mismatch',
-                      expected: str,
-                      actual: txt.data,
-                    });
-                    host.setText(txt, str);
-                  }
-                  stats.nodesAdopted += 1;
+                  const txt = adoptText(markedSlice[0] as DomTextLike, String(nextVal), vPath);
                   textNodeSlot = txt;
                   currentNodes = [txt];
                 } else {
@@ -2552,17 +2547,7 @@ function createCoreDomEngine(
               if (typeof nextVal === 'string' || typeof nextVal === 'number') {
                 const str = String(nextVal);
                 if (maybeText && maybeText.nodeType === 3) {
-                  const txt = maybeText as DomTextLike;
-                  if (txt.data !== str) {
-                    reportMismatch({
-                      path: vPath,
-                      reason: 'text-mismatch',
-                      expected: str,
-                      actual: txt.data,
-                    });
-                    host.setText(txt, str);
-                  }
-                  stats.nodesAdopted += 1;
+                  const txt = adoptText(maybeText as DomTextLike, str, vPath);
                   cursor += 1;
                   insertNode(parent, anchor, nextBeforeRef());
                   textNodeSlot = txt;
@@ -2714,26 +2699,18 @@ function createCoreDomEngine(
 
       if (vNode.type === VWF_FOR || vNode.type === For) {
         const forProps = vNode.props as unknown as ForProps<any>;
-        const cur = ssrNodes[cursor];
-        let forSlice: Array<DomElementLike | DomTextLike> = [];
+        const region = consumeCommentRegion('vwf-for', '/vwf-for', 'vwf-for-end', vPath);
+        let forSlice: Array<DomElementLike | DomTextLike>;
         let forAnchor: DomTextLike;
 
-        if (cur && cur.nodeType === 8 && (cur as DomTextLike).data === 'vwf-for') {
-          const endIdx = findCommentMarkerEnd(ssrNodes, cursor, 'vwf-for', '/vwf-for');
-          if (endIdx > cursor) {
-            forSlice = ssrNodes.slice(cursor + 1, endIdx);
-            forAnchor = ssrNodes[endIdx] as DomTextLike;
-            stats.nodesAdopted += 1;
-            removeDomNodes([cur], parent);
-            cursor = endIdx + 1;
-          } else {
-            forAnchor = makeMarker('vwf-for-end');
-            insertNode(parent, forAnchor, nextBeforeRef());
-          }
+        if (region) {
+          forSlice = region.slice;
+          forAnchor = region.anchor;
         } else {
           // Markerless SSR <For>: consume matching count of upcoming sibling nodes
           const rawList = typeof forProps.each === 'function' ? forProps.each() : forProps.each;
           const count = rawList?.length ?? 0;
+          forSlice = [];
           if (count > 0) {
             forSlice = ssrNodes.slice(cursor, cursor + count);
             cursor += forSlice.length;
@@ -2785,22 +2762,12 @@ function createCoreDomEngine(
 
       if (vNode.type === ErrorBoundary) {
         const ebProps = vNode.props as unknown as ErrorBoundaryProps;
-        const cur = ssrNodes[cursor];
+        const region = consumeCommentRegion('vwf-eb', '/vwf-eb', 'vwf-eb', vPath);
         let ebSlice: Array<DomElementLike | DomTextLike>;
         let ebAnchor: DomTextLike;
-        if (cur && cur.nodeType === 8 && (cur as DomTextLike).data === 'vwf-eb') {
-          const endIdx = findCommentMarkerEnd(ssrNodes, cursor, 'vwf-eb', '/vwf-eb');
-          if (endIdx > cursor) {
-            ebSlice = ssrNodes.slice(cursor + 1, endIdx);
-            ebAnchor = ssrNodes[endIdx] as DomTextLike;
-            stats.nodesAdopted += 1;
-            removeDomNodes([cur], parent);
-            cursor = endIdx + 1;
-          } else {
-            ebSlice = [];
-            ebAnchor = makeMarker('vwf-eb');
-            insertNode(parent, ebAnchor, nextBeforeRef());
-          }
+        if (region) {
+          ebSlice = region.slice;
+          ebAnchor = region.anchor;
         } else {
           // Consume remaining SSR slice under parent up to end if markerless
           ebSlice = ssrNodes.slice(cursor);
@@ -3451,15 +3418,21 @@ export function inspectRenderTree(
     try {
       if (isArr) {
         for (const item of node) visit(item, depth + 1);
-      } else if (node.type === VWF_FRAGMENT) {
+      } else if (node.type === VWF_FRAGMENT || node.type === Fragment) {
         visit(node.props.children, depth + 1);
-      } else if (node.type === VWF_FOR) {
+      } else if (node.type === VWF_FOR || node.type === For) {
         s.forRegionCount += 1;
         const fp = node.props as ForProps<any>;
         if (!fp.keyFn) warnings.push('Unkeyed <For> region detected; provide keyFn for optimal LIS reconciliation.');
         if (fp.fallback !== undefined) visit(fp.fallback, depth + 1);
-      } else if (node.type === VWF_PORTAL) {
+      } else if (node.type === VWF_PORTAL || node.type === Portal) {
         s.portalCount += 1;
+        visit(node.props.children, depth + 1);
+      } else if (node.type === ErrorBoundary || node.type === Suspense) {
+        s.componentCount += 1;
+        componentSet.add(node.type === ErrorBoundary ? 'ErrorBoundary' : 'Suspense');
+        const fb = (node.props as { fallback?: ViewChild }).fallback;
+        if (fb !== undefined && typeof fb !== 'function') visit(fb, depth + 1);
         visit(node.props.children, depth + 1);
       } else if (typeof node.type === 'function') {
         s.componentCount += 1;

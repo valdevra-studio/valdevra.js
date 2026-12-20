@@ -6227,4 +6227,156 @@ test('Phase 76: streaming SSR and PageDefinition document option parity (ADR-072
   assert.ok(res.html.includes('rel="canonical"'));
 });
 
+test('Phase 77: Link header hardening, #hash stripping, hydrationMarkers & HEAD parity (ADR-074)', async () => {
+  const { buildPreloadLinks } = await import('../../../src/valdevra/streaming.ts');
+
+  // 1. buildPreloadLinks blocks path delimiters, whitespace, and control chars while keeping query semicolons
+  const links = buildPreloadLinks([
+    { href: '/a.js;rel=evil', as: 'script' },
+    { href: '/b.js,rel=evil', as: 'script' },
+    { href: '/c\\d.js', as: 'script' },
+    { href: '/e f.js', as: 'script' },
+    { href: '/g\u0007.js', as: 'script' },
+    { href: '  /safe.js  ', as: 'script' },
+    { href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;700', as: 'style' },
+  ]);
+  assert.equal(
+    links.linkHeader,
+    '</safe.js>; rel=modulepreload; as=script, <https://fonts.googleapis.com/css2?family=Inter:wght@400;700>; rel=preload; as=style'
+  );
+
+  // 2. compileAppRoutes.renderPage strips #hash fragments cleanly
+  const app = compileAppRoutes(
+    [
+      definePage({
+        path: '/docs',
+        title: 'Docs',
+        loader: ({ query }) => ({ tab: query.tab ?? 'none' }),
+        renderBody: (data: { tab: string }, ctx) => `<main data-path="${ctx.path}">tab=${data.tab}</main>`,
+      }),
+    ],
+    []
+  );
+  const hashPage = await app.renderPage('/docs?tab=api#section-2');
+  assert.equal(hashPage.status, 200);
+  assert.ok(hashPage.html.includes('data-path="/docs?tab=api"'));
+  assert.ok(hashPage.html.includes('tab=api</main>'));
+  assert.ok(!hashPage.html.includes('#section-2'));
+
+  // 3. staticRender forwards hydrationMarkers, strips #hash, and omits body on HEAD in toFetchResponse
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/marked',
+        mode: 'ssg',
+        title: 'Marked',
+        hydrationMarkers: true,
+        render: () => h('div', null, () => 'dynamic-value'),
+      }),
+    ],
+  });
+  const markedRes = await isr.resolve('/marked#top');
+  assert.equal(markedRes.status, 200);
+  assert.equal(markedRes.path, '/marked');
+  assert.ok(markedRes.html.includes('<!--vwf-d-->dynamic-value<!--/vwf-d-->'));
+
+  const headResp = isr.toFetchResponse(markedRes, { method: 'HEAD' });
+  assert.equal(headResp.status, 200);
+  assert.equal(await headResp.text(), '');
+  assert.equal(headResp.headers.get('content-type'), 'text/html; charset=utf-8');
+});
+
+test('Phase 78: SSE formatSseFrame Unicode/error hardening & aborted queue clearing (ADR-075)', async () => {
+  const { formatSseFrame } = await import('../../../src/valdevra/streaming.ts');
+
+  // 1. Escapes U+2028 and U+2029 in JSON SSE payloads and wraps cyclic failures cleanly
+  const frame = formatSseFrame({ event: 'msg', data: { text: 'a\u2028b\u2029c' } });
+  assert.ok(!frame.includes('\u2028'));
+  assert.ok(!frame.includes('\u2029'));
+  assert.ok(frame.includes('\\u2028'));
+  assert.ok(frame.includes('\\u2029'));
+
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  assert.throws(() => formatSseFrame({ data: cyclic }), /Failed to serialize SSE event data/);
+
+  // 2. AbortSignal clears queued SSE chunks instead of flushing stale frames on shutdown
+  const ac = new AbortController();
+  const sse = createSseStream({ signal: ac.signal });
+  sse.send({ data: 'queued-before-abort' });
+  ac.abort();
+  const reader = sse.stream.getReader();
+  const decoder = new TextDecoder();
+  let collected = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    collected += decoder.decode(value, { stream: true });
+  }
+  assert.equal(collected.includes('queued-before-abort'), false);
+});
+
+test('Phase 79: middleware cors Vary append, bearerAuth case-insensitive/empty token, timeout clamp & compress BigInt safety (ADR-081)', async () => {
+  const { bearerAuth, timeout } = await import('./index.ts');
+
+  // 1. cors() appends Origin to existing Vary header instead of overwriting
+  const corsPipe = createPipeline()
+    .use(async (ctx, next) => {
+      ctx.res.headers['vary'] = 'Accept-Encoding';
+      await next();
+    })
+    .use(cors({ origin: ['https://app.example.com'] }));
+  const corsOut = await corsPipe.handle({
+    method: 'GET',
+    path: '/api',
+    headers: { origin: 'https://app.example.com' },
+  });
+  assert.equal(corsOut.response.headers['vary'], 'Accept-Encoding, Origin');
+
+  // 2. bearerAuth() matches Bearer case-insensitively and rejects empty tokens without calling verify()
+  let verifyCalls = 0;
+  const authPipe = createPipeline().use(
+    bearerAuth({
+      verify: (tok) => {
+        verifyCalls += 1;
+        return tok === 'ok-tok' ? { sub: 'u1' } : null;
+      },
+    })
+  );
+  const emptyRes = await authPipe.handle({
+    method: 'GET',
+    path: '/me',
+    headers: { authorization: 'Bearer    ' },
+  });
+  assert.equal(emptyRes.response.status, 401);
+  assert.equal(verifyCalls, 0);
+  const lowerRes = await authPipe.handle({
+    method: 'GET',
+    path: '/me',
+    headers: { authorization: 'bearer ok-tok' },
+  });
+  assert.equal(lowerRes.response.status, 200);
+  assert.equal(verifyCalls, 1);
+
+  // 3. timeout() clamps huge finite ms values without triggering immediate 1ms timer overflow
+  const toPipe = createPipeline().use(timeout({ ms: Number.MAX_SAFE_INTEGER }));
+  const toOut = await toPipe.handle({ method: 'GET', path: '/ok' }, async (ctx) => {
+    await new Promise((r) => setTimeout(r, 15));
+    ctx.res.body = { ok: true };
+  });
+  assert.equal(toOut.response.status, 200);
+
+  // 4. compress() skips unserializable JSON bodies (BigInt) cleanly instead of throwing 500
+  const compPipe = createPipeline().use(compress({ thresholdBytes: 1 }));
+  const compOut = await compPipe.handle(
+    { method: 'GET', path: '/big', headers: { 'accept-encoding': 'gzip' } },
+    async (ctx) => {
+      ctx.res.body = { n: 10n };
+    }
+  );
+  assert.equal(compOut.response.status, 200);
+  assert.equal(compOut.response.headers['content-encoding'], undefined);
+});
+
+
 

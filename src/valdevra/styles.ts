@@ -1146,6 +1146,36 @@ function normalizeCssVarName(prefix: string, key: string): string {
   return cleanPrefix ? `--${cleanPrefix}-${cleanKey}` : `--${cleanKey}`;
 }
 
+function sanitizeCssDeclValue(raw: unknown, label: string): string {
+  const str = String(raw);
+  if (/[\r\n;{}]|<\/style/i.test(str)) {
+    throw new Error(`Unsafe CSS value for ${label}: contains forbidden delimiter.`);
+  }
+  return str;
+}
+
+function escapeCssStringLiteral(raw: string): string {
+  return raw
+    .replace(/[\r\n]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/<\/style/gi, '<\\/style');
+}
+
+function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed) || trimmed.startsWith('//')) return false;
+  if (/^data:/i.test(trimmed)) return allowedDataRe.test(trimmed);
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (!schemeMatch) return true;
+  const scheme = schemeMatch[1].toLowerCase();
+  return scheme === 'http' || scheme === 'https';
+}
+
+function stripCssDescriptorDelimiters(raw: string | number): string {
+  return String(raw).replace(/[\r\n;{}]/g, '').replace(/<\/style/gi, '<\\/style');
+}
+
 export function defineDesignTokens<T extends DesignTokenScale>(
   options: DefineDesignTokensOptions<T>
 ): DesignTokensResult<T> {
@@ -1156,7 +1186,7 @@ export function defineDesignTokens<T extends DesignTokenScale>(
   for (const [rawKey, rawVal] of Object.entries(options.tokens)) {
     const varName = normalizeCssVarName(prefix, rawKey);
     cssVars[rawKey as keyof T & string] = varName;
-    rootDecls.push(`  ${varName}: ${String(rawVal)};`);
+    rootDecls.push(`  ${varName}: ${sanitizeCssDeclValue(rawVal, varName)};`);
   }
 
   const blocks: string[] = [`:root {\n${rootDecls.join('\n')}\n}`];
@@ -1170,10 +1200,11 @@ export function defineDesignTokens<T extends DesignTokenScale>(
       for (const [k, v] of Object.entries(overrides)) {
         if (v === undefined) continue;
         const varName = cssVars[k as keyof T & string] ?? normalizeCssVarName(prefix, k);
-        decls.push(`  ${varName}: ${String(v)};`);
+        decls.push(`  ${varName}: ${sanitizeCssDeclValue(v, `${themeName}.${varName}`)};`);
       }
       if (decls.length > 0) {
-        const selector = `[data-theme="${escapeAttrValue(themeName)}"], .theme-${themeName.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        const safeTheme = escapeCssStringLiteral(themeName);
+        const selector = `[data-theme="${safeTheme}"], .theme-${themeName.replace(/[^a-zA-Z0-9_-]/g, '')}`;
         blocks.push(`${selector} {\n${decls.join('\n')}\n}`);
         if (options.prefersDarkTheme && themeName === options.prefersDarkTheme) {
           blocks.push(
@@ -1193,7 +1224,9 @@ export function defineDesignTokens<T extends DesignTokenScale>(
     cssVars,
     varRef: (name, fallback) => {
       const varName = cssVars[name] ?? normalizeCssVarName(prefix, String(name));
-      return fallback !== undefined ? `var(${varName}, ${fallback})` : `var(${varName})`;
+      return fallback !== undefined
+        ? `var(${varName}, ${sanitizeCssDeclValue(fallback, `${varName} fallback`)})`
+        : `var(${varName})`;
     },
     themes,
   };
@@ -1330,21 +1363,24 @@ export function renderFontFaceCss(fonts: readonly FontFaceDefinition[]): string 
   const blocks: string[] = [];
   for (const font of fonts) {
     if (!font.family || font.sources.length === 0) continue;
-    const srcList = font.sources
-      .map((s) => {
-        const safeUrl = s.url.replace(/["'()\\\r\n]/g, '');
-        return s.format ? `url("${safeUrl}") format("${s.format}")` : `url("${safeUrl}")`;
-      })
-      .join(', ');
+    const safeSources: string[] = [];
+    for (const s of font.sources) {
+      if (!isSafeAssetScheme(s.url, /^data:(?:font\/|application\/(?:x-)?font-)/i)) continue;
+      const safeUrl = s.url.replace(/["'()\\\r\n]/g, '').replace(/<\/style/gi, '<\\/style');
+      if (!safeUrl) continue;
+      const safeFmt = s.format ? escapeCssStringLiteral(stripCssDescriptorDelimiters(s.format)) : '';
+      safeSources.push(safeFmt ? `url("${safeUrl}") format("${safeFmt}")` : `url("${safeUrl}")`);
+    }
+    if (safeSources.length === 0) continue;
     const lines = [
-      `  font-family: "${font.family.replace(/"/g, '\\"')}";`,
-      `  src: ${srcList};`,
-      `  font-weight: ${font.weight ?? 400};`,
-      `  font-style: ${font.style ?? 'normal'};`,
-      `  font-display: ${font.display ?? 'swap'};`,
+      `  font-family: "${escapeCssStringLiteral(font.family)}";`,
+      `  src: ${safeSources.join(', ')};`,
+      `  font-weight: ${stripCssDescriptorDelimiters(font.weight ?? 400)};`,
+      `  font-style: ${stripCssDescriptorDelimiters(font.style ?? 'normal')};`,
+      `  font-display: ${stripCssDescriptorDelimiters(font.display ?? 'swap')};`,
     ];
     if (font.unicodeRange) {
-      lines.push(`  unicode-range: ${font.unicodeRange};`);
+      lines.push(`  unicode-range: ${stripCssDescriptorDelimiters(font.unicodeRange)};`);
     }
     blocks.push(`@font-face {\n${lines.join('\n')}\n}`);
   }
@@ -1352,6 +1388,9 @@ export function renderFontFaceCss(fonts: readonly FontFaceDefinition[]): string 
 }
 
 export function renderResponsivePicture(options: ResponsivePictureOptions): string {
+  if (!isSafeAssetScheme(options.src, /^data:image\/(?!svg\+xml)/i)) {
+    throw new Error(`Unsafe image URL "${options.src}": disallowed scheme.`);
+  }
   const fallbackSizes = options.sizes ?? '100vw';
   const sourceTags = (options.sources ?? []).map((srcDef) => {
     const built = buildResponsiveSrcSet(options.src, srcDef.widths, {
@@ -1416,7 +1455,23 @@ export function buildAssetManifest(
 
   for (const input of inputs) {
     const cleanLogical = input.path.replace(/^\/+/, '');
-    if (!cleanLogical || cleanLogical.includes('..')) {
+    let decoded = cleanLogical;
+    let invalidDecode = false;
+    try {
+      decoded = decodeURIComponent(cleanLogical);
+    } catch {
+      invalidDecode = true;
+    }
+    if (
+      !cleanLogical ||
+      invalidDecode ||
+      /[\u0000-\u001f\u007f]/.test(cleanLogical) ||
+      /[\u0000-\u001f\u007f]/.test(decoded) ||
+      cleanLogical.includes('\\') ||
+      decoded.includes('\\') ||
+      cleanLogical.split('/').includes('..') ||
+      decoded.split('/').includes('..')
+    ) {
       throw new Error(`Invalid asset path "${input.path}": path traversal is disallowed.`);
     }
     const bytes = byteLengthOf(input.content);

@@ -72,14 +72,19 @@ function sanitizeFlightJson<T = unknown>(value: T, depth = 0): T {
   return clean as T;
 }
 
+const DISALLOWED_INTRINSIC_TAGS = new Set(['script', 'object', 'embed', 'base', 'link', 'meta']);
+const VALID_INTRINSIC_TAG_RE = /^[a-zA-Z][a-zA-Z0-9-]*$/;
+
 function isSafeFlightUrl(rawUrl: string): boolean {
+  // eslint-disable-next-line no-control-regex
   const normalized = rawUrl.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
   if (!normalized) return true;
+  if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
+    return false;
+  }
   if (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:text/html') ||
-    normalized.startsWith('data:image/svg+xml')
+    normalized.startsWith('data:') &&
+    (!normalized.startsWith('data:image/') || normalized.startsWith('data:image/svg+xml'))
   ) {
     return false;
   }
@@ -105,23 +110,27 @@ export function parseRscFlightLine(line: string): RscFlightFrame | null {
   if (!body) return null;
 
   const first = body[0];
-  if (first === 'M' || first === 'S' || first === 'E') {
-    const parsed = sanitizeFlightJson(JSON.parse(body.slice(1)));
-    if (first === 'M') {
-      return { chunkId, tag: 'M', payload: parsed as FlightModuleChunkPayload, raw: trimmed };
+  try {
+    if (first === 'M' || first === 'S' || first === 'E') {
+      const parsed = sanitizeFlightJson(JSON.parse(body.slice(1)));
+      if (first === 'M') {
+        return { chunkId, tag: 'M', payload: parsed as FlightModuleChunkPayload, raw: trimmed };
+      }
+      if (first === 'S') {
+        return { chunkId, tag: 'S', payload: String(parsed), raw: trimmed };
+      }
+      return { chunkId, tag: 'E', payload: parsed as FlightErrorChunkPayload, raw: trimmed };
     }
-    if (first === 'S') {
-      return { chunkId, tag: 'S', payload: String(parsed), raw: trimmed };
-    }
-    return { chunkId, tag: 'E', payload: parsed as FlightErrorChunkPayload, raw: trimmed };
-  }
 
-  return {
-    chunkId,
-    tag: 'J',
-    payload: sanitizeFlightJson(JSON.parse(body)),
-    raw: trimmed,
-  };
+    return {
+      chunkId,
+      tag: 'J',
+      payload: sanitizeFlightJson(JSON.parse(body)),
+      raw: trimmed,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function createEmptyDecodedRscPayload(): DecodedRscPayload {
@@ -172,40 +181,84 @@ export function decodeRscFlightText(payload: string): DecodedRscPayload {
   return state;
 }
 
+export interface ConsumeRscFlightStreamOptions {
+  signal?: AbortSignal;
+  maxBufferBytes?: number;
+  maxFrames?: number;
+}
+
 export async function consumeRscFlightStream(
   stream: ReadableStream<Uint8Array>,
-  onFrame?: (frame: RscFlightFrame, snapshot: DecodedRscPayload) => void
+  onFrame?: (frame: RscFlightFrame, snapshot: DecodedRscPayload) => void,
+  options: ConsumeRscFlightStreamOptions = {}
 ): Promise<DecodedRscPayload> {
+  const maxBufferBytes =
+    typeof options.maxBufferBytes === 'number' && Number.isFinite(options.maxBufferBytes) && options.maxBufferBytes > 0
+      ? Math.floor(options.maxBufferBytes)
+      : 4 * 1024 * 1024;
+  const maxFrames =
+    typeof options.maxFrames === 'number' && Number.isFinite(options.maxFrames) && options.maxFrames > 0
+      ? Math.floor(options.maxFrames)
+      : 50_000;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let state = createEmptyDecodedRscPayload();
+  let frameCount = 0;
+  let aborted = Boolean(options.signal?.aborted);
+  const onAbort = () => {
+    aborted = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  options.signal?.addEventListener('abort', onAbort, { once: true });
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let nl = buffer.indexOf('\n');
-    while (nl >= 0) {
-      const line = buffer.slice(0, nl);
-      buffer = buffer.slice(nl + 1);
-      const frame = parseRscFlightLine(line);
-      if (frame) {
-        state = applyFlightFrame(state, frame);
-        onFrame?.(frame, state);
+  try {
+    if (aborted) {
+      await reader.cancel().catch(() => undefined);
+      return state;
+    }
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done || aborted) break;
+      buffer += decoder.decode(value, { stream: true });
+      if (buffer.length > maxBufferBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new RangeError(`RSC Flight stream line buffer exceeded ${maxBufferBytes} bytes`);
       }
-      nl = buffer.indexOf('\n');
+      let nl = buffer.indexOf('\n');
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        const frame = parseRscFlightLine(line);
+        if (frame) {
+          if (++frameCount > maxFrames) {
+            await reader.cancel().catch(() => undefined);
+            throw new RangeError(`RSC Flight stream exceeded maxFrames (${maxFrames})`);
+          }
+          state = applyFlightFrame(state, frame);
+          onFrame?.(frame, state);
+        }
+        nl = buffer.indexOf('\n');
+      }
     }
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) {
-    const frame = parseRscFlightLine(buffer);
-    if (frame) {
-      state = applyFlightFrame(state, frame);
-      onFrame?.(frame, state);
+    if (!aborted) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const frame = parseRscFlightLine(buffer);
+        if (frame) {
+          if (++frameCount > maxFrames) {
+            throw new RangeError(`RSC Flight stream exceeded maxFrames (${maxFrames})`);
+          }
+          state = applyFlightFrame(state, frame);
+          onFrame?.(frame, state);
+        }
+      }
     }
+    return state;
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
   }
-  return state;
 }
 
 export async function callRscAction<TArgs = unknown, TResult = unknown>(options: {
@@ -228,11 +281,31 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
       args: options.args !== undefined ? options.args : {},
     }),
   });
-  return (await res.json()) as {
-    ok: boolean;
-    actionId: string;
-    result?: TResult;
-    error?: string;
+  const rawText = await res.text();
+  try {
+    const parsed = JSON.parse(rawText) as {
+      ok?: unknown;
+      actionId?: unknown;
+      result?: TResult;
+      error?: unknown;
+    };
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return {
+        ok: Boolean(parsed.ok ?? res.ok),
+        actionId: typeof parsed.actionId === 'string' ? parsed.actionId : options.actionId,
+        result: parsed.result,
+        error: typeof parsed.error === 'string' ? parsed.error : undefined,
+      };
+    }
+  } catch {
+    // Non-JSON error response (e.g., 502 HTML gateway page)
+  }
+  return {
+    ok: false,
+    actionId: options.actionId,
+    error: res.ok
+      ? 'Invalid JSON response from RSC action endpoint'
+      : `RSC action request failed (${res.status})`,
   };
 }
 
@@ -418,6 +491,10 @@ function reconstructFlightNode(
           },
           `Unregistered Client Reference: ${modInfo?.id ?? rawType}`
         );
+      }
+
+      if (!VALID_INTRINSIC_TAG_RE.test(rawType) || DISALLOWED_INTRINSIC_TAGS.has(rawType.toLowerCase())) {
+        return null;
       }
 
       return resolvedChildren !== undefined

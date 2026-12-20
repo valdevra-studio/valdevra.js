@@ -8398,4 +8398,1057 @@ test('@valdevra/core Phase 78: Compiler tree-shake internal-reference guard, liv
   assert.equal(dollarHtml.includes('</body></body>'), false);
 });
 
+test('@valdevra/core Phase 79: island prop serialization errors, marker-missing diagnostics, tree inspector/a11y parity & hint hardening (ADR-074)', async () => {
+  const {
+    ValdevraViewError,
+    Portal,
+    Suspense,
+    renderViewToString,
+  } = await import('./view.ts');
+  const {
+    auditRenderTreeA11y,
+    dedupeRenderResources,
+  } = await import('../../../src/valdevra/viewInterop.ts');
+
+  // 1. wrapIslandHtml throws ValdevraViewError(STATE_SERIALIZATION_ERROR) on cyclic / BigInt props
+  const CyclicIsland = defineComponent(() => h('span', null, 'island'), {
+    name: 'CyclicIsland',
+    island: true,
+  });
+  const cyclic: Record<string, unknown> = { ok: true };
+  cyclic.self = cyclic;
+  assert.throws(
+    () => renderViewToString(h(CyclicIsland, { data: cyclic } as any)),
+    (err: unknown) => err instanceof ValdevraViewError && err.code === 'STATE_SERIALIZATION_ERROR' && /CyclicIsland/.test(err.message)
+  );
+  assert.throws(
+    () => renderViewToString(h(CyclicIsland, { count: 10n } as any)),
+    (err: unknown) => err instanceof ValdevraViewError && err.code === 'STATE_SERIALIZATION_ERROR'
+  );
+  const safeIsland = renderViewToString(h(CyclicIsland, { text: 'a<b\u2028c\u2029d' } as any));
+  assert.ok(!safeIsland.html.includes('\u2028'));
+  assert.ok(!safeIsland.html.includes('\u2029'));
+  assert.ok(safeIsland.html.includes('\\u003c'));
+
+  // 2. hydrateView emits marker-missing mismatch for unclosed vwf-d, vwf-for, and vwf-eb comment markers
+  interface MiniNode {
+    nodeType: number;
+    tagName: string;
+    data: string;
+    textContent: string;
+    parentNode: MiniNode | null;
+    childNodes: MiniNode[];
+    attributes: Map<string, string>;
+    appendChild(n: MiniNode): MiniNode;
+    insertBefore(n: MiniNode, ref: MiniNode | null): MiniNode;
+    removeChild(n: MiniNode): MiniNode;
+    getAttribute(k: string): string | null;
+    setAttribute(k: string, v: string): void;
+    removeAttribute(k: string): void;
+  }
+  const mkNode = (nodeType: number, tagName: string, data = ''): MiniNode => {
+    const n: MiniNode = {
+      nodeType,
+      tagName,
+      data,
+      textContent: data,
+      parentNode: null,
+      childNodes: [],
+      attributes: new Map(),
+      appendChild(c) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = n;
+        n.childNodes.push(c);
+        return c;
+      },
+      insertBefore(c, ref) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = n;
+        if (!ref) {
+          n.childNodes.push(c);
+        } else {
+          const i = n.childNodes.indexOf(ref);
+          if (i >= 0) n.childNodes.splice(i, 0, c);
+          else n.childNodes.push(c);
+        }
+        return c;
+      },
+      removeChild(c) {
+        const i = n.childNodes.indexOf(c);
+        if (i >= 0) n.childNodes.splice(i, 1);
+        c.parentNode = null;
+        return c;
+      },
+      getAttribute(k) {
+        return n.attributes.get(k) ?? null;
+      },
+      setAttribute(k, v) {
+        n.attributes.set(k, v);
+      },
+      removeAttribute(k) {
+        n.attributes.delete(k);
+      },
+    };
+    return n;
+  };
+  const host = {
+    createElement: (tag: string) => mkNode(1, tag.toUpperCase()),
+    createElementNS: (_ns: string, tag: string) => mkNode(1, tag.toUpperCase()),
+    createTextNode: (text: string) => mkNode(3, '#text', text),
+    createComment: (data: string) => mkNode(8, '#comment', data),
+    insertNode: (p: MiniNode, n: MiniNode, ref: MiniNode | null) => p.insertBefore(n, ref),
+    removeNode: (n: MiniNode, p?: MiniNode | null) => (p ?? n.parentNode)?.removeChild(n),
+    setAttribute: (el: MiniNode, k: string, v: string) => el.setAttribute(k, v),
+    removeAttribute: (el: MiniNode, k: string) => el.removeAttribute(k),
+    setText: (n: MiniNode, v: string) => {
+      n.data = v;
+      n.textContent = v;
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  for (const [marker, view] of [
+    ['vwf-d', () => 'hi'],
+    ['vwf-for', h(For, { each: ['a'], keyFn: (x: unknown) => String(x), children: (x: unknown) => h('span', null, String(x)) })],
+    ['vwf-eb', h(ErrorBoundary, { fallback: 'err', children: h('span', null, 'ok') })],
+  ] as const) {
+    const root = mkNode(1, 'DIV');
+    root.appendChild(mkNode(8, '#comment', marker));
+    const mismatches: Array<{ reason: string; expected?: string }> = [];
+    const handle = hydrateView(root as any, view, {
+      host: host as any,
+      onMismatch: (info) => mismatches.push({ reason: info.reason, expected: info.expected }),
+    });
+    assert.ok(
+      mismatches.some((m) => m.reason === 'marker-missing' && m.expected === `<!--/${marker}-->`),
+      `expected marker-missing mismatch for unclosed ${marker}`
+    );
+    handle.unmount();
+  }
+
+  // 3. inspectRenderTree recognizes direct Fragment, For, Portal, ErrorBoundary, and Suspense
+  const tree = h(
+    Fragment,
+    null,
+    h(For, {
+      each: ['x'],
+      fallback: h('img', { src: '/empty.png' }),
+      children: (x: unknown) => h('li', null, String(x)),
+    }),
+    h(Portal, { target: null, children: h('div', null, 'p') }),
+    h(ErrorBoundary, { fallback: h('img', { src: '/err.png' }), children: h('span', null, 'ok') }),
+    h(Suspense, { fallback: h('img', { src: '/wait.png' }), children: h('span', null, 'done') })
+  );
+  const inspected = inspectRenderTree(tree);
+  assert.equal(inspected.forRegionCount, 1);
+  assert.equal(inspected.portalCount, 1);
+  assert.ok(inspected.components.includes('ErrorBoundary'));
+  assert.ok(inspected.components.includes('Suspense'));
+  assert.equal(inspected.warnings.filter((w) => w.includes('missing an alt attribute')).length, 3);
+
+  // 4. auditRenderTreeA11y traverses For, Portal, ErrorBoundary fallback, and Suspense fallback
+  const a11yReport = auditRenderTreeA11y(
+    h(
+      Fragment,
+      null,
+      h(For, {
+        each: ['a'],
+        fallback: h('img', { src: '/fb.png' }),
+        children: () => h('button', null),
+      }),
+      h(Portal, { target: null, children: h('a', { href: '/x' }) }),
+      h(ErrorBoundary, { fallback: h('img', { src: '/eb.png' }), children: h('span', null, 'ok') }),
+      h(Suspense, { fallback: h('img', { src: '/sp.png' }), children: h('span', null, 'ok') })
+    )
+  );
+  assert.equal(a11yReport.passed, false);
+  const codes = a11yReport.issues.map((i) => i.code);
+  assert.equal(codes.filter((c) => c === 'IMG_MISSING_ALT').length, 3);
+  assert.ok(codes.includes('BUTTON_MISSING_NAME'));
+  assert.ok(codes.includes('LINK_MISSING_NAME'));
+
+  // 5. dedupeRenderResources blocks protocol-relative // and data:image/svg+xml while keeping safe hints
+  const safeHints = dedupeRenderResources([
+    { rel: 'preload', href: '//evil.example/a.js', as: 'script' },
+    { rel: 'preload', href: 'data:image/svg+xml,<svg onload=alert(1)>', as: 'image' },
+    { rel: 'preload', href: 'data:image/png;base64,iVBOR', as: 'image' },
+    { rel: 'stylesheet', href: '/assets/app.css' },
+  ]);
+  assert.deepEqual(
+    safeHints.map((hItem) => hItem.href),
+    ['data:image/png;base64,iVBOR', '/assets/app.css']
+  );
+});
+
+test('@valdevra/core Phase 80: ADR-076 styles, asset manifest & SEO hardening', () => {
+  // 1. defineDesignTokens rejects CSS injection delimiters in token values, theme overrides & fallback
+  assert.throws(
+    () => defineDesignTokens({ tokens: { accent: '#fff; background: red' } }),
+    /Unsafe CSS value/i
+  );
+  assert.throws(
+    () => defineDesignTokens({ tokens: { accent: '#fff' }, themes: { dark: { accent: 'red } body{display:none' } } }),
+    /Unsafe CSS value/i
+  );
+  const safeTokens = defineDesignTokens({
+    tokens: { accent: '#4f46e5' },
+    themes: { 'hi"there\\x': { accent: '#818cf8' } },
+  });
+  assert.throws(() => safeTokens.varRef('accent', '#000; }'), /Unsafe CSS value/i);
+  assert.ok(safeTokens.css.includes('[data-theme="hi\\"there\\\\x"]'));
+
+  // 2. renderFontFaceCss blocks unsafe schemes & strips delimiter breakout while keeping safe font sources
+  const blockedFonts = renderFontFaceCss([
+    {
+      family: 'BadFont',
+      sources: [
+        { url: 'javascript:alert(1)', format: 'woff2' },
+        { url: 'data:text/html,<script>alert(1)</script>', format: 'woff2' },
+      ],
+    },
+  ]);
+  assert.equal(blockedFonts, '');
+
+  const hardenedFont = renderFontFaceCss([
+    {
+      family: 'Safe"\\Sans\n',
+      sources: [
+        { url: 'javascript:alert(1)', format: 'woff2' },
+        { url: 'data:font/woff2;base64,AAAA', format: 'woff2' },
+        { url: '/fonts/safe.woff2', format: 'woff2' },
+      ],
+      weight: '400; color: red',
+      style: 'normal\n}' as 'normal',
+      display: 'swap</style>' as 'swap',
+      unicodeRange: 'U+000-5FF; }',
+    },
+  ]);
+  assert.equal(hardenedFont.includes('javascript:'), false);
+  assert.equal(hardenedFont.includes('</style>'), false);
+  assert.ok(hardenedFont.includes('font-family: "Safe\\"\\\\Sans";'));
+  assert.ok(hardenedFont.includes('url("data:font/woff2;base64,AAAA")'));
+  assert.ok(hardenedFont.includes('url("/fonts/safe.woff2")'));
+  assert.ok(hardenedFont.includes('font-weight: 400 color: red;'));
+  assert.ok(hardenedFont.includes('font-style: normal;'));
+
+  // 3. renderResponsivePicture blocks unsafe image URL schemes
+  for (const badSrc of [
+    'javascript:alert(1)',
+    'vbscript:msgbox(1)',
+    'data:image/svg+xml,<svg onload=alert(1)>',
+    '//evil.example/a.png',
+  ]) {
+    assert.throws(
+      () => renderResponsivePicture({ src: badSrc, alt: 'bad', widths: [400] }),
+      /Unsafe image URL/i
+    );
+  }
+
+  // 4. buildAssetManifest allows double-dot filenames while blocking traversal, backslashes & encoded traversal
+  const doubleDotManifest = buildAssetManifest([{ path: 'images/hero..v2.png', content: 'png-bytes' }]);
+  assert.ok(doubleDotManifest.entries['images/hero..v2.png']);
+  for (const badPath of ['../secret.txt', 'a/../b.css', 'a\\..\\b.css', '%2e%2e/secret.txt', 'ok%00.css', '%E0%A4%A.css']) {
+    assert.throws(() => buildAssetManifest([{ path: badPath, content: 'x' }]), /traversal/i);
+  }
+
+  // 5. mergePageMetadata treats $-patterns in titles literally
+  const dollarMeta = mergePageMetadata(
+    { titleTemplate: '%s | Valdevra' },
+    { title: 'Save $& and $` now' }
+  );
+  assert.equal(dollarMeta.title, 'Save $& and $` now | Valdevra');
+
+  // 6. buildJsonLdScript & renderSeoHeadTags guard unserializable payloads and emit CSP nonce
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  assert.throws(() => buildJsonLdScript(cyclic), TypeError);
+  assert.throws(() => buildJsonLdScript(undefined as unknown as Record<string, unknown>), TypeError);
+  const nonceJsonLd = buildJsonLdScript({ '@type': 'WebPage' }, { nonce: 'n"1' });
+  assert.ok(nonceJsonLd.includes('nonce="n&quot;1"'));
+  const nonceHead = renderSeoHeadTags(
+    { title: 'Nonce Page', jsonLd: [{ '@type': 'WebPage' }] },
+    { nonce: 'abc-123' }
+  );
+  assert.ok(nonceHead.includes('<script type="application/ld+json" nonce="abc-123">'));
+
+  // 7. generateSitemapXml & generateRobotsTxt omit non-finite priority/crawlDelay
+  const sitemapXml = generateSitemapXml([
+    { loc: 'https://valdevra.dev/a', priority: Number.NaN },
+    { loc: 'https://valdevra.dev/b', priority: Number.POSITIVE_INFINITY },
+    { loc: 'https://valdevra.dev/c', priority: 0.7 },
+  ]);
+  assert.equal(sitemapXml.includes('NaN'), false);
+  assert.equal(sitemapXml.includes('Infinity'), false);
+  assert.ok(sitemapXml.includes('<priority>0.7</priority>'));
+
+  const robotsTxt = generateRobotsTxt({
+    rules: [
+      { userAgent: '*', crawlDelay: Number.POSITIVE_INFINITY },
+      { userAgent: 'Bot', crawlDelay: Number.NaN },
+      { userAgent: 'GoodBot', crawlDelay: 2.9 },
+    ],
+  });
+  assert.equal(robotsTxt.includes('Infinity'), false);
+  assert.equal(robotsTxt.includes('NaN'), false);
+  assert.ok(robotsTxt.includes('Crawl-delay: 2'));
+
+  // 8. normalizeCanonicalUrl does not treat protocol-relative URLs as root-relative paths
+  assert.equal(
+    normalizeCanonicalUrl('//evil.example/docs/?utm_source=x#top'),
+    'https://evil.example/docs/'
+  );
+  assert.equal(
+    normalizeCanonicalUrl('/docs/?utm_source=x#top', { trailingSlash: 'strip' }),
+    '/docs'
+  );
+
+  // 9. renderSeoHeadTags blocks URLs containing control characters
+  const ctrlHead = renderSeoHeadTags({
+    canonical: 'https://valdevra.dev/ok\nfoo',
+    openGraph: { image: '/img/ok\u0000.png' },
+  });
+  assert.equal(ctrlHead.includes('rel="canonical"'), false);
+  assert.equal(ctrlHead.includes('og:image'), false);
+});
+
+test('@valdevra/core Phase 81: ADR-077 viewInterop & i18n hardening', async () => {
+  const { createRenderer, auditRenderTreeA11y, defineCustomElement: defineCE } = await import('./view.ts');
+
+  // 1. defineCustomElement calls parseAttribute once per attributeChangedCallback on uninitialized signal
+  const parseCalls: Array<{ name: string; val: string | null }> = [];
+  const regMap = new Map<string, CustomElementConstructor>();
+  class MockBaseEl {
+    attrs = new Map<string, string>();
+    getAttribute(name: string) { return this.attrs.get(name) ?? null; }
+  }
+  const ceReg = defineCE('vwf-phase81-ce', (props: { count?: number }) => h('span', null, String(props.count ?? 0)), {
+    observedAttributes: ['count'],
+    shadow: false,
+    registry: { get: (n) => regMap.get(n), define: (n, c) => { regMap.set(n, c); } },
+    baseClass: MockBaseEl as unknown as new (...args: unknown[]) => HTMLElement,
+    parseAttribute: (name, val) => {
+      parseCalls.push({ name, val });
+      return Number(val ?? 0);
+    },
+  });
+  assert.equal(ceReg.registered, true);
+  const inst = new (ceReg.elementClass as unknown as new () => {
+    attributeChangedCallback(n: string, o: string | null, v: string | null): void;
+  })();
+  inst.attributeChangedCallback('count', null, '7');
+  assert.deepEqual(parseCalls, [{ name: 'count', val: '7' }]);
+
+  // 2. createRenderer records SSR errors, runs both mismatch handlers, and disposes scheduler on unmount throw
+  const scheduler = createRenderScheduler();
+  const renderer = createRenderer({ scheduler });
+  assert.throws(
+    () => renderer.renderToString(() => { throw new Error('ssr-boom'); }),
+    /ssr-boom/
+  );
+  assert.throws(
+    () =>
+      renderer.renderPage({
+        title: 'Fail',
+        body: () => { throw new Error('page-boom'); },
+      }),
+    /page-boom/
+  );
+  const diag = renderer.getDiagnostics();
+  assert.equal(diag.errors, 2);
+
+  let parentMismatchCalled = false;
+  const mismatchRenderer = createRenderer({
+    onMismatch: () => { parentMismatchCalled = true; },
+  });
+  const mkNode = (nodeType: number, nodeName: string, val = ''): any => {
+    const node: any = {
+      nodeType,
+      nodeName,
+      tagName: nodeType === 1 ? nodeName : undefined,
+      nodeValue: nodeType === 3 || nodeType === 8 ? val : null,
+      textContent: nodeType === 3 ? val : '',
+      parentNode: null,
+      childNodes: [] as any[],
+      attributes: new Map<string, string>(),
+      get firstChild() { return node.childNodes[0] ?? null; },
+      get nextSibling() {
+        if (!node.parentNode) return null;
+        const idx = node.parentNode.childNodes.indexOf(node);
+        return idx >= 0 ? (node.parentNode.childNodes[idx + 1] ?? null) : null;
+      },
+      appendChild(c: any) { c.parentNode = node; node.childNodes.push(c); return c; },
+      insertBefore(c: any, ref: any) {
+        c.parentNode = node;
+        const idx = ref ? node.childNodes.indexOf(ref) : -1;
+        if (idx >= 0) node.childNodes.splice(idx, 0, c);
+        else node.childNodes.push(c);
+        return c;
+      },
+      removeChild(c: any) {
+        const idx = node.childNodes.indexOf(c);
+        if (idx >= 0) node.childNodes.splice(idx, 1);
+        c.parentNode = null;
+        return c;
+      },
+      setAttribute(k: string, v: string) { node.attributes.set(k, v); },
+      getAttribute(k: string) { return node.attributes.get(k) ?? null; },
+      removeAttribute(k: string) { node.attributes.delete(k); },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    return node;
+  };
+  const mockHost: any = {
+    createElement: (tag: string) => mkNode(1, tag.toUpperCase()),
+    createElementNS: (_ns: string, tag: string) => mkNode(1, tag.toUpperCase()),
+    createTextNode: (t: string) => mkNode(3, '#text', t),
+    createComment: (t: string) => mkNode(8, '#comment', t),
+    insertNode: (p: any, c: any, ref: any) => p.insertBefore(c, ref ?? null),
+    removeNode: (n: any, p?: any) => (n.parentNode ?? p)?.removeChild(n),
+    setText: (n: any, t: string) => { n.nodeValue = t; n.textContent = t; },
+    setAttribute: (el: any, k: string, v: string) => el.setAttribute(k, v),
+    removeAttribute: (el: any, k: string) => el.removeAttribute(k),
+    addEventListener: () => () => {},
+    getFirstChild: (n: any) => n.firstChild,
+    getNextSibling: (n: any) => n.nextSibling,
+    getParent: (n: any) => n.parentNode,
+    getAttribute: (n: any, k: string) => n.getAttribute(k),
+    isElement: (n: any) => n?.nodeType === 1,
+    isText: (n: any) => n?.nodeType === 3,
+    isComment: (n: any) => n?.nodeType === 8,
+  };
+  const hydrateContainer = mkNode(1, 'DIV');
+  hydrateContainer.appendChild(mkNode(1, 'P'));
+  assert.throws(
+    () =>
+      mismatchRenderer.hydrate(hydrateContainer, h('span', null, 'ok'), {
+        host: mockHost,
+        onMismatch: () => { throw new Error('override-boom'); },
+      }),
+    /override-boom/
+  );
+  assert.equal(parentMismatchCalled, true);
+
+  let secondUnmounted = false;
+  const throwContainer: any = mkNode(1, 'DIV');
+  Object.defineProperty(throwContainer, 'textContent', {
+    get: () => '',
+    set: () => { throw new Error('unmount-boom'); },
+  });
+  const disposingRenderer = createRenderer({ host: mockHost });
+  const { onCleanup } = await import('./view.ts');
+  const SecondOk = () => {
+    onCleanup(() => { secondUnmounted = true; });
+    return h('span', null, 'ok');
+  };
+  disposingRenderer.mount(throwContainer, h('span', null, 'throw'), { clearContainer: false });
+  disposingRenderer.mount(mkNode(1, 'DIV'), h(SecondOk, null));
+  assert.throws(() => disposingRenderer.dispose(), /unmount-boom/);
+  assert.equal(secondUnmounted, true);
+  assert.equal(disposingRenderer.getStats().activeMounts, 0);
+  assert.equal(disposingRenderer.getStats().disposed, true);
+  renderer.dispose();
+  mismatchRenderer.dispose();
+  scheduler.dispose();
+
+  // 3. auditRenderTreeA11y / extractStaticAccessibleText traverses For, Portal, ErrorBoundary & Suspense
+  const a11yOk = auditRenderTreeA11y(
+    h(
+      Fragment,
+      null,
+      h('button', null, h(Suspense, { fallback: 'Loading', children: h('span', null, 'Save') })),
+      h('button', null, h(ErrorBoundary, { fallback: 'Retry', children: h('span', null, 'Run') })),
+      h('a', { href: '/docs' }, h(For, { each: ['Docs'], children: (x: unknown) => h('span', null, String(x)) })),
+      h('a', { href: '/modal' }, h(Portal, { target: null, children: h('span', null, 'Open') }))
+    )
+  );
+  assert.equal(a11yOk.passed, true);
+  assert.deepEqual(a11yOk.issues, []);
+
+  // 4. stripLocalePrefix handles ?query, #hash, and trailing slash inside query params
+  assert.deepEqual(stripLocalePrefix('/ar?plan=pro', ['en', 'ar']), { locale: 'ar', path: '/?plan=pro' });
+  assert.deepEqual(stripLocalePrefix('/ar#faq', ['en', 'ar']), { locale: 'ar', path: '/#faq' });
+  assert.deepEqual(stripLocalePrefix('/en/docs/?next=/', ['en']), { locale: 'en', path: '/docs?next=/' });
+
+  // 5. serializeLocaleCookie rejects ASCII control characters
+  assert.throws(() => serializeLocaleCookie('en', { path: '/ok\tbad' }));
+  assert.throws(() => serializeLocaleCookie('en', { path: '/ok\x1fbad' }));
+
+  // 6. createI18n: '' / boolean count does not trigger zero plural; missingLookupCount is monotonic; loadLocale skips unsafe keys
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    messages: {
+      en: {
+        items: { zero: 'Zero', one: 'One', other: '{{count}} items' },
+      },
+    },
+  });
+  assert.equal(i18n.t('items', { count: '' as unknown as number }), 'One');
+  assert.equal(i18n.t('items', { count: false as unknown as number }), 'One');
+  assert.equal(i18n.t('items', { count: 0 }), 'Zero');
+
+  for (let i = 0; i < 60; i++) {
+    i18n.t(`missing.key.${i}`);
+  }
+  const report = i18n.validateCatalogCompleteness();
+  assert.equal(report.missingLookupCount, 60);
+  assert.equal(report.recentMissingLookups.length, 50);
+
+  let unsafeLoaderRan = false;
+  await i18n.loadLocale('__proto__', async () => {
+    unsafeLoaderRan = true;
+    return { x: 'bad' };
+  });
+  assert.equal(unsafeLoaderRan, false);
+});
+
+test('@valdevra/core Phase 82: ADR-078 form draft exclusion, syncOwnedErrors remap & destroy cleanup', async () => {
+  const { createForm: mkForm, createMemoryFormDraftStorage } = await import('./form.ts');
+
+  // 1. saveDraft() truly strips excluded fields (incl. nested secrets) from persisted JSON
+  const storage = createMemoryFormDraftStorage();
+  const f = mkForm({
+    initialValues: { email: 'ada@valdevra.dev', password: 'initial-password', secrets: { token: 't0' } },
+    persistDraft: { key: 'phase82-draft', storage, exclude: ['password', 'secrets.token'], debounceMs: 500 },
+  });
+  f.setValue('email', 'grace@valdevra.dev');
+  f.setValue('password', 'super-secret');
+  f.setValue('secrets.token', 'live-secret');
+  assert.equal(f.saveDraft(), true);
+  const rawSaved = storage.getItem('phase82-draft')!;
+  assert.equal(rawSaved.includes('super-secret'), false);
+  assert.equal(rawSaved.includes('live-secret'), false);
+  assert.equal(rawSaved.includes('grace@valdevra.dev'), true);
+  f.destroy();
+
+  // 2. restoreDraft() ignores tampered excluded fields and preserves baseline / absent keys
+  storage.setItem(
+    'phase82-draft',
+    JSON.stringify({
+      version: 1,
+      values: { email: 'restored@valdevra.dev', password: 'injected-password', secrets: { token: 'injected-tok' } },
+    })
+  );
+  const f2 = mkForm({
+    initialValues: { email: '', password: 'baseline-password', secrets: {} as { token?: string } },
+    persistDraft: { key: 'phase82-draft', storage, exclude: ['password', 'secrets.token'], debounceMs: 500 },
+  });
+  assert.equal(f2.getValue('email'), 'restored@valdevra.dev');
+  assert.equal(f2.getValue('password'), 'baseline-password');
+  assert.equal(f2.getValue('secrets.token'), undefined);
+  f2.destroy();
+
+  // 3. saveDraft() returns false instead of throwing when storage.setItem fails (e.g. QuotaExceededError)
+  const quotaForm = mkForm({
+    initialValues: { note: 'hi' },
+    persistDraft: {
+      key: 'quota-draft',
+      storage: {
+        getItem: () => null,
+        setItem: () => { throw new Error('QuotaExceededError'); },
+        removeItem: () => {},
+      },
+      debounceMs: 500,
+    },
+  });
+  assert.equal(quotaForm.saveDraft(), false);
+  quotaForm.destroy();
+
+  // 4. subscribe() & bind() watchers are cleaned up on destroy()
+  let subCalls = 0;
+  let domSyncCalls = 0;
+  const subForm = mkForm({ initialValues: { title: 'a' } });
+  subForm.subscribe(() => { subCalls += 1; });
+  subForm.register('title').bind({
+    type: 'text',
+    value: 'a',
+    setAttribute: () => { domSyncCalls += 1; },
+    removeAttribute: () => {},
+  });
+  const beforeSub = subCalls;
+  const beforeDom = domSyncCalls;
+  subForm.destroy();
+  subForm.setValue('title', 'b');
+  assert.equal(subCalls, beforeSub);
+  assert.equal(domSyncCalls, beforeDom);
+
+  // 5. fieldArray.insert() handles non-finite index safely (appends) & remapArrayPathState remaps syncOwnedErrors
+  const arrForm = mkForm({
+    initialValues: { items: ['alpha', 'beta'] },
+    validateOn: 'submit',
+    validate: (vals) => (vals.items[0] === 'alpha' ? { 'items[0]': 'first-bad' } : undefined),
+  });
+  await arrForm.validateAll();
+  assert.equal(arrForm.getError('items[0]'), 'first-bad');
+  const arr = arrForm.fieldArray<string>('items');
+  arr.prepend('zero');
+  // Error moved from items[0] -> items[1] and remains managed by syncOwnedErrors
+  assert.equal(arrForm.getError('items[1]'), 'first-bad');
+  // Explicit sync validation clears stale remapped sync error on items[1]
+  arrForm.setValue('items[1]', 'fixed', { validate: true });
+  assert.equal(arrForm.getError('items[1]'), undefined);
+  arr.insert(Number.NaN, 'tail');
+  assert.deepEqual(arrForm.getValue('items'), ['zero', 'fixed', 'beta', 'tail']);
+  arrForm.destroy();
+});
+
+test('@valdevra/core Phase 83: ADR-079 signals cleanup safety & store/cache stale-flight fencing', async () => {
+  const {
+    effectScope: mkScope,
+    onScopeDispose: mkOnScopeDispose,
+    signal: mkSignal,
+    watch: mkWatch,
+    watchEffect: mkWatchEffect,
+  } = await import('./signals.ts');
+  const {
+    createStore: mkStore,
+    createQueryClient: mkQueryClient,
+    createScopedStateManager: mkScopedState,
+    createTagCache: mkTagCache,
+    createDistributedCache: mkDistCache,
+    createTieredCache: mkTieredCache,
+    createRequestCache: mkReqCache,
+    createCacheRegistry: mkCacheRegistry,
+  } = await import('./store.ts');
+  const { createMemoryCacheAdapter: mkMemAdapter } = await import('./adapters.ts');
+
+  const deferred = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  };
+
+  // 1. effectScope.stop() runs all remaining cleanups and clears effects even if one throws
+  const scopeLog: string[] = [];
+  const sc = mkScope();
+  const s = mkSignal(0);
+  let effRuns = 0;
+  sc.run(() => {
+    effect(() => {
+      s.get();
+      effRuns += 1;
+    });
+    mkOnScopeDispose(() => {
+      scopeLog.push('first');
+    });
+    mkOnScopeDispose(() => {
+      scopeLog.push('boom');
+      throw new Error('cleanup-boom');
+    });
+    mkOnScopeDispose(() => {
+      scopeLog.push('last');
+    });
+  });
+  assert.throws(() => sc.stop(), /cleanup-boom/);
+  assert.deepEqual(scopeLog, ['last', 'boom', 'first']);
+  const runsAfterStop = effRuns;
+  s.set(1);
+  assert.equal(effRuns, runsAfterStop);
+
+  // 2. watch() & watchEffect() still stop underlying effect when user cleanup throws, and remain idempotent
+  const wSrc = mkSignal(1);
+  let wCalls = 0;
+  const stopW = mkWatch(wSrc, (_next, _prev, onCleanup) => {
+    wCalls += 1;
+    onCleanup(() => {
+      throw new Error('watch-cleanup-boom');
+    });
+  }, { immediate: true });
+  assert.throws(() => stopW(), /watch-cleanup-boom/);
+  const wAfterStop = wCalls;
+  wSrc.set(2);
+  assert.equal(wCalls, wAfterStop);
+  assert.doesNotThrow(() => stopW());
+
+  const weSrc = mkSignal(1);
+  let weCalls = 0;
+  const stopWe = mkWatchEffect((onCleanup) => {
+    weSrc.get();
+    weCalls += 1;
+    onCleanup(() => {
+      throw new Error('we-cleanup-boom');
+    });
+  });
+  assert.throws(() => stopWe(), /we-cleanup-boom/);
+  const weAfterStop = weCalls;
+  weSrc.set(2);
+  assert.equal(weCalls, weAfterStop);
+  assert.doesNotThrow(() => stopWe());
+
+  // 3. createStore().reset() tolerates throwing storage.removeItem()
+  const st = mkStore({
+    initialState: { count: 0 },
+    persistKey: 'p83-store',
+    storage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+    },
+    actions: {
+      inc: (state) => ({ count: state.count + 1 }),
+    },
+  });
+  st.actions.inc();
+  assert.equal(st.peek().count, 1);
+  assert.doesNotThrow(() => st.reset());
+  assert.equal(st.peek().count, 0);
+
+  // 4. createScopedStateManager().set() ignores unsafe keys
+  const scoped = mkScopedState();
+  scoped.set('user', 'u1', '__proto__', { polluted: true });
+  scoped.set('user', 'u1', 'constructor', { bad: true });
+  scoped.set('user', 'u1', 'theme', 'dark');
+  assert.equal(scoped.get('user', 'u1', '__proto__'), undefined);
+  assert.equal(scoped.get('user', 'u1', 'constructor'), undefined);
+  assert.equal(scoped.get('user', 'u1', 'theme'), 'dark');
+
+  // 5. createQueryClient() fences stale in-flight fetch after invalidate()
+  const qc = mkQueryClient();
+  const qOld = deferred<string>();
+  const oldFetch = qc.fetchQuery('user:1', () => qOld.promise);
+  qc.invalidate('user:');
+  const freshRes = await qc.fetchQuery('user:1', async () => 'fresh-user');
+  assert.equal(freshRes.data, 'fresh-user');
+  qOld.resolve('stale-user');
+  await oldFetch;
+  assert.equal(qc.peek('user:1'), 'fresh-user');
+
+  // 6. createTagCache().set() fences older in-flight getOrSet()
+  const tagCache = mkTagCache({ maxEntries: 10 });
+  const tOld = deferred<string>();
+  const tFlight = tagCache.getOrSet('item:1', () => tOld.promise);
+  tagCache.set('item:1', 'manual-new');
+  tOld.resolve('stale-old');
+  await tFlight;
+  assert.equal(tagCache.get('item:1').value, 'manual-new');
+
+  // 7. createDistributedCache() fences stale in-flight getOrSet() across set/invalidateTag/invalidateNamespace/clear
+  const dist = mkDistCache({ adapter: mkMemAdapter(), namespace: 'ns1' });
+  const dOld1 = deferred<string>();
+  const dFlight1 = dist.getOrSet('k1', () => dOld1.promise, { tags: ['prod'] });
+  await dist.set('k1', 'manual-dist', { tags: ['prod'] });
+  dOld1.resolve('stale-dist-1');
+  await dFlight1;
+  assert.equal((await dist.get('k1')).value, 'manual-dist');
+
+  const dOld2 = deferred<string>();
+  const dFlight2 = dist.getOrSet('k2', () => dOld2.promise, { tags: ['prod'] });
+  await dist.invalidateTag('prod');
+  dOld2.resolve('stale-dist-2');
+  await dFlight2;
+  assert.equal((await dist.get('k2')).hit, false);
+
+  const dOld3 = deferred<string>();
+  const dFlight3 = dist.getOrSet('k3', () => dOld3.promise, { namespace: 'ns2' });
+  await dist.invalidateNamespace('ns2');
+  dOld3.resolve('stale-dist-3');
+  await dFlight3;
+  assert.equal((await dist.get('k3', { namespace: 'ns2' })).hit, false);
+
+  const dOld4 = deferred<string>();
+  const dFlight4 = dist.getOrSet('k4', () => dOld4.promise);
+  await dist.clear();
+  dOld4.resolve('stale-dist-4');
+  await dFlight4;
+  assert.equal((await dist.get('k4')).hit, false);
+
+  // 8. createTieredCache() fences stale in-flight getOrSet() across set/del/invalidateTag/clear
+  const tiered = mkTieredCache({ l2: mkMemAdapter(), namespace: 'tier' });
+  const rOld1 = deferred<string>();
+  const rFlight1 = tiered.getOrSet('a', () => rOld1.promise, { tags: ['t1'] });
+  await tiered.set('a', 'tier-new', { tags: ['t1'] });
+  rOld1.resolve('tier-stale');
+  await rFlight1;
+  assert.equal((await tiered.get('a')).value, 'tier-new');
+
+  const rOld2 = deferred<string>();
+  const rFlight2 = tiered.getOrSet('b', () => rOld2.promise, { tags: ['t1'] });
+  await tiered.invalidateTag('t1');
+  rOld2.resolve('tier-stale-tag');
+  await rFlight2;
+  assert.equal((await tiered.get('b')).hit, false);
+
+  // 9. createRequestCache() fences stale in-flight getOrCompute() across set/del/clear
+  const reqCache = mkReqCache();
+  const qReqOld = deferred<string>();
+  const qReqFlight = reqCache.getOrCompute('rk', () => qReqOld.promise);
+  reqCache.set('rk', 'req-manual');
+  qReqOld.resolve('req-stale');
+  await qReqFlight;
+  assert.equal(reqCache.get('rk'), 'req-manual');
+
+  const qReqOld2 = deferred<string>();
+  const qReqFlight2 = reqCache.getOrCompute('rk2', () => qReqOld2.promise);
+  reqCache.delete('rk2');
+  qReqOld2.resolve('req-stale-2');
+  await qReqFlight2;
+  assert.equal(reqCache.get('rk2'), undefined);
+
+  // 10. createCacheRegistry().closeAll() closes remaining caches when one throws
+  let secondClosed = false;
+  const reg = mkCacheRegistry();
+  reg.register('first', {
+    provider: 'mock-1',
+    get: async () => null,
+    set: async () => {},
+    del: async () => false,
+    has: async () => false,
+    close: () => {
+      throw new Error('close-boom');
+    },
+  });
+  reg.register('second', {
+    provider: 'mock-2',
+    get: async () => null,
+    set: async () => {},
+    del: async () => false,
+    has: async () => false,
+    close: () => {
+      secondClosed = true;
+    },
+  });
+  await assert.rejects(() => reg.closeAll(), /close-boom/);
+  assert.equal(secondClosed, true);
+});
+
+test('@valdevra/core Phase 84: ADR-080 DI disposeEpoch fencing, scope.clear() multi isolation & runtime guards', async () => {
+  const { createContainer: mkContainer, createToken: mkToken, ValdevraDIError } = await import('./di.ts');
+  const { createValdevraApp: mkApp, VwfLifecycleError } = await import('./runtime.ts');
+
+  // 1. Async singleton resolving after dispose({ keepAlive: true }) is disposed and rejected with CONTAINER_DISPOSED
+  const svcTok = mkToken<{ disposed: boolean; id: number }>('async-svc');
+  let resolveSlow!: (v: { disposed: boolean; id: number }) => void;
+  let seq = 0;
+  const staleInstance = { disposed: false, id: 0 };
+  const c = mkContainer();
+  c.registerAsync(svcTok, () => {
+    seq += 1;
+    if (seq === 1) {
+      return new Promise<{ disposed: boolean; id: number }>((res) => {
+        resolveSlow = res;
+      });
+    }
+    return Promise.resolve({ disposed: false, id: seq });
+  });
+  const pending = c.resolveAsync(svcTok);
+  await c.dispose({ keepAlive: true });
+  resolveSlow(staleInstance);
+  await assert.rejects(
+    () => pending,
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CONTAINER_DISPOSED'
+  );
+  // Stale instance was not cached; next resolution produces a fresh instance
+  const fresh = await c.resolveAsync(svcTok);
+  assert.equal(fresh.id, 2);
+  await c.dispose();
+
+  // 2. scope.clear() isolates multi-registered scoped instances via fresh Map identity
+  const multiTok = mkToken<{ n: number }>('multi-scoped');
+  let multiSeq = 0;
+  const mc = mkContainer();
+  mc.register(multiTok, () => ({ n: ++multiSeq }), { lifetime: 'scoped', multi: true });
+  const sc = mc.createScope();
+  const firstBatch = sc.resolveAll(multiTok);
+  assert.equal(firstBatch[0].n, 1);
+  sc.clear();
+  const secondBatch = sc.resolveAll(multiTok);
+  assert.equal(secondBatch[0].n, 2);
+  await sc.dispose();
+  await mc.dispose();
+
+  // 3. registerHealthCheck() rejects unsafe prototype keys
+  const app = mkApp({ config: { appName: 'phase84-guards' } });
+  for (const badName of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(
+      () => app.registerHealthCheck(badName, () => true),
+      (err: unknown) => err instanceof VwfLifecycleError && err.code === 'INVALID_HEALTH_CHECK'
+    );
+  }
+
+  // 4. createRequestScopeMiddleware() sanitizes CRLF/oversized x-request-id headers
+  const mw = app.createRequestScopeMiddleware();
+  const runMw = async (rawId: string) => {
+    const ctx = {
+      req: { method: 'GET', path: '/', headers: { 'x-request-id': rawId }, query: {}, body: undefined },
+      res: { status: 200, headers: {} as Record<string, string>, body: undefined },
+      state: {} as Record<string, unknown>,
+    };
+    await mw.handler(ctx as never, async () => {});
+    return ctx.res.headers['x-request-id'];
+  };
+  const safeEcho = await runMw('req-valid-123');
+  assert.equal(safeEcho, 'req-valid-123');
+  const crlfOut = await runMw('evil\r\nX-Injected: 1');
+  assert.equal(crlfOut.includes('\r'), false);
+  assert.equal(crlfOut.includes('\n'), false);
+  assert.notEqual(crlfOut, 'evil\r\nX-Injected: 1');
+  const longOut = await runMw('a'.repeat(200));
+  assert.ok(longOut.length < 128);
+  await app.stop();
+
+  // 5. stop() does not invoke onDestroy() twice on rolled-back modules or at all on uninitialized modules
+  const destroyCounts = { a: 0, b: 0, c: 0 };
+  const partialApp = mkApp({ config: { appName: 'phase84-partial' } });
+  partialApp.registerModule({
+    id: 'mod-a',
+    version: '1.0.0',
+    onInit: () => {},
+    onDestroy: () => { destroyCounts.a += 1; },
+  });
+  partialApp.registerModule({
+    id: 'mod-b',
+    version: '1.0.0',
+    dependencies: ['mod-a'],
+    onInit: () => { throw new Error('boom-b'); },
+    onDestroy: () => { destroyCounts.b += 1; },
+  });
+  partialApp.registerModule({
+    id: 'mod-c',
+    version: '1.0.0',
+    dependencies: ['mod-b'],
+    onInit: () => {},
+    onDestroy: () => { destroyCounts.c += 1; },
+  });
+  await assert.rejects(() => partialApp.start(), /boom-b/);
+  await partialApp.stop();
+  assert.deepEqual(destroyCounts, { a: 1, b: 1, c: 0 });
+});
+
+test('@valdevra/core Phase 85: ADR-081 validator edge-case hardening', async () => {
+  const { v: val } = await import('./validator.ts');
+
+  // 1. ObjectSchema strict() rejects inherited prototype keys like toString
+  const strictObj = val.object({ name: val.string() }).strict();
+  const inheritedRes = strictObj.safeParse({ name: 'Ada', toString: 'evil' });
+  assert.equal(inheritedRes.success, false);
+  if (!inheritedRes.success) {
+    assert.equal(inheritedRes.errors[0].code, 'unrecognized_key');
+  }
+  const inheritedAsyncRes = await strictObj.safeParseAsync({ name: 'Ada', toString: 'evil' });
+  assert.equal(inheritedAsyncRes.success, false);
+
+  // 2. DateSchema custom min/max messages are preserved
+  const dateSchema = val.date()
+    .min(new Date('2025-01-01T00:00:00Z'), 'too-early')
+    .max(new Date('2026-01-01T00:00:00Z'), 'too-late');
+  const early = dateSchema.safeParse('2024-06-01T00:00:00Z');
+  assert.equal(early.success, false);
+  if (!early.success) assert.equal(early.errors[0].message, 'too-early');
+  const late = dateSchema.safeParse('2027-06-01T00:00:00Z');
+  assert.equal(late.success, false);
+  if (!late.success) assert.equal(late.errors[0].message, 'too-late');
+
+  // 3. NumberSchema.positive() accepts floats and does not emit minimum: 1
+  const posNum = val.number().positive();
+  assert.equal(posNum.safeParse(0.5).success, true);
+  assert.equal(posNum.toJsonSchema().minimum, undefined);
+
+  // 4. IntersectionSchema preserves matching Date instances instead of spreading into {}
+  const dateInter = val.intersection(
+    val.date().min(new Date('2025-01-01T00:00:00Z')),
+    val.date().max(new Date('2026-01-01T00:00:00Z'))
+  );
+  const dateInterRes = dateInter.safeParse('2025-06-15T12:00:00Z');
+  assert.equal(dateInterRes.success, true);
+  if (dateInterRes.success) {
+    assert.ok(dateInterRes.data instanceof Date);
+    assert.equal(dateInterRes.data.toISOString(), '2025-06-15T12:00:00.000Z');
+  }
+});
+
+test('@valdevra/core Phase 86: ADR-082 adapters & config hardening', async () => {
+  const { adaptSqlPool, adaptRedisLikeCache, authenticateWithProvider } = await import('./adapters.ts');
+
+  // 1. adaptSqlPool releases client when BEGIN throws without issuing ROLLBACK
+  const sqlCalls: string[] = [];
+  let released = 0;
+  const failingBeginPool = {
+    query: async () => ({ rows: [], rowCount: 0 }),
+    connect: async () => ({
+      query: async (sql: string) => {
+        sqlCalls.push(sql);
+        if (sql === 'BEGIN') throw new Error('begin-boom');
+        return { rows: [], rowCount: 0 };
+      },
+      release: async () => {
+        released += 1;
+      },
+    }),
+  };
+  const db = adaptSqlPool(failingBeginPool, 'postgres');
+  await assert.rejects(() => db.transaction(async () => 'ok'), /begin-boom/);
+  assert.deepEqual(sqlCalls, ['BEGIN']);
+  assert.equal(released, 1);
+
+  // 2. authenticateWithProvider matches Bearer case-insensitively and rejects empty tokens
+  let verifyCalls = 0;
+  const mw = authenticateWithProvider({
+    name: 'test-idp',
+    verifyToken: async (tok) => {
+      verifyCalls += 1;
+      return tok === 'valid-123' ? { id: 'u1' } : null;
+    },
+  });
+  const emptyCtx: any = { req: { headers: { authorization: 'Bearer    ' } }, res: { status: 200 }, state: {} };
+  await mw.handler(emptyCtx, async () => { emptyCtx.nextCalled = true; });
+  assert.equal(emptyCtx.res.status, 401);
+  assert.equal(verifyCalls, 0);
+  assert.equal(emptyCtx.nextCalled, undefined);
+
+  const lowerCtx: any = { req: { headers: { authorization: 'bearer valid-123' } }, res: { status: 200 }, state: {} };
+  await mw.handler(lowerCtx, async () => { lowerCtx.nextCalled = true; });
+  assert.equal(lowerCtx.res.status, 200);
+  assert.equal(verifyCalls, 1);
+  assert.deepEqual(lowerCtx.state.user, { id: 'u1' });
+  assert.equal(lowerCtx.nextCalled, true);
+
+  // 3. adaptRedisLikeCache.set serializes undefined as 'null' instead of passing undefined
+  const stored = new Map<string, unknown>();
+  const redisCache = adaptRedisLikeCache({
+    get: async (k) => (stored.has(k) ? (stored.get(k) as string) : null),
+    set: async (k, val) => { stored.set(k, val); },
+    del: async (k) => (stored.delete(k) ? 1 : 0),
+  });
+  await redisCache.set('k-undef', undefined);
+  assert.equal(stored.get('valdevra:k-undef'), 'null');
+
+  // 4. generateConfigSource and generateProjectFiles escape quotes, backslashes, and newlines
+  const evilCfg = { ...defineConfig({ target: 'node' }), appName: "app'\\n\"evil" };
+  const escapedName = "'app\\'\\\\n\"evil'";
+  const cfgSrc = generateConfigSource(evilCfg);
+  assert.ok(cfgSrc.includes(`appName: ${escapedName}`));
+  const files = generateProjectFiles(evilCfg);
+  const coreBundle = files.find((f) => f.path === 'src/lib/valdevra-core.ts')!;
+  assert.ok(coreBundle.content.includes('Object.prototype.hasOwnProperty.call(record, k)'));
+  assert.ok(coreBundle.content.includes('rawPath.split(/[?#]/, 1)'));
+  const routeFile = files.find((f) => f.path === 'src/routes/index.ts')!;
+  assert.ok(routeFile.content.includes(`app: ${escapedName}`));
+  const testFile = files.find((f) => f.path === 'src/app.test.ts')!;
+  assert.ok(testFile.content.includes(`test('app\\'\\\\n"evil: portable Edge Fetch and health endpoint work offline'`));
+
+  // 5. buildZipArchive sets general-purpose UTF-8 flag bit 11 (0x0800) in local & central headers
+  const zip = buildZipArchive([{ path: 'notes/café.txt', content: 'hi' }]);
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  assert.equal(dv.getUint32(0, true), 0x04034b50);
+  assert.equal(dv.getUint16(6, true), 0x0800);
+  // Locate central directory header signature 0x02014b50
+  let cdOffset = -1;
+  for (let i = 0; i < zip.length - 4; i++) {
+    if (dv.getUint32(i, true) === 0x02014b50) {
+      cdOffset = i;
+      break;
+    }
+  }
+  assert.ok(cdOffset > 0);
+  assert.equal(dv.getUint16(cdOffset + 8, true), 0x0800);
+});
+
+
+
+
 

@@ -204,12 +204,12 @@ export function cors(options: CorsOptions = {}): NamedMiddleware {
       if (staticOrigin !== undefined || options.origin === undefined) {
         ctx.res.headers['access-control-allow-origin'] = staticOrigin ?? '*';
       } else if (Array.isArray(options.origin)) {
-        ctx.res.headers['vary'] = 'Origin';
+        ctx.res.headers['vary'] = appendVaryHeader(ctx.res.headers['vary'], 'Origin');
         if (reqOrigin && options.origin.includes(reqOrigin)) {
           ctx.res.headers['access-control-allow-origin'] = reqOrigin;
         }
       } else if (typeof options.origin === 'function') {
-        ctx.res.headers['vary'] = 'Origin';
+        ctx.res.headers['vary'] = appendVaryHeader(ctx.res.headers['vary'], 'Origin');
         if (reqOrigin && options.origin(reqOrigin)) {
           ctx.res.headers['access-control-allow-origin'] = reqOrigin;
         }
@@ -277,12 +277,13 @@ export function bearerAuth(options: {
     name: 'bearerAuth',
     handler: async (ctx, next) => {
       const auth = ctx.req.headers?.['authorization'] ?? '';
-      if (!auth.startsWith('Bearer ')) {
+      const match = auth.match(/^Bearer\s+/i);
+      const token = match ? auth.slice(match[0].length).trim() : '';
+      if (!token) {
         ctx.res.status = 401;
         ctx.res.body = { error: 'Missing Bearer authorization token' };
         return;
       }
-      const token = auth.slice(7).trim();
       const claims = await options.verify(token);
       if (!claims) {
         ctx.res.status = 403;
@@ -404,7 +405,7 @@ export function timeout(options: number | TimeoutOptions): NamedMiddleware {
   if (!Number.isFinite(cfg.ms) || cfg.ms <= 0) {
     throw new Error('timeout() requires a positive finite ms duration');
   }
-  const timeoutMs = Math.max(1, Math.floor(cfg.ms));
+  const timeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(cfg.ms)));
   const statusCode = cfg.statusCode ?? 504;
   const message = cfg.message ?? `Request timed out after ${timeoutMs}ms`;
   const exposeAbortSignal = cfg.exposeAbortSignal ?? true;
@@ -528,6 +529,7 @@ async function compressBufferWithWebStream(
   const copy = new Uint8Array(input.byteLength);
   copy.set(input);
   const writePromise = writer.write(copy).then(() => writer.close());
+  writePromise.catch(() => {});
 
   const reader = cs.readable.getReader();
   const chunks: Uint8Array[] = [];
@@ -598,10 +600,17 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
       } else if (typeof ctx.res.body === 'string') {
         rawBytes = encoder.encode(ctx.res.body);
       } else {
+        let json: string | undefined;
+        try {
+          json = JSON.stringify(ctx.res.body);
+        } catch {
+          return;
+        }
+        if (json === undefined) return;
         if (!ctx.res.headers['content-type']) {
           ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
         }
-        rawBytes = encoder.encode(JSON.stringify(ctx.res.body));
+        rawBytes = encoder.encode(json);
       }
 
       if (rawBytes.byteLength < thresholdBytes) {
