@@ -629,6 +629,32 @@ function isSafeAttrName(name: string): boolean {
   return true;
 }
 
+const HTML_ATTR_ALIASES: Record<string, string> = {
+  className: 'class',
+  htmlFor: 'for',
+  tabIndex: 'tabindex',
+  readOnly: 'readonly',
+  maxLength: 'maxlength',
+  minLength: 'minlength',
+  colSpan: 'colspan',
+  rowSpan: 'rowspan',
+  autoComplete: 'autocomplete',
+  autoFocus: 'autofocus',
+  inputMode: 'inputmode',
+  spellCheck: 'spellcheck',
+  noValidate: 'novalidate',
+  crossOrigin: 'crossorigin',
+  referrerPolicy: 'referrerpolicy',
+  contentEditable: 'contenteditable',
+  enterKeyHint: 'enterkeyhint',
+  autoCapitalize: 'autocapitalize',
+  autoCorrect: 'autocorrect',
+};
+
+function normalizeAttrName(rawKey: string): string {
+  return HTML_ATTR_ALIASES[rawKey] ?? rawKey;
+}
+
 function isSafeAttrUrl(attrName: string, value: string): boolean {
   if (!URL_BEARING_ATTRS.has(attrName.toLowerCase())) return true;
   // eslint-disable-next-line no-control-regex
@@ -636,8 +662,11 @@ function isSafeAttrUrl(attrName: string, value: string): boolean {
   if (cleaned.startsWith('javascript:') || cleaned.startsWith('vbscript:')) {
     return false;
   }
-  if (cleaned.startsWith('data:') && !cleaned.startsWith('data:image/')) {
-    return false;
+  if (cleaned.startsWith('data:')) {
+    if (!cleaned.startsWith('data:image/')) return false;
+    if (cleaned.startsWith('data:image/svg+xml') && attrName.toLowerCase() !== 'src') {
+      return false;
+    }
   }
   return true;
 }
@@ -818,7 +847,7 @@ function renderIntrinsicAttrsToString(props: Record<string, unknown>): {
     if (rawKey.startsWith('on') && typeof rawVal === 'function') {
       continue;
     }
-    const attrName = rawKey === 'className' ? 'class' : rawKey === 'htmlFor' ? 'for' : rawKey;
+    const attrName = normalizeAttrName(rawKey);
     if (!isSafeAttrName(attrName)) continue;
 
     const resolved = typeof rawVal === 'function' ? (rawVal as () => unknown)() : rawVal;
@@ -1678,6 +1707,7 @@ function createCoreDomEngine(
       }
 
       if (rawKey.startsWith('on')) {
+        if (rawKey.length <= 2) continue;
         const binding =
           typeof rawVal === 'function'
             ? { handler: rawVal as (ev: any) => void }
@@ -1703,22 +1733,27 @@ function createCoreDomEngine(
         }
       }
 
-      const attrName = rawKey === 'className' ? 'class' : rawKey === 'htmlFor' ? 'for' : rawKey;
+      const attrName = normalizeAttrName(rawKey);
       if (!isSafeAttrName(attrName)) continue;
 
       const isBoolProp =
-        attrName === 'checked' || attrName === 'selected' || attrName === 'disabled' || attrName === 'multiple';
+        attrName === 'checked' ||
+        attrName === 'selected' ||
+        attrName === 'disabled' ||
+        attrName === 'multiple' ||
+        attrName === 'readonly';
+      const boolPropName = attrName === 'readonly' ? 'readOnly' : attrName;
 
       const applyAttr = (val: unknown) => {
         if (val === false || val === null || val === undefined) {
           host.removeAttribute(el, attrName);
           if (attrName === 'value') el.value = '';
-          else if (isBoolProp) (el as unknown as Record<string, boolean>)[attrName] = false;
+          else if (isBoolProp) (el as unknown as Record<string, boolean>)[boolPropName] = false;
         } else if (val === true) {
           if (!hydratingExisting || el.getAttribute?.(attrName) !== '') {
             host.setAttribute(el, attrName, '');
           }
-          if (isBoolProp) (el as unknown as Record<string, boolean>)[attrName] = true;
+          if (isBoolProp) (el as unknown as Record<string, boolean>)[boolPropName] = true;
         } else if (attrName === 'style') {
           const css = formatSafeStyle(val);
           if (!css) {
@@ -2119,11 +2154,11 @@ function createCoreDomEngine(
 
       if (currentErr !== null) {
         mountedWithError = true;
-        const fb =
-          typeof ebProps.fallback === 'function'
-            ? ebProps.fallback(currentErr, reset)
-            : ebProps.fallback;
         try {
+          const fb =
+            typeof ebProps.fallback === 'function'
+              ? ebProps.fallback(currentErr, reset)
+              : ebProps.fallback;
           currentNodes = renderIntoArray(targetParent, anchor, fb, innerDisposers, parentErrSink);
         } catch (fbErr) {
           if (parentErrSink && !isThenable(fbErr) && parentErrSink(fbErr)) {
@@ -2175,11 +2210,18 @@ function createCoreDomEngine(
             removeDomNodes(hydrationSlice.ssrNodes, targetParent);
           }
           currentNodes = [];
-          const fb =
-            typeof ebProps.fallback === 'function'
-              ? ebProps.fallback(errObj, reset)
-              : ebProps.fallback;
-          currentNodes = renderIntoArray(targetParent, anchor, fb, innerDisposers, parentErrSink);
+          try {
+            const fb =
+              typeof ebProps.fallback === 'function'
+                ? ebProps.fallback(errObj, reset)
+                : ebProps.fallback;
+            currentNodes = renderIntoArray(targetParent, anchor, fb, innerDisposers, parentErrSink);
+          } catch (fbErr) {
+            if (parentErrSink && !isThenable(fbErr) && parentErrSink(fbErr)) {
+              return;
+            }
+            throw fbErr;
+          }
         }
       } finally {
         isFirstRun = false;
@@ -2471,6 +2513,8 @@ function createCoreDomEngine(
       reportMismatch({ path: vPath, reason: 'marker-missing', expected: `<!--${closeTag}-->`, actual: 'missing' });
       const anchor = makeMarker(fallbackTag);
       insertNode(parent, anchor, nextBeforeRef());
+      removeDomNodes([cur], parent);
+      cursor += 1;
       return { slice: [], anchor, closed: false };
     }
 
@@ -2951,9 +2995,14 @@ function createCoreDomEngine(
         }
       }
     });
-    for (const mFn of frame.mountCallbacks) {
-      const cleanup = mFn();
-      if (typeof cleanup === 'function') frame.cleanupCallbacks.push(cleanup);
+    componentFrameStack.push(frame);
+    try {
+      for (const mFn of frame.mountCallbacks) {
+        const cleanup = mFn();
+        if (typeof cleanup === 'function') frame.cleanupCallbacks.push(cleanup);
+      }
+    } finally {
+      componentFrameStack.pop();
     }
     return result;
   }

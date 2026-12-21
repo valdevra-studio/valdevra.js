@@ -1,4 +1,4 @@
-import { signal, type Signal } from './signals.ts';
+import { effect, signal, type Signal } from './signals.ts';
 import {
   computeVirtualWindow,
   createRef,
@@ -302,8 +302,8 @@ export function resolveNextEnabledIndex(
   const backward =
     orientation === 'horizontal' ? key === 'ArrowLeft' : key === 'ArrowUp';
 
-  if (forward) return findEnabled(currentIndex + 1, 1);
-  if (backward) return findEnabled(currentIndex - 1, -1);
+  if (forward) return findEnabled(currentIndex < 0 ? 0 : currentIndex + 1, 1);
+  if (backward) return findEnabled(currentIndex < 0 ? len - 1 : currentIndex - 1, -1);
   return -1;
 }
 
@@ -341,7 +341,7 @@ export const Tabs = defineComponent<TabsProps>(
         const btn = listRef.current.querySelector<HTMLElement>(
           `[data-vwf-tab-id="${id.replace(/"/g, '\\"')}"]`
         );
-        btn?.focus();
+        btn?.focus?.();
       }
     };
 
@@ -356,10 +356,7 @@ export const Tabs = defineComponent<TabsProps>(
       ) {
         return;
       }
-      const currentIdx = Math.max(
-        0,
-        items.findIndex((item) => item.id === getActiveId())
-      );
+      const currentIdx = items.findIndex((item) => item.id === getActiveId());
       const nextIdx = resolveNextEnabledIndex(items, currentIdx, ev.key, orientation);
       if (nextIdx >= 0 && items[nextIdx]) {
         ev.preventDefault();
@@ -405,7 +402,10 @@ export const Tabs = defineComponent<TabsProps>(
                     : (props.inactiveTabClassName ?? '');
                 return state ? `${base} ${state}`.trim() : base.trim();
               },
-              onClick: () => selectTab(item.id, false),
+              onClick: () => {
+                if (item.disabled) return;
+                selectTab(item.id, false);
+              },
             },
             item.label
           );
@@ -573,6 +573,14 @@ export interface DialogProps {
  * Handles Escape key dismissal, backdrop click, Tab/Shift+Tab focus wrapping,
  * and restores focus to the previously focused element on close.
  */
+const activeModalStack: symbol[] = [];
+let bodyOverflowLockCount = 0;
+let savedBodyOverflow = '';
+
+function isTopActiveModal(token: symbol): boolean {
+  return activeModalStack.length > 0 && activeModalStack[activeModalStack.length - 1] === token;
+}
+
 export const Dialog = defineComponent<DialogProps>(
   (props) => {
     const autoId = useId(props.idPrefix ?? 'vwf-dialog');
@@ -593,11 +601,18 @@ export const Dialog = defineComponent<DialogProps>(
       () => {
         onMount(() => {
           if (typeof document === 'undefined') return;
-          const previousActive = document.activeElement as HTMLElement | null;
-          const prevOverflow = isModal && document.body ? document.body.style.overflow : '';
-          if (isModal && document.body) {
-            document.body.style.overflow = 'hidden';
+          const modalToken = Symbol('vwf-dialog');
+          if (isModal) {
+            activeModalStack.push(modalToken);
+            if (document.body) {
+              if (bodyOverflowLockCount === 0) {
+                savedBodyOverflow = document.body.style.overflow;
+                document.body.style.overflow = 'hidden';
+              }
+              bodyOverflowLockCount += 1;
+            }
           }
+          const previousActive = document.activeElement as HTMLElement | null;
 
           const focusPanel = () => {
             const panel = panelRef.current;
@@ -613,6 +628,7 @@ export const Dialog = defineComponent<DialogProps>(
             typeof window !== 'undefined' ? window.setTimeout(focusPanel, 0) : null;
 
           const onKeyDown = (ev: KeyboardEvent) => {
+            if (isModal && !isTopActiveModal(modalToken)) return;
             if (ev.key === 'Escape' && props.closeOnEscape !== false) {
               ev.preventDefault();
               ev.stopPropagation();
@@ -648,8 +664,16 @@ export const Dialog = defineComponent<DialogProps>(
               window.clearTimeout(timer);
             }
             document.removeEventListener('keydown', onKeyDown, true);
-            if (isModal && document.body) {
-              document.body.style.overflow = prevOverflow;
+            if (isModal) {
+              const idx = activeModalStack.lastIndexOf(modalToken);
+              if (idx >= 0) activeModalStack.splice(idx, 1);
+              if (document.body && bodyOverflowLockCount > 0) {
+                bodyOverflowLockCount -= 1;
+                if (bodyOverflowLockCount === 0) {
+                  document.body.style.overflow = savedBodyOverflow;
+                  savedBodyOverflow = '';
+                }
+              }
             }
             if (previousActive && typeof previousActive.focus === 'function') {
               try {
@@ -1340,6 +1364,11 @@ export function DataTable<T>(props: DataTableProps<T>): ViewChild {
       const vb = readVal(b);
       let cmp = 0;
       if (typeof va === 'number' && typeof vb === 'number') {
+        const aNaN = Number.isNaN(va);
+        const bNaN = Number.isNaN(vb);
+        if (aNaN && bNaN) return 0;
+        if (aNaN) return 1;
+        if (bNaN) return -1;
         cmp = va - vb;
       } else {
         cmp = String(va).localeCompare(String(vb));
@@ -1492,7 +1521,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
       const btn = menuRef.current.querySelector<HTMLElement>(
         `[data-vwf-menu-item="${targetItem.id.replace(/"/g, '\\"')}"]`
       );
-      btn?.focus();
+      btn?.focus?.();
     };
 
     const MenuSurface = defineComponent(
@@ -1507,7 +1536,12 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
 
           const onDocMouseDown = (ev: MouseEvent) => {
             const target = ev.target as Node | null;
-            if (wrapperRef.current && target && !wrapperRef.current.contains(target)) {
+            if (
+              wrapperRef.current &&
+              target &&
+              typeof wrapperRef.current.contains === 'function' &&
+              !wrapperRef.current.contains(target)
+            ) {
               closeMenu(false);
             }
           };
@@ -1528,10 +1562,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
             }
             const active = document.activeElement as HTMLElement | null;
             const activeId = active?.getAttribute?.('data-vwf-menu-item') ?? '';
-            const curIdx = Math.max(
-              0,
-              items.findIndex((i) => i.id === activeId)
-            );
+            const curIdx = items.findIndex((i) => i.id === activeId);
             const nextIdx = resolveNextEnabledIndex(items, curIdx, ev.key, 'vertical');
             if (nextIdx >= 0) {
               ev.preventDefault();
@@ -1539,12 +1570,13 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
             }
           };
 
+          const menuEl = menuRef.current;
           document.addEventListener('mousedown', onDocMouseDown, true);
-          menuRef.current?.addEventListener('keydown', onKeyDown);
+          menuEl?.addEventListener('keydown', onKeyDown);
           return () => {
             if (t !== null && typeof window !== 'undefined') window.clearTimeout(t);
             document.removeEventListener('mousedown', onDocMouseDown, true);
-            menuRef.current?.removeEventListener('keydown', onKeyDown);
+            menuEl?.removeEventListener('keydown', onKeyDown);
           };
         });
 
@@ -1594,6 +1626,15 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
           'aria-controls': menuId,
           className: props.triggerClassName,
           onClick: () => open.set((v) => !v),
+          onKeyDown: (ev: KeyboardEvent) => {
+            if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !open.get()) {
+              ev.preventDefault?.();
+              open.set(true);
+            } else if (ev.key === 'Escape' && open.get()) {
+              ev.preventDefault?.();
+              closeMenu(true);
+            }
+          },
         },
         props.label
       ),
@@ -1894,6 +1935,17 @@ export const Combobox = defineComponent<ComboboxProps>(
       props.onSelect?.(opt);
     };
 
+    const optionIdByValue = new Map<string, number>();
+    let nextOptionSeq = 0;
+    const getOptionDomId = (value: string): string => {
+      let seq = optionIdByValue.get(value);
+      if (seq === undefined) {
+        seq = nextOptionSeq++;
+        optionIdByValue.set(value, seq);
+      }
+      return `${baseId}-opt-${seq}`;
+    };
+
     onMount(() => {
       if (typeof document === 'undefined') return;
       const onDocClick = (ev: MouseEvent) => {
@@ -1946,7 +1998,7 @@ export const Combobox = defineComponent<ComboboxProps>(
         'aria-activedescendant': () => {
           const idx = activeIdx.get();
           const opt = open.get() ? getFiltered()[idx] : undefined;
-          return opt ? `${baseId}-opt-${idx}` : undefined;
+          return opt ? getOptionDomId(opt.value) : undefined;
         },
         placeholder: props.placeholder ?? 'Search...',
         value: () => query.get(),
@@ -1981,19 +2033,20 @@ export const Combobox = defineComponent<ComboboxProps>(
               { role: 'status', className: props.optionClassName },
               props.emptyText ?? 'No matching options.'
             ),
-            children: (opt, idx) =>
+            children: (opt) =>
               h(
                 'button',
                 {
-                  id: `${baseId}-opt-${idx}`,
+                  id: getOptionDomId(opt.value),
                   type: 'button',
                   role: 'option',
                   disabled: opt.disabled === true,
                   'aria-selected': () => (getVal() === opt.value ? 'true' : 'false'),
                   className: () => {
                     const base = props.optionClassName ?? '';
+                    const activeOpt = getFiltered()[activeIdx.get()];
                     const state =
-                      activeIdx.get() === idx
+                      activeOpt?.value === opt.value
                         ? (props.activeOptionClassName ?? '')
                         : (props.inactiveOptionClassName ?? '');
                     return state ? `${base} ${state}`.trim() : base;
@@ -2050,8 +2103,12 @@ export const Checkbox = defineComponent<CheckboxProps>(
     };
 
     onMount(() => {
-      if (!inputRef.current || props.indeterminate === undefined) return;
-      inputRef.current.indeterminate = Boolean(readReactive(props.indeterminate));
+      if (props.indeterminate === undefined) return;
+      const stop = effect(() => {
+        if (!inputRef.current) return;
+        inputRef.current.indeterminate = Boolean(readReactive(props.indeterminate!));
+      });
+      onCleanup(stop);
     });
 
     return h(

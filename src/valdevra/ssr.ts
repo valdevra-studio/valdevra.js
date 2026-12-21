@@ -108,14 +108,39 @@ export function definePage<TData = unknown>(def: PageDefinition<TData>): PageDef
   return def;
 }
 
+function stripWeakEtagPrefix(tag: string): string {
+  return tag.startsWith('W/') ? tag.slice(2) : tag;
+}
+
+function splitIfNoneMatchTokens(header: string): string[] {
+  const tokens: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i];
+    if (ch === '"' && (i === 0 || header[i - 1] !== '\\')) {
+      inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      const part = header.slice(start, i).trim();
+      if (part) tokens.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = header.slice(start).trim();
+  if (tail) tokens.push(tail);
+  return tokens;
+}
+
 export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
   if (!ifNoneMatch) return false;
   const trimmed = ifNoneMatch.trim();
   if (!trimmed) return false;
   if (trimmed === '*') return true;
-  return trimmed.split(',').some((candidate) => {
-    const token = candidate.trim();
-    return token === '*' || token === etag;
+  const targetOpaque = stripWeakEtagPrefix(etag.trim());
+  if (!targetOpaque) return false;
+  return splitIfNoneMatchTokens(trimmed).some((token) => {
+    if (token === '*') return true;
+    return stripWeakEtagPrefix(token) === targetOpaque;
   });
 }
 

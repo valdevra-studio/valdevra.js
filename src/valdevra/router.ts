@@ -2345,6 +2345,15 @@ export function createRouter(
     const { pathname, query, searchParams } = normalizePath(cleanRaw);
     const visited = navOptions._visitedRedirects ?? new Set<string>();
     const source: NavigationSource = navOptions.source ?? 'navigate';
+    const cancelledState = (error: string, m?: RouteMatch): RouterState => ({
+      path: pathname,
+      params: m ? m.params : {},
+      query: m ? m.query : query,
+      searchParams: m ? m.searchParams : searchParams,
+      data: null,
+      status: 'cancelled',
+      error,
+    });
 
     setTransition({
       isNavigating: true,
@@ -2359,15 +2368,7 @@ export function createRouter(
     for (const hook of beforeHooks) {
       const decision = await hook({ from: prevPath, to: cleanRaw });
       if (controller.signal.aborted || currentSeq !== navSequence) {
-        return {
-          path: pathname,
-          params: {},
-          query,
-          searchParams,
-          data: null,
-          status: 'cancelled',
-          error: 'Navigation superseded by a newer request',
-        };
+        return cancelledState('Navigation superseded by a newer request');
       }
       if (decision && decision.redirect && decision.redirect !== cleanRaw) {
         const safe = assertSafeRedirect(decision.redirect);
@@ -2449,6 +2450,9 @@ export function createRouter(
           searchParams,
           signal: controller.signal,
         });
+        if (controller.signal.aborted || currentSeq !== navSequence) {
+          return cancelledState('Navigation superseded while loading 404 route');
+        }
       }
       const state: RouterState = {
         path: pathname,
@@ -2483,17 +2487,12 @@ export function createRouter(
     try {
       await hydrateChainLazy(matched);
       if (controller.signal.aborted || currentSeq !== navSequence) {
-        return {
-          path: pathname,
-          params: matched.params,
-          query: matched.query,
-          searchParams: matched.searchParams,
-          data: null,
-          status: 'cancelled',
-          error: 'Navigation superseded while loading route module',
-        };
+        return cancelledState('Navigation superseded while loading route module', matched);
       }
     } catch (err) {
+      if (controller.signal.aborted || currentSeq !== navSequence) {
+        return cancelledState('Navigation superseded while loading route module', matched);
+      }
       const errObj = err instanceof Error ? err : new Error('Failed to load lazy route module');
       const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
       const errState: RouterState = {
@@ -2647,15 +2646,7 @@ export function createRouter(
       navOptions.request
     );
     if (controller.signal.aborted || currentSeq !== navSequence) {
-      return {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        data: null,
-        status: 'cancelled',
-        error: 'Navigation superseded during route middleware',
-      };
+      return cancelledState('Navigation superseded during route middleware', matched);
     }
     if (!mwDecision.allow) {
       if (mwDecision.redirect && mwDecision.redirect !== cleanRaw) {
@@ -2760,15 +2751,7 @@ export function createRouter(
       if (item.guard) {
         const decision = await item.guard(ctx);
         if (controller.signal.aborted || currentSeq !== navSequence) {
-          return {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            data: null,
-            status: 'cancelled',
-            error: 'Navigation superseded during route guard',
-          };
+          return cancelledState('Navigation superseded during route guard', matched);
         }
         if (!decision.allow) {
           if (decision.redirect && decision.redirect !== cleanRaw) {
@@ -2940,15 +2923,7 @@ export function createRouter(
             source,
             reason: 'Superseded by newer navigation',
           });
-          return {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            data: null,
-            status: 'cancelled',
-            error: 'Navigation superseded by newer request',
-          };
+          return cancelledState('Navigation superseded by newer request', matched);
         }
         leafData = loaded.leafData;
         loaderDataByRoute = loaded.loaderDataByRoute;
@@ -2976,6 +2951,9 @@ export function createRouter(
           });
         }
       } catch (err) {
+        if (controller.signal.aborted || currentSeq !== navSequence) {
+          return cancelledState('Navigation superseded by newer request', matched);
+        }
         const errObj = err instanceof Error ? err : new Error('Loader failed');
         const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
         const errorState: RouterState = {
@@ -3598,8 +3576,10 @@ export function bindBrowserRouter(
     hash: string | null;
     replace: boolean;
   } | null {
-    const rawHref = el.getAttribute('href');
-    if (!rawHref || rawHref.startsWith('#')) return null;
+    const rawHrefAttr = el.getAttribute('href');
+    if (!rawHrefAttr) return null;
+    const rawHref = rawHrefAttr.trim();
+    if (!rawHref || rawHref.startsWith('#') || /[\x00-\x1f\x7f]/.test(rawHref)) return null;
     if (/^(mailto:|tel:|javascript:|data:|blob:)/i.test(rawHref)) return null;
 
     const targetAttr = el.getAttribute('target');
@@ -4150,7 +4130,9 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
         throw new Error(`Invalid JSON route response from "${url}" (HTTP ${res.status})`);
       }
     })().finally(() => {
-      inflightGets.delete(url);
+      if (inflightGets.get(url) === task) {
+        inflightGets.delete(url);
+      }
     });
 
     if (dedupe && !reqOptions.signal) {

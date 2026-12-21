@@ -11860,6 +11860,1150 @@ test('Phase 103: MultiSelect WAI-ARIA 1.2 listbox keyboard navigation (ArrowDown
   mount.unmount();
 });
 
+test('Phase 104: onCleanup() inside onMount(), canonical HTML attr SSR/DOM parity, readOnly sync, resolveNextEnabledIndex(-1), DropdownMenu & Popover Escape scoping (ADR-106)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    readOnly?: boolean;
+  };
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  const prevDoc = (globalThis as any).document;
+  (globalThis as any).document = {
+    body: { nodeType: 1 },
+    documentElement: { nodeType: 1 },
+    activeElement: null,
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = docListeners.get(type);
+      if (!s) {
+        s = new Set();
+        docListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+    createElement: (tag: string) => dom.document.createElement(tag),
+    createTextNode: (text: string) => dom.document.createTextNode(text),
+    createComment: (text: string) => dom.document.createComment?.(text),
+  };
+
+  try {
+    // 1. onCleanup() called INSIDE onMount() actually executes on unmount()
+    let nestedCleanupRan = 0;
+    const NestedCleanupComp = defineComponent(() => {
+      onMount(() => {
+        onCleanup(() => {
+          nestedCleanupRan += 1;
+        });
+      });
+      return h('div', null, 'mounted');
+    });
+    const ncHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const ncMount = mountView(ncHost, h(NestedCleanupComp, null), {
+      document: dom.document as unknown as DomDocumentAdapter,
+    });
+    assert.equal(nestedCleanupRan, 0);
+    ncMount.unmount();
+    assert.equal(nestedCleanupRan, 1);
+
+    // 2. Popover detaches document listeners cleanly on unmount (no leak)
+    const popOpen = signal(true);
+    const popHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const popMount = mountView(
+      popHost,
+      h(Popover, { open: popOpen, triggerLabel: 'Info', ariaLabel: 'Info popover' }, h('p', null, 'Body')),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    assert.equal(docListeners.get('keydown')?.size ?? 0, 1);
+    assert.equal(docListeners.get('pointerdown')?.size ?? 0, 1);
+
+    // 3. Popover ignores Escape & does NOT stopPropagation when focus is outside root
+    const popRoot = popHost.querySelector('[data-vwf-popover]')! as any;
+    const popTrigger = popRoot.querySelector('button')!;
+    popRoot.contains = (target: any) => target === popRoot || target === popTrigger;
+    const outsideEl = { nodeType: 1 };
+    (globalThis as any).document.activeElement = outsideEl;
+    let stopped = false;
+    for (const fn of docListeners.get('keydown') ?? []) {
+      fn({ key: 'Escape', stopPropagation: () => { stopped = true; } });
+    }
+    assert.equal(popOpen.get(), true, 'Popover must stay open when Escape originates outside');
+    assert.equal(stopped, false, 'Popover must not swallow Escape from unrelated outside element');
+
+    // When activeElement is inside the Popover, Escape closes it and stops propagation
+    (globalThis as any).document.activeElement = popTrigger;
+    for (const fn of docListeners.get('keydown') ?? []) {
+      fn({ key: 'Escape', stopPropagation: () => { stopped = true; } });
+    }
+    assert.equal(popOpen.get(), false);
+    assert.equal(stopped, true);
+
+    popMount.unmount();
+    assert.equal(docListeners.get('keydown')?.size ?? 0, 0, 'Popover must detach keydown listener on unmount');
+    assert.equal(docListeners.get('pointerdown')?.size ?? 0, 0, 'Popover must detach pointerdown listener on unmount');
+
+    // 4. Canonical HTML attribute normalization in SSR & DOM + reactive el.readOnly sync
+    const ssrHtml = renderViewToString(
+      h('input', {
+        tabIndex: -1,
+        readOnly: true,
+        maxLength: 6,
+        autoComplete: 'one-time-code',
+        inputMode: 'numeric',
+      })
+    ).html;
+    assert.ok(ssrHtml.includes('tabindex="-1"'));
+    assert.ok(ssrHtml.includes(' readonly'));
+    assert.ok(ssrHtml.includes('maxlength="6"'));
+    assert.ok(ssrHtml.includes('autocomplete="one-time-code"'));
+    assert.ok(ssrHtml.includes('inputmode="numeric"'));
+    assert.equal(ssrHtml.includes('tabIndex='), false);
+    assert.equal(ssrHtml.includes('readOnly'), false);
+
+    const roSig = signal(true);
+    const roHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const roMount = mountView(
+      roHost,
+      h('input', { tabIndex: 0, readOnly: () => roSig.get(), maxLength: 10 }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const roInput = roHost.querySelector('input')!;
+    assert.equal(roInput.getAttribute('tabindex'), '0');
+    assert.equal(roInput.getAttribute('maxlength'), '10');
+    assert.equal(roInput.getAttribute('readonly'), '');
+    assert.equal(roInput.readOnly, true);
+    roSig.set(false);
+    await nextTick();
+    assert.equal(roInput.getAttribute('readonly'), null);
+    assert.equal(roInput.readOnly, false);
+    roMount.unmount();
+
+    // 5. resolveNextEnabledIndex(-1, ...) lands on first/last enabled item
+    const menuItems = [
+      { id: 'a', label: 'A' },
+      { id: 'b', label: 'B', disabled: true },
+      { id: 'c', label: 'C' },
+    ];
+    assert.equal(resolveNextEnabledIndex(menuItems, -1, 'ArrowDown', 'vertical'), 0);
+    assert.equal(resolveNextEnabledIndex(menuItems, -1, 'ArrowUp', 'vertical'), 2);
+
+    // 6. DropdownMenu trigger opens with ArrowDown/ArrowUp and closes with Escape
+    const ddHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const ddMount = mountView(
+      ddHost,
+      h(DropdownMenu, { label: 'Actions', items: menuItems }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const ddTrigger = ddHost.querySelector('button')!;
+    assert.equal(ddTrigger.getAttribute('aria-expanded'), 'false');
+    ddTrigger.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    await nextTick();
+    assert.equal(ddTrigger.getAttribute('aria-expanded'), 'true');
+    ddTrigger.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+    await nextTick();
+    assert.equal(ddTrigger.getAttribute('aria-expanded'), 'false');
+    ddTrigger.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+    await nextTick();
+    assert.equal(ddTrigger.getAttribute('aria-expanded'), 'true');
+    ddMount.unmount();
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('Phase 105: Dialog LIFO nested-modal stack & ref-counted scroll lock, Combobox filtered aria-activedescendant parity & CommandList query reset (ADR-107)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  const prevDoc = (globalThis as any).document;
+  const mockBody = { nodeType: 1, style: { overflow: 'auto' }, appendChild: () => {}, removeChild: () => {} };
+  (globalThis as any).document = {
+    body: mockBody,
+    documentElement: { nodeType: 1 },
+    activeElement: null,
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = docListeners.get(type);
+      if (!s) {
+        s = new Set();
+        docListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+    createElement: (tag: string) => dom.document.createElement(tag),
+    createTextNode: (text: string) => dom.document.createTextNode(text),
+    createComment: (text: string) => dom.document.createComment?.(text),
+  };
+
+  try {
+    // 1. Nested Dialogs dismiss in LIFO order and restore body.style.overflow only when last modal closes
+    const openA = signal(true);
+    const openB = signal(false);
+    const portalA = dom.document.createElement('div') as unknown as TestDomEl;
+    const portalB = dom.document.createElement('div') as unknown as TestDomEl;
+    const dlgHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const dlgMount = mountView(
+      dlgHost,
+      h(
+        'div',
+        null,
+        h(Dialog, { open: openA, title: 'Dialog A', portalTarget: portalA as any }, h('p', null, 'A')),
+        h(Dialog, { open: openB, title: 'Dialog B', portalTarget: portalB as any }, h('p', null, 'B'))
+      ),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    assert.equal(mockBody.style.overflow, 'hidden');
+
+    openB.set(true);
+    await nextTick();
+    assert.equal(mockBody.style.overflow, 'hidden');
+
+    const fireEsc = () => {
+      for (const fn of Array.from(docListeners.get('keydown') ?? [])) {
+        fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      }
+    };
+    fireEsc();
+    await nextTick();
+    assert.equal(openB.get(), false, 'Top modal B must close first on Escape');
+    assert.equal(openA.get(), true, 'Background modal A must remain open when B handles Escape');
+    assert.equal(mockBody.style.overflow, 'hidden', 'Scroll must remain locked while modal A is open');
+
+    fireEsc();
+    await nextTick();
+    assert.equal(openA.get(), false, 'Modal A closes on second Escape');
+    assert.equal(mockBody.style.overflow, 'auto', 'Original body overflow must restore when last modal closes');
+
+    // Out-of-order close safety (A closes before B)
+    openA.set(true);
+    await nextTick();
+    openB.set(true);
+    await nextTick();
+    openA.set(false);
+    await nextTick();
+    assert.equal(mockBody.style.overflow, 'hidden');
+    openB.set(false);
+    await nextTick();
+    assert.equal(mockBody.style.overflow, 'auto');
+    dlgMount.unmount();
+
+    // 2. Combobox aria-activedescendant & active class stay synced after filtering keyed <For> options
+    const cbHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const cbMount = mountView(
+      cbHost,
+      h(Combobox, {
+        ariaLabel: 'Framework feature',
+        activeOptionClassName: 'is-active',
+        options: [
+          { value: 'alpha', label: 'Alpha' },
+          { value: 'beta', label: 'Beta' },
+          { value: 'gamma', label: 'Gamma' },
+        ],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const cbInput = cbHost.querySelector('input')!;
+    cbInput.dispatch('focus', {});
+    await nextTick();
+    cbInput.dispatch('input', { target: { value: 'beta' } });
+    await nextTick();
+    cbInput.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    await nextTick();
+    const activeDesc = cbInput.getAttribute('aria-activedescendant');
+    const filteredOpts = cbHost.querySelectorAll('[role="option"]');
+    assert.equal(filteredOpts.length, 1);
+    assert.ok(activeDesc, 'aria-activedescendant must be set');
+    assert.equal(filteredOpts[0]!.getAttribute('id'), activeDesc, 'option DOM id must match aria-activedescendant after filtering');
+    assert.ok(
+      (filteredOpts[0]!.getAttribute('class') ?? '').includes('is-active'),
+      'filtered active option must receive activeOptionClassName'
+    );
+    cbMount.unmount();
+
+    // 3. CommandList resets activeIndex to 0 when search query changes
+    const cmdHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const cmdMount = mountView(
+      cmdHost,
+      h(CommandList, {
+        label: 'Commands',
+        items: [
+          { id: 'c1', label: 'Build App' },
+          { id: 'c2', label: 'Build Docs' },
+          { id: 'c3', label: 'Build Server' },
+        ],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const cmdInput = cmdHost.querySelector('input')!;
+    cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    cmdInput.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    await nextTick();
+    assert.ok(cmdInput.getAttribute('aria-activedescendant')?.endsWith('-opt-2'));
+    cmdInput.dispatch('input', { target: { value: 'Build' } });
+    await nextTick();
+    assert.ok(
+      cmdInput.getAttribute('aria-activedescendant')?.endsWith('-opt-0'),
+      'CommandList must highlight first matching result after typing query'
+    );
+    cmdMount.unmount();
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('Phase 106: TreeView disabled-node keyboard skipping & roving tabindex fallback, Tabs unmatched activeId & disabled click guard (ADR-108)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    focus?: () => void;
+  };
+
+  // 1. TreeView skips disabled nodes on ArrowDown/ArrowUp/Home/End and sets tabindex=0 on first enabled node
+  const selectedIds: string[] = [];
+  const treeHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const treeMount = mountView(
+    treeHost,
+    h(TreeView, {
+      ariaLabel: 'Files',
+      onSelect: (n) => selectedIds.push(n.id),
+      items: [
+        { id: 'disabled-first', label: 'Locked', disabled: true },
+        { id: 'src', label: 'src' },
+        { id: 'disabled-mid', label: 'Secret', disabled: true },
+        { id: 'readme', label: 'README.md' },
+      ],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+
+  const focused: string[] = [];
+  const treeItems = treeHost.querySelectorAll('[role="treeitem"]');
+  assert.equal(treeItems.length, 4);
+  assert.equal(treeItems[0]!.getAttribute('tabindex'), '-1', 'disabled first node must not receive roving tabindex=0');
+  assert.equal(treeItems[1]!.getAttribute('tabindex'), '0', 'first enabled node must receive roving tabindex=0');
+
+  treeItems.forEach((el, i) => {
+    el.focus = () => focused.push(String(i));
+  });
+
+  // Enter on disabled node does not select it
+  treeItems[0]!.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.deepEqual(selectedIds, []);
+
+  // ArrowDown from 'src' (index 1) skips disabled 'Secret' (index 2) and focuses 'README.md' (index 3)
+  treeItems[1]!.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+  // ArrowUp from 'README.md' (index 3) skips disabled 'Secret' (index 2) and focuses 'src' (index 1)
+  treeItems[3]!.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+  // Home skips disabled 'Locked' (index 0) and focuses 'src' (index 1)
+  treeItems[3]!.dispatch('keydown', { key: 'Home', preventDefault() {} });
+  // End focuses 'README.md' (index 3)
+  treeItems[1]!.dispatch('keydown', { key: 'End', preventDefault() {} });
+  assert.deepEqual(focused, ['3', '1', '1', '3']);
+  treeMount.unmount();
+
+  // 2. Tabs handles unmatched activeId on ArrowRight (lands on tab 0) and ignores click on disabled tab
+  const activeTab = signal('missing');
+  const tabsHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tabsMount = mountView(
+    tabsHost,
+    h(Tabs, {
+      ariaLabel: 'Sections',
+      activeId: activeTab,
+      items: [
+        { id: 'overview', label: 'Overview', content: 'Overview body' },
+        { id: 'locked', label: 'Locked', disabled: true, content: 'Locked body' },
+        { id: 'settings', label: 'Settings', content: 'Settings body' },
+      ],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const tabList = tabsHost.querySelector('[role="tablist"]')!;
+  const tabButtons = tabsHost.querySelectorAll('[role="tab"]');
+  tabButtons[1]!.dispatch('click', {});
+  assert.equal(activeTab.get(), 'missing', 'clicking disabled tab must not activate it');
+  tabList.dispatch('keydown', { key: 'ArrowRight', preventDefault() {} });
+  assert.equal(activeTab.get(), 'overview', 'ArrowRight with unmatched activeId must select first enabled tab');
+  tabsMount.unmount();
+});
+
+test('Phase 107: DataTable NaN-safe numeric sorting & SplitPane pointercancel listener cleanup (ADR-109)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+
+  // 1. DataTable sorts NaN numeric values deterministically last in both asc and desc
+  const sortState = signal<{ key: string; dir: 'asc' | 'desc' } | null>({ key: 'score', dir: 'asc' });
+  const dtHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const dtMount = mountView(
+    dtHost,
+    h(DataTable<{ id: string; score: number }>, {
+      ariaLabel: 'Scores',
+      sortState,
+      keyFn: (r) => r.id,
+      rows: [
+        { id: 'nan1', score: Number.NaN },
+        { id: 'mid', score: 50 },
+        { id: 'low', score: 10 },
+        { id: 'high', score: 90 },
+      ],
+      columns: [
+        { key: 'id', header: 'ID', render: (r) => r.id },
+        { key: 'score', header: 'Score', sortable: true, render: (r) => String(r.score) },
+      ],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const readOrder = () =>
+    dtHost.querySelector('tbody')!.querySelectorAll('tr').map((tr) => tr.querySelectorAll('td')[0]?.textContent);
+  assert.deepEqual(readOrder(), ['low', 'mid', 'high', 'nan1']);
+  sortState.set({ key: 'score', dir: 'desc' });
+  await nextTick();
+  assert.deepEqual(readOrder(), ['high', 'mid', 'low', 'nan1']);
+  dtMount.unmount();
+
+  // 2. SplitPane detaches pointermove/pointerup/pointercancel on window pointercancel
+  const prevWin = (globalThis as any).window;
+  const winListeners = new Map<string, Set<(ev: any) => void>>();
+  (globalThis as any).window = {
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = winListeners.get(type);
+      if (!s) {
+        s = new Set();
+        winListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  try {
+    const spHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const spMount = mountView(
+      spHost,
+      h(SplitPane, {
+        ariaLabel: 'Split',
+        primary: h('div', null, 'Left'),
+        secondary: h('div', null, 'Right'),
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const divider = spHost.querySelector('[role="separator"]')!;
+    divider.dispatch('pointerdown', { preventDefault() {} });
+    assert.equal(winListeners.get('pointermove')?.size ?? 0, 1);
+    assert.equal(winListeners.get('pointerup')?.size ?? 0, 1);
+    assert.equal(winListeners.get('pointercancel')?.size ?? 0, 1);
+
+    for (const fn of Array.from(winListeners.get('pointercancel') ?? [])) {
+      fn({});
+    }
+    assert.equal(winListeners.get('pointermove')?.size ?? 0, 0);
+    assert.equal(winListeners.get('pointerup')?.size ?? 0, 0);
+    assert.equal(winListeners.get('pointercancel')?.size ?? 0, 0);
+    spMount.unmount();
+  } finally {
+    (globalThis as any).window = prevWin;
+  }
+});
+
+test('Phase 108: Checkbox reactive indeterminate, DropdownMenu cleanup, KeyValueEditor reactivity & disabled guards (ADR-110)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    indeterminate?: boolean;
+    value?: string;
+    contains?: (node: unknown) => boolean;
+    focus?: () => void;
+  };
+
+  // 1. Checkbox keeps input.indeterminate reactively synchronized with Signal<boolean>
+  const indet = signal(true);
+  const chkHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const chkMount = mountView(
+    chkHost,
+    h(Checkbox, { label: 'Select all', indeterminate: indet }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const chkInput = chkHost.querySelector('input')!;
+  assert.equal(chkInput.indeterminate, true);
+  indet.set(false);
+  await nextTick();
+  assert.equal(chkInput.indeterminate, false);
+  chkMount.unmount();
+  // Stopped effect must not overwrite after unmount
+  indet.set(true);
+  await nextTick();
+  assert.equal(chkInput.indeterminate, false);
+
+  // 2. DropdownMenu runs cleanly in headless DOM without .focus() / .contains() and detaches keydown/mousedown on close
+  const prevDoc = (globalThis as any).document;
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  (globalThis as any).document = {
+    activeElement: null,
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = docListeners.get(type);
+      if (!s) {
+        s = new Set();
+        docListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+  try {
+    const dmHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const dmMount = mountView(
+      dmHost,
+      h(DropdownMenu, {
+        label: 'Actions',
+        items: [
+          { id: 'edit', label: 'Edit' },
+          { id: 'del', label: 'Delete' },
+        ],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const dmTrigger = dmHost.querySelector('button')!;
+    dmTrigger.dispatch('click', {});
+    await nextTick();
+    const menuEl = dmHost.querySelector('[role="menu"]')!;
+    assert.ok(menuEl);
+    assert.equal(docListeners.get('mousedown')?.size ?? 0, 1);
+    // mousedown without .contains() on wrapper must not throw
+    for (const fn of Array.from(docListeners.get('mousedown') ?? [])) {
+      fn({ target: {} });
+    }
+    // ArrowDown in headless DOM without .focus() must not throw
+    menuEl.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    // Escape closes menu and cleans up listeners
+    menuEl.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+    await nextTick();
+    assert.equal(dmHost.querySelector('[role="menu"]'), null);
+    assert.equal(docListeners.get('mousedown')?.size ?? 0, 0);
+    dmMount.unmount();
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+
+  // 3. KeyValueEditor reacts to external row value changes & renumbers aria-labels after deletion
+  const kvRows = signal([
+    { id: 'r1', key: 'API_URL', value: 'https://a.test' },
+    { id: 'r2', key: 'TIMEOUT', value: '3000' },
+  ]);
+  const kvHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const kvMount = mountView(
+    kvHost,
+    h(KeyValueEditor, { label: 'Env', rows: kvRows }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  kvRows.set([
+    { id: 'r1', key: 'API_URL', value: 'https://b.test' },
+    { id: 'r2', key: 'TIMEOUT', value: '3000' },
+  ]);
+  await nextTick();
+  const inputsAfterUpdate = kvHost.querySelectorAll('input');
+  assert.equal(inputsAfterUpdate[1]?.value, 'https://b.test');
+  assert.equal(inputsAfterUpdate[2]?.getAttribute('aria-label'), 'Env key 2');
+
+  kvRows.set([{ id: 'r2', key: 'TIMEOUT', value: '3000' }]);
+  await nextTick();
+  const inputsAfterDelete = kvHost.querySelectorAll('input');
+  assert.equal(inputsAfterDelete[0]?.getAttribute('aria-label'), 'Env key 1');
+  assert.equal(inputsAfterDelete[1]?.getAttribute('aria-label'), 'Env value 1');
+  kvMount.unmount();
+
+  // 4. Checklist ignores synthetic change on disabled item without calling onChange
+  let clCalls = 0;
+  const clHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const clMount = mountView(
+    clHost,
+    h(Checklist, {
+      label: 'Checks',
+      defaultItems: [{ id: 'locked', label: 'Locked step', checked: false, disabled: true }],
+      onChange: () => {
+        clCalls += 1;
+      },
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  clHost.querySelector('input')!.dispatch('change', {});
+  assert.equal(clCalls, 0);
+  clMount.unmount();
+
+  // 5. PasswordInput ignores synthetic input when disabled
+  const pwVal = signal('secret');
+  let pwCalls = 0;
+  const pwHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const pwMount = mountView(
+    pwHost,
+    h(PasswordInput, {
+      label: 'Password',
+      value: pwVal,
+      disabled: true,
+      onChange: () => {
+        pwCalls += 1;
+      },
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  pwHost.querySelector('input')!.dispatch('input', { target: { value: 'hacked' } });
+  assert.equal(pwVal.get(), 'secret');
+  assert.equal(pwCalls, 0);
+  pwMount.unmount();
+});
+
+test('Phase 109: SVG data URI attr guard, initial ErrorBoundary fallback forwarding, bare on prop, unclosed hydration marker, and sync view transition abort', async () => {
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    listeners?: Map<string, unknown[]>;
+  };
+
+  // 1. data:image/svg+xml blocked on navigable/executable attributes while preserving CSS url(...) / img src
+  const ssrRes = renderViewToString(
+    h('div', null,
+      h('a', { href: 'data:image/svg+xml;base64,PHN2Zy8+' }, 'link'),
+      h('a', { 'xlink:href': 'data:image/svg+xml,<svg></svg>' }, 'xlink'),
+      h('form', { action: 'data:image/svg+xml;base64,PHN2Zy8+' }),
+      h('button', { formaction: 'data:image/svg+xml;base64,PHN2Zy8+' }, 'go'),
+      h('object', { data: 'data:image/svg+xml;base64,PHN2Zy8+' }),
+      h('img', { src: 'data:image/svg+xml;base64,AAA' }),
+      h('div', { style: 'background: url(data:image/svg+xml;base64,AAA)' })
+    )
+  );
+  const ssrHtml = ssrRes.html;
+  assert.ok(!ssrHtml.includes('href="data:image/svg+xml'), 'href must strip data:image/svg+xml');
+  assert.ok(!ssrHtml.includes('xlink:href="data:image/svg+xml'), 'xlink:href must strip data:image/svg+xml');
+  assert.ok(!ssrHtml.includes('action="data:image/svg+xml'), 'action must strip data:image/svg+xml');
+  assert.ok(!ssrHtml.includes('formaction="data:image/svg+xml'), 'formaction must strip data:image/svg+xml');
+  assert.ok(!ssrHtml.includes('data="data:image/svg+xml'), 'data must strip data:image/svg+xml');
+  assert.ok(ssrHtml.includes('src="data:image/svg+xml;base64,AAA"'), 'img src stays compatible');
+  assert.ok(ssrHtml.includes('background:url(data:image/svg+xml;base64,AAA)'), 'CSS url stays compatible');
+
+  // 2. Nested ErrorBoundary catches a fallback thrown synchronously during inner initial mount
+  const dom = createTestDom();
+  const ebHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const outerErrors: string[] = [];
+  const innerErrors: string[] = [];
+  const ebMount = mountView(
+    ebHost,
+    h(
+      ErrorBoundary,
+      {
+        onError: (e: Error) => outerErrors.push(e.message),
+        fallback: (e: Error) => h('p', { 'data-testid': 'outer-fb' }, `outer:${e.message}`),
+      },
+      h(
+        ErrorBoundary,
+        {
+          onError: (e: Error) => innerErrors.push(e.message),
+          fallback: () => {
+            throw new Error('inner-fallback-boom');
+          },
+        },
+        () => {
+          throw new Error('inner-child-boom');
+        }
+      )
+    ),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  assert.deepEqual(innerErrors, ['inner-child-boom']);
+  assert.deepEqual(outerErrors, ['inner-fallback-boom']);
+  assert.equal(ebHost.querySelector('[data-testid="outer-fb"]')?.textContent, 'outer:inner-fallback-boom');
+  ebMount.unmount();
+
+  // 3. Bare `on` prop does not register an empty "" event listener or run callback as attribute getter
+  let bareOnCalls = 0;
+  const bareOnSsr = renderViewToString(
+    h('button', {
+      on: () => {
+        bareOnCalls += 1;
+        return 'bad';
+      },
+    }, 'ok')
+  ).html;
+  assert.equal(bareOnCalls, 0);
+  assert.ok(!bareOnSsr.includes('on="bad"'));
+  const onHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const onMount = mountView(
+    onHost,
+    h('button', {
+      on: () => {
+        bareOnCalls += 1;
+      },
+    }, 'ok'),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const btn = onHost.querySelector('button')!;
+  assert.equal(btn.listeners?.has('') ?? false, false);
+  assert.equal(bareOnCalls, 0);
+  onMount.unmount();
+
+  // 4. Unclosed comment marker in hydrateView removes orphaned open marker and advances cursor
+  const hydHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const strayComment = dom.document.createComment!('vwf-d');
+  const siblingP = dom.document.createElement('p');
+  siblingP.appendChild(dom.document.createTextNode('after'));
+  hydHost.appendChild(strayComment);
+  hydHost.appendChild(siblingP);
+  const hydMismatches: Array<{ reason: string; expected?: string }> = [];
+  const hydMount = hydrateView(
+    hydHost,
+    h(Fragment, null, () => 'hi', h('p', null, 'after')),
+    {
+      document: dom.document as unknown as DomDocumentAdapter,
+      onMismatch: (m) => hydMismatches.push({ reason: m.reason, expected: m.expected }),
+    }
+  );
+  assert.ok(hydMismatches.some((m) => m.reason === 'marker-missing' && m.expected === '<!--/vwf-d-->'));
+  const hasStrayOpen = Array.from(hydHost.childNodes ?? []).some(
+    (n) => n.nodeType === 8 && (n as unknown as { data: string }).data === 'vwf-d'
+  );
+  assert.equal(hasStrayOpen, false, 'orphaned open comment marker must be removed');
+  assert.equal(hydHost.querySelector('p')?.textContent, 'after');
+  hydMount.unmount();
+
+  // 5. runViewTransition calls skipTransition when AbortController aborts synchronously inside startViewTransition
+  let skipCount = 0;
+  const ac = new AbortController();
+  const fakeDoc = {
+    startViewTransition(cb: () => Promise<void>) {
+      ac.abort();
+      const finished = Promise.resolve().then(cb);
+      return {
+        finished,
+        skipTransition() {
+          skipCount += 1;
+        },
+      };
+    },
+  };
+  const vt = runViewTransition(() => 'done', { document: fakeDoc as unknown as Document, signal: ac.signal });
+  assert.equal(vt.supported, true);
+  assert.equal(skipCount, 1);
+  assert.equal(await vt.finished, 'done');
+});
+
+test('Phase 110: watch immediate+once TDZ fix, createAsyncResource mutate cancellation, vendor prefix guard, asset manifest unsafe keys & srcset path handling (ADR-113)', async () => {
+  // 1. watch({ immediate: true, once: true }) fires once immediately without TDZ ReferenceError and stops cleanly
+  const count = signal(1);
+  const seen: number[] = [];
+  const stopOnce = watch(
+    count,
+    (v) => {
+      seen.push(v);
+    },
+    { immediate: true, once: true }
+  );
+  count.set(2);
+  count.set(3);
+  stopOnce();
+  assert.deepEqual(seen, [1]);
+
+  // 2. createAsyncResource.mutate() aborts in-flight fetch, clears loading, and prevents stale overwrite
+  let resolveFetch!: (val: string) => void;
+  let capturedSignal!: AbortSignal;
+  const resource = createAsyncResource<string>(
+    (_key, ctx) => {
+      capturedSignal = ctx.signal;
+      return new Promise<string>((resolve) => {
+        resolveFetch = resolve;
+      });
+    },
+    { immediate: true }
+  );
+  assert.equal(resource.loading.get(), true);
+  assert.equal(resource.status.get(), 'pending');
+  resource.mutate('optimistic');
+  assert.equal(capturedSignal.aborted, true);
+  assert.equal(resource.data.get(), 'optimistic');
+  assert.equal(resource.loading.get(), false);
+  assert.equal(resource.status.get(), 'ready');
+  resolveFetch('stale-server');
+  await nextTick();
+  assert.equal(resource.data.get(), 'optimistic');
+  resource.dispose();
+
+  // 3. processCss({ vendorPrefix: true }) does not double-prefix already-prefixed declarations
+  const prefixed = processCss('.box { -webkit-user-select: none; user-select: text; -webkit-backdrop-filter: blur(4px); }', {
+    vendorPrefix: true,
+    minify: true,
+  });
+  assert.ok(!prefixed.css.includes('-webkit--webkit-'));
+  assert.ok(prefixed.css.includes('-webkit-user-select:none'));
+  assert.ok(prefixed.css.includes('-webkit-user-select:text'));
+  assert.ok(prefixed.css.includes('user-select:text'));
+
+  // 4. buildAssetManifest rejects unsafe prototype keys & resolveAssetUrl uses own-property lookup
+  for (const bad of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(() => buildAssetManifest([{ path: bad, content: 'x' }]), /traversal/i);
+  }
+  const cleanManifest = buildAssetManifest([{ path: 'main.css', content: 'body{}' }]);
+  assert.equal(resolveAssetUrl(cleanManifest, 'toString'), '/assets/toString');
+  assert.ok(resolveAssetUrl(cleanManifest, 'main.css').startsWith('/assets/main.'));
+
+  // 5. buildResponsiveSrcSet preserves directory dots and query/hash suffixes
+  const srcsetQuery = buildResponsiveSrcSet('/v1.2/hero.png?v=3#top', [400, 800], { format: 'webp' });
+  assert.equal(srcsetQuery.srcSet, '/v1.2/hero-400w.webp?v=3#top 400w, /v1.2/hero-800w.webp?v=3#top 800w');
+  const srcsetNoExt = buildResponsiveSrcSet('/v1.2/photo?sig=abc', [600]);
+  assert.equal(srcsetNoExt.srcSet, '/v1.2/photo-600w.webp?sig=abc 600w');
+});
+
+test('Phase 111: DI async unregister/replace race guard, i18n unsafe locale filtering, robots.txt control-char stripping & a11y nesting fixes (ADR-114)', async () => {
+  // 1. DI stale async singleton resolution does not poison replacement registration or delete replacement promise
+  const ServiceTok = createToken<string>('AsyncRaceSvc');
+  let resolveOld!: (v: string) => void;
+  let resolveNew!: (v: string) => void;
+  const di = createContainer();
+  di.registerAsync(
+    ServiceTok,
+    () =>
+      new Promise<string>((resolve) => {
+        resolveOld = resolve;
+      })
+  );
+  const oldCall = di.resolveAsync(ServiceTok);
+  await Promise.resolve();
+  di.registerAsync(
+    ServiceTok,
+    () =>
+      new Promise<string>((resolve) => {
+        resolveNew = resolve;
+      })
+  );
+  const newCall = di.resolveAsync(ServiceTok);
+  await Promise.resolve();
+  resolveOld('stale-v1');
+  assert.equal(await oldCall, 'stale-v1');
+  const concurrentNewCall = di.resolveAsync(ServiceTok);
+  resolveNew('fresh-v2');
+  assert.equal(await newCall, 'fresh-v2');
+  assert.equal(await concurrentNewCall, 'fresh-v2');
+  assert.equal(await di.resolveAsync(ServiceTok), 'fresh-v2');
+
+  // Unregister mid-flight must not repopulate singleton cache
+  let resolveRemoved!: (v: string) => void;
+  di.registerAsync(
+    ServiceTok,
+    () =>
+      new Promise<string>((resolve) => {
+        resolveRemoved = resolve;
+      })
+  );
+  const removedCall = di.resolveAsync(ServiceTok);
+  await Promise.resolve();
+  assert.equal(di.unregister(ServiceTok), true);
+  resolveRemoved('ghost');
+  assert.equal(await removedCall, 'ghost');
+  assert.equal(di.tryResolve(ServiceTok), undefined);
+
+  // Also ensure a stale failing factory does not delete a replacement in-flight promise
+  let rejectOld!: (err: Error) => void;
+  let resolveReplacement!: (v: string) => void;
+  di.registerAsync(
+    ServiceTok,
+    () =>
+      new Promise<string>((_resolve, reject) => {
+        rejectOld = reject;
+      })
+  );
+  const failingOld = di.resolveAsync(ServiceTok);
+  await Promise.resolve();
+  di.registerAsync(
+    ServiceTok,
+    () =>
+      new Promise<string>((resolve) => {
+        resolveReplacement = resolve;
+      })
+  );
+  const replacementPending = di.resolveAsync(ServiceTok);
+  await Promise.resolve();
+  rejectOld(new Error('old-failed'));
+  await assert.rejects(failingOld, /old-failed/);
+  const joinedReplacement = di.resolveAsync(ServiceTok);
+  resolveReplacement('survived-v3');
+  assert.equal(await replacementPending, 'survived-v3');
+  assert.equal(await joinedReplacement, 'survived-v3');
+
+  // 2. i18n preloadLocales skips unsafe keys and validateCatalogCompleteness ignores prototype/unsafe keys
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    supportedLocales: ['en', 'fr'],
+    messages: {
+      en: { hello: 'Hello' },
+      fr: { hello: 'Bonjour' },
+    },
+  });
+  const preloaded = await i18n.preloadLocales({
+    '__proto__': () => ({ polluted: 'no' }),
+    'constructor': () => ({ polluted: 'no' }),
+    ' de ': () => ({ hello: 'Hallo' }),
+  } as unknown as Record<string, () => Record<string, string>>);
+  assert.deepEqual(preloaded, ['de']);
+  const diag = i18n.validateCatalogCompleteness();
+  assert.equal(Object.prototype.hasOwnProperty.call(diag.locales, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(diag.locales, 'constructor'), false);
+  assert.equal(diag.locales.de?.coveragePct, 100);
+
+  // 3. generateRobotsTxt strips ASCII control chars beyond CR/LF
+  const robots = generateRobotsTxt({
+    rules: [
+      {
+        userAgent: 'Bot\u0000\r\nName\t1',
+        allow: ['/ok\u0007\n/path'],
+        disallow: ['/priv\u001f\r/ate'],
+      },
+    ],
+    host: 'example.com\u0000\u007f',
+  });
+  assert.equal(/[\u0000-\u0008\u000b-\u001f\u007f]/.test(robots), false);
+  assert.ok(robots.includes('User-agent: BotName1'));
+  assert.ok(robots.includes('Allow: /ok/path'));
+  assert.ok(robots.includes('Disallow: /priv/ate'));
+  assert.ok(robots.includes('Host: example.com'));
+
+  // 4. auditAccessibilityHtml tracks nested fieldset depth for legend and ignores self-closing label
+  const nestedFieldsetAudit = auditAccessibilityHtml(
+    '<fieldset><fieldset><legend>Inner</legend><input aria-label="In" /></fieldset></fieldset>'
+  );
+  assert.equal(
+    nestedFieldsetAudit.issues.filter((i) => i.code === 'A11Y_FIELDSET_MISSING_LEGEND').length,
+    1
+  );
+  const selfClosingLabelAudit = auditAccessibilityHtml('<label /><input type="text" />');
+  assert.equal(
+    selfClosingLabelAudit.issues.some((i) => i.code === 'A11Y_FORM_LABEL'),
+    true
+  );
+});
+
+test('Phase 112: form manual error preservation & non-integer fieldArray guards, router superseded race guards, href trim & remote client dedupe safety (ADR-115)', async () => {
+  // 1. validateField preserves unrelated manual server errors
+  const form = createForm({
+    initialValues: { name: '', email: '' },
+  });
+  form.register('name', { required: true });
+  form.register('email');
+  form.setError('email', 'Already registered');
+  const nameErr = await form.validateField('name');
+  assert.ok(nameErr);
+  assert.equal(form.getError('email'), 'Already registered');
+  form.setValue('name', 'Alice');
+  assert.equal(await form.validateField('name'), undefined);
+  assert.equal(form.getError('email'), 'Already registered');
+
+  // 2. fieldArray remove/move/swap ignore NaN, Infinity, and fractional indices
+  const itemsForm = createForm({
+    initialValues: { items: ['a', 'b', 'c'] },
+  });
+  const arr = itemsForm.fieldArray<string>('items');
+  arr.remove(Number.NaN);
+  arr.remove(Number.POSITIVE_INFINITY);
+  arr.remove(0.5);
+  arr.move(Number.NaN, 1);
+  arr.move(0, 1.5);
+  arr.swap(Number.NaN, 2);
+  arr.swap(0, 1.2);
+  assert.deepEqual(itemsForm.getValue('items'), ['a', 'b', 'c']);
+  form.destroy();
+  itemsForm.destroy();
+
+  // 3. Router ignores stale 404 loader, stale lazy module rejection, and stale loader rejection after superseding nav
+  let resolve404!: (val: string) => void;
+  let rejectLazy!: (err: Error) => void;
+  let rejectSlow!: (err: Error) => void;
+  let signalSlowStarted!: () => void;
+  const slowStarted = new Promise<void>((r) => {
+    signalSlowStarted = r;
+  });
+  const errorEvents: string[] = [];
+  const afterEvents: string[] = [];
+
+  const router = createRouter([
+    {
+      path: '/fast',
+      loader: async () => 'fast-data',
+    },
+    {
+      path: '/lazy-fail',
+      lazy: () =>
+        new Promise((_, reject) => {
+          rejectLazy = reject;
+        }),
+    },
+    {
+      path: '/slow-fail',
+      loader: () => {
+        signalSlowStarted();
+        return new Promise((_, reject) => {
+          rejectSlow = reject;
+        });
+      },
+    },
+    {
+      path: '/404',
+      isNotFound: true,
+      loader: () =>
+        new Promise<string>((resolve) => {
+          resolve404 = resolve;
+        }),
+    },
+  ]);
+  router.onNavigateError((err) => {
+    errorEvents.push(err.message);
+  });
+  router.onAfterNavigate((st) => {
+    afterEvents.push(st.path);
+  });
+
+  const nav404 = router.navigate('/missing-page');
+  await Promise.resolve();
+  const navFast1 = await router.navigate('/fast');
+  resolve404('late-404');
+  const res404 = await nav404;
+  assert.equal(res404.status, 'cancelled');
+  assert.equal(navFast1.path, '/fast');
+  assert.equal(router.current.peek().path, '/fast');
+
+  const navLazy = router.navigate('/lazy-fail');
+  await Promise.resolve();
+  await router.navigate('/fast');
+  rejectLazy(new Error('stale-lazy-boom'));
+  const resLazy = await navLazy;
+  assert.equal(resLazy.status, 'cancelled');
+  assert.equal(router.current.peek().path, '/fast');
+
+  const navSlow = router.navigate('/slow-fail');
+  await slowStarted;
+  await router.navigate('/fast');
+  rejectSlow(new Error('stale-loader-boom'));
+  const resSlow = await navSlow;
+  assert.equal(resSlow.status, 'cancelled');
+  assert.equal(router.current.peek().path, '/fast');
+  assert.deepEqual(errorEvents, []);
+  assert.equal(afterEvents.includes('/missing-page'), false);
+
+  // 4. bindBrowserRouter trims leading whitespace and rejects control-char/external hrefs
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const doc = {
+    title: '',
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((item) => item !== fn)
+      );
+    },
+  };
+  const win = {
+    location: { pathname: '/', search: '', hash: '', origin: 'https://app.example.com' },
+    history: {
+      state: null as unknown,
+      pushState: () => {},
+      replaceState: () => {},
+      back: () => {},
+      forward: () => {},
+    },
+    document: doc,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const binding = bindBrowserRouter(router, { window: win });
+  const clicks = listeners.get('click') ?? [];
+  const makeLinkEv = (href: string) => {
+    let prevented = false;
+    return {
+      button: 0,
+      defaultPrevented: false,
+      target: {
+        tagName: 'A',
+        getAttribute: (name: string) => (name === 'href' ? href : null),
+      },
+      preventDefault() {
+        prevented = true;
+      },
+      wasPrevented: () => prevented,
+    };
+  };
+  const wsExternal = makeLinkEv('   https://evil.example.com/steal');
+  const ctrlLocal = makeLinkEv('/fast\u0000evil');
+  const wsValid = makeLinkEv('  /fast  ');
+  for (const fn of clicks) {
+    fn(wsExternal);
+    fn(ctrlLocal);
+    fn(wsValid);
+  }
+  assert.equal(wsExternal.wasPrevented(), false);
+  assert.equal(ctrlLocal.wasPrevented(), false);
+  assert.equal(wsValid.wasPrevented(), true);
+  binding.unbind();
+
+  // 5. createRemoteRouteClient does not let a signal-bearing request delete a concurrent deduped GET
+  let resolveDeduped!: (res: Response) => void;
+  let resolveSignaled!: (res: Response) => void;
+  let fetchCalls = 0;
+  const client = createRemoteRouteClient({
+    baseUrl: 'https://api.example.com',
+    fetch: (_input, init) => {
+      fetchCalls += 1;
+      return new Promise<Response>((resolve) => {
+        if (init?.signal) resolveSignaled = resolve;
+        else resolveDeduped = resolve;
+      });
+    },
+  });
+  const ac = new AbortController();
+  const dedupedA = client.load('/items');
+  const signaled = client.load('/items', { signal: ac.signal });
+  resolveSignaled(
+    new Response(
+      JSON.stringify({ status: 200, path: '/items', params: {}, query: {}, data: 'signaled' }),
+      { status: 200 }
+    )
+  );
+  assert.equal((await signaled).data, 'signaled');
+  const dedupedB = client.load('/items');
+  assert.equal(fetchCalls, 2);
+  resolveDeduped(
+    new Response(
+      JSON.stringify({ status: 200, path: '/items', params: {}, query: {}, data: 'deduped' }),
+      { status: 200 }
+    )
+  );
+  assert.equal((await dedupedA).data, 'deduped');
+  assert.equal((await dedupedB).data, 'deduped');
+});
+
+
+
+
+
 
 
 

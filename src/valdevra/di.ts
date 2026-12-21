@@ -535,7 +535,26 @@ function createInternalContainer(
       const nextNames = [...nameStack, token.name];
       const startEpoch = disposeEpoch;
 
-      const execPromise = (async () => {
+      let execPromise: Promise<T> | undefined;
+      const deleteInFlight = () => {
+        if (descriptor.lifetime === 'singleton') {
+          if (descriptor.multi) {
+            if (multiSingletonPromises.get(descriptor) === execPromise) {
+              multiSingletonPromises.delete(descriptor);
+            }
+          } else if (singletonPromises.get(token.id) === execPromise) {
+            singletonPromises.delete(token.id);
+          }
+        } else if (descriptor.lifetime === 'scoped') {
+          if (descriptor.multi) {
+            const mp = getMultiScopedPromises(scopedCache);
+            if (mp.get(descriptor) === execPromise) mp.delete(descriptor);
+          } else if (scopedAsyncInFlight.get(token.id) === execPromise) {
+            scopedAsyncInFlight.delete(token.id);
+          }
+        }
+      };
+      execPromise = (async () => {
         const resolvedDeps = await Promise.all(
           descriptor.dependencies.map((dep) =>
             resolveAsyncByToken(
@@ -549,14 +568,11 @@ function createInternalContainer(
           )
         );
         const instance = (await descriptor.factory(...resolvedDeps)) as T;
+        const isStillRegistered = descriptor.multi
+          ? (multiRegistry.get(token.id)?.includes(descriptor) ?? false)
+          : registry.get(token.id) === descriptor;
         if (disposed || disposeEpoch !== startEpoch || parentHooks?.isDisposed()) {
-          if (descriptor.lifetime === 'singleton') {
-            if (descriptor.multi) multiSingletonPromises.delete(descriptor);
-            else singletonPromises.delete(token.id);
-          } else if (descriptor.lifetime === 'scoped') {
-            if (descriptor.multi) getMultiScopedPromises(scopedCache).delete(descriptor);
-            else scopedAsyncInFlight.delete(token.id);
-          }
+          deleteInFlight();
           try {
             await disposeInstance(instance);
           } catch {
@@ -568,38 +584,30 @@ function createInternalContainer(
           );
         }
         descriptor.resolvedCount += 1;
+        deleteInFlight();
 
         if (descriptor.lifetime === 'singleton') {
-          if (descriptor.multi) {
-            multiSingletons.set(descriptor, instance);
-            multiSingletonPromises.delete(descriptor);
-            if (isDisposable(instance)) rootTransientDisposables.push(instance);
-          } else {
-            singletons.set(token.id, instance);
-            singletonPromises.delete(token.id);
+          if (isStillRegistered) {
+            if (descriptor.multi) {
+              multiSingletons.set(descriptor, instance);
+              if (isDisposable(instance)) rootTransientDisposables.push(instance);
+            } else {
+              singletons.set(token.id, instance);
+            }
           }
         } else if (descriptor.lifetime === 'scoped') {
           if (descriptor.multi) {
             getMultiScopedCache(scopedCache).set(descriptor, instance);
-            getMultiScopedPromises(scopedCache).delete(descriptor);
             if (isDisposable(instance)) scopedTransientDisposables.push(instance);
           } else {
             scopedCache.set(token.id, instance);
-            scopedAsyncInFlight.delete(token.id);
           }
         } else if (isDisposable(instance)) {
           scopedTransientDisposables.push(instance);
         }
         return instance;
       })().catch((err) => {
-        if (descriptor.lifetime === 'singleton') {
-          if (descriptor.multi) multiSingletonPromises.delete(descriptor);
-          else singletonPromises.delete(token.id);
-        }
-        if (descriptor.lifetime === 'scoped') {
-          if (descriptor.multi) getMultiScopedPromises(scopedCache).delete(descriptor);
-          else scopedAsyncInFlight.delete(token.id);
-        }
+        deleteInFlight();
         throw err;
       });
 

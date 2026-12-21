@@ -10,6 +10,7 @@ import {
   createMemoryCacheAdapter,
 } from '../../../src/valdevra/adapters.ts';
 import { createHealthRegistry, ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
+import { matchesIfNoneMatch } from '../../../src/valdevra/ssr.ts';
 import {
   attachGracefulShutdown,
   authenticateJwtOrApiKey,
@@ -7102,3 +7103,76 @@ test('Phase 86: rsc Referer CSRF/unsafe props, SSE header guard & staticRender D
     /Missing static path parameter "toString"/
   );
 });
+
+test('ADR-112: weak If-None-Match comparison, streaming post-timeout rejection guard, case-insensitive SSE header overrides, and RSC enqueue failure cleanup', async () => {
+  // 1. RFC 9110 weak comparison & quote-aware comma parsing in matchesIfNoneMatch()
+  assert.equal(matchesIfNoneMatch('"abc"', 'W/"abc"'), true);
+  assert.equal(matchesIfNoneMatch('W/"abc"', '"abc"'), true);
+  assert.equal(matchesIfNoneMatch('W/"first", "def,ghi"', '"def,ghi"'), true);
+  assert.equal(matchesIfNoneMatch('W/"first", "def,ghi"', 'W/"def,ghi"'), true);
+  assert.equal(matchesIfNoneMatch('W/"first", "def,ghi"', '"def"'), false);
+  assert.equal(matchesIfNoneMatch('w/"abc"', '"abc"'), false);
+  assert.equal(matchesIfNoneMatch('W/', 'W/'), false);
+  assert.equal(matchesIfNoneMatch('*', '"anything"'), true);
+
+  // 2. renderStreamingSsr attaches rejection guard so late rejection after timeout does not trigger unhandledRejection
+  let unhandledCount = 0;
+  const onUnhandled = () => {
+    unhandledCount += 1;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const timedOutStream = renderStreamingSsr({
+      title: 'Timeout Test',
+      shellHtml: '<!--island:slow-->',
+      timeoutMs: 15,
+      islands: [
+        {
+          id: 'slow',
+          fallbackHtml: '<p>loading</p>',
+          resolve: () =>
+            new Promise((_resolve, reject) => {
+              setTimeout(() => reject(new Error('late-slot-failure')), 40);
+            }),
+        },
+      ],
+    });
+    const html = await timedOutStream.collectText();
+    assert.ok(html.includes('data-island-timeout="true"'));
+    // Wait long enough for the slow slot's late rejection to fire
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(unhandledCount, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+
+  // 3. createSseStream().toResponse() overrides default headers case-insensitively instead of concatenating
+  const sse = createSseStream();
+  const res = sse.toResponse({
+    headers: {
+      'Cache-Control': 'no-store',
+      'X-Valdevra-Streaming': 'sse-custom',
+    },
+  });
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('x-valdevra-streaming'), 'sse-custom');
+  assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  sse.close();
+
+  // 4. renderRscFlightStream cancels & removes abort listener promptly when stream enqueue fails
+  const ac = new AbortController();
+  let removedAbort = false;
+  const origRemove = ac.signal.removeEventListener.bind(ac.signal);
+  ac.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | EventListenerOptions) => {
+    if (type === 'abort') removedAbort = true;
+    return origRemove(type, listener, opts);
+  }) as typeof ac.signal.removeEventListener;
+  const rsc = renderRscFlightStream({
+    root: rscElement('div', null, 'hello'),
+    signal: ac.signal,
+    timeoutMs: 5000,
+  });
+  await rsc.stream.cancel();
+  assert.equal(removedAbort, true);
+});
+

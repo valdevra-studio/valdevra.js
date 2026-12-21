@@ -151,6 +151,9 @@ export function runViewTransition<T = void>(
   if (options.signal) {
     abortListener = () => skipTransition();
     options.signal.addEventListener('abort', abortListener, { once: true });
+    if (options.signal.aborted) {
+      skipTransition();
+    }
   }
 
   const rawFinished = transitionObj?.finished ?? Promise.resolve();

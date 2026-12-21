@@ -256,7 +256,9 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         try {
           controller.enqueue(bytes);
         } catch {
+          cancelled = true;
           closed = true;
+          cleanup();
         }
       };
 

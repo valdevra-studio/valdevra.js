@@ -1238,9 +1238,9 @@ export function defineCssPlugin(plugin: CssTransformPlugin): CssTransformPlugin 
 
 function applyLightweightVendorPrefixes(css: string): string {
   return css
-    .replace(/(\buser-select\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1')
-    .replace(/(\bbackdrop-filter\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1')
-    .replace(/(\bappearance\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1');
+    .replace(/((?<![a-zA-Z-])user-select\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1')
+    .replace(/((?<![a-zA-Z-])backdrop-filter\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1')
+    .replace(/((?<![a-zA-Z-])appearance\s*:\s*[^;{}]+;?)/gi, '-webkit-$1 $1');
 }
 
 export function processCss(css: string, options: ProcessCssOptions = {}): ProcessedCssResult {
@@ -1465,6 +1465,9 @@ export function buildAssetManifest(
     if (
       !cleanLogical ||
       invalidDecode ||
+      cleanLogical === '__proto__' ||
+      cleanLogical === 'constructor' ||
+      cleanLogical === 'prototype' ||
       /[\u0000-\u001f\u007f]/.test(cleanLogical) ||
       /[\u0000-\u001f\u007f]/.test(decoded) ||
       cleanLogical.includes('\\') ||
@@ -1535,7 +1538,9 @@ export async function buildAssetManifestAsync(
 
 export function resolveAssetUrl(manifest: AssetManifest, logicalPath: string): string {
   const clean = logicalPath.replace(/^\/+/, '');
-  return manifest.entries[clean]?.hashedPath ?? `${manifest.basePath}/${clean}`;
+  return Object.prototype.hasOwnProperty.call(manifest.entries, clean)
+    ? manifest.entries[clean].hashedPath
+    : `${manifest.basePath}/${clean}`;
 }
 
 export function buildResponsiveSrcSet(
@@ -1546,12 +1551,17 @@ export function buildResponsiveSrcSet(
   const sortedWidths = [...new Set(widths.filter((w) => Number.isFinite(w) && w > 0))].sort(
     (a, b) => a - b
   );
-  const dotIdx = baseImagePath.lastIndexOf('.');
-  const stem = dotIdx > 0 ? baseImagePath.slice(0, dotIdx) : baseImagePath;
-  const ext = options.format ?? (dotIdx > 0 ? baseImagePath.slice(dotIdx + 1) : 'webp');
+  const suffixIdx = baseImagePath.search(/[?#]/);
+  const pathOnly = suffixIdx >= 0 ? baseImagePath.slice(0, suffixIdx) : baseImagePath;
+  const suffix = suffixIdx >= 0 ? baseImagePath.slice(suffixIdx) : '';
+  const slashIdx = pathOnly.lastIndexOf('/');
+  const dotIdx = pathOnly.lastIndexOf('.');
+  const hasExt = dotIdx > slashIdx + 1;
+  const stem = hasExt ? pathOnly.slice(0, dotIdx) : pathOnly;
+  const ext = options.format ?? (hasExt ? pathOnly.slice(dotIdx + 1) : 'webp');
 
   const srcSet = sortedWidths
-    .map((w) => `${stem}-${w}w.${ext} ${w}w`)
+    .map((w) => `${stem}-${w}w.${ext}${suffix} ${w}w`)
     .join(', ');
   const sizes =
     options.sizes ??

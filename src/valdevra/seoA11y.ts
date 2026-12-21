@@ -142,6 +142,7 @@ function escapeXmlAndHtml(raw: string): string {
 }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
 
 function isSafeHttpOrRelativeUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -369,12 +370,12 @@ export function generateRobotsTxt(options: RobotsTxtOptions): string {
   const blocks: string[] = [];
 
   for (const group of options.rules) {
-    const lines = [`User-agent: ${group.userAgent.replace(/[\r\n]/g, '')}`];
+    const lines = [`User-agent: ${group.userAgent.replace(CONTROL_CHAR_GLOBAL_RE, '')}`];
     for (const path of group.allow ?? []) {
-      lines.push(`Allow: ${path.replace(/[\r\n]/g, '')}`);
+      lines.push(`Allow: ${path.replace(CONTROL_CHAR_GLOBAL_RE, '')}`);
     }
     for (const path of group.disallow ?? []) {
-      lines.push(`Disallow: ${path.replace(/[\r\n]/g, '')}`);
+      lines.push(`Disallow: ${path.replace(CONTROL_CHAR_GLOBAL_RE, '')}`);
     }
     if (group.crawlDelay !== undefined && Number.isFinite(group.crawlDelay) && group.crawlDelay >= 0) {
       lines.push(`Crawl-delay: ${Math.floor(group.crawlDelay)}`);
@@ -384,7 +385,7 @@ export function generateRobotsTxt(options: RobotsTxtOptions): string {
 
   const trailing: string[] = [];
   if (options.host) {
-    trailing.push(`Host: ${options.host.replace(/[\r\n]/g, '')}`);
+    trailing.push(`Host: ${options.host.replace(CONTROL_CHAR_GLOBAL_RE, '')}`);
   }
   for (const sitemap of options.sitemaps ?? []) {
     if (isSafeAbsoluteHttpUrl(sitemap)) {
@@ -1466,9 +1467,13 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
 
     if (el.tag === 'fieldset' && !el.selfClosing) {
       let hasLegend = false;
+      let depth = 1;
       for (let j = i + 1; j < elements.length; j++) {
-        if (elements[j].closing && elements[j].tag === 'fieldset') break;
-        if (!elements[j].closing && elements[j].tag === 'legend') {
+        if (elements[j].tag === 'fieldset') {
+          if (elements[j].closing) depth -= 1;
+          else if (!elements[j].selfClosing) depth += 1;
+          if (depth === 0) break;
+        } else if (depth === 1 && !elements[j].closing && elements[j].tag === 'legend') {
           hasLegend = true;
           break;
         }
@@ -1872,7 +1877,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       // Also check immediate ancestor <label>
       let wrappedInLabel = false;
       for (let k = i - 1; k >= 0; k--) {
-        if (elements[k].tag === 'label' && !elements[k].closing) {
+        if (elements[k].tag === 'label' && !elements[k].closing && !elements[k].selfClosing) {
           wrappedInLabel = true;
           break;
         }

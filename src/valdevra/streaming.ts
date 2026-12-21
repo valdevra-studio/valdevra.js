@@ -287,9 +287,15 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
             const safeContentIdJson = serializeIslandJson(`v-chunk-${slot.id}`, 'slot chunk id');
 
             try {
+              const slotPromise = slot.resolve();
+              if (timeoutPromise) {
+                slotPromise.catch(() => {
+                  // Prevent unhandled rejection if slot rejects after timeout wins the race
+                });
+              }
               const out = timeoutPromise
-                ? await Promise.race([slot.resolve(), timeoutPromise])
-                : await slot.resolve();
+                ? await Promise.race([slotPromise, timeoutPromise])
+                : await slotPromise;
               if (cancelled || closed) return;
               const fragmentHtml = slot.islandName
                 ? defineIsland(slot.islandName, out.props ?? {}, out.html).html
@@ -575,16 +581,11 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     close,
     toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {
       const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']);
-      const mergedHeaders: Record<string, string> = { ...headers };
+      const mergedHeaders = new Headers(headers);
       for (const [k, v] of Object.entries(init.headers ?? {})) {
         if (unsafeKeys.has(k.toLowerCase())) continue;
         assertSafeHttpHeaderEntry(k, v);
-        Object.defineProperty(mergedHeaders, k, {
-          value: v,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        mergedHeaders.set(k, v);
       }
       return new Response(stream, {
         status: init.status ?? 200,

@@ -1569,7 +1569,20 @@ export function watch<T>(
     return !Object.is(nextVal, oldVal);
   };
 
-  const stop = effect(() => {
+  let stop: (() => void) | undefined;
+  const disposeAll = () => {
+    if (stopped) return;
+    stopped = true;
+    const cleanup = userCleanup;
+    userCleanup = undefined;
+    try {
+      cleanup?.();
+    } finally {
+      stop?.();
+    }
+  };
+
+  stop = effect(() => {
     const nextValue = readSource();
     if (!hasPrev) {
       hasPrev = true;
@@ -1597,18 +1610,9 @@ export function watch<T>(
       }
     }
   });
-
-  const disposeAll = () => {
-    if (stopped) return;
-    stopped = true;
-    const cleanup = userCleanup;
-    userCleanup = undefined;
-    try {
-      cleanup?.();
-    } finally {
-      stop();
-    }
-  };
+  if (stopped) {
+    stop();
+  }
 
   registerScopeCleanup(disposeAll);
   return disposeAll;
@@ -1800,11 +1804,15 @@ export function createAsyncResource<T, K = void>(
       return runFetch(resolvedKey);
     },
     mutate: (next) => {
+      if (disposed) return;
+      requestSeq += 1;
+      abortCurrent();
       const resolved =
         typeof next === 'function' ? (next as (prev: T | undefined) => T)(data.peek()) : next;
       batch(() => {
         data.set(resolved);
         error.set(null);
+        loading.set(false);
         status.set('ready');
       });
     },

@@ -675,9 +675,14 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
   };
 
   const preloadLocales: I18nInstance<TCatalog>['preloadLocales'] = async (loaders) => {
-    const entries = Object.entries(loaders);
-    await Promise.all(entries.map(([loc, loader]) => loadLocale(loc, loader)));
-    return entries.map(([loc]) => normalizeLocale(loc));
+    const validEntries = Object.entries(loaders).filter(([loc]) => {
+      const rawLoc = loc.trim();
+      if (!rawLoc || UNSAFE_KEYS.has(rawLoc)) return false;
+      const norm = normalizeLocale(rawLoc);
+      return Boolean(norm && !UNSAFE_KEYS.has(norm));
+    });
+    await Promise.all(validEntries.map(([loc, loader]) => loadLocale(loc, loader)));
+    return validEntries.map(([loc]) => normalizeLocale(loc.trim()));
   };
 
   const formatNumber: I18nInstance<TCatalog>['formatNumber'] = (
@@ -764,13 +769,19 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
 
   const validateCatalogCompleteness = (): I18nCatalogDiagnostic => {
     const catalogs = catalogsSignal.peek();
-    const baseKeys = collectLeafKeys(catalogs[defaultLocale] ?? {});
+    const baseCatalog = Object.prototype.hasOwnProperty.call(catalogs, defaultLocale)
+      ? catalogs[defaultLocale]
+      : {};
+    const baseKeys = collectLeafKeys(baseCatalog ?? {});
     const baseSet = new Set(baseKeys);
-    const allLocales = Array.from(new Set([...supportedLocales, ...Object.keys(catalogs)]));
+    const allLocales = Array.from(new Set([...supportedLocales, ...Object.keys(catalogs)])).filter(
+      (loc) => Boolean(loc && !UNSAFE_KEYS.has(loc))
+    );
 
     const localesReport: I18nCatalogDiagnostic['locales'] = {};
     for (const loc of allLocales) {
-      const locKeys = collectLeafKeys(catalogs[loc] ?? {});
+      const locCatalog = Object.prototype.hasOwnProperty.call(catalogs, loc) ? catalogs[loc] : {};
+      const locKeys = collectLeafKeys(locCatalog ?? {});
       const locSet = new Set(locKeys);
       const missingKeys = baseKeys.filter((k) => !locSet.has(k));
       const extraKeys = locKeys.filter((k) => !baseSet.has(k));

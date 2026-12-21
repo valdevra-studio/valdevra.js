@@ -1219,11 +1219,15 @@ export function createForm<
 
     const syncErr = sync.errors[key] ?? asyncSchemaErr;
     batch(() => {
-      syncOwnedErrors.clear();
       const nextErrors = { ...fieldErrors.peek() };
       for (const existingKey of Object.keys(nextErrors)) {
-        if (!(existingKey in sync.errors) && !getAsyncValidator(existingKey)) {
+        if (
+          !(existingKey in sync.errors) &&
+          !getAsyncValidator(existingKey) &&
+          syncOwnedErrors.has(existingKey)
+        ) {
           delete nextErrors[existingKey];
+          syncOwnedErrors.delete(existingKey);
         }
       }
       for (const [k, v] of Object.entries(sync.errors)) {
@@ -1973,7 +1977,7 @@ export function createForm<
       },
       remove(index: number) {
         const list = getArray();
-        if (index < 0 || index >= list.length) return;
+        if (!Number.isInteger(index) || index < 0 || index >= list.length) return;
         const keys = [...ensureArrayKeys(arrayPath, list.length)];
         keys.splice(index, 1);
         list.splice(index, 1);
@@ -1987,6 +1991,8 @@ export function createForm<
       move(fromIndex: number, toIndex: number) {
         const list = getArray();
         if (
+          !Number.isInteger(fromIndex) ||
+          !Number.isInteger(toIndex) ||
           fromIndex < 0 ||
           fromIndex >= list.length ||
           toIndex < 0 ||
@@ -2014,6 +2020,8 @@ export function createForm<
       swap(indexA: number, indexB: number) {
         const list = getArray();
         if (
+          !Number.isInteger(indexA) ||
+          !Number.isInteger(indexB) ||
           indexA < 0 ||
           indexA >= list.length ||
           indexB < 0 ||

@@ -498,10 +498,21 @@ export const Popover = defineComponent<PopoverProps>(
       }
       const onKeyDown = (ev: Event) => {
         if (!closeOnEscape || !openSig.get()) return;
-        if ((ev as KeyboardEvent).key === 'Escape') {
-          ev.stopPropagation?.();
-          setOpen(false, true);
+        if ((ev as KeyboardEvent).key !== 'Escape') return;
+        const active = typeof document !== 'undefined' ? (document.activeElement as Node | null) : null;
+        const root = rootRef.current;
+        if (
+          active &&
+          active !== document.body &&
+          active !== document.documentElement &&
+          root &&
+          typeof root.contains === 'function' &&
+          !root.contains(active)
+        ) {
+          return;
         }
+        ev.stopPropagation?.();
+        setOpen(false, true);
       };
       const onPointerDown = (ev: Event) => {
         if (!closeOnOutsideClick || !openSig.get()) return;
@@ -1417,6 +1428,7 @@ export const CommandList = defineComponent<CommandListProps>(
         className: props.inputClassName,
         onInput: (ev: Event) => {
           setQuery(String((ev.target as HTMLInputElement | null)?.value ?? ''));
+          activeIndex.set(0);
         },
         onKeyDown: (ev: KeyboardEvent) => {
           const list = getFiltered();
@@ -1582,10 +1594,12 @@ export const SplitPane = defineComponent<SplitPaneProps>(
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
         stopDrag = null;
       };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
       stopDrag = onUp;
     };
 
@@ -2278,6 +2292,7 @@ export const PasswordInput = defineComponent<PasswordInputProps>(
           'aria-describedby': props.error ? errId : undefined,
           className: props.inputClassName,
           onInput: (ev: Event) => {
+            if (props.disabled) return;
             setVal(String((ev.target as HTMLInputElement | null)?.value ?? ''));
           },
         }),
@@ -2739,9 +2754,9 @@ export const TreeView = defineComponent<TreeViewProps>(
         const visible = flattenVisibleTreeNodes(props.items, new Set(expanded.get()));
         const getFocusId = () => {
           const curFocus = focusedId.get();
-          return visible.some((v) => v.node.id === curFocus)
+          return visible.some((v) => v.node.id === curFocus && !v.node.disabled)
             ? curFocus
-            : (visible[0]?.node.id ?? '');
+            : (visible.find((v) => !v.node.disabled)?.node.id ?? '');
         };
 
         return visible.map((entry, idx) => {
@@ -2783,37 +2798,47 @@ export const TreeView = defineComponent<TreeViewProps>(
                 setSelected(node);
               },
               onKeyDown: (ev: KeyboardEvent) => {
+                const findEnabledIndex = (start: number, step: 1 | -1): number => {
+                  for (let i = start; i >= 0 && i < visible.length; i += step) {
+                    if (!visible[i].node.disabled) return i;
+                  }
+                  return -1;
+                };
                 if (ev.key === 'ArrowDown') {
                   ev.preventDefault?.();
-                  const next = visible[idx + 1];
-                  if (next) focusNode(next.node.id);
+                  const nextIdx = findEnabledIndex(idx + 1, 1);
+                  if (nextIdx >= 0) focusNode(visible[nextIdx].node.id);
                 } else if (ev.key === 'ArrowUp') {
                   ev.preventDefault?.();
-                  const prev = visible[idx - 1];
-                  if (prev) focusNode(prev.node.id);
+                  const prevIdx = findEnabledIndex(idx - 1, -1);
+                  if (prevIdx >= 0) focusNode(visible[prevIdx].node.id);
                 } else if (ev.key === 'ArrowRight') {
                   ev.preventDefault?.();
                   if (hasChildren && !isExpanded) {
-                    toggleExpand(node.id);
-                  } else if (hasChildren && isExpanded && visible[idx + 1]) {
-                    focusNode(visible[idx + 1].node.id);
+                    if (!node.disabled) toggleExpand(node.id);
+                  } else if (hasChildren && isExpanded) {
+                    const nextIdx = findEnabledIndex(idx + 1, 1);
+                    if (nextIdx >= 0) focusNode(visible[nextIdx].node.id);
                   }
                 } else if (ev.key === 'ArrowLeft') {
                   ev.preventDefault?.();
                   if (hasChildren && isExpanded) {
-                    toggleExpand(node.id);
+                    if (!node.disabled) toggleExpand(node.id);
                   } else if (parentId) {
-                    focusNode(parentId);
+                    const parentEntry = visible.find((v) => v.node.id === parentId);
+                    if (parentEntry && !parentEntry.node.disabled) focusNode(parentId);
                   }
                 } else if (ev.key === 'Home') {
                   ev.preventDefault?.();
-                  if (visible[0]) focusNode(visible[0].node.id);
+                  const firstIdx = findEnabledIndex(0, 1);
+                  if (firstIdx >= 0) focusNode(visible[firstIdx].node.id);
                 } else if (ev.key === 'End') {
                   ev.preventDefault?.();
-                  const last = visible[visible.length - 1];
-                  if (last) focusNode(last.node.id);
+                  const lastIdx = findEnabledIndex(visible.length - 1, -1);
+                  if (lastIdx >= 0) focusNode(visible[lastIdx].node.id);
                 } else if (ev.key === 'Enter' || ev.key === ' ') {
                   ev.preventDefault?.();
+                  if (node.disabled) return;
                   if (hasChildren) toggleExpand(node.id);
                   setSelected(node);
                 }
@@ -3782,8 +3807,10 @@ export const KeyValueEditor = defineComponent<KeyValueEditorProps>(
       For({
         each: getRows,
         keyFn: (row) => row.id,
-        children: (row, idx) =>
-          h(
+        children: (row) => {
+          const getRow = () => getRows().find((r) => r.id === row.id);
+          const getPos = () => getRows().findIndex((r) => r.id === row.id) + 1;
+          return h(
             'div',
             {
               'data-vwf-kv-row': row.id,
@@ -3791,9 +3818,9 @@ export const KeyValueEditor = defineComponent<KeyValueEditorProps>(
             },
             h('input', {
               type: 'text',
-              value: row.key,
+              value: () => getRow()?.key ?? '',
               placeholder: props.keyPlaceholder ?? 'KEY',
-              'aria-label': `${props.label} key ${idx + 1}`,
+              'aria-label': () => `${props.label} key ${getPos()}`,
               className: props.inputClassName,
               style: { flex: '1', minWidth: '0' },
               onInput: (ev: Event) =>
@@ -3801,9 +3828,9 @@ export const KeyValueEditor = defineComponent<KeyValueEditorProps>(
             }),
             h('input', {
               type: 'text',
-              value: row.value,
+              value: () => getRow()?.value ?? '',
               placeholder: props.valuePlaceholder ?? 'value',
-              'aria-label': `${props.label} value ${idx + 1}`,
+              'aria-label': () => `${props.label} value ${getPos()}`,
               className: props.inputClassName,
               style: { flex: '1', minWidth: '0' },
               onInput: (ev: Event) =>
@@ -3813,13 +3840,14 @@ export const KeyValueEditor = defineComponent<KeyValueEditorProps>(
               'button',
               {
                 type: 'button',
-                'aria-label': `Remove ${props.label} row ${idx + 1}`,
+                'aria-label': () => `Remove ${props.label} row ${getPos()}`,
                 className: props.removeButtonClassName,
                 onClick: () => setRows(getRows().filter((r) => r.id !== row.id)),
               },
               '×'
             )
-          ),
+          );
+        },
       }),
       Show({
         when: () => duplicates().length > 0,
@@ -4272,8 +4300,11 @@ export const Checklist = defineComponent<ChecklistProps>(
       return internal.get();
     };
     const toggleItem = (id: string) => {
-      const next = getItems().map((item) =>
-        item.id === id && !item.disabled ? { ...item, checked: !item.checked } : item
+      const current = getItems();
+      const target = current.find((item) => item.id === id);
+      if (!target || target.disabled) return;
+      const next = current.map((item) =>
+        item.id === id ? { ...item, checked: !item.checked } : item
       );
       if (props.items && isReadableSignal(props.items)) {
         props.items.set(next);
