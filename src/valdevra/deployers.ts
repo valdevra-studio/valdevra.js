@@ -36,13 +36,16 @@ function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return cleaned || fallback;
+    .replace(/^[.-]+|[.-]+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '__proto__' || cleaned === 'constructor' || cleaned === 'prototype') {
+    return fallback;
+  }
+  return cleaned;
 }
 
 function sanitizeDeployValue(raw: string | undefined, fallback: string): string {
   const cleaned = String(raw ?? '')
-    .replace(/[\r\n"'`\\$]/g, '')
+    .replace(/[\x00-\x1f\x7f"'`\\$]/g, '')
     .trim();
   return cleaned || fallback;
 }
@@ -78,9 +81,22 @@ export function generateDeployBundle(options: GenerateDeployBundleOptions): Depl
   const port = sanitizeDeployPort(config.port);
   const region = sanitizeDeploySlug(options.region, 'iad');
   const healthPath = sanitizeHealthPath(options.healthPath, '/api/health');
-  const compatDate = /^\d{4}-\d{2}-\d{2}$/.test(options.compatibilityDate?.trim() ?? '')
-    ? options.compatibilityDate!.trim()
-    : '2026-01-15';
+  const rawCompatDate = options.compatibilityDate?.trim() ?? '';
+  const isValidCompatDate = (() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawCompatDate);
+    if (!m) return false;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+    const dt = new Date(Date.UTC(year, month - 1, day));
+    return (
+      dt.getUTCFullYear() === year &&
+      dt.getUTCMonth() === month - 1 &&
+      dt.getUTCDate() === day
+    );
+  })();
+  const compatDate = isValidCompatDate ? rawCompatDate : '2026-01-15';
 
   if (platform === 'cloudflare-workers') {
     const wranglerToml = `name = "${appSlug}"

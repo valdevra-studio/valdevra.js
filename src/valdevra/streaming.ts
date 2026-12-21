@@ -574,10 +574,17 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     },
     close,
     toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {
+      const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']);
       const mergedHeaders: Record<string, string> = { ...headers };
       for (const [k, v] of Object.entries(init.headers ?? {})) {
+        if (unsafeKeys.has(k.toLowerCase())) continue;
         assertSafeHttpHeaderEntry(k, v);
-        mergedHeaders[k] = v;
+        Object.defineProperty(mergedHeaders, k, {
+          value: v,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return new Response(stream, {
         status: init.status ?? 200,

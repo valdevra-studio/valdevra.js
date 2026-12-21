@@ -790,7 +790,15 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
                   !options.exposeErrors && chunk.error?.code === -32603
                     ? { ...chunk, error: { code: -32603, message: 'Internal A2A server error' } }
                     : chunk;
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify(safeChunk)}\n\n`));
+                let serializedChunk: string;
+                try {
+                  serializedChunk = JSON.stringify(safeChunk);
+                } catch {
+                  serializedChunk = JSON.stringify(
+                    makeA2aRpcError(safeChunk.id ?? null, -32603, 'Failed to serialize A2A stream chunk')
+                  );
+                }
+                controller.enqueue(encoder.encode(`data: ${serializedChunk}\n\n`));
               }
             } finally {
               request.signal.removeEventListener('abort', onReqAbort);
@@ -819,7 +827,20 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         rpcRes.error = { code: -32603, message: 'Internal A2A server error' };
       }
 
-      return new Response(JSON.stringify(rpcRes), {
+      let serializedRpc: string;
+      try {
+        serializedRpc = JSON.stringify(rpcRes);
+      } catch {
+        return new Response(
+          JSON.stringify(makeA2aRpcError(rpcRes.id ?? null, -32603, 'Failed to serialize A2A response')),
+          {
+            status: 500,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          }
+        );
+      }
+
+      return new Response(serializedRpc, {
         status: 200,
         headers: { 'content-type': 'application/json; charset=utf-8' },
       });
@@ -863,7 +884,15 @@ export async function fetchA2aAgentCard(
       );
     }
     const text = await readBoundedText(res, options.maxResponseBytes);
-    const parsed = sanitizeJsonValue(JSON.parse(text)) as A2aAgentCard;
+    let parsed: A2aAgentCard;
+    try {
+      parsed = sanitizeJsonValue(JSON.parse(text)) as A2aAgentCard;
+    } catch (err) {
+      throw new ValdevraAiError(
+        'AGENT_ERROR',
+        `Malformed A2A agent card JSON: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
     if (!parsed || typeof parsed.name !== 'string' || typeof parsed.url !== 'string') {
       throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A agent card payload');
     }
@@ -1025,7 +1054,15 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
           let emittedFinal = false;
           for await (const frame of parseSseStream(res.body, { signal })) {
             if (!frame.data.trim()) continue;
-            const parsed = sanitizeJsonValue(JSON.parse(frame.data)) as A2aJsonRpcResponse;
+            let parsed: A2aJsonRpcResponse;
+            try {
+              parsed = sanitizeJsonValue(JSON.parse(frame.data)) as A2aJsonRpcResponse;
+            } catch (err) {
+              throw new ValdevraAiError(
+                'AGENT_ERROR',
+                `Malformed A2A SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
+              );
+            }
             if (parsed.error) {
               throw new ValdevraAiError('AGENT_ERROR', parsed.error.message);
             }
@@ -1077,7 +1114,15 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         }
 
         const text = await readBoundedText(res, config.maxResponseBytes);
-        const rpcRes = sanitizeJsonValue(JSON.parse(text)) as A2aJsonRpcResponse;
+        let rpcRes: A2aJsonRpcResponse;
+        try {
+          rpcRes = sanitizeJsonValue(JSON.parse(text)) as A2aJsonRpcResponse;
+        } catch (err) {
+          throw new ValdevraAiError(
+            'AGENT_ERROR',
+            `Malformed A2A JSON-RPC response: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
         if (rpcRes.error) {
           throw new ValdevraAiError('AGENT_ERROR', rpcRes.error.message);
         }

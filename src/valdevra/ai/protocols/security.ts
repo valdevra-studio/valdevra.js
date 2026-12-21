@@ -29,14 +29,32 @@ function isPrivateIpv4(host: string): boolean {
   return false;
 }
 
+function hexGroupsToIpv4(highHex: string, lowHex: string): string | null {
+  if (!/^[0-9a-f]{1,4}$/.test(highHex) || !/^[0-9a-f]{1,4}$/.test(lowHex)) {
+    return null;
+  }
+  const hi = parseInt(highHex, 16);
+  const lo = parseInt(lowHex, 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isPrivateIpv6(host: string): boolean {
   const normalized = host.replace(/^\[|\]$/g, '').toLowerCase();
   if (normalized === '::1' || normalized === '::') return true;
-  if (normalized.startsWith('fe80:')) return true;
+  if (/^fe[89ab][0-9a-f]:/.test(normalized)) return true;
+  if (/^ff[0-9a-f]{2}:/.test(normalized)) return true;
   if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
-  if (normalized.startsWith('::ffff:')) {
-    const mapped = normalized.slice(7);
-    if (isPrivateIpv4(mapped)) return true;
+  const embeddedPrefixes = ['::ffff:', '64:ff9b::', '::'];
+  for (const prefix of embeddedPrefixes) {
+    if (!normalized.startsWith(prefix)) continue;
+    const suffix = normalized.slice(prefix.length);
+    if (!suffix || suffix === '1') continue;
+    if (isPrivateIpv4(suffix)) return true;
+    const hexPair = suffix.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexPair) {
+      const mapped = hexGroupsToIpv4(hexPair[1], hexPair[2]);
+      if (mapped && isPrivateIpv4(mapped)) return true;
+    }
   }
   return false;
 }
@@ -78,13 +96,17 @@ export function validateProtocolUrl(
   }
 
   const hostname = parsed.hostname.toLowerCase();
-  if (!hostname) {
+  const normalizedHostname = hostname.replace(/\.+$/, '');
+  if (!normalizedHostname) {
     throw new ValdevraAiError('INVALID_CONFIG', 'Protocol URL missing hostname');
   }
 
   if (options.allowedHosts && options.allowedHosts.length > 0) {
-    const allowed = new Set(options.allowedHosts.map((h) => h.toLowerCase()));
-    if (!allowed.has(hostname) && !allowed.has(parsed.host.toLowerCase())) {
+    const allowed = new Set(options.allowedHosts.map((h) => h.toLowerCase().replace(/\.+$/, '')));
+    const normalizedHostWithPort = parsed.port
+      ? `${normalizedHostname}:${parsed.port}`
+      : normalizedHostname;
+    if (!allowed.has(normalizedHostname) && !allowed.has(normalizedHostWithPort)) {
       throw new ValdevraAiError(
         'TOOL_PERMISSION_DENIED',
         `Host "${hostname}" is not in the configured allowedHosts list`
@@ -94,11 +116,11 @@ export function validateProtocolUrl(
 
   if (!options.allowPrivateNetwork) {
     if (
-      PRIVATE_HOSTNAME_EXACT.has(hostname) ||
-      hostname.endsWith('.localhost') ||
-      hostname.endsWith('.local') ||
-      isPrivateIpv4(hostname) ||
-      isPrivateIpv6(hostname)
+      PRIVATE_HOSTNAME_EXACT.has(normalizedHostname) ||
+      normalizedHostname.endsWith('.localhost') ||
+      normalizedHostname.endsWith('.local') ||
+      isPrivateIpv4(normalizedHostname) ||
+      isPrivateIpv6(normalizedHostname)
     ) {
       throw new ValdevraAiError(
         'TOOL_PERMISSION_DENIED',
@@ -118,6 +140,8 @@ const RESTRICTED_HEADER_NAMES = new Set([
   'upgrade',
 ]);
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function sanitizeProtocolHeaders(
   headers: Record<string, string> | undefined,
   options: { allowRestricted?: boolean } = {}
@@ -126,39 +150,61 @@ export function sanitizeProtocolHeaders(
   if (!headers) return out;
   for (const [rawKey, rawVal] of Object.entries(headers)) {
     const key = rawKey.trim();
-    if (!key) continue;
-    if (/[\r\n]/.test(key) || /[\r\n]/.test(String(rawVal))) {
+    if (!key || DANGEROUS_KEYS.has(key.toLowerCase())) continue;
+    const valueStr = String(rawVal);
+    if (/[\x00-\x1f\x7f]/.test(key) || /[\x00-\x1f\x7f]/.test(valueStr)) {
       throw new ValdevraAiError(
         'TOOL_VALIDATION_ERROR',
-        `Invalid CR/LF characters in header "${key}"`
+        `Invalid control characters in header "${key}"`
       );
     }
     if (!options.allowRestricted && RESTRICTED_HEADER_NAMES.has(key.toLowerCase())) {
       continue;
     }
-    out[key] = String(rawVal);
+    Object.defineProperty(out, key, {
+      value: valueStr,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function sanitizeJsonValue<T = unknown>(value: T, depth = 0): T {
+export function sanitizeJsonValue<T = unknown>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): T {
   if (depth > 32) {
     throw new ValdevraAiError('TOOL_VALIDATION_ERROR', 'Maximum JSON nesting depth exceeded');
   }
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeJsonValue(item, depth + 1)) as unknown as T;
+  const obj = value as object;
+  if (seen.has(obj)) {
+    throw new ValdevraAiError('TOOL_VALIDATION_ERROR', 'Circular reference detected in JSON value');
   }
-  const clean: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (DANGEROUS_KEYS.has(key)) continue;
-    clean[key] = sanitizeJsonValue(val, depth + 1);
+  seen.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeJsonValue(item, depth + 1, seen)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (DANGEROUS_KEYS.has(key)) continue;
+      Object.defineProperty(clean, key, {
+        value: sanitizeJsonValue(val, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return clean as T;
+  } finally {
+    seen.delete(obj);
   }
-  return clean as T;
 }
 
 export class ProtocolBodyLimitError extends ValdevraAiError {

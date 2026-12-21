@@ -56,6 +56,7 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 const UNSAFE_AUTH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SAFE_TTL_SEC = 100 * 365 * 86_400; // 100 years (well below JS Date max 8.64e15 ms)
 
 function normalizeAuthInt(
   value: number | undefined,
@@ -396,9 +397,10 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
       input.expiresInSec !== undefined &&
       (typeof input.expiresInSec !== 'number' ||
         !Number.isFinite(input.expiresInSec) ||
-        input.expiresInSec <= 0)
+        input.expiresInSec <= 0 ||
+        now + input.expiresInSec * 1000 > 8_640_000_000_000_000)
     ) {
-      throw new Error('API key expiresInSec must be a positive finite number');
+      throw new Error('API key expiresInSec must be a positive finite number within valid date range');
     }
     const expiresAt =
       input.expiresInSec !== undefined
@@ -584,8 +586,14 @@ export function authenticateJwtOrApiKey(options: {
         return;
       }
 
-      if (authHeader.startsWith('Bearer ') && options.jwt) {
-        const token = authHeader.slice(7).trim();
+      const bearerMatch = /^Bearer\s+(.*)$/i.exec(authHeader);
+      if (bearerMatch && options.jwt) {
+        const token = bearerMatch[1].trim();
+        if (!token) {
+          ctx.res.status = 401;
+          ctx.res.body = { error: 'Empty Bearer authorization token' };
+          return;
+        }
         const res = await options.jwt.verify(token);
         if (!res.valid) {
           ctx.res.status = 401;
@@ -1565,10 +1573,10 @@ export function createServerSessionStore<
 >(options: ServerSessionStoreOptions<TData> = {}) {
   const backend = options.backend ?? createMemorySessionBackend<TData>({ maxEntries: options.maxEntries });
   const cookieName = options.cookieName?.trim() || 'valdevra_sid';
-  const defaultIdleTimeoutSec = normalizeAuthInt(options.idleTimeoutSec, 1800, 5);
+  const defaultIdleTimeoutSec = normalizeAuthInt(options.idleTimeoutSec, 1800, 5, MAX_SAFE_TTL_SEC);
   const defaultAbsoluteTtlSec = Math.max(
     defaultIdleTimeoutSec,
-    normalizeAuthInt(options.absoluteTtlSec, 86_400, defaultIdleTimeoutSec)
+    normalizeAuthInt(options.absoluteTtlSec, 86_400, defaultIdleTimeoutSec, MAX_SAFE_TTL_SEC)
   );
   const sliding = options.sliding ?? true;
   const crossOriginPreview = options.crossOriginPreview ?? false;
@@ -1613,10 +1621,10 @@ export function createServerSessionStore<
       throw new Error('Server session requires a non-empty subjectId');
     }
     const nowMs = normalizeFiniteNowMs(input.nowMs, nowFn);
-    const idleSec = normalizeAuthInt(input.idleTimeoutSec, defaultIdleTimeoutSec, 5);
+    const idleSec = normalizeAuthInt(input.idleTimeoutSec, defaultIdleTimeoutSec, 5, MAX_SAFE_TTL_SEC);
     const absSec = Math.max(
       idleSec,
-      normalizeAuthInt(input.absoluteTtlSec, defaultAbsoluteTtlSec, idleSec)
+      normalizeAuthInt(input.absoluteTtlSec, defaultAbsoluteTtlSec, idleSec, MAX_SAFE_TTL_SEC)
     );
     const absExpMs = nowMs + absSec * 1000;
     const idleExpMs = Math.min(absExpMs, nowMs + idleSec * 1000);
@@ -1943,8 +1951,9 @@ export function sessionMiddleware<
 
       if (!rawToken && allowBearer) {
         const authHeader = readHeaderCaseInsensitive(ctx.req.headers, 'authorization');
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-          const candidate = authHeader.slice(7).trim();
+        const bearerMatch = authHeader ? /^Bearer\s+(.*)$/i.exec(authHeader) : null;
+        if (bearerMatch) {
+          const candidate = bearerMatch[1].trim();
           if (candidate.startsWith('vses_')) {
             rawToken = candidate;
           }
@@ -2591,7 +2600,7 @@ export function createOAuth2Client(
 
   const fetchFn: OAuthFetchFn = options.fetchFn ?? globalThis.fetch;
   const stateStore = options.stateStore ?? createMemoryOAuthStateStore();
-  const stateTtlSec = normalizeAuthInt(options.stateTtlSec, 600, 30);
+  const stateTtlSec = normalizeAuthInt(options.stateTtlSec, 600, 30, MAX_SAFE_TTL_SEC);
   const clockToleranceSec = normalizeAuthInt(options.clockToleranceSec, 30, 0);
   const nowFn = () => normalizeFiniteNowMs(options.now ? options.now() : Date.now());
   const usePkce = config.usePkce ?? true;
@@ -2837,10 +2846,10 @@ export function createOAuth2Client(
       ? claims.aud.includes(config.clientId) &&
         (claims.aud.length <= 1 || claims.azp === config.clientId)
       : claims.aud === config.clientId;
-    if (!audMatches) {
+    if (!audMatches || (claims.azp !== undefined && claims.azp !== config.clientId)) {
       throw new ValdevraOAuthError(
         'AUDIENCE_MISMATCH',
-        `OIDC audience mismatch for client "${config.clientId}"`
+        `OIDC audience/azp mismatch for client "${config.clientId}"`
       );
     }
 

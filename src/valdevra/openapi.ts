@@ -67,15 +67,33 @@ function extractStructuredParams(
   }));
 }
 
+const UNSAFE_OPENAPI_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setSafeOpenApiProp<T>(target: Record<string, T>, key: string, value: T): boolean {
+  if (UNSAFE_OPENAPI_KEYS.has(key)) return false;
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  return true;
+}
+
 export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpec {
   const paths: Record<string, Record<string, unknown>> = {};
   const componentSchemas: Record<string, unknown> = {};
 
   for (const ep of options.endpoints) {
     const openApiPath = toOpenApiPath(ep.path);
-    if (!paths[openApiPath]) paths[openApiPath] = {};
-
     const methodLower = ep.method.toLowerCase();
+    if (UNSAFE_OPENAPI_KEYS.has(openApiPath) || UNSAFE_OPENAPI_KEYS.has(methodLower)) {
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(paths, openApiPath)) {
+      setSafeOpenApiProp(paths, openApiPath, {});
+    }
+
     const pathParams = extractPathParams(ep.path);
     const queryParams = extractStructuredParams('query', ep.querySchema);
     const headerParams = extractStructuredParams('header', ep.headersSchema);
@@ -87,10 +105,10 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
       ep.method !== 'GET' && ep.method !== 'DELETE' ? extractSchemaJson(ep.requestSchema) : null;
 
     if (responseJson) {
-      componentSchemas[`${ep.id}Response`] = responseJson;
+      setSafeOpenApiProp(componentSchemas, `${ep.id}Response`, responseJson);
     }
     if (requestJson) {
-      componentSchemas[`${ep.id}Request`] = requestJson;
+      setSafeOpenApiProp(componentSchemas, `${ep.id}Request`, requestJson);
     }
 
     const responses: Record<string, unknown> = {
@@ -152,7 +170,7 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
       };
     }
 
-    paths[openApiPath][methodLower] = operation;
+    setSafeOpenApiProp(paths[openApiPath], methodLower, operation);
   }
 
   return {

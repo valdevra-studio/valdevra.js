@@ -509,6 +509,27 @@ export class ValdevraRepositoryError extends Error {
   }
 }
 
+function matchesRangeOp(actual: unknown, target: unknown, op: 'gt' | 'gte' | 'lt' | 'lte'): boolean {
+  if (actual === null || actual === undefined || target === null || target === undefined) return false;
+  let cmp: number;
+  if (actual instanceof Date || target instanceof Date) {
+    const a = actual instanceof Date ? actual.getTime() : typeof actual === 'string' ? Date.parse(actual) : Number(actual);
+    const b = target instanceof Date ? target.getTime() : typeof target === 'string' ? Date.parse(target) : Number(target);
+    if (Number.isNaN(a) || Number.isNaN(b)) return false;
+    cmp = a < b ? -1 : a > b ? 1 : 0;
+  } else if (typeof actual === 'string' && typeof target === 'string') {
+    cmp = actual < target ? -1 : actual > target ? 1 : 0;
+  } else if (typeof actual === 'bigint' && typeof target === 'bigint') {
+    cmp = actual < target ? -1 : actual > target ? 1 : 0;
+  } else {
+    const a = Number(actual);
+    const b = Number(target);
+    if (Number.isNaN(a) || Number.isNaN(b)) return false;
+    cmp = a < b ? -1 : a > b ? 1 : 0;
+  }
+  return op === 'gt' ? cmp > 0 : op === 'gte' ? cmp >= 0 : op === 'lt' ? cmp < 0 : cmp <= 0;
+}
+
 function matchesWhere<TRecord extends Record<string, unknown>>(
   row: TRecord,
   where?: WhereFilter<TRecord>
@@ -533,10 +554,10 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
     }
     if (rawCond.eq !== undefined && !Object.is(actual, rawCond.eq)) return false;
     if (rawCond.neq !== undefined && Object.is(actual, rawCond.neq)) return false;
-    if (rawCond.gt !== undefined && !(Number(actual) > Number(rawCond.gt))) return false;
-    if (rawCond.gte !== undefined && !(Number(actual) >= Number(rawCond.gte))) return false;
-    if (rawCond.lt !== undefined && !(Number(actual) < Number(rawCond.lt))) return false;
-    if (rawCond.lte !== undefined && !(Number(actual) <= Number(rawCond.lte))) return false;
+    if (rawCond.gt !== undefined && !matchesRangeOp(actual, rawCond.gt, 'gt')) return false;
+    if (rawCond.gte !== undefined && !matchesRangeOp(actual, rawCond.gte, 'gte')) return false;
+    if (rawCond.lt !== undefined && !matchesRangeOp(actual, rawCond.lt, 'lt')) return false;
+    if (rawCond.lte !== undefined && !matchesRangeOp(actual, rawCond.lte, 'lte')) return false;
     if (rawCond.in !== undefined && !rawCond.in.includes(actual)) return false;
     if (rawCond.notIn !== undefined && rawCond.notIn.includes(actual)) return false;
     if (
@@ -577,10 +598,18 @@ export interface QueryExecutionResult<TRecord> {
 
 function compareFieldValues(av: unknown, bv: unknown, direction: 'asc' | 'desc'): number {
   const mult = direction === 'desc' ? -1 : 1;
+  if (av instanceof Date && bv instanceof Date) {
+    return (av.getTime() - bv.getTime()) * mult;
+  }
   if (typeof av === 'number' && typeof bv === 'number') {
     return (av - bv) * mult;
   }
-  return String(av ?? '').localeCompare(String(bv ?? '')) * mult;
+  if (typeof av === 'bigint' && typeof bv === 'bigint') {
+    return (av < bv ? -1 : av > bv ? 1 : 0) * mult;
+  }
+  const sa = String(av ?? '');
+  const sb = String(bv ?? '');
+  return (sa < sb ? -1 : sa > sb ? 1 : 0) * mult;
 }
 
 export function createRepository<TRecord extends Record<string, unknown>>(
@@ -892,7 +921,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
 
         const startIdx = state.offset ?? 0;
         const endIdx = state.limit !== undefined ? startIdx + state.limit : matched.length;
-        const sliced = matched.slice(startIdx, endIdx).map((r) => {
+        const projectRow = (r: TRecord): TRecord => {
           if (!state.select || state.select.length === 0) return { ...r };
           const picked: Record<string, unknown> = {};
           for (const col of state.select) {
@@ -904,7 +933,8 @@ export function createRepository<TRecord extends Record<string, unknown>>(
             });
           }
           return picked as TRecord;
-        });
+        };
+        const sliced = matched.slice(startIdx, endIdx).map(projectRow);
 
         return {
           rows: sliced,
@@ -964,7 +994,9 @@ export function createRepository<TRecord extends Record<string, unknown>>(
             });
             keyParts.push(row[col]);
           }
-          const groupKey = JSON.stringify(keyParts);
+          const groupKey = JSON.stringify(keyParts, (_k, v) =>
+            typeof v === 'bigint' ? { __bigint__: v.toString() } : v
+          );
           let entry = groups.get(groupKey);
           if (!entry) {
             entry = { keys: keyObj, items: [] };
@@ -1070,12 +1102,25 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           .sort((a, b) => compareFieldValues(a[cursorField], b[cursorField], direction));
 
         const hasMore = matched.length > pageLimit;
-        const items = matched.slice(0, pageLimit).map((r) => ({ ...r }));
-        const last = items[items.length - 1];
+        const rawSlice = matched.slice(0, pageLimit);
+        const lastRaw = rawSlice[rawSlice.length - 1];
         const nextCursor =
-          hasMore && last && (typeof last[cursorField] === 'string' || typeof last[cursorField] === 'number')
-            ? (last[cursorField] as string | number)
+          hasMore && lastRaw && (typeof lastRaw[cursorField] === 'string' || typeof lastRaw[cursorField] === 'number')
+            ? (lastRaw[cursorField] as string | number)
             : null;
+        const items = rawSlice.map((r) => {
+          if (!state.select || state.select.length === 0) return { ...r };
+          const picked: Record<string, unknown> = {};
+          for (const col of state.select) {
+            Object.defineProperty(picked, col, {
+              value: r[col],
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+          return picked as TRecord;
+        });
 
         return {
           items,
@@ -1092,7 +1137,10 @@ export function createRepository<TRecord extends Record<string, unknown>>(
       ): Promise<CursorPageResult<TRecord>> => {
         const start = performance.now();
         const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
-        const cursorField = (paginateOpts.field ?? tableDef.primaryKey) as keyof TRecord & string;
+        const cursorField = assertSafeIdentifier(
+          (paginateOpts.field ?? tableDef.primaryKey) as string,
+          'cursor column'
+        ) as keyof TRecord & string;
         const direction = paginateOpts.direction ?? 'asc';
         if (!Number.isFinite(paginateOpts.limit)) {
           throw new ValdevraRepositoryError('INVALID_QUERY', 'Pagination limit must be a finite number');

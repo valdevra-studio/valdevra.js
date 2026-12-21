@@ -60,6 +60,18 @@ function normalizeFiniteRagNumber(
   return Math.max(min, Math.min(max, value));
 }
 
+function cloneMetadata(meta: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!meta) return undefined;
+  try {
+    return structuredClone(meta);
+  } catch (err) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Document metadata must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 export function chunkDocument(
   doc: AiDocument,
   options: ChunkDocumentOptions = {}
@@ -116,6 +128,7 @@ export function chunkDocument(
     if (current) slices.push(current);
   }
 
+  const clonedMeta = cloneMetadata(doc.metadata);
   return slices.map((content, index) => ({
     id: `${doc.id}#chunk_${index}`,
     docId: doc.id,
@@ -123,7 +136,7 @@ export function chunkDocument(
     content,
     ...(doc.title !== undefined ? { title: doc.title } : {}),
     ...(doc.source !== undefined ? { source: doc.source } : {}),
-    ...(doc.metadata ? { metadata: structuredClone(doc.metadata) } : {}),
+    ...(clonedMeta ? { metadata: structuredClone(clonedMeta) } : {}),
   }));
 }
 
@@ -180,7 +193,7 @@ export function createInMemoryVectorStore(
       const tokens = tokenizeText(chunk.content);
       chunks.set(chunk.id, {
         ...chunk,
-        metadata: chunk.metadata ? structuredClone(chunk.metadata) : undefined,
+        metadata: cloneMetadata(chunk.metadata),
         embedding: vec,
         tokens,
         termFreq: buildTermFrequency(tokens),
@@ -221,7 +234,13 @@ export function createInMemoryVectorStore(
     const pool = [...chunks.values()].filter((chunk) => {
       if (!opts.filter) return true;
       for (const [k, v] of Object.entries(opts.filter)) {
-        if (chunk.metadata?.[k] !== v) return false;
+        if (
+          !chunk.metadata ||
+          !Object.prototype.hasOwnProperty.call(chunk.metadata, k) ||
+          chunk.metadata[k] !== v
+        ) {
+          return false;
+        }
       }
       return true;
     });

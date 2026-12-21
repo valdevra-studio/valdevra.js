@@ -11,6 +11,8 @@ import {
   generateStructuredObject,
   parseNdjsonStream,
   parseSseStream,
+  readHttpErrorDetail,
+  sanitizeModelJson,
   wrapResilientModel,
 } from './index.ts';
 import { createOpenAiCompatibleModel as createOpenAiFromSubpath } from './openai.ts';
@@ -565,4 +567,69 @@ test('@valdevra/ai-models Phase 72: NDJSON per-line maxBufferBytes and model JSO
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
 
+test('@valdevra/ai-models ADR-091: sanitizeModelJson cycle guard, malformed NDJSON error, bounded HTTP error read & sleep clamp', async () => {
+  // 1. Cycle rejection + shared non-cyclic DAG allowed
+  const cyclic: Record<string, unknown> = { ok: true };
+  cyclic.self = cyclic;
+  assert.throws(
+    () => sanitizeModelJson(cyclic),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'MODEL_ERROR'
+  );
+  const shared = { v: 1 };
+  assert.deepEqual(sanitizeModelJson({ a: shared, b: shared }), { a: { v: 1 }, b: { v: 1 } });
 
+  // 2. Malformed NDJSON line emits typed MODEL_ERROR
+  const badNdjsonStream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new TextEncoder().encode('{not-valid-json\n'));
+      ctrl.close();
+    },
+  });
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of parseNdjsonStream(badNdjsonStream)) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /malformed ndjson/i.test(err.message)
+  );
+
+  // 3. readHttpErrorDetail stops reading after 64KB and truncates to 500 chars
+  let chunksPulled = 0;
+  const bigErrBody = new ReadableStream<Uint8Array>({
+    pull(ctrl) {
+      chunksPulled += 1;
+      ctrl.enqueue(new Uint8Array(32 * 1024).fill(65));
+      if (chunksPulled >= 10) ctrl.close();
+    },
+  });
+  const detail = await readHttpErrorDetail(new Response(bigErrBody, { status: 500 }));
+  assert.equal(detail.length, 503);
+  assert.ok(chunksPulled <= 3, `Expected bounded read <=3 chunks, got ${chunksPulled}`);
+
+  // 4. wrapResilientModel clamps huge baseDelayMs instead of overflowing to 1ms
+  let calls = 0;
+  const abortCtrl = new AbortController();
+  const timer = setTimeout(() => abortCtrl.abort(), 25);
+  const flaky = wrapResilientModel(
+    {
+      id: 'flaky-91',
+      provider: 'mock',
+      capabilities: { streaming: false, toolCalling: false, structuredOutput: false, vision: false },
+      async generate() {
+        calls += 1;
+        throw new ValdevraAiError('MODEL_ERROR', 'transient', { retryable: true });
+      },
+    },
+    { maxRetries: 2, baseDelayMs: 1e12, maxDelayMs: 1e12 }
+  );
+  await assert.rejects(
+    () => flaky.generate({ model: 'flaky-91', messages: [createTextMessage('user', 'hi')], signal: abortCtrl.signal }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'CANCELLED'
+  );
+  clearTimeout(timer);
+  assert.equal(calls, 1);
+});

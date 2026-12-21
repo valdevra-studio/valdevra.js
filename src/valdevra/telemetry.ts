@@ -140,9 +140,16 @@ export function formatTracestate(
     ? entries
     : Object.entries(entries).map(([key, value]) => ({ key, value }));
   return list
-    .filter((entry) => entry.key.trim().length > 0 && entry.value.trim().length > 0)
+    .map((entry) => ({ key: entry.key.trim(), value: entry.value.trim() }))
+    .filter(
+      (entry) =>
+        entry.key.length > 0 &&
+        entry.value.length > 0 &&
+        !/[\r\n\x00,=]/.test(entry.key) &&
+        !/[\r\n\x00,=]/.test(entry.value)
+    )
     .slice(0, 32)
-    .map((entry) => `${entry.key.trim()}=${entry.value.trim()}`)
+    .map((entry) => `${entry.key}=${entry.value}`)
     .join(',');
 }
 
@@ -756,13 +763,14 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
 
     if (samples.size > 0) {
       lines.push('# TYPE valdevra_http_request_duration_ms summary');
-      for (const key of samples.keys()) {
+      for (const [key, rawSamples] of samples.entries()) {
         const hist = getHistogram(key);
+        const exactSum = Number(rawSamples.reduce((acc, v) => acc + v, 0).toFixed(3));
         const safeLabel = escapePromLabelValue(key);
         lines.push(`valdevra_http_request_duration_ms{route="${safeLabel}",quantile="0.5"} ${hist.p50Ms}`);
         lines.push(`valdevra_http_request_duration_ms{route="${safeLabel}",quantile="0.95"} ${hist.p95Ms}`);
         lines.push(`valdevra_http_request_duration_ms{route="${safeLabel}",quantile="0.99"} ${hist.p99Ms}`);
-        lines.push(`valdevra_http_request_duration_ms_sum{route="${safeLabel}"} ${Number((hist.avgMs * hist.count).toFixed(3))}`);
+        lines.push(`valdevra_http_request_duration_ms_sum{route="${safeLabel}"} ${exactSum}`);
         lines.push(`valdevra_http_request_duration_ms_count{route="${safeLabel}"} ${hist.count}`);
       }
     }
@@ -1167,9 +1175,10 @@ export function tracingMiddleware(
         throw err;
       } finally {
         const elapsed = Number((performance.now() - start).toFixed(3));
+        const effectiveStatus = failed && ctx.res.status < 400 ? 500 : ctx.res.status;
         trace.end(failed ? 'error' : 'ok', errMsg);
         metrics?.increment(`http.requests`);
-        metrics?.increment(`http.status.${Math.floor(ctx.res.status / 100)}xx`);
+        metrics?.increment(`http.status.${Math.floor(effectiveStatus / 100)}xx`);
         metrics?.observeLatency(`${ctx.req.method} ${ctx.req.path}`, elapsed);
       }
     },

@@ -96,6 +96,12 @@ export function createMemoryCheckpointStore<
   };
 }
 
+const MAX_SAFE_WF_TIMER_MS = 2_147_483_647;
+
+function clampWorkflowTimerMs(ms: number): number {
+  return Number.isFinite(ms) ? Math.min(MAX_SAFE_WF_TIMER_MS, Math.max(1, Math.floor(ms))) : MAX_SAFE_WF_TIMER_MS;
+}
+
 async function runWithTimeoutAndAbort<T>(
   fn: () => Promise<T>,
   timeoutMs: number | undefined,
@@ -125,12 +131,13 @@ async function runWithTimeoutAndAbort<T>(
     signal.addEventListener('abort', onAbort, { once: true });
 
     if (timeoutMs !== undefined && timeoutMs > 0) {
+      const safeTimeout = clampWorkflowTimerMs(timeoutMs);
       timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         cleanup();
-        reject(new ValdevraWorkflowError('STEP_TIMEOUT', `Step "${stepId}" timed out after ${timeoutMs}ms`, stepId));
-      }, timeoutMs);
+        reject(new ValdevraWorkflowError('STEP_TIMEOUT', `Step "${stepId}" timed out after ${safeTimeout}ms`, stepId));
+      }, safeTimeout);
     }
 
     fn().then(
@@ -191,7 +198,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal, stepId: string): Promis
     const timer = setTimeout(() => {
       signal.removeEventListener('abort', onAbort);
       resolve();
-    }, ms);
+    }, clampWorkflowTimerMs(ms));
     signal.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -258,7 +265,11 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
           attempt,
           detail: err instanceof Error ? err.message : String(err),
         });
-        await sleepWithAbort(baseDelayMs * Math.pow(2, attempt - 1), ctx.signal, step.id);
+        const rawWait = baseDelayMs * Math.pow(2, attempt - 1);
+        const safeWait = Number.isFinite(rawWait)
+          ? Math.min(MAX_SAFE_WF_TIMER_MS, Math.max(1, Math.floor(rawWait)))
+          : MAX_SAFE_WF_TIMER_MS;
+        await sleepWithAbort(safeWait, ctx.signal, step.id);
       } else {
         emit('step:error', {
           stepId: step.id,
@@ -662,10 +673,12 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
         );
 
         emit('workflow:checkpoint', { detail: `completed=${completedStepIds.length}` });
+        const batchCancelled =
+          failedErr instanceof ValdevraWorkflowError && failedErr.code === 'WORKFLOW_CANCELLED';
         await checkpointStore.save({
           runId,
           workflowName: options.name,
-          status: failedErr ? 'failed' : isStopped() ? 'completed' : 'paused',
+          status: failedErr ? (batchCancelled ? 'cancelled' : 'failed') : isStopped() ? 'completed' : 'paused',
           completedStepIds: [...completedStepIds],
           skippedStepIds: [...skippedStepIds],
           state: structuredClone(state),

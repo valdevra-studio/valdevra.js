@@ -45,7 +45,7 @@ const bundles = [
     entry: `packages/core/src/${entry}.ts`,
     output: `.tmp-core-${entry}.mjs`,
     minify: true,
-    maxMinBytes: entry === 'index' ? 456 * 1024 : 90 * 1024,
+    maxMinBytes: entry === 'index' ? 460 * 1024 : entry === 'testing' ? 92 * 1024 : 90 * 1024,
     maxGzipBytes: entry === 'index' ? 150 * 1024 : 32 * 1024,
   })),
   {

@@ -2444,7 +2444,10 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
               }
             }
             if (rawResult.revalidatedTags) {
-              for (const t of rawResult.revalidatedTags) tagSet.add(t);
+              for (const t of rawResult.revalidatedTags) {
+                const cleanTag = typeof t === 'string' ? t.trim() : '';
+                if (cleanTag) tagSet.add(cleanTag);
+              }
             }
             return {
               ok: rawResult.ok,
@@ -2830,6 +2833,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       const allowedOrigins = new Set([url.origin, ...(options.allowedOrigins ?? [])]);
 
       let originOk = false;
+      const hasOriginOrReferer = Boolean(originHeader || refererHeader);
       if (originHeader) {
         try {
           originOk = allowedOrigins.has(new URL(originHeader).origin);
@@ -2842,12 +2846,17 @@ export function createActionHandler<TContext = Record<string, unknown>>(
         originOk = true;
       }
 
-      let tokenOk = true;
-      if (options.csrfManager) {
-        tokenOk = extractedCsrf ? await options.csrfManager.verifyToken(extractedCsrf) : false;
-      }
+      const tokenOk = options.csrfManager
+        ? extractedCsrf
+          ? await options.csrfManager.verifyToken(extractedCsrf)
+          : false
+        : true;
 
-      if ((!originOk && !tokenOk) || (options.csrfManager && !tokenOk)) {
+      const csrfFailed = options.csrfManager
+        ? !tokenOk || (hasOriginOrReferer && !originOk)
+        : !originOk;
+
+      if (csrfFailed) {
         return respondJson({
           ok: false,
           actionId: actionDef.id,

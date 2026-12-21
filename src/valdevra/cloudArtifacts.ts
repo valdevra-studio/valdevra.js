@@ -38,7 +38,22 @@ function encodeRfc3986(str: string): string {
   return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+const UNSAFE_CLOUD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setSafeCloudHeader(target: Record<string, string>, key: string, value: string): void {
+  if (!key || UNSAFE_CLOUD_KEYS.has(key)) return;
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function formatAmzDate(now: Date): { amzDate: string; shortDate: string } {
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new ValdevraArtifactError('INVALID_DATE', 'SigV4 signing timestamp must be a valid Date');
+  }
   const iso = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   return {
     amzDate: iso,
@@ -104,13 +119,13 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   for (const [k, v] of Object.entries(options.headers ?? {})) {
     const cleanKey = sanitizeSigV4HeaderName(k);
     if (!cleanKey) continue;
-    mergedHeaders[cleanKey] = sanitizeSigV4HeaderValue(v);
+    setSafeCloudHeader(mergedHeaders, cleanKey, sanitizeSigV4HeaderValue(v));
   }
   mergedHeaders['host'] = targetUrl.host;
   mergedHeaders['x-amz-date'] = amzDate;
   mergedHeaders['x-amz-content-sha256'] = payloadHash;
   if (options.credentials.sessionToken) {
-    mergedHeaders['x-amz-security-token'] = options.credentials.sessionToken;
+    mergedHeaders['x-amz-security-token'] = sanitizeSigV4HeaderValue(options.credentials.sessionToken);
   }
 
   const sortedHeaderKeys = Object.keys(mergedHeaders).sort();
@@ -189,7 +204,7 @@ export async function createAwsV4PresignedUrl(options: {
   const signedHeaderMap: Record<string, string> = {};
   for (const [k, v] of Object.entries(options.headers ?? {})) {
     const cleanKey = sanitizeSigV4HeaderName(k);
-    if (cleanKey) signedHeaderMap[cleanKey] = sanitizeSigV4HeaderValue(String(v));
+    if (cleanKey) setSafeCloudHeader(signedHeaderMap, cleanKey, sanitizeSigV4HeaderValue(String(v)));
   }
   signedHeaderMap['host'] = targetUrl.host;
   const sortedSignedKeys = Object.keys(signedHeaderMap).sort();
@@ -202,7 +217,10 @@ export async function createAwsV4PresignedUrl(options: {
   targetUrl.searchParams.set('X-Amz-Expires', String(expiresSeconds));
   targetUrl.searchParams.set('X-Amz-SignedHeaders', signedHeaders);
   if (options.credentials.sessionToken) {
-    targetUrl.searchParams.set('X-Amz-Security-Token', options.credentials.sessionToken);
+    targetUrl.searchParams.set(
+      'X-Amz-Security-Token',
+      sanitizeSigV4HeaderValue(options.credentials.sessionToken)
+    );
   }
 
   const queryEntries = Array.from(targetUrl.searchParams.entries()).sort(([a, av], [b, bv]) =>
@@ -303,13 +321,22 @@ function assertSafeCloudKey(rawKey: string): string {
   ) {
     throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
   }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    throw new ValdevraArtifactError('INVALID_KEY', `Object key has malformed encoding: "${rawKey}"`);
+  let decoded = value;
+  let converged = false;
+  for (let i = 0; i < 8; i++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      throw new ValdevraArtifactError('INVALID_KEY', `Object key has malformed encoding: "${rawKey}"`);
+    }
+    if (next === decoded) {
+      converged = true;
+      break;
+    }
+    decoded = next;
   }
-  if (/[\x00-\x1f\x7f\\]/.test(decoded)) {
+  if (!converged || /[\x00-\x1f\x7f\\]/.test(decoded) || /%(?:00|2e|2f|5c)/i.test(decoded)) {
     throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
   }
   const segments = value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -698,11 +725,15 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
   const fetchFn = config.fetch ?? globalThis.fetch;
 
   async function resolveToken(): Promise<string> {
-    const tok = config.getAccessToken ? await config.getAccessToken() : config.accessToken ?? '';
-    if (!tok.trim()) {
+    const raw = config.getAccessToken ? await config.getAccessToken() : config.accessToken ?? '';
+    const tok = raw.trim();
+    if (!tok) {
       throw new ValdevraArtifactError('GCS_AUTH_REQUIRED', 'GCS backend requires accessToken or getAccessToken()');
     }
-    return tok.trim();
+    if (/[\x00-\x1f\x7f]/.test(tok)) {
+      throw new ValdevraArtifactError('INVALID_HEADER', 'GCS access token contains control or newline characters');
+    }
+    return tok;
   }
 
   function objectApiUrl(objectName: string, query?: Record<string, string>): string {
@@ -812,7 +843,10 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       version: parsed.version,
       ownerId: item.metadata?.['owner-id'] ?? 'unknown',
       contentType: item.contentType ?? 'application/octet-stream',
-      sizeBytes: Number.isFinite(Number(item.size ?? '0')) ? Number(item.size ?? '0') : 0,
+      sizeBytes: (() => {
+        const parsedSize = Number(item.size ?? '0');
+        return Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
+      })(),
       digestSha256: item.metadata?.['digest-sha256'] ?? '',
       metadata: {},
       createdAt: item.timeCreated ?? new Date().toISOString(),

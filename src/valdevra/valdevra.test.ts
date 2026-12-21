@@ -4832,3 +4832,17 @@ test('Phase 62 End-to-End: Warmup-stabilized benchmark snapshots & evaluateBench
   assert.ok(failingEval.violations.some((v) => v.metric === 'totalElapsedMs'));
   assert.ok(failingEval.violations.some((v) => v.metric === 'opsPerSec' && v.suiteId === 'signals-propagation'));
 });
+
+test('Phase 63: sandbox console log truncation & preview safety (ADR-088)', async () => {
+  const { executeValdevraSnippet } = await import('./sandbox.ts');
+  const res = await executeValdevraSnippet(`
+    for (let i = 0; i < 650; i++) {
+      console.log('line-' + i);
+    }
+    return 'done';
+  `);
+  assert.equal(res.ok, true);
+  assert.equal(res.returnValue, 'done');
+  assert.equal(res.logs.length, 501);
+  assert.match(res.logs[500] ?? '', /Log output truncated at 500 entries/);
+});

@@ -69,7 +69,16 @@ export function rscElement<TProps extends Record<string, unknown> = Record<strin
   ...children: RscNode[]
 ): RscElementNode {
   const { key = null, ...rest } = (props ?? {}) as Record<string, unknown> & { key?: string | null };
-  const mergedProps: Record<string, unknown> = { ...rest };
+  const mergedProps: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rest)) {
+    if (UNSAFE_RSC_KEYS.has(k)) continue;
+    Object.defineProperty(mergedProps, k, {
+      value: v,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
   if (children.length === 1) {
     mergedProps.children = children[0];
   } else if (children.length > 1) {
@@ -183,7 +192,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
   const ctx = (options.context ?? {}) as TContext;
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.min(Math.trunc(options.timeoutMs), MAX_RSC_TIMEOUT_MS)
+      ? Math.min(MAX_RSC_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs)))
       : undefined;
 
   let nextChunkId = 1;
@@ -560,21 +569,44 @@ export function createRscHandler<TContext = Record<string, unknown>>(
   return async (request: Request): Promise<Response> => {
     if (request.method.toUpperCase() === 'POST') {
       const origin = request.headers.get('origin');
-      if (origin) {
+      const referer = request.headers.get('referer');
+      if (origin || referer) {
         let requestOrigin: string;
         try {
-          requestOrigin = new URL(request.url).origin;
+          requestOrigin = new URL(request.url).origin.toLowerCase();
         } catch {
           return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
             status: 400,
             headers: { 'content-type': 'application/json; charset=utf-8' },
           });
         }
-        if (origin !== requestOrigin && !options.allowedOrigins?.includes(origin)) {
-          return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
-            status: 403,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
-          });
+        const allowedLower = new Set(
+          (options.allowedOrigins ?? []).map((o) => o.toLowerCase())
+        );
+        if (origin) {
+          const originLower = origin.toLowerCase();
+          if (originLower !== requestOrigin && !allowedLower.has(originLower)) {
+            return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
+              status: 403,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            });
+          }
+        } else if (referer) {
+          let refererOrigin: string;
+          try {
+            refererOrigin = new URL(referer).origin.toLowerCase();
+          } catch {
+            return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
+              status: 403,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            });
+          }
+          if (refererOrigin !== requestOrigin && !allowedLower.has(refererOrigin)) {
+            return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
+              status: 403,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            });
+          }
         }
       }
     }

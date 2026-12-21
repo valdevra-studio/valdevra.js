@@ -193,6 +193,9 @@ function sanitizeArtifactMetadata(
   return out;
 }
 
+const MAX_ARTIFACT_DATE_MS = 8_640_000_000_000_000;
+const MAX_ARTIFACT_EPOCH_SECONDS = Math.floor(MAX_ARTIFACT_DATE_MS / 1000);
+
 export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   const backend = options.backend ?? createMemoryArtifactBackend();
   const maxBytesPerArtifact = normalizePositiveInt(options.maxBytesPerArtifact, 10 * 1024 * 1024);
@@ -208,13 +211,22 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     ) {
       throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${rawKey}"`);
     }
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(trimmed);
-    } catch {
-      throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key encoding: "${rawKey}"`);
+    let decoded = trimmed;
+    let converged = false;
+    for (let i = 0; i < 8; i++) {
+      let next: string;
+      try {
+        next = decodeURIComponent(decoded);
+      } catch {
+        throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key encoding: "${rawKey}"`);
+      }
+      if (next === decoded) {
+        converged = true;
+        break;
+      }
+      decoded = next;
     }
-    if (/[\x00-\x1f\x7f\\]/.test(decoded)) {
+    if (!converged || /[\x00-\x1f\x7f\\]/.test(decoded) || /%(?:00|2e|2f|5c)/i.test(decoded)) {
       throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${rawKey}"`);
     }
     const rawSegments = trimmed.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -278,10 +290,14 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     const versions = await backend.listVersions(key);
     const nextVersion = versions.length > 0 ? versions[versions.length - 1].version + 1 : 1;
     const digestSha256 = await computeSha256Hex(bytes);
-    const expiresAt =
-      input.ttlSeconds !== undefined && input.ttlSeconds > 0
-        ? new Date(Date.now() + input.ttlSeconds * 1000).toISOString()
-        : null;
+    let expiresAt: string | null = null;
+    if (input.ttlSeconds !== undefined && input.ttlSeconds > 0) {
+      const expMs = Date.now() + input.ttlSeconds * 1000;
+      if (!Number.isFinite(expMs) || expMs > MAX_ARTIFACT_DATE_MS) {
+        throw new ValdevraArtifactError('INVALID_TTL', 'Artifact ttlSeconds exceeds maximum representable timestamp');
+      }
+      expiresAt = new Date(expMs).toISOString();
+    }
 
     const record: StoredArtifact = {
       key,
@@ -385,11 +401,15 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     }
     assertValidArtifactVersion(input.version);
     const ttl = Math.max(1, Math.floor(rawTtl));
+    const exp = Math.floor(Date.now() / 1000) + ttl;
+    if (!Number.isFinite(exp) || exp > MAX_ARTIFACT_EPOCH_SECONDS) {
+      throw new ValdevraArtifactError('INVALID_TTL', 'Signed token ttlSeconds exceeds maximum representable timestamp');
+    }
     const claims: SignedArtifactClaims = {
       key: safeKey,
       actorId,
       ...(input.version !== undefined ? { version: input.version } : {}),
-      exp: Math.floor(Date.now() / 1000) + ttl,
+      exp,
     };
     const payload = toBase64UrlBytes(new TextEncoder().encode(JSON.stringify(claims)));
     const cryptoKey = await importArtifactHmacKey(secret);
@@ -456,6 +476,9 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     const safeKey = assertSafeArtifactKey(input.key);
     const token = await createSignedAccessToken({ ...input, key: safeKey });
     const url = new URL(input.baseUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
+    }
     url.searchParams.set('artifact', safeKey);
     url.searchParams.set('token', token);
     return url.toString();

@@ -146,7 +146,10 @@ function cloneAuditRecord(e: AuditEventRecord): AuditEventRecord {
 }
 
 export function createAuditLog(options: { maxEvents?: number; signingSecret?: string } = {}) {
-  const maxEvents = Math.max(10, options.maxEvents ?? 500);
+  const maxEvents =
+    typeof options.maxEvents === 'number' && Number.isFinite(options.maxEvents)
+      ? Math.max(10, Math.floor(options.maxEvents))
+      : 500;
   const signingSecret = options.signingSecret;
   const events: AuditEventRecord[] = [];
   const listeners = new Set<(event: AuditEventRecord) => void>();
@@ -154,6 +157,7 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
   let prunedCount = 0;
   let anchorHash = GENESIS_HASH;
   let lastHash = GENESIS_HASH;
+  let asyncQueue: Promise<unknown> = Promise.resolve();
 
   function appendEntry(entry: AuditEventRecord): AuditEventRecord {
     events.push(entry);
@@ -195,34 +199,40 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
     return appendEntry(entry);
   }
 
-  async function recordAsync(
+  function recordAsync(
     input: AuditEventInput,
     recordOpts: { signingSecret?: string } = {}
   ): Promise<AuditEventRecord> {
-    const nextSeq = ++seq;
-    const timestamp = new Date().toISOString();
-    const cleanInput = sanitizeEventInput(input);
-    const previousHash = lastHash;
-    const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, previousHash);
-    lastHash = hash;
+    const task = async (): Promise<AuditEventRecord> => {
+      const nextSeq = ++seq;
+      const timestamp = new Date().toISOString();
+      const cleanInput = sanitizeEventInput(input);
+      const previousHash = lastHash;
+      const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, previousHash);
 
-    const secret = recordOpts.signingSecret ?? signingSecret;
-    let hmac: string | undefined;
-    if (secret) {
-      const sigPayload = `${nextSeq}:${timestamp}:${previousHash}:${hash}`;
-      hmac = await computeHmacSha256Hex(secret, sigPayload);
-    }
+      const secret = recordOpts.signingSecret ?? signingSecret;
+      let hmac: string | undefined;
+      if (secret) {
+        const sigPayload = `${nextSeq}:${timestamp}:${previousHash}:${hash}`;
+        hmac = await computeHmacSha256Hex(secret, sigPayload);
+      }
 
-    const entry: AuditEventRecord = {
-      seq: nextSeq,
-      timestamp,
-      ...cleanInput,
-      previousHash,
-      hash,
-      ...(hmac ? { hmac } : {}),
+      lastHash = hash;
+      const entry: AuditEventRecord = {
+        seq: nextSeq,
+        timestamp,
+        ...cleanInput,
+        previousHash,
+        hash,
+        ...(hmac ? { hmac } : {}),
+      };
+
+      return appendEntry(entry);
     };
 
-    return appendEntry(entry);
+    const next = asyncQueue.then(task, task);
+    asyncQueue = next.catch(() => {});
+    return next;
   }
 
   function query(filter: {
@@ -237,8 +247,8 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
       if (filter.actorId && e.actorId !== filter.actorId) return false;
       return true;
     });
-    if (filter.limit !== undefined && filter.limit > 0) {
-      matched = matched.slice(-filter.limit);
+    if (filter.limit !== undefined && Number.isFinite(filter.limit) && filter.limit > 0) {
+      matched = matched.slice(-Math.floor(filter.limit));
     }
     return matched.map(cloneAuditRecord);
   }
@@ -492,7 +502,10 @@ export function createSecretManager(options: {
   sensitiveKeys?: string[];
 } = {}) {
   const providers = options.providers ?? [createEnvSecretProvider()];
-  const defaultTtlSeconds = options.defaultTtlSeconds ?? 300;
+  const defaultTtlSeconds =
+    typeof options.defaultTtlSeconds === 'number' && Number.isFinite(options.defaultTtlSeconds)
+      ? Math.max(0, options.defaultTtlSeconds)
+      : 300;
   const redactPatterns = [...(options.redactPatterns ?? [])];
   const sensitiveKeySet = new Set(
     options.sensitiveKeys
@@ -528,7 +541,8 @@ export function createSecretManager(options: {
     for (const provider of providers) {
       const val = await provider.getSecret(cleanKey);
       if (val !== null && val !== undefined) {
-        const ttl = opts.ttlSeconds ?? defaultTtlSeconds;
+        const rawTtl = opts.ttlSeconds ?? defaultTtlSeconds;
+        const ttl = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 0;
         const expiresAt = ttl > 0 ? now + ttl * 1000 : null;
         cache.set(cleanKey, { value: val, provider: provider.name, expiresAt });
         if (val.length >= 4) knownSecrets.add(val);
@@ -611,7 +625,8 @@ export function createSecretManager(options: {
     }
 
     invalidate(cleanKey);
-    const ttl = opts.ttlSeconds ?? defaultTtlSeconds;
+    const rawTtl = opts.ttlSeconds ?? defaultTtlSeconds;
+    const ttl = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 0;
     const expiresAt = ttl > 0 ? Date.now() + ttl * 1000 : null;
     cache.set(cleanKey, { value: newValue, provider: updatedProvider, expiresAt });
     if (newValue.length >= 4) knownSecrets.add(newValue);
@@ -698,7 +713,12 @@ export function createSecretManager(options: {
       const out: Record<string, unknown> = {};
       seen.set(curr, out);
       for (const [k, v] of Object.entries(curr)) {
-        out[k] = walk(v, k);
+        Object.defineProperty(out, k, {
+          value: walk(v, k),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
       return out;
     }
@@ -936,11 +956,13 @@ export function createCapabilityRegistry(options: {
   }
 
   function checkRateLimit(cleanId: string, policy: CapabilityRateLimitPolicy, actorId?: string): void {
+    const safeWindowMs = Number.isFinite(policy.windowMs) ? Math.max(1, policy.windowMs) : 60_000;
+    const safeMaxCalls = Number.isFinite(policy.maxCalls) ? Math.max(1, Math.floor(policy.maxCalls)) : 1;
     const key = `${cleanId}:${actorId ?? 'anonymous'}`;
     const now = Date.now();
-    const cutoff = now - Math.max(1, policy.windowMs);
+    const cutoff = now - safeWindowMs;
     const stamps = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
-    if (stamps.length >= policy.maxCalls) {
+    if (stamps.length >= safeMaxCalls) {
       rateBuckets.set(key, stamps);
       options.auditLog?.record({
         category: 'capability',
@@ -948,11 +970,11 @@ export function createCapabilityRegistry(options: {
         outcome: 'denied',
         actorId,
         resource: cleanId,
-        detail: `Capability rate limit (${policy.maxCalls}/${policy.windowMs}ms) exceeded`,
+        detail: `Capability rate limit (${safeMaxCalls}/${safeWindowMs}ms) exceeded`,
       });
       throw new ValdevraCapabilityError(
         'RATE_LIMIT_EXCEEDED',
-        `Capability "${cleanId}" rate limit (${policy.maxCalls} per ${policy.windowMs}ms) exceeded`,
+        `Capability "${cleanId}" rate limit (${safeMaxCalls} per ${safeWindowMs}ms) exceeded`,
         cleanId
       );
     }
@@ -1109,7 +1131,11 @@ export function createCapabilityRegistry(options: {
       },
     };
 
-    const effectiveTimeout = invokeOpts.timeoutMs ?? def.timeoutMs;
+    const rawTimeout = invokeOpts.timeoutMs ?? def.timeoutMs;
+    const effectiveTimeout =
+      rawTimeout !== undefined && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.min(2_147_483_647, Math.max(1, Math.floor(rawTimeout)))
+        : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     const startPerf = performance.now();
@@ -1126,6 +1152,14 @@ export function createCapabilityRegistry(options: {
         });
       }
 
+      if (controller.signal.aborted) {
+        throw new ValdevraCapabilityError(
+          'CAPABILITY_CANCELLED',
+          `Capability "${cleanId}" cancelled`,
+          cleanId
+        );
+      }
+
       const execPromise = Promise.resolve(def.execute(validatedInput, ctx));
       const raceTarget = new Promise<unknown>((resolve, reject) => {
         const onAbort = () => {
@@ -1139,9 +1173,13 @@ export function createCapabilityRegistry(options: {
             )
           );
         };
+        if (controller.signal.aborted) {
+          onAbort();
+          return;
+        }
         controller.signal.addEventListener('abort', onAbort, { once: true });
 
-        if (effectiveTimeout !== undefined && effectiveTimeout > 0) {
+        if (effectiveTimeout !== undefined) {
           timer = setTimeout(() => {
             timedOut = true;
             controller.abort();

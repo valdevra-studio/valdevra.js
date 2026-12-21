@@ -3373,9 +3373,18 @@ export async function runValdevraCli(
         return;
       }
       try {
-        const decodedPath = decodeURIComponent(reqUrl.pathname);
-        if (decodedPath.includes('\0')) {
-          throw new Error('Null byte in path');
+        let decodedPath = reqUrl.pathname;
+        let converged = false;
+        for (let i = 0; i < 8; i++) {
+          const next = decodeURIComponent(decodedPath);
+          if (next === decodedPath) {
+            converged = true;
+            break;
+          }
+          decodedPath = next;
+        }
+        if (!converged || /[\x00-\x1f\x7f\\]/.test(decodedPath)) {
+          throw new Error('Unsafe path encoding');
         }
         let relPath = decodedPath.replace(/^\/+/, '');
         if (!relPath) {
@@ -3395,7 +3404,13 @@ export async function runValdevraCli(
           res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
           return;
         }
-        const body = fs.readFileSync(filePath);
+        const realRoot = fs.realpathSync(artifactDir);
+        const realFile = fs.realpathSync(filePath);
+        const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+        if (realFile !== realRoot && !realFile.startsWith(rootPrefix)) {
+          throw new Error('Path escapes artifact root via symlink');
+        }
+        const body = fs.readFileSync(realFile);
         const hash = crypto.createHash('sha1').update(body).digest('hex').slice(0, 16);
         const etag = `W/"${body.length}-${hash}"`;
         const rawIfNoneMatch = req.headers['if-none-match'];
@@ -3407,10 +3422,11 @@ export async function runValdevraCli(
             .split(',')
             .map((token) => token.trim())
             .some((token) => token === '*' || token.replace(/^W\//, '') === normalizedEtag);
+        const lowerRel = relPath.toLowerCase();
         const headers: Record<string, string> = {
           'content-type': inferAssetMimeType(filePath),
           'content-length': String(body.length),
-          'cache-control': relPath === 'manifest.json' || relPath.endsWith('.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
+          'cache-control': lowerRel === 'manifest.json' || lowerRel.endsWith('.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
           etag,
           'x-content-type-options': 'nosniff',
           'x-frame-options': 'SAMEORIGIN',

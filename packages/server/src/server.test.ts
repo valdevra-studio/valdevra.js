@@ -6378,5 +6378,727 @@ test('Phase 79: middleware cors Vary append, bearerAuth case-insensitive/empty t
   assert.equal(compOut.response.headers['content-encoding'], undefined);
 });
 
+test('Phase 80: RSC sub-millisecond positive timeout clamps to >=1ms (ADR-083)', async () => {
+  const flight = renderRscFlightStream({
+    root: rscElement('div', null, new Promise<string>(() => undefined)),
+    timeoutMs: 0.5,
+    exposeErrors: true,
+  });
+  const wire = await flight.collectText();
+  assert.match(wire, /0:E\{"message":"RSC stream timed out after 1ms"/);
+});
 
+test('Phase 81: edgeHttp, auth & storage hardening (ADR-084)', async () => {
+  const { serializeCookie: serializeEdgeCookie } = await import('../../../src/valdevra/edgeHttp.ts');
 
+  // 1. edgeHttp serializeCookie() rejects invalid SameSite injection
+  assert.throws(
+    () => serializeEdgeCookie('sid', 'abc', { sameSite: 'Strict; Domain=evil.com' as 'Strict' }),
+    /Invalid cookie SameSite value/
+  );
+  assert.match(serializeEdgeCookie('sid', 'abc', { sameSite: 'Lax', secure: true }), /SameSite=Lax/);
+
+  // 2. negotiateResponse() deduplicates Vary header case-insensitively without duplicate keys
+  const negRes = negotiateResponse(
+    new Request('https://valdevra.dev/api/data', { headers: { accept: 'application/json' } }),
+    { ok: true },
+    { headers: { Vary: 'Accept-Encoding' } }
+  );
+  assert.equal(negRes.headers.get('vary'), 'Accept-Encoding, Accept');
+
+  // 3. createFetchHandler() parses Bearer case-insensitively and rejects empty tokens with 401
+  let verifyCalls = 0;
+  const fetchHandler = createFetchHandler({
+    openApiPath: false,
+    endpoints: [
+      defineEndpoint({
+        id: 'me',
+        method: 'GET',
+        path: '/api/me',
+        summary: 'Current user',
+        authRequired: true,
+        handler: ({ user }) => ({ user }),
+      }),
+    ],
+    verifyAuth: (tok) => {
+      verifyCalls += 1;
+      return tok === 'valid-edge-tok' ? { sub: 'u_edge' } : null;
+    },
+  });
+  const emptyEdgeAuth = await fetchHandler(
+    new Request('https://valdevra.dev/api/me', { headers: { authorization: 'Bearer    ' } })
+  );
+  assert.equal(emptyEdgeAuth.status, 401);
+  assert.equal(verifyCalls, 0);
+  const lowerEdgeAuth = await fetchHandler(
+    new Request('https://valdevra.dev/api/me', { headers: { authorization: 'bearer valid-edge-tok' } })
+  );
+  assert.equal(lowerEdgeAuth.status, 200);
+  assert.equal(verifyCalls, 1);
+
+  // 4. auth.ts: createApiKeyStore().issue() rejects huge expiresInSec instead of RangeError
+  const apiKeys = createApiKeyStore();
+  await assert.rejects(
+    () => apiKeys.issue({ ownerId: 'u1', name: 'huge', scopes: ['read'], expiresInSec: 1e16 }),
+    /valid date range/
+  );
+
+  // 5. auth.ts: authenticateJwtOrApiKey() & sessionMiddleware() handle lowercase bearer and reject empty tokens
+  const jwt = createJwtManager({ issuer: 'adr-084' });
+  const signedJwt = await jwt.sign({ sub: 'user_84', roles: ['admin'] });
+  const hybridPipe = createPipeline().use(authenticateJwtOrApiKey({ jwt, apiKeys }));
+  const emptyHybrid = await hybridPipe.handle({
+    method: 'GET',
+    path: '/secret',
+    headers: { authorization: 'Bearer   ' },
+  });
+  assert.equal(emptyHybrid.response.status, 401);
+  const lowerHybrid = await hybridPipe.handle({
+    method: 'GET',
+    path: '/secret',
+    headers: { authorization: `bearer ${signedJwt}` },
+  });
+  assert.equal(lowerHybrid.response.status, 200);
+
+  const sessionStore = createServerSessionStore({ absoluteTtlSec: 1e16 });
+  assert.ok(Number.isFinite(sessionStore.absoluteTtlSec));
+  const createdSession = await sessionStore.create({ subjectId: 'user_sess_84' });
+  const sessPipe = createPipeline().use(sessionMiddleware(sessionStore, { requireAuth: true }));
+  const lowerSess = await sessPipe.handle({
+    method: 'GET',
+    path: '/profile',
+    headers: { authorization: `bearer ${createdSession.sessionId}` },
+  });
+  assert.equal(lowerSess.response.status, 200);
+
+  // 6. auth.ts: OIDC verifyAndDecodeIdToken() rejects mismatched azp even for single-string aud
+  const oidc = createOidcClient(
+    {
+      provider: 'mock-oidc',
+      clientId: 'client-a',
+      redirectUri: 'https://app.example.com/cb',
+      authorizationEndpoint: 'https://idp.example.com/auth',
+      tokenEndpoint: 'https://idp.example.com/token',
+      issuer: 'https://idp.example.com',
+    },
+    {
+      requireIdTokenSignature: false,
+      now: () => 1_700_000_000_000,
+    }
+  );
+  const fakeHeader = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const fakePayload = Buffer.from(
+    JSON.stringify({
+      iss: 'https://idp.example.com',
+      sub: 'u_oidc',
+      aud: 'client-a',
+      azp: 'attacker-client',
+      exp: 1_700_003_600,
+    })
+  ).toString('base64url');
+  await assert.rejects(
+    () => oidc.verifyAndDecodeIdToken(`${fakeHeader}.${fakePayload}.sig`),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'AUDIENCE_MISMATCH'
+  );
+
+  // 7. storage.ts: normalizeStorageKey() rejects triple-encoded traversal and excessive encoding depth
+  assert.throws(
+    () => normalizeStorageKey('%25252e%25252e/secret.txt'),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'INVALID_KEY'
+  );
+  assert.throws(
+    () => normalizeStorageKey('a' + '%25'.repeat(10) + 'b'),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'INVALID_KEY'
+  );
+
+  // 8. storage.ts: artifact bridge strips reserved metadata keys so callers cannot spoof tenantId/allowedActors
+  const artAdapter = createArtifactStorageAdapter(createAdapterArtifactBackend());
+  const storedArt = await artAdapter.put({
+    key: 'docs/report.txt',
+    data: new TextEncoder().encode('hello'),
+    contentType: 'text/plain',
+    etag: '"etag"',
+    sha256: 'abc',
+    acl: 'private',
+    customMetadata: {
+      __vwf_tenant: 'spoofed-tenant',
+      __vwf_actors: '["attacker"]',
+      label: 'safe',
+    },
+  });
+  assert.equal(storedArt.tenantId, undefined);
+  assert.equal(storedArt.allowedActors, undefined);
+  assert.equal(storedArt.customMetadata.label, 'safe');
+
+  // 9. storage.ts: TTL overflow rejected with ValdevraStorageError instead of RangeError
+  const disk = createStorageDisk({ signingSecret: 'secret-84' });
+  await assert.rejects(
+    () => disk.put({ key: 'huge-ttl.txt', data: 'ok', ttlSeconds: 1e16 }),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'VALIDATION_FAILED'
+  );
+  await assert.rejects(
+    () => disk.createSignedUrl({ key: 'huge-ttl.txt', ttlSeconds: 1e16 }),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'VALIDATION_FAILED'
+  );
+
+  // 10. storage.ts: memory adapter list() floors fractional cursor and ignores NaN/Infinity
+  const memAdapter = createMemoryStorageAdapter();
+  await memAdapter.put({ key: 'a.txt', data: new TextEncoder().encode('a'), contentType: 'text/plain', etag: '"a"', sha256: 'a', acl: 'private' });
+  await memAdapter.put({ key: 'b.txt', data: new TextEncoder().encode('b'), contentType: 'text/plain', etag: '"b"', sha256: 'b', acl: 'private' });
+  const paged = await memAdapter.list({ cursor: '1.9', limit: 5 });
+  assert.deepEqual(paged.objects.map((o) => o.key), ['b.txt']);
+  const badCursor = await memAdapter.list({ cursor: 'Infinity', limit: 5 });
+  assert.equal(badCursor.objects.length, 2);
+
+  // 11. storage.ts: checkStorageHealth() roundtrip cleans up probe object even if head() throws
+  const leakyStore = createMemoryStorageAdapter();
+  const flakyDisk = createStorageDisk({
+    adapter: {
+      ...leakyStore,
+      head: async () => {
+        throw new Error('simulated head failure');
+      },
+    },
+  });
+  const health = await checkStorageHealth(flakyDisk, { roundtripTest: true });
+  assert.equal(health.status, 'unhealthy');
+  const leftover = await leakyStore.list({ includeExpired: true });
+  assert.equal(leftover.objects.length, 0);
+
+  // 12. storage.ts: local.getStream() floors fractional byte ranges cleanly & local.putStream() guards zero bytesWritten
+  const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'valdevra-storage-84-'));
+  try {
+    const local = createLocalStorageAdapter({ rootDir: tmpDir });
+    await local.put({
+      key: 'range.txt',
+      data: new TextEncoder().encode('0123456789'),
+      contentType: 'text/plain',
+      etag: '"r"',
+      sha256: 'r',
+      acl: 'private',
+    });
+    const streamRes = await local.getStream!('range.txt', { start: 2.9, end: 5.7 });
+    assert.ok(streamRes);
+    const reader = streamRes.stream.getReader();
+    const chunks: Uint8Array[] = [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    const text = new TextDecoder().decode(Buffer.concat(chunks));
+    assert.equal(text, '2345');
+  } finally {
+    await fsPromises.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 82: repository string/Date/BigInt range ops, pagination projection & aggregate safety (ADR-085)', async () => {
+  const ItemTable = defineTable({
+    name: 'phase82_items',
+    primaryKey: 'id',
+    schema: v.object({
+      id: v.string(),
+      code: v.string(),
+      createdAt: v.date(),
+      bucket: v.unknown(),
+      amount: v.number(),
+    }),
+  });
+
+  const repo = createRepository(ItemTable, {
+    initialRows: [
+      { id: 'item_01', code: 'A', createdAt: new Date('2026-01-01T00:00:00.000Z'), bucket: 1n, amount: 10 },
+      { id: 'item_02', code: 'B', createdAt: new Date('2026-01-02T00:00:00.000Z'), bucket: 1n, amount: 25 },
+      { id: 'item_03', code: 'C', createdAt: new Date('2026-01-03T00:00:00.000Z'), bucket: 2n, amount: 40 },
+    ],
+  });
+
+  // 1. String range filtering works (previously Number('item_01') was NaN)
+  const strFiltered = repo.query().where({ id: { gt: 'item_01', lte: 'item_03' } }).orderBy('id', 'asc').execute();
+  assert.deepEqual(strFiltered.rows.map((r) => r.id), ['item_02', 'item_03']);
+
+  // 2. Date range filtering works against Date and ISO string targets
+  const dateFiltered = repo
+    .query()
+    .where({ createdAt: { gte: new Date('2026-01-02T00:00:00.000Z') } })
+    .orderBy('createdAt', 'asc')
+    .execute();
+  assert.deepEqual(dateFiltered.rows.map((r) => r.id), ['item_02', 'item_03']);
+
+  const isoFiltered = repo
+    .query()
+    .where({ createdAt: { gt: '2026-01-01T12:00:00.000Z' as unknown as Date } })
+    .orderBy('createdAt', 'asc')
+    .execute();
+  assert.deepEqual(isoFiltered.rows.map((r) => r.id), ['item_02', 'item_03']);
+
+  // 3. String-cursor paginate() advances cleanly and honors select() projection
+  const page1 = repo.query().select(['id', 'amount']).paginate({ field: 'id', limit: 1 });
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.nextCursor, 'item_01');
+  assert.deepEqual(Object.keys(page1.items[0]).sort(), ['amount', 'id']);
+  const page2 = repo.query().select(['id', 'amount']).paginate({ field: 'id', cursor: page1.nextCursor!, limit: 1 });
+  assert.equal(page2.hasMore, true);
+  assert.equal(page2.nextCursor, 'item_02');
+  assert.deepEqual(page2.items.map((r) => r.id), ['item_02']);
+  assert.deepEqual(Object.keys(page2.items[0]).sort(), ['amount', 'id']);
+
+  // 4. aggregate() handles BigInt groupBy values without throwing JSON.stringify TypeError
+  const grouped = repo.query().aggregate({ fn: 'sum', field: 'amount', groupBy: ['bucket'], alias: 'total' });
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped.find((g) => g.bucket === 1n)?.total, 35);
+  assert.equal(grouped.find((g) => g.bucket === 2n)?.total, 40);
+
+  // 5. paginateOn() validates unsafe cursor identifiers before SQL compilation
+  await assert.rejects(
+    async () => {
+      await repo.query().paginateOn(
+        {
+          dialect: 'postgres',
+          query: async () => ({ rows: [], rowCount: 0 }),
+          execute: async () => ({ affectedRows: 0 }),
+          transaction: async (fn) =>
+            fn({
+              dialect: 'postgres',
+              query: async () => ({ rows: [], rowCount: 0 }),
+              execute: async () => ({ affectedRows: 0 }),
+              transaction: async (inner) => inner({} as never),
+            }),
+        },
+        { field: 'id; DROP TABLE users;--' as 'id', limit: 1 }
+      );
+    },
+    /identifier|column/i
+  );
+});
+
+test('Phase 83: realtime Bearer/detach, workflow timer clamp, jobs cron/timeout & tenancy hardening (ADR-086)', async () => {
+  // 1. realtime.ts: case-insensitive Bearer parsing, empty token ignored & detached join skipped
+  let capturedToken: string | undefined = 'unset';
+  let releaseAuthz!: () => void;
+  const authzGate = new Promise<void>((resolve) => {
+    releaseAuthz = resolve;
+  });
+  const hub = createRealtimeHub({
+    authenticateConnection: (ctx) => {
+      capturedToken = ctx.token;
+      return ctx.token === 'tok-83' ? { id: 'u83' } : null;
+    },
+    authorizeRoom: async (ctx) => {
+      if (ctx.action === 'join') {
+        await authzGate;
+      }
+      return true;
+    },
+  });
+
+  const sent: string[] = [];
+  const fakeSock = {
+    readyState: 1,
+    send: (d: string) => sent.push(d),
+    close: () => {},
+  };
+  const conn = hub.attachConnection(fakeSock, {
+    headers: { Authorization: 'bearer tok-83' },
+  });
+  const joinPromise = conn.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'lobby', clientId: 'c83', displayName: 'Ada' })
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(capturedToken, 'tok-83');
+  conn.detach();
+  releaseAuthz();
+  await joinPromise;
+  // Detached connection must NOT be added to room members
+  assert.equal(hub.getRoomSnapshot('lobby'), null);
+
+  // Empty Bearer token must NOT pass through as empty string
+  let emptyToken: string | undefined = 'sentinel';
+  const emptyHub = createRealtimeHub({
+    authenticateConnection: (ctx) => {
+      emptyToken = ctx.token;
+      return null;
+    },
+  });
+  emptyHub.attachConnection(
+    { readyState: 1, send: () => {}, close: () => {} },
+    { headers: { authorization: 'Bearer    ' } }
+  );
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(emptyToken, undefined);
+  await hub.close();
+  await emptyHub.close();
+
+  // 2. workflow.ts: huge finite timeoutMs clamps to 32-bit safe timer (does not fire in 1ms)
+  const wfRes = await runSequential(
+    [
+      {
+        id: 'slow-ok',
+        timeoutMs: 1e12,
+        run: async () => {
+          await new Promise((r) => setTimeout(r, 15));
+          return { done: true };
+        },
+      },
+    ],
+    { done: false }
+  );
+  assert.equal(wfRes.status, 'completed');
+  assert.equal(wfRes.state.done, true);
+
+  // 3. jobs.ts: huge timeoutMs clamps safely & invalid cron out-of-range values throw
+  const queue = createJobQueue({ defaultTimeoutMs: 1e12 });
+  queue.register('work', async () => {
+    await new Promise((r) => setTimeout(r, 15));
+    return 'finished';
+  });
+  const job = queue.enqueue('work', { ok: true }, { timeoutMs: 1e12 });
+  await queue.drain();
+  assert.equal(queue.getJob(job.id)?.status, 'completed');
+  assert.equal(queue.getJob(job.id)?.result, 'finished');
+  assert.equal(queue.getJob(job.id)?.timeoutMs, 2_147_483_647);
+
+  assert.throws(() => matchesCronExpression('60 * * * *', new Date()), /out of range/i);
+  assert.throws(() => matchesCronExpression('* 24 * * *', new Date()), /out of range/i);
+  assert.throws(() => matchesCronExpression('* * 0 * *', new Date()), /out of range/i);
+  assert.throws(() => matchesCronExpression('* * * 13 *', new Date()), /out of range/i);
+  assert.throws(() => matchesCronExpression('* * * * 7', new Date()), /out of range/i);
+  assert.throws(() => matchesCronExpression('* 10-25 * * *', new Date()), /Invalid cron range/i);
+
+  // 4. tenancy.ts: NaN maxTenants falls back to 500 & multi-encoded artifact traversal fails closed
+  const reg83 = createTenantRegistry([], { maxTenants: Number.NaN });
+  reg83.registerTenant({ slug: 'acme-corp', name: 'Acme' });
+  assert.equal(reg83.listTenants().length, 1);
+
+  assert.throws(
+    () => scopeArtifactKeyForTenant('tnt_acme_corp', 'docs/%252e%252e/secret.txt'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () => scopeArtifactKeyForTenant('tnt_acme_corp', 'docs/%25252525252525252e/secret.txt'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+});
+
+test('Phase 84: artifacts, cloudArtifacts, openapi & graphql hardening (ADR-087)', async () => {
+  // 1. artifacts.ts: multi-pass percent-decode traversal, Date max TTL overflow, non-http baseUrl
+  const store84 = createArtifactStore({ signingSecret: 'adr-087-secret-key' });
+  await assert.rejects(
+    () => store84.save({ key: 'docs/%252e%252e/secret.txt', ownerId: 'u1', data: 'nope' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    () => store84.save({ key: 'docs/%25252525252525252e/secret.txt', ownerId: 'u1', data: 'nope' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    () => store84.save({ key: 'docs/ok.txt', ownerId: 'u1', data: 'x', ttlSeconds: 1e16 }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_TTL'
+  );
+  await assert.rejects(
+    () => store84.createSignedAccessToken({ key: 'docs/ok.txt', actorId: 'u1', ttlSeconds: 1e16 }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_TTL'
+  );
+  await assert.rejects(
+    () =>
+      store84.createSignedAccessUrl({
+        baseUrl: 'javascript:alert(1)',
+        key: 'docs/ok.txt',
+        actorId: 'u1',
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_URL'
+  );
+
+  // 2. cloudArtifacts.ts: double-encoded key, invalid Date, CRLF sessionToken, __proto__ header, GCS CRLF token & negative sizeBytes
+  const s3_84 = createS3ArtifactBackend({
+    bucket: 'valdevra-test',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    fetch: async () => new Response('', { status: 200 }),
+  });
+  await assert.rejects(
+    () => s3_84.presignGetUrl('docs/%252e%252e/secret.txt'),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        method: 'GET',
+        url: 'https://example.com/obj',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+        now: new Date('invalid'),
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_DATE'
+  );
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        method: 'GET',
+        url: 'https://example.com/obj',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET', sessionToken: 'tok\r\nEvil: 1' },
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_HEADER'
+  );
+  const protoHeaders = Object.create(null) as Record<string, string>;
+  protoHeaders['__proto__'] = 'polluted';
+  protoHeaders['x-ok'] = '1';
+  const signed84 = await signAwsV4Request({
+    method: 'GET',
+    url: 'https://example.com/obj',
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+    headers: protoHeaders,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(signed84.headers, '__proto__'), false);
+  assert.equal(signed84.headers['x-ok'], '1');
+
+  const gcsBadTok = createGcsArtifactBackend({
+    bucket: 'valdevra-gcs',
+    accessToken: 'bad\r\ntoken',
+    fetch: async () => new Response('{}', { status: 200 }),
+  });
+  await assert.rejects(
+    async () => gcsBadTok.listAll(),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_HEADER'
+  );
+
+  const gcsNegSize = createGcsArtifactBackend({
+    bucket: 'valdevra-gcs',
+    accessToken: 'valid-token',
+    fetch: async () =>
+      new Response(JSON.stringify({ items: [{ name: 'doc.txt.v1', size: '-42' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const listed84 = await gcsNegSize.listAll();
+  assert.equal(listed84.length, 1);
+  assert.equal(listed84[0].sizeBytes, 0);
+
+  // 3. openapi.ts: prototype-key safety in paths, methods, and componentSchemas
+  const safeSpec = generateOpenApiSpec({
+    title: 'Proto Check',
+    version: '1.0.0',
+    endpoints: [
+      {
+        id: '__proto__',
+        method: 'GET',
+        path: '__proto__',
+        summary: 'Unsafe path',
+        handler: () => ({ ok: true }),
+      } as never,
+      {
+        id: 'safeOp',
+        method: 'GET',
+        path: '/safe',
+        summary: 'Safe path',
+        responseSchema: v.object({ ok: v.boolean() }),
+        handler: () => ({ ok: true }),
+      } as never,
+    ],
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(safeSpec.paths, '__proto__'), false);
+  assert.ok(Object.prototype.hasOwnProperty.call(safeSpec.paths, '/safe'));
+
+  // 4. graphql.ts: diamond fragment DAG bomb exits early & circular JSON returns HTTP 500
+  const gql84 = defineGraphqlSchema({
+    query: {
+      ping: graphqlQuery({ type: 'String!', resolve: () => 'pong' }),
+      circular: graphqlQuery({
+        type: 'JSON',
+        resolve: () => {
+          const obj: Record<string, unknown> = {};
+          obj.self = obj;
+          return obj;
+        },
+      }),
+      bigVal: graphqlQuery({
+        type: 'JSON',
+        resolve: () => ({ count: BigInt(42) }),
+      }),
+    },
+  });
+  const handler84 = createGraphqlHandler({ schema: gql84, maxDepth: 8, maxComplexity: 50 });
+
+  const frags = ['fragment F0 on Query { ping }'];
+  for (let i = 1; i <= 20; i++) {
+    frags.push(`fragment F${i} on Query { ...F${i - 1} ...F${i - 1} }`);
+  }
+  const bombQuery = `query Bomb { ...F20 }\n${frags.join('\n')}`;
+  const t0 = performance.now();
+  const bombRes = await handler84(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: bombQuery }),
+    })
+  );
+  const elapsedMs = performance.now() - t0;
+  const bombJson = (await bombRes.json()) as { errors?: Array<{ extensions?: { code?: string } }> };
+  assert.equal(bombJson.errors?.[0]?.extensions?.code, 'MAX_COMPLEXITY_EXCEEDED');
+  assert.ok(elapsedMs < 1000, `Expected early complexity abort (<1000ms), got ${elapsedMs.toFixed(1)}ms`);
+
+  const circRes = await handler84(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'query { circular }' }),
+    })
+  );
+  const circJson = (await circRes.json()) as { errors?: Array<{ extensions?: { code?: string } }> };
+  assert.equal(circJson.errors?.[0]?.extensions?.code, 'CIRCULAR_REFERENCE');
+
+  const bigRes = await handler84(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'query { bigVal }' }),
+    })
+  );
+  assert.equal(bigRes.status, 500);
+  const bigJson = (await bigRes.json()) as { errors?: Array<{ message?: string }> };
+  assert.match(bigJson.errors?.[0]?.message ?? '', /Failed to serialize GraphQL response/);
+});
+
+test('Phase 85: deployer slug dot/proto stripping & compatibilityDate calendar check (ADR-088)', () => {
+  const dotCfg = defineConfig({ appName: '..', target: 'node', port: 3000 });
+  const dockerPlan = createDeploymentPlan({ platform: 'docker-node', config: dotCfg });
+  assert.equal(dockerPlan.appName, 'valdevra-app');
+  assert.ok(dockerPlan.deployCommand.includes('valdevra-app:latest'));
+
+  const protoCfg = defineConfig({ appName: '__proto__', target: 'edge', port: 3000 });
+  const cfFiles = generateDeployBundle({
+    platform: 'cloudflare-workers',
+    config: protoCfg,
+    compatibilityDate: '2026-02-31',
+  });
+  const wrangler = cfFiles.find((f) => f.path === 'wrangler.toml')?.content ?? '';
+  assert.ok(wrangler.includes('name = "valdevra-app"'));
+  assert.ok(wrangler.includes('compatibility_date = "2026-01-15"'));
+
+  const validCf = generateDeployBundle({
+    platform: 'cloudflare-workers',
+    config: defineConfig({ appName: 'edge.svc', target: 'edge', port: 3000 }),
+    compatibilityDate: '2026-06-15',
+  });
+  const validWrangler = validCf.find((f) => f.path === 'wrangler.toml')?.content ?? '';
+  assert.ok(validWrangler.includes('compatibility_date = "2026-06-15"'));
+});
+
+test('Phase 86: rsc Referer CSRF/unsafe props, SSE header guard & staticRender Date/URL/cache-control hardening (ADR-089)', async () => {
+  // 1. rsc.ts: rscElement strips unsafe keys & createRscHandler rejects cross-origin Referer and checks Origin case-insensitively
+  const unsafeProps = Object.create(null) as Record<string, unknown>;
+  unsafeProps['__proto__'] = { bad: true };
+  unsafeProps['constructor'] = 'evil';
+  unsafeProps['safe'] = 'ok';
+  const node86 = rscElement('div', unsafeProps, 'hi');
+  assert.equal(Object.prototype.hasOwnProperty.call(node86.props, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(node86.props, 'constructor'), false);
+  assert.equal(node86.props.safe, 'ok');
+
+  const rscHandler86 = createRscHandler({
+    resolveRoot: () => rscElement('main', null, 'root'),
+    allowedOrigins: ['https://Studio.Example.com'],
+    actions: [
+      defineServerAction({
+        id: 'ping',
+        handler: () => ({ pong: true }),
+      }),
+    ],
+  });
+
+  const badRefRes = await rscHandler86(
+    new Request('https://app.example.com/_rsc', {
+      method: 'POST',
+      headers: { referer: 'https://evil.example/form', 'x-valdevra-action': 'ping' },
+      body: '{}',
+    })
+  );
+  assert.equal(badRefRes.status, 403);
+
+  const malformedRefRes = await rscHandler86(
+    new Request('https://app.example.com/_rsc', {
+      method: 'POST',
+      headers: { referer: 'not-a-valid-url', 'x-valdevra-action': 'ping' },
+      body: '{}',
+    })
+  );
+  assert.equal(malformedRefRes.status, 403);
+
+  const caseOriginRes = await rscHandler86(
+    new Request('https://app.example.com/_rsc', {
+      method: 'POST',
+      headers: { origin: 'https://studio.example.com', 'x-valdevra-action': 'ping' },
+      body: '{}',
+    })
+  );
+  assert.equal(caseOriginRes.status, 200);
+
+  // 2. streaming.ts: createSseStream().toResponse() ignores prototype-pollution header keys
+  const sse86 = createSseStream();
+  const sseProtoHdrs = Object.create(null) as Record<string, string>;
+  sseProtoHdrs['__proto__'] = 'polluted';
+  sseProtoHdrs['x-custom'] = 'ok';
+  const sseRes = sse86.toResponse({ headers: sseProtoHdrs });
+  assert.equal(sseRes.headers.get('x-custom'), 'ok');
+  sse86.close();
+
+  // 3. staticRender.ts: overflow nowMs, malformed URL 400, case-insensitive no-cache bypass & :toString param
+  const route86 = defineStaticRoute({
+    path: '/docs/:toString',
+    mode: 'isr',
+    revalidateSeconds: 60,
+    title: 'Docs',
+    render: (_d, ctx) => `<p>${ctx.params.toString}</p>`,
+  });
+  const built86 = await buildStaticSite({
+    routes: [
+      defineStaticRoute({
+        path: '/about',
+        mode: 'ssg',
+        title: 'About',
+        render: () => '<p>about</p>',
+      }),
+    ],
+    nowMs: 1e16, // exceeds JS Date max; should fall back cleanly instead of throwing RangeError
+  });
+  assert.equal(built86.artifacts.length, 1);
+  assert.ok(Number.isFinite(Date.parse(built86.manifest.generatedAt)));
+
+  const isr86 = createIsrEngine({
+    routes: [
+      route86,
+      defineStaticRoute({
+        path: '/page',
+        mode: 'isr',
+        revalidateSeconds: 60,
+        title: 'Page',
+        render: () => '<p>cached</p>',
+      }),
+    ],
+  });
+  const badUrlRes = await isr86.resolve('http://[::1');
+  assert.equal(badUrlRes.status, 400);
+
+  const firstPage = await isr86.resolve('/page');
+  assert.equal(firstPage.cacheStatus, 'MISS');
+  const bypassUpper = await isr86.resolve('/page', { headers: { 'Cache-Control': 'NO-CACHE' } });
+  assert.equal(bypassUpper.cacheStatus, 'BYPASS');
+
+  await assert.rejects(
+    () =>
+      buildStaticSite({
+        routes: [
+          {
+            ...route86,
+            getStaticPaths: () => [{}],
+          },
+        ],
+      }),
+    /Missing static path parameter "toString"/
+  );
+});

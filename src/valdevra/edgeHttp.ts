@@ -109,7 +109,12 @@ export function serializeCookie(
   }
   if (options.httpOnly ?? true) parts.push('HttpOnly');
   if (options.secure) parts.push('Secure');
-  if (options.sameSite) parts.push(`SameSite=${options.sameSite}`);
+  if (options.sameSite) {
+    if (options.sameSite !== 'Strict' && options.sameSite !== 'Lax' && options.sameSite !== 'None') {
+      throw new Error(`Invalid cookie SameSite value "${String(options.sameSite)}"`);
+    }
+    parts.push(`SameSite=${options.sameSite}`);
+  }
   if (options.partitioned) parts.push('Partitioned');
   return parts.join('; ');
 }
@@ -425,7 +430,15 @@ function normalizeRequestHeaders(headers: Record<string, string> | undefined): R
   const out: Record<string, string> = {};
   if (!headers) return out;
   for (const [k, v] of Object.entries(headers)) {
-    if (v !== undefined) out[k.toLowerCase()] = String(v);
+    const lower = k.toLowerCase();
+    if (v !== undefined && !UNSAFE_OBJECT_KEYS.has(lower)) {
+      Object.defineProperty(out, lower, {
+        value: String(v),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
   }
   return out;
 }
@@ -583,7 +596,15 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
   ): { etag: string; stored: boolean } {
     const normalizedResHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(resHeaders)) {
-      if (v !== undefined) normalizedResHeaders[k.toLowerCase()] = String(v);
+      const lower = k.toLowerCase();
+      if (v !== undefined && !UNSAFE_OBJECT_KEYS.has(lower)) {
+        Object.defineProperty(normalizedResHeaders, lower, {
+          value: String(v),
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      }
     }
     const responseVary = (normalizedResHeaders['vary'] ?? '')
       .split(',')
@@ -1638,10 +1659,15 @@ export function negotiateResponse(
   const supported = options.supported ?? ['application/json', 'text/html', 'text/plain'];
   const status = options.status ?? 200;
   const matched = negotiateAccept(request.headers.get('accept'), supported);
-  const headers: Record<string, string> = {
-    ...(options.headers ?? {}),
-    vary: options.headers?.['vary'] ? `${options.headers['vary']}, Accept` : 'Accept',
-  };
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === 'vary');
+  if (varyKey) {
+    const existing = headers[varyKey];
+    const hasAccept = existing.split(',').some((v) => v.trim().toLowerCase() === 'accept');
+    headers[varyKey] = hasAccept ? existing : `${existing}, Accept`;
+  } else {
+    headers['vary'] = 'Accept';
+  }
 
   if (!matched && options.strict) {
     headers['content-type'] = 'application/json; charset=utf-8';
@@ -1918,12 +1944,14 @@ export function createFetchHandler(options: FetchHandlerOptions) {
             return;
           }
           const auth = reqHeaders['authorization'] ?? '';
-          if (!auth.startsWith('Bearer ')) {
+          const bearerMatch = /^Bearer\s+(.*)$/i.exec(auth);
+          const token = bearerMatch ? bearerMatch[1].trim() : '';
+          if (!token) {
             res.status = 401;
             res.body = { error: 'Missing Bearer authorization token' };
             return;
           }
-          const claims = await options.verifyAuth(auth.slice(7).trim());
+          const claims = await options.verifyAuth(token);
           if (!claims) {
             res.status = 403;
             res.body = { error: 'Invalid or expired token' };

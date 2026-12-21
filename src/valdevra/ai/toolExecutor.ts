@@ -244,10 +244,11 @@ function createAbortRace<T>(
 
     controller.signal.addEventListener('abort', onAbort, { once: true });
     if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
       timer = setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, timeoutMs);
+      }, safeTimeoutMs);
     }
 
     work.then(

@@ -258,7 +258,16 @@ export function buildSecurityHeaders(config: SecurityHeadersConfig = {}): Record
       const directives: string[] = [];
       for (const [feature, allowlist] of Object.entries(config.permissionsPolicy)) {
         const cleanFeature = sanitizeCspToken(feature);
-        const listStr = allowlist.map((a) => (a === 'self' ? 'self' : `"${sanitizeCspToken(a)}"`)).join(' ');
+        const listStr = allowlist
+          .map((a) => {
+            if (a === 'self') return 'self';
+            const clean = sanitizeCspToken(a);
+            if (clean.includes('"')) {
+              throw new ValdevraSecurityError('HEADER_INJECTION', 'Quote in Permissions-Policy token', 400);
+            }
+            return `"${clean}"`;
+          })
+          .join(' ');
         directives.push(`${cleanFeature}=(${listStr})`);
       }
       if (directives.length > 0) {
@@ -290,17 +299,25 @@ export function buildSecurityHeaders(config: SecurityHeadersConfig = {}): Record
 
 function decodePathFully(input: string): string {
   let current = input;
-  for (let i = 0; i < 3; i++) {
+  const maxPasses = 8;
+  let converged = false;
+  for (let i = 0; i < maxPasses; i++) {
     if (/%00/i.test(current) || /[\x00-\x1f\x7f]/.test(current)) {
       throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters', 400);
     }
     try {
       const next = decodeURIComponent(current);
-      if (next === current) break;
+      if (next === current) {
+        converged = true;
+        break;
+      }
       current = next;
     } catch {
       throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Malformed URL encoding in path', 400);
     }
+  }
+  if (!converged) {
+    throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded', 400);
   }
   if (/[\x00-\x1f\x7f]/.test(current)) {
     throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters', 400);
@@ -1496,11 +1513,21 @@ export function sanitizeHtmlSubset(html: string, options: HtmlSanitizeOptions = 
 
     // Automatically harden external target="_blank" links against tabnabbing
     if (tagName === 'a' && seenAttrs.has('target')) {
-      const hasBlank = parsedAttrs.some(
-        (a) => a.name === 'target' && a.value.trim().toLowerCase() === '_blank'
-      );
-      if (hasBlank && !seenAttrs.has('rel')) {
-        safeAttrParts.push('rel="noopener noreferrer"');
+      const targetAttr = parsedAttrs.find((a) => a.name === 'target');
+      if (targetAttr && decodeHtmlEntities(targetAttr.value).trim().toLowerCase() === '_blank') {
+        const relIdx = safeAttrParts.findIndex((p) => p === 'rel' || p.startsWith('rel="'));
+        if (relIdx === -1) {
+          safeAttrParts.push('rel="noopener noreferrer"');
+        } else {
+          const relAttr = parsedAttrs.find((a) => a.name === 'rel');
+          const tokens = relAttr
+            ? decodeHtmlEntities(relAttr.value).toLowerCase().split(/\s+/).filter((t) => t && t !== 'opener')
+            : [];
+          for (const req of ['noopener', 'noreferrer']) {
+            if (!tokens.includes(req)) tokens.push(req);
+          }
+          safeAttrParts[relIdx] = `rel="${escapeHtmlAttr(tokens.join(' '))}"`;
+        }
       }
     }
 
@@ -1670,8 +1697,11 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
       return { valid: false, reason: 'Malformed CSRF token structure' };
     }
     const [nonce, rawExp, encSub, sig] = parts;
+    if (!nonce || !/^\d+$/.test(rawExp)) {
+      return { valid: false, reason: 'Invalid CSRF expiry claim' };
+    }
     const expiresAt = Number(rawExp);
-    if (!nonce || !Number.isFinite(expiresAt)) {
+    if (!Number.isSafeInteger(expiresAt)) {
       return { valid: false, reason: 'Invalid CSRF expiry claim' };
     }
     if (nowMs > expiresAt) {
@@ -1904,13 +1934,14 @@ export function createRateLimiter(options: SecurityRateLimiterOptions) {
   }
 
   function peek(key: string, nowMs = Date.now()): RateLimitDecision {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
     const entry = buckets.get(key);
-    if (!entry || nowMs >= entry.resetAt) {
+    if (!entry || safeNow >= entry.resetAt) {
       return {
         allowed: true,
         limit: max,
         remaining: max,
-        resetAt: nowMs + windowMs,
+        resetAt: safeNow + windowMs,
         retryAfterMs: 0,
       };
     }
@@ -1919,7 +1950,7 @@ export function createRateLimiter(options: SecurityRateLimiterOptions) {
       limit: max,
       remaining: Math.max(0, max - entry.count),
       resetAt: entry.resetAt,
-      retryAfterMs: entry.count >= max ? Math.max(0, entry.resetAt - nowMs) : 0,
+      retryAfterMs: entry.count >= max ? Math.max(0, entry.resetAt - safeNow) : 0,
     };
   }
 

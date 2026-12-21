@@ -571,4 +571,39 @@ test('@valdevra/ai-core Phase 55: createToolExecutor normalizes NaN and zero con
   assert.deepEqual((await firstRun).output, { done: true });
 });
 
+test('@valdevra/ai-core ADR-090: ToolExecutor 32-bit timeoutMs clamp & HITL max Date / clone guards', async () => {
+  const slowSafeTool = defineTool({
+    name: 'clamped_timeout_tool',
+    description: 'Uses huge finite timeoutMs that must not overflow to 1ms',
+    timeoutMs: 1e12,
+    execute: async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return { ok: true };
+    },
+  });
+  const executor = createToolExecutor({ tools: [slowSafeTool] });
+  const inv = createInvocationContext({ agentName: 'adr090-core' });
+  const res = await executor.execute({ name: 'clamped_timeout_tool', args: {}, invocation: inv });
+  assert.deepEqual(res.output, { ok: true });
 
+  const approvals = createApprovalManager();
+  const ticket = approvals.request({
+    toolName: 'deploy',
+    callId: 'c_90',
+    invocationId: inv.invocationId,
+    args: { env: 'prod' },
+    ttlMs: 1e18,
+  });
+  assert.ok(ticket.expiresAt && Number.isFinite(Date.parse(ticket.expiresAt)));
+
+  assert.throws(
+    () =>
+      approvals.request({
+        toolName: 'deploy',
+        callId: 'c_90_bad',
+        invocationId: inv.invocationId,
+        args: { fn: () => 'nope' },
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+});

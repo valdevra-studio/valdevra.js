@@ -777,17 +777,25 @@ export function normalizeStorageKey(rawKey: string, options: { allowPrefix?: boo
   }
 
   let decoded = trimmed;
-  for (let i = 0; i < 2; i++) {
+  let converged = false;
+  for (let i = 0; i < 8; i++) {
+    let next: string;
     try {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) break;
-      decoded = next;
+      next = decodeURIComponent(decoded);
     } catch {
       throw new ValdevraStorageError('INVALID_KEY', `Malformed percent-encoding in storage key: "${rawKey}"`, 400);
     }
+    if (next === decoded) {
+      converged = true;
+      break;
+    }
+    decoded = next;
     if (/[\x00-\x1f\x7f\\]/.test(decoded)) {
       throw new ValdevraStorageError('INVALID_KEY', `Decoded storage key contains forbidden characters: "${rawKey}"`, 400);
     }
+  }
+  if (!converged) {
+    throw new ValdevraStorageError('INVALID_KEY', `Max percent-encoding depth exceeded in storage key: "${rawKey}"`, 400);
   }
 
   const normalizedSlashes = decoded.replace(/^\/+|\/+$/g, '');
@@ -906,7 +914,8 @@ export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBy
         .sort((a, b) => a.key.localeCompare(b.key))
         .map(({ data: _d, ...meta }) => cloneMeta(meta));
 
-      const startIdx = listOptions.cursor ? Math.max(0, Number(listOptions.cursor) || 0) : 0;
+      const parsedCursor = listOptions.cursor ? Number(listOptions.cursor) : 0;
+      const startIdx = Number.isFinite(parsedCursor) && parsedCursor > 0 ? Math.floor(parsedCursor) : 0;
       const page = all.slice(startIdx, startIdx + limit);
       const nextIdx = startIdx + page.length;
       const truncated = nextIdx < all.length;
@@ -1227,6 +1236,9 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
             let written = 0;
             while (written < chunk.byteLength) {
               const res = await handle.write(chunk, written, chunk.byteLength - written, null);
+              if (!res.bytesWritten || res.bytesWritten <= 0) {
+                throw new ValdevraStorageError('IO_ERROR', `Failed to make write progress on "${safeKey}"`, 500);
+              }
               written += res.bytesWritten;
             }
             hashChunks.push(new Uint8Array(chunk));
@@ -1306,8 +1318,13 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
       const st = await io.fs.stat(dataPath).catch(() => null);
       if (!st || !st.isFile()) return null;
       const total = st.size;
-      const start = range ? Math.max(0, range.start) : 0;
-      const end = range ? Math.min(total - 1, range.end ?? total - 1) : Math.max(-1, total - 1);
+      const rawStart = range && Number.isFinite(range.start) ? Math.floor(range.start) : 0;
+      const rawEnd =
+        range && range.end !== undefined && Number.isFinite(range.end)
+          ? Math.floor(range.end)
+          : total - 1;
+      const start = range ? Math.max(0, rawStart) : 0;
+      const end = range ? Math.min(total - 1, rawEnd) : Math.max(-1, total - 1);
       if (range && (start >= total || end < start) && total > 0) {
         throw new ValdevraStorageError(
           'RANGE_NOT_SATISFIABLE',
@@ -1400,7 +1417,8 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
         matchedMetas.push(meta);
       }
 
-      const startIdx = listOptions.cursor ? Math.max(0, Number(listOptions.cursor) || 0) : 0;
+      const parsedCursor = listOptions.cursor ? Number(listOptions.cursor) : 0;
+      const startIdx = Number.isFinite(parsedCursor) && parsedCursor > 0 ? Math.floor(parsedCursor) : 0;
       const page = matchedMetas.slice(startIdx, startIdx + limit);
       const nextIdx = startIdx + page.length;
       const truncated = nextIdx < matchedMetas.length;
@@ -1553,7 +1571,11 @@ export function createArtifactStorageAdapter(
     allowedActors?: string[];
     customMetadata?: Record<string, string | number | boolean>;
   }): Record<string, string | number | boolean> {
-    const out: Record<string, string | number | boolean> = { ...(input.customMetadata ?? {}) };
+    const out: Record<string, string | number | boolean> = {};
+    for (const [k, v] of Object.entries(input.customMetadata ?? {})) {
+      if (k === META_ACL_KEY || k === META_TENANT_KEY || k === META_ETAG_KEY || k === META_ACTORS_KEY) continue;
+      out[k] = v;
+    }
     out[META_ACL_KEY] = input.acl;
     out[META_ETAG_KEY] = input.etag;
     if (input.tenantId) out[META_TENANT_KEY] = input.tenantId;
@@ -1658,7 +1680,8 @@ export function createArtifactStorageAdapter(
         })
         .sort((a, b) => a.key.localeCompare(b.key));
 
-      const startIdx = listOptions.cursor ? Math.max(0, Number(listOptions.cursor) || 0) : 0;
+      const parsedCursor = listOptions.cursor ? Number(listOptions.cursor) : 0;
+      const startIdx = Number.isFinite(parsedCursor) && parsedCursor > 0 ? Math.floor(parsedCursor) : 0;
       const page = filtered.slice(startIdx, startIdx + limit);
       const nextIdx = startIdx + page.length;
       const truncated = nextIdx < filtered.length;
@@ -1780,7 +1803,11 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
 
   return {
     async put(record) {
-      const custom: Record<string, string | number | boolean> = { ...record.metadata };
+      const custom: Record<string, string | number | boolean> = {};
+      for (const [k, v] of Object.entries(record.metadata ?? {})) {
+        if (k === '__vwf_sessionId') continue;
+        custom[k] = v;
+      }
       if (record.sessionId) custom['__vwf_sessionId'] = record.sessionId;
       await adapter.put({
         key: versionedStorageKey(record.key, record.version),
@@ -2086,7 +2113,11 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
         throw new ValdevraStorageError('VALIDATION_FAILED', 'ttlSeconds must be a finite non-negative number', 400);
       }
       if (ttlSeconds > 0) {
-        return new Date(Date.now() + ttlSeconds * 1000).toISOString();
+        const expMs = Date.now() + ttlSeconds * 1000;
+        if (!Number.isFinite(expMs) || expMs > 8_640_000_000_000_000) {
+          throw new ValdevraStorageError('VALIDATION_FAILED', 'ttlSeconds exceeds valid date range', 400);
+        }
+        return new Date(expMs).toISOString();
       }
     }
     return null;
@@ -2547,7 +2578,11 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       throw new ValdevraStorageError('VALIDATION_FAILED', 'Signed URL ttlSeconds must be a finite number', 400);
     }
     const ttlSeconds = Math.max(1, Math.floor(rawTtl));
-    const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+    const expiresAtMs = Date.now() + ttlSeconds * 1000;
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs > 8_640_000_000_000_000) {
+      throw new ValdevraStorageError('VALIDATION_FAILED', 'Signed URL ttlSeconds exceeds valid date range', 400);
+    }
+    const expiresAt = new Date(expiresAtMs).toISOString();
 
     const meta = await adapter.head(cleanKey);
     if (action === 'read' && meta) {
@@ -3188,8 +3223,11 @@ export async function checkStorageHealth(
         sha256,
         acl: 'private',
       });
-      await disk.adapter.head(probeKey);
-      await disk.adapter.delete(probeKey);
+      try {
+        await disk.adapter.head(probeKey);
+      } finally {
+        await disk.adapter.delete(probeKey).catch(() => undefined);
+      }
     }
 
     const diag = await disk.getDiagnostics();

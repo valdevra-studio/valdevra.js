@@ -196,6 +196,8 @@ function normalizeNonNegativeQueueInt(value: number | undefined, fallback: numbe
   return Math.floor(value);
 }
 
+const MAX_SAFE_QUEUE_TIMER_MS = 2_147_483_647;
+
 export function createJobQueue(options: JobQueueOptions = {}) {
   const concurrency = normalizePositiveQueueInt(options.concurrency, 4, 1);
   const defaultMaxRetries = normalizeNonNegativeQueueInt(options.defaultMaxRetries, 2);
@@ -203,7 +205,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   const maxDeadLetters = normalizePositiveQueueInt(options.maxDeadLetters, 50, 1);
   const defaultTimeoutMs =
     options.defaultTimeoutMs !== undefined && Number.isFinite(options.defaultTimeoutMs) && options.defaultTimeoutMs > 0
-      ? Math.max(1, Math.floor(options.defaultTimeoutMs))
+      ? Math.min(MAX_SAFE_QUEUE_TIMER_MS, Math.max(1, Math.floor(options.defaultTimeoutMs)))
       : undefined;
   const maxRetainedJobs = normalizePositiveQueueInt(options.maxRetainedJobs, 1000, 1);
   const retentionMs =
@@ -297,12 +299,12 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       attempts: 0,
       maxRetries,
       priority,
-      availableAt: now + delayMs,
+      availableAt: Number.isFinite(now + delayMs) ? now + delayMs : 8_640_000_000_000_000,
       createdAt: now,
       updatedAt: now,
       ...(jobOptions.dedupeKey ? { dedupeKey: jobOptions.dedupeKey } : {}),
       ...(jobOptions.timeoutMs !== undefined && Number.isFinite(jobOptions.timeoutMs) && jobOptions.timeoutMs > 0
-        ? { timeoutMs: jobOptions.timeoutMs }
+        ? { timeoutMs: Math.min(MAX_SAFE_QUEUE_TIMER_MS, Math.max(1, Math.floor(jobOptions.timeoutMs))) }
         : {}),
     };
     jobs.set(record.id, record);
@@ -342,13 +344,14 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       const workPromise = Promise.resolve().then(() => handler(job.payload, job, { signal: controller.signal }));
       let output: unknown;
       if (timeoutMs !== undefined) {
+        const safeTimeoutMs = Math.min(MAX_SAFE_QUEUE_TIMER_MS, Math.max(1, Math.floor(timeoutMs)));
         workPromise.catch(() => {});
         const timeoutPromise = new Promise<never>((_resolve, reject) => {
           timeoutHandle = setTimeout(() => {
-            const err = new Error(`Job "${job.id}" timed out after ${timeoutMs}ms`);
+            const err = new Error(`Job "${job.id}" timed out after ${safeTimeoutMs}ms`);
             controller.abort(err);
             reject(err);
-          }, timeoutMs);
+          }, safeTimeoutMs);
         });
         output = await Promise.race([workPromise, timeoutPromise]);
       } else {
@@ -487,6 +490,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     if (job.dedupeKey) {
       dedupeIndex.set(job.dedupeKey, job.id);
     }
+    trimRetainedJobs(job.updatedAt);
     return true;
   }
 
@@ -511,7 +515,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
 
   function start(pollMs = 200) {
     if (timer) return;
-    const intervalMs = normalizePositiveQueueInt(pollMs, 200, 10);
+    const intervalMs = Math.min(MAX_SAFE_QUEUE_TIMER_MS, normalizePositiveQueueInt(pollMs, 200, 10));
     timer = setInterval(() => {
       void processReady(Date.now());
     }, intervalMs);
@@ -619,7 +623,7 @@ const CRON_ALIASES: Record<string, string> = {
   '@every_minute': '* * * * *',
 };
 
-function validateCronFieldSyntax(field: string, expr: string): void {
+function validateCronFieldSyntax(field: string, expr: string, min: number, max: number): void {
   const parts = field.split(',');
   if (parts.some((p) => !p.trim())) {
     throw new Error(`Invalid cron field "${field}" in expression "${expr}"`);
@@ -637,13 +641,26 @@ function validateCronFieldSyntax(field: string, expr: string): void {
     if (rangePart === '*') continue;
     if (rangePart.includes('-')) {
       const [lo, hi, extra] = rangePart.split('-');
-      if (extra !== undefined || !/^\d+$/.test(lo) || !/^\d+$/.test(hi) || Number(lo) > Number(hi)) {
+      const loNum = Number(lo);
+      const hiNum = Number(hi);
+      if (
+        extra !== undefined ||
+        !/^\d+$/.test(lo) ||
+        !/^\d+$/.test(hi) ||
+        loNum > hiNum ||
+        loNum < min ||
+        hiNum > max
+      ) {
         throw new Error(`Invalid cron range "${rangePart}" in expression "${expr}"`);
       }
       continue;
     }
     if (!/^\d+$/.test(rangePart)) {
       throw new Error(`Invalid cron value "${rangePart}" in expression "${expr}"`);
+    }
+    const num = Number.parseInt(rangePart, 10);
+    if (num < min || num > max) {
+      throw new Error(`Cron value "${rangePart}" out of range [${min}..${max}] in expression "${expr}"`);
     }
   }
 }
@@ -654,8 +671,15 @@ export function matchesCronExpression(expr: string, date: Date): boolean {
   if (fields.length !== 5) {
     throw new Error(`Invalid 5-field cron expression "${expr}"`);
   }
-  for (const field of fields) {
-    validateCronFieldSyntax(field, expr);
+  const bounds: Array<[number, number]> = [
+    [0, 59],
+    [0, 23],
+    [1, 31],
+    [1, 12],
+    [0, 6],
+  ];
+  for (let i = 0; i < fields.length; i++) {
+    validateCronFieldSyntax(fields[i], expr, bounds[i][0], bounds[i][1]);
   }
 
   const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
@@ -813,7 +837,7 @@ export function createScheduler(options: SchedulerOptions = {}) {
 
   function start(pollMs = 1000) {
     if (timer) return;
-    const cleanPollMs = normalizePositiveQueueInt(pollMs, 1000, 10);
+    const cleanPollMs = Math.min(MAX_SAFE_QUEUE_TIMER_MS, normalizePositiveQueueInt(pollMs, 1000, 10));
     timer = setInterval(() => {
       void tick(new Date());
     }, cleanPollMs);

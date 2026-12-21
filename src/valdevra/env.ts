@@ -61,7 +61,13 @@ export function defineConfig(userConfig: ValdevraUserConfig = {}): ResolvedValde
     appName: sanitizedName,
     entry: userConfig.entry?.trim() || 'src/main.ts',
     target: userConfig.target ?? 'edge',
-    port: userConfig.port && userConfig.port > 0 ? Math.floor(userConfig.port) : 3000,
+    port:
+      typeof userConfig.port === 'number' &&
+      Number.isFinite(userConfig.port) &&
+      userConfig.port >= 1 &&
+      userConfig.port <= 65535
+        ? Math.floor(userConfig.port)
+        : 3000,
     routing: userConfig.routing ?? 'file-based',
     reactivity: 'signals',
     plugins: {
@@ -1020,6 +1026,22 @@ function isPathAllowed(dotPath: string, allowedPatterns: ReadonlySet<string>): b
   return false;
 }
 
+function safeSerializeForCompare(value: unknown): string {
+  const seen = new WeakSet<object>();
+  try {
+    return JSON.stringify(value, (_key, v) => {
+      if (typeof v === 'bigint') return `__bigint__:${v.toString()}`;
+      if (typeof v === 'object' && v !== null) {
+        if (seen.has(v)) return '[Circular]';
+        seen.add(v);
+      }
+      return v;
+    });
+  } catch {
+    return String(value);
+  }
+}
+
 export function diffConfig(
   prev: Record<string, unknown>,
   next: Record<string, unknown>,
@@ -1044,7 +1066,7 @@ export function diffConfig(
       diffs.push({ path: p, kind: 'added', before: undefined, after: safeAfter, secret });
     } else if (hasPrev && !hasNext) {
       diffs.push({ path: p, kind: 'removed', before: safeBefore, after: undefined, secret });
-    } else if (JSON.stringify(before) !== JSON.stringify(after)) {
+    } else if (safeSerializeForCompare(before) !== safeSerializeForCompare(after)) {
       diffs.push({ path: p, kind: 'changed', before: safeBefore, after: safeAfter, secret });
     }
   }
@@ -1454,9 +1476,9 @@ export function createLogger(options: LoggerOptions = {}) {
 
     const formatted =
       format === 'json'
-        ? JSON.stringify(entry)
+        ? safeSerializeForCompare(entry)
         : `[${entry.timestamp}] ${level.toUpperCase()} (${service}): ${message}${
-            mergedContext ? ` ${JSON.stringify(mergedContext)}` : ''
+            mergedContext ? ` ${safeSerializeForCompare(mergedContext)}` : ''
           }`;
 
     if (options.sink) {

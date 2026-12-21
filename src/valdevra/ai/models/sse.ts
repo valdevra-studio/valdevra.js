@@ -3,22 +3,35 @@ import { ValdevraAiError } from '../types.ts';
 const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
 const UNSAFE_MODEL_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function sanitizeModelJson<T>(value: T, depth = 0): T {
+export function sanitizeModelJson<T>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): T {
   if (depth > 32 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeModelJson(item, depth + 1)) as unknown as T;
+  const obj = value as object;
+  if (seen.has(obj)) {
+    throw new ValdevraAiError('MODEL_ERROR', 'Circular reference detected in model JSON payload');
   }
-  const clean: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_MODEL_JSON_KEYS.has(key)) continue;
-    Object.defineProperty(clean, key, {
-      value: sanitizeModelJson(entry, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+  seen.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeModelJson(item, depth + 1, seen)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_MODEL_JSON_KEYS.has(key)) continue;
+      Object.defineProperty(clean, key, {
+        value: sanitizeModelJson(entry, depth + 1, seen),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return clean as T;
+  } finally {
+    seen.delete(obj);
   }
-  return clean as T;
 }
 
 export interface SseFrame {
@@ -192,7 +205,16 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
         buffer = buffer.slice(nlIndex + 1);
         if (line.length > 0) {
           assertStreamBufferWithinLimit(line, maxBufferBytes, encoder, 'NDJSON');
-          yield sanitizeModelJson(JSON.parse(line) as T);
+          let parsed: T;
+          try {
+            parsed = JSON.parse(line) as T;
+          } catch (err) {
+            throw new ValdevraAiError(
+              'MODEL_ERROR',
+              `Malformed NDJSON model stream line: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+          yield sanitizeModelJson(parsed);
         }
         nlIndex = buffer.indexOf('\n');
       }
@@ -204,7 +226,16 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
     assertStreamBufferWithinLimit(buffer, maxBufferBytes, encoder, 'NDJSON');
     const rest = buffer.trim();
     if (rest.length > 0) {
-      yield sanitizeModelJson(JSON.parse(rest) as T);
+      let parsedRest: T;
+      try {
+        parsedRest = JSON.parse(rest) as T;
+      } catch (err) {
+        throw new ValdevraAiError(
+          'MODEL_ERROR',
+          `Malformed trailing NDJSON model stream line: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+      yield sanitizeModelJson(parsedRest);
     }
   } finally {
     try {

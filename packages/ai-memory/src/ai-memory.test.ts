@@ -271,3 +271,28 @@ test('@valdevra/ai-memory Phase 58: RAG NaN/Infinity option normalization', asyn
   assert.ok(Number.isFinite(hits[0].score));
 });
 
+test('@valdevra/ai-memory ADR-091: chunkDocument wraps non-cloneable metadata & retrieve filter enforces own-property', async () => {
+  assert.throws(
+    () =>
+      chunkDocument({
+        id: 'bad-meta',
+        content: 'Some valid document content.',
+        metadata: { fn: () => 'nope' },
+      }),
+    /structured-cloneable/i
+  );
+
+  const store = createInMemoryVectorStore();
+  await store.upsertDocuments([
+    { id: 'd1', content: 'Valdevra rendering engine documentation', metadata: { topic: 'render' } },
+  ]);
+  const protoHits = await store.retrieve('Valdevra', {
+    filter: { toString: Object.prototype.toString },
+  });
+  assert.equal(protoHits.length, 0);
+
+  const ownHits = await store.retrieve('Valdevra', {
+    filter: { topic: 'render' },
+  });
+  assert.equal(ownHits.length, 1);
+});

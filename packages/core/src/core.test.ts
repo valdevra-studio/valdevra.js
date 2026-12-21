@@ -9448,7 +9448,348 @@ test('@valdevra/core Phase 86: ADR-082 adapters & config hardening', async () =>
   assert.equal(dv.getUint16(cdOffset + 8, true), 0x0800);
 });
 
+test('Phase 87: security, governance, telemetry & env hardening (ADR-083)', async () => {
+  const { createLogger } = await import('./config.ts');
 
+  // 1. permissionsPolicy rejects embedded double quotes
+  assert.throws(
+    () => buildSecurityHeaders({ permissionsPolicy: { camera: ['https://a.example" *'] } }),
+    { code: 'HEADER_INJECTION' }
+  );
 
+  // 2. resolveSafePath rejects >8 layers of nested percent-encoding
+  const deepEncoded = '%2525252525252525252e%2525252525252525252e/secret';
+  assert.throws(() => resolveSafePath('/srv/assets', deepEncoded), { code: 'PATH_MALFORMED_ENCODING' });
 
+  // 3. sanitizeHtmlSubset hardens entity-encoded target="_blank" and merges existing rel tokens
+  const encodedBlank = sanitizeHtmlSubset('<a href="https://example.com" target="&#95;blank">Go</a>');
+  assert.ok(encodedBlank.includes('rel="noopener noreferrer"'), `Expected rel="noopener noreferrer", got: ${encodedBlank}`);
+  const mergedRel = sanitizeHtmlSubset('<a href="https://example.com" target="_blank" rel="author opener">Go</a>');
+  assert.ok(mergedRel.includes('rel="author noopener noreferrer"'), `Expected merged rel, got: ${mergedRel}`);
+  assert.ok(!mergedRel.includes(' opener'));
 
+  // 4. createCsrfTokenManager rejects non-integer expiry tokens & createRateLimiter.peek guards NaN nowMs
+  const csrf = createCsrfTokenManager({ secret: 'phase87-csrf-secret-key-min-32chars', ttlMs: 10_000 });
+  const issued = await csrf.issueToken('user-1', 1_000);
+  const parts = issued.token.split('.');
+  const sciToken = `${parts[0]}.1e9.${parts[2]}.${parts[3]}`;
+  const csrfCheck = await csrf.verifyToken(sciToken, sciToken, 1_000);
+  assert.equal(csrfCheck.valid, false);
+
+  const limiter = createRateLimiter({ windowMs: 1_000, max: 2 });
+  const peeked = limiter.peek('ip-1', Number.NaN);
+  assert.equal(Number.isFinite(peeked.resetAt), true);
+  assert.equal(peeked.allowed, true);
+
+  // 5. createAuditLog serializes concurrent recordAsync calls and guards NaN maxEvents & Infinity query limit
+  const audit = createAuditLog({ maxEvents: Number.NaN, signingSecret: 'phase87-audit-secret-key' });
+  const concurrent = await Promise.all(
+    Array.from({ length: 5 }, (_, idx) =>
+      audit.recordAsync({ category: 'runtime', action: `op-${idx}`, outcome: 'allowed' })
+    )
+  );
+  assert.deepEqual(
+    concurrent.map((e) => e.seq),
+    [1, 2, 3, 4, 5]
+  );
+  const cryptoVerify = await audit.verifyCryptographicIntegrity({ requireSignatures: true });
+  assert.equal(cryptoVerify.valid, true);
+  assert.equal(cryptoVerify.signedCount, 5);
+  assert.equal(audit.query({ limit: Number.POSITIVE_INFINITY }).length, 5);
+
+  // 6. createSecretManager redactObject preserves prototype safety on JSON.parse('{"__proto__":...}')
+  const secrets = createSecretManager({ providers: [createMemorySecretProvider({ API_KEY: 'top-secret-999' })] });
+  await secrets.resolveSecret('API_KEY');
+  const protoInput = JSON.parse('{"__proto__":{"polluted":true},"note":"top-secret-999"}') as Record<string, unknown>;
+  const redacted = secrets.redactObject(protoInput);
+  assert.equal(redacted.note, '[REDACTED]');
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(redacted, '__proto__'), true);
+
+  // 7. createCapabilityRegistry clamps huge timeoutMs, rejects NaN rate-limit bypass, and handles abort during beforeInvoke
+  const ac = new AbortController();
+  let executedAfterAbort = false;
+  const caps = createCapabilityRegistry({
+    hooks: {
+      beforeInvoke: async () => {
+        ac.abort();
+      },
+    },
+  });
+  caps.register(
+    defineCapability({
+      id: 'cap:abort-race',
+      timeoutMs: Number.MAX_SAFE_INTEGER,
+      rateLimit: { maxCalls: Number.NaN, windowMs: Number.NaN },
+      execute: () => {
+        executedAfterAbort = true;
+        return 'should-not-run';
+      },
+    })
+  );
+  await assert.rejects(() => caps.invoke('cap:abort-race', {}, { signal: ac.signal }), {
+    code: 'CAPABILITY_CANCELLED',
+  });
+  assert.equal(executedAfterAbort, false);
+
+  const safeCaps = createCapabilityRegistry();
+  safeCaps.register(
+    defineCapability({
+      id: 'cap:huge-timeout',
+      timeoutMs: 1e12,
+      execute: async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: true };
+      },
+    })
+  );
+  const capRes = await safeCaps.invoke('cap:huge-timeout', {});
+  assert.deepEqual(capRes.output, { ok: true });
+
+  // 8. formatTracestate filters header-injection/delimiter characters
+  assert.equal(
+    formatTracestate([
+      { key: 'good', value: 'abc' },
+      { key: 'bad\r\nx', value: '1' },
+      { key: 'comma', value: 'a,b' },
+      { key: 'eq', value: 'a=b' },
+    ]),
+    'good=abc'
+  );
+
+  // 9. tracingMiddleware records 5xx when next() throws with default 200 status & Prometheus sum avoids drift
+  const tracer = createTracer({ service: 'phase87' });
+  const metrics = createMetricsRegistry();
+  const mw = tracingMiddleware(tracer, metrics);
+  const errCtx: any = { req: { method: 'GET', path: '/boom', headers: {} }, res: { status: 200, headers: {} }, state: {} };
+  await assert.rejects(async () => { await mw.handler(errCtx, async () => { throw new Error('boom'); }); }, /boom/);
+  const snap = metrics.snapshot();
+  assert.equal(snap.counters['http.status.5xx'], 1);
+  assert.equal(snap.counters['http.status.2xx'], undefined);
+
+  metrics.observeLatency('GET /sum', 0.333);
+  metrics.observeLatency('GET /sum', 0.333);
+  metrics.observeLatency('GET /sum', 0.333);
+  assert.ok(metrics.toPrometheusText().includes('valdevra_http_request_duration_ms_sum{route="GET /sum"} 0.999'));
+
+  // 10. defineConfig clamps invalid/overflow ports; diffConfig & createLogger tolerate BigInt/circular values
+  assert.equal(defineConfig({ port: Number.POSITIVE_INFINITY }).port, 3000);
+  assert.equal(defineConfig({ port: 99999 }).port, 3000);
+  assert.equal(defineConfig({ port: 8080 }).port, 8080);
+
+  const diffs = diffConfig({ big: 1n }, { big: 2n });
+  assert.equal(diffs.length, 1);
+  assert.equal(diffs[0].kind, 'changed');
+
+  const logs: string[] = [];
+  const logger = createLogger({ format: 'json', sink: (_entry, formatted) => logs.push(formatted) });
+  const cyclic: Record<string, unknown> = { count: 42n };
+  cyclic.self = cyclic;
+  logger.info('safe-log', cyclic);
+  assert.equal(logs.length, 1);
+  assert.ok(logs[0].includes('[Circular]'));
+  assert.ok(logs[0].includes('__bigint__:42'));
+});
+
+test('Phase 88: router open-redirect, cache epoch, cycle guard, CSRF & data action hardening (ADR-085)', async () => {
+  // 1. isSafeRedirectTarget blocks slash-backslash and control characters
+  assert.equal(isSafeRedirectTarget('/\\evil.example/phish'), false);
+  assert.equal(isSafeRedirectTarget('/ok\x07path'), false);
+  assert.equal(isSafeRedirectTarget('/ok\x7fpath'), false);
+  assert.equal(isSafeRedirectTarget('/safe/path?next=1#top'), true);
+
+  // 2. invalidatePrefetch() bumps cacheEpochs so in-flight SWR revalidation cannot repopulate stale data
+  let loaderCall = 0;
+  let releaseSecondLoad!: () => void;
+  const secondLoadGate = new Promise<void>((resolve) => {
+    releaseSecondLoad = resolve;
+  });
+  let clock = 1000;
+  const swrRouter = createRouter(
+    [
+      {
+        path: '/item',
+        cache: { ttlMs: 100, staleWhileRevalidateMs: 500 },
+        loader: async () => {
+          loaderCall += 1;
+          if (loaderCall === 2) {
+            await secondLoadGate;
+            return { version: 'stale-inflight' };
+          }
+          return { version: `v${loaderCall}` };
+        },
+      },
+    ],
+    { now: () => clock }
+  );
+  await swrRouter.navigate('/item');
+  clock = 1200; // within SWR window
+  await swrRouter.navigate('/item'); // kicks off bg revalidation (loaderCall === 2)
+  assert.equal(swrRouter.getPrefetchStats().cachedEntries, 1);
+  swrRouter.invalidatePrefetch(); // must bump epoch!
+  releaseSecondLoad();
+  await swrRouter.waitForBackgroundRevalidations();
+  assert.equal(swrRouter.getPrefetchStats().cachedEntries, 0);
+
+  // 3. onBeforeNavigate redirect loops terminate cleanly with redirect cycle error
+  const loopRouter = createRouter([{ path: '/a' }, { path: '/b' }]);
+  loopRouter.onBeforeNavigate(({ to }) => ({ redirect: to === '/a' ? '/b' : '/a' }));
+  const loopRes = await loopRouter.navigate('/a');
+  assert.equal(loopRes.status, 'error');
+  assert.match(String(loopRes.error), /Redirect cycle/i);
+
+  // 4. createRouteRequestHandler normalizes x-forwarded-host and checks Referer before x-requested-with
+  const csrfRouteRouter = createRouter([
+    {
+      path: '/mutate',
+      action: async () => ({ saved: true }),
+    },
+  ]);
+  const routeHandler = createRouteRequestHandler(csrfRouteRouter);
+  const fwdHostOk = await routeHandler(
+    new Request('http://internal/mutate', {
+      method: 'POST',
+      headers: {
+        origin: 'https://APP.example.com',
+        'x-forwarded-host': 'app.example.com, proxy.internal',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(fwdHostOk.status, 200);
+
+  const crossRefererBlocked = await routeHandler(
+    new Request('https://app.example.com/mutate', {
+      method: 'POST',
+      headers: {
+        referer: 'https://evil.example/form',
+        'x-requested-with': 'valdevra',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(crossRefererBlocked.status, 403);
+
+  // 5. createActionHandler rejects cross-origin Origin even when csrfManager is omitted
+  const noMgrRegistry = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'items.tag',
+        handler: () => ({
+          $$typeof: 'valdevra.action.outcome' as const,
+          ok: true,
+          status: 200,
+          data: { tagged: true },
+          revalidatedTags: ['  posts  ', '', '   ', 'feed'],
+        }),
+      }),
+    ],
+  });
+  const noMgrHandler = createActionHandler(noMgrRegistry, { requireCsrf: true });
+  const crossOriginRes = await noMgrHandler(
+    new Request('https://app.example.com/_valdevra/actions/items.tag', {
+      method: 'POST',
+      headers: {
+        origin: 'https://evil.example',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(crossOriginRes.status, 403);
+
+  // 6. Action outcome revalidatedTags are trimmed and empties skipped
+  const sameOriginRes = await noMgrHandler(
+    new Request('https://app.example.com/_valdevra/actions/items.tag', {
+      method: 'POST',
+      headers: {
+        origin: 'https://app.example.com',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(sameOriginRes.status, 200);
+  const tagPayload = (await sameOriginRes.json()) as { ok: boolean; revalidatedTags: string[] };
+  assert.equal(tagPayload.ok, true);
+  assert.deepEqual(tagPayload.revalidatedTags, ['posts', 'feed']);
+
+  // 7. createActionHandler with csrfManager still rejects cross-origin Origin even with a valid token
+  const csrfMgr88 = createActionCsrfManager({ secret: 'phase88-secret' });
+  const validTok = await csrfMgr88.issueToken();
+  const withMgrHandler = createActionHandler(noMgrRegistry, { csrfManager: csrfMgr88, requireCsrf: true });
+  const tokenCrossOrigin = await withMgrHandler(
+    new Request('https://app.example.com/_valdevra/actions/items.tag', {
+      method: 'POST',
+      headers: {
+        origin: 'https://evil.example',
+        'x-valdevra-csrf': validTok,
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(tokenCrossOrigin.status, 403);
+});
+
+test('Phase 89: compiler regex-safe balancing, LRU cache bounds & template prototype guard (ADR-088)', () => {
+  // 1. Dead branch containing regex literal with `}` balances cleanly using pre-masked scan
+  const branchCompiled = compileValdevraSource({
+    file: 'src/regex-branch.ts',
+    target: 'client',
+    eliminateDeadBranches: true,
+    source: `
+if (false) {
+  const r = /}/;
+  console.log(r);
+}
+export const kept = 42;
+`,
+  });
+  assert.ok(branchCompiled.code.includes('dead branch eliminated'));
+  assert.ok(branchCompiled.code.includes('export const kept = 42'));
+
+  // 2. dropConsole handles regex literal containing `)` inside argument list
+  const dropRes = compileValdevraSource({
+    file: 'src/regex-console.ts',
+    target: 'client',
+    dropConsole: true,
+    source: `console.log(/a)/, 'x'); export const ok = true;`,
+  });
+  assert.equal(dropRes.transforms.droppedConsoleCalls, 1);
+  assert.ok(dropRes.code.includes('void 0;'));
+  assert.ok(dropRes.code.includes('export const ok = true'));
+
+  // 3. createCompilerCache guards NaN/0 maxEntries & performs LRU eviction on hits
+  const nanCache = createCompilerCache(Number.NaN);
+  assert.equal(nanCache.getStats().entries, 0);
+  const sampleRes = compileValdevraSource({ file: 'a.ts', source: 'export const a = 1;' });
+  nanCache.set('a', sampleRes);
+  assert.equal(nanCache.size(), 1);
+
+  const lruCache = createCompilerCache(2);
+  lruCache.set('k1', sampleRes);
+  lruCache.set('k2', sampleRes);
+  assert.ok(lruCache.get('k1')); // promote k1 to MRU
+  lruCache.set('k3', sampleRes); // should evict k2, keeping k1 and k3
+  assert.equal(lruCache.get('k2'), undefined);
+  assert.ok(lruCache.get('k1'));
+  assert.ok(lruCache.get('k3'));
+
+  // 4. <vwf-template> strips unsafe prototype attribute keys
+  const tplRes = compileValdevraSource({
+    file: 'src/Tpl.tsx',
+    target: 'client',
+    source: `export function T() { return <vwf-template><div __proto__="bad" constructor="bad" className="ok">hi</div></vwf-template>; }`,
+  });
+  assert.ok(!tplRes.code.includes('__proto__'));
+  assert.ok(!tplRes.code.includes('constructor'));
+  assert.ok(tplRes.code.includes('className: "ok"'));
+});

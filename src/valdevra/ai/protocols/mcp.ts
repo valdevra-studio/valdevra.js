@@ -380,6 +380,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
               if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
                 return runPromise;
               }
+              const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
               return await new Promise<unknown>((resolve, reject) => {
                 let settled = false;
                 const onAbort = () => {
@@ -395,11 +396,11 @@ export function createMcpServer(config: McpServerConfig): McpServer {
                   reject(
                     new ValdevraAiError(
                       'TIMEOUT',
-                      `MCP tool "${name}" timed out after ${timeoutMs}ms`,
+                      `MCP tool "${name}" timed out after ${safeTimeoutMs}ms`,
                       { retryable: true }
                     )
                   );
-                }, timeoutMs);
+                }, safeTimeoutMs);
                 invocation.signal.addEventListener('abort', onAbort, { once: true });
                 runPromise.then(
                   (res) => {
@@ -627,7 +628,23 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         };
       }
 
-      return new Response(JSON.stringify(responseObj), {
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(responseObj);
+      } catch {
+        return new Response(
+          JSON.stringify(makeRpcError(responseObj.id ?? null, -32603, 'Failed to serialize MCP response')),
+          {
+            status: 500,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+            },
+          }
+        );
+      }
+
+      return new Response(serialized, {
         status: 200,
         headers: {
           'content-type': 'application/json; charset=utf-8',
@@ -770,7 +787,14 @@ export function createStreamableHttpMcpTransport(
 
         const text = await readBoundedText(res, options.maxResponseBytes);
         if (!text.trim()) return undefined;
-        return sanitizeJsonValue(JSON.parse(text)) as McpJsonRpcResponse;
+        try {
+          return sanitizeJsonValue(JSON.parse(text)) as McpJsonRpcResponse;
+        } catch (err) {
+          throw new ValdevraAiError(
+            'TOOL_EXECUTION_ERROR',
+            `Malformed JSON-RPC response from MCP server: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       } finally {
         dispose();
       }

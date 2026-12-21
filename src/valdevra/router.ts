@@ -620,7 +620,12 @@ export function isSafeRedirectTarget(
 ): boolean {
   const trimmed = target.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('//') || trimmed.startsWith('\\\\') || /[\r\n\0]/.test(trimmed)) {
+  if (
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('/\\') ||
+    /[\x00-\x1f\x7f]/.test(trimmed)
+  ) {
     return false;
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
@@ -638,7 +643,14 @@ export function isSafeRedirectTarget(
       return false;
     }
   }
-  return trimmed.startsWith('/') || trimmed.startsWith('?') || trimmed.startsWith('#');
+  if (!trimmed.startsWith('/') && !trimmed.startsWith('?') && !trimmed.startsWith('#')) {
+    return false;
+  }
+  try {
+    return new URL(trimmed, 'https://valdevra.local').origin === 'https://valdevra.local';
+  } catch {
+    return false;
+  }
 }
 
 const UNSAFE_ROUTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -1502,12 +1514,19 @@ export function createRouter(
     return count;
   }
 
+  function clearAllCache(): number {
+    const count = prefetchCache.size;
+    for (const key of prefetchCache.keys()) {
+      cacheEpochs.set(key, (cacheEpochs.get(key) ?? 0) + 1);
+    }
+    prefetchCache.clear();
+    cacheTags.clear();
+    return count;
+  }
+
   function invalidatePrefetch(rawPath?: string): number {
     if (!rawPath) {
-      const count = prefetchCache.size;
-      prefetchCache.clear();
-      cacheTags.clear();
-      return count;
+      return clearAllCache();
     }
     const stripped = stripBasePath(rawPath, basePath).path;
     let removed = 0;
@@ -2367,6 +2386,21 @@ export function createRouter(
           resetTransitionToIdle(prevPath);
           return errState;
         }
+        if (visited.has(decision.redirect) || visited.size >= 10) {
+          const cycleState: RouterState = {
+            path: pathname,
+            params: {},
+            query,
+            searchParams,
+            data: null,
+            status: 'error',
+            error: `Redirect cycle detected involving "${decision.redirect}"`,
+          };
+          current.set(cycleState);
+          querySignal.set(query);
+          resetTransitionToIdle(prevPath);
+          return cycleState;
+        }
         const nextVisited = new Set(visited);
         nextVisited.add(cleanRaw);
         return navigate(decision.redirect, {
@@ -3140,8 +3174,7 @@ export function createRouter(
         for (const tag of matched.mergedMeta.tags ?? []) {
           invalidateTag(tag);
         }
-        prefetchCache.clear();
-        cacheTags.clear();
+        clearAllCache();
 
         let actionRedirectTo: string | undefined;
         if (
@@ -3581,7 +3614,7 @@ export function bindBrowserRouter(
     let search = '';
     let hash: string | null = null;
 
-    if (/^https?:/i.test(rawHref) || rawHref.startsWith('//')) {
+    if (/^https?:/i.test(rawHref) || rawHref.startsWith('//') || rawHref.startsWith('/\\')) {
       try {
         const currentOrigin = win!.location.origin ?? 'http://localhost';
         const parsed = new URL(rawHref, currentOrigin);
@@ -3888,16 +3921,24 @@ export function createRouteRequestHandler(
       if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
         if (csrfProtect) {
           const origin = request.headers.get('origin');
-          const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+          const referer = request.headers.get('referer');
+          const rawHost = request.headers.get('x-forwarded-host') || request.headers.get('host');
+          const host = rawHost ? rawHost.split(',')[0].trim().toLowerCase() : null;
           const customHeader = request.headers.get('x-requested-with');
           let csrfOk = false;
           if (origin && host) {
             try {
-              csrfOk = new URL(origin).host === host;
+              csrfOk = new URL(origin).host.toLowerCase() === host;
             } catch {
               csrfOk = false;
             }
-          } else if (!origin && customHeader) {
+          } else if (!origin && referer && host) {
+            try {
+              csrfOk = new URL(referer).host.toLowerCase() === host;
+            } catch {
+              csrfOk = false;
+            }
+          } else if (!origin && !referer && customHeader) {
             csrfOk = true;
           }
           if (!csrfOk) {

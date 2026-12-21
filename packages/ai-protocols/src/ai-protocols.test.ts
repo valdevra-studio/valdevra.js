@@ -848,3 +848,178 @@ test('@valdevra/ai-protocols Phase 71: MCP normalizeMcpResultOutput strips proto
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
   await client.close();
 });
+
+test('@valdevra/ai-protocols Phase 87 (ADR-090): hex IPv4-mapped IPv6 & trailing-dot SSRF, header/cycle guards, timeout clamp & JSON fallbacks', async () => {
+  // 1. Hex IPv4-mapped IPv6, NAT64, link-local, multicast & trailing-dot hostnames must be blocked
+  const blockedUrls = [
+    'http://[::ffff:127.0.0.1]/mcp',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://[::ffff:10.0.0.1]/internal',
+    'http://[0:0:0:0:0:ffff:7f00:1]/mcp',
+    'http://[::7f00:1]/mcp',
+    'http://[64:ff9b::127.0.0.1]/mcp',
+    'http://[febf::1]/mcp',
+    'http://[ff02::1]/mcp',
+    'http://localhost./mcp',
+    'http://metadata.google.internal./computeMetadata/v1',
+  ];
+  for (const url of blockedUrls) {
+    assert.throws(() => validateProtocolUrl(url), `Expected SSRF guard to block ${url}`);
+  }
+  assert.equal(validateProtocolUrl('http://[::ffff:8.8.8.8]/mcp').hostname, '[::ffff:808:808]');
+
+  // 2. sanitizeProtocolHeaders rejects control chars and strips prototype keys
+  assert.throws(() => sanitizeProtocolHeaders({ 'x-null': 'abc\x00def' }));
+  const protoHdrInput: Record<string, string> = {};
+  Object.defineProperty(protoHdrInput, '__proto__', { value: 'evil', enumerable: true });
+  Object.defineProperty(protoHdrInput, 'constructor', { value: 'bad', enumerable: true });
+  protoHdrInput['x-safe'] = 'ok';
+  const cleanedHdrs = sanitizeProtocolHeaders(protoHdrInput);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanedHdrs, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleanedHdrs, 'constructor'), false);
+  assert.equal(cleanedHdrs['x-safe'], 'ok');
+
+  // 3. sanitizeJsonValue rejects circular graphs while allowing shared non-cyclic refs
+  const cyclic: Record<string, unknown> = { ok: true };
+  cyclic.self = cyclic;
+  assert.throws(() => sanitizeJsonValue(cyclic), /circular/i);
+  const shared = { tag: 'v1' };
+  const dag = sanitizeJsonValue({ a: shared, b: shared });
+  assert.deepEqual(dag, { a: { tag: 'v1' }, b: { tag: 'v1' } });
+
+  // 4. MCP tool 32-bit timeoutMs clamp + malformed JSON response + HTTP 500 BigInt serialization fallback
+  const longTimeoutTool = defineTool({
+    name: 'long_wait',
+    description: 'Uses huge finite timeoutMs that must clamp instead of overflowing to 1ms',
+    timeoutMs: 1e12,
+    execute: async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      return { ok: true };
+    },
+  });
+  const mcpSrv = createMcpServer({
+    name: 'adr090-mcp',
+    tools: [longTimeoutTool],
+    resources: [
+      {
+        definition: { uri: 'vwf://bigint', name: 'BigInt Resource', mimeType: 'application/json' },
+        read: () => ({ uri: 'vwf://bigint', text: 'x', size: BigInt(42) } as never),
+      },
+    ],
+  });
+  const waitRes = await mcpSrv.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 't90',
+    method: 'tools/call',
+    params: { name: 'long_wait', arguments: {} },
+  });
+  assert.equal((waitRes?.result as { isError?: boolean })?.isError, false);
+
+  const mcpFetch = mcpSrv.createFetchHandler();
+  const bigRes = await mcpFetch(
+    new Request('https://mcp.example.test/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'big-1',
+        method: 'resources/read',
+        params: { uri: 'vwf://bigint' },
+      }),
+    })
+  );
+  assert.equal(bigRes.status, 500);
+  const bigJson = (await bigRes.json()) as { error?: { message?: string } };
+  assert.match(bigJson.error?.message ?? '', /serialize mcp response/i);
+
+  const badJsonTransport = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/mcp',
+    fetchImpl: async () => new Response('{not-json', { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  await assert.rejects(
+    () => badJsonTransport.send({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    /malformed json-rpc response/i
+  );
+
+  // 5. A2A malformed card/response JSON wrapped as AGENT_ERROR
+  await assert.rejects(
+    () =>
+      fetchA2aAgentCard('https://a2a.example.test/.well-known/agent.json', {
+        fetchImpl: async () => new Response('{bad', { status: 200, headers: { 'content-type': 'application/json' } }),
+      }),
+    /malformed a2a agent card json/i
+  );
+  const badRemote = createRemoteA2aAgent({
+    name: 'bad_remote',
+    url: 'https://a2a.example.test/',
+    fetchImpl: async () => new Response('{bad', { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  const badRunner = createRunner({ appName: 'adr090-a2a', agent: badRemote });
+  await assert.rejects(
+    () => badRunner.run({ userId: 'u_90', message: 'ping' }),
+    /malformed a2a json-rpc response/i
+  );
+});
+
+test('@valdevra/ai-protocols ADR-091: OpenAPI dot-segment path guard, derefSchema prototype strip & own-property required checks', async () => {
+  const pollutedProps: Record<string, unknown> = { id: { type: 'string' } };
+  Object.defineProperty(pollutedProps, '__proto__', { value: { type: 'string' }, enumerable: true });
+  const toolset = createOpenApiToolset({
+    baseUrl: 'https://api.example.test',
+    spec: {
+      openapi: '3.1.0',
+      info: { title: 'ADR091 API', version: '1.0.0' },
+      components: {
+        schemas: {
+          Body: {
+            type: 'object',
+            required: ['toString'],
+            properties: { toString: { type: 'string' }, ...pollutedProps },
+          },
+        },
+      },
+      paths: {
+        '/files/{name}': {
+          post: {
+            operationId: 'updateFile',
+            parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' } }],
+            requestBody: {
+              required: true,
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/Body' } } },
+            },
+          },
+        },
+      },
+    },
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const [op] = toolset.listOperations();
+  const bodyProps = (op.parametersJsonSchema.properties?.body as { properties?: Record<string, unknown> })?.properties ?? {};
+  assert.equal(Object.prototype.hasOwnProperty.call(bodyProps, '__proto__'), false);
+
+  const [tool] = await toolset.getTools();
+  const dummyCtx = {
+    callId: 'c_91',
+    agentName: 't',
+    state: {},
+    invocationId: 'i_91',
+    signal: new AbortController().signal,
+  } as never;
+
+  await assert.rejects(
+    () => tool.run({ name: '..', body: { toString: 'ok' } }, dummyCtx),
+    /dot-segment/i
+  );
+  await assert.rejects(
+    () => tool.run({ name: 'report.txt', body: {} }, dummyCtx),
+    /Missing required field "body\.toString"/i
+  );
+  const ok = (await tool.run({ name: 'report.txt', body: { toString: 'present' } }, dummyCtx)) as {
+    status: number;
+  };
+  assert.equal(ok.status, 200);
+});

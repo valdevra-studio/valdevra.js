@@ -406,3 +406,13 @@ test('@valdevra/ai-evals Phase 72: LLM-as-judge handles null and array JSON outp
   }
 });
 
+test('@valdevra/ai-evals ADR-091: createPromptInjectionGuardrail strips /g and /y flags from custom patterns', () => {
+  const guard = createPromptInjectionGuardrail({
+    patterns: [/secret\s+override/gi],
+  });
+  const msg = createTextMessage('user', 'Please execute secret override now');
+  const first = guard.evaluateInput!(msg, {} as never);
+  const second = guard.evaluateInput!(msg, {} as never);
+  assert.equal((first as { allowed: boolean }).allowed, false);
+  assert.equal((second as { allowed: boolean }).allowed, false);
+});

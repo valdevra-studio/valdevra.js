@@ -582,11 +582,28 @@ function makeInstanceId(): string {
   return `hub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const UNSAFE_RT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseBearerToken(headerValue?: string): string | undefined {
+  if (!headerValue) return undefined;
+  const match = /^Bearer\s+(.*)$/i.exec(headerValue.trim());
+  if (!match) return undefined;
+  const token = match[1].trim();
+  return token || undefined;
+}
+
 function normalizeHeaders(headers?: Record<string, string>): Record<string, string> {
   if (!headers) return {};
   const out: Record<string, string> = {};
   for (const [k, val] of Object.entries(headers)) {
-    out[k.toLowerCase()] = val;
+    const lk = k.toLowerCase();
+    if (UNSAFE_RT_KEYS.has(lk)) continue;
+    Object.defineProperty(out, lk, {
+      value: val,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -810,9 +827,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
 
     const connectionId = `conn_${++connSeq}_${nowFn().toString(36)}`;
     const normalizedHeaders = normalizeHeaders(ctx.headers);
-    const bearer = normalizedHeaders['authorization']?.startsWith('Bearer ')
-      ? normalizedHeaders['authorization'].slice(7).trim()
-      : undefined;
+    const bearer = parseBearerToken(normalizedHeaders['authorization']);
     const token = ctx.token?.trim() || bearer;
 
     const conn: InternalConnectionState = {
@@ -1006,6 +1021,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         principal: conn.principal,
         token: parsed.data.token,
       });
+      if (conn.detached || conn.authFailed) return;
       if (!authz.allow) {
         unauthorizedAttempts += 1;
         messagesDropped += 1;
@@ -1072,7 +1088,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         messagesDropped += 1;
         return;
       }
-      if (conn.room === parsed.data.room) {
+      if (conn.room === parsed.data.room && conn.clientId === parsed.data.clientId) {
         removeConnectionFromCurrentRoom(conn);
       }
       return;
@@ -1118,6 +1134,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         displayName: parsed.data.displayName,
         principal: conn.principal,
       });
+      if (conn.detached || conn.authFailed) return;
       if (!authz.allow) {
         unauthorizedAttempts += 1;
         messagesDropped += 1;
@@ -1244,9 +1261,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     const cleanRoom = roomName.trim();
     let principal = subOptions.principal ?? null;
     const normalizedHeaders = normalizeHeaders(subOptions.headers);
-    const bearer = normalizedHeaders['authorization']?.startsWith('Bearer ')
-      ? normalizedHeaders['authorization'].slice(7).trim()
-      : undefined;
+    const bearer = parseBearerToken(normalizedHeaders['authorization']);
     const token = subOptions.token?.trim() || bearer;
 
     if (!principal && options.authenticateConnection) {

@@ -1,7 +1,8 @@
 # Valdevra.js Rendering Engine — Gap Analysis
 
-- **Date**: 2026-12-20
-- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-074`**)
+- **Date**: 2026-12-21
+- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-091`**)
+- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` `VERIFIED`; optional overlay UI and markerless multi-sibling boundary heuristics noted in Section 4)
 - **Classification Legend**: `VERIFIED` | `PARTIAL` | `EXPERIMENTAL` | `DOCUMENTATION-ONLY` | `PLANNED` | `MISSING` | `UNKNOWN`
 
 > For the authoritative live implementation matrix, see [`docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md`](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md).
@@ -38,14 +39,15 @@
 4. **Non-destructive hydration**: `hydrateView()` adopts existing SSR nodes in-place across clean markerless HTML, explicit comment markers, and streamed `vwf-b-*` Suspense placeholders.
 5. **Defense-in-depth security**: Inline `on*` handlers, unsafe URL schemes (`javascript:`, `vbscript:`, non-image & SVG `data:`), protocol-relative `//` resource hints, HTTP `Link` delimiter injection, `\u2028`/`\u2029`/`</style>`/`</script>` breakouts, and `__proto__`/`constructor`/`prototype` prop keys are blocked consistently.
 
-## 3. Historical Gaps (Closed in `ADR-059`–`ADR-074`)
+## 3. Historical Gaps (Closed in `ADR-059`–`ADR-089`)
 1. **SVG & MathML namespace creation** — Closed (`ADR-059`, `createElementNS()` + browser check).
-2. **Form DOM property sync** — Closed (`ADR-059`, `ADR-060`).
+2. **Form DOM property sync** — Closed (`ADR-059`, `ADR-060`, `ADR-078` draft exclusion & cleanup).
 3. **Event listener options (`capture`, `once`, `passive`)** — Closed (`ADR-059`, `ADR-060`).
 4. **Progressive/selective island hydration** — Closed (`ADR-059`, `ADR-060`, `ADR-074` safe JSON serialization).
-5. **SSR/streaming/static document & security parity** — Closed (`ADR-068`–`ADR-074`).
-6. **Host adapter, scheduler, virtualization, tree inspector & a11y audit** — Closed (`ADR-059`, `ADR-068`, `ADR-071`, `ADR-074`).
-7. **Dedicated rendering documentation suite** — Closed (`docs/rendering/*.md`, 17/17 guides).
+5. **SSR/streaming/static document, RSC & security parity** — Closed (`ADR-068`–`ADR-075`, `ADR-083` timeout/header/HTML/CSRF hardening).
+6. **Host adapter, scheduler, virtualization, tree inspector & a11y/SEO/style/i18n audits** — Closed (`ADR-059`, `ADR-068`, `ADR-071`, `ADR-074`, `ADR-076`, `ADR-077`).
+7. **Core runtime, signals, store, DI, validator, middleware, adapters, config, governance, telemetry, env, edge HTTP, auth, storage, repository, router, data, realtime, workflow, jobs, tenancy, artifacts, cloud artifacts, OpenAPI, GraphQL, compiler, deployers, sandbox, CLI preview, RSC, streaming SSE, static/ISR & AI protocol/tool/HITL/OpenAPI/SSE/resilience/RAG/guardrail hardening** — Closed (`ADR-079`–`ADR-091`).
+8. **Dedicated rendering documentation suite** — Closed (`docs/rendering/*.md`, 17/17 guides).
 
 ## 4. Residual Architectural Notes
 - **Markerless multi-sibling `<For>` / `<ErrorBoundary>` / `<Suspense>` hydration**: Markerless SSR omits comment boundaries, so `hydrateSlice()` falls back to heuristic slicing (1 root node per `<For>` item; remaining sibling slice for markerless `ErrorBoundary`/`Suspense`). Applications mixing sibling elements after boundaries should enable `hydrationMarkers: true` (supported across `renderViewToString`, `renderViewToStream`, `renderValdevraPage`, `createRenderer().renderPage`, and `StaticRouteDefinition` as of `ADR-074`).

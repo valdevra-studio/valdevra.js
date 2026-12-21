@@ -178,7 +178,9 @@ export function createPromptInjectionGuardrail(options: {
   id?: string;
   patterns?: RegExp[];
 } = {}): AiGuardrail {
-  const patterns = options.patterns ?? DEFAULT_INJECTION_PATTERNS;
+  const patterns = (options.patterns ?? DEFAULT_INJECTION_PATTERNS).map((p) =>
+    p.global || p.sticky ? new RegExp(p.source, p.flags.replace(/[gy]/g, '')) : p
+  );
 
   return {
     id: options.id ?? 'valdevra:prompt-injection',

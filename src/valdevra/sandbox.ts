@@ -679,15 +679,28 @@ export async function executeValdevraSnippet(code: string): Promise<SandboxExecu
   const start = performance.now();
   valdevraCore.clearSignalRegistry();
 
+  const MAX_SANDBOX_LOGS = 500;
+  let logsTruncated = false;
+  const pushLog = (line: string) => {
+    if (logs.length >= MAX_SANDBOX_LOGS) {
+      if (!logsTruncated) {
+        logsTruncated = true;
+        logs.push(`[warn] Log output truncated at ${MAX_SANDBOX_LOGS} entries.`);
+      }
+      return;
+    }
+    logs.push(line);
+  };
+
   const customConsole = {
     log: (...args: unknown[]) => {
-      logs.push(args.map((arg) => formatSandboxLogArg(arg, true)).join(' '));
+      pushLog(args.map((arg) => formatSandboxLogArg(arg, true)).join(' '));
     },
     warn: (...args: unknown[]) => {
-      logs.push('[warn] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
+      pushLog('[warn] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
     },
     error: (...args: unknown[]) => {
-      logs.push('[error] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
+      pushLog('[error] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
     },
   };
 

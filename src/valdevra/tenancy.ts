@@ -85,7 +85,9 @@ export function createTenantRegistry(
   initialTenants: RegisterTenantInput[] = [],
   options: CreateTenantRegistryOptions = {}
 ) {
-  const maxTenants = Math.max(1, Math.floor(options.maxTenants ?? 500));
+  const rawMaxTenants = options.maxTenants;
+  const maxTenants =
+    rawMaxTenants !== undefined && Number.isFinite(rawMaxTenants) ? Math.max(1, Math.floor(rawMaxTenants)) : 500;
   const byId = new Map<string, TenantRecord>();
   const slugToId = new Map<string, string>();
   const requestBuckets = new Map<string, { windowStartMs: number; count: number }>();
@@ -278,7 +280,14 @@ export function resolveTenantFromRequest(
   const queryParam = options.queryParam ?? 'tenant';
 
   const isWebRequest = typeof Request !== 'undefined' && req instanceof Request;
-  const url = isWebRequest ? new URL(req.url) : null;
+  let url: URL | null = null;
+  if (isWebRequest) {
+    try {
+      url = new URL(req.url);
+    } catch {
+      throw new ValdevraTenantError('INVALID_TENANT', 'Malformed request URL for tenant resolution', 400);
+    }
+  }
   const pathname = url ? url.pathname : (req as Pick<ValdevraRequest, 'path'>).path;
   const headers = isWebRequest ? req.headers : (req as Pick<ValdevraRequest, 'headers'>).headers;
   const queryMap = isWebRequest ? undefined : (req as Pick<ValdevraRequest, 'query'>).query;
@@ -417,8 +426,8 @@ export function tenantMiddleware(options: TenantMiddlewareOptions): NamedMiddlew
       ctx.state.tenant = resolution.tenant;
       ctx.state.tenantId = resolution.tenant.id;
       ctx.state.tenantResolution = resolution;
-      ctx.res.headers['x-valdevra-tenant'] = resolution.tenant.id.replace(/[\r\n]/g, '');
-      ctx.res.headers['x-valdevra-tenant-isolation'] = resolution.tenant.isolationMode.replace(/[\r\n]/g, '');
+      ctx.res.headers['x-valdevra-tenant'] = resolution.tenant.id.replace(/[\x00-\x1f\x7f]/g, '');
+      ctx.res.headers['x-valdevra-tenant-isolation'] = resolution.tenant.isolationMode.replace(/[\x00-\x1f\x7f]/g, '');
 
       await next();
     },
@@ -471,13 +480,22 @@ export function scopeArtifactKeyForTenant(tenantId: string, artifactKey: string)
   ) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Tenant ID and artifact key must be valid and non-empty', 400);
   }
-  let decodedKey: string;
-  try {
-    decodedKey = decodeURIComponent(rawKey);
-  } catch {
-    throw new ValdevraTenantError('INVALID_TENANT', `Malformed percent-encoding in artifact key "${artifactKey}"`, 400);
+  let decodedKey = rawKey;
+  let converged = false;
+  for (let pass = 0; pass < 8; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decodedKey);
+    } catch {
+      throw new ValdevraTenantError('INVALID_TENANT', `Malformed percent-encoding in artifact key "${artifactKey}"`, 400);
+    }
+    if (next === decodedKey) {
+      converged = true;
+      break;
+    }
+    decodedKey = next;
   }
-  if (/[\x00-\x1f\x7f\\]/.test(decodedKey)) {
+  if (!converged || /[\x00-\x1f\x7f\\]/.test(decodedKey)) {
     throw new ValdevraTenantError('INVALID_TENANT', `Unsafe artifact key "${artifactKey}"`, 400);
   }
   const cleanTenant = rawTenant.replace(/^\/+|\/+$/g, '');

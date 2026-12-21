@@ -46,8 +46,44 @@ export function isRetryableHttpStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
 }
 
+const MAX_ERROR_BODY_READ_BYTES = 65_536;
+
 export async function readHttpErrorDetail(res: Response): Promise<string> {
   try {
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (total < MAX_ERROR_BODY_READ_BYTES) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          const remaining = MAX_ERROR_BODY_READ_BYTES - total;
+          const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          chunks.push(slice);
+          total += slice.byteLength;
+          if (value.byteLength >= remaining) {
+            try {
+              await reader.cancel();
+            } catch {
+              // Ignore cancel errors
+            }
+            break;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      const text = new TextDecoder().decode(merged);
+      return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+    }
     const text = await res.text();
     return text.length > 500 ? `${text.slice(0, 500)}...` : text;
   } catch {
@@ -85,6 +121,7 @@ function normalizePositiveResilienceInt(
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
+  const safeMs = Math.min(2_147_483_647, Math.max(1, Math.floor(ms)));
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));
@@ -93,7 +130,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       resolve();
-    }, ms);
+    }, safeMs);
     const onAbort = () => {
       clearTimeout(timer);
       reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));

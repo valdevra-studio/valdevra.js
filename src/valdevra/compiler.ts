@@ -522,56 +522,33 @@ export function stripCommentsLexical(source: string): string {
   return changed ? chars.join('') : source;
 }
 
-function findBalancedPair(source: string, openIdx: number, openChar: string, closeChar: string): number {
+function findBalancedPair(
+  source: string,
+  openIdx: number,
+  openChar: string,
+  closeChar: string,
+  masked?: string
+): number {
+  const scan = masked ?? scanLexicalMask(source).masked;
   let depth = 0;
-  let i = openIdx;
-  const len = source.length;
-  while (i < len) {
-    const ch = source[i];
-    const next = i + 1 < len ? source[i + 1] : '';
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < len && source[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const q = ch;
-      i += 1;
-      while (i < len) {
-        if (source[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (source[i] === q) {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
+  const len = scan.length;
+  for (let i = openIdx; i < len; i++) {
+    const ch = scan[i];
     if (ch === openChar) depth += 1;
     else if (ch === closeChar) {
       depth -= 1;
       if (depth === 0) return i;
     }
-    i += 1;
   }
   return -1;
 }
 
-function findBalancedEnd(source: string, openParenIdx: number): number {
-  return findBalancedPair(source, openParenIdx, '(', ')');
+function findBalancedEnd(source: string, openParenIdx: number, masked?: string): number {
+  return findBalancedPair(source, openParenIdx, '(', ')', masked);
 }
 
-function findBalancedBraceEnd(source: string, openBraceIdx: number): number {
-  return findBalancedPair(source, openBraceIdx, '{', '}');
+function findBalancedBraceEnd(source: string, openBraceIdx: number, masked?: string): number {
+  return findBalancedPair(source, openBraceIdx, '{', '}', masked);
 }
 
 // ---------------------------------------------------------------------------
@@ -708,6 +685,7 @@ export function buildSourceMapV3(options: {
 // ---------------------------------------------------------------------------
 
 export function createCompilerCache(maxEntries = 256): CompilerCache {
+  const limit = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : 256;
   const store = new Map<string, CompileSourceResult>();
   let hits = 0;
   let misses = 0;
@@ -717,13 +695,17 @@ export function createCompilerCache(maxEntries = 256): CompilerCache {
       const hit = store.get(key);
       if (hit) {
         hits += 1;
+        store.delete(key);
+        store.set(key, hit);
         return hit;
       }
       misses += 1;
       return undefined;
     },
     set(key: string, result: CompileSourceResult) {
-      if (!store.has(key) && store.size >= maxEntries) {
+      if (store.has(key)) {
+        store.delete(key);
+      } else if (store.size >= limit) {
         const oldest = store.keys().next().value;
         if (oldest !== undefined) store.delete(oldest);
       }
@@ -1100,10 +1082,21 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
             continue;
           }
           const attrName = attrMatch[1];
+          const isUnsafeAttr =
+            attrName === '__proto__' || attrName === 'constructor' || attrName === 'prototype';
+          const setAttr = (val: { value: string; dynamic: boolean }) => {
+            if (isUnsafeAttr) return;
+            Object.defineProperty(attrs, attrName, {
+              value: val,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          };
           cursor += attrName.length;
           while (cursor < markup.length && /\s/.test(markup[cursor])) cursor++;
           if (markup[cursor] !== '=') {
-            attrs[attrName] = { value: 'true', dynamic: false };
+            setAttr({ value: 'true', dynamic: false });
             continue;
           }
           cursor += 1;
@@ -1115,7 +1108,7 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
             const end = markup.indexOf(quote, cursor);
             const rawVal = end >= 0 ? markup.slice(cursor, end) : markup.slice(cursor);
             cursor = end >= 0 ? end + 1 : markup.length;
-            attrs[attrName] = { value: rawVal, dynamic: false };
+            setAttr({ value: rawVal, dynamic: false });
           } else if (markup[cursor] === '{') {
             cursor += 1;
             let depth = 1;
@@ -1127,7 +1120,7 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
             }
             const expr = markup.slice(startExpr, cursor).trim();
             if (markup[cursor] === '}') cursor++;
-            attrs[attrName] = { value: expr, dynamic: true };
+            setAttr({ value: expr, dynamic: true });
           }
         }
         continue;
@@ -1238,7 +1231,7 @@ function hoistStaticCalls(source: string): {
     }
     const startIdx = match.index;
     const openParenIdx = startIdx + 1;
-    const endIdx = findBalancedEnd(source, openParenIdx);
+    const endIdx = findBalancedEnd(source, openParenIdx, masked);
     if (endIdx < 0) {
       out += source.slice(cursor);
       break;
@@ -1344,7 +1337,7 @@ function eliminateBalancedDeadBranches(source: string): { code: string; folded: 
 
       const cond = match[1] === 'true';
       const openBraceIdx = start + match[0].length - 1;
-      const closeBraceIdx = findBalancedBraceEnd(code, openBraceIdx);
+      const closeBraceIdx = findBalancedBraceEnd(code, openBraceIdx, masked);
       if (closeBraceIdx < 0) continue;
 
       const ifBody = code.slice(openBraceIdx + 1, closeBraceIdx).trim();
@@ -1353,7 +1346,7 @@ function eliminateBalancedDeadBranches(source: string): { code: string; folded: 
 
       if (elseMatch) {
         const elseOpenIdx = closeBraceIdx + 1 + elseMatch[0].length - 1;
-        const elseCloseIdx = findBalancedBraceEnd(code, elseOpenIdx);
+        const elseCloseIdx = findBalancedBraceEnd(code, elseOpenIdx, masked);
         if (elseCloseIdx < 0) continue;
         const elseBody = code.slice(elseOpenIdx + 1, elseCloseIdx).trim();
         out += code.slice(cursor, start) + (cond ? ifBody : elseBody);
@@ -1525,7 +1518,7 @@ function foldTargetAndConstants(
     while ((m = consoleRe.exec(masked)) !== null) {
       if (m.index < cursor) continue;
       const openIdx = m.index + m[0].length - 1;
-      const closeIdx = findBalancedEnd(code, openIdx);
+      const closeIdx = findBalancedEnd(code, openIdx, masked);
       if (closeIdx < 0) continue;
       let endIdx = closeIdx + 1;
       while (endIdx < code.length && (code[endIdx] === ' ' || code[endIdx] === '\t')) endIdx++;
@@ -1564,7 +1557,7 @@ function stripServerActionsForClient(
     const fnHeadRe = /\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
     for (const m of masked.matchAll(fnHeadRe)) {
       const openIdx = (m.index ?? 0) + m[0].length - 1;
-      const closeIdx = findBalancedEnd(source, openIdx);
+      const closeIdx = findBalancedEnd(source, openIdx, masked);
       if (closeIdx < 0) continue;
       const name = m[1];
       seenNames.add(name);
@@ -1623,7 +1616,7 @@ function stripServerActionsForClient(
   while ((m = callRe.exec(actionMasked)) !== null) {
     if (m.index < cursor) continue;
     const openIdx = m.index + m[0].length - 1;
-    const closeIdx = findBalancedEnd(code, openIdx);
+    const closeIdx = findBalancedEnd(code, openIdx, actionMasked);
     if (closeIdx < 0) continue;
     const fullCall = code.slice(m.index, closeIdx + 1);
     const idMatch = fullCall.match(/\bid\s*:\s*(['"])([^'"]+)\1/);
@@ -1980,11 +1973,11 @@ function pruneUnusedExportsInCode(code: string, unusedExportNames: Set<string>):
     if (fnMatch) {
       const start = fnMatch.index;
       const parenIdx = start + fnMatch[0].length - 1;
-      const parenClose = findBalancedEnd(out, parenIdx);
+      const parenClose = findBalancedEnd(out, parenIdx, fnMasked);
       if (parenClose >= 0) {
         const bodyBraceOpen = fnMasked.indexOf('{', parenClose);
         if (bodyBraceOpen >= 0 && fnMasked.slice(parenClose + 1, bodyBraceOpen).indexOf(';') < 0) {
-          const bodyBraceClose = findBalancedBraceEnd(out, bodyBraceOpen);
+          const bodyBraceClose = findBalancedBraceEnd(out, bodyBraceOpen, fnMasked);
           if (bodyBraceClose >= 0) {
             const end = bodyBraceClose + 1;
             if (isSymbolReferencedOutsideSpan(fnMasked, expName, start, end)) {

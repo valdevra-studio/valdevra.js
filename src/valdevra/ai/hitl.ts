@@ -103,18 +103,30 @@ export function createApprovalManager(
       if (!Number.isFinite(ttl) || ttl < 0) {
         throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket ttlMs must be a finite non-negative number');
       }
+      let clonedArgs: Record<string, unknown>;
+      try {
+        clonedArgs = structuredClone(input.args);
+      } catch (err) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `Approval ticket args must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
       pruneIfNeeded();
-      const expiresAt = ttl > 0 ? new Date(Date.now() + ttl).toISOString() : null;
+      const MAX_HITL_DATE_MS = 8_640_000_000_000_000;
+      const now = Date.now();
+      const expiresMs = Math.min(MAX_HITL_DATE_MS, now + ttl);
+      const expiresAt = ttl > 0 ? new Date(expiresMs).toISOString() : null;
       const ticket: AiApprovalTicket = {
         ticketId,
         toolName: input.toolName,
         callId: input.callId,
         invocationId: input.invocationId,
-        args: structuredClone(input.args),
+        args: clonedArgs,
         actorId: input.actorId,
         reason: input.reason ?? `Human approval required before running "${input.toolName}"`,
         status: 'pending',
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(now).toISOString(),
         expiresAt,
       };
       tickets.set(ticketId, ticket);

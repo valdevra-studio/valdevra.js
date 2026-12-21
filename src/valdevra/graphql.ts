@@ -934,12 +934,22 @@ function measureSelectionDepthAndComplexity(
   selections: SelectionNode[],
   fragments: Map<string, FragmentNode>,
   depth = 1,
-  visitedFragments = new Set<string>()
+  visitedFragments = new Set<string>(),
+  maxComplexity = Infinity,
+  budget: { complexity: number; visits: number } = { complexity: 0, visits: 0 }
 ): { depth: number; complexity: number } {
   let maxDepth = depth;
-  let complexity = 0;
+  const maxVisits = Number.isFinite(maxComplexity) ? Math.max(maxComplexity * 8, 2000) : Infinity;
 
   for (const sel of selections) {
+    budget.visits += 1;
+    if (budget.visits > maxVisits) {
+      throw new GraphqlExecutionError(
+        `GraphQL query complexity exceeds max allowed ${maxComplexity}`,
+        'MAX_COMPLEXITY_EXCEEDED'
+      );
+    }
+
     if (sel.kind === 'FragmentSpread') {
       if (visitedFragments.has(sel.name)) {
         throw new GraphqlExecutionError(
@@ -955,10 +965,11 @@ function measureSelectionDepthAndComplexity(
           frag.selectionSet,
           fragments,
           depth,
-          nextVisited
+          nextVisited,
+          maxComplexity,
+          budget
         );
         maxDepth = Math.max(maxDepth, sub.depth);
-        complexity += sub.complexity;
       }
       continue;
     }
@@ -968,27 +979,35 @@ function measureSelectionDepthAndComplexity(
         sel.selectionSet,
         fragments,
         depth,
-        visitedFragments
+        visitedFragments,
+        maxComplexity,
+        budget
       );
       maxDepth = Math.max(maxDepth, sub.depth);
-      complexity += sub.complexity;
       continue;
     }
 
-    complexity += 1;
+    budget.complexity += 1;
+    if (budget.complexity > maxComplexity) {
+      throw new GraphqlExecutionError(
+        `GraphQL query complexity ${budget.complexity} exceeds max allowed ${maxComplexity}`,
+        'MAX_COMPLEXITY_EXCEEDED'
+      );
+    }
     if (sel.selectionSet && sel.selectionSet.length > 0) {
       const sub = measureSelectionDepthAndComplexity(
         sel.selectionSet,
         fragments,
         depth + 1,
-        visitedFragments
+        visitedFragments,
+        maxComplexity,
+        budget
       );
       maxDepth = Math.max(maxDepth, sub.depth);
-      complexity += sub.complexity;
     }
   }
 
-  return { depth: maxDepth, complexity };
+  return { depth: maxDepth, complexity: budget.complexity };
 }
 
 function buildIntrospectionObject(
@@ -1102,7 +1121,13 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
   const maxComplexity = normalizePositiveLimit(options.maxComplexity, 250);
   let metrics: { depth: number; complexity: number };
   try {
-    metrics = measureSelectionDepthAndComplexity(operation.selectionSet, doc.fragments);
+    metrics = measureSelectionDepthAndComplexity(
+      operation.selectionSet,
+      doc.fragments,
+      1,
+      new Set<string>(),
+      maxComplexity
+    );
   } catch (err) {
     return {
       data: null,
@@ -1677,7 +1702,25 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
       (e) => e.extensions?.code === 'GRAPHQL_SYNTAX_ERROR'
     );
 
-    return new Response(JSON.stringify(result), {
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(result);
+    } catch {
+      return new Response(
+        JSON.stringify({
+          errors: [{ message: 'Failed to serialize GraphQL response' }],
+        }),
+        {
+          status: 500,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          },
+        }
+      );
+    }
+
+    return new Response(serialized, {
       status: isSyntaxError ? 400 : 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
