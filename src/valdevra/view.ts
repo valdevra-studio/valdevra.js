@@ -1372,10 +1372,11 @@ export function createRenderHost(doc: DomDocumentAdapter): RenderHostAdapter {
       }
     },
     removeNode(node, parent) {
-      const p = node.parentNode ?? parent;
-      if (p) {
-        p.removeChild(node);
-      } else if (typeof node.remove === 'function') {
+      if (node.parentNode) {
+        node.parentNode.removeChild(node);
+      } else if (node.parentNode === undefined && parent) {
+        parent.removeChild(node);
+      } else if (node.parentNode === undefined && typeof node.remove === 'function') {
         node.remove();
       }
     },
@@ -1559,7 +1560,7 @@ function createCoreDomEngine(
 
   function removeDomNodes(nodes: Array<DomElementLike | DomTextLike>, parent: DomElementLike | null | undefined) {
     for (const n of nodes) {
-      if (n.parentNode ?? parent ?? (typeof n.remove === 'function')) {
+      if (n.parentNode || (n.parentNode === undefined && (parent || typeof n.remove === 'function'))) {
         host.removeNode(n, parent);
         stats.nodesRemoved += 1;
       }

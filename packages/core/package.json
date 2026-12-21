@@ -100,6 +100,12 @@
       "node": "./dist/view.js",
       "default": "./dist/view.js"
     },
+    "./ui": {
+      "types": "./dist/ui.d.ts",
+      "browser": "./dist/ui.js",
+      "node": "./dist/ui.js",
+      "default": "./dist/ui.js"
+    },
     "./form": {
       "types": "./dist/form.d.ts",
       "browser": "./dist/form.js",

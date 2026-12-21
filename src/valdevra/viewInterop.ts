@@ -893,7 +893,13 @@ export type RenderA11yIssueCode =
   | 'LINK_MISSING_NAME'
   | 'INPUT_MISSING_LABEL'
   | 'DUPLICATE_ID'
-  | 'INVALID_ARIA_HIDDEN_FOCUSABLE';
+  | 'INVALID_ARIA_HIDDEN_FOCUSABLE'
+  | 'DIALOG_MISSING_NAME'
+  | 'TABPANEL_MISSING_NAME'
+  | 'COMBOBOX_MISSING_CONTROLS'
+  | 'PROGRESSBAR_MISSING_LABEL'
+  | 'SWITCH_MISSING_CHECKED'
+  | 'LISTBOX_MISSING_LABEL';
 
 export interface RenderA11yIssue {
   code: RenderA11yIssueCode;
@@ -1272,6 +1278,94 @@ export function auditRenderTreeA11y(
         }
       }
 
+      // 7. Dialog / AlertDialog missing accessible name
+      if (!hiddenHere && (role === 'dialog' || role === 'alertdialog')) {
+        const hasDialogName =
+          hasNonEmptyStringProp(props, 'aria-label') ||
+          hasNonEmptyStringProp(props, 'aria-labelledby');
+        if (!hasDialogName) {
+          issues.push({
+            code: 'DIALOG_MISSING_NAME',
+            path: nodePath,
+            tag,
+            message: `Element with role="${role}" must specify aria-label or aria-labelledby.`,
+          });
+        }
+      }
+
+      // 8. Tabpanel missing accessible name
+      if (!hiddenHere && role === 'tabpanel') {
+        const hasPanelName =
+          hasNonEmptyStringProp(props, 'aria-label') ||
+          hasNonEmptyStringProp(props, 'aria-labelledby');
+        if (!hasPanelName) {
+          issues.push({
+            code: 'TABPANEL_MISSING_NAME',
+            path: nodePath,
+            tag,
+            message: 'Element with role="tabpanel" must specify aria-label or aria-labelledby.',
+          });
+        }
+      }
+
+      // 9. Combobox missing aria-controls
+      if (!hiddenHere && role === 'combobox' && !hasNonEmptyStringProp(props, 'aria-controls')) {
+        issues.push({
+          code: 'COMBOBOX_MISSING_CONTROLS',
+          path: nodePath,
+          tag,
+          message: 'Element with role="combobox" must specify aria-controls referencing its popup.',
+        });
+      }
+
+      // 10. Progressbar missing accessible label
+      if (
+        !hiddenHere &&
+        role === 'progressbar' &&
+        !hasNonEmptyStringProp(props, 'aria-label') &&
+        !hasNonEmptyStringProp(props, 'aria-labelledby')
+      ) {
+        issues.push({
+          code: 'PROGRESSBAR_MISSING_LABEL',
+          path: nodePath,
+          tag,
+          message: 'Element with role="progressbar" must specify aria-label or aria-labelledby.',
+        });
+      }
+
+      // 11. Switch missing aria-checked
+      if (!hiddenHere && role === 'switch') {
+        const checkedVal = readStaticProp(props, 'aria-checked');
+        const hasChecked =
+          checkedVal === true ||
+          checkedVal === false ||
+          checkedVal === 'true' ||
+          checkedVal === 'false';
+        if (!hasChecked) {
+          issues.push({
+            code: 'SWITCH_MISSING_CHECKED',
+            path: nodePath,
+            tag,
+            message: 'Element with role="switch" must specify aria-checked ("true" or "false").',
+          });
+        }
+      }
+
+      // 12. Listbox missing accessible label
+      if (
+        !hiddenHere &&
+        role === 'listbox' &&
+        !hasNonEmptyStringProp(props, 'aria-label') &&
+        !hasNonEmptyStringProp(props, 'aria-labelledby')
+      ) {
+        issues.push({
+          code: 'LISTBOX_MISSING_LABEL',
+          path: nodePath,
+          tag,
+          message: 'Element with role="listbox" must specify aria-label or aria-labelledby.',
+        });
+      }
+
       walk(
         props.children as ViewChild,
         depth + 1,
@@ -1350,17 +1444,28 @@ function escapeHintAttr(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const SRI_TOKEN_RE = /^(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2}(?:\s+(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2})*$/;
+
 function isSafeHintHref(href: string): boolean {
   // eslint-disable-next-line no-control-regex
-  if (!href || /[\u0000-\u001f\u007f]/.test(href)) return false;
-  // eslint-disable-next-line no-control-regex
-  const cleaned = href.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (!href || /[\u0000-\u0020\u007f]/.test(href)) return false;
+  const cleaned = href.toLowerCase();
   if (cleaned.startsWith('//')) return false;
   if (cleaned.startsWith('javascript:') || cleaned.startsWith('vbscript:')) return false;
   if (cleaned.startsWith('data:') && (!cleaned.startsWith('data:image/') || cleaned.startsWith('data:image/svg+xml'))) {
     return false;
   }
   return true;
+}
+
+function isSafeIntegrity(integrity: string): boolean {
+  const trimmed = integrity.trim();
+  return trimmed.length > 0 && trimmed.length <= 512 && SRI_TOKEN_RE.test(trimmed);
+}
+
+function isSafeMediaQuery(media: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return media.length > 0 && media.length <= 256 && !/[\u0000-\u001f\u007f]/.test(media);
 }
 
 /**
@@ -1373,6 +1478,7 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
     if (!res || !ALLOWED_RESOURCE_RELS.has(res.rel)) continue;
     const href = typeof res.href === 'string' ? res.href.trim() : '';
     if (!isSafeHintHref(href)) continue;
+    if (res.rel === 'preload' && (!res.as || !/^[a-z]+$/i.test(res.as))) continue;
     const key = [res.rel, href, res.as ?? '', res.media ?? '', res.crossorigin ?? ''].join('\0');
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1402,14 +1508,14 @@ export function renderResourceHintTags(
     if (res.crossorigin !== undefined && ALLOWED_CROSSORIGIN.has(res.crossorigin)) {
       attrs.push(res.crossorigin === '' ? 'crossorigin' : `crossorigin="${res.crossorigin}"`);
     }
-    if (res.media) {
+    if (res.media && isSafeMediaQuery(res.media)) {
       attrs.push(`media="${escapeHintAttr(res.media)}"`);
     }
     if (res.fetchpriority && ALLOWED_FETCH_PRIORITIES.has(res.fetchpriority)) {
       attrs.push(`fetchpriority="${res.fetchpriority}"`);
     }
-    if (res.integrity) {
-      attrs.push(`integrity="${escapeHintAttr(res.integrity)}"`);
+    if (res.integrity && isSafeIntegrity(res.integrity)) {
+      attrs.push(`integrity="${escapeHintAttr(res.integrity.trim())}"`);
     }
     const nonceVal = res.nonce ?? options.nonce;
     if (nonceVal && (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')) {

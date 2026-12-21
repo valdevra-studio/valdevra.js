@@ -300,11 +300,57 @@ import {
   validateOutboundUrlAsync,
 } from './security.ts';
 import {
+  Accordion,
+  Alert,
+  auditRenderTreeA11y,
+  Breadcrumb,
+  Checkbox,
+  Combobox,
+  computePaginationRange,
   createRenderDiagnosticsSession,
+  createToastStore,
+  DataTable,
+  type DataTableSortState,
+  dedupeRenderResources,
   defineCustomElement,
+  Dialog,
+  Drawer,
+  DropdownMenu,
+  filterComboboxOptions,
   isValidCustomElementTag,
+  LiveRegion,
+  Pagination,
+  ProgressBar,
+  RadioGroup,
+  renderResourceHintTags,
+  resolveNextEnabledIndex,
   runViewTransition,
+  Select,
+  Skeleton,
+  Switch,
+  Tabs,
+  ToastRegion,
+  Tooltip,
+  VirtualList,
+  VisuallyHidden,
 } from './view.ts';
+import {
+  Avatar,
+  Badge,
+  Card,
+  clampNumberInputValue,
+  clampSliderValue,
+  Collapsible,
+  computeAvatarInitials,
+  normalizeTag,
+  NumberInput,
+  Popover,
+  Separator,
+  Slider,
+  Stepper,
+  TagInput,
+  Textarea,
+} from './ui.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
   assert.equal(satisfiesSemver('^1.0.0', VALDEVRA_SDK_VERSION), true);
@@ -9793,3 +9839,904 @@ export const kept = 42;
   assert.ok(!tplRes.code.includes('constructor'));
   assert.ok(tplRes.code.includes('className: "ok"'));
 });
+
+test('Phase 90: native Pro UI components & viewInterop a11y/resource hardening (ADR-092)', async () => {
+  // 1. VisuallyHidden & LiveRegion SSR
+  const vhHtml = renderViewToString(h(VisuallyHidden, { children: 'Screen reader label' })).html;
+  assert.ok(vhHtml.includes('position:absolute'));
+  assert.ok(vhHtml.includes('Screen reader label'));
+
+  const livePolite = renderViewToString(h(LiveRegion, { politeness: 'polite', children: 'Saved' })).html;
+  assert.ok(livePolite.includes('role="status"'));
+  assert.ok(livePolite.includes('aria-live="polite"'));
+  const liveAlert = renderViewToString(h(LiveRegion, { politeness: 'assertive', children: 'Error!' })).html;
+  assert.ok(liveAlert.includes('role="alert"'));
+  assert.ok(liveAlert.includes('aria-live="assertive"'));
+
+  // 2. VirtualList SSR windowing & scroll signal reactivity
+  const items = Array.from({ length: 100 }, (_, i) => `item-${i}`);
+  const scrollSig = signal(0);
+  const vlTree = h(VirtualList<string>, {
+    items,
+    itemHeight: 20,
+    viewportHeight: 60,
+    overscan: 1,
+    scrollTop: scrollSig,
+    ariaLabel: 'Items list',
+    renderItem: (item, idx) => `${idx}:${item}`,
+  });
+  const vlSsr = renderViewToString(vlTree).html;
+  assert.ok(vlSsr.includes('role="region"'));
+  assert.ok(vlSsr.includes('aria-label="Items list"'));
+  assert.ok(vlSsr.includes('height:2000px'));
+  assert.ok(vlSsr.includes('0:item-0'));
+  assert.ok(!vlSsr.includes('50:item-50'));
+
+  const vlDom = createTestDom();
+  const vlHost = vlDom.document.createElement('div');
+  const vlMount = mountView(vlHost as unknown as DomElementLike, vlTree, {
+    document: vlDom.document as unknown as DomDocumentAdapter,
+  });
+  assert.ok(vlHost.textContent?.includes('0:item-0'));
+  scrollSig.set(1000);
+  await nextTick();
+  assert.ok(vlHost.textContent?.includes('50:item-50'));
+  assert.ok(!vlHost.textContent?.includes('0:item-0'));
+  vlMount.unmount();
+
+  // 3. Tabs keyboard navigation helper & WAI-ARIA SSR/mount
+  const tabDefs = [
+    { id: 'one', label: 'One', content: 'Panel One' },
+    { id: 'two', label: 'Two', disabled: true, content: 'Panel Two' },
+    { id: 'three', label: 'Three', content: 'Panel Three' },
+  ];
+  assert.equal(resolveNextEnabledIndex(tabDefs, 0, 'ArrowRight', 'horizontal'), 2);
+  assert.equal(resolveNextEnabledIndex(tabDefs, 2, 'ArrowRight', 'horizontal'), 0);
+  assert.equal(resolveNextEnabledIndex(tabDefs, 0, 'ArrowLeft', 'horizontal'), 2);
+  assert.equal(resolveNextEnabledIndex(tabDefs, 0, 'End', 'horizontal'), 2);
+  assert.equal(resolveNextEnabledIndex(tabDefs, 2, 'Home', 'horizontal'), 0);
+  assert.equal(resolveNextEnabledIndex(tabDefs, 0, 'ArrowDown', 'vertical'), 2);
+
+  const activeTab = signal('one');
+  const tabsTree = h(Tabs, {
+    items: tabDefs,
+    activeId: activeTab,
+    ariaLabel: 'Section tabs',
+    idPrefix: 't90',
+  });
+  const tabsSsr = renderViewToString(tabsTree).html;
+  assert.ok(tabsSsr.includes('role="tablist"'));
+  assert.ok(tabsSsr.includes('role="tab"'));
+  assert.ok(tabsSsr.includes('role="tabpanel"'));
+  assert.ok(tabsSsr.includes('aria-selected="true"'));
+  assert.ok(tabsSsr.includes('Panel One'));
+  assert.ok(!tabsSsr.includes('Panel Three'));
+  assert.equal(auditRenderTreeA11y(tabsTree).passed, true);
+
+  const tabsKeepSsr = renderViewToString(
+    h(Tabs, { items: tabDefs, activeId: 'one', keepMounted: true, idPrefix: 'tk90' })
+  ).html;
+  assert.ok(tabsKeepSsr.includes('Panel One'));
+  assert.ok(tabsKeepSsr.includes('Panel Three'));
+  assert.ok(tabsKeepSsr.includes('hidden'));
+
+  // 4. Accordion single & multi disclosure
+  const accTree = h(Accordion, {
+    defaultExpandedIds: ['a'],
+    idPrefix: 'acc90',
+    items: [
+      { id: 'a', title: 'Alpha', content: 'Alpha body' },
+      { id: 'b', title: 'Beta', content: 'Beta body' },
+    ],
+  });
+  const accSsr = renderViewToString(accTree).html;
+  assert.ok(accSsr.includes('aria-expanded="true"'));
+  assert.ok(accSsr.includes('aria-expanded="false"'));
+  assert.ok(accSsr.includes('Alpha body'));
+  assert.ok(!accSsr.includes('Beta body'));
+  assert.equal(auditRenderTreeA11y(accTree).passed, true);
+
+  // 5. Dialog SSR closed/open (default Portal omits from main stream; ssrInline emits markup) & a11y compliance
+  const dlgClosed = renderViewToString(
+    h(Dialog, { open: false, title: 'Settings', idPrefix: 'd90', children: 'Body' })
+  ).html;
+  assert.equal(dlgClosed, '');
+
+  const dlgPortalDefault = renderViewToString(
+    h(Dialog, { open: true, title: 'Settings', idPrefix: 'd90', children: 'Body' })
+  ).html;
+  assert.equal(dlgPortalDefault, '');
+
+  const dlgOpenTree = h(Dialog, {
+    open: true,
+    ssrInline: true,
+    title: 'Settings',
+    description: 'Configure workspace',
+    idPrefix: 'd90',
+    children: h('button', { type: 'button' }, 'Save'),
+  });
+  const dlgOpenSsr = renderViewToString(dlgOpenTree).html;
+  assert.ok(dlgOpenSsr.includes('role="dialog"'));
+  assert.ok(dlgOpenSsr.includes('aria-modal="true"'));
+  assert.ok(dlgOpenSsr.includes('aria-labelledby="'));
+  assert.ok(dlgOpenSsr.includes('aria-describedby="'));
+  assert.equal(auditRenderTreeA11y(dlgOpenTree).passed, true);
+
+  const dlgDom = createTestDom();
+  const dlgMountRoot = dlgDom.document.createElement('div');
+  const dlgPortalHost = dlgDom.document.createElement('div');
+  const dlgOpenSig = signal(false);
+  const dlgHandle = mountView(
+    dlgMountRoot as unknown as DomElementLike,
+    h(Dialog, {
+      open: dlgOpenSig,
+      title: 'Portal Modal',
+      portalTarget: dlgPortalHost as unknown as HTMLElement,
+      idPrefix: 'dm90',
+      children: 'Mounted in portal host',
+    }),
+    { document: dlgDom.document as unknown as DomDocumentAdapter }
+  );
+  assert.equal(dlgPortalHost.textContent?.includes('Portal Modal'), false);
+  dlgOpenSig.set(true);
+  await nextTick();
+  assert.equal(dlgPortalHost.textContent?.includes('Portal Modal'), true);
+  assert.equal(dlgMountRoot.textContent?.includes('Portal Modal'), false);
+  dlgOpenSig.set(false);
+  await nextTick();
+  assert.equal(dlgPortalHost.textContent?.includes('Portal Modal'), false);
+  dlgHandle.unmount();
+
+  // 6. ToastStore eviction, urgency roles & disposal
+  const toastStore = createToastStore({ maxToasts: 2, defaultDurationMs: 0 });
+  const id1 = toastStore.push({ title: 'First', tone: 'info' });
+  toastStore.push({ title: 'Second', tone: 'warning' });
+  const id3 = toastStore.push({ title: 'Third', tone: 'error' });
+  assert.equal(toastStore.toasts.get().length, 2);
+  assert.equal(toastStore.toasts.get().some((t) => t.id === id1), false);
+  const toastHtml = renderViewToString(h(ToastRegion, { store: toastStore })).html;
+  assert.ok(toastHtml.includes('role="alert"'));
+  assert.ok(toastHtml.includes('aria-live="assertive"'));
+  assert.ok(toastHtml.includes('Dismiss Third'));
+  toastStore.dismiss(id3);
+  assert.equal(toastStore.toasts.get().length, 1);
+  toastStore.dispose();
+  assert.equal(toastStore.toasts.get().length, 0);
+  assert.equal(toastStore.push({ title: 'After dispose' }), '');
+
+  // 7. auditRenderTreeA11y flags unnamed dialogs & tabpanels
+  const badDialog = h('div', { role: 'dialog' }, 'No name');
+  const badPanel = h('div', { role: 'tabpanel' }, 'No label');
+  const badReport = auditRenderTreeA11y(h(Fragment, null, badDialog, badPanel));
+  assert.equal(badReport.passed, false);
+  const badCodes = badReport.issues.map((i) => i.code);
+  assert.ok(badCodes.includes('DIALOG_MISSING_NAME'));
+  assert.ok(badCodes.includes('TABPANEL_MISSING_NAME'));
+
+  // 8. Resource hint hardening: reject preload without `as`, whitespace href, invalid SRI & control-char media
+  const deduped = dedupeRenderResources([
+    { rel: 'preload', href: '/assets/no-as.js' },
+    { rel: 'preload', href: '/assets/with space.js', as: 'script' },
+    { rel: 'preload', href: '/assets/ok.js', as: 'script' },
+  ]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].href, '/assets/ok.js');
+
+  const hintHtml = renderResourceHintTags([
+    {
+      rel: 'stylesheet',
+      href: '/assets/app.css',
+      integrity: 'not-valid-sri',
+      media: 'screen\r\nmalicious',
+    },
+    {
+      rel: 'stylesheet',
+      href: '/assets/safe.css',
+      integrity: 'sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC',
+      media: 'screen and (min-width: 640px)',
+    },
+  ]);
+  assert.ok(!hintHtml.includes('not-valid-sri'));
+  assert.ok(!hintHtml.includes('malicious'));
+  assert.ok(hintHtml.includes('integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC"'));
+  assert.ok(hintHtml.includes('media="screen and (min-width: 640px)"'));
+});
+
+test('Phase 91: native Pro data & control components (ADR-093)', async () => {
+  // 1. Switch controlled signal & disabled guard
+  const swSig = signal(false);
+  const swEvents: boolean[] = [];
+  const swTree = h(Switch, {
+    checked: swSig,
+    label: 'Canary',
+    checkedClassName: 'on',
+    uncheckedClassName: 'off',
+    onChange: (next) => swEvents.push(next),
+  });
+  const swSsr = renderViewToString(swTree).html;
+  assert.ok(swSsr.includes('role="switch"'));
+  assert.ok(swSsr.includes('aria-checked="false"'));
+  assert.ok(swSsr.includes('off'));
+
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (sel: string) => TestDomEl | null;
+    querySelectorAll: (sel: string) => TestDomEl[];
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const swDom = createTestDom();
+  const swHost = swDom.document.createElement('div') as unknown as TestDomEl;
+  const swMount = mountView(swHost, swTree, {
+    document: swDom.document as unknown as DomDocumentAdapter,
+  });
+  const swBtn = swHost.querySelector('button')!;
+  swBtn.dispatch('click');
+  await nextTick();
+  assert.equal(swSig.get(), true);
+  assert.deepEqual(swEvents, [true]);
+  assert.equal(swBtn.getAttribute('aria-checked'), 'true');
+  swMount.unmount();
+
+  const swDisabledSig = signal(false);
+  const swDisabledTree = h(Switch, { checked: swDisabledSig, disabled: true, label: 'Locked' });
+  const swDisHost = swDom.document.createElement('div') as unknown as TestDomEl;
+  const swDisMount = mountView(swDisHost, swDisabledTree, {
+    document: swDom.document as unknown as DomDocumentAdapter,
+  });
+  const swDisBtn = swDisHost.querySelector('button')!;
+  swDisBtn.dispatch('click');
+  await nextTick();
+  assert.equal(swDisabledSig.get(), false);
+  swDisMount.unmount();
+
+  // 2. ProgressBar clamping, indeterminate & valueText
+  const pbSsr = renderViewToString(
+    h(ProgressBar, { value: 150, min: 0, max: 100, ariaLabel: 'Upload', valueText: 'Complete', fillClassName: 'fill' })
+  ).html;
+  assert.ok(pbSsr.includes('role="progressbar"'));
+  assert.ok(pbSsr.includes('aria-valuenow="100"'));
+  assert.ok(pbSsr.includes('aria-valuetext="Complete"'));
+  assert.ok(pbSsr.includes('width:100%'));
+
+  const pbNanSsr = renderViewToString(
+    h(ProgressBar, { value: Number.NaN, min: 10, max: 50, ariaLabel: 'Bad num' })
+  ).html;
+  assert.ok(pbNanSsr.includes('aria-valuenow="10"'));
+
+  const pbIndetSsr = renderViewToString(
+    h(ProgressBar, { indeterminate: true, ariaLabel: 'Loading', fillClassName: 'fill' })
+  ).html;
+  assert.ok(pbIndetSsr.includes('role="progressbar"'));
+  assert.ok(!pbIndetSsr.includes('aria-valuenow'));
+  assert.ok(pbIndetSsr.includes('width:35%'));
+
+  // 3. Breadcrumb semantic landmark, aria-current & URL sanitization
+  const bcTree = h(Breadcrumb, {
+    items: [
+      { label: 'Home', href: '/' },
+      { label: 'Evil', href: 'javascript:alert(1)' },
+      { label: 'Metrics' },
+    ],
+  });
+  const bcSsr = renderViewToString(bcTree).html;
+  assert.ok(bcSsr.includes('aria-label="Breadcrumb"'));
+  assert.ok(bcSsr.includes('<ol'));
+  assert.ok(bcSsr.includes('aria-current="page"'));
+  assert.ok(!bcSsr.includes('javascript:alert'));
+
+  // 4. computePaginationRange() & Pagination component
+  assert.deepEqual(computePaginationRange(1, 5), [1, 2, 3, 4, 5]);
+  assert.deepEqual(computePaginationRange(1, 10, 1), [1, 2, 3, 4, 5, 'ellipsis', 10]);
+  assert.deepEqual(computePaginationRange(5, 10, 1), [1, 'ellipsis', 4, 5, 6, 'ellipsis', 10]);
+  assert.deepEqual(computePaginationRange(10, 10, 1), [1, 'ellipsis', 6, 7, 8, 9, 10]);
+  assert.deepEqual(computePaginationRange(Number.NaN, Number.POSITIVE_INFINITY), [1]);
+
+  const pageSig = signal(1);
+  const pgTree = h(Pagination, { page: pageSig, totalPages: 8 });
+  const pgSsr = renderViewToString(pgTree).html;
+  assert.ok(pgSsr.includes('aria-label="Pagination"'));
+  assert.ok(pgSsr.includes('aria-current="page"'));
+  assert.ok(pgSsr.includes('Previous page'));
+  assert.ok(pgSsr.includes('Next page'));
+
+  // 5. DataTable<T> sorting, own-property safety, empty state & a11y audit
+  interface NodeRow {
+    id: string;
+    region: string;
+    p95: number;
+  }
+  const sortSig = signal<DataTableSortState | null>(null);
+  const rowsSig = signal<NodeRow[]>([
+    { id: 'n1', region: 'eu-west-2', p95: 18 },
+    { id: 'n2', region: 'us-east-1', p95: 9 },
+    { id: 'n3', region: 'ap-south-1', p95: 28 },
+  ]);
+  const dtTree = h(DataTable<NodeRow>, {
+    rows: rowsSig,
+    sortState: sortSig,
+    keyFn: (r) => r.id,
+    caption: 'Cluster latency',
+    ariaLabel: 'Cluster latency table',
+    columns: [
+      { key: 'region', header: 'Region', sortable: true },
+      { key: 'p95', header: 'p95 (ms)', sortable: true },
+      { key: 'toString', header: 'Proto' },
+    ],
+  });
+  const dtSsr = renderViewToString(dtTree).html;
+  assert.ok(dtSsr.includes('<caption'));
+  assert.ok(dtSsr.includes('scope="col"'));
+  assert.ok(dtSsr.includes('aria-sort="none"'));
+  assert.ok(!dtSsr.includes('[object Object]'));
+  assert.equal(auditRenderTreeA11y(dtTree).passed, true);
+
+  const dtDom = createTestDom();
+  const dtHost = dtDom.document.createElement('div') as unknown as TestDomEl;
+  const dtMount = mountView(dtHost, dtTree, {
+    document: dtDom.document as unknown as DomDocumentAdapter,
+  });
+  const p95Btn = dtHost.querySelectorAll('button')[1]!;
+  p95Btn.dispatch('click');
+  await nextTick();
+  assert.deepEqual(sortSig.get(), { key: 'p95', dir: 'asc' });
+  const ascFirstCell = dtHost.querySelectorAll('tr')[1]?.textContent ?? '';
+  assert.ok(ascFirstCell.includes('us-east-1'));
+  p95Btn.dispatch('click');
+  await nextTick();
+  assert.deepEqual(sortSig.get(), { key: 'p95', dir: 'desc' });
+  const descFirstCell = dtHost.querySelectorAll('tr')[1]?.textContent ?? '';
+  assert.ok(descFirstCell.includes('ap-south-1'));
+  rowsSig.set([]);
+  await nextTick();
+  assert.ok(dtHost.textContent?.includes('No records.'));
+  dtMount.unmount();
+
+  // 6. DropdownMenu SSR closed state & ARIA attributes
+  const menuTree = h(DropdownMenu, {
+    label: 'Actions',
+    idPrefix: 'm91',
+    items: [
+      { id: 'boost', label: 'Boost' },
+      { id: 'locked', label: 'Locked', disabled: true },
+    ],
+  });
+  const menuSsr = renderViewToString(menuTree).html;
+  assert.ok(menuSsr.includes('aria-haspopup="menu"'));
+  assert.ok(menuSsr.includes('aria-expanded="false"'));
+  assert.ok(menuSsr.includes('aria-controls=":m91-') && menuSsr.includes('-list"'));
+  assert.ok(!menuSsr.includes('role="menu"'));
+  assert.equal(auditRenderTreeA11y(menuTree).passed, true);
+});
+
+test('Phase 92: native Pro Alert, Skeleton, Tooltip, Drawer & Combobox components (ADR-094)', async () => {
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (sel: string) => TestDomEl | null;
+    querySelectorAll: (sel: string) => TestDomEl[];
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+
+  // 1. Alert tone roles & dismiss
+  const alertInfo = renderViewToString(
+    h(Alert, { tone: 'info', title: 'Heads up', description: 'Ready', dismissible: true })
+  ).html;
+  assert.ok(alertInfo.includes('role="status"'));
+  assert.ok(alertInfo.includes('aria-live="polite"'));
+  assert.ok(alertInfo.includes('Dismiss Heads up'));
+
+  const alertErr = renderViewToString(h(Alert, { tone: 'error', title: 'Boom' })).html;
+  assert.ok(alertErr.includes('role="alert"'));
+  assert.ok(alertErr.includes('aria-live="assertive"'));
+
+  let dismissed = false;
+  const dom = createTestDom();
+  const alertHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const alertMount = mountView(
+    alertHost,
+    h(Alert, { tone: 'success', title: 'Done', dismissible: true, onDismiss: () => { dismissed = true; } }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  alertHost.querySelector('button')!.dispatch('click');
+  await nextTick();
+  assert.equal(dismissed, true);
+  assert.equal(alertHost.textContent?.includes('Done'), false);
+  alertMount.unmount();
+
+  // 2. Skeleton bounded lines & accessible status
+  const skSsr = renderViewToString(h(Skeleton, { lines: 50, label: 'Loading rows' })).html;
+  assert.ok(skSsr.includes('role="status"'));
+  assert.ok(skSsr.includes('aria-busy="true"'));
+  assert.ok(skSsr.includes('Loading rows'));
+  const hiddenLines = (skSsr.match(/aria-hidden="true"/g) ?? []).length;
+  assert.equal(hiddenLines, 20);
+
+  // 3. Tooltip SSR closed & focus show/hide
+  const tipTree = h(
+    Tooltip,
+    { content: 'Copy token', idPrefix: 'tip92' },
+    h('button', { type: 'button' }, 'Copy')
+  );
+  const tipSsr = renderViewToString(tipTree).html;
+  assert.ok(!tipSsr.includes('role="tooltip"'));
+  assert.ok(tipSsr.includes('Copy'));
+
+  const tipHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tipMount = mountView(tipHost, tipTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const tipWrap = tipHost.querySelector('span')!;
+  tipWrap.dispatch('focusin');
+  await nextTick();
+  assert.ok(tipHost.textContent?.includes('Copy token'));
+  assert.ok((tipWrap.getAttribute('aria-describedby') ?? '').startsWith(':tip92-'));
+  tipWrap.dispatch('focusout');
+  await nextTick();
+  assert.equal(tipHost.textContent?.includes('Copy token'), false);
+  tipMount.unmount();
+
+  // 4. Drawer delegates to Dialog with data-side & Portal
+  const drawerTree = h(Drawer, {
+    open: true,
+    side: 'left',
+    ssrInline: true,
+    title: 'Nav Drawer',
+    idPrefix: 'dr92',
+    children: h('button', { type: 'button' }, 'Home'),
+  });
+  const drawerSsr = renderViewToString(drawerTree).html;
+  assert.ok(drawerSsr.includes('role="dialog"'));
+  assert.ok(drawerSsr.includes('data-side="left"'));
+  assert.ok(drawerSsr.includes('Close drawer'));
+  assert.equal(auditRenderTreeA11y(drawerTree).passed, true);
+
+  // 5. filterComboboxOptions & Combobox WAI-ARIA 1.2 contract
+  const opts = [
+    { value: 'eu', label: 'London (eu-west-2)' },
+    { value: 'us', label: 'Virginia (us-east-1)' },
+    { value: 'lk', label: 'Locked (test)', disabled: true },
+  ];
+  assert.deepEqual(filterComboboxOptions(opts, 'london').map((o) => o.value), ['eu']);
+  assert.deepEqual(filterComboboxOptions(opts, '.*').length, 0);
+  assert.deepEqual(filterComboboxOptions(opts, '').length, 3);
+
+  const cbSig = signal('eu');
+  const cbTree = h(Combobox, {
+    options: opts,
+    value: cbSig,
+    ariaLabel: 'Edge region',
+    idPrefix: 'cb92',
+  });
+  const cbSsr = renderViewToString(cbTree).html;
+  assert.ok(cbSsr.includes('role="combobox"'));
+  assert.ok(cbSsr.includes('aria-autocomplete="list"'));
+  assert.ok(cbSsr.includes('aria-expanded="false"'));
+  assert.ok(cbSsr.includes('aria-controls=":cb92-'));
+  assert.ok(!cbSsr.includes('role="listbox"'));
+  assert.equal(auditRenderTreeA11y(cbTree).passed, true);
+
+  const cbHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const cbMount = mountView(cbHost, cbTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const cbInput = cbHost.querySelector('input')!;
+  cbInput.dispatch('focus');
+  await nextTick();
+  assert.equal(cbInput.getAttribute('aria-expanded'), 'true');
+  assert.ok(cbHost.textContent?.includes('Virginia (us-east-1)'));
+  cbInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  cbInput.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+  cbInput.dispatch('keydown', { key: 'Enter', preventDefault: () => {} });
+  await nextTick();
+  assert.equal(cbSig.get(), 'us');
+  assert.equal(cbInput.getAttribute('aria-expanded'), 'false');
+  cbMount.unmount();
+});
+
+test('Phase 93: native Pro Checkbox, RadioGroup, Select & WAI-ARIA 1.2 tree audit rules (ADR-095)', async () => {
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (sel: string) => TestDomEl | null;
+    querySelectorAll: (sel: string) => TestDomEl[];
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+
+  // 1. Checkbox label association, description aria-describedby & reactive toggle
+  const chkSig = signal(false);
+  const chkTree = h(Checkbox, {
+    id: 'chk93',
+    label: 'Enable strict mode',
+    description: 'Blocks unverified deploys',
+    checked: chkSig,
+  });
+  const chkSsr = renderViewToString(chkTree).html;
+  assert.ok(chkSsr.includes('type="checkbox"'));
+  assert.ok(chkSsr.includes('for="chk93"'));
+  assert.ok(chkSsr.includes('aria-describedby="chk93-desc"'));
+  assert.equal(auditRenderTreeA11y(chkTree).passed, true);
+
+  const dom = createTestDom();
+  const chkHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const chkMount = mountView(chkHost, chkTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  chkHost.querySelector('input')!.dispatch('change', { target: { checked: true } });
+  await nextTick();
+  assert.equal(chkSig.get(), true);
+  chkMount.unmount();
+
+  // 2. RadioGroup semantic fieldset/legend & reactive selection
+  const rgSig = signal('free');
+  const rgTree = h(RadioGroup, {
+    legend: 'Plan tier',
+    name: 'plan',
+    value: rgSig,
+    description: 'Choose billing tier',
+    options: [
+      { value: 'free', label: 'Core' },
+      { value: 'pro', label: 'Pro' },
+      { value: 'ent', label: 'Enterprise', disabled: true },
+    ],
+  });
+  const rgSsr = renderViewToString(rgTree).html;
+  assert.ok(rgSsr.includes('<fieldset'));
+  assert.ok(rgSsr.includes('<legend'));
+  assert.ok(rgSsr.includes('type="radio"'));
+  assert.ok(rgSsr.includes('name="plan"'));
+  assert.equal(auditRenderTreeA11y(rgTree).passed, true);
+
+  const rgHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const rgMount = mountView(rgHost, rgTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  rgHost.querySelectorAll('input')[1]!.dispatch('change');
+  await nextTick();
+  assert.equal(rgSig.get(), 'pro');
+  rgHost.querySelectorAll('input')[2]!.dispatch('change');
+  await nextTick();
+  assert.equal(rgSig.get(), 'pro');
+  rgMount.unmount();
+
+  // 3. Select label association, placeholder & error aria-invalid/role=alert
+  const selSig = signal('staging');
+  const errSig = signal('Required region');
+  const selTree = h(Select, {
+    id: 'sel93',
+    label: 'Target env',
+    placeholder: 'Pick env',
+    value: selSig,
+    error: errSig,
+    options: [
+      { value: 'staging', label: 'Staging' },
+      { value: 'prod', label: 'Production' },
+    ],
+  });
+  const selSsr = renderViewToString(selTree).html;
+  assert.ok(selSsr.includes('for="sel93"'));
+  assert.ok(selSsr.includes('aria-invalid="true"'));
+  assert.ok(selSsr.includes('aria-describedby="sel93-err"'));
+  assert.ok(selSsr.includes('role="alert"'));
+  assert.ok(selSsr.includes('Required region'));
+  assert.equal(auditRenderTreeA11y(selTree).passed, true);
+
+  const selHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const selMount = mountView(selHost, selTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  selHost.querySelector('select')!.dispatch('change', { target: { value: 'prod' } });
+  await nextTick();
+  assert.equal(selSig.get(), 'prod');
+  errSig.set('');
+  await nextTick();
+  assert.equal(selHost.textContent?.includes('Required region'), false);
+  selMount.unmount();
+
+  // 4. Expanded auditRenderTreeA11y WAI-ARIA 1.2 checks
+  const badTree = h(
+    Fragment,
+    null,
+    h('input', { type: 'text', role: 'combobox', 'aria-label': 'Broken combobox' }),
+    h('div', { role: 'progressbar' }),
+    h('button', { type: 'button', role: 'switch' }, 'Toggle'),
+    h('div', { role: 'listbox' })
+  );
+  const badReport = auditRenderTreeA11y(badTree);
+  assert.equal(badReport.passed, false);
+  const badCodes = badReport.issues.map((i) => i.code);
+  assert.ok(badCodes.includes('COMBOBOX_MISSING_CONTROLS'));
+  assert.ok(badCodes.includes('PROGRESSBAR_MISSING_LABEL'));
+  assert.ok(badCodes.includes('SWITCH_MISSING_CHECKED'));
+  assert.ok(badCodes.includes('LISTBOX_MISSING_LABEL'));
+});
+
+test('Phase 94: @valdevra/core/ui subpath Badge, Card, Avatar, Textarea, Slider & Popover (ADR-096)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    value?: string;
+    focus?: () => void;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Badge & Card semantic rendering + a11y
+  const badgeCardTree = h(
+    Card,
+    {
+      as: 'article',
+      ariaLabel: 'Deployment status card',
+      header: h(Badge, { tone: 'success', dot: true }, 'Live'),
+      footer: h('span', null, 'v1.1.1'),
+    },
+    h('p', null, 'All edge nodes healthy.')
+  );
+  const bcSsr = renderViewToString(badgeCardTree).html;
+  assert.ok(bcSsr.includes('<article'));
+  assert.ok(bcSsr.includes('data-vwf-badge="success"'));
+  assert.ok(bcSsr.includes('aria-hidden="true"'));
+  assert.ok(bcSsr.includes('All edge nodes healthy.'));
+  assert.equal(auditRenderTreeA11y(badgeCardTree).passed, true);
+
+  // 2. Avatar initials helper + URL sanitization + presence status
+  assert.equal(computeAvatarInitials('Valdevra Core'), 'VC');
+  assert.equal(computeAvatarInitials('ada'), 'AD');
+  assert.equal(computeAvatarInitials('  '), '?');
+  assert.equal(computeAvatarInitials('Alpha Beta Gamma', 3), 'ABG');
+
+  const unsafeAvatar = h(Avatar, {
+    name: 'Ada Lovelace',
+    src: 'javascript:alert(1)',
+    status: 'online',
+  });
+  const unsafeSsr = renderViewToString(unsafeAvatar).html;
+  assert.equal(unsafeSsr.includes('javascript:'), false);
+  assert.equal(unsafeSsr.includes('<img'), false);
+  assert.ok(unsafeSsr.includes('>AL<'));
+  assert.ok(unsafeSsr.includes('data-vwf-avatar-status="online"'));
+
+  const svgDataAvatar = h(Avatar, {
+    name: 'Grace Hopper',
+    src: 'data:image/svg+xml;base64,PHN2Zz4=',
+  });
+  assert.equal(renderViewToString(svgDataAvatar).html.includes('<img'), false);
+
+  const safeAvatar = h(Avatar, {
+    name: 'Grace Hopper',
+    src: 'https://example.com/grace.png',
+    alt: 'Grace Hopper portrait',
+  });
+  const safeSsr = renderViewToString(safeAvatar).html;
+  assert.ok(safeSsr.includes('src="https://example.com/grace.png"'));
+  assert.ok(safeSsr.includes('alt="Grace Hopper portrait"'));
+  assert.equal(auditRenderTreeA11y(safeAvatar).passed, true);
+
+  // 3. Textarea controlled value, maxLength clamp, live count & error alert
+  const noteSig = signal('Init');
+  const noteErr = signal('Too short');
+  const taTree = h(Textarea, {
+    id: 'ta94',
+    label: 'Release notes',
+    value: noteSig,
+    maxLength: 8,
+    showCount: true,
+    description: 'Short summary',
+    error: noteErr,
+  });
+  const taSsr = renderViewToString(taTree).html;
+  assert.ok(taSsr.includes('for="ta94"'));
+  assert.ok(taSsr.includes('4/8'));
+  assert.ok(taSsr.includes('aria-invalid="true"'));
+  assert.ok(taSsr.includes('aria-describedby="ta94-desc ta94-err"'));
+  assert.ok(taSsr.includes('role="alert"'));
+  assert.equal(auditRenderTreeA11y(taTree).passed, true);
+
+  const taHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const taMount = mountView(taHost, taTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  taHost.querySelector('textarea')!.dispatch('input', { target: { value: '1234567890' } });
+  await nextTick();
+  assert.equal(noteSig.get(), '12345678');
+  assert.ok(taHost.textContent?.includes('8/8'));
+  noteErr.set('');
+  await nextTick();
+  assert.equal(taHost.textContent?.includes('Too short'), false);
+  taMount.unmount();
+
+  // 4. Slider clamping helper + reactive <output>
+  assert.equal(clampSliderValue(150, 0, 100, 10), 100);
+  assert.equal(clampSliderValue(-5, 0, 100, 10), 0);
+  assert.equal(clampSliderValue(24, 0, 100, 10), 20);
+  assert.equal(clampSliderValue(Number.NaN, 10, 50, 5), 10);
+  assert.equal(clampSliderValue(0.34, 0, 1, 0.1), 0.3);
+
+  const sliderSig = signal(40);
+  const sliderTree = h(Slider, {
+    id: 'sl94',
+    label: 'Traffic split',
+    value: sliderSig,
+    min: 0,
+    max: 100,
+    step: 10,
+    formatValue: (v) => `${v}%`,
+  });
+  const sliderSsr = renderViewToString(sliderTree).html;
+  assert.ok(sliderSsr.includes('for="sl94"'));
+  assert.ok(sliderSsr.includes('<output'));
+  assert.ok(sliderSsr.includes('40%'));
+  assert.equal(auditRenderTreeA11y(sliderTree).passed, true);
+
+  const slHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const slMount = mountView(slHost, sliderTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  slHost.querySelector('input')!.dispatch('input', { target: { value: '73' } });
+  await nextTick();
+  assert.equal(sliderSig.get(), 70);
+  assert.ok(slHost.textContent?.includes('70%'));
+  slMount.unmount();
+
+  // 5. Popover click toggle + Escape focus restoration + aria wiring
+  const popOpen = signal(false);
+  const popTree = h(
+    Popover,
+    {
+      open: popOpen,
+      triggerLabel: 'More info',
+      placement: 'bottom-end',
+      ariaLabel: 'Info popover',
+    },
+    h('p', null, 'Popover body copy')
+  );
+  const popSsr = renderViewToString(popTree).html;
+  assert.ok(popSsr.includes('aria-expanded="false"'));
+  assert.ok(popSsr.includes('aria-haspopup="dialog"'));
+  assert.ok(popSsr.includes('data-vwf-popover="bottom-end"'));
+  assert.equal(auditRenderTreeA11y(popTree).passed, true);
+
+  const popHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const popMount = mountView(popHost, popTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const popBtn = popHost.querySelector('button')!;
+  popBtn.dispatch('click');
+  await nextTick();
+  assert.equal(popOpen.get(), true);
+  assert.equal(popBtn.getAttribute('aria-expanded'), 'true');
+  assert.ok(popHost.textContent?.includes('Popover body copy'));
+  popBtn.dispatch('click');
+  await nextTick();
+  assert.equal(popOpen.get(), false);
+  assert.equal(popBtn.getAttribute('aria-expanded'), 'false');
+  popMount.unmount();
+});
+
+test('Phase 95: @valdevra/core/ui Separator, Collapsible, NumberInput, TagInput & Stepper (ADR-097)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Separator (semantic vs decorative)
+  const sepSem = renderViewToString(h(Separator, { orientation: 'vertical' })).html;
+  assert.ok(sepSem.includes('role="separator"'));
+  assert.ok(sepSem.includes('aria-orientation="vertical"'));
+  const sepDec = renderViewToString(h(Separator, { decorative: true })).html;
+  assert.ok(sepDec.includes('role="none"'));
+  assert.ok(sepDec.includes('aria-hidden="true"'));
+
+  // 2. Collapsible controlled open/close & aria-controls
+  const colOpen = signal(false);
+  const colTree = h(
+    Collapsible,
+    { id: 'col95', open: colOpen, triggerLabel: 'Details' },
+    h('p', null, 'Expanded content')
+  );
+  const colSsr = renderViewToString(colTree).html;
+  assert.ok(colSsr.includes('aria-expanded="false"'));
+  assert.ok(colSsr.includes('aria-controls="col95-panel"'));
+  assert.equal(colSsr.includes('Expanded content'), false);
+  assert.equal(auditRenderTreeA11y(colTree).passed, true);
+
+  const colHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const colMount = mountView(colHost, colTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  colHost.querySelector('button')!.dispatch('click');
+  await nextTick();
+  assert.equal(colOpen.get(), true);
+  assert.ok(colHost.textContent?.includes('Expanded content'));
+  colMount.unmount();
+
+  // 3. NumberInput clamping + increment/decrement + keyboard ArrowUp/End/Home
+  assert.equal(clampNumberInputValue(15, 1, 10, 1), 10);
+  assert.equal(clampNumberInputValue(-2, 1, 10, 1), 1);
+  assert.equal(clampNumberInputValue(Number.NaN, 5, 10, 1), 5);
+  assert.equal(clampNumberInputValue(1.234, 0, 5, 0.1), 1.2);
+
+  const numSig = signal(2);
+  const numTree = h(NumberInput, { id: 'num95', label: 'Replicas', value: numSig, min: 1, max: 4, step: 1 });
+  assert.equal(auditRenderTreeA11y(numTree).passed, true);
+  const numHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const numMount = mountView(numHost, numTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const numBtns = numHost.querySelectorAll('button');
+  numBtns[1]!.dispatch('click');
+  await nextTick();
+  assert.equal(numSig.get(), 3);
+  const numInput = numHost.querySelector('input')!;
+  numInput.dispatch('keydown', { key: 'End', preventDefault: () => {} });
+  await nextTick();
+  assert.equal(numSig.get(), 4);
+  numInput.dispatch('keydown', { key: 'Home', preventDefault: () => {} });
+  await nextTick();
+  assert.equal(numSig.get(), 1);
+  numBtns[0]!.dispatch('click');
+  await nextTick();
+  assert.equal(numSig.get(), 1);
+  numMount.unmount();
+
+  // 4. TagInput normalize helper, duplicate guard, add/remove & Backspace
+  assert.equal(normalizeTag('  Edge   SSR  '), 'Edge SSR');
+  assert.equal(normalizeTag('abcdef', 3), 'abc');
+  assert.equal(normalizeTag('   '), '');
+
+  const tagsSig = signal(['edge']);
+  const tagTree = h(TagInput, { id: 'tag95', label: 'Labels', tags: tagsSig, maxTags: 3 });
+  assert.equal(auditRenderTreeA11y(tagTree).passed, true);
+  const tagHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tagMount = mountView(tagHost, tagTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const tagInput = tagHost.querySelector('input')!;
+  tagInput.dispatch('input', { target: { value: 'ssr,EDGE,' } });
+  await nextTick();
+  assert.deepEqual(tagsSig.get(), ['edge', 'ssr']);
+  tagInput.dispatch('keydown', { key: 'Backspace' });
+  await nextTick();
+  assert.deepEqual(tagsSig.get(), ['edge']);
+  tagHost.querySelector('button')!.dispatch('click');
+  await nextTick();
+  assert.deepEqual(tagsSig.get(), []);
+  tagMount.unmount();
+
+  // 5. Stepper aria-current="step", states & click navigation
+  const stepSig = signal(1);
+  const stepTree = h(Stepper, {
+    ariaLabel: 'Pipeline steps',
+    activeIndex: stepSig,
+    allowClick: true,
+    steps: [
+      { id: 'build', label: 'Build' },
+      { id: 'verify', label: 'Verify' },
+      { id: 'ship', label: 'Ship', disabled: true },
+    ],
+  });
+  const stepSsr = renderViewToString(stepTree).html;
+  assert.ok(stepSsr.includes('aria-current="step"'));
+  assert.ok(stepSsr.includes('data-state="completed"'));
+  assert.ok(stepSsr.includes('data-state="upcoming"'));
+  assert.equal(auditRenderTreeA11y(stepTree).passed, true);
+
+  const stepHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const stepMount = mountView(stepHost, stepTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const stepBtns = stepHost.querySelectorAll('button');
+  stepBtns[2]!.dispatch('click');
+  await nextTick();
+  assert.equal(stepSig.get(), 1);
+  stepBtns[0]!.dispatch('click');
+  await nextTick();
+  assert.equal(stepSig.get(), 0);
+  stepMount.unmount();
+});
+
+
+

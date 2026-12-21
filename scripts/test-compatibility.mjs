@@ -18,6 +18,7 @@ const coreEntries = [
   'telemetry',
   'governance',
   'view',
+  'ui',
   'form',
   'compiler',
   'styles',

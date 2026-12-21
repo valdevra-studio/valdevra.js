@@ -14,6 +14,7 @@
     --vwf-ink: #0f172a;
     --vwf-ink-muted: #475569;
     --vwf-accent: #1d4ed8;
+    color-scheme: light;
   }
 
   .dark {
@@ -24,6 +25,7 @@
     --vwf-ink: #f8fafc;
     --vwf-ink-muted: #94a3b8;
     --vwf-accent: #3b82f6;
+    color-scheme: dark;
   }
 
   html {

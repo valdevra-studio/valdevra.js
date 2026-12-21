@@ -189,6 +189,7 @@ async function main() {
       'telemetry',
       'governance',
       'view',
+      'ui',
       'form',
       'compiler',
       'styles',

@@ -151,7 +151,47 @@ import {
   type DecodedRscPayload,
 } from '../valdevra/react';
 import { computeVirtualWindow, inspectRenderTree } from '../valdevra/view';
-import { createRenderDiagnosticsSession, runViewTransition } from '../valdevra/viewInterop';
+import {
+  auditRenderTreeA11y,
+  createRenderDiagnosticsSession,
+  renderResourceHintTags,
+  runViewTransition,
+} from '../valdevra/viewInterop';
+import {
+  Accordion,
+  Alert,
+  Breadcrumb,
+  Checkbox,
+  Combobox,
+  createToastStore,
+  DataTable,
+  Dialog,
+  Drawer,
+  DropdownMenu,
+  Pagination,
+  ProgressBar,
+  RadioGroup,
+  Select,
+  Skeleton,
+  Switch,
+  Tabs,
+  ToastRegion,
+  Tooltip,
+  VirtualList,
+} from '../valdevra/viewComponents';
+import {
+  Avatar,
+  Badge,
+  Card,
+  Collapsible,
+  NumberInput,
+  Popover,
+  Separator,
+  Slider,
+  Stepper,
+  TagInput,
+  Textarea,
+} from '../valdevra/viewProComponents';
 
 type ServiceRecord = {
   id: string;
@@ -2033,7 +2073,7 @@ export function GraphqlRscWorkbench() {
   );
 }
 
-type NativePresetId = 'counter' | 'list' | 'boundary' | 'context' | 'svg-virtual' | 'diagnostics';
+type NativePresetId = 'counter' | 'list' | 'boundary' | 'context' | 'svg-virtual' | 'pro-components' | 'diagnostics';
 
 const ThemeCtx = createComponentContext<{ badge: string }>({ badge: 'emerald' }, 'ThemeCtx');
 
@@ -2105,6 +2145,7 @@ export function NativeViewWorkbench() {
     const items = signal<string[]>(['edge-router', 'signal-dom']);
     const shouldFail = signal(false);
     const diagHook: { bump?: () => void } = {};
+    const extraCleanups: Array<() => void> = [];
 
     const buildTree = () => {
       if (preset === 'counter') {
@@ -2343,6 +2384,522 @@ export function NativeViewWorkbench() {
         return h(SvgVirtualDemo, null);
       }
 
+      if (preset === 'pro-components') {
+        const dialogOpen = signal(false);
+        const drawerOpen = signal(false);
+        const toastStore = createToastStore({ maxToasts: 3, defaultDurationMs: 5000 });
+        extraCleanups.push(() => toastStore.dispose());
+        const rows = Array.from({ length: 1000 }, (_, i) => `edge-node-${String(i).padStart(4, '0')}`);
+
+        const ProKitDemo = defineComponent(
+          () =>
+            h(
+              'div',
+              { className: 'space-y-3' },
+              h(Tabs, {
+                ariaLabel: 'Native Pro Component tabs',
+                tabListClassName: 'flex flex-wrap gap-1 border-b border-slate-200 pb-2 dark:border-slate-800',
+                tabClassName: 'whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                activeTabClassName: 'bg-blue-700 text-white dark:bg-blue-600 dark:text-white',
+                inactiveTabClassName: 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
+                panelClassName: 'pt-2',
+                items: [
+                  {
+                    id: 'controls',
+                    label: 'Overlays',
+                    content: () =>
+                      h(
+                        'div',
+                        { className: 'space-y-2' },
+                        h(
+                          'div',
+                          { className: 'flex flex-wrap gap-2' },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'rounded-md bg-blue-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
+                              onClick: () => dialogOpen.set(true),
+                            },
+                            'Open Dialog'
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100',
+                              onClick: () => drawerOpen.set(true),
+                            },
+                            'Open Drawer'
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200',
+                              onClick: () =>
+                                toastStore.push({
+                                  title: 'Edge deploy ready',
+                                  description: 'Native ToastRegion (zero React).',
+                                  tone: 'success',
+                                }),
+                            },
+                            'Push Toast'
+                          )
+                        ),
+                        h(ToastRegion, {
+                          store: toastStore,
+                          className: 'space-y-1.5',
+                          itemClassName: 'flex items-center justify-between gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200',
+                          dismissClassName: 'rounded px-1.5 py-0.5 text-sm font-bold hover:bg-emerald-200/70 dark:hover:bg-emerald-900/70',
+                        })
+                      ),
+                  },
+                  {
+                    id: 'accordion',
+                    label: 'FAQ',
+                    content: () =>
+                      h(Accordion, {
+                        defaultExpandedIds: ['render'],
+                        className: 'space-y-1.5',
+                        itemClassName: 'rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900',
+                        triggerClassName: 'w-full px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:text-slate-100 dark:hover:bg-slate-800/60',
+                        panelClassName: 'border-t border-slate-200 px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-300',
+                        items: [
+                          {
+                            id: 'render',
+                            title: 'Zero-React Direct DOM',
+                            content: 'Updates only bound text nodes and keyed LIS list positions.',
+                          },
+                          {
+                            id: 'a11y',
+                            title: 'WAI-ARIA 1.2 Semantics',
+                            content: 'Roving tabindex, Escape dismissal, focus trapping, and live regions included.',
+                          },
+                        ],
+                      }),
+                  },
+                  {
+                    id: 'virtual',
+                    label: 'List',
+                    content: () =>
+                      h(VirtualList<string>, {
+                        items: rows,
+                        itemHeight: 28,
+                        viewportHeight: 112,
+                        overscan: 2,
+                        ariaLabel: 'Virtualized 1,000 edge nodes',
+                        className: 'rounded-md border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900',
+                        itemClassName: 'flex items-center border-b border-slate-100 px-2.5 font-mono text-xs text-slate-700 dark:border-slate-800/60 dark:text-slate-300',
+                        renderItem: (item, idx) => `#${idx} · ${item}`,
+                      }),
+                  },
+                  {
+                    id: 'data-controls',
+                    label: 'Data',
+                    content: () => {
+                      const canaryEnabled = signal(true);
+                      const pageSig = signal(2);
+                      const progressSig = signal(72);
+                      const tableRows = [
+                        { id: 'n1', region: 'eu-west-2', p95Ms: 14, status: 'Healthy' },
+                        { id: 'n2', region: 'us-east-1', p95Ms: 9, status: 'Healthy' },
+                        { id: 'n3', region: 'ap-south-1', p95Ms: 28, status: 'Warm' },
+                      ];
+                      return h(
+                        'div',
+                        { className: 'space-y-2.5 text-xs' },
+                        h(Breadcrumb, {
+                          ariaLabel: 'Demo breadcrumb',
+                          listClassName: 'flex flex-wrap items-center gap-1.5 text-slate-600 dark:text-slate-400',
+                          itemClassName: 'inline-flex items-center gap-1.5',
+                          linkClassName: 'underline hover:text-slate-900 dark:hover:text-slate-100',
+                          currentClassName: 'font-semibold text-slate-900 dark:text-slate-100',
+                          items: [
+                            { label: 'Valdevra', href: '#overview' },
+                            { label: 'Pro Kit', href: '#pro-kit' },
+                            { label: 'Data & Controls' },
+                          ],
+                        }),
+                        h(
+                          'div',
+                          { className: 'flex flex-wrap items-center justify-between gap-2' },
+                          h(Switch, {
+                            checked: canaryEnabled,
+                            label: 'Canary Traffic',
+                            className: 'inline-flex items-center gap-2 rounded-md border px-2.5 py-1 font-medium transition-colors',
+                            checkedClassName: 'border-emerald-600 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200',
+                            uncheckedClassName: 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300',
+                            thumbClassName: 'inline-block h-2.5 w-2.5 rounded-full transition-colors',
+                            checkedThumbClassName: 'bg-emerald-600 dark:bg-emerald-400',
+                            uncheckedThumbClassName: 'bg-slate-400 dark:bg-slate-500',
+                            onChange: (next) => progressSig.set(next ? 72 : 18),
+                          }),
+                          h(DropdownMenu, {
+                            label: 'Actions',
+                            className: 'relative inline-block',
+                            triggerClassName: 'rounded-md border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200',
+                            menuClassName: 'absolute right-0 z-20 mt-1 min-w-[140px] rounded-md border border-slate-200 bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900',
+                            itemClassName: 'block w-full rounded px-2 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-slate-800',
+                            items: [
+                              { id: 'boost', label: 'Boost to 100%', onSelect: () => progressSig.set(100) },
+                              { id: 'reset', label: 'Reset to 50%', onSelect: () => progressSig.set(50) },
+                              { id: 'locked', label: 'Locked Action', disabled: true },
+                            ],
+                          })
+                        ),
+                        h(ProgressBar, {
+                          value: progressSig,
+                          min: 0,
+                          max: 100,
+                          ariaLabel: 'Rollout progress',
+                          valueText: () => `${progressSig.get()}% complete`,
+                          trackClassName: 'h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800',
+                          fillClassName: 'h-full rounded-full bg-blue-700 transition-all dark:bg-blue-500',
+                        }),
+                        h(DataTable<typeof tableRows[number]>, {
+                          rows: tableRows,
+                          keyFn: (r) => r.id,
+                          ariaLabel: 'Edge cluster latency',
+                          tableClassName: 'w-full border-collapse text-left font-mono text-xs',
+                          headerCellClassName: 'border-b border-slate-200 px-2 py-1.5 font-sans font-semibold text-slate-700 dark:border-slate-800 dark:text-slate-300',
+                          cellClassName: 'border-b border-slate-100 px-2 py-1 text-slate-800 dark:border-slate-800/60 dark:text-slate-200',
+                          columns: [
+                            { key: 'region', header: 'Region', sortable: true },
+                            { key: 'p95Ms', header: 'p95 (ms)', sortable: true, sortValue: (r) => r.p95Ms },
+                            { key: 'status', header: 'Status' },
+                          ],
+                        }),
+                        h(Pagination, {
+                          page: pageSig,
+                          totalPages: 8,
+                          className: 'flex flex-wrap items-center gap-1 pt-1',
+                          buttonClassName: 'rounded border px-2 py-0.5 text-xs font-medium disabled:opacity-40',
+                          inactiveButtonClassName: 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200',
+                          activeButtonClassName: 'border-blue-700 bg-blue-700 text-white hover:bg-blue-800 dark:border-blue-500 dark:bg-blue-600 dark:text-white',
+                        })
+                      );
+                    },
+                  },
+                  {
+                    id: 'inputs',
+                    label: 'Inputs',
+                    content: () => {
+                      const regionSig = signal('eu-west-2');
+                      const showSkeleton = signal(false);
+                      const strictMode = signal(true);
+                      const tierSig = signal('pro');
+                      const envSig = signal('production');
+                      return h(
+                        'div',
+                        { className: 'space-y-2.5 text-xs' },
+                        h(
+                          'div',
+                          { className: 'flex flex-wrap items-center justify-between gap-2' },
+                          h(Combobox, {
+                            value: regionSig,
+                            ariaLabel: 'Select edge region',
+                            placeholder: 'Filter regions...',
+                            className: 'relative w-48',
+                            inputClassName: 'w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100',
+                            listboxClassName: 'absolute left-0 right-0 z-20 mt-1 max-h-36 overflow-auto rounded-md border border-slate-200 bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900',
+                            optionClassName: 'block w-full rounded px-2 py-1 text-left text-xs disabled:opacity-40',
+                            activeOptionClassName: 'bg-blue-700 text-white',
+                            inactiveOptionClassName: 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
+                            options: [
+                              { value: 'eu-west-2', label: 'London (eu-west-2)' },
+                              { value: 'us-east-1', label: 'Virginia (us-east-1)' },
+                              { value: 'ap-south-1', label: 'Mumbai (ap-south-1)' },
+                              { value: 'eu-north-1', label: 'Stockholm (locked)', disabled: true },
+                            ],
+                          }),
+                          h(
+                            Tooltip,
+                            {
+                              content: 'Keyboard-linked via aria-describedby',
+                              className: 'relative inline-block',
+                              tooltipClassName: 'absolute right-0 bottom-full z-30 mb-1.5 w-44 rounded bg-slate-900 px-2 py-1 text-[11px] font-medium text-white shadow-md dark:bg-slate-100 dark:text-slate-900',
+                            },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200',
+                                onClick: () => showSkeleton.set((v) => !v),
+                              },
+                              () => (showSkeleton.get() ? 'Hide Skeleton' : 'Toggle Skeleton')
+                            )
+                          )
+                        ),
+                        h(
+                          'div',
+                          { className: 'grid grid-cols-1 gap-3 rounded-md border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900 sm:grid-cols-2' },
+                          h(Select, {
+                            label: 'Environment',
+                            value: envSig,
+                            labelClassName: 'block font-medium text-slate-700 dark:text-slate-300 mb-1',
+                            selectClassName: 'w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                            options: [
+                              { value: 'production', label: 'Production' },
+                              { value: 'staging', label: 'Staging' },
+                              { value: 'preview', label: 'Preview' },
+                            ],
+                          }),
+                          h(RadioGroup, {
+                            legend: 'Tier',
+                            value: tierSig,
+                            legendClassName: 'font-medium text-slate-700 dark:text-slate-300 mb-1',
+                            listClassName: 'flex flex-wrap items-center gap-3 py-1 text-slate-700 dark:text-slate-300',
+                            optionClassName: 'inline-flex items-center gap-1 cursor-pointer',
+                            options: [
+                              { value: 'free', label: 'Core' },
+                              { value: 'pro', label: 'Pro' },
+                            ],
+                          })
+                        ),
+                        h(Checkbox, {
+                          label: 'Strict audit gating',
+                          checked: strictMode,
+                          labelClassName: 'inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200 cursor-pointer',
+                        }),
+                        h(Alert, {
+                          tone: 'info',
+                          title: 'Selected config',
+                          description: 'Zero-dep Alert with role="status" and dismissal.',
+                          dismissible: true,
+                          className: 'flex items-start justify-between gap-2 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-2 text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200',
+                          dismissClassName: 'rounded px-1.5 text-sm font-bold hover:bg-blue-200/70 dark:hover:bg-blue-900/70',
+                          children: h(
+                            'p',
+                            { className: 'mt-0.5 font-mono text-[11px]' },
+                            () => `region=${regionSig.get()} env=${envSig.get()} tier=${tierSig.get()} strict=${strictMode.get()}`
+                          ),
+                        }),
+                        h(Show, {
+                          when: () => showSkeleton.get(),
+                          children: h(Skeleton, {
+                            lines: 3,
+                            label: 'Loading cluster metrics',
+                            className: 'space-y-1.5 rounded-md border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-900',
+                            lineClassName: 'h-2.5 animate-pulse rounded bg-slate-200 dark:bg-slate-700',
+                          }),
+                        })
+                      );
+                    },
+                  },
+                  {
+                    id: 'uikit',
+                    label: 'UI Kit',
+                    content: () => {
+                      const noteSig = signal('Rollout window cleared for edge clusters.');
+                      const rateSig = signal(40);
+                      const popOpen = signal(false);
+                      const stepSig = signal(1);
+                      const replicasSig = signal(3);
+                      const tagsSig = signal(['edge', 'ssr']);
+                      const advOpen = signal(false);
+                      return h(
+                        'div',
+                        { className: 'space-y-2.5' },
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Pro UI Kit showcase',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            headerClassName: 'mb-2 flex items-center justify-between gap-2 border-b border-slate-200 pb-2 dark:border-slate-800',
+                            bodyClassName: 'space-y-2.5',
+                            footerClassName: 'mt-2 flex items-center justify-between border-t border-slate-200 pt-2 text-[11px] text-slate-600 dark:border-slate-800 dark:text-slate-400',
+                            header: h(
+                              'div',
+                              { className: 'flex w-full items-center justify-between gap-2' },
+                              h(
+                                'div',
+                                { className: 'flex items-center gap-2' },
+                                h(Avatar, {
+                                  name: 'Valdevra Core',
+                                  status: 'online',
+                                  statusLabel: 'Valdevra Core online',
+                                  className: 'relative inline-flex h-7 w-7 items-center justify-center rounded-full bg-blue-700 text-[11px] font-semibold text-white',
+                                  statusClassName: 'absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 dark:border-slate-900',
+                                }),
+                                h(
+                                  'div',
+                                  null,
+                                  h('p', { className: 'font-semibold text-slate-900 dark:text-slate-100' }, 'Release Ops'),
+                                  h(
+                                    Badge,
+                                    {
+                                      tone: 'success',
+                                      dot: true,
+                                      className: 'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                      dotClassName: 'h-1.5 w-1.5 rounded-full bg-emerald-500',
+                                    },
+                                    'Ready'
+                                  )
+                                )
+                              ),
+                              h(Popover, {
+                                open: popOpen,
+                                triggerLabel: 'Details',
+                                placement: 'bottom-end',
+                                ariaLabel: 'Release policy details',
+                                className: 'relative',
+                                triggerClassName: 'rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200',
+                                panelClassName: 'absolute right-0 z-20 mt-1.5 w-48 rounded-md border border-slate-200 bg-white p-2.5 text-[11px] text-slate-700 shadow-lg dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200',
+                                children: h(
+                                  'p',
+                                  null,
+                                  'Loaded from optional @valdevra/core/ui (zero runtime deps). Press Escape to dismiss.'
+                                ),
+                              })
+                            ),
+                            footer: h(
+                              'span',
+                              { className: 'font-mono' },
+                              () => `rollout=${rateSig.get()}% · notes=${noteSig.get().length} chars`
+                            ),
+                            children: [
+                              h(Slider, {
+                                label: 'Canary rollout',
+                                value: rateSig,
+                                min: 0,
+                                max: 100,
+                                step: 10,
+                                formatValue: (v) => `${v}%`,
+                                ariaValueText: (v) => `${v} percent traffic`,
+                                headerClassName: 'mb-1 flex items-center justify-between',
+                                labelClassName: 'font-medium text-slate-700 dark:text-slate-300',
+                                outputClassName: 'font-mono text-[11px] text-blue-700 dark:text-blue-400',
+                                inputClassName: 'w-full accent-blue-700 dark:accent-blue-500',
+                              }),
+                              h(Textarea, {
+                                label: 'Release note',
+                                value: noteSig,
+                                rows: 2,
+                                maxLength: 120,
+                                showCount: true,
+                                metaClassName: 'mb-1 flex items-center justify-between',
+                                labelClassName: 'font-medium text-slate-700 dark:text-slate-300',
+                                countClassName: 'font-mono text-[10px] text-slate-500 dark:text-slate-400',
+                                textareaClassName: 'w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                              }),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Release workflow controls',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(Stepper, {
+                                ariaLabel: 'Deployment pipeline steps',
+                                activeIndex: stepSig,
+                                allowClick: true,
+                                listClassName: 'flex flex-wrap items-center gap-1.5',
+                                stepClassName: 'rounded px-2 py-1 text-[11px] font-medium transition-colors',
+                                activeStepClassName: 'bg-blue-700 text-white dark:bg-blue-600 dark:text-white',
+                                completedStepClassName: 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                upcomingStepClassName: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+                                steps: [
+                                  { id: 'build', label: 'Build' },
+                                  { id: 'verify', label: 'Verify' },
+                                  { id: 'ship', label: 'Ship' },
+                                ],
+                              }),
+                              h(
+                                'div',
+                                { className: 'grid grid-cols-1 gap-2.5 sm:grid-cols-2' },
+                                h(NumberInput, {
+                                  label: 'Replicas',
+                                  value: replicasSig,
+                                  min: 1,
+                                  max: 12,
+                                  step: 1,
+                                  labelClassName: 'mb-1 block font-medium text-slate-700 dark:text-slate-300',
+                                  controlClassName: 'inline-flex items-center rounded border border-slate-300 dark:border-slate-700',
+                                  buttonClassName: 'px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-slate-800',
+                                  inputClassName: 'w-12 border-x border-slate-300 bg-white px-1.5 py-1 text-center text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                                }),
+                                h(TagInput, {
+                                  label: 'Labels',
+                                  tags: tagsSig,
+                                  maxTags: 5,
+                                  placeholder: 'Add tag...',
+                                  labelClassName: 'mb-1 block font-medium text-slate-700 dark:text-slate-300',
+                                  containerClassName: 'flex flex-wrap items-center gap-1 rounded border border-slate-300 bg-white px-1.5 py-1 dark:border-slate-700 dark:bg-slate-950',
+                                  tagClassName: 'inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-800 dark:bg-slate-800 dark:text-slate-100',
+                                  removeButtonClassName: 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white',
+                                  inputClassName: 'min-w-[64px] flex-1 bg-transparent text-xs text-slate-900 outline-none dark:text-slate-100',
+                                })
+                              ),
+                              h(
+                                Collapsible,
+                                {
+                                  open: advOpen,
+                                  triggerLabel: 'Advanced config',
+                                  triggerClassName: 'w-full rounded border border-slate-200 bg-slate-50 px-2 py-1 text-left text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300',
+                                  panelClassName: 'mt-1.5 rounded border border-slate-200 px-2 py-1.5 font-mono text-[11px] text-slate-700 dark:border-slate-800 dark:text-slate-300',
+                                },
+                                () => `step=${stepSig.get()} · replicas=${replicasSig.get()} · tags=${tagsSig.get().join(',') || 'none'}`
+                              ),
+                            ],
+                          }
+                        )
+                      );
+                    },
+                  },
+                ],
+              }),
+              h(Drawer, {
+                open: drawerOpen,
+                side: 'right',
+                title: 'Native Slide-Over Drawer',
+                description: 'Built directly on Dialog + Portal with full focus trap and Escape close.',
+                backdropClassName: 'fixed inset-0 z-[80] flex justify-end bg-slate-950/45',
+                className: 'flex h-full w-full max-w-xs flex-col border-l border-slate-200 bg-white p-5 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100',
+                headerClassName: 'flex items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800',
+                bodyClassName: 'pt-3 text-sm text-slate-600 dark:text-slate-300',
+                closeButtonClassName: 'rounded-md px-2 py-1 text-lg font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                children: h('p', null, 'Press Escape or click outside to close and restore focus to the trigger.'),
+              }),
+              h(Dialog, {
+                open: dialogOpen,
+                title: 'Native Valdevra Portal Dialog',
+                description: 'Rendered directly into document.body with focus wraparound and Escape close.',
+                backdropClassName: 'fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 p-4',
+                className: 'w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100',
+                headerClassName: 'flex items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800',
+                bodyClassName: 'pt-3 text-sm text-slate-600 dark:text-slate-300',
+                closeButtonClassName: 'rounded-md px-2 py-1 text-lg font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                children: h(
+                  'div',
+                  { className: 'space-y-3' },
+                  h('p', null, 'Press Escape or click the close button to dismiss and restore focus to the trigger.'),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'rounded-md bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800',
+                      onClick: () => dialogOpen.set(false),
+                    },
+                    'Done'
+                  )
+                ),
+              })
+            ),
+          { name: 'ProKitDemo', island: true }
+        );
+        return h(ProKitDemo, null);
+      }
+
       if (preset === 'diagnostics') {
         const phase = signal<'idle' | 'active'>('idle');
         const diagRev = signal(0);
@@ -2438,8 +2995,18 @@ export function NativeViewWorkbench() {
     });
     diagHook.bump?.();
     const treeReport = inspectRenderTree(tree);
+    const a11yReport = auditRenderTreeA11y(tree);
+    const headHintSample = renderResourceHintTags(
+      [
+        { rel: 'preload', href: '/assets/app.js', as: 'script' },
+        { rel: 'preload', href: '/assets/app.js', as: 'script' },
+        { rel: 'preload', href: 'javascript:alert(1)', as: 'script' },
+        { rel: 'stylesheet', href: '/assets/app.css', integrity: 'sha384-abc123==' },
+      ],
+      { nonce: 'demo-nonce' }
+    );
     setDiagnosticsSummary(
-      JSON.stringify({ tree: treeReport, session: session.getSummary() }, null, 2)
+      JSON.stringify({ tree: treeReport, a11y: a11yReport, resourceHints: headHintSample, session: session.getSummary() }, null, 2)
     );
 
     let lastKey = '';
@@ -2457,6 +3024,7 @@ export function NativeViewWorkbench() {
 
     return () => {
       window.clearInterval(timer);
+      for (const cleanup of extraCleanups) cleanup();
       handle.unmount();
     };
   }, [preset]);
@@ -2489,12 +3057,14 @@ export function NativeViewWorkbench() {
             ['boundary', 'ErrorBoundary'],
             ['context', 'Context & Show'],
             ['svg-virtual', 'SVG & Virtual'],
+            ['pro-components', 'Pro Components'],
             ['diagnostics', 'Diagnostics'],
           ] as Array<[NativePresetId, string]>
         ).map(([id, label]) => (
           <button
             key={id}
             type="button"
+            aria-pressed={preset === id}
             onClick={() => setPreset(id)}
             className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium ${
               preset === id
