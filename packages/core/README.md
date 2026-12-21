@@ -51,7 +51,7 @@ await app.stop();
 
 ## Modular Subpath Exports (Tree-Shakeable)
 
-Import the root `@valdevra/core` convenience barrel, or choose a focused subpath. The 19 subpaths share one reactive signal graph when bundled together:
+Import the root `@valdevra/core` convenience barrel, or choose a focused subpath. The 20 subpaths share one reactive signal graph when bundled together:
 
 | Subpath | Contents |
 | --- | --- |
@@ -67,6 +67,7 @@ Import the root `@valdevra/core` convenience barrel, or choose a focused subpath
 | `@valdevra/core/seo` | SEO metadata (`extractSeoMetadataFromHtml`, `og:url`/`og:image`/`twitter:image`/JSON-LD audits), sitemap/robots, WCAG HTML audits (`A11Y_*`, landmarks, nested controls & headings) & `createFocusTrap` |
 | `@valdevra/core/security` | CSP, SSRF and path guards, upload validation, HTML sanitization |
 | `@valdevra/core/view` | Component/rendering engine, hydration, islands, streaming SSR |
+| `@valdevra/core/ui` | 62 opt-in, zero-dependency WAI-ARIA 1.2 UI components (`Tabs`, `Dialog`, `DataTable`, `Combobox`, `Sparkline`, `ProgressRing`, `MultiSelect`, `Checklist`, `StatusDot`, `JsonViewer`, and more) |
 | `@valdevra/core/compiler` | `<vwf-template>` transforms, dual-target builds, source maps, DCE, and client action references |
 | `@valdevra/core/config` | Typed config, `.env` parsing, environment hierarchy |
 | `@valdevra/core/form` | Reactive forms, `FormData`, arrays, DOM binding |

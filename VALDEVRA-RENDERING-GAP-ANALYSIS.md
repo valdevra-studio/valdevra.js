@@ -1,8 +1,8 @@
 # Valdevra.js Rendering Engine — Gap Analysis
 
 - **Date**: 2026-12-21
-- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-091`**)
-- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` `VERIFIED`; optional overlay UI and markerless multi-sibling boundary heuristics noted in Section 4)
+- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-105`**)
+- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 60/60 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
 - **Classification Legend**: `VERIFIED` | `PARTIAL` | `EXPERIMENTAL` | `DOCUMENTATION-ONLY` | `PLANNED` | `MISSING` | `UNKNOWN`
 
 > For the authoritative live implementation matrix, see [`docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md`](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md).
@@ -15,7 +15,7 @@
 | Component Definitions & Composition | `src/valdevra/view.ts` | `VERIFIED` | `defineComponent()`, `memoComponent()`, `shallowEqualProps()`, `createComponentContext()`, `provideContext()`, `useComponentContext()`, `useSlots()`, `Slot`, `useId()`, `createRef()`, `propsSchema`, `defaultProps`, `island` |
 | Lifecycle Hooks & Error Capture | `src/valdevra/view.ts` | `VERIFIED` | `onMount()`, `onCleanup()`, `onErrorCaptured()`, reactive `ErrorBoundary` with `reset()` |
 | Control Flow & Portals | `src/valdevra/view.ts` | `VERIFIED` | `Show`, `For` (keyed LIS reconciliation + fallback + duplicate key disambiguation), `Dynamic`, `Portal`, `lazyComponent()`, `Suspense` |
-| Reactive Rendering Integration | `src/valdevra/signals.ts`, `src/valdevra/view.ts` | `VERIFIED` | Push-Pull DAG signals (`STATE_CLEAN`/`CHECK`/`DIRTY`), `effectScope()`, fine-grained text/attribute effects, context scope snapshot restoration (`withRestoredContexts`) |
+| Reactive Rendering Integration | `src/valdevra/signals.ts`, `src/valdevra/view.ts` | `VERIFIED` | Push-Pull DAG signals (`STATE_CLEAN`/`CHECK`/`DIRTY`), `effectScope()`, fine-grained text/attribute effects, context & SVG/MathML namespace restoration across all 5 reactive regions (`withRestoredContexts`, `ADR-103`) |
 | Server-Side Rendering (View + Document) | `src/valdevra/view.ts`, `src/valdevra/ssr.ts` | `VERIFIED` | `renderViewToString()`, `renderValdevraPage()`, `renderSsrDocument({ lang, nonce, headTags })`, `escapeHtml()`, `RenderCache`, `maxDepth` clamp, `\u2028`/`\u2029`/`</style>` hardening, `#hash` stripping |
 | Streaming SSR & SSE | `src/valdevra/view.ts`, `src/valdevra/streaming.ts` | `VERIFIED` | `renderViewToStream()`, `renderStreamingSsr({ lang, nonce, headTags })`, `defineIsland()`, `buildPreloadLinks({ nonce })` (header-delimiter hardened), `formatSseFrame()`, `createSseStream()` |
 | Static Generation & ISR | `src/valdevra/staticRender.ts` | `VERIFIED` | `defineStaticRoute({ lang, nonce, headTags, idPrefix, maxDepth, hydrationMarkers })`, `buildStaticSite()`, `createIsrEngine()` (single-flight + epoch fence + `HEAD` parity + ETag `304`) |
@@ -26,7 +26,8 @@
 | Event Infrastructure | `src/valdevra/view.ts` | `VERIFIED` | Function `on*` listeners, `ViewEventBinding<T>` (`capture`, `once`, `passive`) with option-aware cleanup, blocks inline string `on*` |
 | Update Scheduler | `src/valdevra/view.ts`, `src/valdevra/signals.ts` | `VERIFIED` | `batch()`, `createRenderScheduler()` (`sync | microtask | frame | idle`), deduplication, cancellation, stats |
 | Virtualized Rendering | `src/valdevra/view.ts` | `VERIFIED` | `computeVirtualWindow()` pure visible-range calculator |
-| Rendering Diagnostics / Tree Inspector | `src/valdevra/view.ts`, `src/valdevra/viewInterop.ts` | `VERIFIED` | `MountStats`, `createRenderDiagnosticsSession()`, `inspectRenderTree()` (`Fragment`/`For`/`Portal`/`ErrorBoundary`/`Suspense`), static `auditRenderTreeA11y()` |
+| Rendering Diagnostics / Tree Inspector | `src/valdevra/view.ts`, `src/valdevra/viewInterop.ts` | `VERIFIED` | `MountStats`, `createRenderDiagnosticsSession()`, `inspectRenderTree()` (`Fragment`/`For`/`Portal`/`ErrorBoundary`/`Suspense`), 17-rule static WAI-ARIA 1.2 `auditRenderTreeA11y()` (`ADR-102`) |
+| Opt-In Native UI Component Library (`@valdevra/core/ui`) | `src/valdevra/viewComponents.ts`, `src/valdevra/viewProComponents.ts` | `VERIFIED` | 62 zero-dependency WAI-ARIA 1.2 UI components (`Tabs`, `Dialog`, `Drawer`, `DataTable`, `Combobox`, `Sparkline`, `ProgressRing`, `MultiSelect` w/ Arrow/Home/End/Escape nav, `Checklist`, `StatusDot`, `JsonViewer`, etc.); verified in `pack:check` ESM/browser/CJS (`ADR-092`–`ADR-105`) |
 | Compiler & Template Integration | `src/valdevra/compiler.ts` | `VERIFIED` | `<vwf-template>` lowering, lexical masking, tree-shake internal-ref guard, hardened `createLiveReloadScript({ nonce })` & `$`-safe `injectLiveReloadHtml()` |
 | Router / Data / Styling / Security Integration | `src/valdevra/{router,data,styles,security,seoA11y}.ts` | `VERIFIED` | Typed routing, layouts, SafeWire `$vwf: 1`, scoped CSS/tokens/SRI, CSP/HTML sanitization, resource hint coordination (`dedupeRenderResources`, `renderResourceHintTags`), WCAG/SEO audits |
 | Optional React Adapter | `src/valdevra/react.tsx` (`@valdevra/react`) | `VERIFIED` | Optional React hooks (`useSignal`, `useComputed`, `useForm`, `useDataQuery`, `useServerAction`, `ValdevraIsland`) — zero mandatory dependency in `@valdevra/core` |
@@ -39,15 +40,16 @@
 4. **Non-destructive hydration**: `hydrateView()` adopts existing SSR nodes in-place across clean markerless HTML, explicit comment markers, and streamed `vwf-b-*` Suspense placeholders.
 5. **Defense-in-depth security**: Inline `on*` handlers, unsafe URL schemes (`javascript:`, `vbscript:`, non-image & SVG `data:`), protocol-relative `//` resource hints, HTTP `Link` delimiter injection, `\u2028`/`\u2029`/`</style>`/`</script>` breakouts, and `__proto__`/`constructor`/`prototype` prop keys are blocked consistently.
 
-## 3. Historical Gaps (Closed in `ADR-059`–`ADR-089`)
-1. **SVG & MathML namespace creation** — Closed (`ADR-059`, `createElementNS()` + browser check).
+## 3. Historical Gaps (Closed in `ADR-059`–`ADR-105`)
+1. **SVG & MathML namespace creation & reactive restoration** — Closed (`ADR-059`, `ADR-103` `withRestoredContexts()` preserving `namespaceStack` across all 5 reactive regions).
 2. **Form DOM property sync** — Closed (`ADR-059`, `ADR-060`, `ADR-078` draft exclusion & cleanup).
 3. **Event listener options (`capture`, `once`, `passive`)** — Closed (`ADR-059`, `ADR-060`).
 4. **Progressive/selective island hydration** — Closed (`ADR-059`, `ADR-060`, `ADR-074` safe JSON serialization).
 5. **SSR/streaming/static document, RSC & security parity** — Closed (`ADR-068`–`ADR-075`, `ADR-083` timeout/header/HTML/CSRF hardening).
-6. **Host adapter, scheduler, virtualization, tree inspector & a11y/SEO/style/i18n audits** — Closed (`ADR-059`, `ADR-068`, `ADR-071`, `ADR-074`, `ADR-076`, `ADR-077`).
+6. **Host adapter, scheduler, virtualization, tree inspector & a11y/SEO/style/i18n audits** — Closed (`ADR-059`, `ADR-068`, `ADR-071`, `ADR-074`, `ADR-076`, `ADR-077`, `ADR-102` 17-rule WAI-ARIA 1.2 audit).
 7. **Core runtime, signals, store, DI, validator, middleware, adapters, config, governance, telemetry, env, edge HTTP, auth, storage, repository, router, data, realtime, workflow, jobs, tenancy, artifacts, cloud artifacts, OpenAPI, GraphQL, compiler, deployers, sandbox, CLI preview, RSC, streaming SSE, static/ISR & AI protocol/tool/HITL/OpenAPI/SSE/resilience/RAG/guardrail hardening** — Closed (`ADR-079`–`ADR-091`).
-8. **Dedicated rendering documentation suite** — Closed (`docs/rendering/*.md`, 17/17 guides).
+8. **Opt-in zero-dependency WAI-ARIA 1.2 UI component library & packed subpath parity** — Closed (`ADR-092`–`ADR-105`, 62 native components on `@valdevra/core/ui`, `MultiSelect` listbox keyboard navigation, and 20-subpath ESM/browser/CJS tarball verification).
+9. **Dedicated rendering documentation suite** — Closed (`docs/rendering/*.md`, 17/17 guides).
 
 ## 4. Residual Architectural Notes
 - **Markerless multi-sibling `<For>` / `<ErrorBoundary>` / `<Suspense>` hydration**: Markerless SSR omits comment boundaries, so `hydrateSlice()` falls back to heuristic slicing (1 root node per `<For>` item; remaining sibling slice for markerless `ErrorBoundary`/`Suspense`). Applications mixing sibling elements after boundaries should enable `hydrationMarkers: true` (supported across `renderViewToString`, `renderViewToStream`, `renderValdevraPage`, `createRenderer().renderPage`, and `StaticRouteDefinition` as of `ADR-074`).

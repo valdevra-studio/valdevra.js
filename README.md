@@ -13,7 +13,7 @@ Start with the [Getting Started guide](./docs/GETTING_STARTED.md), or choose a p
 | Package | Purpose | Runtime Deps |
 | --- | --- | --- |
 | [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
-| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), Multi-Layer Caching, Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security, Governance, Signals, Validator, DI, Telemetry, Testing, Config & 19 modular subpath exports | `0` |
+| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), 62 opt-in UI components (`./ui`), Multi-Layer Caching, Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security, Governance, Signals, Validator, DI, Telemetry, Testing, Config & 20 modular subpath exports | `0` |
 | [`@valdevra/ai-core`](./packages/ai-core) | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
 | [`@valdevra/ai-models`](./packages/ai-models) | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
 | [`@valdevra/ai-agents`](./packages/ai-agents) | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
@@ -87,7 +87,7 @@ node scripts/publish-packages.mjs --dry-run
 ## Architecture & Documentation
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
-- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.1 SDK contract specification (`19` modular subpaths)
+- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.1 SDK contract specification (`20` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
 - [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-040)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages

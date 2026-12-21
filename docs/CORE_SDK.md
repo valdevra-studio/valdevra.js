@@ -41,7 +41,7 @@ For an installable first endpoint, start with the [Getting Started guide](./GETT
 - **Validator (`validator.ts`)**: Fluent schemas (`v.string`, `v.number`, `v.boolean`, `v.date`, `v.enum`, `v.array`, `v.object` with `.pick`/`.omit`/`.extend`/`.refine`, and `v.coerce.*`), JSON Schema emission, and native `~standard` v1 compliance.
 - **Telemetry (`telemetry.ts`)**: W3C `traceparent` parser (`createTracer`), bounded latency histograms + Prometheus export (`createMetricsRegistry`), `ValdevraHttpError`, and `errorBoundary`.
 
-## 6. Modular Subpaths (`@valdevra/core/*` — 19 Subpaths)
+## 6. Modular Subpaths (`@valdevra/core/*` — 20 Subpaths)
 
 All subpaths build with shared ESM chunks (`splitting: true`) so multiple subpath imports share one reactive graph and DI runtime without duplication:
-Root entrypoint: `.`. Subpaths: `./adapters`, `./signals`, `./validator`, `./di`, `./runtime`, `./store`, `./telemetry`, `./governance`, `./view`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, `./router`, `./data`.
+Root entrypoint: `.`. Subpaths: `./adapters`, `./signals`, `./validator`, `./di`, `./runtime`, `./store`, `./telemetry`, `./governance`, `./view`, `./ui`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, `./router`, `./data`.

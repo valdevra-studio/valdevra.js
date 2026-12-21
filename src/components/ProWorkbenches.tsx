@@ -181,16 +181,46 @@ import {
 } from '../valdevra/viewComponents';
 import {
   Avatar,
+  AvatarGroup,
   Badge,
+  Banner,
   Card,
+  Checklist,
+  CodeBlock,
   Collapsible,
+  ColorSwatchPicker,
+  CommandList,
+  CopyButton,
+  DescriptionList,
+  EmptyState,
+  FileDropzone,
+  FilterChips,
+  InlineAlert,
+  JsonViewer,
+  Kbd,
+  KeyValueEditor,
+  MeterBar,
+  MultiSelect,
   NumberInput,
+  PasswordInput,
+  PinInput,
   Popover,
+  ProgressRing,
+  Rating,
+  SearchField,
+  SegmentedControl,
   Separator,
   Slider,
+  Sparkline,
+  SplitPane,
+  StatCard,
+  StatusDot,
   Stepper,
   TagInput,
   Textarea,
+  Timeline,
+  ToggleButton,
+  TreeView,
 } from '../valdevra/viewProComponents';
 
 type ServiceRecord = {
@@ -2698,6 +2728,30 @@ export function NativeViewWorkbench() {
                       const replicasSig = signal(3);
                       const tagsSig = signal(['edge', 'ssr']);
                       const advOpen = signal(false);
+                      const ratingSig = signal(4);
+                      const splitSig = signal(45);
+                      const cmdSelected = signal('none');
+                      const rangeSig = signal('7d');
+                      const pwSig = signal('Valdevra99!');
+                      const uploadNote = signal('0 files selected');
+                      const bannerOpen = signal(true);
+                      const treeNodeSig = signal('core/ui.ts');
+                      const chipSig = signal(['ssr', 'edge']);
+                      const swatchSig = signal('#2563eb');
+                      const pinSig = signal('42');
+                      const searchSig = signal('');
+                      const watchSig = signal(true);
+                      const sparkSig = signal<number[]>([22, 28, 25, 34, 31, 42, 39, 48]);
+                      const kvSig = signal([
+                        { id: 'kv-1', key: 'TARGET', value: 'edge' },
+                        { id: 'kv-2', key: 'MODE', value: 'ssr' },
+                      ]);
+                      const multiSig = signal<string[]>(['ssr', 'edge']);
+                      const checkSig = signal([
+                        { id: 'c-1', label: 'Run unit tests', checked: true },
+                        { id: 'c-2', label: 'Verify Chromium UI', checked: true },
+                        { id: 'c-3', label: 'Publish release', checked: false },
+                      ]);
                       return h(
                         'div',
                         { className: 'space-y-2.5' },
@@ -2850,6 +2904,543 @@ export function NativeViewWorkbench() {
                                 },
                                 () => `step=${stepSig.get()} · replicas=${replicasSig.get()} · tags=${tagsSig.get().join(',') || 'none'}`
                               ),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Interactive workspace utilities',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(Rating, {
+                                  label: 'Release confidence rating',
+                                  value: ratingSig,
+                                  max: 5,
+                                  className: 'inline-flex items-center gap-0.5',
+                                  itemClassName: 'rounded px-1 py-0.5 text-sm leading-none transition-colors',
+                                  activeItemClassName: 'text-amber-500 dark:text-amber-400',
+                                  inactiveItemClassName: 'text-slate-300 dark:text-slate-600',
+                                }),
+                                h(CopyButton, {
+                                  value: () => `valdevra deploy --replicas=${replicasSig.get()} --rating=${ratingSig.get()}`,
+                                  label: 'Copy CLI',
+                                  copiedLabel: 'Copied CLI',
+                                  className: 'rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100',
+                                  copiedClassName: 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                })
+                              ),
+                              h(SplitPane, {
+                                orientation: 'horizontal',
+                                ratio: splitSig,
+                                minRatio: 30,
+                                maxRatio: 70,
+                                step: 5,
+                                ariaLabel: 'Resize command and preview panes',
+                                className: 'overflow-hidden rounded border border-slate-200 dark:border-slate-800',
+                                paneClassName: 'p-2',
+                                dividerClassName: 'w-1.5 shrink-0 cursor-col-resize bg-slate-200 hover:bg-blue-500 focus:bg-blue-600 focus:outline-none dark:bg-slate-700',
+                                primary: h(CommandList, {
+                                  label: 'Quick workspace commands',
+                                  placeholder: 'Filter commands...',
+                                  className: 'space-y-1.5',
+                                  inputClassName: 'w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                                  listClassName: 'space-y-0.5',
+                                  optionClassName: 'flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
+                                  activeOptionClassName: 'bg-blue-50 font-medium text-blue-800 dark:bg-blue-950/60 dark:text-blue-200',
+                                  shortcutClassName: 'font-mono text-[10px] text-slate-500 dark:text-slate-400',
+                                  emptyClassName: 'py-1.5 text-[11px] text-slate-500 dark:text-slate-400',
+                                  items: [
+                                    { id: 'build', label: 'Build packages', group: 'CLI', shortcut: '⌘B', keywords: ['compile', 'dist'] },
+                                    { id: 'doctor', label: 'Run doctor', group: 'Audit', shortcut: '⌘D', keywords: ['health', 'check'] },
+                                    { id: 'publish', label: 'Dry-run publish', group: 'Release', keywords: ['npm', 'pack'] },
+                                  ],
+                                  onSelect: (item) => cmdSelected.set(item.id),
+                                }),
+                                secondary: h(EmptyState, {
+                                  live: true,
+                                  headingTag: 'p',
+                                  title: 'Preview Pane',
+                                  description: 'Drag or use Arrow keys on the divider.',
+                                  className: 'flex h-full flex-col items-center justify-center rounded bg-slate-50 p-2 text-center dark:bg-slate-950',
+                                  titleClassName: 'text-[11px] font-semibold text-slate-800 dark:text-slate-200',
+                                  descriptionClassName: 'mt-0.5 text-[10px] text-slate-500 dark:text-slate-400',
+                                  actions: h(
+                                    'span',
+                                    { className: 'mt-1 inline-block font-mono text-[10px] text-blue-700 dark:text-blue-300' },
+                                    () => `split=${Math.round(splitSig.get())}% · cmd=${cmdSelected.get()}`
+                                  ),
+                                }),
+                              }),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Metrics, timeline, upload and password controls',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(SegmentedControl, {
+                                  label: 'Telemetry window',
+                                  value: rangeSig,
+                                  options: [
+                                    { value: '24h', label: '24h' },
+                                    { value: '7d', label: '7d' },
+                                    { value: '30d', label: '30d' },
+                                  ],
+                                  className: 'inline-flex rounded border border-slate-300 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950',
+                                  itemClassName: 'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                                  activeItemClassName: 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100',
+                                  inactiveItemClassName: 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200',
+                                }),
+                                h(StatCard, {
+                                  label: 'Edge cache hit rate',
+                                  value: () => (rangeSig.get() === '24h' ? '99.4%' : rangeSig.get() === '7d' ? '98.7%' : '97.9%'),
+                                  trend: 'up',
+                                  delta: '+0.6%',
+                                  className: 'flex min-w-[160px] flex-1 flex-col gap-0.5 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950',
+                                  labelClassName: 'flex items-center justify-between text-[10px] font-medium text-slate-500 dark:text-slate-400',
+                                  valueClassName: 'font-mono text-sm font-semibold text-slate-900 dark:text-slate-100',
+                                  deltaClassName: 'text-[10px] font-medium text-emerald-700 dark:text-emerald-400',
+                                })
+                              ),
+                              h(
+                                'div',
+                                { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2' },
+                                h(Timeline, {
+                                  ariaLabel: 'Release pipeline activity',
+                                  className: 'space-y-1.5 border-l border-slate-200 pl-3 dark:border-slate-700',
+                                  itemClassName: 'relative text-[11px]',
+                                  markerClassName: 'absolute -left-[15px] top-1 h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400',
+                                  titleClassName: 'font-medium text-slate-800 dark:text-slate-200',
+                                  timeClassName: 'block font-mono text-[10px] text-slate-500 dark:text-slate-400',
+                                  descriptionClassName: 'text-[10px] text-slate-600 dark:text-slate-400',
+                                  items: [
+                                    { id: 't1', title: 'Packages built', timestamp: '09:40 UTC', status: 'complete' },
+                                    { id: 't2', title: 'Chromium check', timestamp: '09:42 UTC', status: 'active', description: 'Desktop & mobile sweeps' },
+                                    { id: 't3', title: 'Publish release', status: 'pending' },
+                                  ],
+                                }),
+                                h(
+                                  'div',
+                                  { className: 'space-y-2' },
+                                  h(PasswordInput, {
+                                    id: 'uikit-token-pw',
+                                    label: 'Deploy token',
+                                    value: pwSig,
+                                    showStrength: true,
+                                    className: 'space-y-1',
+                                    labelClassName: 'block text-[11px] font-medium text-slate-700 dark:text-slate-300',
+                                    inputClassName: 'min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                                    toggleClassName: 'shrink-0 rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200',
+                                    meterClassName: 'flex items-center gap-2 text-[10px] text-slate-600 dark:text-slate-400',
+                                    meterBarClassName: 'h-1.5 flex-1 overflow-hidden rounded bg-slate-200 dark:bg-slate-800 [&_div]:bg-emerald-600 dark:[&_div]:bg-emerald-500',
+                                  }),
+                                  h(FileDropzone, {
+                                    id: 'uikit-bundle-drop',
+                                    label: 'Select config bundle',
+                                    accept: '.json,.toml,application/json',
+                                    maxFiles: 2,
+                                    maxSizeBytes: 512_000,
+                                    hint: 'JSON or TOML up to 500 KB',
+                                    className: 'rounded border border-dashed border-slate-300 bg-slate-50 p-2 text-center dark:border-slate-700 dark:bg-slate-950',
+                                    activeClassName: 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/30',
+                                    buttonClassName: 'rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100',
+                                    hintClassName: 'mt-1 text-[10px] text-slate-500 dark:text-slate-400',
+                                    statusClassName: 'mt-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-300',
+                                    onFilesAccepted: (files) => uploadNote.set(`${files.length} accepted`),
+                                    onFilesRejected: (rej) => uploadNote.set(`${rej.length} rejected`),
+                                  })
+                                )
+                              ),
+                              h(
+                                'p',
+                                { className: 'font-mono text-[10px] text-slate-500 dark:text-slate-400' },
+                                () => `window=${rangeSig.get()} · upload=${uploadNote.get()}`
+                              ),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Code, banner, avatars, shortcuts and tree view',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(Banner, {
+                                tone: 'info',
+                                title: 'ADR-104 ready:',
+                                message: '62 native zero-dependency UI components available.',
+                                open: bannerOpen,
+                                dismissible: true,
+                                className: 'flex items-center justify-between gap-2 rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-900 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200',
+                                dismissClassName: 'rounded px-1.5 py-0.5 text-xs font-semibold hover:bg-blue-100 dark:hover:bg-blue-900',
+                              }),
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(AvatarGroup, {
+                                  label: 'Release maintainers',
+                                  max: 3,
+                                  className: 'gap-1',
+                                  avatarClassName: 'inline-flex h-6 w-6 items-center justify-center rounded-full border border-white bg-slate-800 text-[10px] font-semibold text-white dark:border-slate-900 dark:bg-slate-200 dark:text-slate-900',
+                                  overflowClassName: 'inline-flex h-6 items-center justify-center rounded-full bg-slate-200 px-1.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+                                  items: [
+                                    { name: 'Ada Lovelace', status: 'online' },
+                                    { name: 'Grace Hopper', status: 'online' },
+                                    { name: 'Alan Turing', status: 'away' },
+                                    { name: 'Linus Torvalds' },
+                                    { name: 'Margaret Hamilton' },
+                                  ],
+                                }),
+                                h(
+                                  'div',
+                                  { className: 'flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400' },
+                                  'Quick jump:',
+                                  h(Kbd, {
+                                    keys: ['⌘', 'K'],
+                                    className: 'inline-flex items-center gap-0.5',
+                                    keyClassName: 'rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200',
+                                  })
+                                )
+                              ),
+                              h(
+                                'div',
+                                { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2' },
+                                h(TreeView, {
+                                  ariaLabel: 'Package file tree',
+                                  selectedId: treeNodeSig,
+                                  defaultExpandedIds: ['core'],
+                                  className: 'rounded border border-slate-200 bg-slate-50 p-1.5 dark:border-slate-800 dark:bg-slate-950',
+                                  itemClassName: 'rounded px-1.5 py-1 text-[11px] text-slate-700 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800',
+                                  selectedItemClassName: 'bg-blue-100 font-medium text-blue-900 dark:bg-blue-950 dark:text-blue-200',
+                                  items: [
+                                    {
+                                      id: 'core',
+                                      label: '@valdevra/core',
+                                      children: [
+                                        { id: 'core/ui.ts', label: 'ui.ts' },
+                                        { id: 'core/view.ts', label: 'view.ts' },
+                                      ],
+                                    },
+                                    {
+                                      id: 'server',
+                                      label: '@valdevra/server',
+                                      children: [{ id: 'server/ssr.ts', label: 'ssr.ts' }],
+                                    },
+                                  ],
+                                }),
+                                h(CodeBlock, {
+                                  filename: 'app.ts',
+                                  language: 'ts',
+                                  showLineNumbers: true,
+                                  code: `import { TreeView, Kbd } from '@valdevra/core/ui';\nexport const ok = true;`,
+                                  className: 'overflow-hidden rounded border border-slate-200 bg-slate-950 text-[10px] text-slate-100 dark:border-slate-700',
+                                  headerClassName: 'border-b border-slate-800 px-2 py-1 text-slate-300',
+                                  metaClassName: 'font-mono text-[10px]',
+                                  copyButtonClassName: 'rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800',
+                                  preClassName: 'p-2 font-mono leading-relaxed',
+                                  lineNumberClassName: 'text-slate-500',
+                                })
+                              ),
+                              h(
+                                'p',
+                                { className: 'font-mono text-[10px] text-slate-500 dark:text-slate-400' },
+                                () => `tree=${treeNodeSig.get()} · banner=${bannerOpen.get() ? 'open' : 'dismissed'}`
+                              ),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Filters, swatches, metadata, meter and OTP input',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(FilterChips, {
+                                  label: 'Runtime targets',
+                                  selected: chipSig,
+                                  options: [
+                                    { value: 'ssr', label: 'SSR' },
+                                    { value: 'edge', label: 'Edge' },
+                                    { value: 'isr', label: 'ISR' },
+                                    { value: 'rsc', label: 'RSC' },
+                                  ],
+                                  chipClassName: 'rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                                  activeChipClassName: 'border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500',
+                                  inactiveChipClassName: 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300',
+                                }),
+                                h(ColorSwatchPicker, {
+                                  label: 'Accent color',
+                                  value: swatchSig,
+                                  swatchClassName: 'h-5 w-5 rounded-full border border-slate-300 transition-transform dark:border-slate-600',
+                                  activeSwatchClassName: 'ring-2 ring-slate-900 ring-offset-1 dark:ring-white dark:ring-offset-slate-900',
+                                  options: [
+                                    { value: '#2563eb', label: 'Blue' },
+                                    { value: '#059669', label: 'Emerald' },
+                                    { value: '#d97706', label: 'Amber' },
+                                    { value: '#e11d48', label: 'Rose' },
+                                  ],
+                                })
+                              ),
+                              h(MeterBar, {
+                                label: 'Browser ESM budget (@valdevra/core/ui)',
+                                value: 82.2,
+                                max: 90,
+                                unit: ' KB',
+                                className: 'space-y-1',
+                                labelClassName: 'text-[10px] font-medium text-slate-600 dark:text-slate-400',
+                                trackClassName: 'h-1.5 w-full overflow-hidden rounded bg-slate-200 dark:bg-slate-800',
+                                fillClassName: 'bg-blue-600 dark:bg-blue-400',
+                              }),
+                              h(
+                                'div',
+                                { className: 'grid grid-cols-1 gap-2 sm:grid-cols-2 sm:items-center' },
+                                h(DescriptionList, {
+                                  ariaLabel: 'Release summary',
+                                  columns: 2,
+                                  className: 'rounded border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950',
+                                  termClassName: 'text-[10px] font-medium text-slate-500 dark:text-slate-400',
+                                  descriptionClassName: 'font-mono text-[11px] text-slate-900 dark:text-slate-100',
+                                  items: [
+                                    { term: 'Components', description: '62' },
+                                    { term: 'Accent', description: () => swatchSig.get() },
+                                  ],
+                                }),
+                                h(
+                                  'div',
+                                  { className: 'space-y-1' },
+                                  h(
+                                    'span',
+                                    { className: 'block text-[10px] font-medium text-slate-600 dark:text-slate-400' },
+                                    'MFA Verification Code'
+                                  ),
+                                  h(PinInput, {
+                                    label: 'Verification code',
+                                    length: 4,
+                                    value: pinSig,
+                                    slotClassName: 'h-8 w-8 rounded border border-slate-300 bg-white text-center font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                                  })
+                                )
+                              ),
+                              h(
+                                'p',
+                                { className: 'font-mono text-[10px] text-slate-500 dark:text-slate-400' },
+                                () => `chips=${chipSig.get().join(',') || 'none'} · pin=${pinSig.get() || 'empty'}`
+                              ),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Sparkline, inline alert, toggle, search and key-value editor',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(Sparkline, {
+                                  label: 'Edge throughput trend',
+                                  values: sparkSig,
+                                  width: 168,
+                                  height: 36,
+                                  stroke: '#059669',
+                                  showArea: true,
+                                  className: 'rounded border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950',
+                                }),
+                                h(
+                                  'div',
+                                  { className: 'flex items-center gap-1.5' },
+                                  h(ToggleButton, {
+                                    label: 'Watch mode',
+                                    pressedLabel: 'Watching',
+                                    unpressedLabel: 'Watch off',
+                                    pressed: watchSig,
+                                    className: 'rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                                    pressedClassName: 'border-emerald-600 bg-emerald-600 text-white dark:border-emerald-500 dark:bg-emerald-500',
+                                    unpressedClassName: 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300',
+                                  }),
+                                  h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800',
+                                      onClick: () => {
+                                        const curr = sparkSig.get();
+                                        const last = curr[curr.length - 1] ?? 30;
+                                        sparkSig.set([...curr.slice(-7), last >= 55 ? 24 : last + 7]);
+                                      },
+                                    },
+                                    'Sample +1'
+                                  )
+                                )
+                              ),
+                              h(InlineAlert, {
+                                tone: 'success',
+                                title: 'Healthy:',
+                                message: () =>
+                                  `62 native components ready · watch=${watchSig.get() ? 'on' : 'off'}`,
+                                className: 'rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200',
+                              }),
+                              h(SearchField, {
+                                label: 'Filter environment variables',
+                                placeholder: 'Search keys (Esc clears)...',
+                                value: searchSig,
+                                resultCount: () => {
+                                  const q = searchSig.get().trim().toLowerCase();
+                                  const rows = kvSig.get();
+                                  if (!q) return rows.length;
+                                  return rows.filter(
+                                    (r) =>
+                                      r.key.toLowerCase().includes(q) ||
+                                      r.value.toLowerCase().includes(q)
+                                  ).length;
+                                },
+                                inputClassName: 'rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                                clearButtonClassName: 'rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800',
+                                countClassName: 'font-mono text-[10px] text-slate-500 dark:text-slate-400',
+                              }),
+                              h(KeyValueEditor, {
+                                label: 'Runtime env',
+                                rows: kvSig,
+                                keyPlaceholder: 'ENV_KEY',
+                                valuePlaceholder: 'value',
+                                maxRows: 6,
+                                inputClassName: 'rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100',
+                                addButtonClassName: 'rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800',
+                                removeButtonClassName: 'rounded border border-slate-300 px-1.5 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800',
+                                warningClassName: 'text-[10px] font-medium text-amber-700 dark:text-amber-400',
+                              }),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Progress ring, multi-select, checklist, status dot and JSON viewer',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(
+                                  'div',
+                                  { className: 'flex items-center gap-2.5' },
+                                  h(ProgressRing, {
+                                    label: 'Release checklist completion',
+                                    size: 44,
+                                    strokeWidth: 4,
+                                    color: '#10b981',
+                                    trackColor: '#64748b',
+                                    value: () => {
+                                      const list = checkSig.get();
+                                      if (list.length === 0) return 0;
+                                      return Math.round(
+                                        (list.filter((i) => i.checked).length / list.length) * 100
+                                      );
+                                    },
+                                    textClassName: 'text-slate-900 dark:text-slate-100',
+                                  }),
+                                  h(
+                                    'div',
+                                    { className: 'space-y-0.5' },
+                                    h(StatusDot, {
+                                      tone: 'online',
+                                      label: 'Edge runtime healthy',
+                                      labelClassName: 'text-[11px] font-medium text-slate-700 dark:text-slate-200',
+                                    }),
+                                    h(
+                                      'p',
+                                      { className: 'font-mono text-[10px] text-slate-500 dark:text-slate-400' },
+                                      () => `targets=${multiSig.get().join(',') || 'none'}`
+                                    )
+                                  )
+                                ),
+                                h(MultiSelect, {
+                                  label: 'Deploy regions',
+                                  selected: multiSig,
+                                  placeholder: 'Pick targets...',
+                                  options: [
+                                    { value: 'ssr', label: 'Node SSR' },
+                                    { value: 'edge', label: 'Edge Worker' },
+                                    { value: 'static', label: 'Static SSG' },
+                                    { value: 'isr', label: 'ISR Cache' },
+                                  ],
+                                  triggerClassName: 'rounded-md border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800',
+                                  listboxClassName: 'w-40 rounded-md border border-slate-200 bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900',
+                                  optionClassName: 'rounded px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800',
+                                  selectedOptionClassName: 'bg-blue-50 font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-200',
+                                })
+                              ),
+                              h(Checklist, {
+                                label: 'Release gates',
+                                items: checkSig,
+                                className: 'rounded border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950',
+                                headerClassName: 'text-[10px] font-medium text-slate-600 dark:text-slate-400',
+                                itemClassName: 'text-[11px] text-slate-800 dark:text-slate-200',
+                                checkedLabelClassName: 'text-slate-400 dark:text-slate-500',
+                              }),
+                              h(JsonViewer, {
+                                label: 'Release manifest',
+                                defaultOpen: false,
+                                data: () => ({
+                                  release: '1.1.1',
+                                  components: 62,
+                                  targets: multiSig.get(),
+                                  done: checkSig.get().filter((i) => i.checked).length,
+                                }),
+                                className: 'overflow-hidden rounded border border-slate-200 bg-slate-950 text-[10px] text-slate-100 dark:border-slate-700',
+                                headerClassName: 'border-b border-slate-800 px-2 py-1 text-slate-200',
+                                buttonClassName: 'rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800',
+                                preClassName: 'p-2 font-mono leading-relaxed text-emerald-300',
+                              }),
                             ],
                           }
                         )

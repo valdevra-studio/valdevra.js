@@ -336,20 +336,64 @@ import {
 } from './view.ts';
 import {
   Avatar,
+  AvatarGroup,
   Badge,
+  Banner,
   Card,
+  Checklist,
+  clampBarPercent,
   clampNumberInputValue,
+  clampRatingValue,
   clampSliderValue,
+  clampSplitRatio,
+  CodeBlock,
   Collapsible,
+  ColorSwatchPicker,
+  CommandList,
   computeAvatarInitials,
+  computeChecklistProgress,
+  computeProgressRingMetrics,
+  computeSparklineGeometry,
+  CopyButton,
+  DescriptionList,
+  EmptyState,
+  FileDropzone,
+  FilterChips,
+  filterCommandItems,
+  findDuplicateKeys,
+  flattenVisibleTreeNodes,
+  InlineAlert,
+  JsonViewer,
+  Kbd,
+  KeyValueEditor,
+  MeterBar,
+  MultiSelect,
+  normalizePinCode,
   normalizeTag,
   NumberInput,
+  PasswordInput,
+  PinInput,
   Popover,
+  ProgressRing,
+  Rating,
+  safeFormatJson,
+  scorePasswordStrength,
+  SearchField,
+  SegmentedControl,
   Separator,
   Slider,
+  Sparkline,
+  SplitPane,
+  StatCard,
+  StatusDot,
   Stepper,
   TagInput,
   Textarea,
+  Timeline,
+  toggleMultiSelectValue,
+  ToggleButton,
+  TreeView,
+  validateDroppedFiles,
 } from './ui.ts';
 
 test('@valdevra/core workspace package: Pro SDK, signals, validator, DI, telemetry & adapters', async () => {
@@ -10737,6 +10781,1090 @@ test('Phase 95: @valdevra/core/ui Separator, Collapsible, NumberInput, TagInput 
   assert.equal(stepSig.get(), 0);
   stepMount.unmount();
 });
+
+test('Phase 96: @valdevra/core/ui EmptyState, CopyButton, Rating, CommandList & SplitPane (ADR-098)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Pure helpers
+  assert.equal(clampRatingValue(Number.NaN, 5), 0);
+  assert.equal(clampRatingValue(7.2, 5), 5);
+  assert.equal(clampRatingValue(-3, 5), 0);
+  assert.equal(clampRatingValue(3.6, 5), 4);
+  assert.equal(clampRatingValue(9, 20), 9);
+
+  assert.equal(clampSplitRatio(Number.NaN, 20, 80), 50);
+  assert.equal(clampSplitRatio(10, 30, 70), 30);
+  assert.equal(clampSplitRatio(99, 30, 70), 70);
+  assert.equal(clampSplitRatio(42.36, 20, 80), 42.4);
+
+  const cmdItems = [
+    { id: 'build', label: 'Build packages', group: 'CLI', keywords: ['compile', 'dist'] },
+    { id: 'doctor', label: 'Run doctor', group: 'Audit', disabled: true },
+    { id: 'deploy', label: 'Deploy edge', group: 'Release', keywords: ['ship'] },
+  ];
+  assert.equal(filterCommandItems(cmdItems, '').length, 3);
+  assert.deepEqual(filterCommandItems(cmdItems, 'COMP').map((i) => i.id), ['build']);
+  assert.deepEqual(filterCommandItems(cmdItems, 'audit').map((i) => i.id), ['doctor']);
+  assert.equal(filterCommandItems(cmdItems, 'nomatch').length, 0);
+
+  // 2. EmptyState SSR & live region
+  const emptyTree = h(EmptyState, {
+    live: true,
+    headingTag: 'h2',
+    title: 'No results',
+    description: 'Try a broader search term.',
+    icon: '[]',
+    actions: h('button', { type: 'button' }, 'Reset'),
+  });
+  const emptySsr = renderViewToString(emptyTree).html;
+  assert.ok(emptySsr.includes('role="status"'));
+  assert.ok(emptySsr.includes('aria-live="polite"'));
+  assert.ok(emptySsr.includes('<h2>No results</h2>'));
+  assert.equal(auditRenderTreeA11y(emptyTree).passed, true);
+
+  // 3. CopyButton copies text via clipboard API, reports copied/error, and cleans up timer
+  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let copiedText = '';
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async (text: string) => {
+          copiedText = text;
+        },
+      },
+    },
+  });
+  try {
+    const copyTree = h(CopyButton, {
+      value: 'npm run doctor',
+      label: 'Copy cmd',
+      copiedLabel: 'Copied cmd',
+      resetMs: 5000,
+    });
+    const copyHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const copyMount = mountView(copyHost, copyTree, {
+      document: dom.document as unknown as DomDocumentAdapter,
+    });
+    const copyBtn = copyHost.querySelector('button')!;
+    assert.equal(copyBtn.getAttribute('aria-live'), 'polite');
+    copyBtn.dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copiedText, 'npm run doctor');
+    assert.equal(copyBtn.getAttribute('data-vwf-copy-button'), 'copied');
+    assert.equal(copyBtn.getAttribute('aria-label'), 'Copied cmd');
+    copyMount.unmount();
+
+    // Unavailable clipboard triggers failed state without throwing
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    let copyErrSeen = false;
+    const failHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const failMount = mountView(
+      failHost,
+      h(CopyButton, {
+        value: 'x',
+        resetMs: 0,
+        onCopyError: () => {
+          copyErrSeen = true;
+        },
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    failHost.querySelector('button')!.dispatch('click');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(copyErrSeen, true);
+    assert.equal(failHost.querySelector('button')!.getAttribute('data-vwf-copy-button'), 'failed');
+    failMount.unmount();
+  } finally {
+    if (prevDescriptor) Object.defineProperty(globalThis, 'navigator', prevDescriptor);
+    else delete (globalThis as Record<string, unknown>).navigator;
+  }
+
+  // 4. Rating radiogroup keyboard & readOnly guards
+  const ratingSig = signal(2);
+  const ratingTree = h(Rating, { label: 'Confidence', value: ratingSig, max: 5 });
+  const ratingSsr = renderViewToString(ratingTree).html;
+  assert.ok(ratingSsr.includes('role="radiogroup"'));
+  assert.ok(ratingSsr.includes('aria-checked="true"'));
+  assert.equal(auditRenderTreeA11y(ratingTree).passed, true);
+
+  const ratingHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const ratingMount = mountView(ratingHost, ratingTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const stars = ratingHost.querySelectorAll('button');
+  assert.equal(stars.length, 5);
+  stars[1]!.dispatch('keydown', { key: 'ArrowRight' });
+  await nextTick();
+  assert.equal(ratingSig.get(), 3);
+  stars[2]!.dispatch('keydown', { key: 'End' });
+  await nextTick();
+  assert.equal(ratingSig.get(), 5);
+  stars[4]!.dispatch('keydown', { key: 'Home' });
+  await nextTick();
+  assert.equal(ratingSig.get(), 1);
+  ratingMount.unmount();
+
+  // Read-only rating ignores clicks
+  const roSig = signal(4);
+  const roHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const roMount = mountView(
+    roHost,
+    h(Rating, { label: 'Frozen rating', value: roSig, readOnly: true }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  roHost.querySelectorAll('button')[0]!.dispatch('click');
+  await nextTick();
+  assert.equal(roSig.get(), 4);
+  roMount.unmount();
+
+  // 5. CommandList filtering, disabled-skipping & Enter selection
+  let selectedId = '';
+  const cmdTree = h(CommandList, {
+    label: 'Commands',
+    items: cmdItems,
+    onSelect: (item) => {
+      selectedId = item.id;
+    },
+  });
+  assert.equal(auditRenderTreeA11y(cmdTree).passed, true);
+  const cmdHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const cmdMount = mountView(cmdHost, cmdTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const cmdInput = cmdHost.querySelector('input')!;
+  assert.equal(cmdInput.getAttribute('role'), 'combobox');
+  cmdInput.dispatch('keydown', { key: 'ArrowDown' });
+  await nextTick();
+  // Should skip disabled index 1 ('doctor') and land on index 2 ('deploy')
+  cmdInput.dispatch('keydown', { key: 'Enter' });
+  await nextTick();
+  assert.equal(selectedId, 'deploy');
+
+  cmdInput.dispatch('input', { target: { value: 'zzzz' } });
+  await nextTick();
+  assert.ok(cmdHost.textContent?.includes('No matching commands.'));
+  cmdMount.unmount();
+
+  // 6. SplitPane separator ARIA & keyboard resizing
+  const splitSig = signal(50);
+  const splitTree = h(SplitPane, {
+    orientation: 'horizontal',
+    ratio: splitSig,
+    minRatio: 30,
+    maxRatio: 70,
+    step: 5,
+    ariaLabel: 'Resize panes',
+    primary: h('div', null, 'Left'),
+    secondary: h('div', null, 'Right'),
+  });
+  const splitSsr = renderViewToString(splitTree).html;
+  assert.ok(splitSsr.includes('role="separator"'));
+  assert.ok(splitSsr.includes('aria-valuenow="50"'));
+  assert.equal(auditRenderTreeA11y(splitTree).passed, true);
+
+  const splitHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const splitMount = mountView(splitHost, splitTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const sep = splitHost.querySelector('[role="separator"]')!;
+  sep.dispatch('keydown', { key: 'ArrowRight' });
+  await nextTick();
+  assert.equal(splitSig.get(), 55);
+  assert.equal(sep.getAttribute('aria-valuenow'), '55');
+  sep.dispatch('keydown', { key: 'End' });
+  await nextTick();
+  assert.equal(splitSig.get(), 70);
+  sep.dispatch('keydown', { key: 'Home' });
+  await nextTick();
+  assert.equal(splitSig.get(), 30);
+  splitMount.unmount();
+});
+
+test('Phase 97: @valdevra/core/ui SegmentedControl, StatCard, Timeline, FileDropzone & PasswordInput (ADR-099)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Pure helpers: validateDroppedFiles & scorePasswordStrength
+  const files = [
+    { name: 'ok.json', size: 120, type: 'application/json' },
+    { name: 'big.json', size: 9999, type: 'application/json' },
+    { name: 'bad.exe', size: 100, type: 'application/octet-stream' },
+    { name: 'extra.json', size: 50, type: 'application/json' },
+    { name: 'neg.json', size: -5, type: 'application/json' },
+  ];
+  const dropRes = validateDroppedFiles(files, { accept: '.json,image/*', maxFiles: 1, maxSizeBytes: 500 });
+  assert.deepEqual(dropRes.accepted.map((f) => f.name), ['ok.json']);
+  assert.deepEqual(
+    dropRes.rejected.map((r) => [r.file.name, r.reason]),
+    [
+      ['big.json', 'size'],
+      ['bad.exe', 'type'],
+      ['extra.json', 'count'],
+      ['neg.json', 'size'],
+    ]
+  );
+
+  assert.equal(scorePasswordStrength('').score, 0);
+  assert.equal(scorePasswordStrength('').label, 'Empty');
+  assert.equal(scorePasswordStrength('abc').label, 'Weak');
+  assert.equal(scorePasswordStrength('abc123').label, 'Weak');
+  assert.equal(scorePasswordStrength('Abcdef12').label, 'Fair');
+  assert.equal(scorePasswordStrength('Abcdef1234').label, 'Good');
+  assert.equal(scorePasswordStrength('Abcdef1234!').label, 'Strong');
+
+  // 2. SegmentedControl radiogroup keyboard nav & disabled skipping
+  const segSig = signal('24h');
+  const segTree = h(SegmentedControl, {
+    label: 'Window',
+    value: segSig,
+    options: [
+      { value: '24h', label: '24h' },
+      { value: 'locked', label: 'Locked', disabled: true },
+      { value: '7d', label: '7d' },
+      { value: '30d', label: '30d' },
+    ],
+  });
+  const segSsr = renderViewToString(segTree).html;
+  assert.ok(segSsr.includes('role="radiogroup"'));
+  assert.ok(segSsr.includes('aria-checked="true"'));
+  assert.equal(auditRenderTreeA11y(segTree).passed, true);
+
+  const segHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const segMount = mountView(segHost, segTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const segBtns = segHost.querySelectorAll('button');
+  assert.equal(segBtns.length, 4);
+  // ArrowRight from index 0 skips disabled index 1 -> lands on index 2 ('7d')
+  segBtns[0]!.dispatch('keydown', { key: 'ArrowRight' });
+  await nextTick();
+  assert.equal(segSig.get(), '7d');
+  assert.equal(segBtns[2]!.getAttribute('aria-checked'), 'true');
+  segBtns[2]!.dispatch('keydown', { key: 'End' });
+  await nextTick();
+  assert.equal(segSig.get(), '30d');
+  segBtns[3]!.dispatch('keydown', { key: 'Home' });
+  await nextTick();
+  assert.equal(segSig.get(), '24h');
+  segMount.unmount();
+
+  // 3. StatCard semantic SSR & accessible trend text
+  const statVal = signal('99.4%');
+  const statTree = h(StatCard, {
+    label: 'Edge cache hit rate',
+    value: statVal,
+    trend: 'up',
+    delta: '+0.6%',
+    description: 'Rolling 7-day average',
+  });
+  const statSsr = renderViewToString(statTree).html;
+  assert.ok(statSsr.includes('data-trend="up"'));
+  assert.ok(statSsr.includes('aria-label="Increased by +0.6%"'));
+  assert.ok(statSsr.includes('99.4%'));
+  assert.equal(auditRenderTreeA11y(statTree).passed, true);
+
+  // 4. Timeline semantic <ol>, aria-current="step", control-char dateTime guard
+  const timelineTree = h(Timeline, {
+    ariaLabel: 'Release events',
+    items: [
+      { id: '1', title: 'Built', timestamp: '09:00', dateTime: '2026-12-21T09:00Z', status: 'complete' },
+      { id: '2', title: 'Verifying', timestamp: '09:05', dateTime: 'bad\nvalue', status: 'active' },
+      { id: '3', title: 'Publish', status: 'pending' },
+    ],
+  });
+  const tlSsr = renderViewToString(timelineTree).html;
+  assert.ok(tlSsr.includes('<ol'));
+  assert.ok(tlSsr.includes('aria-current="step"'));
+  assert.ok(tlSsr.includes('datetime="2026-12-21T09:00Z"') || tlSsr.includes('dateTime="2026-12-21T09:00Z"'));
+  assert.equal(tlSsr.includes('bad\nvalue'), false);
+  assert.equal(auditRenderTreeA11y(timelineTree).passed, true);
+
+  // 5. FileDropzone accepted/rejected handling & zero nested interactive a11y
+  let acceptedNames: string[] = [];
+  let rejectedCount = 0;
+  const dropTree = h(FileDropzone, {
+    id: 'dz97',
+    label: 'Pick JSON',
+    accept: '.json',
+    maxFiles: 1,
+    maxSizeBytes: 500,
+    hint: 'Up to 500 bytes',
+    onFilesAccepted: (list) => {
+      acceptedNames = list.map((f) => f.name);
+    },
+    onFilesRejected: (rej) => {
+      rejectedCount = rej.length;
+    },
+  });
+  assert.equal(auditRenderTreeA11y(dropTree).passed, true);
+  const dropHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const dropMount = mountView(dropHost, dropTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const dropRoot = dropHost.querySelector('[data-vwf-file-dropzone]')!;
+  dropRoot.dispatch('dragover', { preventDefault: () => {} });
+  await nextTick();
+  assert.equal(dropRoot.getAttribute('data-dragging'), 'true');
+  dropRoot.dispatch('drop', {
+    preventDefault: () => {},
+    dataTransfer: {
+      files: [
+        { name: 'cfg.json', size: 100, type: 'application/json' },
+        { name: 'bad.sh', size: 50, type: 'text/plain' },
+      ],
+    },
+  });
+  await nextTick();
+  assert.equal(dropRoot.getAttribute('data-dragging'), 'false');
+  assert.deepEqual(acceptedNames, ['cfg.json']);
+  assert.equal(rejectedCount, 1);
+  assert.equal(dropHost.querySelector('#dz97-status')!.getAttribute('role'), 'alert');
+  dropMount.unmount();
+
+  // 6. PasswordInput toggle visibility, strength progressbar & error alert
+  const pwSig = signal('abc');
+  const pwTree = h(PasswordInput, {
+    id: 'pw97',
+    label: 'Token',
+    value: pwSig,
+    showStrength: true,
+    error: 'Too short',
+  });
+  assert.equal(auditRenderTreeA11y(pwTree).passed, true);
+  const pwHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const pwMount = mountView(pwHost, pwTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const pwInput = pwHost.querySelector('input')!;
+  const pwToggle = pwHost.querySelector('button')!;
+  const pwBar = pwHost.querySelector('[role="progressbar"]')!;
+  assert.equal(pwInput.getAttribute('type'), 'password');
+  assert.equal(pwInput.getAttribute('aria-invalid'), 'true');
+  assert.equal(pwBar.getAttribute('aria-valuetext'), 'Weak');
+  pwToggle.dispatch('click');
+  await nextTick();
+  assert.equal(pwInput.getAttribute('type'), 'text');
+  assert.equal(pwToggle.getAttribute('aria-pressed'), 'true');
+  pwInput.dispatch('input', { target: { value: 'StrongPass123!' } });
+  await nextTick();
+  assert.equal(pwBar.getAttribute('aria-valuetext'), 'Strong');
+  assert.equal(pwBar.getAttribute('aria-valuenow'), '4');
+  pwMount.unmount();
+});
+
+test('Phase 98: @valdevra/core/ui Kbd, Banner, AvatarGroup, CodeBlock & TreeView (ADR-100)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Kbd string & array forms
+  const kbdStr = renderViewToString(h(Kbd, { keys: 'Ctrl+Shift+P' })).html;
+  assert.ok(kbdStr.includes('<kbd>Ctrl</kbd>'));
+  assert.ok(kbdStr.includes('<kbd>Shift</kbd>'));
+  assert.ok(kbdStr.includes('<kbd>P</kbd>'));
+  const kbdArr = renderViewToString(h(Kbd, { keys: ['⌘', 'K'], separator: '' })).html;
+  assert.ok(kbdArr.includes('<kbd>⌘</kbd><kbd>K</kbd>'));
+
+  // 2. Banner tones & dismissal
+  const openSig = signal(true);
+  let dismissed = false;
+  const bannerTree = h(Banner, {
+    tone: 'warning',
+    title: 'Maintenance:',
+    message: 'Rolling restart in progress.',
+    open: openSig,
+    dismissible: true,
+    onDismiss: () => {
+      dismissed = true;
+    },
+  });
+  const bannerSsr = renderViewToString(bannerTree).html;
+  assert.ok(bannerSsr.includes('role="alert"'));
+  assert.ok(bannerSsr.includes('Maintenance:'));
+  assert.equal(auditRenderTreeA11y(bannerTree).passed, true);
+
+  const bHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const bMount = mountView(bHost, bannerTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  bHost.querySelector('button')!.dispatch('click');
+  await nextTick();
+  assert.equal(openSig.get(), false);
+  assert.equal(dismissed, true);
+  bMount.unmount();
+
+  // 3. AvatarGroup max clamping & overflow indicator
+  const grpTree = h(AvatarGroup, {
+    max: 2,
+    label: 'Team',
+    items: [
+      { name: 'Ada Lovelace' },
+      { name: 'Grace Hopper' },
+      { name: 'Alan Turing' },
+      { name: 'Linus Torvalds' },
+    ],
+  });
+  const grpSsr = renderViewToString(grpTree).html;
+  assert.ok(grpSsr.includes('role="group"'));
+  assert.ok(grpSsr.includes('+2'));
+  assert.ok(grpSsr.includes('2 more members'));
+  assert.equal(auditRenderTreeA11y(grpTree).passed, true);
+
+  // 4. CodeBlock XSS-safe plain text, line numbers & CopyButton
+  const codeTree = h(CodeBlock, {
+    filename: 'xss.ts',
+    language: 'ts',
+    showLineNumbers: true,
+    code: '<script>alert(1)</script>\nexport const safe = true;',
+  });
+  const codeSsr = renderViewToString(codeTree).html;
+  assert.ok(codeSsr.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.equal(codeSsr.includes('<script>alert(1)</script>'), false);
+  assert.ok(codeSsr.includes('data-vwf-copy-button'));
+  assert.equal(auditRenderTreeA11y(codeTree).passed, true);
+
+  // 5. flattenVisibleTreeNodes helper + TreeView keyboard expand/collapse/select
+  const treeData = [
+    {
+      id: 'core',
+      label: '@valdevra/core',
+      children: [
+        { id: 'ui', label: 'ui.ts' },
+        { id: 'view', label: 'view.ts' },
+      ],
+    },
+    { id: 'server', label: '@valdevra/server' },
+  ];
+  assert.deepEqual(
+    flattenVisibleTreeNodes(treeData, new Set()).map((x) => [x.node.id, x.level, x.setSize, x.posInSet]),
+    [
+      ['core', 1, 2, 1],
+      ['server', 1, 2, 2],
+    ]
+  );
+  assert.deepEqual(
+    flattenVisibleTreeNodes(treeData, new Set(['core'])).map((x) => [x.node.id, x.level]),
+    [
+      ['core', 1],
+      ['ui', 2],
+      ['view', 2],
+      ['server', 1],
+    ]
+  );
+
+  const selectedSig = signal('');
+  const tvTree = h(TreeView, {
+    ariaLabel: 'Files',
+    items: treeData,
+    selectedId: selectedSig,
+  });
+  assert.equal(auditRenderTreeA11y(tvTree).passed, true);
+  const tvHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tvMount = mountView(tvHost, tvTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  let items = tvHost.querySelectorAll('[role="treeitem"]');
+  assert.equal(items.length, 2);
+  assert.equal(items[0]!.getAttribute('aria-expanded'), 'false');
+  items[0]!.dispatch('keydown', { key: 'ArrowRight' });
+  await nextTick();
+  items = tvHost.querySelectorAll('[role="treeitem"]');
+  assert.equal(items.length, 4);
+  assert.equal(items[0]!.getAttribute('aria-expanded'), 'true');
+  items[1]!.dispatch('keydown', { key: 'Enter' });
+  await nextTick();
+  assert.equal(selectedSig.get(), 'ui');
+  items[1]!.dispatch('keydown', { key: 'ArrowLeft' });
+  await nextTick();
+  items[0]!.dispatch('keydown', { key: 'ArrowLeft' });
+  await nextTick();
+  items = tvHost.querySelectorAll('[role="treeitem"]');
+  assert.equal(items.length, 2);
+  tvMount.unmount();
+});
+
+test('Phase 99: @valdevra/core/ui DescriptionList, FilterChips, ColorSwatchPicker, MeterBar & PinInput (ADR-101)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Pure helpers
+  assert.equal(clampBarPercent(Number.NaN, 100), 0);
+  assert.equal(clampBarPercent(-10, 100), 0);
+  assert.equal(clampBarPercent(45, 90), 50);
+  assert.equal(clampBarPercent(120, 90), 100);
+  assert.equal(normalizePinCode('12a-34b56', 4, 'numeric'), '1234');
+  assert.equal(normalizePinCode('a1-b2c3', 4, 'alphanumeric'), 'A1B2');
+
+  // 2. DescriptionList semantic <dl>/<dt>/<dd>
+  const dlTree = h(DescriptionList, {
+    ariaLabel: 'Release details',
+    columns: 2,
+    items: [
+      { term: 'Version', description: '1.1.1' },
+      { term: 'Components', description: '52' },
+    ],
+  });
+  const dlSsr = renderViewToString(dlTree).html;
+  assert.ok(dlSsr.includes('<dl'));
+  assert.ok(dlSsr.includes('<dt>Version</dt>'));
+  assert.ok(dlSsr.includes('<dd'));
+  assert.equal(auditRenderTreeA11y(dlTree).passed, true);
+
+  // 3. FilterChips multi-select toggle & maxSelected cap
+  const chipSig = signal(['ssr']);
+  const chipTree = h(FilterChips, {
+    label: 'Targets',
+    selected: chipSig,
+    maxSelected: 2,
+    options: [
+      { value: 'ssr', label: 'SSR' },
+      { value: 'edge', label: 'Edge' },
+      { value: 'isr', label: 'ISR' },
+    ],
+  });
+  assert.equal(auditRenderTreeA11y(chipTree).passed, true);
+  const chipHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const chipMount = mountView(chipHost, chipTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const chips = chipHost.querySelectorAll('button');
+  assert.equal(chips[0]!.getAttribute('aria-pressed'), 'true');
+  chips[1]!.dispatch('click');
+  await nextTick();
+  assert.deepEqual(chipSig.get(), ['ssr', 'edge']);
+  // maxSelected = 2 prevents adding a third chip
+  chips[2]!.dispatch('click');
+  await nextTick();
+  assert.deepEqual(chipSig.get(), ['ssr', 'edge']);
+  // toggling off allows selecting another
+  chips[0]!.dispatch('click');
+  await nextTick();
+  assert.deepEqual(chipSig.get(), ['edge']);
+  chipMount.unmount();
+
+  // 4. ColorSwatchPicker filters unsafe CSS colors & supports ArrowRight
+  const colorSig = signal('#2563eb');
+  const swatchTree = h(ColorSwatchPicker, {
+    label: 'Theme accent',
+    value: colorSig,
+    options: [
+      { value: '#2563eb', label: 'Blue' },
+      { value: 'url(javascript:alert(1))', label: 'Evil' },
+      { value: '#059669', label: 'Emerald' },
+    ],
+  });
+  assert.equal(auditRenderTreeA11y(swatchTree).passed, true);
+  const swHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const swMount = mountView(swHost, swatchTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const swatches = swHost.querySelectorAll('button');
+  assert.equal(swatches.length, 2); // unsafe color filtered out
+  swatches[0]!.dispatch('keydown', { key: 'ArrowRight' });
+  await nextTick();
+  assert.equal(colorSig.get(), '#059669');
+  assert.equal(swatches[1]!.getAttribute('aria-checked'), 'true');
+  swMount.unmount();
+
+  // 5. MeterBar progressbar ARIA & dynamic signal update
+  const meterVal = signal(45);
+  const meterTree = h(MeterBar, { label: 'Budget', value: meterVal, max: 90, unit: ' KB' });
+  assert.equal(auditRenderTreeA11y(meterTree).passed, true);
+  const mHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const mMount = mountView(mHost, meterTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const bar = mHost.querySelector('[role="progressbar"]')!;
+  assert.equal(bar.getAttribute('aria-valuenow'), '45');
+  assert.equal(bar.getAttribute('aria-valuetext'), '45 KB of 90 KB');
+  meterVal.set(60);
+  await nextTick();
+  assert.equal(bar.getAttribute('aria-valuenow'), '60');
+  mMount.unmount();
+
+  // 6. PinInput paste distribution & onComplete callback
+  let completed = '';
+  const pinSig = signal('');
+  const pinTree = h(PinInput, {
+    id: 'pin99',
+    label: 'OTP',
+    length: 4,
+    value: pinSig,
+    onComplete: (code) => {
+      completed = code;
+    },
+  });
+  assert.equal(auditRenderTreeA11y(pinTree).passed, true);
+  const pinHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const pinMount = mountView(pinHost, pinTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const pinSlots = pinHost.querySelectorAll('input');
+  assert.equal(pinSlots.length, 4);
+  pinSlots[0]!.dispatch('input', { target: { value: '98-76' } });
+  await nextTick();
+  assert.equal(pinSig.get(), '9876');
+  assert.equal(completed, '9876');
+  pinMount.unmount();
+});
+
+test('Phase 100: auditRenderTreeA11y 17-rule WAI-ARIA 1.2 verification across @valdevra/core/ui (ADR-102)', () => {
+  // 1. Negative checks: each new rule detects missing required ARIA semantics
+  const rgBad = auditRenderTreeA11y(h('div', { role: 'radiogroup' }));
+  assert.equal(rgBad.passed, false);
+  assert.ok(rgBad.issues.some((i) => i.code === 'RADIOGROUP_MISSING_LABEL'));
+
+  const treeBad = auditRenderTreeA11y(h('div', { role: 'tree' }));
+  assert.equal(treeBad.passed, false);
+  assert.ok(treeBad.issues.some((i) => i.code === 'TREE_MISSING_LABEL'));
+
+  const treeItemBad = auditRenderTreeA11y(
+    h('div', { role: 'tree', 'aria-label': 'Files' }, h('button', { type: 'button', role: 'treeitem' }, 'a.ts'))
+  );
+  assert.equal(treeItemBad.passed, false);
+  assert.ok(treeItemBad.issues.some((i) => i.code === 'TREEITEM_MISSING_SELECTED'));
+
+  const sepBad = auditRenderTreeA11y(h('div', { role: 'separator', tabIndex: 0 }));
+  assert.equal(sepBad.passed, false);
+  assert.ok(sepBad.issues.some((i) => i.code === 'SEPARATOR_MISSING_VALUENOW'));
+
+  const meterBad = auditRenderTreeA11y(h('div', { role: 'meter' }));
+  assert.equal(meterBad.passed, false);
+  assert.ok(meterBad.issues.some((i) => i.code === 'METER_MISSING_LABEL'));
+
+  // 2. Non-focusable decorative separator does NOT trigger SEPARATOR_MISSING_VALUENOW
+  assert.equal(auditRenderTreeA11y(h(Separator, { orientation: 'horizontal' })).passed, true);
+
+  // 3. Valid real @valdevra/core/ui components pass all 17 static WAI-ARIA 1.2 rules
+  const kitCheck = [
+    h(Rating, { label: 'Score', defaultValue: 3 }),
+    h(SegmentedControl, { label: 'View', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }),
+    h(ColorSwatchPicker, { label: 'Accent', options: [{ value: '#2563eb', label: 'Blue' }] }),
+    h(TreeView, { ariaLabel: 'Packages', items: [{ id: 'c', label: 'core' }] }),
+    h(SplitPane, { ariaLabel: 'Split', primary: h('p', null, 'L'), secondary: h('p', null, 'R') }),
+    h(MeterBar, { label: 'Quota', value: 40, max: 100 }),
+  ];
+  for (const node of kitCheck) {
+    const res = auditRenderTreeA11y(node);
+    assert.equal(res.passed, true, `Unexpected A11y issues: ${JSON.stringify(res.issues)}`);
+  }
+});
+
+test('Phase 101: @valdevra/core/ui Sparkline, InlineAlert, ToggleButton, SearchField & KeyValueEditor (ADR-103)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Pure helpers
+  const emptyGeom = computeSparklineGeometry([Number.NaN, Number.POSITIVE_INFINITY]);
+  assert.equal(emptyGeom.count, 0);
+  assert.equal(emptyGeom.points, '');
+  const singleGeom = computeSparklineGeometry([42], 120, 30);
+  assert.equal(singleGeom.count, 1);
+  assert.equal(singleGeom.latest, 42);
+  const seriesGeom = computeSparklineGeometry([10, 20, 30], 100, 40, 4);
+  assert.equal(seriesGeom.count, 3);
+  assert.equal(seriesGeom.min, 10);
+  assert.equal(seriesGeom.max, 30);
+  assert.equal(seriesGeom.latest, 30);
+  assert.ok(seriesGeom.points.split(' ').length === 3);
+
+  assert.deepEqual(
+    findDuplicateKeys([
+      { key: ' API_KEY ' },
+      { key: 'api_key' },
+      { key: '' },
+      { key: '   ' },
+      { key: 'MODE' },
+    ]),
+    ['api_key']
+  );
+
+  // 2. Sparkline SVG rendering, unsafe stroke fallback & reactive updates
+  const sparkSig = signal([10, 25, 15]);
+  const sparkTree = h(Sparkline, {
+    label: 'Throughput',
+    values: sparkSig,
+    stroke: 'url(javascript:alert(1))',
+    showArea: true,
+  });
+  assert.equal(auditRenderTreeA11y(sparkTree).passed, true);
+  const sparkSsr = renderViewToString(sparkTree).html;
+  assert.ok(sparkSsr.includes('role="img"'));
+  assert.ok(sparkSsr.includes('stroke="#2563eb"'));
+  assert.ok(sparkSsr.includes('3 points, min 10, max 25, latest 15'));
+  const sparkHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const sparkMount = mountView(sparkHost, sparkTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const svgEl = sparkHost.querySelector('svg')!;
+  sparkSig.set([5, 50]);
+  await nextTick();
+  assert.ok(String(svgEl.getAttribute('aria-label')).includes('2 points, min 5, max 50, latest 50'));
+  assert.ok(svgEl.querySelector('polyline')?.getAttribute('points')?.length);
+  sparkMount.unmount();
+
+  // 2b. Regression: reactive Show inside <svg> preserves SVG_NAMESPACE on updates
+  const svgToggle = signal(true);
+  const createdNS: Array<{ ns: string; tag: string }> = [];
+  const nsDoc = {
+    ...(dom.document as unknown as DomDocumentAdapter),
+    createElementNS: (ns: string, tag: string) => {
+      createdNS.push({ ns, tag });
+      const el = dom.document.createElement(tag) as unknown as TestDomEl & { namespaceURI?: string };
+      el.namespaceURI = ns;
+      return el;
+    },
+  };
+  const svgDynHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const svgDynMount = mountView(
+    svgDynHost,
+    h(
+      'svg',
+      { viewBox: '0 0 10 10', role: 'img', 'aria-label': 'Indicator' },
+      Show({
+        when: () => svgToggle.get(),
+        children: () => h('circle', { cx: '5', cy: '5', r: '3' }),
+        fallback: () => h('rect', { x: '2', y: '2', width: '6', height: '6' }),
+      })
+    ),
+    { document: nsDoc }
+  );
+  svgToggle.set(false);
+  await nextTick();
+  const rectEl = svgDynHost.querySelector('rect') as unknown as { namespaceURI?: string } | null;
+  assert.ok(rectEl);
+  assert.equal(rectEl.namespaceURI, 'http://www.w3.org/2000/svg');
+  assert.ok(createdNS.some((e) => e.tag === 'rect' && e.ns === 'http://www.w3.org/2000/svg'));
+  svgDynMount.unmount();
+
+  // 3. InlineAlert status vs alert semantics & action callback
+  let retried = 0;
+  const infoAlert = h(InlineAlert, { tone: 'info', title: 'Sync', message: 'Up to date' });
+  const warnAlert = h(InlineAlert, {
+    tone: 'danger',
+    title: 'Error',
+    message: 'Failed',
+    actionLabel: 'Retry',
+    onAction: () => {
+      retried++;
+    },
+  });
+  assert.ok(renderViewToString(infoAlert).html.includes('role="status"'));
+  assert.ok(renderViewToString(warnAlert).html.includes('role="alert"'));
+  assert.equal(auditRenderTreeA11y(warnAlert).passed, true);
+  const iaHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const iaMount = mountView(iaHost, warnAlert, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  iaHost.querySelector('button')!.dispatch('click');
+  assert.equal(retried, 1);
+  iaMount.unmount();
+
+  // 4. ToggleButton aria-pressed state & disabled guard
+  const tSig = signal(false);
+  const toggleTree = h(ToggleButton, {
+    label: 'Watch mode',
+    pressedLabel: 'Watching',
+    unpressedLabel: 'Off',
+    pressed: tSig,
+  });
+  assert.equal(auditRenderTreeA11y(toggleTree).passed, true);
+  const tHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tMount = mountView(tHost, toggleTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const tBtn = tHost.querySelector('button')!;
+  assert.equal(tBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(tBtn.textContent, 'Off');
+  tBtn.dispatch('click');
+  await nextTick();
+  assert.equal(tSig.get(), true);
+  assert.equal(tBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(tBtn.textContent, 'Watching');
+  tMount.unmount();
+
+  // 5. SearchField landmark, Escape-to-clear, clear button & live match count
+  const qSig = signal('edge');
+  const sTree = h(SearchField, {
+    label: 'Filter routes',
+    value: qSig,
+    resultCount: () => (qSig.get() ? 1 : 3),
+  });
+  assert.equal(auditRenderTreeA11y(sTree).passed, true);
+  const sHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const sMount = mountView(sHost, sTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const sInput = sHost.querySelector('input')!;
+  assert.equal(sHost.querySelector('[role="status"]')?.textContent, '1 match');
+  sInput.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+  await nextTick();
+  assert.equal(qSig.get(), '');
+  assert.equal(sHost.querySelector('[role="status"]')?.textContent, '3 matches');
+  sMount.unmount();
+
+  // 6. KeyValueEditor add, duplicate-key alert, remove & maxRows guard
+  const kvSig = signal([
+    { id: 'r1', key: 'HOST', value: 'localhost' },
+    { id: 'r2', key: 'host', value: '0.0.0.0' },
+  ]);
+  const kvTree = h(KeyValueEditor, { label: 'Env vars', rows: kvSig, maxRows: 3 });
+  assert.equal(auditRenderTreeA11y(kvTree).passed, true);
+  const kvHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const kvMount = mountView(kvHost, kvTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  assert.ok(kvHost.querySelector('[role="alert"]')?.textContent?.includes('host'));
+  const buttons = kvHost.querySelectorAll('button');
+  const addBtn = buttons[buttons.length - 1]!;
+  addBtn.dispatch('click');
+  await nextTick();
+  assert.equal(kvSig.get().length, 3);
+  assert.equal(addBtn.getAttribute('disabled'), '');
+  // Remove first duplicate row
+  kvHost.querySelector('button')!.dispatch('click');
+  await nextTick();
+  assert.equal(kvSig.get().length, 2);
+  assert.equal(kvHost.querySelector('[role="alert"]'), null);
+  kvMount.unmount();
+});
+
+test('Phase 102: @valdevra/core/ui ProgressRing, MultiSelect, Checklist, StatusDot & JsonViewer (ADR-104)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Pure helpers
+  const ring = computeProgressRingMetrics(50, 100, 48, 4);
+  assert.equal(ring.percent, 50);
+  assert.ok(ring.dashOffset > 0 && ring.dashOffset < ring.circumference);
+  assert.deepEqual(toggleMultiSelectValue(['a', 'a'], 'b', 2), ['a', 'b']);
+  assert.deepEqual(toggleMultiSelectValue(['a', 'b'], 'c', 2), ['a', 'b']); // capped at maxSelected
+  assert.deepEqual(toggleMultiSelectValue(['a', 'b'], 'a', 2), ['b']);
+  assert.deepEqual(
+    computeChecklistProgress([{ checked: true }, { checked: false }, { checked: true }]),
+    { done: 2, total: 3, percent: 67 }
+  );
+
+  const cyclic: Record<string, unknown> = { count: 42n, ok: true };
+  cyclic.self = cyclic;
+  const formatted = safeFormatJson(cyclic, 3);
+  assert.ok(formatted.includes('"42n"'));
+  assert.ok(formatted.includes('"[Circular]"'));
+
+  // 2. ProgressRing ARIA + unsafe color fallback + reactive dashoffset
+  const pctSig = signal(25);
+  const prTree = h(ProgressRing, {
+    label: 'Build progress',
+    value: pctSig,
+    color: 'url(javascript:alert(1))',
+  });
+  assert.equal(auditRenderTreeA11y(prTree).passed, true);
+  assert.ok(renderViewToString(prTree).html.includes('stroke="#2563eb"'));
+  const prHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const prMount = mountView(prHost, prTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const prEl = prHost.querySelector('[role="progressbar"]')!;
+  assert.equal(prEl.getAttribute('aria-valuenow'), '25');
+  pctSig.set(80);
+  await nextTick();
+  assert.equal(prEl.getAttribute('aria-valuenow'), '80');
+  assert.equal(prEl.getAttribute('aria-valuetext'), '80%');
+  prMount.unmount();
+
+  // 3. MultiSelect open, toggle, maxSelected & Escape close
+  const msSig = signal<string[]>(['ssr']);
+  const msTree = h(MultiSelect, {
+    label: 'Targets',
+    selected: msSig,
+    maxSelected: 2,
+    options: [
+      { value: 'ssr', label: 'SSR' },
+      { value: 'edge', label: 'Edge' },
+      { value: 'isr', label: 'ISR' },
+    ],
+  });
+  assert.equal(auditRenderTreeA11y(msTree).passed, true);
+  const msHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const msMount = mountView(msHost, msTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  const trigger = msHost.querySelector('button')!;
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  trigger.dispatch('click');
+  await nextTick();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  const opts = msHost.querySelectorAll('[role="option"]');
+  assert.equal(opts.length, 3);
+  opts[1]!.dispatch('click');
+  await nextTick();
+  assert.deepEqual(msSig.get(), ['ssr', 'edge']);
+  opts[2]!.dispatch('click');
+  await nextTick();
+  assert.deepEqual(msSig.get(), ['ssr', 'edge']); // capped at 2
+  msHost.querySelector('[data-vwf-multiselect]')!.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+  await nextTick();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  msMount.unmount();
+
+  // 4. Checklist completion toggle & live status
+  const clSig = signal([
+    { id: '1', label: 'Tests', checked: true },
+    { id: '2', label: 'Deploy', checked: false },
+  ]);
+  const clTree = h(Checklist, { label: 'Gates', items: clSig });
+  assert.equal(auditRenderTreeA11y(clTree).passed, true);
+  const clHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const clMount = mountView(clHost, clTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  assert.equal(clHost.querySelector('[role="status"]')?.textContent, '1 of 2 done (50%)');
+  const checks = clHost.querySelectorAll('input');
+  checks[1]!.dispatch('change');
+  await nextTick();
+  assert.equal(clHost.querySelector('[role="status"]')?.textContent, '2 of 2 done (100%)');
+  clMount.unmount();
+
+  // 5. StatusDot & JsonViewer (XSS-safe escaping + collapse toggle)
+  const dotTree = h(StatusDot, { tone: 'online', label: 'Healthy' });
+  assert.equal(auditRenderTreeA11y(dotTree).passed, true);
+  assert.ok(renderViewToString(dotTree).html.includes('role="status"'));
+
+  const jvTree = h(JsonViewer, {
+    label: 'Payload',
+    defaultOpen: false,
+    data: { xss: '<script>alert(1)</script>', n: 9n },
+  });
+  assert.equal(auditRenderTreeA11y(jvTree).passed, true);
+  const jvHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const jvMount = mountView(jvHost, jvTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+  assert.equal(jvHost.querySelector('pre'), null);
+  jvHost.querySelector('button')!.dispatch('click');
+  await nextTick();
+  assert.ok(jvHost.querySelector('pre')?.textContent?.includes('"9n"'));
+  assert.ok(jvHost.querySelector('pre')?.textContent?.includes('<script>alert(1)</script>'));
+  jvMount.unmount();
+});
+
+test('Phase 103: MultiSelect WAI-ARIA 1.2 listbox keyboard navigation (ArrowDown/ArrowUp/Home/End/Escape)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+  const nextTick = () => new Promise<void>((r) => setTimeout(r, 0));
+  const focused: string[] = [];
+
+  const attachFocusSpy = (el: TestDomEl, tag: string) => {
+    (el as unknown as { focus: () => void }).focus = () => {
+      focused.push(tag);
+    };
+  };
+
+  const msTree = h(MultiSelect, {
+    label: 'Regions',
+    options: [
+      { value: 'ssr', label: 'SSR' },
+      { value: 'blocked', label: 'Blocked', disabled: true },
+      { value: 'edge', label: 'Edge' },
+      { value: 'isr', label: 'ISR' },
+    ],
+  });
+  const host = dom.document.createElement('div') as unknown as TestDomEl;
+  const mount = mountView(host, msTree, {
+    document: dom.document as unknown as DomDocumentAdapter,
+  });
+
+  const root = host.querySelector('[data-vwf-multiselect]')!;
+  const trigger = host.querySelector('button')!;
+  attachFocusSpy(trigger, 'trigger');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+
+  // ArrowDown on closed trigger opens listbox and focuses first enabled option
+  root.dispatch('keydown', { key: 'ArrowDown', target: trigger, preventDefault() {} });
+  await nextTick();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  const opts = host.querySelectorAll('[role="option"]');
+  assert.equal(opts.length, 4);
+  attachFocusSpy(opts[0]!, 'SSR');
+  attachFocusSpy(opts[1]!, 'Blocked');
+  attachFocusSpy(opts[2]!, 'Edge');
+  attachFocusSpy(opts[3]!, 'ISR');
+  focused.length = 0;
+
+  // ArrowDown from SSR skips disabled "Blocked" and focuses "Edge"
+  root.dispatch('keydown', { key: 'ArrowDown', target: opts[0], preventDefault() {} });
+  // End focuses "ISR"
+  root.dispatch('keydown', { key: 'End', target: opts[2], preventDefault() {} });
+  // ArrowDown from last enabled wraps to "SSR"
+  root.dispatch('keydown', { key: 'ArrowDown', target: opts[3], preventDefault() {} });
+  // ArrowUp from first enabled wraps to "ISR"
+  root.dispatch('keydown', { key: 'ArrowUp', target: opts[0], preventDefault() {} });
+  // Home focuses "SSR"
+  root.dispatch('keydown', { key: 'Home', target: opts[3], preventDefault() {} });
+
+  assert.deepEqual(focused, ['Edge', 'ISR', 'SSR', 'ISR', 'SSR']);
+
+  // Escape closes listbox and restores focus to trigger
+  root.dispatch('keydown', { key: 'Escape', target: opts[0], preventDefault() {} });
+  await nextTick();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(focused[focused.length - 1], 'trigger');
+
+  // ArrowUp on closed trigger opens listbox cleanly
+  root.dispatch('keydown', { key: 'ArrowUp', target: trigger, preventDefault() {} });
+  await nextTick();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+
+  mount.unmount();
+});
+
+
+
+
+
+
 
 
 

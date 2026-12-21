@@ -1580,17 +1580,29 @@ function createCoreDomEngine(
 
   type ErrorSink = (err: unknown) => boolean;
 
-  function withRestoredContexts<T>(scopes: Array<Map<symbol, unknown>>, fn: () => T): T {
-    if (contextStack.length > 0 || scopes.length === 0) {
+  function withRestoredContexts<T>(
+    scopes: Array<Map<symbol, unknown>>,
+    fn: () => T,
+    capturedNs?: ElementNamespace
+  ): T {
+    const restoreCtx = contextStack.length === 0 && scopes.length > 0;
+    const restoreNs = namespaceStack.length === 0 && capturedNs !== undefined && capturedNs !== 'html';
+    if (!restoreCtx && !restoreNs) {
       return fn();
     }
-    for (let i = 0; i < scopes.length; i++) {
-      contextStack.push(scopes[i]);
+    if (restoreCtx) {
+      for (let i = 0; i < scopes.length; i++) {
+        contextStack.push(scopes[i]);
+      }
+    }
+    if (restoreNs) {
+      namespaceStack.push(capturedNs);
     }
     try {
       return fn();
     } finally {
-      contextStack.length = 0;
+      if (restoreNs) namespaceStack.pop();
+      if (restoreCtx) contextStack.length = 0;
     }
   }
 
@@ -1785,6 +1797,7 @@ function createCoreDomEngine(
     let fallbackDisposers: Array<() => void> = [];
     let isFirstRun = true;
     const capturedContexts = contextStack.slice();
+    const capturedNs = currentNamespace();
 
     const stop = effect(() => withRestoredContexts(capturedContexts, () => {
       try {
@@ -1937,7 +1950,7 @@ function createCoreDomEngine(
         }
         throw err;
       }
-    }));
+    }, capturedNs));
 
     registerDisposer(disposers, () => {
       stop();
@@ -1977,6 +1990,7 @@ function createCoreDomEngine(
     let isFirstRun = true;
     let disposed = false;
     const capturedContexts = contextStack.slice();
+    const capturedNs = currentNamespace();
 
     const stop = effect(() => withRestoredContexts(capturedContexts, () => {
       retrySignal.get();
@@ -2035,7 +2049,7 @@ function createCoreDomEngine(
         }
         throw err;
       }
-    }));
+    }, capturedNs));
 
     registerDisposer(disposers, () => {
       disposed = true;
@@ -2069,6 +2083,7 @@ function createCoreDomEngine(
     let isFirstRun = true;
     let mountedWithError = false;
     const capturedContexts = contextStack.slice();
+    const capturedNs = currentNamespace();
 
     const reset = () => {
       batch(() => {
@@ -2169,7 +2184,7 @@ function createCoreDomEngine(
       } finally {
         isFirstRun = false;
       }
-    }));
+    }, capturedNs));
 
     registerDisposer(disposers, () => {
       stop();
@@ -2208,6 +2223,7 @@ function createCoreDomEngine(
       let prevMemoEl: ValdevraElement | null = null;
       let isFirstRun = true;
       const capturedContexts = contextStack.slice();
+      const capturedNs = currentNamespace();
 
       const stop = effect(() => withRestoredContexts(capturedContexts, () => {
         try {
@@ -2276,7 +2292,7 @@ function createCoreDomEngine(
           }
           throw err;
         }
-      }));
+      }, capturedNs));
 
       registerDisposer(disposers, () => {
         stop();
@@ -2506,6 +2522,7 @@ function createCoreDomEngine(
         let prevMemoEl: ValdevraElement | null = null;
         let isFirstRun = true;
         const capturedContexts = contextStack.slice();
+        const capturedNs = currentNamespace();
 
         const stop = effect(() => withRestoredContexts(capturedContexts, () => {
           try {
@@ -2649,7 +2666,7 @@ function createCoreDomEngine(
             }
             throw err;
           }
-        }));
+        }, capturedNs));
 
         registerDisposer(disposers, () => {
           stop();

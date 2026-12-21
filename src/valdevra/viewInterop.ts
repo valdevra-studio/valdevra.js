@@ -899,7 +899,12 @@ export type RenderA11yIssueCode =
   | 'COMBOBOX_MISSING_CONTROLS'
   | 'PROGRESSBAR_MISSING_LABEL'
   | 'SWITCH_MISSING_CHECKED'
-  | 'LISTBOX_MISSING_LABEL';
+  | 'LISTBOX_MISSING_LABEL'
+  | 'RADIOGROUP_MISSING_LABEL'
+  | 'TREE_MISSING_LABEL'
+  | 'TREEITEM_MISSING_SELECTED'
+  | 'SEPARATOR_MISSING_VALUENOW'
+  | 'METER_MISSING_LABEL';
 
 export interface RenderA11yIssue {
   code: RenderA11yIssueCode;
@@ -1363,6 +1368,84 @@ export function auditRenderTreeA11y(
           path: nodePath,
           tag,
           message: 'Element with role="listbox" must specify aria-label or aria-labelledby.',
+        });
+      }
+
+      // 13. Radiogroup missing accessible label
+      if (
+        !hiddenHere &&
+        role === 'radiogroup' &&
+        !hasNonEmptyStringProp(props, 'aria-label') &&
+        !hasNonEmptyStringProp(props, 'aria-labelledby')
+      ) {
+        issues.push({
+          code: 'RADIOGROUP_MISSING_LABEL',
+          path: nodePath,
+          tag,
+          message: 'Element with role="radiogroup" must specify aria-label or aria-labelledby.',
+        });
+      }
+
+      // 14. Tree missing accessible label
+      if (
+        !hiddenHere &&
+        role === 'tree' &&
+        !hasNonEmptyStringProp(props, 'aria-label') &&
+        !hasNonEmptyStringProp(props, 'aria-labelledby')
+      ) {
+        issues.push({
+          code: 'TREE_MISSING_LABEL',
+          path: nodePath,
+          tag,
+          message: 'Element with role="tree" must specify aria-label or aria-labelledby.',
+        });
+      }
+
+      // 15. Treeitem missing aria-selected
+      if (!hiddenHere && role === 'treeitem') {
+        const selVal = readStaticProp(props, 'aria-selected');
+        if (selVal !== true && selVal !== false && selVal !== 'true' && selVal !== 'false') {
+          issues.push({
+            code: 'TREEITEM_MISSING_SELECTED',
+            path: nodePath,
+            tag,
+            message: 'Element with role="treeitem" must specify aria-selected ("true" or "false").',
+          });
+        }
+      }
+
+      // 16. Focusable separator missing aria-valuenow/aria-valuetext
+      if (!hiddenHere && role === 'separator') {
+        const rawTab = readStaticProp(props, 'tabIndex') ?? readStaticProp(props, 'tabindex');
+        const numTab = typeof rawTab === 'number' ? rawTab : typeof rawTab === 'string' && rawTab.trim() !== '' ? Number(rawTab) : Number.NaN;
+        if (Number.isFinite(numTab) && numTab >= 0) {
+          const valNow = readStaticProp(props, 'aria-valuenow');
+          const hasNow =
+            (typeof valNow === 'number' && Number.isFinite(valNow)) ||
+            (typeof valNow === 'string' && valNow.trim().length > 0);
+          if (!hasNow && !hasNonEmptyStringProp(props, 'aria-valuetext')) {
+            issues.push({
+              code: 'SEPARATOR_MISSING_VALUENOW',
+              path: nodePath,
+              tag,
+              message: 'Focusable element with role="separator" must specify aria-valuenow or aria-valuetext.',
+            });
+          }
+        }
+      }
+
+      // 17. Meter missing accessible label
+      if (
+        !hiddenHere &&
+        role === 'meter' &&
+        !hasNonEmptyStringProp(props, 'aria-label') &&
+        !hasNonEmptyStringProp(props, 'aria-labelledby')
+      ) {
+        issues.push({
+          code: 'METER_MISSING_LABEL',
+          path: nodePath,
+          tag,
+          message: 'Element with role="meter" must specify aria-label or aria-labelledby.',
         });
       }
 

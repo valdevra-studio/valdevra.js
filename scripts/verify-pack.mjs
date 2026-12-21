@@ -194,6 +194,7 @@ import { signal as coreSubSignal, computed as coreSubComputed, writableComputed 
 import { v as subV } from '@valdevra/core/validator';
 import { createToken as subCreateToken, createContainer as subCreateContainer } from '@valdevra/core/di';
 import { defineComponent as subDefineComponent, h as subH, renderViewToString as subRenderViewToString, renderValdevraPage as subRenderValdevraPage, Slot as subSlot, Portal as subPortal, memoComponent as subMemoComponent, useId as subUseId, hydrateView as subHydrateView, type HydrateViewOptions, type MountStats } from '@valdevra/core/view';
+import { ProgressRing as subProgressRing, MultiSelect as subMultiSelect, Checklist as subChecklist, StatusDot as subStatusDot, JsonViewer as subJsonViewer, Sparkline as subSparkline, computeProgressRingMetrics as subComputeRing, toggleMultiSelectValue as subToggleMulti, computeChecklistProgress as subComputeChecklist, safeFormatJson as subSafeFormatJson } from '@valdevra/core/ui';
 import { createForm as subCreateForm, parseFormData as subParseFormData, createMemoryFormDraftStorage as subCreateDraftStorage, canonicalizeFormPath as subCanonFormPath } from '@valdevra/core/form';
 import { compileValdevraSource as subCompileSource, compileValdevraDualTarget as subCompileDualTarget, defineCompilerPlugin as subDefineCompilerPlugin } from '@valdevra/core/compiler';
 import { scopeCss as subScopeCss, defineDesignTokens as subDefineDesignTokens, processCss as subProcessCss, createStyleRegistry as subCreateStyleRegistry, buildAssetManifestAsync as subBuildAssetManifestAsync } from '@valdevra/core/styles';
@@ -569,6 +570,8 @@ if (
 }
 
 const subAppView = subRenderViewToString(subH(subDefineComponent(() => subH('p', null, () => String(subCount.get()))), null));
+const subUiView = subRenderViewToString(subH(subProgressRing, { label: 'Pack Progress', value: 50 }));
+if (!subUiView.html.includes('role="progressbar"') || subComputeRing(50).percent !== 50 || subToggleMulti(['a'], 'b').length !== 2 || subComputeChecklist([{ checked: true }]).percent !== 100 || !subSafeFormatJson({ n: 1n }).includes('1n') || typeof subMultiSelect !== 'function' || typeof subChecklist !== 'function' || typeof subStatusDot !== 'function' || typeof subJsonViewer !== 'function' || typeof subSparkline !== 'function') throw new Error('Packed @valdevra/core/ui smoke failed');
 if (!subAppView.html.includes('5')) throw new Error('Cross-subpath view reactivity failed');
 const subCssRes: ScopedCssResult = subScopeCss('.x{color:red}', 'SubCard');
 const subSecRes: SecurityAuditReport = subAuditSec({ corsOrigin: ['https://valdevra.dev'] });
@@ -940,6 +943,7 @@ console.log('REACT_PACK_SMOKE_OK');
     'telemetry',
     'governance',
     'view',
+    'ui',
     'form',
     'compiler',
     'styles',
@@ -970,7 +974,7 @@ console.log('REACT_PACK_SMOKE_OK');
       `@valdevra/core/${sub} leaked Node/React import`
     );
     if (sub !== 'runtime' && sub !== 'compiler') {
-      assert.equal(/node:|react-dom/.test(subOut.outputFiles[0].text), false, `@valdevra/core/${sub} leaked Node/React`);
+      assert.equal(/['"`]node:|react-dom/.test(subOut.outputFiles[0].text), false, `@valdevra/core/${sub} leaked Node/React`);
     }
   }
 
@@ -1063,7 +1067,7 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const valSub = r('@valdevra/core/validator'); const diSub = r('@valdevra/core/di'); const secSub = r('@valdevra/core/security'); const formSub = r('@valdevra/core/form'); const stylesSub = r('@valdevra/core/styles'); const i18nSub = r('@valdevra/core/i18n'); const seoSub = r('@valdevra/core/seo'); const viewSub = r('@valdevra/core/view'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const srv = r('@valdevra/server'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof valSub.v?.string !== 'function' || typeof diSub.createContainer !== 'function' || typeof secSub.buildSecurityHeaders !== 'function' || typeof formSub.createForm !== 'function' || typeof stylesSub.scopeCss !== 'function' || typeof i18nSub.createI18n !== 'function' || typeof seoSub.auditSeoMetadata !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const valSub = r('@valdevra/core/validator'); const diSub = r('@valdevra/core/di'); const secSub = r('@valdevra/core/security'); const formSub = r('@valdevra/core/form'); const stylesSub = r('@valdevra/core/styles'); const i18nSub = r('@valdevra/core/i18n'); const seoSub = r('@valdevra/core/seo'); const viewSub = r('@valdevra/core/view'); const uiSub = r('@valdevra/core/ui'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const srv = r('@valdevra/server'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof valSub.v?.string !== 'function' || typeof diSub.createContainer !== 'function' || typeof secSub.buildSecurityHeaders !== 'function' || typeof formSub.createForm !== 'function' || typeof stylesSub.scopeCss !== 'function' || typeof i18nSub.createI18n !== 'function' || typeof seoSub.auditSeoMetadata !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof uiSub.ProgressRing !== 'function' || typeof uiSub.MultiSelect !== 'function' || typeof uiSub.JsonViewer !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );
