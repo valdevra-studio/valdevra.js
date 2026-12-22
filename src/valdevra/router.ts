@@ -1639,7 +1639,9 @@ export function createRouter(
         html = seg.renderLayout({
           path: matched.route.path,
           params: matched.params,
-          data: loaderDataByRoute[key],
+          data: Object.prototype.hasOwnProperty.call(loaderDataByRoute, key)
+            ? loaderDataByRoute[key]
+            : undefined,
           locals,
           childrenHtml: html,
         });
@@ -1956,13 +1958,15 @@ export function createRouter(
     const startEpoch = cacheEpochs.get(cacheKey) ?? 0;
     const startGlobalEpoch = globalCacheEpoch;
     const loaded = await runDedupedLoaders(cacheKey, matched, pathname, ac.signal, locals);
-    if ((cacheEpochs.get(cacheKey) ?? 0) === startEpoch && globalCacheEpoch === startGlobalEpoch) {
+    const isFresh = (cacheEpochs.get(cacheKey) ?? 0) === startEpoch && globalCacheEpoch === startGlobalEpoch;
+    if (isFresh) {
+      const storeNow = getNow();
       setCacheEntry({
         cacheKey,
         path: cleanRaw,
-        storedAt: nowMs,
-        expiresAt: nowMs + ttlMs,
-        staleUntil: nowMs + ttlMs + swrMs,
+        storedAt: storeNow,
+        expiresAt: storeNow + ttlMs,
+        staleUntil: storeNow + ttlMs + swrMs,
         tags: Array.from(tagSet),
         matched,
         leafData: loaded.leafData,
@@ -1971,7 +1975,7 @@ export function createRouter(
       });
     }
     return {
-      cached: (cacheEpochs.get(cacheKey) ?? 0) === startEpoch && globalCacheEpoch === startGlobalEpoch,
+      cached: isFresh,
       path: pathname,
       timingMs: Number((performance.now() - start).toFixed(3)),
     };
@@ -2075,7 +2079,7 @@ export function createRouter(
           error: safe.error,
         };
       }
-      if (visited.has(target) || visited.size >= 10) {
+      if (target === cleanRaw || visited.has(target) || visited.size >= 10) {
         return {
           path: pathname,
           params: matched.params,
@@ -2520,7 +2524,7 @@ export function createRouter(
         resetTransitionToIdle(pathname);
         return errState;
       }
-      if (visited.has(target) || visited.size >= 10) {
+      if (target === cleanRaw || visited.has(target) || visited.size >= 10) {
         const cycleState: RouterState = {
           path: pathname,
           params: matched.params,
@@ -3075,6 +3079,12 @@ export function createRouter(
         actOptions.request
       );
       if (!mwDecision.allow) {
+        if (mwDecision.redirect) {
+          const safe = assertSafeRedirect(mwDecision.redirect);
+          if (!safe.ok) {
+            return { ok: false, path: pathname, status: 400, error: safe.error };
+          }
+        }
         return {
           ok: false,
           path: pathname,
@@ -3099,6 +3109,12 @@ export function createRouter(
         if (item.guard) {
           const decision = await item.guard(ctx);
           if (!decision.allow) {
+            if (decision.redirect) {
+              const safe = assertSafeRedirect(decision.redirect);
+              if (!safe.ok) {
+                return { ok: false, path: pathname, status: 400, error: safe.error };
+              }
+            }
             return {
               ok: false,
               path: pathname,
@@ -3709,17 +3725,21 @@ async function readLimitedActionBytes(
     const reader = request.body.getReader();
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBodyBytes) {
-          await reader.cancel().catch(() => {});
-          return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBodyBytes) {
+            await reader.cancel().catch(() => {});
+            return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+          }
+          chunks.push(value);
         }
-        chunks.push(value);
       }
+    } finally {
+      reader.releaseLock();
     }
     const merged = new Uint8Array(totalBytes);
     let offset = 0;

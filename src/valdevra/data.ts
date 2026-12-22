@@ -768,6 +768,53 @@ export interface StreamDeferredDataOptions {
   exposeErrors?: boolean;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
+async function consumeNdjsonStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  maxBufferBytes: number,
+  onLine: (line: string) => void,
+  shouldStop?: () => boolean
+): Promise<void> {
+  const decoder = new TextDecoder();
+  let buf = '';
+  let bufBytes = 0;
+  const tooLarge = () =>
+    new ValdevraDataError(
+      'STREAM_PROTOCOL_ERROR',
+      `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
+      413
+    );
+  try {
+    while (!shouldStop?.()) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bufBytes += value ? value.byteLength : 0;
+      buf += decoder.decode(value, { stream: true });
+      if (bufBytes > maxBufferBytes) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      let nl = buf.indexOf('\n');
+      while (nl !== -1) {
+        const rawSeg = buf.slice(0, nl + 1);
+        const line = rawSeg.trim();
+        buf = buf.slice(nl + 1);
+        bufBytes = buf ? Math.max(0, bufBytes - UTF8_ENCODER.encode(rawSeg).byteLength) : 0;
+        if (line) onLine(line);
+        nl = buf.indexOf('\n');
+      }
+    }
+    buf += decoder.decode();
+    if (bufBytes > maxBufferBytes || UTF8_ENCODER.encode(buf).byteLength > maxBufferBytes) {
+      throw tooLarge();
+    }
+    if (buf.trim()) onLine(buf.trim());
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function streamDeferredData<
   TCritical,
   TDeferred extends Record<string, Promise<unknown>>,
@@ -775,7 +822,7 @@ export function streamDeferredData<
   envelope: DeferredDataEnvelope<TCritical, TDeferred>,
   options: StreamDeferredDataOptions = {}
 ) {
-  const encoder = new TextEncoder();
+  const encoder = UTF8_ENCODER;
   const exposeErrors = options.exposeErrors ?? false;
   let aborted = false;
   let closeController: (() => void) | null = null;
@@ -851,31 +898,10 @@ export function streamDeferredData<
 
   async function collectChunks(collectOpts: { maxBufferBytes?: number } = {}): Promise<DeferredStreamChunkFrame[]> {
     const maxBufferBytes = sanitizeFiniteInt(collectOpts.maxBufferBytes, 2_097_152, 1024);
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
     const frames: DeferredStreamChunkFrame[] = [];
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      if (buf.length > maxBufferBytes) {
-        await reader.cancel().catch(() => {});
-        throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`, 413);
-      }
-      let nl = buf.indexOf('\n');
-      while (nl !== -1) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (line) frames.push(parseNdjsonFrame(line));
-        nl = buf.indexOf('\n');
-      }
-    }
-    buf += decoder.decode();
-    if (buf.length > maxBufferBytes) {
-      throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`, 413);
-    }
-    if (buf.trim()) frames.push(parseNdjsonFrame(buf.trim()));
+    await consumeNdjsonStream(stream.getReader(), maxBufferBytes, (line) => {
+      frames.push(parseNdjsonFrame(line));
+    });
     return frames;
   }
 
@@ -932,8 +958,6 @@ export async function consumeDeferredStream<
   }
 
   const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
   let criticalResolved = false;
   let criticalValue!: TCritical;
   let resolveCritical!: (val: TCritical) => void;
@@ -1011,37 +1035,7 @@ export async function consumeDeferredStream<
         }
       };
 
-      while (!aborted) {
-        const { value, done: streamDone } = await reader.read();
-        if (streamDone) break;
-        buffer += decoder.decode(value, { stream: true });
-        if (buffer.length > maxBufferBytes) {
-          await reader.cancel().catch(() => {});
-          throw new ValdevraDataError(
-            'STREAM_PROTOCOL_ERROR',
-            `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
-            413
-          );
-        }
-        let nl = buffer.indexOf('\n');
-        while (nl !== -1) {
-          const line = buffer.slice(0, nl).trim();
-          buffer = buffer.slice(nl + 1);
-          handleLine(line);
-          nl = buffer.indexOf('\n');
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.length > maxBufferBytes) {
-        throw new ValdevraDataError(
-          'STREAM_PROTOCOL_ERROR',
-          `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
-          413
-        );
-      }
-      if (buffer.trim()) {
-        handleLine(buffer.trim());
-      }
+      await consumeNdjsonStream(reader, maxBufferBytes, handleLine, () => aborted);
       if (!criticalResolved) {
         rejectCritical(
           new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Stream ended before critical chunk', 500)
@@ -1488,7 +1482,8 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       }
     }
 
-    if (!opts.force) {
+    const canShareInflight = !opts.signal;
+    if (!opts.force && canShareInflight) {
       const pending = inflight.get(cacheKey);
       if (pending) {
         deduped += 1;
@@ -1499,9 +1494,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
 
     misses += 1;
     const promise = executeLoaderNetwork(loader, effectiveInput, cacheKey, opts).finally(() => {
-      if (inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
+      if (canShareInflight && inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
     });
-    inflight.set(cacheKey, promise);
+    if (canShareInflight) inflight.set(cacheKey, promise);
     const data = await promise;
     return { data, source: 'fresh', key: cacheKey };
   }
@@ -1599,6 +1594,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       });
       emitSnap();
 
+      const startClearEpoch = clearEpoch;
+      const startKeyEpoch = keyEpochs.get(cacheKey) ?? 0;
+
       try {
         const res = await fetchLoader(loader, effectiveInput, {
           ...opts,
@@ -1606,7 +1604,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
           force: refetchOpts.force ?? opts.force,
           signal: callSignal,
         });
-        if (!disposed && !callSignal.aborted) {
+        if (!disposed && !callSignal.aborted && isFreshEpoch(cacheKey, startClearEpoch, startKeyEpoch)) {
           batch(() => {
             dataSig.set(res.data);
             errorSig.set(null);
@@ -2125,7 +2123,7 @@ export function createActionCsrfManager(options: ActionCsrfManagerOptions = {}):
   const secret = options.secret?.trim() || toBase64UrlBytes(randomBytes);
   const ttlSec = sanitizeFiniteInt(options.ttlSec, 3600, 10);
   const now = options.now ?? Date.now;
-  const encoder = new TextEncoder();
+  const encoder = UTF8_ENCODER;
 
   async function importKey(): Promise<CryptoKey> {
     return globalThis.crypto.subtle.importKey(
@@ -2578,24 +2576,28 @@ async function readLimitedText(request: Request, maxBodyBytes: number): Promise<
     const decoder = new TextDecoder();
     let totalBytes = 0;
     let text = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) {
-        totalBytes += value.byteLength;
-        if (totalBytes > safeLimit) {
-          await reader.cancel().catch(() => {});
-          throw new ValdevraDataError(
-            'PAYLOAD_TOO_LARGE',
-            `Action body exceeds maxBodyBytes (${safeLimit})`,
-            413
-          );
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > safeLimit) {
+            await reader.cancel().catch(() => {});
+            throw new ValdevraDataError(
+              'PAYLOAD_TOO_LARGE',
+              `Action body exceeds maxBodyBytes (${safeLimit})`,
+              413
+            );
+          }
+          text += decoder.decode(value, { stream: true });
         }
-        text += decoder.decode(value, { stream: true });
       }
+      text += decoder.decode();
+      return text;
+    } finally {
+      reader.releaseLock();
     }
-    text += decoder.decode();
-    return text;
   }
   const buf = await request.arrayBuffer();
   if (buf.byteLength > safeLimit) {
@@ -2685,7 +2687,9 @@ export function createActionHandler<TContext = Record<string, unknown>>(
         const obj: Record<string, unknown> = {};
         let totalSize = 0;
         for (const [k, v] of formDataObj.entries()) {
-          totalSize += k.length + (typeof v === 'string' ? v.length : v.size);
+          totalSize +=
+            UTF8_ENCODER.encode(k).byteLength +
+            (typeof v === 'string' ? UTF8_ENCODER.encode(v).byteLength : v.size);
           if (totalSize > maxBodyBytes) {
             throw new ValdevraDataError('PAYLOAD_TOO_LARGE', 'Multipart payload exceeds limit', 413);
           }
@@ -3256,7 +3260,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
     });
     const issuesSig = signal<ValidationIssue[]>([], { name: `action:${ref.id}.issues` });
     const listeners = new Set<(snap: ActionRunnerSnapshot<TOutput>) => void>();
-    let activeAbort: AbortController | null = null;
+    const activeAborts = new Set<AbortController>();
 
     const snapshot = (): ActionRunnerSnapshot<TOutput> => ({
       actionId: ref.id,
@@ -3280,7 +3284,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
     ): Promise<ActionExecutionResult<TOutput>> {
       const mergedOpts: ActionCallOptions = { ...defaults, ...runOpts };
       const controller = new AbortController();
-      activeAbort = controller;
+      activeAborts.add(controller);
 
       const onOuter = () => controller.abort(mergedOpts.signal?.reason ?? new Error('Aborted'));
       if (mergedOpts.signal) {
@@ -3306,15 +3310,16 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
           signal: controller.signal,
         });
         batch(() => {
-          pendingCountSig.set((n) => Math.max(0, n - 1));
+          const nextPending = Math.max(0, pendingCountSig.peek() - 1);
+          pendingCountSig.set(nextPending);
           if (res.ok) {
             dataSig.set(res.data);
-            statusSig.set('success');
+            statusSig.set(nextPending > 0 ? 'pending' : 'success');
             errorSig.set(null);
             fieldErrorsSig.set({});
             issuesSig.set([]);
           } else {
-            statusSig.set('error');
+            statusSig.set(nextPending > 0 ? 'pending' : 'error');
             errorSig.set(res.error ?? 'Action failed');
             fieldErrorsSig.set(res.fieldErrors ?? {});
             issuesSig.set(res.issues ?? []);
@@ -3325,8 +3330,9 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         batch(() => {
-          pendingCountSig.set((n) => Math.max(0, n - 1));
-          statusSig.set('error');
+          const nextPending = Math.max(0, pendingCountSig.peek() - 1);
+          pendingCountSig.set(nextPending);
+          statusSig.set(nextPending > 0 ? 'pending' : 'error');
           errorSig.set(msg);
         });
         emitSnap();
@@ -3341,9 +3347,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         if (mergedOpts.signal) {
           mergedOpts.signal.removeEventListener('abort', onOuter);
         }
-        if (activeAbort === controller) {
-          activeAbort = null;
-        }
+        activeAborts.delete(controller);
       }
     }
 
@@ -3358,14 +3362,15 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       issues: issuesSig,
       run,
       abort() {
-        if (activeAbort && !activeAbort.signal.aborted) {
-          activeAbort.abort();
+        for (const ac of activeAborts) {
+          if (!ac.signal.aborted) ac.abort();
         }
       },
       reset() {
-        if (activeAbort && !activeAbort.signal.aborted) {
-          activeAbort.abort();
+        for (const ac of activeAborts) {
+          if (!ac.signal.aborted) ac.abort();
         }
+        activeAborts.clear();
         batch(() => {
           statusSig.set('idle');
           pendingCountSig.set(0);

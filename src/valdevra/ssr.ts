@@ -162,6 +162,7 @@ export function isSafeCspNonce(value: string | undefined): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
+    value.length <= 256 &&
     // eslint-disable-next-line no-control-regex
     !/[\s\u0000-\u001f\u007f]/.test(value)
   );

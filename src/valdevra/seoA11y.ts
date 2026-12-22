@@ -222,7 +222,13 @@ export function buildJsonLdScript(
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-  const nonceAttr = options.nonce ? ` nonce="${escapeXmlAndHtml(options.nonce)}"` : '';
+  const nonceAttr =
+    typeof options.nonce === 'string' &&
+    options.nonce.length > 0 &&
+    options.nonce.length <= 256 &&
+    !/[\s\u0000-\u001f\u007f]/.test(options.nonce)
+      ? ` nonce="${escapeXmlAndHtml(options.nonce)}"`
+      : '';
   return `<script type="application/ld+json"${nonceAttr}>${safeJson}</script>`;
 }
 
@@ -1715,7 +1721,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         const headingInner = getElementInnerHtml(html, elements, i);
         const headingText = stripTags(headingInner);
         const headingImgAlt = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(headingInner);
-        if (!hasHeadingAria && !headingText && !headingImgAlt?.[1]) {
+        if (!hasHeadingAria && !headingText && !headingImgAlt?.[1]?.trim()) {
           issues.push({
             level: 'warning',
             code: 'A11Y_EMPTY_HEADING',
@@ -1753,7 +1759,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const innerHtml = getElementInnerHtml(html, elements, i);
       const textContent = stripTags(innerHtml);
       const imgAltMatch = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(innerHtml);
-      if (!hasAriaName && !textContent && !imgAltMatch?.[1]) {
+      if (!hasAriaName && !textContent && !imgAltMatch?.[1]?.trim()) {
         issues.push({
           level: 'error',
           code: isCustomInteractiveRole

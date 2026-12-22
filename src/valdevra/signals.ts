@@ -758,11 +758,6 @@ export function effect(
         return;
       }
 
-      if (!force && initialized && node.state !== STATE_DIRTY && !hasAnySourceChanged(node)) {
-        node.state = STATE_CLEAN;
-        return;
-      }
-
       // Even when marked STATE_DIRTY directly, verify whether upstream actually changed
       if (!force && initialized && !hasAnySourceChanged(node)) {
         node.state = STATE_CLEAN;
@@ -1378,6 +1373,13 @@ function createReactiveObjectInternal<T extends object>(
       const existingSignal = propSignals.get(prop);
       if (existingSignal) {
         existingSignal.set(wrapped);
+      }
+      if (Array.isArray(obj) && prop === 'length') {
+        for (const [k, sig] of propSignals.entries()) {
+          if (typeof k === 'string' && /^\d+$/.test(k) && Number(k) >= obj.length) {
+            sig.set(undefined);
+          }
+        }
       }
       if (!hadKey || Array.isArray(obj)) {
         if (!Object.is(prevVal, rawNext) || !hadKey) {

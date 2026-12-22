@@ -845,17 +845,6 @@ export function analyzeValdevraSource(
     if (/\.css$/i.test(specifier) && !typeOnly && !styleImports.includes(specifier)) {
       styleImports.push(specifier);
     }
-
-    if (directives.includes('use client') && specifier.startsWith('node:') && !typeOnly) {
-      diagnostics.push({
-        code: 'VWF_NODE_BUILTIN_IN_CLIENT',
-        severity: 'error',
-        message: `Client module imports Node built-in "${specifier}". Strip or move behind a "use server" boundary.`,
-        file,
-        line: pos.line,
-        column: pos.column,
-      });
-    }
   }
 
   // Dynamic import() code-split boundaries (only in unmasked code)
@@ -961,6 +950,21 @@ export function analyzeValdevraSource(
         line: pos.line,
         column: pos.column,
       });
+    }
+  }
+
+  if (directives.includes('use client')) {
+    for (const imp of imports) {
+      if (imp.kind === 'static' && !imp.typeOnly && imp.specifier.startsWith('node:')) {
+        diagnostics.push({
+          code: 'VWF_NODE_BUILTIN_IN_CLIENT',
+          severity: 'error',
+          message: `Client module imports Node built-in "${imp.specifier}". Strip or move behind a "use server" boundary.`,
+          file,
+          line: imp.line,
+          column: imp.column,
+        });
+      }
     }
   }
 
@@ -1200,13 +1204,30 @@ function templateNodesToHCode(nodes: ParsedTemplateNode[]): string {
   return `[${nodes.map(renderOne).join(', ')}]`;
 }
 
+const STATIC_H_KEYWORDS = new Set(['true', 'false', 'null', 'undefined']);
+
 function isStaticHInvocation(callExpr: string): boolean {
   if (!/^h\(\s*['"][a-zA-Z][\w:-]*['"]/.test(callExpr)) return false;
+  if (/\$\{/.test(callExpr)) return false;
   const { masked } = scanLexicalMask(callExpr);
-  if (/=>|\b(?:props|ctx|signal|computed|effect|form|onClick|onInput|onChange|onSubmit)\b/.test(masked)) {
+  if (/=>|\?/.test(masked)) return false;
+  const idRe = /[A-Za-z_$][\w$]*/g;
+  idRe.lastIndex = 2; // skip leading `h(`
+  let m: RegExpExecArray | null;
+  while ((m = idRe.exec(masked)) !== null) {
+    const id = m[0];
+    const start = m.index;
+    const end = start + id.length;
+    if (start > 0 && masked[start - 1] === '.') return false;
+    if (STATIC_H_KEYWORDS.has(id)) continue;
+    if (id === 'h' && /^\s*\(/.test(masked.slice(end))) continue;
+    if (/^\s*:/.test(masked.slice(end))) {
+      let prev = start - 1;
+      while (prev >= 0 && /\s/.test(masked[prev])) prev--;
+      if (prev >= 0 && (masked[prev] === '{' || masked[prev] === ',')) continue;
+    }
     return false;
   }
-  if (/\$\{/.test(callExpr)) return false;
   return true;
 }
 
@@ -2452,7 +2473,7 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     totalRawBytes > 0 ? Number(((savingsBytes / totalRawBytes) * 100).toFixed(1)) : 0;
 
   const preloadLinks = entryPreload.map(
-    (href) => `<link rel="modulepreload" href="${href}" />`
+    (href) => `<link rel="modulepreload" href="${escapeScriptAttr(href)}" />`
   );
 
   const styleAssets: CompiledStyleAssetMeta[] = Array.from(styleTargets.entries()).map(
@@ -2794,10 +2815,22 @@ function escapeScriptAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function isSafeLiveReloadNonce(value: string | undefined): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 256 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\s\u0000-\u001f\u007f]/.test(value)
+  );
+}
+
 export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): string {
   const ssePath = serializeInlineScriptJson(options.ssePath ?? '/__valdevra/hmr');
   const titleText = serializeInlineScriptJson(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
-  const nonceAttr = options.nonce ? ` nonce="${escapeScriptAttr(options.nonce)}"` : '';
+  const nonceAttr = isSafeLiveReloadNonce(options.nonce)
+    ? ` nonce="${escapeScriptAttr(options.nonce)}"`
+    : '';
   return [
     `<script data-valdevra-hmr="1"${nonceAttr}>`,
     '(function(){',

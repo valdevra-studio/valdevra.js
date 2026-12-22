@@ -7936,4 +7936,63 @@ test('Phase 138 (ADR-147): RSC Flight serializes Date values as ISO strings and 
   assert.equal(json.result.pong, true);
 });
 
+test('Phase 139 (ADR-153): SSR/streaming cap CSP nonce at 256 chars and ISR clamps out-of-range timestamps', async () => {
+  const validNonce = 'a'.repeat(256);
+  const oversizeNonce = 'b'.repeat(257);
 
+  // 1. renderSsrDocument accepts 256-char nonce and rejects 257-char nonce
+  const validDoc = renderSsrDocument({
+    title: 'Valid Nonce',
+    nonce: validNonce,
+    bodyHtml: '<main>ok</main>',
+    state: { ok: true },
+  });
+  const oversizeDoc = renderSsrDocument({
+    title: 'Oversize Nonce',
+    nonce: oversizeNonce,
+    bodyHtml: '<main>ok</main>',
+    state: { ok: true },
+  });
+  assert.ok(validDoc.includes(`nonce="${validNonce}"`));
+  assert.ok(!oversizeDoc.includes('nonce='));
+
+  // 2. renderStreamingSsr accepts 256-char nonce and omits 257-char nonce on preload/swap scripts
+  const validStream = renderStreamingSsr({
+    title: 'Valid Stream',
+    nonce: validNonce,
+    shellHtml: '<!--island:isl-1-->',
+    preload: [{ href: '/app.js', as: 'script' }],
+    islands: [{ id: 'isl-1', fallbackHtml: '<span>...</span>', resolve: async () => ({ html: '<b>hi</b>' }) }],
+  });
+  const oversizeStream = renderStreamingSsr({
+    title: 'Oversize Stream',
+    nonce: oversizeNonce,
+    shellHtml: '<!--island:isl-1-->',
+    preload: [{ href: '/app.js', as: 'script' }],
+    islands: [{ id: 'isl-1', fallbackHtml: '<span>...</span>', resolve: async () => ({ html: '<b>hi</b>' }) }],
+  });
+  assert.ok((await validStream.collectText()).includes(`nonce="${validNonce}"`));
+  assert.ok(!(await oversizeStream.collectText()).includes('nonce='));
+
+  // 3. createIsrEngine clamps out-of-range finite options.now() and reqOptions.nowMs
+  const isr = createIsrEngine({
+    now: () => 1e16,
+    routes: [
+      defineStaticRoute({
+        path: '/clamped',
+        mode: 'isr',
+        title: 'Clamped',
+        revalidateSeconds: 60,
+        render: () => '<main>safe</main>',
+      }),
+    ],
+  });
+  const miss = await isr.resolve('/clamped', { nowMs: 1e16 });
+  assert.equal(miss.status, 200);
+  assert.equal(miss.cacheStatus, 'MISS');
+  assert.ok(Number.isFinite(miss.generatedAt) && Math.abs(miss.generatedAt!) <= 8_640_000_000_000_000);
+  const hit = await isr.resolve('/clamped', { nowMs: -1e16 });
+  assert.equal(hit.status, 200);
+  assert.equal(hit.cacheStatus, 'HIT');
+  assert.ok(Number.isFinite(hit.ageSeconds) && hit.ageSeconds >= 0 && hit.ageSeconds <= 60);
+});

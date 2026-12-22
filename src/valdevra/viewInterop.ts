@@ -968,6 +968,9 @@ function hasNonEmptyStringProp(props: Record<string, unknown>, key: string): boo
   return typeof v === 'string' && v.trim().length > 0;
 }
 
+const hasAriaLabel = (props: Record<string, unknown>): boolean =>
+  hasNonEmptyStringProp(props, 'aria-label') || hasNonEmptyStringProp(props, 'aria-labelledby');
+
 function isAriaHidden(props: Record<string, unknown>): boolean {
   const v = readStaticProp(props, 'aria-hidden');
   return v === true || v === 'true';
@@ -1197,7 +1200,13 @@ export function auditRenderTreeA11y(
       if (typeof node.type === 'function') {
         try {
           const rendered = node.type(props);
-          walk(rendered, depth + 1, `${path}.${node.type.name || 'Component'}`, inAriaHidden, inLabel);
+          walk(
+            rendered,
+            depth + 1,
+            `${path}.${node.type.displayName || node.type.name || 'Component'}`,
+            inAriaHidden,
+            inLabel
+          );
         } catch {
           // Ignore component throw during static inspection
         }
@@ -1317,33 +1326,23 @@ export function auditRenderTreeA11y(
       }
 
       // 7. Dialog / AlertDialog missing accessible name
-      if (!hiddenHere && (role === 'dialog' || role === 'alertdialog')) {
-        const hasDialogName =
-          hasNonEmptyStringProp(props, 'aria-label') ||
-          hasNonEmptyStringProp(props, 'aria-labelledby');
-        if (!hasDialogName) {
-          issues.push({
-            code: 'DIALOG_MISSING_NAME',
-            path: nodePath,
-            tag,
-            message: `Element with role="${role}" must specify aria-label or aria-labelledby.`,
-          });
-        }
+      if (!hiddenHere && (role === 'dialog' || role === 'alertdialog') && !hasAriaLabel(props)) {
+        issues.push({
+          code: 'DIALOG_MISSING_NAME',
+          path: nodePath,
+          tag,
+          message: `Element with role="${role}" must specify aria-label or aria-labelledby.`,
+        });
       }
 
       // 8. Tabpanel missing accessible name
-      if (!hiddenHere && role === 'tabpanel') {
-        const hasPanelName =
-          hasNonEmptyStringProp(props, 'aria-label') ||
-          hasNonEmptyStringProp(props, 'aria-labelledby');
-        if (!hasPanelName) {
-          issues.push({
-            code: 'TABPANEL_MISSING_NAME',
-            path: nodePath,
-            tag,
-            message: 'Element with role="tabpanel" must specify aria-label or aria-labelledby.',
-          });
-        }
+      if (!hiddenHere && role === 'tabpanel' && !hasAriaLabel(props)) {
+        issues.push({
+          code: 'TABPANEL_MISSING_NAME',
+          path: nodePath,
+          tag,
+          message: 'Element with role="tabpanel" must specify aria-label or aria-labelledby.',
+        });
       }
 
       // 9. Combobox missing aria-controls
@@ -1357,12 +1356,7 @@ export function auditRenderTreeA11y(
       }
 
       // 10. Progressbar missing accessible label
-      if (
-        !hiddenHere &&
-        role === 'progressbar' &&
-        !hasNonEmptyStringProp(props, 'aria-label') &&
-        !hasNonEmptyStringProp(props, 'aria-labelledby')
-      ) {
+      if (!hiddenHere && role === 'progressbar' && !hasAriaLabel(props)) {
         issues.push({
           code: 'PROGRESSBAR_MISSING_LABEL',
           path: nodePath,
@@ -1390,12 +1384,7 @@ export function auditRenderTreeA11y(
       }
 
       // 12. Listbox missing accessible label
-      if (
-        !hiddenHere &&
-        role === 'listbox' &&
-        !hasNonEmptyStringProp(props, 'aria-label') &&
-        !hasNonEmptyStringProp(props, 'aria-labelledby')
-      ) {
+      if (!hiddenHere && role === 'listbox' && !hasAriaLabel(props)) {
         issues.push({
           code: 'LISTBOX_MISSING_LABEL',
           path: nodePath,
@@ -1405,12 +1394,7 @@ export function auditRenderTreeA11y(
       }
 
       // 13. Radiogroup missing accessible label
-      if (
-        !hiddenHere &&
-        role === 'radiogroup' &&
-        !hasNonEmptyStringProp(props, 'aria-label') &&
-        !hasNonEmptyStringProp(props, 'aria-labelledby')
-      ) {
+      if (!hiddenHere && role === 'radiogroup' && !hasAriaLabel(props)) {
         issues.push({
           code: 'RADIOGROUP_MISSING_LABEL',
           path: nodePath,
@@ -1420,12 +1404,7 @@ export function auditRenderTreeA11y(
       }
 
       // 14. Tree missing accessible label
-      if (
-        !hiddenHere &&
-        role === 'tree' &&
-        !hasNonEmptyStringProp(props, 'aria-label') &&
-        !hasNonEmptyStringProp(props, 'aria-labelledby')
-      ) {
+      if (!hiddenHere && role === 'tree' && !hasAriaLabel(props)) {
         issues.push({
           code: 'TREE_MISSING_LABEL',
           path: nodePath,
@@ -1467,12 +1446,7 @@ export function auditRenderTreeA11y(
       }
 
       // 17. Meter missing accessible label
-      if (
-        !hiddenHere &&
-        role === 'meter' &&
-        !hasNonEmptyStringProp(props, 'aria-label') &&
-        !hasNonEmptyStringProp(props, 'aria-labelledby')
-      ) {
+      if (!hiddenHere && role === 'meter' && !hasAriaLabel(props)) {
         issues.push({
           code: 'METER_MISSING_LABEL',
           path: nodePath,
@@ -1549,6 +1523,18 @@ const ALLOWED_RESOURCE_RELS = new Set<RenderResourceRel>([
 
 const ALLOWED_FETCH_PRIORITIES = new Set(['high', 'low', 'auto']);
 const ALLOWED_CROSSORIGIN = new Set(['', 'anonymous', 'use-credentials']);
+const ALLOWED_PRELOAD_AS = new Set([
+  'script',
+  'style',
+  'font',
+  'image',
+  'fetch',
+  'audio',
+  'video',
+  'document',
+  'worker',
+  'track',
+]);
 
 function escapeHintAttr(str: string): string {
   return str
@@ -1604,7 +1590,7 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
     const href = typeof res.href === 'string' ? res.href.trim() : '';
     if (!isSafeHintHref(href)) continue;
     const asNorm = typeof res.as === 'string' ? res.as.trim().toLowerCase() : undefined;
-    if (res.rel === 'preload' && (!asNorm || !/^[a-z]+$/.test(asNorm))) continue;
+    if (res.rel === 'preload' && (!asNorm || !ALLOWED_PRELOAD_AS.has(asNorm))) continue;
     const typeNorm = typeof res.type === 'string' ? res.type.trim() : undefined;
     const priorityNorm =
       typeof res.fetchpriority === 'string'

@@ -355,6 +355,9 @@ export interface ValdevraForm<
   destroy(): void;
 }
 
+const hasOwn = Object.prototype.hasOwnProperty;
+const ownGet = <T>(rec: Record<string, T> | undefined, key: string): T | undefined =>
+  rec && hasOwn.call(rec, key) ? rec[key] : undefined;
 const UNSAFE_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 let formCounter = 0;
 
@@ -435,7 +438,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
   if (keysA.length !== keysB.length) return false;
   for (const k of keysA) {
     if (
-      !Object.prototype.hasOwnProperty.call(b, k) ||
+      !hasOwn.call(b, k) ||
       !deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
     ) {
       return false;
@@ -501,7 +504,7 @@ export function getFormPathValue(root: unknown, path: string): unknown {
       if (!Array.isArray(cur)) return undefined;
       cur = cur[seg];
     } else {
-      if (!Object.prototype.hasOwnProperty.call(cur, seg)) return undefined;
+      if (!hasOwn.call(cur, seg)) return undefined;
       cur = (cur as Record<string, unknown>)[seg];
     }
   }
@@ -966,14 +969,14 @@ export function createForm<
     const prev = fieldErrors.peek();
     if (!msg) {
       syncOwnedErrors.delete(key);
-      if (!(key in prev)) return;
+      if (!hasOwn.call(prev, key)) return;
       const next = { ...prev };
       delete next[key];
       fieldErrors.set(next);
     } else {
       if (fromSync) syncOwnedErrors.add(key);
       else syncOwnedErrors.delete(key);
-      if (prev[key] === msg) return;
+      if (ownGet(prev, key) === msg) return;
       fieldErrors.set({ ...prev, [key]: msg });
     }
   }
@@ -1018,7 +1021,7 @@ export function createForm<
             const p = normalizeSchemaErrorPath(issue.path);
             if (!p) {
               if (!topError) topError = issue.message;
-            } else if (!(p in nextErrors)) {
+            } else if (!hasOwn.call(nextErrors, p)) {
               nextErrors[p] = issue.message;
             }
           }
@@ -1034,21 +1037,21 @@ export function createForm<
         regOpts.required &&
         (val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0))
       ) {
-        if (!(fieldPath in nextErrors)) {
+        if (!hasOwn.call(nextErrors, fieldPath)) {
           nextErrors[fieldPath] = `${fieldPath} is required`;
         }
       }
       if (regOpts.validate) {
         const msg = regOpts.validate(val, currentValues);
-        if (msg && !(fieldPath in nextErrors)) {
+        if (msg && !hasOwn.call(nextErrors, fieldPath)) {
           nextErrors[fieldPath] = msg;
         }
       }
-      const fileRule = regOpts.fileRules ?? options.fileRules?.[fieldPath];
+      const fileRule = regOpts.fileRules ?? ownGet(options.fileRules, fieldPath);
       if (fileRule) {
-        const files = fileMetadata.peek()[fieldPath] ?? [];
+        const files = ownGet(fileMetadata.peek(), fieldPath) ?? [];
         const fileErr = validateFormFiles(files, fileRule);
-        if (fileErr && !(fieldPath in nextErrors)) {
+        if (fileErr && !hasOwn.call(nextErrors, fieldPath)) {
           nextErrors[fieldPath] = fileErr;
         }
       }
@@ -1058,9 +1061,9 @@ export function createForm<
       for (const [rawFieldPath, rule] of Object.entries(options.fileRules)) {
         const fieldPath = canon(rawFieldPath);
         if (registeredOptions.has(fieldPath)) continue;
-        const files = fileMetadata.peek()[fieldPath] ?? [];
+        const files = ownGet(fileMetadata.peek(), fieldPath) ?? [];
         const fileErr = validateFormFiles(files, rule);
-        if (fileErr && !(fieldPath in nextErrors)) {
+        if (fileErr && !hasOwn.call(nextErrors, fieldPath)) {
           nextErrors[fieldPath] = fileErr;
         }
       }
@@ -1103,7 +1106,7 @@ export function createForm<
     if (!sync.needsAsyncSchemaFallback) return { topError, schemaFieldErrors: {} };
     const extra = await resolveSchemaErrorsAsync(current);
     for (const [k, v] of Object.entries(extra.schemaFieldErrors)) {
-      if (!(k in sync.errors)) sync.errors[k] = v;
+      if (!hasOwn.call(sync.errors, k)) sync.errors[k] = v;
     }
     if (extra.schemaFormError && !topError) topError = extra.schemaFormError;
     return { topError, schemaFieldErrors: extra.schemaFieldErrors };
@@ -1115,15 +1118,13 @@ export function createForm<
       return registeredOptions.get(key)?.asyncValidator;
     }
     if (!options.asyncValidators) return undefined;
-    if (options.asyncValidators[key]) return options.asyncValidators[key];
-    if (options.asyncValidators[name]) return options.asyncValidators[name];
-    return undefined;
+    return ownGet(options.asyncValidators, key) ?? ownGet(options.asyncValidators, name);
   }
 
   async function runAsyncFieldValidator(name: string): Promise<string | undefined> {
     const key = canon(name);
     const asyncRule = getAsyncValidator(key);
-    if (!asyncRule) return fieldErrors.peek()[key];
+    if (!asyncRule) return ownGet(fieldErrors.peek(), key);
 
     clearAsyncFieldTimerAndAbort(key);
     const seq = (asyncSeq.get(key) ?? 0) + 1;
@@ -1137,13 +1138,13 @@ export function createForm<
       const val = getFormPathValue(values.peek(), key);
       const errMsg = await asyncRule.validate(val, values.peek(), controller.signal);
       if (controller.signal.aborted || asyncSeq.get(key) !== seq) {
-        return fieldErrors.peek()[key];
+        return ownGet(fieldErrors.peek(), key);
       }
       setSingleFieldError(key, errMsg ?? undefined, false);
       return errMsg ?? undefined;
     } catch (err) {
       if (controller.signal.aborted || asyncSeq.get(key) !== seq) {
-        return fieldErrors.peek()[key];
+        return ownGet(fieldErrors.peek(), key);
       }
       const message = err instanceof Error ? err.message : 'Async validation failed';
       setSingleFieldError(key, message, false);
@@ -1191,7 +1192,7 @@ export function createForm<
     for (const existingKey of Object.keys(nextErrors)) {
       if (scopedKeys && !scopedKeys.has(existingKey)) continue;
       if (
-        !(existingKey in sync.errors) &&
+        !hasOwn.call(sync.errors, existingKey) &&
         !getAsyncValidator(existingKey) &&
         (syncOwnedErrors.has(existingKey) || scopedKeys?.has(existingKey))
       ) {
@@ -1221,14 +1222,14 @@ export function createForm<
     const { topError: asyncTop, schemaFieldErrors } = sync.needsAsyncSchemaFallback
       ? await mergeAsyncSchemaErrors(sync, current)
       : { topError: sync.topError, schemaFieldErrors: {} as Record<string, string> };
-    const asyncSchemaErr = schemaFieldErrors[key];
+    const asyncSchemaErr = ownGet(schemaFieldErrors, key);
 
-    const syncErr = sync.errors[key] ?? asyncSchemaErr;
+    const syncErr = ownGet(sync.errors, key) ?? asyncSchemaErr;
     batch(() => {
       const nextErrors = { ...fieldErrors.peek() };
       for (const existingKey of Object.keys(nextErrors)) {
         if (
-          !(existingKey in sync.errors) &&
+          !hasOwn.call(sync.errors, existingKey) &&
           !getAsyncValidator(existingKey) &&
           syncOwnedErrors.has(existingKey)
         ) {
@@ -1273,7 +1274,7 @@ export function createForm<
 
     if (opts.includeAsync !== false) {
       const asyncTargets = targetKeys.filter(
-        (key) => Boolean(getAsyncValidator(key)) && !(key in sync.errors)
+        (key) => Boolean(getAsyncValidator(key)) && !hasOwn.call(sync.errors, key)
       );
       if (asyncTargets.length > 0) {
         await Promise.all(asyncTargets.map((key) => runAsyncFieldValidator(key)));
@@ -1283,8 +1284,9 @@ export function createForm<
     const currentErrors = fieldErrors.peek();
     const scopedFieldErrors: Record<string, string> = {};
     for (const key of targetKeys) {
-      if (currentErrors[key]) {
-        scopedFieldErrors[key] = currentErrors[key];
+      const errMsg = ownGet(currentErrors, key);
+      if (errMsg) {
+        scopedFieldErrors[key] = errMsg;
       }
     }
     const curFormError = formError.peek();
@@ -1322,7 +1324,7 @@ export function createForm<
           asyncNames.add(canon(k));
         }
       }
-      const candidates = Array.from(asyncNames).filter((name) => !(name in sync.errors));
+      const candidates = Array.from(asyncNames).filter((name) => !hasOwn.call(sync.errors, name));
       if (candidates.length > 0) {
         await Promise.all(candidates.map((name) => runAsyncFieldValidator(name)));
       }
@@ -1360,14 +1362,14 @@ export function createForm<
     if (shouldValidate) {
       const sync = collectSyncFieldAndSchemaErrors(values.peek());
       if (sync.needsAsyncSchemaFallback) {
-        void validateField(key, { includeAsync: !sync.errors[key] });
+        void validateField(key, { includeAsync: !hasOwn.call(sync.errors, key) });
         return;
       }
       batch(() => {
         // Reconcile stale sync errors across dependent fields without clobbering manual/async errors on unrelated fields
         const merged = { ...fieldErrors.peek() };
         for (const existingKey of Object.keys(merged)) {
-          if (!(existingKey in sync.errors) && syncOwnedErrors.has(existingKey)) {
+          if (!hasOwn.call(sync.errors, existingKey) && syncOwnedErrors.has(existingKey)) {
             delete merged[existingKey];
             syncOwnedErrors.delete(existingKey);
           }
@@ -1376,7 +1378,7 @@ export function createForm<
           merged[k] = msg;
           syncOwnedErrors.add(k);
         }
-        if (!(key in sync.errors)) {
+        if (!hasOwn.call(sync.errors, key)) {
           delete merged[key];
           syncOwnedErrors.delete(key);
         }
@@ -1385,7 +1387,7 @@ export function createForm<
           formError.set(sync.topError);
         }
       });
-      if (!sync.errors[key] && getAsyncValidator(key)) {
+      if (!hasOwn.call(sync.errors, key) && getAsyncValidator(key)) {
         scheduleAsyncValidation(key);
       }
     }
@@ -1514,7 +1516,7 @@ export function createForm<
     let changed = false;
     for (const key of list) {
       syncOwnedErrors.delete(key);
-      if (key in next) {
+      if (hasOwn.call(next, key)) {
         delete next[key];
         changed = true;
       }
@@ -1536,7 +1538,10 @@ export function createForm<
     const key = canon(name);
     const normalized = normalizeFormFiles(filesInput);
     const effectiveRules =
-      rules ?? registeredOptions.get(key)?.fileRules ?? options.fileRules?.[key] ?? options.fileRules?.[name];
+      rules ??
+      registeredOptions.get(key)?.fileRules ??
+      ownGet(options.fileRules, key) ??
+      ownGet(options.fileRules, name);
     const err = effectiveRules ? validateFormFiles(normalized, effectiveRules) : undefined;
 
     batch(() => {
@@ -1558,17 +1563,17 @@ export function createForm<
   function getError(name: string): string | undefined {
     const key = canon(name);
     const map = fieldErrors.get();
-    return map[key] ?? map[name];
+    return ownGet(map, key) ?? ownGet(map, name);
   }
 
   function isFieldDirty(name: string): boolean {
     const key = canon(name);
-    return Boolean(dirtyFields.get()[key]);
+    return Boolean(ownGet(dirtyFields.get(), key));
   }
 
   function isFieldTouched(name: string): boolean {
     const key = canon(name);
-    return Boolean(touchedFields.get()[key]);
+    return Boolean(ownGet(touchedFields.get(), key));
   }
 
   function getFieldState<TField = unknown>(name: string): FormFieldState<TField> {
@@ -1576,8 +1581,8 @@ export function createForm<
     const domId = `${id}-${sanitizeDomId(key)}`;
     const errorId = `${domId}-error`;
     const errs = fieldErrors.get();
-    const err = errs[key] ?? errs[name];
-    const validating = Boolean(validatingFields.get()[key]);
+    const err = ownGet(errs, key) ?? ownGet(errs, name);
+    const validating = Boolean(ownGet(validatingFields.get(), key));
     const req = registeredOptions.get(key)?.required;
 
     const a11y: FormA11yProps = {
@@ -1712,12 +1717,12 @@ export function createForm<
         touchedFields.set(nextTouched);
       }
       const nextFiles = { ...fileMetadata.peek() };
-      if (key in nextFiles) {
+      if (hasOwn.call(nextFiles, key)) {
         delete nextFiles[key];
         fileMetadata.set(nextFiles);
       }
       const curVal = { ...validatingFields.peek() };
-      if (key in curVal) {
+      if (hasOwn.call(curVal, key)) {
         delete curVal[key];
         validatingFields.set(curVal);
       }
@@ -1766,7 +1771,7 @@ export function createForm<
     const keys = Object.keys(errs);
     if (keys.length === 0) return null;
     for (const regKey of registeredOptions.keys()) {
-      if (regKey in errs) return regKey;
+      if (hasOwn.call(errs, regKey)) return regKey;
     }
     return keys[0];
   }
@@ -1782,8 +1787,8 @@ export function createForm<
 
     const buildA11y = (): FormA11yProps => {
       const errs = fieldErrors.get();
-      const err = errs[key] ?? errs[name];
-      const validating = Boolean(validatingFields.get()[key]);
+      const err = ownGet(errs, key) ?? ownGet(errs, name);
+      const validating = Boolean(ownGet(validatingFields.get(), key));
       return {
         id: domId,
         name: key,
@@ -1802,11 +1807,11 @@ export function createForm<
       setValue: (next, opts) => setValue(key, next, opts),
       getError: () => {
         const errs = fieldErrors.get();
-        return errs[key] ?? errs[name];
+        return ownGet(errs, key) ?? ownGet(errs, name);
       },
-      isTouched: () => Boolean(touchedFields.get()[key]),
-      isDirty: () => Boolean(dirtyFields.get()[key]),
-      isValidating: () => Boolean(validatingFields.get()[key]),
+      isTouched: () => Boolean(ownGet(touchedFields.get(), key)),
+      isDirty: () => Boolean(ownGet(dirtyFields.get(), key)),
+      isValidating: () => Boolean(ownGet(validatingFields.get(), key)),
       getA11yProps: buildA11y,
       onInput: (evOrVal) => setValue(key, extractInputValue(evOrVal), { touch: true }),
       onChange: (evOrVal) => setValue(key, extractInputValue(evOrVal), { touch: true }),
@@ -1882,7 +1887,7 @@ export function createForm<
       for (const existingKey of Object.keys(nextErrors)) {
         if (
           arraySubtreeRe.test(existingKey) &&
-          !(existingKey in sync.errors) &&
+          !hasOwn.call(sync.errors, existingKey) &&
           syncOwnedErrors.has(existingKey)
         ) {
           delete nextErrors[existingKey];
@@ -2072,7 +2077,7 @@ export function createForm<
         for (const [k, val] of Object.entries(obj as Record<string, unknown>)) {
           if (UNSAFE_PATH_KEYS.has(k)) continue;
           const nextKey = prefix ? `${prefix}.${k}` : k;
-          if (canon(nextKey) in uploaded) continue;
+          if (hasOwn.call(uploaded, canon(nextKey))) continue;
           appendEntries(val, nextKey);
         }
         return;
@@ -2188,7 +2193,7 @@ export function createForm<
         if (!Array.isArray(cur)) return;
         cur = cur[seg];
       } else {
-        if (UNSAFE_PATH_KEYS.has(seg) || !Object.prototype.hasOwnProperty.call(cur, seg)) return;
+        if (UNSAFE_PATH_KEYS.has(seg) || !hasOwn.call(cur, seg)) return;
         cur = (cur as Record<string, unknown>)[seg];
       }
     }
@@ -2198,7 +2203,7 @@ export function createForm<
       if (Array.isArray(cur) && leaf >= 0 && leaf < cur.length) {
         cur[leaf] = undefined;
       }
-    } else if (!UNSAFE_PATH_KEYS.has(leaf) && Object.prototype.hasOwnProperty.call(cur, leaf)) {
+    } else if (!UNSAFE_PATH_KEYS.has(leaf) && hasOwn.call(cur, leaf)) {
       delete (cur as Record<string, unknown>)[leaf];
     }
   }

@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-147`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-158`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 102/102 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 113/113 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -110,4 +110,12 @@ This document reflects **actual implemented and verified** functionality in the 
 | Router Origin Normalization, Cache Epoch Fencing, SWR TTL Preservation, Grouped Invalidation & Data SWR Inflight / Hydrate / CSRF Fixes (`ADR-148`) | `VERIFIED` | `src/valdevra/{router,data}.ts` + `core.test.ts` Phase 143 + `ADR-148` |
 | Reactive Set-Trap Untracking, Styles Minifier / Scoping / Manifest Edge Cases & i18n Case-Insensitive Plain Headers (`ADR-149`) | `VERIFIED` | `src/valdevra/{signals,styles,i18n}.ts` + `core.test.ts` Phase 144 + `ADR-149` |
 | Tiered Cache L1 Backfill Fencing & HTML / Security / A11y Prototype Guards (`ADR-150`) | `VERIFIED` | `src/valdevra/{store,security,seoA11y}.ts` + `core.test.ts` Phase 145 + `ADR-150` |
+| View CSP Nonce Validation, Attr Prototype Guard, Island `key` Stripping, Stream Error Parity & Restored 5 `@valdevra/core/ui` Exports (`ADR-151`) | `VERIFIED` | `src/valdevra/{view,viewComponents,viewProComponents}.ts` + `core.test.ts` Phase 146 + `ADR-151` |
+| `PinInput` Disabled/Dedup/`Home`+`End`, `MultiSelect` Focus-Out Close, A11y `displayName` Parity & Preload `as` Allowlist (`ADR-152`) | `VERIFIED` | `src/valdevra/{viewInterop,viewProComponents}.ts` + `core.test.ts` Phase 147 + `ADR-152` |
+| SSR/Streaming 256-Char CSP Nonce Cap, ISR Timestamp Clamping & Live Chromium UI Kit Polish (`ADR-153`) | `VERIFIED` | `src/valdevra/{ssr,staticRender}.ts` + `src/components/ProWorkbenches.tsx` + `server.test.ts` Phase 139 + `ADR-153` |
+| Compiler Static Hoisting Soundness & RSC Client `key`/`cite`/`on*` Guards (`ADR-154`) | `VERIFIED` | `src/valdevra/{compiler.ts,rscClient.tsx}` + `core.test.ts` Phase 148 + `react.test.tsx` + `ADR-154` |
+| Compiler `node:*` Re-Export Client Diagnostic, Preload Escaping & Live-Reload Nonce Validation (`ADR-155`) | `VERIFIED` | `src/valdevra/compiler.ts` + `core.test.ts` Phase 149 + `ADR-155` |
+| Style/SEO CSP Nonce Parity, CSS Module Prototype-Key Safety & Whitespace `img[alt]` A11y Fix (`ADR-156`) | `VERIFIED` | `src/valdevra/{styles,seoA11y}.ts` + `core.test.ts` Phase 150 + `ADR-156` |
+| Reactive Array Truncation Notification & Form Prototype-Key Safety (`ADR-157`) | `VERIFIED` | `src/valdevra/{signals,form}.ts` + `core.test.ts` Phase 151 + `ADR-157` |
+| Router & Data Byte Bounds, Abort Isolation, Epoch Fencing & Action Runner Concurrency (`ADR-158`) | `VERIFIED` | `src/valdevra/{router,data}.ts` + `core.test.ts` Phase 152 + `ADR-158` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

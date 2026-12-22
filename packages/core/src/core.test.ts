@@ -15156,6 +15156,566 @@ test('Phase 145 (ADR-150): tiered cache L1 backfill fencing, HTML/URL entity & t
   assert.equal(protoAttrReport.passed, true);
 });
 
+test('Phase 146 (ADR-151): view.ts bare on*, prototype attr alias guard, CSP nonce validation, stream non-Error parity, and island key stripping', async () => {
+  // 1. Bare `on` and `on*` string props are omitted during SSR while normal attrs remain
+  const bareOnHtml = renderViewToString(
+    h('div', { on: 'alert(1)', onClick: 'bad()', id: 'ok' }, 'hi')
+  ).html;
+  assert.equal(bareOnHtml, '<div id="ok">hi</div>');
 
+  // 2. Prototype property names in attrs do not traverse Object.prototype via HTML_ATTR_ALIASES
+  const protoAttrHtml = renderViewToString(
+    h('div', { toString: 'safe', valueOf: 'ok', hasOwnProperty: 'yes' }, 'hi')
+  ).html;
+  assert.equal(protoAttrHtml, '<div toString="safe" valueOf="ok" hasOwnProperty="yes">hi</div>');
 
+  // 3. renderValdevraPage validates CSP nonces (rejects whitespace/control chars/>256, keeps valid)
+  const invalidPage = renderValdevraPage({
+    title: 'T',
+    body: h('p', null, 'B'),
+    styles: 'a{color:red}',
+    nonce: 'bad nonce\r\nx',
+  });
+  assert.equal(invalidPage.includes('nonce='), false);
+
+  const oversizedPage = renderValdevraPage({
+    title: 'T',
+    body: h('p', null, 'B'),
+    styles: 'a{}',
+    nonce: 'n'.repeat(257),
+  });
+  assert.equal(oversizedPage.includes('nonce='), false);
+
+  const validPage = renderValdevraPage({
+    title: 'T',
+    body: h('p', null, 'B'),
+    styles: 'a{}',
+    nonce: 'valid-nonce_123',
+  });
+  assert.equal(validPage.includes('<style nonce="valid-nonce_123">'), true);
+  assert.equal(
+    validPage.includes('<script id="__VALDEVRA_STATE__" nonce="valid-nonce_123"'),
+    true
+  );
+
+  // 4. renderViewToStream validates CSP nonce and preserves non-Error string throw messages via toErrObj()
+  const readStreamText = async (stream: ReadableStream<Uint8Array>): Promise<string> => {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let out = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+    }
+    return out + decoder.decode();
+  };
+
+  let attemptInvalid = 0;
+  const AsyncThrowInvalid = defineComponent(() => {
+    attemptInvalid += 1;
+    if (attemptInvalid === 1) throw Promise.resolve('ready');
+    throw 'custom-stream-err';
+  });
+  const capturedErrors: string[] = [];
+  const invalidStreamHtml = await readStreamText(
+    renderViewToStream(
+      h(Suspense, { fallback: h('span', null, 'loading') }, h(AsyncThrowInvalid, null)),
+      {
+        nonce: 'bad nonce\n',
+        onError: (err) => capturedErrors.push(err.message),
+      }
+    )
+  );
+  assert.equal(invalidStreamHtml.includes('nonce='), false);
+  assert.equal(
+    invalidStreamHtml.includes('<div data-vwf-stream-error="true">custom-stream-err</div>'),
+    true
+  );
+  assert.deepEqual(capturedErrors, ['custom-stream-err']);
+
+  let attemptValid = 0;
+  const AsyncResolveValid = defineComponent(() => {
+    attemptValid += 1;
+    if (attemptValid === 1) throw Promise.resolve('ready');
+    return h('span', null, 'resolved');
+  });
+  const validStreamHtml = await readStreamText(
+    renderViewToStream(
+      h(Suspense, { fallback: h('span', null, 'loading') }, h(AsyncResolveValid, null)),
+      { nonce: 'stream-ok' }
+    )
+  );
+  assert.equal(validStreamHtml.includes('<script nonce="stream-ok">'), true);
+  assert.equal(validStreamHtml.includes('<span>resolved</span>'), true);
+
+  // 5. Island serialization strips `key` along with other reserved prop keys
+  const DemoIsland = defineComponent<{ label: string; key?: string }>(
+    (props) => h('span', null, props.label),
+    { name: 'DemoIsland', island: true }
+  );
+  const islandRes = renderViewToString(
+    h(DemoIsland, { label: 'hello', key: 'row-1' })
+  );
+  assert.equal(islandRes.islands.length, 1);
+  assert.equal('key' in islandRes.islands[0].props, false);
+  assert.deepEqual(islandRes.islands[0].props, { label: 'hello' });
+  assert.equal(islandRes.html.includes('&quot;key&quot;'), false);
+
+  // 6. Restored @valdevra/core/ui exports (SkipLink, Spinner, formatRelativeTime/TimeAgo, ScrollArea, ConfirmDialog)
+  const uiMod = await import('./ui.ts');
+  assert.equal(
+    renderViewToString(h(uiMod.SkipLink, { targetId: 'bad id/xss' })).html.includes('href="#main-content"'),
+    true
+  );
+  const spinnerHtml = renderViewToString(
+    h(uiMod.Spinner, { label: 'Syncing', size: 16, color: 'javascript:bad' })
+  ).html;
+  assert.equal(spinnerHtml.includes('role="status"'), true);
+  assert.equal(spinnerHtml.includes('stroke="currentColor"'), true);
+  assert.equal(uiMod.formatRelativeTime(1000, 1000 + 120_000), '2m ago');
+  assert.equal(uiMod.formatRelativeTime('invalid-date'), '');
+  assert.equal(
+    renderViewToString(h(uiMod.TimeAgo, { value: 1000, now: 1000 + 300_000 })).html.includes('5m ago'),
+    true
+  );
+  const scrollHtml = renderViewToString(
+    h(uiMod.ScrollArea, { label: 'Logs', maxHeight: '120px' }, 'ok')
+  ).html;
+  assert.equal(scrollHtml.includes('role="region"') && scrollHtml.includes('max-height:120px'), true);
+  const confirmHtml = renderViewToString(
+    h(uiMod.ConfirmDialog, {
+      open: true,
+      title: 'Delete',
+      tone: 'danger',
+      ssrInline: true,
+      pending: true,
+    })
+  ).html;
+  assert.equal(
+    confirmHtml.includes('role="alertdialog"') && confirmHtml.includes('aria-busy="true"'),
+    true
+  );
+});
+
+test('Phase 147 (ADR-152): PinInput disabled/dedup onComplete/Home+End, MultiSelect focusout/disabled guard, audit displayName path, and preload `as` allowlist', async () => {
+  const { auditRenderTreeA11y, dedupeRenderResources, mountView } = await import('./view.ts');
+  const { MultiSelect, PinInput } = await import('./ui.ts');
+  const { createTestDom } = await import('./testing.ts');
+
+  // 1. auditRenderTreeA11y uses component displayName in issue paths
+  const NamedWidget = defineComponent(() => h('button', null), { name: 'NamedWidget' });
+  const a11yReport = auditRenderTreeA11y(h(NamedWidget, null));
+  assert.equal(a11yReport.passed, false);
+  assert.equal(a11yReport.issues[0].path.includes('NamedWidget'), true);
+
+  // 2. dedupeRenderResources rejects non-standard preload `as` destinations while keeping valid ones
+  const hints = dedupeRenderResources([
+    { rel: 'preload', href: '/bad.bin', as: 'bogus' },
+    { rel: 'preload', href: '/app.js', as: 'script' },
+    { rel: 'preload', href: '/hero.webp', as: 'image' },
+    { rel: 'preload', href: '/data.json', as: 'fetch' },
+  ]);
+  assert.deepEqual(
+    hints.map((item) => item.href),
+    ['/app.js', '/hero.webp', '/data.json']
+  );
+
+  // 3. PinInput Home/End slot navigation and duplicate onComplete suppression
+  const dom = createTestDom();
+  const root = dom.document.createElement('div');
+  const completed: string[] = [];
+  const pinVal = signal('1234');
+  const pinHandle = mountView(
+    root as unknown as DomElementLike,
+    h(PinInput, {
+      label: 'Code',
+      length: 4,
+      value: pinVal,
+      onComplete: (code) => completed.push(code),
+    }),
+    { document: dom.document }
+  );
+  const inputs = Array.from(root.querySelectorAll?.('input') ?? []) as unknown as Array<{
+    value: string;
+    focus: () => void;
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+  }>;
+  assert.equal(inputs.length, 4);
+  const focused: number[] = [];
+  inputs.forEach((el, idx) => {
+    const orig = el.focus?.bind(el);
+    el.focus = () => {
+      focused.push(idx);
+      orig?.();
+    };
+  });
+  inputs[2].dispatch('keydown', { key: 'Home', preventDefault() {} });
+  inputs[0].dispatch('keydown', { key: 'End', preventDefault() {} });
+  assert.deepEqual(focused, [0, 3]);
+  // Re-entering same code '4' in slot 3 yields '1234' === prev, so onComplete must not fire
+  inputs[3].value = '4';
+  inputs[3].dispatch('input', { target: inputs[3] });
+  assert.equal(completed.length, 0);
+  // Entering new digit '9' changes code to '1239', firing onComplete once
+  inputs[3].value = '9';
+  inputs[3].dispatch('input', { target: inputs[3] });
+  assert.deepEqual(completed, ['1239']);
+  pinHandle.unmount();
+
+  // 4. MultiSelect closes on focusout outside root and blocks option clicks while disabled
+  const msRoot = dom.document.createElement('div');
+  const outsideEl = dom.document.createElement('button');
+  const msSelected = signal<string[]>([]);
+  const msHandle = mountView(
+    msRoot as unknown as DomElementLike,
+    h(MultiSelect, {
+      label: 'Regions',
+      options: [
+        { value: 'us', label: 'US' },
+        { value: 'eu', label: 'EU' },
+      ],
+      selected: msSelected,
+    }),
+    { document: dom.document }
+  );
+  const msWrap = msRoot.childNodes?.[0] as unknown as {
+    contains?: (n: unknown) => boolean;
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+  };
+  const trigger = msRoot.querySelectorAll?.('button')[0] as unknown as {
+    getAttribute: (n: string) => string | null;
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+  };
+  trigger.dispatch('click');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  // Focus moving outside closes dropdown
+  msWrap.contains = (n: unknown) => n === trigger;
+  msWrap.dispatch('focusout', { relatedTarget: outsideEl });
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  msHandle.unmount();
+
+  // Disabled MultiSelect ignores trigger/option clicks
+  const msDisRoot = dom.document.createElement('div');
+  const msDisSel = signal<string[]>([]);
+  const msDisHandle = mountView(
+    msDisRoot as unknown as DomElementLike,
+    h(MultiSelect, {
+      label: 'Locked',
+      options: [{ value: 'us', label: 'US' }],
+      selected: msDisSel,
+      disabled: true,
+    }),
+    { document: dom.document }
+  );
+  const disTrigger = msDisRoot.querySelectorAll?.('button')[0] as unknown as {
+    getAttribute: (n: string) => string | null;
+    dispatch: (type: string, ev?: Record<string, unknown>) => void;
+  };
+  disTrigger.dispatch('click');
+  assert.equal(disTrigger.getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(msDisSel.get(), []);
+  msDisHandle.unmount();
+});
+
+test('Phase 148 (ADR-154): compiler static hoisting rejects free identifiers, member accesses, shorthand props & dynamic calls', () => {
+  const source = `import { h } from '@valdevra/core';
+export function Panel(props: { label: string; onKeyDown: () => void }) {
+  const ttl = 60;
+  const a = h('div', { 'data-ttl': ttl }, 'unsafe-local');
+  const b = h('button', { onKeyDown: props.onKeyDown }, 'unsafe-handler');
+  const c = h('span', { title: props.label }, 'unsafe-member');
+  const d = h('div', { ttl }, 'unsafe-shorthand');
+  const e = h('p', { className: 'ok', style: { gap: 4 } }, h('strong', null, 'pure-static'));
+  return [a, b, c, d, e];
+}`;
+  const res = compileValdevraSource({
+    file: 'src/Panel.ts',
+    source,
+    target: 'client',
+    minify: false,
+    hoistStatic: true,
+  });
+  assert.equal(res.transforms.hoistedNodes, 1);
+  assert.ok(res.code.includes('/*#__PURE__*/ h(\'p\', { className: \'ok\', style: { gap: 4 } }, h(\'strong\', null, \'pure-static\'))'));
+  assert.ok(!res.code.includes('/*#__PURE__*/ h(\'div\', { \'data-ttl\': ttl }'));
+  assert.ok(!res.code.includes('/*#__PURE__*/ h(\'button\', { onKeyDown:'));
+  assert.ok(!res.code.includes('/*#__PURE__*/ h(\'span\', { title:'));
+  assert.ok(!res.code.includes('/*#__PURE__*/ h(\'div\', { ttl }'));
+});
+
+test('Phase 149 (ADR-155): compiler flags node:* re-exports in use client modules and validates live-reload CSP nonces', () => {
+  // 1. Both `export * from "node:fs"` and `export { readFile } from "node:fs/promises"` emit VWF_NODE_BUILTIN_IN_CLIENT
+  const analysis = analyzeValdevraSource(
+    'src/ClientLeak.ts',
+    `'use client';
+export * from 'node:fs';
+export { readFile } from 'node:fs/promises';
+export type { Dirent } from 'node:fs';
+`
+  );
+  const nodeErrors = analysis.diagnostics.filter((d) => d.code === 'VWF_NODE_BUILTIN_IN_CLIENT');
+  assert.equal(nodeErrors.length, 2);
+  assert.ok(nodeErrors.some((d) => d.message.includes('node:fs')));
+  assert.ok(nodeErrors.some((d) => d.message.includes('node:fs/promises')));
+
+  // 2. createLiveReloadScript rejects whitespace, control chars, empty, and >256-char nonces; keeps valid nonce
+  assert.ok(!createLiveReloadScript({ nonce: 'bad nonce' }).includes('nonce='));
+  assert.ok(!createLiveReloadScript({ nonce: 'bad\nnonce' }).includes('nonce='));
+  assert.ok(!createLiveReloadScript({ nonce: '' }).includes('nonce='));
+  assert.ok(!createLiveReloadScript({ nonce: 'x'.repeat(257) }).includes('nonce='));
+  assert.ok(createLiveReloadScript({ nonce: 'a'.repeat(256) }).includes(`nonce="${'a'.repeat(256)}"`));
+});
+
+test('Phase 150 (ADR-156): style/SEO CSP nonce validation, CSS module prototype-key safety & whitespace img alt a11y check', () => {
+  // 1. Style registry CSP nonce validation parity
+  const reg = createStyleRegistry();
+  reg.register('base', '.card { color: red; }');
+  assert.ok(!reg.toStyleTag({ nonce: '' }).includes('nonce='));
+  assert.ok(!reg.toStyleTag({ nonce: 'bad nonce' }).includes('nonce='));
+  assert.ok(!reg.toStyleTag({ nonce: 'bad\nnonce' }).includes('nonce='));
+  assert.ok(!reg.toStyleTag({ nonce: 'x'.repeat(257) }).includes('nonce='));
+  const validStyleNonce = 's'.repeat(256);
+  assert.ok(reg.toStyleTag({ nonce: validStyleNonce }).includes(`nonce="${validStyleNonce}"`));
+
+  // 2. CSS module prototype-key safety (.toString / .constructor / composes: toString)
+  const mod = compileCssModule(
+    `.base { padding: 4px; }
+.toString { composes: base; color: red; }
+.constructor { composes: toString; margin: 0; }`,
+    'Proto.module.css'
+  );
+  const cls = mod.classes as unknown as Record<string, string>;
+  const comp = mod.composedFrom as unknown as Record<string, string[]>;
+  assert.equal(typeof cls['toString'], 'string');
+  assert.ok(cls['toString'].startsWith('toString__'));
+  assert.ok(cls['toString'].includes(cls['base']));
+  assert.equal(typeof cls['constructor'], 'string');
+  assert.ok(cls['constructor'].startsWith('constructor__'));
+  assert.ok(comp['toString']?.includes('base'));
+  assert.ok(comp['constructor']?.includes('toString'));
+
+  // 3. SEO JSON-LD & head tag CSP nonce validation parity
+  const payload = { '@context': 'https://schema.org', '@type': 'WebPage', name: 'Home' };
+  assert.ok(!buildJsonLdScript(payload, { nonce: '' }).includes('nonce='));
+  assert.ok(!buildJsonLdScript(payload, { nonce: 'bad nonce' }).includes('nonce='));
+  assert.ok(!buildJsonLdScript(payload, { nonce: 'bad\tnonce' }).includes('nonce='));
+  assert.ok(!buildJsonLdScript(payload, { nonce: 'y'.repeat(257) }).includes('nonce='));
+  const validSeoNonce = 'n'.repeat(256);
+  assert.ok(buildJsonLdScript(payload, { nonce: validSeoNonce }).includes(`nonce="${validSeoNonce}"`));
+  assert.ok(!renderSeoHeadTags({ jsonLd: [payload] }, { nonce: 'bad nonce' }).includes('nonce='));
+  assert.ok(renderSeoHeadTags({ jsonLd: [payload] }, { nonce: validSeoNonce }).includes(`nonce="${validSeoNonce}"`));
+
+  // 4. Whitespace-only img alt inside heading/button/link does not count as an accessible label
+  const a11y = auditAccessibilityHtml(
+    '<html><head><title>T</title></head><body><main><h1><img src="/a.png" alt="   " /></h1><button><img src="/b.png" alt="  " /></button><a href="/x"><img src="/c.png" alt=" " /></a></main></body></html>'
+  );
+  assert.ok(a11y.issues.some((i) => i.code === 'A11Y_EMPTY_HEADING'));
+  assert.ok(a11y.issues.some((i) => i.code === 'A11Y_BUTTON_NAME'));
+  assert.ok(a11y.issues.some((i) => i.code === 'A11Y_LINK_NAME'));
+});
+
+test('Phase 151 (ADR-157): reactive array length truncation & prototype-key form field safety', async () => {
+  // 1. Reactive array truncation updates tracked index signals to undefined
+  const arr = reactive([10, 20, 30]);
+  const observed: Array<number | undefined> = [];
+  const stop = effect(() => {
+    observed.push(arr[2]);
+  });
+  assert.deepEqual(observed, [30]);
+  arr.length = 1;
+  assert.deepEqual(observed, [30, undefined]);
+  stop();
+
+  // 2. Form fields named after Object.prototype keys (toString, valueOf) work cleanly
+  const form = createForm<Record<string, unknown>>({
+    initialValues: { toString: '', valueOf: '' },
+  });
+  const tsField = form.register('toString', { required: true });
+  assert.equal(form.getError('toString'), undefined);
+  assert.equal(tsField.getError(), undefined);
+  assert.equal(form.getFieldState('toString').a11y['aria-invalid'], 'false');
+  assert.equal(form.getFirstErrorField(), null);
+
+  const res = await form.validateAll();
+  assert.equal(res.valid, false);
+  assert.equal(form.getError('toString'), 'toString is required');
+  assert.equal(form.getFieldState('toString').a11y['aria-invalid'], 'true');
+  assert.equal(form.getFirstErrorField(), 'toString');
+
+  form.clearErrors('toString');
+  assert.equal(form.getError('toString'), undefined);
+  assert.equal(form.getFieldState('toString').a11y['aria-invalid'], 'false');
+  form.destroy();
+});
+
+test('Phase 152 (ADR-158): router & data byte bounds, prototype-safe layout data, abort isolation & epoch fencing', async () => {
+  // 1. Router layout named "toString" without a loader receives undefined (not Object.prototype.toString)
+  let capturedLayoutData: unknown = 'sentinel';
+  let clock = 1000;
+  const r = createRouter(
+    [
+      {
+        path: '/proto',
+        name: 'toString',
+        renderLayout: ({ data, childrenHtml }) => {
+          capturedLayoutData = data;
+          return `<section>${childrenHtml}</section>`;
+        },
+        children: [
+          {
+            path: 'leaf',
+            renderPage: () => '<p>ok</p>',
+            cache: { ttlMs: 500 },
+            loader: async () => {
+              clock += 400; // loader takes 400ms of a 500ms TTL
+              return { loaded: true };
+            },
+          },
+          {
+            path: 'unsafe-act',
+            middleware: [() => ({ allow: false, redirect: 'javascript:alert(1)' })],
+            action: () => ({ ok: true }),
+          },
+          {
+            path: 'unsafe-guard',
+            guard: () => ({ allow: false, redirect: 'javascript:alert(1)' }),
+            action: () => ({ ok: true }),
+          },
+          {
+            path: 'self',
+            redirectTo: '/proto/self',
+          },
+        ],
+      },
+    ],
+    { now: () => clock }
+  );
+
+  const resolved = await r.resolveRequest('/proto/leaf');
+  assert.equal(resolved.status, 'matched');
+  assert.equal(capturedLayoutData, undefined);
+
+  // 2. Slow prefetch stamps storedAt/expiresAt AFTER the loader completes (so entry is still fresh at t=1450)
+  clock = 1000;
+  const pref = await r.prefetch('/proto/leaf');
+  assert.equal(pref.cached, true);
+  clock = 1600; // 200ms after loader finished at 1400 (within 500ms post-load TTL; would fail pre-load TTL of 1500)
+  const nav = await r.navigate('/proto/leaf');
+  assert.equal(nav.fromCache, true);
+
+  // 3. executeAction blocks unsafe middleware & guard redirect targets directly
+  const actRes = await r.executeAction('/proto/unsafe-act', {});
+  assert.equal(actRes.ok, false);
+  assert.equal(actRes.status, 400);
+  const guardActRes = await r.executeAction('/proto/unsafe-guard', {});
+  assert.equal(guardActRes.ok, false);
+  assert.equal(guardActRes.status, 400);
+
+  // 4. Self-redirect is caught immediately
+  const selfRes = await r.resolveRequest('/proto/self');
+  assert.equal(selfRes.status, 'error');
+  assert.match(String(selfRes.error), /cycle/i);
+
+  // 5. Deferred stream enforces maxBufferBytes in UTF-8 bytes (3-byte CJK chars cannot bypass byte limit)
+  const cjkPayload = '中'.repeat(400); // 400 UTF-16 code units, 1200 UTF-8 bytes (> 1024)
+  const cjkStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: 'critical', wire: cjkPayload })));
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    () => consumeDeferredStream(cjkStream, { maxBufferBytes: 1024 }),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'STREAM_PROTOCOL_ERROR'
+  );
+
+  // 6. Abort-scoped fetchLoader does not poison concurrent non-aborted caller on same key
+  let loaderCalls = 0;
+  let resolveSlow!: (v: string) => void;
+  const sharedLoader = defineDataLoader<void, string>({
+    id: 'adr158-shared',
+    cache: { ttlMs: 10_000 },
+    run: ({ signal }) => {
+      loaderCalls += 1;
+      const callNum = loaderCalls;
+      return new Promise<string>((res, rej) => {
+        signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true });
+        if (callNum === 1) {
+          // caller A's abortable fetch
+        } else {
+          resolveSlow = res;
+        }
+      });
+    },
+  });
+  const dc = createDataClient();
+  const acA = new AbortController();
+  const pA = dc.fetchLoader(sharedLoader, undefined, { signal: acA.signal });
+  const pB = dc.fetchLoader(sharedLoader, undefined);
+  acA.abort();
+  await assert.rejects(() => pA);
+  resolveSlow('winner');
+  const resB = await pB;
+  assert.equal(resB.data, 'winner');
+
+  // 7. Stale query refetch does not overwrite newer setQueryData update
+  let resolveStale!: (v: string) => void;
+  const fenceLoader = defineDataLoader<void, string>({
+    id: 'adr158-fence',
+    run: () =>
+      new Promise<string>((res) => {
+        resolveStale = res;
+      }),
+  });
+  const q = dc.query(fenceLoader, undefined, { immediate: false });
+  const refetchP = q.refetch({ force: true });
+  dc.setQueryData(fenceLoader, 'fresh-manual');
+  resolveStale('stale-network');
+  await refetchP;
+  assert.equal(q.data.peek(), 'fresh-manual');
+  q.dispose();
+
+  // 8. Concurrent action runner aborts ALL active runs and keeps status==='pending' while any run is in flight
+  let abortedSignals = 0;
+  const pendingResolvers: Array<(r: Response) => void> = [];
+  const acClient = createActionClient({
+    fetch: async (_url, init) =>
+      new Promise<Response>((res, rej) => {
+        init?.signal?.addEventListener('abort', () => {
+          abortedSignals += 1;
+          rej(new Error('aborted'));
+        }, { once: true });
+        pendingResolvers.push(res);
+      }),
+  });
+  const runner = acClient.createRunner('adr158.act');
+  const r1 = runner.run({});
+  const r2 = runner.run({});
+  assert.equal(runner.pendingCount.peek(), 2);
+  pendingResolvers[0](new Response(JSON.stringify({ ok: true, actionId: 'adr158.act', status: 200, data: 1, revalidatedTags: [] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  await r1;
+  assert.equal(runner.pendingCount.peek(), 1);
+  assert.equal(runner.status.peek(), 'pending');
+  pendingResolvers[1](new Response(JSON.stringify({ ok: true, actionId: 'adr158.act', status: 200, data: 2, revalidatedTags: [] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+  await r2;
+  assert.equal(runner.pendingCount.peek(), 0);
+  assert.equal(runner.status.peek(), 'success');
+
+  const r3 = runner.run({});
+  const r4 = runner.run({});
+  runner.abort();
+  await Promise.all([r3, r4]);
+  assert.equal(abortedSignals, 2);
+
+  // 9. Multipart action handler counts UTF-8 bytes rather than UTF-16 code units
+  const actReg = createActionRegistry({
+    actions: [defineAction({ id: 'mp', csrf: false, handler: (input) => input })],
+  });
+  const mpHandler = createActionHandler(actReg, { requireCsrf: false, maxBodyBytes: 100 });
+  const fd = new FormData();
+  fd.set('bio', '中'.repeat(50)); // 50 chars, 150 UTF-8 bytes (> 100)
+  const mpResp = await mpHandler(new Request('http://valdevra.local/_valdevra/actions/mp', { method: 'POST', body: fd }));
+  assert.equal(mpResp.status, 413);
+});
 

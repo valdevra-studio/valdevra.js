@@ -1153,4 +1153,21 @@ test('@valdevra/react ADR-144: UTF-8 stream buffer byte bounds, callRscAction he
   assert.ok(avatarHtml.includes('>AL</span>'));
 });
 
+test('@valdevra/react ADR-154: ValdevraRscOutlet blocks unsafe cite URLs, strips raw key props & drops bare/lowercase on* props', () => {
+  const flight = [
+    '0:["$","blockquote","bq-1",{"cite":"javascript:alert(1)","key":"evil-key","on":"bad","onclick":"alert(2)","children":"quote"}]',
+  ].join('\n');
+  const html = renderToStaticMarkup(<ValdevraRscOutlet payload={flight} />);
+  assert.ok(html.includes('quote'));
+  assert.ok(!html.includes('javascript:'));
+  assert.ok(!html.includes('evil-key'));
+  assert.ok(!html.includes(' onclick='));
+  assert.ok(!html.includes(' on='));
 
+  const safeFlight = [
+    '0:["$","blockquote","bq-2",{"cite":"https://valdevra.dev/spec","children":"safe-cite"}]',
+  ].join('\n');
+  const safeHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={safeFlight} />);
+  assert.ok(safeHtml.includes('cite="https://valdevra.dev/spec"'));
+  assert.ok(safeHtml.includes('safe-cite'));
+});

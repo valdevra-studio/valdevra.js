@@ -10,6 +10,7 @@ import {
   useId,
   type ViewChild,
 } from './view.ts';
+import { Dialog } from './viewComponents.ts';
 
 function isReadableSignal<T>(value: T | Signal<T> | (() => T)): value is Signal<T> {
   return (
@@ -17,6 +18,14 @@ function isReadableSignal<T>(value: T | Signal<T> | (() => T)): value is Signal<
     value !== null &&
     typeof (value as Signal<T>).get === 'function'
   );
+}
+
+function readSource<T>(src: T | { get: () => T } | (() => T)): T {
+  if (typeof src === 'function') return (src as () => T)();
+  if (typeof src === 'object' && src !== null && 'get' in src && typeof (src as { get: unknown }).get === 'function') {
+    return (src as { get: () => T }).get();
+  }
+  return src as T;
 }
 
 const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=]+$/i;
@@ -1126,11 +1135,7 @@ export const CopyButton = defineComponent<CopyButtonProps>(
       clearTimer();
     });
 
-    const resolveText = (): string => {
-      if (typeof props.value === 'function') return String(props.value());
-      if (isReadableSignal(props.value)) return String(props.value.get());
-      return String(props.value ?? '');
-    };
+    const resolveText = (): string => String(readSource(props.value) ?? '');
 
     const scheduleReset = () => {
       clearTimer();
@@ -3185,16 +3190,8 @@ export const MeterBar = defineComponent<MeterBarProps>(
   (props) => {
     const max = typeof props.max === 'number' && Number.isFinite(props.max) && props.max > 0 ? props.max : 100;
     const readVal = (): number => {
-      const src = props.value;
-      const raw =
-        typeof src === 'function'
-          ? src()
-          : typeof src === 'object' && src !== null && 'get' in src && typeof src.get === 'function'
-            ? src.get()
-            : typeof src === 'number'
-              ? src
-              : 0;
-      return Number.isFinite(raw) ? Math.min(max, Math.max(0, raw)) : 0;
+      const raw = readSource(props.value);
+      return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(max, Math.max(0, raw)) : 0;
     };
     const pct = (): number => clampBarPercent(readVal(), max);
     return h(
@@ -3289,6 +3286,8 @@ export const PinInput = defineComponent<PinInputProps>(
       return normalizePinCode(raw, length, mode);
     };
     const setCode = (nextRaw: string) => {
+      if (props.disabled) return;
+      const prev = getCode();
       const next = normalizePinCode(nextRaw, length, mode);
       if (props.value && isReadableSignal(props.value)) {
         props.value.set(next);
@@ -3296,7 +3295,7 @@ export const PinInput = defineComponent<PinInputProps>(
         internal.set(next);
       }
       props.onChange?.(next);
-      if (next.length === length) props.onComplete?.(next);
+      if (next.length === length && next !== prev) props.onComplete?.(next);
     };
     const setSlotChar = (index: number, raw: string) => {
       const chars = Array.from({ length }, (_, i) => getCode()[i] ?? '');
@@ -3365,6 +3364,12 @@ export const PinInput = defineComponent<PinInputProps>(
             } else if (ev.key === 'ArrowRight' && idx < length - 1) {
               ev.preventDefault?.();
               refs[idx + 1]?.current?.focus?.();
+            } else if (ev.key === 'Home') {
+              ev.preventDefault?.();
+              refs[0]?.current?.focus?.();
+            } else if (ev.key === 'End') {
+              ev.preventDefault?.();
+              refs[length - 1]?.current?.focus?.();
             }
           },
         })
@@ -3460,12 +3465,8 @@ export const Sparkline = defineComponent<SparklineProps>(
         ? Math.min(8, props.strokeWidth)
         : 2;
     const readValues = (): readonly number[] => {
-      const src = props.values;
-      if (typeof src === 'function') return src();
-      if (typeof src === 'object' && src !== null && 'get' in src && typeof src.get === 'function') {
-        return src.get();
-      }
-      return Array.isArray(src) ? src : [];
+      const raw = readSource(props.values);
+      return Array.isArray(raw) ? raw : [];
     };
     const geom = (): SparklineGeometry => computeSparklineGeometry(readValues(), w, hPx);
 
@@ -3667,13 +3668,8 @@ export const SearchField = defineComponent<SearchFieldProps>(
       props.onChange?.(next);
     };
     const readCount = (): number | undefined => {
-      const src = props.resultCount;
-      if (src === undefined) return undefined;
-      if (typeof src === 'function') return src();
-      if (typeof src === 'object' && src !== null && 'get' in src && typeof src.get === 'function') {
-        return src.get();
-      }
-      return typeof src === 'number' && Number.isFinite(src) ? src : undefined;
+      const raw = readSource(props.resultCount);
+      return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
     };
 
     return h(
@@ -3969,16 +3965,8 @@ export const ProgressRing = defineComponent<ProgressRingProps>(
     const center = size / 2;
 
     const readVal = (): number => {
-      const src = props.value;
-      const raw =
-        typeof src === 'function'
-          ? src()
-          : typeof src === 'object' && src !== null && 'get' in src && typeof src.get === 'function'
-            ? src.get()
-            : typeof src === 'number'
-              ? src
-              : 0;
-      return Number.isFinite(raw) ? Math.min(max, Math.max(0, raw)) : 0;
+      const raw = readSource(props.value);
+      return typeof raw === 'number' && Number.isFinite(raw) ? Math.min(max, Math.max(0, raw)) : 0;
     };
     const metrics = () => computeProgressRingMetrics(readVal(), max, size, sw);
 
@@ -4201,6 +4189,18 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
           else if (ev.key === 'ArrowDown') focusOption(cur < 0 ? 0 : cur + 1);
           else focusOption(cur < 0 ? enabled.length - 1 : cur - 1);
         },
+        onFocusOut: (ev: FocusEvent) => {
+          if (!open.get()) return;
+          const next = ev.relatedTarget as Node | null;
+          if (
+            next &&
+            rootRef.current &&
+            typeof rootRef.current.contains === 'function' &&
+            !rootRef.current.contains(next)
+          ) {
+            close(false);
+          }
+        },
       },
       h(
         'button',
@@ -4265,7 +4265,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
                     textAlign: 'left',
                   },
                   onClick: () => {
-                    if (opt.disabled) return;
+                    if (props.disabled || opt.disabled) return;
                     setSelected(toggleMultiSelectValue(getSelected(), opt.value, props.maxSelected));
                   },
                 },
@@ -4548,15 +4548,7 @@ export const JsonViewer = defineComponent<JsonViewerProps>(
     const autoId = useId('vwf-json');
     const preId = `${autoId}-pre`;
     const open = signal(props.defaultOpen !== false);
-    const readData = (): unknown => {
-      const src = props.data;
-      if (typeof src === 'function') return (src as () => unknown)();
-      if (typeof src === 'object' && src !== null && 'get' in src && typeof (src as Signal<unknown>).get === 'function') {
-        return (src as Signal<unknown>).get();
-      }
-      return src;
-    };
-    const formatted = () => safeFormatJson(readData(), props.maxDepth ?? 4);
+    const formatted = () => safeFormatJson(readSource(props.data), props.maxDepth ?? 4);
 
     return h(
       'figure',
@@ -4603,6 +4595,330 @@ export const JsonViewer = defineComponent<JsonViewerProps>(
   },
   { name: 'JsonViewer' }
 );
+
+// ---------------------------------------------------------------------------
+// SkipLink
+// ---------------------------------------------------------------------------
+
+const SAFE_HASH_ID_RE = /^[A-Za-z][A-Za-z0-9_.:-]*$/;
+const SAFE_CSS_LENGTH_RE = /^(?:0|[1-9]\d*(?:\.\d+)?|\.\d+)(?:px|rem|em|vh|vw|%)$/;
+
+export interface SkipLinkProps {
+  targetId: string;
+  label?: string;
+  className?: string;
+}
+
+/**
+ * Keyboard-accessible skip-to-content anchor with safe fragment-ID allowlisting.
+ */
+export const SkipLink = defineComponent<SkipLinkProps>(
+  (props) => {
+    const id =
+      typeof props.targetId === 'string' && SAFE_HASH_ID_RE.test(props.targetId.trim())
+        ? props.targetId.trim()
+        : 'main-content';
+    return h(
+      'a',
+      {
+        href: `#${id}`,
+        'data-vwf-skip-link': '',
+        className: props.className,
+      },
+      props.label ?? 'Skip to main content'
+    );
+  },
+  { name: 'SkipLink' }
+);
+
+// ---------------------------------------------------------------------------
+// Spinner
+// ---------------------------------------------------------------------------
+
+export interface SpinnerProps {
+  label?: string;
+  size?: number;
+  color?: string;
+  className?: string;
+}
+
+/**
+ * Accessible indeterminate SVG loading indicator with CSS color allowlisting.
+ */
+export const Spinner = defineComponent<SpinnerProps>(
+  (props) => {
+    const size =
+      typeof props.size === 'number' && Number.isFinite(props.size)
+        ? Math.min(128, Math.max(8, Math.round(props.size)))
+        : 20;
+    const stroke =
+      typeof props.color === 'string' && SAFE_CSS_COLOR_RE.test(props.color.trim())
+        ? props.color.trim()
+        : 'currentColor';
+    return h(
+      'span',
+      {
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-label': props.label ?? 'Loading',
+        'data-vwf-spinner': '',
+        className: props.className,
+        style: {
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: `${size}px`,
+          height: `${size}px`,
+        },
+      },
+      h(
+        'svg',
+        {
+          viewBox: '0 0 24 24',
+          width: String(size),
+          height: String(size),
+          fill: 'none',
+          'aria-hidden': 'true',
+          className: 'animate-spin',
+        },
+        h('circle', {
+          cx: '12',
+          cy: '12',
+          r: '9',
+          stroke,
+          'stroke-opacity': '0.25',
+          'stroke-width': '3',
+        }),
+        h('path', {
+          d: 'M21 12a9 9 0 0 0-9-9',
+          stroke,
+          'stroke-width': '3',
+          'stroke-linecap': 'round',
+        })
+      )
+    );
+  },
+  { name: 'Spinner' }
+);
+
+// ---------------------------------------------------------------------------
+// formatRelativeTime / TimeAgo
+// ---------------------------------------------------------------------------
+
+function toTimestampMs(raw: number | string | Date): number {
+  if (raw instanceof Date) return raw.getTime();
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw === 'string') return Date.parse(raw);
+  return NaN;
+}
+
+/**
+ * Pure deterministic relative-time formatter with invalid-date guards.
+ */
+export function formatRelativeTime(value: number | string | Date, now = Date.now()): string {
+  const ms = toTimestampMs(value);
+  if (!Number.isFinite(ms) || !Number.isFinite(now)) return '';
+  const diff = Math.round((now - ms) / 1000);
+  const abs = Math.abs(diff);
+  if (abs < 45) return diff >= 0 ? 'just now' : 'in a moment';
+  const units: ReadonlyArray<[number, number, string]> = [
+    [90, 60, 'm'],
+    [3600, 60, 'm'],
+    [86400, 3600, 'h'],
+    [604800, 86400, 'd'],
+    [2592000, 604800, 'w'],
+    [31536000, 2592000, 'mo'],
+  ];
+  for (const [limit, div, u] of units) {
+    if (abs < limit) {
+      const n = limit === 90 ? 1 : Math.round(abs / div);
+      return diff >= 0 ? `${n}${u} ago` : `in ${n}${u}`;
+    }
+  }
+  const y = Math.round(abs / 31536000);
+  return diff >= 0 ? `${y}y ago` : `in ${y}y`;
+}
+
+export interface TimeAgoProps {
+  value:
+    | number
+    | string
+    | Date
+    | Signal<number | string | Date>
+    | (() => number | string | Date);
+  now?: number;
+  className?: string;
+}
+
+/**
+ * Semantic `<time dateTime title>` displaying deterministic relative time.
+ */
+export const TimeAgo = defineComponent<TimeAgoProps>(
+  (props) => {
+    const readMs = () => toTimestampMs(readSource(props.value));
+    const iso = () => {
+      const ms = readMs();
+      return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+    };
+    return h(
+      'time',
+      {
+        dateTime: iso,
+        title: iso,
+        'data-vwf-time-ago': '',
+        className: props.className,
+      },
+      () => formatRelativeTime(readMs(), props.now)
+    );
+  },
+  { name: 'TimeAgo' }
+);
+
+// ---------------------------------------------------------------------------
+// ScrollArea
+// ---------------------------------------------------------------------------
+
+export interface ScrollAreaProps {
+  label: string;
+  maxHeight?: string;
+  axis?: 'y' | 'x' | 'both';
+  className?: string;
+  children?: ViewChild;
+}
+
+/**
+ * Keyboard-focusable scrollable region with strict CSS length validation.
+ */
+export const ScrollArea = defineComponent<ScrollAreaProps>(
+  (props) => {
+    const axis = props.axis ?? 'y';
+    const safeMax =
+      typeof props.maxHeight === 'string' && SAFE_CSS_LENGTH_RE.test(props.maxHeight.trim())
+        ? props.maxHeight.trim()
+        : undefined;
+    return h(
+      'div',
+      {
+        role: 'region',
+        'aria-label': props.label,
+        tabIndex: 0,
+        'data-vwf-scroll-area': '',
+        className: props.className,
+        style: {
+          overflowX: axis === 'x' || axis === 'both' ? 'auto' : 'hidden',
+          overflowY: axis === 'y' || axis === 'both' ? 'auto' : 'hidden',
+          ...(safeMax ? { maxHeight: safeMax } : {}),
+        },
+      },
+      props.children
+    );
+  },
+  { name: 'ScrollArea' }
+);
+
+// ---------------------------------------------------------------------------
+// ConfirmDialog
+// ---------------------------------------------------------------------------
+
+export interface ConfirmDialogProps {
+  open: boolean | Signal<boolean> | (() => boolean);
+  title: string;
+  description?: string;
+  tone?: 'default' | 'danger';
+  confirmLabel?: string;
+  cancelLabel?: string;
+  pending?: boolean | Signal<boolean> | (() => boolean);
+  onConfirm?: () => void;
+  onCancel?: () => void;
+  portalTarget?: string | HTMLElement;
+  ssrInline?: boolean;
+  className?: string;
+  backdropClassName?: string;
+  headerClassName?: string;
+  bodyClassName?: string;
+  closeButtonClassName?: string;
+  footerClassName?: string;
+  cancelClassName?: string;
+  confirmClassName?: string;
+  idPrefix?: string;
+}
+
+/**
+ * Composable confirmation modal wrapping native Dialog with alertdialog semantics for danger tone.
+ */
+export const ConfirmDialog = defineComponent<ConfirmDialogProps>(
+  (props) => {
+    const tone = props.tone ?? 'default';
+    const isPending = () => Boolean(readSource(props.pending));
+    const handleCancel = () => {
+      if (isPending()) return;
+      props.onCancel?.();
+      if (typeof props.open === 'object' && props.open !== null && 'set' in props.open) {
+        props.open.set(false);
+      }
+    };
+    const handleConfirm = () => {
+      if (isPending()) return;
+      props.onConfirm?.();
+    };
+    return h(
+      Dialog,
+      {
+        open: props.open,
+        title: props.title,
+        description: props.description,
+        role: tone === 'danger' ? 'alertdialog' : 'dialog',
+        modal: true,
+        onClose: handleCancel,
+        portalTarget: props.portalTarget,
+        ssrInline: props.ssrInline,
+        className: props.className,
+        backdropClassName: props.backdropClassName,
+        headerClassName: props.headerClassName,
+        bodyClassName: props.bodyClassName,
+        closeButtonClassName: props.closeButtonClassName,
+        idPrefix: props.idPrefix,
+      },
+      h(
+        'div',
+        {
+          'data-vwf-confirm-dialog': '',
+          'data-tone': tone,
+          'aria-busy': () => (isPending() ? 'true' : 'false'),
+          className: props.footerClassName,
+          style: {
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: '0.5rem',
+            marginTop: '1rem',
+          },
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            disabled: isPending,
+            className: props.cancelClassName,
+            onClick: handleCancel,
+          },
+          props.cancelLabel ?? 'Cancel'
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            disabled: isPending,
+            className: props.confirmClassName,
+            onClick: handleConfirm,
+          },
+          props.confirmLabel ?? 'Confirm'
+        )
+      )
+    );
+  },
+  { name: 'ConfirmDialog' }
+);
+
 
 
 

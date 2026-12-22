@@ -584,6 +584,7 @@ export interface DialogProps {
   bodyClassName?: string;
   closeButtonClassName?: string;
   dataSide?: 'left' | 'right' | 'top' | 'bottom';
+  role?: 'dialog' | 'alertdialog';
   idPrefix?: string;
   children?: ViewChild;
 }
@@ -719,7 +720,7 @@ export const Dialog = defineComponent<DialogProps>(
             'div',
             {
               ref: panelRef,
-              role: 'dialog',
+              role: props.role ?? 'dialog',
               'aria-modal': isModal ? 'true' : 'false',
               'aria-labelledby': titleId,
               ...(props.description ? { 'aria-describedby': descId } : {}),

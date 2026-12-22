@@ -474,7 +474,7 @@ export interface CreateIsrEngineOptions {
 export function createIsrEngine(options: CreateIsrEngineOptions) {
   const getNow = () => {
     const raw = options.now ? options.now() : Date.now();
-    return Number.isFinite(raw) ? raw : Date.now();
+    return isValidStaticTimestamp(raw) ? raw : Date.now();
   };
   const maxCachedPages =
     options.maxCachedPages === undefined
@@ -694,7 +694,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     }
 
     const nowMs =
-      reqOptions.nowMs !== undefined && Number.isFinite(reqOptions.nowMs)
+      reqOptions.nowMs !== undefined && isValidStaticTimestamp(reqOptions.nowMs)
         ? reqOptions.nowMs
         : getNow();
     const existing = cache.get(pathname);

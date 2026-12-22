@@ -190,6 +190,7 @@ import {
   Collapsible,
   ColorSwatchPicker,
   CommandList,
+  ConfirmDialog,
   CopyButton,
   DescriptionList,
   EmptyState,
@@ -207,17 +208,21 @@ import {
   Popover,
   ProgressRing,
   Rating,
+  ScrollArea,
   SearchField,
   SegmentedControl,
   Separator,
+  SkipLink,
   Slider,
   Sparkline,
+  Spinner,
   SplitPane,
   StatCard,
   StatusDot,
   Stepper,
   TagInput,
   Textarea,
+  TimeAgo,
   Timeline,
   ToggleButton,
   TreeView,
@@ -2752,6 +2757,9 @@ export function NativeViewWorkbench() {
                         { id: 'c-2', label: 'Verify Chromium UI', checked: true },
                         { id: 'c-3', label: 'Publish release', checked: false },
                       ]);
+                      const confirmOpen = signal(false);
+                      const confirmStatus = signal('Idle');
+                      const sampleDeployMs = Date.now() - 12 * 60 * 1000;
                       return h(
                         'div',
                         { className: 'space-y-2.5' },
@@ -3094,8 +3102,8 @@ export function NativeViewWorkbench() {
                             children: [
                               h(Banner, {
                                 tone: 'info',
-                                title: 'ADR-104 ready:',
-                                message: '62 native zero-dependency UI components available.',
+                                title: 'ADR-118 ready:',
+                                message: '67 native zero-dependency UI components available.',
                                 open: bannerOpen,
                                 dismissible: true,
                                 className: 'flex items-center justify-between gap-2 rounded border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-900 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-200',
@@ -3164,7 +3172,7 @@ export function NativeViewWorkbench() {
                                   headerClassName: 'border-b border-slate-800 px-2 py-1 text-slate-300',
                                   metaClassName: 'font-mono text-[10px]',
                                   copyButtonClassName: 'rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800',
-                                  preClassName: 'p-2 font-mono leading-relaxed',
+                                  preClassName: 'overflow-x-auto p-2 font-mono leading-relaxed',
                                   lineNumberClassName: 'text-slate-500',
                                 })
                               ),
@@ -3219,7 +3227,7 @@ export function NativeViewWorkbench() {
                               ),
                               h(MeterBar, {
                                 label: 'Browser ESM budget (@valdevra/core/ui)',
-                                value: 82.2,
+                                value: 89.7,
                                 max: 90,
                                 unit: ' KB',
                                 className: 'space-y-1',
@@ -3237,7 +3245,7 @@ export function NativeViewWorkbench() {
                                   termClassName: 'text-[10px] font-medium text-slate-500 dark:text-slate-400',
                                   descriptionClassName: 'font-mono text-[11px] text-slate-900 dark:text-slate-100',
                                   items: [
-                                    { term: 'Components', description: '62' },
+                                    { term: 'Components', description: '67' },
                                     { term: 'Accent', description: () => swatchSig.get() },
                                   ],
                                 }),
@@ -3320,7 +3328,7 @@ export function NativeViewWorkbench() {
                                 tone: 'success',
                                 title: 'Healthy:',
                                 message: () =>
-                                  `62 native components ready · watch=${watchSig.get() ? 'on' : 'off'}`,
+                                  `67 native components ready · watch=${watchSig.get() ? 'on' : 'off'}`,
                                 className: 'rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200',
                               }),
                               h(SearchField, {
@@ -3432,7 +3440,7 @@ export function NativeViewWorkbench() {
                                 defaultOpen: false,
                                 data: () => ({
                                   release: '1.1.1',
-                                  components: 62,
+                                  components: 67,
                                   targets: multiSig.get(),
                                   done: checkSig.get().filter((i) => i.checked).length,
                                 }),
@@ -3440,6 +3448,110 @@ export function NativeViewWorkbench() {
                                 headerClassName: 'border-b border-slate-800 px-2 py-1 text-slate-200',
                                 buttonClassName: 'rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800',
                                 preClassName: 'p-2 font-mono leading-relaxed text-emerald-300',
+                              }),
+                            ],
+                          }
+                        ),
+                        h(Separator, {
+                          orientation: 'horizontal',
+                          className: 'h-px w-full bg-slate-200 dark:bg-slate-800',
+                        }),
+                        h(
+                          Card,
+                          {
+                            as: 'section',
+                            ariaLabel: 'Essential accessibility and modal utilities',
+                            className: 'rounded-md border border-slate-200 bg-white p-2.5 text-xs dark:border-slate-800 dark:bg-slate-900',
+                            bodyClassName: 'space-y-2.5',
+                            children: [
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(
+                                  'div',
+                                  { className: 'flex items-center gap-2' },
+                                  h(Spinner, {
+                                    label: 'Syncing deployment state',
+                                    size: 16,
+                                    color: '#2563eb',
+                                    className: 'shrink-0',
+                                  }),
+                                  h(
+                                    'span',
+                                    { className: 'text-[11px] font-medium text-slate-700 dark:text-slate-200' },
+                                    'Last deploy: ',
+                                    h(TimeAgo, {
+                                      value: sampleDeployMs,
+                                      className: 'font-mono text-slate-500 dark:text-slate-400',
+                                    })
+                                  )
+                                ),
+                                h(SkipLink, {
+                                  targetId: 'vwf-kit-scroll',
+                                  label: 'Jump to log',
+                                  className: 'rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200',
+                                })
+                              ),
+                              h(
+                                'div',
+                                { id: 'vwf-kit-scroll' },
+                                h(
+                                  ScrollArea,
+                                  {
+                                    label: 'Recent deploy events',
+                                    maxHeight: '84px',
+                                    className: 'rounded border border-slate-200 bg-slate-50 p-2 font-mono text-[10px] leading-relaxed text-slate-700 focus:ring-2 focus:ring-blue-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300',
+                                  },
+                                  h('p', null, '12:04:11 [edge] bundle verified (0 node:* leaks)'),
+                                  h('p', null, '12:04:14 [ssr] streaming shell flushed in 3.2ms'),
+                                  h('p', null, '12:04:18 [ui] 67 native components ready'),
+                                  h('p', null, '12:04:22 [a11y] WAI-ARIA 1.2 contract checks green'),
+                                  h('p', null, '12:04:29 [cache] warm snapshot committed')
+                                )
+                              ),
+                              h(
+                                'div',
+                                { className: 'flex flex-wrap items-center justify-between gap-2' },
+                                h(
+                                  'span',
+                                  {
+                                    role: 'status',
+                                    'aria-live': 'polite',
+                                    className: 'font-mono text-[10px] text-slate-600 dark:text-slate-400',
+                                  },
+                                  () => `action=${confirmStatus.get()}`
+                                ),
+                                h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200 dark:hover:bg-rose-900/60',
+                                    onClick: () => confirmOpen.set(true),
+                                  },
+                                  'Rollback release...'
+                                )
+                              ),
+                              h(ConfirmDialog, {
+                                open: confirmOpen,
+                                title: 'Rollback Canary Release',
+                                description: 'Revert edge traffic back to the previous verified snapshot.',
+                                tone: 'danger',
+                                confirmLabel: 'Confirm rollback',
+                                cancelLabel: 'Keep canary',
+                                backdropClassName: 'fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 p-4',
+                                className: 'w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100',
+                                headerClassName: 'flex items-start justify-between gap-3 border-b border-slate-200 pb-3 text-sm font-semibold dark:border-slate-800 [&>div>p]:mt-1 [&>div>p]:text-xs [&>div>p]:font-normal [&>div>p]:text-slate-600 dark:[&>div>p]:text-slate-400',
+                                bodyClassName: 'pt-2 text-xs text-slate-600 dark:text-slate-300',
+                                closeButtonClassName: 'rounded-md px-2 py-0.5 text-lg font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                                cancelClassName: 'rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
+                                confirmClassName: 'rounded-md bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800',
+                                onConfirm: () => {
+                                  confirmStatus.set('Rollback confirmed');
+                                  confirmOpen.set(false);
+                                },
+                                onCancel: () => {
+                                  confirmStatus.set('Cancelled');
+                                },
                               }),
                             ],
                           }

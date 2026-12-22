@@ -47,6 +47,7 @@ const URL_BEARING_PROPS = new Set([
   'background',
   'poster',
   'data',
+  'cite',
 ]);
 const NON_NEGATIVE_INT_RE = /^\d+$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -501,13 +502,18 @@ function reconstructFlightNode(
       const isClientRef = rawType.startsWith('$L');
       const cleanProps: Record<string, unknown> = { key: elemKey };
       for (const [k, v] of Object.entries(rawProps)) {
-        if (k === 'children' || (!isClientRef && k === 'fallback') || UNSAFE_FLIGHT_KEYS.has(k)) {
+        if (
+          k === 'children' ||
+          k === 'key' ||
+          (!isClientRef && k === 'fallback') ||
+          UNSAFE_FLIGHT_KEYS.has(k)
+        ) {
           continue;
         }
         if (!isClientRef) {
           const lowerK = k.toLowerCase();
           if (UNSAFE_INTRINSIC_PROPS.has(lowerK)) continue;
-          if (/^on[A-Za-z]/.test(k) && typeof v !== 'function') continue;
+          if (/^on(?:$|[A-Za-z])/i.test(k) && typeof v !== 'function') continue;
           if (lowerK === 'ref' && v !== undefined && v !== null && typeof v !== 'function') continue;
           if (lowerK === 'style' && v !== undefined && v !== null && !isPlainRecord(v)) continue;
           if (URL_BEARING_PROPS.has(lowerK) && typeof v === 'string' && !isSafeFlightUrl(v)) {

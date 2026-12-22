@@ -690,7 +690,7 @@ const URL_BEARING_ATTRS = new Set([
 function isSafeAttrName(name: string): boolean {
   if (!name || UNSAFE_PROP_KEYS.has(name) || name.toLowerCase() === 'srcdoc') return false;
   if (/[\s/>="'`\u0000-\u001f]/.test(name)) return false;
-  if (/^on[a-z]/i.test(name)) return false;
+  if (/^on(?:$|[a-z])/i.test(name)) return false;
   return true;
 }
 
@@ -717,7 +717,7 @@ const HTML_ATTR_ALIASES: Record<string, string> = {
 };
 
 function normalizeAttrName(rawKey: string): string {
-  return HTML_ATTR_ALIASES[rawKey] ?? rawKey;
+  return hasOwnProp(HTML_ATTR_ALIASES, rawKey) ? HTML_ATTR_ALIASES[rawKey] : rawKey;
 }
 
 function isSafeAttrUrl(attrName: string, value: string): boolean {
@@ -738,6 +738,16 @@ function isSafeAttrUrl(attrName: string, value: string): boolean {
 
 function escapeHtmlAttr(str: string): string {
   return escapeHtmlText(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function safeNonceAttr(nonce?: string): string {
+  return typeof nonce === 'string' &&
+    nonce.length > 0 &&
+    nonce.length <= 256 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\s\u0000-\u001f\u007f]/.test(nonce)
+    ? ` nonce="${escapeHtmlAttr(nonce)}"`
+    : '';
 }
 
 function escapeHtmlText(str: string): string {
@@ -869,7 +879,7 @@ function buildSerializableIslandProps(
   );
   const serializableProps: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rawIslandProps)) {
-    if (UNSAFE_PROP_KEYS.has(k) || k === 'children' || k === 'slots' || k === 'ref' || typeof v === 'function') {
+    if (isReservedPropKey(k) || typeof v === 'function') {
       continue;
     }
     serializableProps[k] = v;
@@ -1088,8 +1098,7 @@ function createSerializedTreeRenderer(config: {
               try {
                 return renderNode(spProps.children ?? null, depth + 1);
               } catch (innerErr) {
-                const errObj =
-                  innerErr instanceof Error ? innerErr : new Error('Async boundary failed');
+                const errObj = toErrObj(innerErr);
                 config.onBoundaryError?.(errObj);
                 return `<div data-vwf-stream-error="true">${escapeHtmlText(errObj.message)}</div>`;
               } finally {
@@ -1185,7 +1194,7 @@ export function renderViewToStream(
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const pending: PendingSuspenseBoundary[] = [];
-  const streamNonceAttr = options.nonce ? ` nonce="${escapeHtmlAttr(options.nonce)}"` : '';
+  const streamNonceAttr = safeNonceAttr(options.nonce);
   const renderStreamingNode = createSerializedTreeRenderer({
     maxDepth: clampMaxDepth(options.maxDepth, 64),
     withMarkers: Boolean(options.hydrationMarkers),
@@ -1319,7 +1328,7 @@ export function renderValdevraPage(options: {
   const lang = escapeHtmlAttr(options.lang ?? 'en');
   const safeState = safeSerializeJsonState(options.state);
   const safeStyles = options.styles ? options.styles.replace(/<\/style/gi, '<\\/style') : '';
-  const nonceAttr = options.nonce ? ` nonce="${escapeHtmlAttr(options.nonce)}"` : '';
+  const nonceAttr = safeNonceAttr(options.nonce);
 
   return `<!doctype html><html lang="${lang}"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>${safeTitle}</title><meta name="description" content="${safeDesc}" />${options.headTags ?? ''}${safeStyles ? `<style${nonceAttr}>${safeStyles}</style>` : ''}</head><body><div id="valdevra-root" data-vwf-ssr="native">${rendered.html}</div><script id="__VALDEVRA_STATE__"${nonceAttr} type="application/json">${safeState}</script></body></html>`;
 }

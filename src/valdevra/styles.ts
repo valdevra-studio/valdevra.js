@@ -775,7 +775,7 @@ export function scopeCss(
         const kfMatch = /^(@(?:-webkit-)?keyframes\s+)([a-zA-Z0-9_-]+)(.*)$/i.exec(block.prelude);
         if (kfMatch) {
           const origName = kfMatch[2];
-          const scopedName = keyframesMap[origName] ?? origName;
+          const scopedName = hasOwn.call(keyframesMap, origName) ? keyframesMap[origName] : origName;
           parts.push(`${kfMatch[1]}${scopedName}${kfMatch[3]} {\n${block.body}\n}`);
           continue;
         }
@@ -897,7 +897,7 @@ function rewriteModuleClassSelector(
       if (match) {
         const clsName = match[1];
         const hashed = `${clsName}__${hashSuffix}`;
-        if (!classes[clsName]) {
+        if (!hasOwn.call(classes, clsName)) {
           classes[clsName] = hashed;
         }
         out += `.${hashed}`;
@@ -951,10 +951,11 @@ export function compileCssModule(
         const fromSource = fromIdx >= 0 ? rawSpec.slice(fromIdx).replace(/^\s*from\s+/i, '').trim() : undefined;
         const refs = classListText.split(/\s+/).filter(Boolean);
         for (const owner of primaryClasses) {
+          const prev = hasOwn.call(composedFrom, owner) ? composedFrom[owner] : [];
           if (fromSource) {
-            composedFrom[owner] = [...(composedFrom[owner] ?? []), `${refs.join(' ')} from ${fromSource}`];
+            composedFrom[owner] = [...prev, `${refs.join(' ')} from ${fromSource}`];
           } else {
-            composedFrom[owner] = [...(composedFrom[owner] ?? []), ...refs];
+            composedFrom[owner] = [...prev, ...refs];
             pendingComposes.push({ targetClass: owner, refs });
           }
         }
@@ -974,7 +975,7 @@ export function compileCssModule(
         }
         const kfMatch = /^(@(?:-webkit-)?keyframes\s+)([a-zA-Z0-9_-]+)(.*)$/i.exec(block.prelude);
         if (kfMatch) {
-          const scopedName = keyframesMap[kfMatch[2]] ?? kfMatch[2];
+          const scopedName = hasOwn.call(keyframesMap, kfMatch[2]) ? keyframesMap[kfMatch[2]] : kfMatch[2];
           out.push(`${kfMatch[1]}${scopedName}${kfMatch[3]} {\n${block.body}\n}`);
           continue;
         }
@@ -1031,10 +1032,10 @@ export function compileCssModule(
 
   // Apply intra-module `composes:` references cleanly
   for (const item of pendingComposes) {
-    const ownerBase = classes[item.targetClass];
+    const ownerBase = hasOwn.call(classes, item.targetClass) ? classes[item.targetClass] : undefined;
     if (!ownerBase) continue;
     const extras = item.refs
-      .map((ref) => classes[ref] ?? ref)
+      .map((ref) => (hasOwn.call(classes, ref) ? classes[ref] : ref))
       .filter((token) => token && !ownerBase.split(/\s+/).includes(token));
     if (extras.length > 0) {
       classes[item.targetClass] = `${ownerBase} ${extras.join(' ')}`;
@@ -1372,7 +1373,13 @@ export function createStyleRegistry(): StyleRegistry {
       const ordered = orderStyleLayers(Array.from(entries.values()));
       const cssText = opts.minify ? minifyCss(ordered) : ordered;
       const safeCss = cssText.replace(/<\/style/gi, '<\\/style');
-      const nonceAttr = opts.nonce ? ` nonce="${escapeAttrValue(opts.nonce)}"` : '';
+      const nonceAttr =
+        typeof opts.nonce === 'string' &&
+        opts.nonce.length > 0 &&
+        opts.nonce.length <= 256 &&
+        !/[\s\u0000-\u001f\u007f]/.test(opts.nonce)
+          ? ` nonce="${escapeAttrValue(opts.nonce)}"`
+          : '';
       return `<style data-vwf-styles="1"${nonceAttr}>${safeCss}</style>`;
     },
     clear: () => {
