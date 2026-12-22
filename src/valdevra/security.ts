@@ -12,6 +12,7 @@ export class ValdevraSecurityError extends Error {
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+const hasOwn = Object.prototype.hasOwnProperty;
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -1082,7 +1083,7 @@ function decodeHtmlEntities(input: string): string {
       }
       return '';
     }
-    return NAMED_URL_ENTITIES[lower] ?? full;
+    return hasOwn.call(NAMED_URL_ENTITIES, lower) ? NAMED_URL_ENTITIES[lower] : full;
   });
 }
 
@@ -1473,9 +1474,13 @@ export function sanitizeHtmlSubset(html: string, options: HtmlSanitizeOptions = 
       continue;
     }
 
-    const perTagAllowed = new Set<string>(
-      (customTagAttrs?.[tagName] ?? DEFAULT_TAG_ATTRS[tagName] ?? []).map((a) => a.toLowerCase())
-    );
+    const tagAttrList =
+      customTagAttrs && hasOwn.call(customTagAttrs, tagName)
+        ? customTagAttrs[tagName]
+        : hasOwn.call(DEFAULT_TAG_ATTRS, tagName)
+        ? DEFAULT_TAG_ATTRS[tagName]
+        : [];
+    const perTagAllowed = new Set<string>(tagAttrList.map((a) => a.toLowerCase()));
     const parsedAttrs = parseTagAttributesFromSlice(selfClosing ? rest.replace(/\/\s*$/, '') : rest);
     const safeAttrParts: string[] = [];
     const seenAttrs = new Set<string>();

@@ -14317,3 +14317,845 @@ test('Phase 137 (ADR-139): buildHref own-property lookup, malformed multipart 40
   );
 });
 
+test('Phase 138 (ADR-142): Portal ssrFallback hydration, Show unclosed marker cleanup, runComponent mount-throw disposal, hydrateIslands guards, and scheduler error resilience', () => {
+  const makeNode = (nodeType: number, tagOrData: string) => {
+    const attrs = new Map<string, string>();
+    const listeners: Array<{ type: string; fn: (ev: any) => void }> = [];
+    const node: any = {
+      nodeType,
+      tagName: nodeType === 1 ? tagOrData.toUpperCase() : '',
+      data: nodeType === 3 || nodeType === 8 ? tagOrData : '',
+      textContent: nodeType === 3 ? tagOrData : '',
+      parentNode: null as any,
+      childNodes: [] as any[],
+      setAttribute(k: string, v: string) { attrs.set(k, v); },
+      removeAttribute(k: string) { attrs.delete(k); },
+      getAttribute(k: string) { return attrs.get(k) ?? null; },
+      appendChild(child: any) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = node;
+        node.childNodes.push(child);
+        return child;
+      },
+      insertBefore(child: any, ref: any) {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = node;
+        const idx = ref ? node.childNodes.indexOf(ref) : -1;
+        if (idx >= 0) node.childNodes.splice(idx, 0, child);
+        else node.childNodes.push(child);
+        return child;
+      },
+      removeChild(child: any) {
+        const idx = node.childNodes.indexOf(child);
+        if (idx >= 0) {
+          node.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+      },
+      addEventListener(type: string, fn: (ev: any) => void) { listeners.push({ type, fn }); },
+      removeEventListener(type: string, fn: (ev: any) => void) {
+        const idx = listeners.findIndex((l) => l.type === type && l.fn === fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+      querySelectorAll() { return []; },
+    };
+    return node;
+  };
+  const doc = {
+    createElement: (tag: string) => makeNode(1, tag),
+    createTextNode: (text: string) => makeNode(3, text),
+    createComment: (data: string) => makeNode(8, data),
+  };
+
+  // 1. Portal ssrFallback is consumed cleanly during hydrateView without extra-nodes mismatch
+  const portalTarget = makeNode(1, 'div');
+  const portalContainer = makeNode(1, 'div');
+  const ssrSpan = makeNode(1, 'span');
+  ssrSpan.appendChild(makeNode(3, 'SSR Fallback'));
+  const ssrAfter = makeNode(1, 'p');
+  ssrAfter.appendChild(makeNode(3, 'After'));
+  portalContainer.appendChild(ssrSpan);
+  portalContainer.appendChild(ssrAfter);
+  const mismatches: string[] = [];
+  const portalHandle = hydrateView(
+    portalContainer,
+    h(
+      Fragment,
+      null,
+      h(Portal, {
+        target: portalTarget,
+        ssrFallback: h('span', null, 'SSR Fallback'),
+        children: h('em', null, 'Portaled'),
+      }),
+      h('p', null, 'After')
+    ),
+    {
+      document: doc,
+      onMismatch: (info) => mismatches.push(`${info.path}:${info.reason}`),
+    }
+  );
+  assert.deepEqual(mismatches, []);
+  assert.equal(portalTarget.childNodes.length, 1);
+  assert.equal(portalTarget.childNodes[0].tagName, 'EM');
+  assert.equal(portalContainer.childNodes.filter((n: any) => n.nodeType === 1).length, 1);
+  assert.equal(portalContainer.childNodes.filter((n: any) => n.nodeType === 1)[0], ssrAfter);
+  portalHandle.unmount();
+
+  // 2. Show with an unclosed <!--vwf-d--> marker reuses its anchor instead of leaking an orphan marker
+  const showContainer = makeNode(1, 'div');
+  showContainer.appendChild(makeNode(8, 'vwf-d'));
+  const showFlag = signal(true);
+  const showMismatches: string[] = [];
+  const showHandle = hydrateView(
+    showContainer,
+    h(Show, { when: () => showFlag.get(), children: h('b', null, 'Shown') }),
+    {
+      document: doc,
+      onMismatch: (info) => showMismatches.push(info.reason),
+    }
+  );
+  assert.deepEqual(showMismatches, ['marker-missing', 'missing-node']);
+  const commentNodes = showContainer.childNodes.filter((n: any) => n.nodeType === 8);
+  assert.equal(commentNodes.length, 1);
+  assert.equal(commentNodes[0].data, 'vwf-show');
+  showFlag.set(false);
+  assert.equal(showContainer.childNodes.filter((n: any) => n.nodeType === 1).length, 0);
+  showHandle.unmount();
+
+  // 3. runComponent cleans up compDisposers & onCleanup callbacks when mountRendered throws
+  let cleanedUp = 0;
+  const ChildCrash = defineComponent(() => {
+    throw new Error('child-mount-boom');
+  });
+  const ParentWithCleanup = defineComponent(() => {
+    onCleanup(() => {
+      cleanedUp += 1;
+    });
+    return h(ChildCrash, null);
+  });
+  const crashContainer = makeNode(1, 'div');
+  assert.throws(
+    () => mountView(crashContainer, h(ParentWithCleanup, null), { document: doc }),
+    /child-mount-boom/
+  );
+  assert.equal(cleanedUp, 1);
+
+  // 4. hydrateIslands ignores prototype names (toString) and supports legacy matchMedia.addListener
+  const protoIsland = makeNode(1, 'div');
+  protoIsland.setAttribute('data-vwf-island', 'toString');
+  const mediaIsland = makeNode(1, 'div');
+  mediaIsland.setAttribute('data-vwf-island', 'MediaWidget');
+  mediaIsland.setAttribute('data-vwf-hydrate', 'media');
+  mediaIsland.setAttribute('data-vwf-media', '(min-width: 900px)');
+  const rootHost = makeNode(1, 'div');
+  rootHost.querySelectorAll = () => [protoIsland, mediaIsland];
+
+  let mediaRenders = 0;
+  const MediaWidget = defineComponent(
+    () => {
+      mediaRenders += 1;
+      return h('span', null, 'MediaReady');
+    },
+    { name: 'MediaWidget', island: true }
+  );
+  const legacyListeners: Array<(ev: { matches: boolean }) => void> = [];
+  let legacyRemoved = 0;
+  const prevMatchMedia = (globalThis as any).matchMedia;
+  (globalThis as any).matchMedia = () => ({
+    matches: false,
+    addListener(cb: (ev: { matches: boolean }) => void) { legacyListeners.push(cb); },
+    removeListener() { legacyRemoved += 1; legacyListeners.length = 0; },
+  });
+  try {
+    const handles = hydrateIslands(rootHost, { MediaWidget }, { document: doc });
+    assert.equal(handles.length, 1);
+    assert.equal(mediaRenders, 0);
+    assert.equal(legacyListeners.length, 1);
+    legacyListeners[0]({ matches: true });
+    assert.equal(mediaRenders, 1);
+    assert.equal(legacyRemoved, 1);
+    handles.forEach((hd) => hd.unmount());
+  } finally {
+    if (prevMatchMedia === undefined) delete (globalThis as any).matchMedia;
+    else (globalThis as any).matchMedia = prevMatchMedia;
+  }
+
+  // 5. createRenderScheduler executes remaining queued tasks and rethrows the first error
+  const scheduler = createRenderScheduler();
+  const executed: string[] = [];
+  scheduler.schedule(() => { executed.push('first-ok'); }, { priority: 'microtask' });
+  scheduler.schedule(() => { executed.push('boom'); throw new Error('sched-boom'); }, { priority: 'microtask' });
+  scheduler.schedule(() => { executed.push('after-boom'); }, { priority: 'microtask' });
+  assert.throws(() => scheduler.flush('microtask'), /sched-boom/);
+  assert.deepEqual(executed, ['first-ok', 'boom', 'after-boom']);
+  assert.equal(scheduler.getStats().executed, 3);
+  scheduler.dispose();
+});
+
+test('Phase 139 (ADR-143): createRenderer displayName, auditRenderTreeA11y empty/boolean tabindex, and resource hint normalization', async () => {
+  const { createRenderer } = await import('./view.ts');
+
+  // 1. createRenderer() uses component.displayName in diagnostics instead of wrapper fn.name
+  const NamedDashboard = defineComponent(() => h('div', null, 'ok'), { name: 'NamedDashboard' });
+  const renderer = createRenderer();
+  renderer.renderToString(h(NamedDashboard, null));
+  const lastEvent = renderer.getDiagnostics().recent.at(-1);
+  assert.equal(lastEvent?.component, 'SSR:NamedDashboard');
+  renderer.dispose();
+
+  // 2. auditRenderTreeA11y() does not coerce tabindex="", "   ", or false to 0
+  const a11y = auditRenderTreeA11y(
+    h(
+      'div',
+      null,
+      h('div', { 'aria-hidden': 'true', tabindex: '' }, 'blank'),
+      h('div', { 'aria-hidden': 'true', tabindex: '   ' }, 'spaces'),
+      h('div', { 'aria-hidden': 'true', tabindex: false }, 'bool-false'),
+      h('div', { 'aria-hidden': 'true', tabindex: '0' }, 'actually-focusable')
+    )
+  );
+  const focusIssues = a11y.issues.filter((i) => i.code === 'INVALID_ARIA_HIDDEN_FOCUSABLE');
+  assert.equal(focusIssues.length, 1);
+
+  // 3. dedupeRenderResources() / renderResourceHintTags() normalize type whitespace and fetchpriority case
+  const deduped = dedupeRenderResources([
+    { rel: 'preload', href: '/hero.webp', as: ' IMAGE ', type: ' image/webp ', fetchpriority: ' HIGH ' as any },
+  ]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].type, 'image/webp');
+  assert.equal(deduped[0].fetchpriority, 'high');
+  const html = renderResourceHintTags(deduped);
+  assert.ok(html.includes('as="image"'));
+  assert.ok(html.includes('type="image/webp"'));
+  assert.ok(html.includes('fetchpriority="high"'));
+});
+
+test('Phase 140 (ADR-145): compiler <vwf-template> on* prop guard, side-effect node:* strip, cache signature parity & incremental removal tracking', () => {
+  // 1. <vwf-template> compiles data props starting with "on" (e.g., online, one) as reactive getters, not event handlers
+  const tplRes = compileValdevraSource({
+    file: 'src/Status.tsx',
+    source: `export function Status() { return <vwf-template><div online={isOnline()} onClick={handleClick}>ok</div></vwf-template>; }`,
+    target: 'client',
+    hoistStatic: false,
+  });
+  assert.ok(tplRes.code.includes('online: () => (isOnline())'));
+  assert.ok(tplRes.code.includes('onClick: handleClick'));
+
+  // 2. Client build strips side-effect-only node:* imports while keeping safe imports
+  const nodeStripRes = compileValdevraSource({
+    file: 'src/client.ts',
+    source: `import 'node:crypto';\nimport { signal } from '@valdevra/core';\nimport fs from 'node:fs';\nexport const count = signal(0);\nexport const hasFs = Boolean(fs);`,
+    target: 'client',
+    hoistStatic: false,
+  });
+  assert.ok(!nodeStripRes.code.includes('node:crypto'));
+  assert.ok(!nodeStripRes.code.includes('node:fs'));
+  assert.ok(nodeStripRes.code.includes("import { signal } from '@valdevra/core'"));
+  assert.equal(nodeStripRes.transforms.strippedServerBlocks, 2);
+
+  // 3. Shared CompilerCache separates entries when hoistStatic or foldConstants change
+  const sharedCache = createCompilerCache(32);
+  const projectMods = [
+    {
+      file: 'src/index.ts',
+      source: `import { h } from '@valdevra/core';\nexport const ttl = 1000 * 60;\nexport const View = () => h('span', null, 'static');`,
+    },
+  ];
+  const withOpts = compileValdevraProject({
+    entry: 'src/index.ts',
+    modules: projectMods,
+    cache: sharedCache,
+    hoistStatic: true,
+    foldConstants: true,
+  });
+  const withoutOpts = compileValdevraProject({
+    entry: 'src/index.ts',
+    modules: projectMods,
+    cache: sharedCache,
+    hoistStatic: false,
+    foldConstants: false,
+  });
+  assert.ok(withOpts.assets[0].code.includes('_vwf_hoist_0'));
+  assert.ok(withOpts.assets[0].code.includes('60000'));
+  assert.ok(!withoutOpts.assets[0].code.includes('_vwf_hoist_0'));
+  assert.ok(withoutOpts.assets[0].code.includes('1000 * 60'));
+
+  // 4. createIncrementalCompiler.removeModule() reports importers from pre-deletion reverseDeps in affectedFiles
+  const inc = createIncrementalCompiler({
+    entry: 'src/main.ts',
+    modules: [
+      { file: 'src/main.ts', source: `import { helper } from './helper.ts';\nexport const out = helper();` },
+      { file: 'src/helper.ts', source: `export const helper = () => 42;` },
+    ],
+  });
+  const initUpdate = inc.compile();
+  assert.equal(initUpdate.kind, 'initial');
+  const removeUpdate = inc.removeModule('src/helper.ts');
+  assert.ok(removeUpdate.affectedFiles.includes('src/helper.ts'));
+  assert.ok(removeUpdate.affectedFiles.includes('src/main.ts'));
+});
+
+test('Phase 141 (ADR-146): DropdownMenu ArrowUp last-item focus, Combobox preventDefault guard, FilterChips dedup, PinInput overwrite, Sparkline non-array & safeFormatJson built-ins', async () => {
+  const dom = createTestDom();
+  type TestEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestEl | null;
+    querySelectorAll: (selector: string) => TestEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    focus?: () => void;
+    value?: string;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+
+  // 1. DropdownMenu ArrowUp opens focusing last enabled item & tolerates events without preventDefault
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  let focusedItemId = '';
+  (globalThis as any).document = {
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  (globalThis as any).window = { setTimeout, clearTimeout };
+  try {
+    const menuHost = dom.document.createElement('div') as unknown as TestEl;
+    const menuMount = mountView(
+      menuHost,
+      h(DropdownMenu, {
+        label: 'Actions',
+        idPrefix: 'm146',
+        items: [
+          { id: 'first', label: 'First' },
+          { id: 'last', label: 'Last' },
+          { id: 'off', label: 'Off', disabled: true },
+        ],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const trigger = menuHost.querySelector('button')!;
+    trigger.dispatch('keydown', { key: 'ArrowUp' });
+    await nextTick();
+    const menu = menuHost.querySelector('[role="menu"]');
+    assert.ok(menu, 'ArrowUp should open DropdownMenu');
+    const lastBtn = menuHost.querySelector('[data-vwf-menu-item="last"]');
+    assert.ok(lastBtn);
+    lastBtn!.focus = () => {
+      focusedItemId = 'last';
+    };
+    await nextTick();
+    // Re-open via ArrowUp with focus spies attached directly on menu buttons
+    trigger.dispatch('keydown', { key: 'Escape' });
+    await nextTick();
+    trigger.dispatch('keydown', { key: 'ArrowUp' });
+    const reopenedItems = menuHost.querySelectorAll('[role="menuitem"]');
+    assert.equal(reopenedItems.length, 3);
+    reopenedItems.forEach((btn) => {
+      const id = btn.getAttribute('data-vwf-menu-item') ?? '';
+      btn.focus = () => {
+        focusedItemId = id;
+      };
+    });
+    await nextTick();
+    assert.equal(focusedItemId, 'last');
+    // Synthetic event without preventDefault should not throw in MenuSurface
+    const reopenedMenu = menuHost.querySelector('[role="menu"]')!;
+    assert.doesNotThrow(() => reopenedMenu.dispatch('keydown', { key: 'ArrowDown' }));
+    assert.doesNotThrow(() => reopenedMenu.dispatch('keydown', { key: 'Escape' }));
+    menuMount.unmount();
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
+
+  // 2. Combobox ArrowDown/Enter tolerates synthetic events without preventDefault
+  let cbSelected = '';
+  const cbHost = dom.document.createElement('div') as unknown as TestEl;
+  const cbMount = mountView(
+    cbHost,
+    h(Combobox, {
+      options: [{ value: 'a', label: 'Alpha' }],
+      onSelect: (opt) => {
+        cbSelected = opt.value;
+      },
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const cbInput = cbHost.querySelector('input')!;
+  assert.doesNotThrow(() => cbInput.dispatch('keydown', { key: 'ArrowDown' }));
+  assert.doesNotThrow(() => cbInput.dispatch('keydown', { key: 'Enter' }));
+  assert.equal(cbSelected, 'a');
+  cbMount.unmount();
+
+  // 3. FilterChips deduplicates initial/controlled selections so duplicates don't block maxSelected
+  let chipNext: string[] = [];
+  const chipHost = dom.document.createElement('div') as unknown as TestEl;
+  const chipMount = mountView(
+    chipHost,
+    h(FilterChips, {
+      label: 'Tags',
+      options: [
+        { value: 'a', label: 'A' },
+        { value: 'b', label: 'B' },
+      ],
+      defaultSelected: ['a', 'a'],
+      maxSelected: 2,
+      onChange: (next) => {
+        chipNext = next;
+      },
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const chipButtons = chipHost.querySelectorAll('button');
+  chipButtons[1].dispatch('click');
+  assert.deepEqual(chipNext, ['a', 'b']);
+  chipMount.unmount();
+
+  // 4. PinInput replaces an existing slot digit when typing a new digit instead of pasting across slots
+  let latestPin = '';
+  const pinHost = dom.document.createElement('div') as unknown as TestEl;
+  const pinMount = mountView(
+    pinHost,
+    h(PinInput, {
+      label: 'OTP',
+      length: 4,
+      defaultValue: '1984',
+      onChange: (code) => {
+        latestPin = code;
+      },
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const slots = pinHost.querySelectorAll('input');
+  slots[0].dispatch('input', { target: { value: '12' } });
+  assert.equal(latestPin, '2984');
+  slots[1].dispatch('input', { target: { value: '79' } });
+  assert.equal(latestPin, '2784');
+  pinMount.unmount();
+
+  // 5. computeSparklineGeometry handles non-array input gracefully
+  assert.deepEqual(computeSparklineGeometry(null as unknown as number[]), {
+    points: '',
+    areaPoints: '',
+    count: 0,
+    min: 0,
+    max: 0,
+    latest: 0,
+  });
+
+  // 6. safeFormatJson formats Error, RegExp, Map, and Set without collapsing to {}
+  const formatted = safeFormatJson(
+    {
+      re: /valdevra/gi,
+      err: new Error('boom', { cause: new Error('root') }),
+      map: new Map([['k', 1]]),
+      set: new Set(['x', 'y']),
+    },
+    6,
+    0
+  );
+  const parsed = JSON.parse(formatted);
+  assert.equal(parsed.re, '/valdevra/gi');
+  assert.equal(parsed.err.name, 'Error');
+  assert.equal(parsed.err.message, 'boom');
+  assert.equal(parsed.err.cause.message, 'root');
+  assert.deepEqual(parsed.map, [['k', 1]]);
+  assert.deepEqual(parsed.set, ['x', 'y']);
+});
+
+test('Phase 142 (ADR-147): form Date equality, fieldArray async cancellation & fromFormData replace/touch semantics', async () => {
+  // 1. deepEqual inside createForm: Invalid Date matches Invalid Date (not dirty) and Date does not match {}
+  const dateForm = createForm<{ when: Date | Record<string, never> }>({
+    initialValues: { when: new Date(NaN) },
+  });
+  assert.equal(dateForm.isFieldDirty('when'), false);
+  dateForm.setValue('when', {});
+  assert.equal(dateForm.isFieldDirty('when'), true);
+  dateForm.destroy();
+
+  // 2. fieldArray.remove() aborts and invalidates in-flight async validator for mutated array rows
+  let aborted = false;
+  let resolveSlow!: (msg: string | undefined) => void;
+  const arrForm = createForm<{ items: Array<{ email: string }> }>({
+    initialValues: { items: [{ email: 'a@b.com' }, { email: 'c@d.com' }] },
+    asyncValidators: {
+      'items[1].email': {
+        validate: (_val, _all, sig) =>
+          new Promise<string | undefined>((resolve) => {
+            resolveSlow = resolve;
+            sig.addEventListener('abort', () => {
+              aborted = true;
+            });
+          }),
+      },
+    },
+  });
+  const pending = arrForm.validateField('items[1].email', { includeAsync: true });
+  const itemsArr = arrForm.fieldArray<{ email: string }>('items');
+  itemsArr.remove(0);
+  assert.equal(aborted, true, 'removing row 0 should abort in-flight async validator on items[1].email');
+  resolveSlow('stale error');
+  await pending;
+  assert.equal(arrForm.getError('items[1].email'), undefined);
+  assert.equal(arrForm.getError('items[0].email'), undefined);
+  arrForm.destroy();
+
+  // 3. fromFormData({ replace: true }) clears stale fileMetadata & respects touch flag
+  const fileForm = createForm<{ title: string; doc?: unknown }>({
+    initialValues: { title: 'init' },
+  });
+  fileForm.setFiles('doc', [{ name: 'old.pdf', size: 12, type: 'application/pdf' }]);
+  fileForm.setTouched('doc', false);
+  assert.ok(fileForm.fileMetadata.get().doc?.length === 1);
+  fileForm.fromFormData([['title', 'replaced']], { replace: true });
+  assert.equal(fileForm.fileMetadata.get().doc, undefined);
+  assert.equal(fileForm.getValue('title'), 'replaced');
+  assert.equal(fileForm.isFieldTouched('title'), false);
+  fileForm.fromFormData(
+    [['newDoc', { name: 'new.txt', size: 5, type: 'text/plain' }]],
+    { replace: true }
+  );
+  assert.equal(fileForm.fileMetadata.get().newDoc?.[0]?.name, 'new.txt');
+  assert.equal(fileForm.isFieldTouched('newDoc'), false);
+  fileForm.destroy();
+});
+
+test('Phase 143 (ADR-148): router redirect origins, cache epoch fencing, SWR TTL preservation, grouped invalidation, multi-value history URLs & data SWR inflight errors/hydrate/CSRF', async () => {
+  // 1. isSafeRedirectTarget normalizes allowedOrigins (case + trailing slash)
+  assert.equal(
+    isSafeRedirectTarget('https://trusted.valdevra.dev/next', {
+      allowedOrigins: ['  https://TRUSTED.valdevra.dev///  '],
+    }),
+    true
+  );
+
+  // 2. Router stale prefetch/miss cache write blocked by clearAllCache / invalidateTag + SWR preserves prefetch TTL + grouped named route invalidation
+  let nowMs = 1000;
+  let loadCount = 0;
+  let releaseSlow!: (val: string) => void;
+  let markSlowStarted!: () => void;
+  const slowStarted = new Promise<void>((resolve) => {
+    markSlowStarted = resolve;
+  });
+  const router = createRouter(
+    [
+      {
+        path: '/(app)/slow',
+        name: 'slowPage',
+        cache: { ttlMs: 5000, staleWhileRevalidateMs: 5000, tags: ['slow'] },
+        loader: () =>
+          new Promise<string>((resolve) => {
+            releaseSlow = resolve;
+            markSlowStarted();
+          }),
+      },
+      {
+        path: '/(app)/swr-prefetched',
+        name: 'swrPrefetched',
+        loader: async () => `v${++loadCount}`,
+      },
+      {
+        path: '/search',
+        name: 'search',
+        loader: async () => 'ok',
+      },
+    ],
+    { now: () => nowMs }
+  );
+
+  const pendingPrefetch = router.prefetch('/slow');
+  await slowStarted;
+  router.invalidatePrefetch(); // bumps globalCacheEpoch while /slow miss is in flight
+  releaseSlow('stale-value');
+  const prefetchRes = await pendingPrefetch;
+  assert.equal(prefetchRes.cached, false);
+  assert.equal(router.getPrefetchStats().cachedEntries, 0);
+
+  // SWR refresh preserves original prefetch TTL/SWR durations when route defines no cache policy
+  const pref = await router.prefetch('/swr-prefetched', {
+    ttlMs: 1000,
+    staleWhileRevalidateMs: 5000,
+  });
+  assert.equal(pref.cached, true);
+  nowMs = 2500; // stale but within SWR window
+  const staleNav = await router.navigate('/swr-prefetched');
+  assert.equal(staleNav.data, 'v1');
+  await router.waitForBackgroundRevalidations();
+  nowMs = 3000; // must still be fresh (2500 + 1000 = 3500)
+  const freshNav = await router.navigate('/swr-prefetched');
+  assert.equal(freshNav.data, 'v2');
+  assert.equal(freshNav.fromCache, true);
+  assert.equal(loadCount, 2);
+
+  // invalidateRoute by name invalidates route inside route group (app)
+  assert.equal(router.invalidateRoute('swrPrefetched'), 1);
+
+  // 3. bindBrowserRouter preserves multi-value query params in pushState URL
+  const pushedUrls: string[] = [];
+  const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const fakeWin = {
+    location: { pathname: '/', search: '', hash: '', origin: 'http://localhost' },
+    history: {
+      state: null as unknown,
+      pushState(_d: unknown, _u: string, url?: string | URL | null) {
+        if (url != null) pushedUrls.push(String(url));
+      },
+      replaceState() {},
+      back() {},
+      forward() {},
+    },
+    document: {
+      title: '',
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = docListeners.get(type);
+        if (!s) docListeners.set(type, (s = new Set()));
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const binding = bindBrowserRouter(router, { window: fakeWin, prefetchOn: 'none' });
+  await router.navigate('/search?tag=a&tag=b');
+  assert.equal(pushedUrls[pushedUrls.length - 1], '/search?tag=a&tag=b');
+  binding.unbind();
+
+  // 4. DataClient SWR background revalidation failure rejects concurrent deduped callers instead of returning undefined
+  let dClock = 0;
+  let dAttempt = 0;
+  let rejectBg!: (err: Error) => void;
+  const failingSwrLoader = defineDataLoader<void, string>({
+    id: 'swrFail',
+    cache: { ttlMs: 100, staleWhileRevalidateMs: 1000 },
+    run: () => {
+      dAttempt += 1;
+      if (dAttempt === 1) return Promise.resolve('initial');
+      return new Promise<string>((_resolve, reject) => {
+        rejectBg = reject;
+      });
+    },
+  });
+  const dc = createDataClient({ now: () => dClock });
+  const first = await dc.fetchLoader(failingSwrLoader, undefined);
+  assert.equal(first.data, 'initial');
+  dClock = 200; // stale window -> triggers background revalidation
+  const staleRes = await dc.fetchLoader(failingSwrLoader, undefined);
+  assert.equal(staleRes.source, 'swr');
+  assert.equal(staleRes.data, 'initial');
+  // Concurrent caller joining in-flight SWR promise after cache removal must reject with real error
+  dClock = 2000; // past SWR window so it enters inflight dedupe path
+  const dedupedPromise = dc.fetchLoader(failingSwrLoader, undefined);
+  rejectBg(new Error('bg boom'));
+  await assert.rejects(dedupedPromise, /bg boom/);
+  await dc.waitForBackgroundRevalidations();
+
+  // 5. DataClient hydrate() fences older in-flight loader fetches
+  let releaseHydrateRace!: (val: string) => void;
+  const raceLoader = defineDataLoader<string, string>({
+    id: 'raceKey',
+    cache: { ttlMs: 10_000 },
+    run: () =>
+      new Promise<string>((resolve) => {
+        releaseHydrateRace = resolve;
+      }),
+  });
+  const inflightRace = dc.fetchLoader(raceLoader, 'x');
+  const snapshot = createDataClient();
+  snapshot.setQueryData(raceLoader, 'hydrated-fresh', { input: 'x' });
+  dc.hydrate(snapshot.dehydrate());
+  releaseHydrateRace('stale-network');
+  await inflightRace;
+  assert.equal(dc.getQueryData(raceLoader, 'x'), 'hydrated-fresh');
+
+  // 6. createActionHandler normalizes allowedOrigins (trailing slash + case) for CSRF checks
+  const reg = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'ping',
+        handler: async () => ({ ok: true }),
+      }),
+    ],
+  });
+  const handler = createActionHandler(reg, {
+    allowedOrigins: ['  https://APP.Valdevra.dev///  '],
+  });
+  const res = await handler(
+    new Request('https://api.valdevra.dev/_valdevra/actions/ping', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        origin: 'https://app.valdevra.dev',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(res.status, 200);
+});
+
+test('Phase 144 (ADR-149): reactive set trap untracks writes, styles minifier/scoping/manifest edge cases, and i18n case-insensitive plain headers', () => {
+  // 1. Writing to a reactive object inside an effect must NOT register a read dependency
+  const state = reactive({ count: 0, trigger: 0 });
+  let effectRuns = 0;
+  const stop = effect(() => {
+    void state.trigger;
+    effectRuns++;
+    state.count = state.trigger + 1;
+  });
+  assert.equal(effectRuns, 1);
+  assert.equal(state.count, 1);
+  state.count = 42;
+  assert.equal(effectRuns, 1);
+  state.trigger = 2;
+  assert.equal(effectRuns, 2);
+  assert.equal(state.count, 3);
+  stop();
+
+  // 2. minifyCss preserves quoted strings (including comments/colons) and descendant space before ':'
+  assert.equal(
+    minifyCss('.card :hover { content: "a /* keep */ : b"; color : red; } /* drop */'),
+    '.card :hover{content:"a /* keep */ : b";color:red}'
+  );
+  assert.equal(
+    minifyCss('.btn { content: "x\\" : y"; }'),
+    '.btn{content:"x\\" : y"}'
+  );
+  assert.equal(
+    minifyCss('@media (min-width: 600px) { .a :is(.b, .c) { color: blue; } }'),
+    '@media (min-width:600px){.a :is(.b,.c){color:blue}}'
+  );
+
+  // 3. scopeCss must NOT rewrite custom properties whose names end in animation or animation-name
+  const scoped = scopeCss(
+    '@keyframes fade { from { opacity: 0; } to { opacity: 1; } } .box { --my-animation: fade; --custom-animation-name: fade; animation: fade 1s; animation-name: fade; }',
+    'adr149-box'
+  );
+  assert.match(scoped.css, /--my-animation:\s*fade;/);
+  assert.match(scoped.css, /--custom-animation-name:\s*fade;/);
+  assert.match(scoped.css, new RegExp(`animation:\\s*${scoped.keyframesMap.fade} 1s;`));
+  assert.match(scoped.css, new RegExp(`animation-name:\\s*${scoped.keyframesMap.fade};`));
+
+  // 4. compileCssModule camelCaseLocals does not collide with Object.prototype keys like toString
+  const mod = compileCssModule('.to-string { color: teal; }', 'Proto.module.css', {
+    camelCaseLocals: true,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(mod.classes, 'toString'), true);
+  assert.equal(mod.classes.toString, mod.classes['to-string']);
+
+  // 5. buildAssetManifest does not treat directory dots or dotfiles as file extensions
+  const manifest = buildAssetManifest([
+    { path: 'v1.0/app', content: 'console.log(1)' },
+    { path: 'dir/.htaccess', content: 'Deny from all' },
+    { path: 'v1.0/app.js', content: 'console.log(2)' },
+  ]);
+  const appNoExt = manifest.entries['v1.0/app'];
+  assert.equal(appNoExt.hashedPath, `/assets/v1.0/app.${appNoExt.hash}`);
+  const dotfile = manifest.entries['dir/.htaccess'];
+  assert.equal(dotfile.hashedPath, `/assets/dir/.htaccess.${dotfile.hash}`);
+  const appJs = manifest.entries['v1.0/app.js'];
+  assert.equal(appJs.hashedPath, `/assets/v1.0/app.${appJs.hash}.js`);
+
+  // 6. detectLocaleFromRequest reads title-cased / mixed-case plain header records
+  const detectedLang = detectLocaleFromRequest(
+    { headers: { 'Accept-Language': 'fr-FR,en;q=0.5' } },
+    { supportedLocales: ['en', 'fr', 'de'], defaultLocale: 'en' }
+  );
+  assert.equal(detectedLang.locale, 'fr');
+  assert.equal(detectedLang.source, 'header');
+
+  const detectedCookie = detectLocaleFromRequest(
+    { headers: { Cookie: 'vwf_locale=de' } },
+    { supportedLocales: ['en', 'fr', 'de'], defaultLocale: 'en' }
+  );
+  assert.equal(detectedCookie.locale, 'de');
+  assert.equal(detectedCookie.source, 'cookie');
+});
+
+test('Phase 145 (ADR-150): tiered cache L1 backfill fencing, HTML/URL entity & tag prototype guards, and a11y audit edge cases', async () => {
+  // 1. createTieredCache().get() must NOT backfill L1 if invalidated while L2 read is in flight
+  const l2Adapter = createMemoryCacheAdapter();
+  let releaseL2!: () => void;
+  let l2ReadStarted!: () => void;
+  const l2Started = new Promise<void>((r) => {
+    l2ReadStarted = r;
+  });
+  const baseGet = l2Adapter.get.bind(l2Adapter);
+  const slowL2 = {
+    ...l2Adapter,
+    async get<T>(key: string): Promise<T | null> {
+      const val = await baseGet<T>(key);
+      if (key.includes('item')) {
+        l2ReadStarted();
+        await new Promise<void>((r) => {
+          releaseL2 = r;
+        });
+      }
+      return val;
+    },
+  };
+  const tiered = createTieredCache({ l2: slowL2, namespace: 'app' });
+  await tiered.set('item', 'stale-v1', { namespace: 'app' });
+  tiered.l1.delete('item', 'app'); // force L2 read path
+
+  const readPromise = tiered.get<string>('item', { namespace: 'app' });
+  await l2Started;
+  await tiered.delete('item', 'app'); // concurrent invalidation while L2 read is pending
+  releaseL2();
+  await readPromise;
+  assert.equal(tiered.l1.get('item', { namespace: 'app' }).hit, false);
+
+  // 2. security decodeHtmlEntities & sanitizeUrl do not resolve Object.prototype keys as named entities
+  assert.equal(sanitizeHtmlSubset('<p>&toString; &constructor;</p>'), '<p>&amp;toString; &amp;constructor;</p>');
+  assert.equal(sanitizeUrl('https://example.com/?x=&toString;'), 'https://example.com/?x=&toString;');
+
+  // 3. sanitizeHtmlSubset handles allowedTags colliding with Object.prototype keys without throwing
+  assert.equal(
+    sanitizeHtmlSubset('<tostring>ok</tostring><constructor>no</constructor>', {
+      allowedTags: ['tostring', 'constructor'],
+    }),
+    '<tostring>ok</tostring><constructor>no</constructor>'
+  );
+
+  // 4. seoA11y computeContrastRatio rejects prototype property names like "toString"
+  assert.equal(computeContrastRatio('toString', '#ffffff'), null);
+  assert.equal(computeContrastRatio('#000000', 'constructor'), null);
+
+  // 5. auditAccessibilityHtml: duplicate attrs honor first value (HTML5), hidden <main> does not satisfy landmark,
+  //    disabled controls inside aria-hidden are ignored, and img role="none" is decorative
+  const hiddenMainReport = auditAccessibilityHtml(
+    '<html lang="en"><body><h1>Title</h1><main hidden>Hidden</main></body></html>'
+  );
+  assert.equal(hiddenMainReport.issues.some((i) => i.code === 'A11Y_LANDMARK_MAIN'), true);
+
+  const dupImgReport = auditAccessibilityHtml(
+    '<img alt="First" alt="">'
+  );
+  assert.equal(dupImgReport.issues.some((i) => i.code === 'A11Y_IMG_MISSING_ALT'), false);
+
+  const roleNoneImgReport = auditAccessibilityHtml(
+    '<img src="/x.png" role="none">'
+  );
+  assert.equal(roleNoneImgReport.issues.some((i) => i.code === 'A11Y_IMG_MISSING_ALT'), false);
+
+  const disabledHiddenReport = auditAccessibilityHtml(
+    '<div aria-hidden="true"><button disabled>Nope</button><input disabled type="text"></div>'
+  );
+  assert.equal(
+    disabledHiddenReport.issues.some((i) => i.code === 'A11Y_ARIA_HIDDEN_FOCUSABLE'),
+    false
+  );
+
+  const protoAttrReport = auditAccessibilityHtml(
+    '<div __proto__="polluted" style="__proto__: bad; color: #000; background: #fff">Safe</div>'
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(protoAttrReport.passed, true);
+});
+
+
+
+

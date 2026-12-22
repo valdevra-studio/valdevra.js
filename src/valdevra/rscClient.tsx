@@ -244,6 +244,7 @@ export async function consumeRscFlightStream(
       : 50_000;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let buffer = '';
   let state = createEmptyDecodedRscPayload();
   let frameCount = 0;
@@ -263,7 +264,10 @@ export async function consumeRscFlightStream(
       const { done, value } = await reader.read();
       if (done || aborted) break;
       buffer += decoder.decode(value, { stream: true });
-      if (buffer.length > maxBufferBytes) {
+      if (
+        buffer.length > maxBufferBytes ||
+        (buffer.length * 3 > maxBufferBytes && encoder.encode(buffer).byteLength > maxBufferBytes)
+      ) {
         await reader.cancel().catch(() => undefined);
         throw new RangeError(`RSC Flight stream line buffer exceeded ${maxBufferBytes} bytes`);
       }
@@ -317,14 +321,13 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
       error: 'Invalid RSC actionId containing control characters',
     };
   }
+  const headers = new Headers(options.headers);
+  headers.set('content-type', 'application/json');
+  headers.set('x-valdevra-action', options.actionId);
   const f = options.fetchImpl ?? globalThis.fetch;
   const res = await f(options.endpoint, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-valdevra-action': options.actionId,
-      ...(options.headers ?? {}),
-    },
+    headers,
     body: JSON.stringify({
       actionId: options.actionId,
       args: options.args !== undefined ? options.args : {},
@@ -340,7 +343,7 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
     };
     if (isPlainRecord(parsed)) {
       return {
-        ok: Boolean(parsed.ok ?? res.ok),
+        ok: res.ok && Boolean(parsed.ok ?? true),
         actionId: typeof parsed.actionId === 'string' ? parsed.actionId : options.actionId,
         result: parsed.result,
         error: typeof parsed.error === 'string' ? parsed.error : undefined,
@@ -498,7 +501,9 @@ function reconstructFlightNode(
       const isClientRef = rawType.startsWith('$L');
       const cleanProps: Record<string, unknown> = { key: elemKey };
       for (const [k, v] of Object.entries(rawProps)) {
-        if (k === 'children' || k === 'fallback' || UNSAFE_FLIGHT_KEYS.has(k)) continue;
+        if (k === 'children' || (!isClientRef && k === 'fallback') || UNSAFE_FLIGHT_KEYS.has(k)) {
+          continue;
+        }
         if (!isClientRef) {
           const lowerK = k.toLowerCase();
           if (UNSAFE_INTRINSIC_PROPS.has(lowerK)) continue;

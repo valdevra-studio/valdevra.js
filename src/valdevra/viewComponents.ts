@@ -1523,6 +1523,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
     const autoId = useId(props.idPrefix ?? 'vwf-menu');
     const menuId = `${autoId}-list`;
     const open = signal(false);
+    let openFocusKey: 'Home' | 'End' = 'Home';
     const items = Array.isArray(props.items) ? props.items : [];
     const wrapperRef = createRef<HTMLElement>(null);
     const triggerRef = createRef<HTMLElement>(null);
@@ -1530,6 +1531,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
 
     const closeMenu = (restoreFocus = false) => {
       open.set(false);
+      openFocusKey = 'Home';
       if (restoreFocus && triggerRef.current && typeof triggerRef.current.focus === 'function') {
         triggerRef.current.focus();
       }
@@ -1548,10 +1550,12 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
       () => {
         onMount(() => {
           if (typeof document === 'undefined') return;
-          const firstIdx = resolveNextEnabledIndex(items, -1, 'Home', 'vertical');
+          const initialKey = openFocusKey;
+          openFocusKey = 'Home';
+          const initialIdx = resolveNextEnabledIndex(items, -1, initialKey, 'vertical');
           const t =
-            typeof window !== 'undefined' && firstIdx >= 0
-              ? window.setTimeout(() => focusItem(firstIdx), 0)
+            typeof window !== 'undefined' && initialIdx >= 0
+              ? window.setTimeout(() => focusItem(initialIdx), 0)
               : null;
 
           const onDocMouseDown = (ev: MouseEvent) => {
@@ -1563,7 +1567,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
 
           const onKeyDown = (ev: KeyboardEvent) => {
             if (ev.key === 'Escape') {
-              ev.preventDefault();
+              ev.preventDefault?.();
               ev.stopPropagation?.();
               closeMenu(true);
               return;
@@ -1581,7 +1585,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
             const curIdx = items.findIndex((i) => i.id === activeId);
             const nextIdx = resolveNextEnabledIndex(items, curIdx, ev.key, 'vertical');
             if (nextIdx >= 0) {
-              ev.preventDefault();
+              ev.preventDefault?.();
               focusItem(nextIdx);
             }
           };
@@ -1641,10 +1645,14 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
           'aria-expanded': () => (open.get() ? 'true' : 'false'),
           'aria-controls': menuId,
           className: props.triggerClassName,
-          onClick: () => open.set((v) => !v),
+          onClick: () => {
+            openFocusKey = 'Home';
+            open.set((v) => !v);
+          },
           onKeyDown: (ev: KeyboardEvent) => {
             if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && !open.get()) {
               ev.preventDefault?.();
+              openFocusKey = ev.key === 'ArrowUp' ? 'End' : 'Home';
               open.set(true);
             } else if (ev.key === 'Escape' && open.get()) {
               ev.preventDefault?.();
@@ -1989,7 +1997,7 @@ export const Combobox = defineComponent<ComboboxProps>(
         return;
       }
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Home' || ev.key === 'End') {
-        ev.preventDefault();
+        ev.preventDefault?.();
         if (!open.get()) open.set(true);
         const navKey = activeIdx.get() < 0 && ev.key === 'ArrowUp' ? 'End' : ev.key;
         const next = resolveNextEnabledIndex(filtered, activeIdx.get(), navKey, 'vertical');
@@ -1999,7 +2007,7 @@ export const Combobox = defineComponent<ComboboxProps>(
       if (ev.key === 'Enter' && open.get()) {
         const picked = filtered[activeIdx.get()];
         if (picked && !picked.disabled) {
-          ev.preventDefault();
+          ev.preventDefault?.();
           selectOption(picked);
         }
       }

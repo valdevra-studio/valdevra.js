@@ -1,5 +1,7 @@
 import { computed, signal, type ComputedSignal, type Signal } from './signals.ts';
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
 // ---------------------------------------------------------------------------
 // Valdevra.js Internationalization (i18n) & Localization Engine
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
@@ -229,7 +231,12 @@ export function detectLocaleFromRequest(
         return hdrs.get(name) ?? '';
       }
       const record = hdrs as Record<string, string | undefined>;
-      return record[name] ?? record[name.toLowerCase()] ?? '';
+      const lower = name.toLowerCase();
+      const keys = Object.keys(record);
+      const hit =
+        keys.find((k) => k === name && record[k] != null) ??
+        keys.find((k) => k.toLowerCase() === lower && record[k] != null);
+      return hit !== undefined ? record[hit] ?? '' : '';
     }
     return '';
   };
@@ -425,7 +432,7 @@ function resolveMessageNode(
     if (!part || UNSAFE_KEYS.has(part) || typeof cur !== 'object' || cur === null) {
       return undefined;
     }
-    if (!Object.prototype.hasOwnProperty.call(cur, part)) {
+    if (!hasOwn.call(cur, part)) {
       return undefined;
     }
     cur = (cur as Record<string, unknown>)[part];
@@ -482,7 +489,7 @@ function interpolateTemplate(
 ): string {
   if (!params) return template;
   return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, name: string) => {
-    const val = Object.prototype.hasOwnProperty.call(params, name) ? params[name] : undefined;
+    const val = hasOwn.call(params, name) ? params[name] : undefined;
     return val === undefined ? '' : String(val);
   });
 }
@@ -552,13 +559,13 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     if (rawTarget && UNSAFE_KEYS.has(rawTarget)) return false;
     const loc = normalizeLocale(targetLocale ?? localeSignal.get());
     const catalogs = catalogsSignal.peek();
-    const catalog = Object.prototype.hasOwnProperty.call(catalogs, loc) ? catalogs[loc] : undefined;
+    const catalog = hasOwn.call(catalogs, loc) ? catalogs[loc] : undefined;
     return resolveMessageNode(catalog, key) !== undefined;
   };
 
   const isLocaleLoaded = (locale: string): boolean => {
     const norm = normalizeLocale(locale);
-    return Object.prototype.hasOwnProperty.call(catalogsSignal.peek(), norm);
+    return hasOwn.call(catalogsSignal.peek(), norm);
   };
 
   const getDocumentAttributes = (
@@ -581,7 +588,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     if (!candidates.includes(defaultLocale)) candidates.push(defaultLocale);
 
     for (const candidate of candidates) {
-      if (!Object.prototype.hasOwnProperty.call(catalogs, candidate)) continue;
+      if (!hasOwn.call(catalogs, candidate)) continue;
       const found = resolveMessageNode(catalogs[candidate], key);
       if (found !== undefined) {
         return { resolvedLeaf: found, activeLocale, resolvedInLocale: candidate };
@@ -638,7 +645,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     const norm = normalizeLocale(rawLoc);
     if (!norm || UNSAFE_KEYS.has(norm)) return;
     const current = catalogsSignal.peek();
-    const existing = Object.prototype.hasOwnProperty.call(current, norm) ? current[norm] : {};
+    const existing = hasOwn.call(current, norm) ? current[norm] : {};
     catalogsSignal.set({
       ...current,
       [norm]: deepMergeCatalog(existing, nextMessages),
@@ -769,7 +776,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
 
   const validateCatalogCompleteness = (): I18nCatalogDiagnostic => {
     const catalogs = catalogsSignal.peek();
-    const baseCatalog = Object.prototype.hasOwnProperty.call(catalogs, defaultLocale)
+    const baseCatalog = hasOwn.call(catalogs, defaultLocale)
       ? catalogs[defaultLocale]
       : {};
     const baseKeys = collectLeafKeys(baseCatalog ?? {});
@@ -780,7 +787,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
 
     const localesReport: I18nCatalogDiagnostic['locales'] = {};
     for (const loc of allLocales) {
-      const locCatalog = Object.prototype.hasOwnProperty.call(catalogs, loc) ? catalogs[loc] : {};
+      const locCatalog = hasOwn.call(catalogs, loc) ? catalogs[loc] : {};
       const locKeys = collectLeafKeys(locCatalog ?? {});
       const locSet = new Set(locKeys);
       const missingKeys = baseKeys.filter((k) => !locSet.has(k));

@@ -143,6 +143,12 @@ export interface DefineComponentOptions<TProps extends Record<string, any>> {
 }
 
 const UNSAFE_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const hasOwnProp = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const isNullishOrBool = (v: unknown): v is null | undefined | boolean =>
+  v === null || v === undefined || typeof v === 'boolean';
+const isTextOrNum = (v: unknown): v is string | number =>
+  typeof v === 'string' || typeof v === 'number';
+const toErrObj = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
 
 function assignSafeProps(
   target: Record<string, unknown>,
@@ -185,7 +191,7 @@ export function isValdevraElement(value: unknown): value is ValdevraElement {
 export function normalizeChildren(children: ViewChild | ViewChild[]): ViewChild[] {
   const flat: ViewChild[] = [];
   const visit = (item: ViewChild | ViewChild[]) => {
-    if (item === null || item === undefined || typeof item === 'boolean') return;
+    if (isNullishOrBool(item)) return;
     if (Array.isArray(item)) {
       for (const nested of item) {
         visit(nested);
@@ -267,7 +273,7 @@ export function shallowEqualProps<TProps extends Record<string, any>>(
   const keysB = Object.keys(next);
   if (keysA.length !== keysB.length) return false;
   for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(next, key)) return false;
+    if (!hasOwnProp(next, key)) return false;
     if (!Object.is(prev[key], next[key])) return false;
   }
   return true;
@@ -334,7 +340,7 @@ function createComponentSlotsMap(
   if (rawProps?.slots && typeof rawProps.slots === 'object') {
     assignSafeProps(named, rawProps.slots as Record<string, unknown>);
   }
-  const hasOwn = (name: string) => Object.prototype.hasOwnProperty.call(named, name);
+  const hasOwn = (name: string) => hasOwnProp(named, name);
   const defaultChild = rawProps?.children as ViewChild | undefined;
   const pick = (name: string) => (hasOwn(name) ? named[name] : name === 'default' ? defaultChild : undefined);
   return {
@@ -982,7 +988,7 @@ function pushComponentScope(compFn: ComponentType<any>, props: Record<string, un
 
 function notifyErrorCaptured(frame: ActiveComponentFrame, err: unknown): boolean {
   if (isThenable(err)) return false;
-  const errObj = err instanceof Error ? err : new Error(String(err));
+  const errObj = toErrObj(err);
   for (const hFn of frame.errorCapturedHandlers) {
     try {
       if (hFn(errObj) === false) return true;
@@ -1026,9 +1032,9 @@ function createSerializedTreeRenderer(config: {
         'MAX_RENDER_DEPTH'
       );
     }
-    if (node === null || node === undefined || typeof node === 'boolean') return '';
+    if (isNullishOrBool(node)) return '';
     const wrapM = (tag: string, inner: string) => (config.withMarkers ? `<!--${tag}-->${inner}<!--/${tag}-->` : inner);
-    if (typeof node === 'string' || typeof node === 'number') return escapeHtmlText(String(node));
+    if (isTextOrNum(node)) return escapeHtmlText(String(node));
     if (typeof node === 'function') {
       return wrapM('vwf-d', renderNode((node as ViewAccessor)(), depth + 1));
     }
@@ -1053,7 +1059,7 @@ function createSerializedTreeRenderer(config: {
       } catch (err) {
         if (isThenable(err)) throw err;
         config.onRecoveredError?.();
-        const errObj = err instanceof Error ? err : new Error(String(err));
+        const errObj = toErrObj(err);
         ebProps.onError?.(errObj);
         config.onBoundaryError?.(errObj);
         const fb = typeof ebProps.fallback === 'function' ? ebProps.fallback(errObj, () => {}) : ebProps.fallback;
@@ -1964,7 +1970,7 @@ function createCoreDomEngine(
   }
 
   function isTextLikeSlot(v: unknown): v is string | number | null | undefined | boolean {
-    return typeof v === 'string' || typeof v === 'number' || v === null || v === undefined || typeof v === 'boolean';
+    return isTextOrNum(v) || isNullishOrBool(v);
   }
 
   function isMemoEl(v: unknown): ValdevraElement | null {
@@ -2038,7 +2044,7 @@ function createCoreDomEngine(
         isFirstRun = false;
 
         if (textNodeSlot !== null && isTextLikeSlot(nextVal)) {
-          host.setText(textNodeSlot, nextVal === null || nextVal === undefined || typeof nextVal === 'boolean' ? '' : String(nextVal));
+          host.setText(textNodeSlot, isNullishOrBool(nextVal) ? '' : String(nextVal));
           prevMemoEl = null;
           return;
         }
@@ -2047,7 +2053,7 @@ function createCoreDomEngine(
         clearRegion(innerDisposers, currentNodes, targetParent);
         textNodeSlot = null;
 
-        if (typeof nextVal === 'string' || typeof nextVal === 'number') {
+        if (isTextOrNum(nextVal)) {
           const txt = host.createTextNode(String(nextVal));
           stats.nodesCreated += 1;
           insertNode(targetParent, txt, anchor);
@@ -2317,7 +2323,7 @@ function createCoreDomEngine(
 
     const handleChildError: ErrorSink = (err) => {
       if (isThenable(err)) return false;
-      const errObj = err instanceof Error ? err : new Error(String(err));
+      const errObj = toErrObj(err);
       lastErrorObj = errObj;
       stats.errorsRecovered += 1;
       ebProps.onError?.(errObj);
@@ -2364,7 +2370,7 @@ function createCoreDomEngine(
           clearRegion(innerDisposers, currentNodes, targetParent);
           throw err;
         }
-        const errObj = err instanceof Error ? err : new Error(String(err));
+        const errObj = toErrObj(err);
         if (!mountedWithError) {
           lastErrorObj = errObj;
           stats.errorsRecovered += 1;
@@ -2388,11 +2394,11 @@ function createCoreDomEngine(
     disposers: Array<() => void>,
     errSink: ErrorSink | null
   ): Array<DomElementLike | DomTextLike> {
-    if (child === null || child === undefined || typeof child === 'boolean') {
+    if (isNullishOrBool(child)) {
       return [];
     }
 
-    if (typeof child === 'string' || typeof child === 'number') {
+    if (isTextOrNum(child)) {
       const txt = host.createTextNode(String(child));
       stats.nodesCreated += 1;
       parent.appendChild(txt);
@@ -2580,10 +2586,15 @@ function createCoreDomEngine(
     const describeNode = (n: DomElementLike | DomTextLike | undefined) =>
       n ? (n.nodeType === 1 ? (n as DomElementLike).tagName.toLowerCase() : `#node(${n.nodeType})`) : 'eof';
 
-    function walk(vNode: ViewChild, vPath: string): void {
-      if (vNode === null || vNode === undefined || typeof vNode === 'boolean') return;
+    const dropCur = (n: DomElementLike | DomTextLike) => {
+      removeDomNodes([n], parent);
+      cursor += 1;
+    };
 
-      if (typeof vNode === 'string' || typeof vNode === 'number') {
+    function walk(vNode: ViewChild, vPath: string): void {
+      if (isNullishOrBool(vNode)) return;
+
+      if (isTextOrNum(vNode)) {
         const expectedText = String(vNode);
         const cur = ssrNodes[cursor];
         if (cur && cur.nodeType === 3) {
@@ -2608,7 +2619,7 @@ function createCoreDomEngine(
         resultNodes.push(
           ...mountDynamicSlot(parent, vNode as ViewAccessor, disposers, errSink, anchor, (nextVal, innerDisposers, setSlot) => {
             if (markedSlice !== null) {
-              if (markedSlice.length === 1 && markedSlice[0].nodeType === 3 && (typeof nextVal === 'string' || typeof nextVal === 'number')) {
+              if (markedSlice.length === 1 && markedSlice[0].nodeType === 3 && isTextOrNum(nextVal)) {
                 const txt = adoptText(markedSlice[0] as DomTextLike, String(nextVal), vPath);
                 setSlot(txt, [txt]);
               } else {
@@ -2617,7 +2628,7 @@ function createCoreDomEngine(
               return;
             }
             const maybeText = ssrNodes[cursor];
-            if (typeof nextVal === 'string' || typeof nextVal === 'number') {
+            if (isTextOrNum(nextVal)) {
               const str = String(nextVal);
               if (maybeText && maybeText.nodeType === 3) {
                 const txt = adoptText(maybeText as DomTextLike, str, vPath);
@@ -2634,7 +2645,7 @@ function createCoreDomEngine(
               }
               return;
             }
-            if (nextVal === null || nextVal === undefined || typeof nextVal === 'boolean') {
+            if (isNullishOrBool(nextVal)) {
               insertNode(parent, anchor, nextBeforeRef());
               setSlot(null, []);
               return;
@@ -2666,15 +2677,31 @@ function createCoreDomEngine(
       }
 
       if (vNode.type === VWF_PORTAL || vNode.type === Portal) {
+        const portalProps = vNode.props as unknown as PortalProps;
+        const skipSsr = (fNode: ViewChild): void => {
+          if (isNullishOrBool(fNode)) return;
+          if (Array.isArray(fNode)) {
+            fNode.forEach(skipSsr);
+            return;
+          }
+          const cur = ssrNodes[cursor];
+          if (isTextOrNum(fNode)) {
+            if (cur?.nodeType === 3) dropCur(cur);
+          } else if (isValdevraElement(fNode)) {
+            if (fNode.type === VWF_FRAGMENT || fNode.type === Fragment) skipSsr(fNode.props.children ?? null);
+            else if (typeof fNode.type === 'string' && cur?.nodeType === 1 && (cur as DomElementLike).tagName.toLowerCase() === fNode.type.toLowerCase()) dropCur(cur);
+          }
+        };
+        if (portalProps.ssrFallback !== undefined) skipSsr(portalProps.ssrFallback);
         resultNodes.push(
-          ...mountPortalRegion(parent, vNode.props as unknown as PortalProps, disposers, errSink, nextBeforeRef())
+          ...mountPortalRegion(parent, portalProps, disposers, errSink, nextBeforeRef())
         );
         return;
       }
 
       if (vNode.type === Show) {
         const region = consumeCommentRegion('vwf-d', '/vwf-d', 'vwf-show', vPath);
-        if (region?.closed) {
+        if (region) {
           resultNodes.push(
             ...mountShowRegion(parent, vNode.props as unknown as ShowProps, disposers, errSink, {
               anchor: region.anchor,
@@ -2858,8 +2885,7 @@ function createCoreDomEngine(
       });
 
       if (cur) {
-        removeDomNodes([cur], parent);
-        cursor += 1;
+        dropCur(cur);
       }
       resultNodes.push(...renderIntoArray(parent, nextBeforeRef(), vNode, disposers, errSink));
     }
@@ -2898,6 +2924,10 @@ function createCoreDomEngine(
     let result: T;
     try {
       result = mountRendered(rendered, compDisposers, compErrSink);
+    } catch (err) {
+      runDisposers(compDisposers);
+      flushCleanups();
+      throw err;
     } finally {
       contextStack.pop();
     }
@@ -3019,7 +3049,7 @@ export function hydrateIslands(
 
   for (const el of Array.from(rootElement.querySelectorAll('[data-vwf-island]'))) {
     const name = el.getAttribute?.('data-vwf-island');
-    if (!name || UNSAFE_PROP_KEYS.has(name) || !registry[name]) continue;
+    if (!name || UNSAFE_PROP_KEYS.has(name) || !hasOwnProp(registry, name) || !registry[name]) continue;
     const comp = registry[name];
     let parsedProps: Record<string, unknown> = {};
     const rawProps = el.getAttribute?.('data-vwf-props');
@@ -3088,12 +3118,25 @@ export function hydrateIslands(
     } else {
       const q = el.getAttribute?.('data-vwf-media') ?? '';
       if (q && g.matchMedia) {
-        const mql = g.matchMedia(q);
+        const mql = g.matchMedia(q) as {
+          matches: boolean;
+          addEventListener?: (t: string, cb: (ev: { matches: boolean }) => void) => void;
+          removeEventListener?: (t: string, cb: (ev: { matches: boolean }) => void) => void;
+          addListener?: (cb: (ev: { matches: boolean }) => void) => void;
+          removeListener?: (cb: (ev: { matches: boolean }) => void) => void;
+        };
         if (mql.matches) trigger();
-        else if (mql.addEventListener) {
+        else {
           const onChange = (ev: { matches: boolean }) => ev.matches && trigger();
-          mql.addEventListener('change', onChange);
-          cancelPending = () => mql.removeEventListener?.('change', onChange);
+          if (mql.addEventListener) {
+            mql.addEventListener('change', onChange);
+            cancelPending = () => mql.removeEventListener?.('change', onChange);
+          } else if (mql.addListener) {
+            mql.addListener(onChange);
+            cancelPending = () => mql.removeListener?.(onChange);
+          } else {
+            trigger();
+          }
         }
       } else {
         trigger();
@@ -3176,14 +3219,22 @@ export function createRenderScheduler(): RenderScheduler {
     syncPending();
     stats.flushes += 1;
     let n = 0;
+    let firstErr: unknown;
+    let hasErr = false;
     for (const fn of tasks) {
       try {
         fn();
+      } catch (err) {
+        if (!hasErr) {
+          hasErr = true;
+          firstErr = err;
+        }
       } finally {
         stats.executed += 1;
         n += 1;
       }
     }
+    if (hasErr) throw firstErr;
     return n;
   };
   const trigger = (p: AsyncPrio) => {
@@ -3346,7 +3397,7 @@ export function inspectRenderTree(
   };
 
   function visit(node: ViewChild, depth: number): void {
-    if (node === null || node === undefined || typeof node === 'boolean') return;
+    if (isNullishOrBool(node)) return;
     if (depth > maxDepth) {
       warnings.push(`Render tree exceeded maxDepth (${maxDepth}).`);
       return;
@@ -3354,7 +3405,7 @@ export function inspectRenderTree(
     if (depth > s.maxDepth) s.maxDepth = depth;
     s.nodeCount += 1;
 
-    if (typeof node === 'string' || typeof node === 'number') {
+    if (isTextOrNum(node)) {
       s.textCount += 1;
       return;
     }

@@ -2957,7 +2957,7 @@ export const FilterChips = defineComponent<FilterChipsProps>(
   (props) => {
     const safeOptions = Array.isArray(props.options) ? props.options : [];
     const internal = signal<string[]>(
-      Array.isArray(props.defaultSelected) ? [...props.defaultSelected] : []
+      Array.isArray(props.defaultSelected) ? Array.from(new Set(props.defaultSelected)) : []
     );
     const maxSelected =
       typeof props.maxSelected === 'number' && Number.isFinite(props.maxSelected)
@@ -2967,8 +2967,8 @@ export const FilterChips = defineComponent<FilterChipsProps>(
     const isSelSignal = (v: typeof props.selected): v is Signal<string[]> =>
       typeof v === 'object' && v !== null && !Array.isArray(v) && 'get' in v && typeof v.get === 'function';
     const getSelected = (): string[] => {
-      if (isSelSignal(props.selected)) return props.selected.get();
-      if (Array.isArray(props.selected)) return [...props.selected];
+      if (isSelSignal(props.selected)) return Array.from(new Set(props.selected.get()));
+      if (Array.isArray(props.selected)) return Array.from(new Set(props.selected));
       return internal.get();
     };
     const toggle = (value: string) => {
@@ -3300,7 +3300,19 @@ export const PinInput = defineComponent<PinInputProps>(
     };
     const setSlotChar = (index: number, raw: string) => {
       const chars = Array.from({ length }, (_, i) => getCode()[i] ?? '');
+      const prevChar = chars[index] ?? '';
       const filtered = normalizePinCode(raw, length, mode);
+      if (
+        filtered.length === 2 &&
+        prevChar &&
+        (filtered[0] === prevChar || filtered[1] === prevChar)
+      ) {
+        const nextChar = filtered[0] === prevChar ? filtered[1] : filtered[0];
+        chars[index] = nextChar;
+        setCode(chars.join(''));
+        if (index < length - 1) refs[index + 1]?.current?.focus?.();
+        return;
+      }
       if (filtered.length > 1) {
         for (let offset = 0; offset < filtered.length && index + offset < length; offset++) {
           chars[index + offset] = filtered[offset];
@@ -3387,7 +3399,9 @@ export function computeSparklineGeometry(
   const w = Number.isFinite(width) && width > 8 ? width : 160;
   const hPx = Number.isFinite(height) && height > 8 ? height : 40;
   const pad = Number.isFinite(padding) && padding >= 0 ? Math.min(padding, Math.min(w, hPx) / 4) : 3;
-  const clean = values.filter((n) => typeof n === 'number' && Number.isFinite(n));
+  const clean = Array.isArray(values)
+    ? values.filter((n) => typeof n === 'number' && Number.isFinite(n))
+    : [];
   if (clean.length === 0) {
     return { points: '', areaPoints: '', count: 0, min: 0, max: 0, latest: 0 };
   }
@@ -4484,6 +4498,18 @@ export function safeFormatJson(value: unknown, maxDepth = 4, indent = 2): string
     seen.add(obj);
     try {
       if (obj instanceof Date) return Number.isNaN(obj.getTime()) ? 'Invalid Date' : obj.toISOString();
+      if (obj instanceof RegExp) return String(obj);
+      if (obj instanceof Error) {
+        return obj.cause !== undefined
+          ? { name: obj.name, message: obj.message, cause: clone(obj.cause, depth + 1) }
+          : { name: obj.name, message: obj.message };
+      }
+      if (obj instanceof Map) {
+        return Array.from(obj.entries(), ([k, v]) => [clone(k, depth + 1), clone(v, depth + 1)]);
+      }
+      if (obj instanceof Set) {
+        return Array.from(obj, (v) => clone(v, depth + 1));
+      }
       if (Array.isArray(obj)) return obj.map((item) => clone(item, depth + 1));
       const out: Record<string, unknown> = Object.create(null);
       for (const [k, v] of Object.entries(obj)) {

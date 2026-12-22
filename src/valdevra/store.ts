@@ -30,6 +30,7 @@ type BoundActions<
 
 const UNSAFE_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SAFE_TIMER_DELAY_MS = 2_147_483_647;
+const hasOwn = Object.prototype.hasOwnProperty;
 
 function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -956,7 +957,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
     const inspectedEntries: CacheInspectEntry[] = [];
     for (const rec of entries.values()) {
       if (!UNSAFE_STORE_KEYS.has(rec.namespace)) {
-        const cur = Object.prototype.hasOwnProperty.call(namespaces, rec.namespace)
+        const cur = hasOwn.call(namespaces, rec.namespace)
           ? namespaces[rec.namespace]
           : 0;
         safeDefineStoreProp(namespaces, rec.namespace, cur + 1);
@@ -1219,7 +1220,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
       const storedVer =
         env.tagVersions &&
         typeof env.tagVersions === 'object' &&
-        Object.prototype.hasOwnProperty.call(env.tagVersions, tag)
+        hasOwn.call(env.tagVersions, tag)
           ? env.tagVersions[tag]
           : 0;
       if ((currentVersions[i + 1] ?? 0) !== (storedVer ?? 0)) {
@@ -1374,7 +1375,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
       const rest = k.startsWith('entry:') ? k.slice(6) : k;
       const ns = rest.split(':')[0] || 'default';
       if (!UNSAFE_STORE_KEYS.has(ns)) {
-        const cur = Object.prototype.hasOwnProperty.call(namespaces, ns) ? namespaces[ns] : 0;
+        const cur = hasOwn.call(namespaces, ns) ? namespaces[ns] : 0;
         safeDefineStoreProp(namespaces, ns, cur + 1);
       }
     }
@@ -1517,14 +1518,18 @@ export function createTieredCache(options: TieredCacheOptions) {
       return { hit: true, value: res1.value, tier: 'l1', stale: false, tags: res1.tags };
     }
 
+    const flightKey = `${namespace}:${key}`;
+    const readEpoch = fence.snap(flightKey, namespace);
     const res2 = await l2.get<T>(key, { namespace, allowStale: opts.allowStale });
     if (res2.hit) {
       l2Hits += 1;
-      l1.set(key, res2.value, {
-        namespace,
-        tags: res2.tags,
-        ...(defaultL1TtlMs !== undefined ? { ttlMs: defaultL1TtlMs } : {}),
-      });
+      if (fence.ok(readEpoch, flightKey, namespace)) {
+        l1.set(key, res2.value, {
+          namespace,
+          tags: res2.tags,
+          ...(defaultL1TtlMs !== undefined ? { ttlMs: defaultL1TtlMs } : {}),
+        });
+      }
       return { hit: true, value: res2.value, tier: 'l2', stale: res2.stale, tags: res2.tags };
     }
 

@@ -1075,4 +1075,82 @@ test('@valdevra/react ADR-130: AiExecutionInspector preserves shared non-cyclic 
   assert.equal(html.split('eu-west').length - 1 >= 2, true);
 });
 
+test('@valdevra/react ADR-144: UTF-8 stream buffer byte bounds, callRscAction header/status guards & client-ref fallback prop preservation', async () => {
+  // 1. consumeRscFlightStream enforces maxBufferBytes against UTF-8 byte length (not UTF-16 code units)
+  const encoder = new TextEncoder();
+  const cjkPayload = `0:${JSON.stringify('中'.repeat(30))}\n`; // 34 UTF-16 chars, 94 UTF-8 bytes
+  assert.ok(cjkPayload.length < 64);
+  assert.ok(encoder.encode(cjkPayload).byteLength > 64);
+  const cjkStream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(encoder.encode(cjkPayload));
+      c.close();
+    },
+  });
+  await assert.rejects(
+    consumeRscFlightStream(cjkStream, undefined, { maxBufferBytes: 64 }),
+    /exceeded 64 bytes/
+  );
+
+  // 2. callRscAction enforces protocol headers case-insensitively and preserves custom headers
+  let capturedHeaders: Headers | null = null;
+  const headerRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'saveItem',
+    args: { id: 1 },
+    headers: {
+      'X-Valdevra-Action': 'spoofedAction',
+      'Content-Type': 'text/plain',
+      'X-Custom-Token': 'tok-123',
+    },
+    fetchImpl: async (_url, init) => {
+      capturedHeaders = new Headers(init?.headers);
+      return new Response(JSON.stringify({ ok: true, actionId: 'saveItem', result: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(headerRes.ok, true);
+  assert.equal(capturedHeaders!.get('x-valdevra-action'), 'saveItem');
+  assert.equal(capturedHeaders!.get('content-type'), 'application/json');
+  assert.equal(capturedHeaders!.get('x-custom-token'), 'tok-123');
+
+  // 3. callRscAction never reports ok: true on non-2xx HTTP responses even if body has { ok: true }
+  const errStatusRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'saveItem',
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ ok: true, actionId: 'saveItem', error: 'Forbidden' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  assert.equal(errStatusRes.ok, false);
+  assert.equal(errStatusRes.error, 'Forbidden');
+
+  // 4. Client component references keep their fallback prop while intrinsic DOM tags still drop it
+  function AvatarBadge({ name, fallback }: { name: string; fallback?: string }) {
+    return (
+      <span data-avatar-name={name} data-avatar-fallback={fallback ?? 'MISSING'}>
+        {fallback ?? name}
+      </span>
+    );
+  }
+  const avatarFlight = [
+    '1:M{"id":"valdevra.client.AvatarBadge","name":"AvatarBadge","chunks":["avatar.js"]}',
+    '0:["$","div",null,{"fallback":"drop-me","children":["$","$L1","a1",{"name":"Ada","fallback":"AL"}]}]',
+  ].join('\n');
+  const avatarHtml = renderToStaticMarkup(
+    <ValdevraRscOutlet
+      payload={avatarFlight}
+      clientRegistry={{ 'valdevra.client.AvatarBadge': AvatarBadge }}
+    />
+  );
+  assert.ok(!avatarHtml.includes('drop-me'));
+  assert.ok(avatarHtml.includes('data-avatar-name="Ada"'));
+  assert.ok(avatarHtml.includes('data-avatar-fallback="AL"'));
+  assert.ok(avatarHtml.includes('>AL</span>'));
+});
+
 

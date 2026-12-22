@@ -22,6 +22,8 @@ function isSafeAssetHref(href: string): boolean {
   }
 }
 
+const ALLOWED_PRELOAD_AS = new Set<PreloadAsset['as']>(['script', 'style', 'font', 'fetch']);
+
 export function buildPreloadLinks(
   assets: PreloadAsset[],
   options: { nonce?: string } = {}
@@ -30,7 +32,7 @@ export function buildPreloadLinks(
   headTagsHtml: string;
 } {
   const safeAssets = assets
-    .filter((a) => typeof a?.href === 'string' && isSafeAssetHref(a.href))
+    .filter((a) => typeof a?.href === 'string' && ALLOWED_PRELOAD_AS.has(a.as) && isSafeAssetHref(a.href))
     .map((a) => ({ ...a, href: a.href.trim() }));
   const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const linkHeader = safeAssets
@@ -487,6 +489,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
           try {
             controllerRef.enqueue(chunk);
           } catch {
+            queue.length = 0;
             break;
           }
         }

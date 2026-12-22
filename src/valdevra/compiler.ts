@@ -1182,7 +1182,7 @@ function templateNodesToHCode(nodes: ParsedTemplateNode[]): string {
               if (!info.dynamic) {
                 return `${safeKey}: ${info.value === 'true' ? 'true' : JSON.stringify(info.value)}`;
               }
-              if (k.startsWith('on')) {
+              if (/^on[A-Z]/.test(k)) {
                 return `${safeKey}: ${info.value}`;
               }
               return `${safeKey}: () => (${info.value})`;
@@ -1554,28 +1554,26 @@ function stripServerActionsForClient(
     const stubs: string[] = [];
     const seenNames = new Set<string>();
 
+    const addStub = (name: string) => {
+      if (seenNames.has(name)) return;
+      seenNames.add(name);
+      strippedCount += 1;
+      const q = JSON.stringify(name);
+      stubs.push(
+        `export async function ${name}() { throw new Error(${JSON.stringify(`Server action "${name}" is a client reference; invoke it with createActionClient.call(action, input).`)}); }\nObject.assign(${name}, { id: ${q}, __vwfServerAction: ${q} });`
+      );
+    };
+
     const fnHeadRe = /\bexport\s+(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
     for (const m of masked.matchAll(fnHeadRe)) {
       const openIdx = (m.index ?? 0) + m[0].length - 1;
-      const closeIdx = findBalancedEnd(source, openIdx, masked);
-      if (closeIdx < 0) continue;
-      const name = m[1];
-      seenNames.add(name);
-      strippedCount += 1;
-      stubs.push(
-        `export async function ${name}() { throw new Error(${JSON.stringify(`Server action "${name}" is a client reference; invoke it with createActionClient.call(action, input).`)}); }\nObject.assign(${name}, { id: ${JSON.stringify(name)}, __vwfServerAction: ${JSON.stringify(name)} });`
-      );
+      if (findBalancedEnd(source, openIdx, masked) < 0) continue;
+      addStub(m[1]);
     }
 
     const constActionRe = /\bexport\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*\(|defineServerAction\b|defineAction\b)/g;
     for (const m of masked.matchAll(constActionRe)) {
-      const name = m[1];
-      if (seenNames.has(name)) continue;
-      seenNames.add(name);
-      strippedCount += 1;
-      stubs.push(
-        `export async function ${name}() { throw new Error(${JSON.stringify(`Server action "${name}" is a client reference; invoke it with createActionClient.call(action, input).`)}); }\nObject.assign(${name}, { id: ${JSON.stringify(name)}, __vwfServerAction: ${JSON.stringify(name)} });`
-      );
+      addStub(m[1]);
     }
 
     if (stubs.length > 0) {
@@ -1588,7 +1586,8 @@ function stripServerActionsForClient(
 
   // Strip node:* imports from client bundles (lexically masked)
   const { masked: nodeMasked } = scanLexicalMask(code);
-  const nodeImportRe = /(?:^|\n)\s*import\s+[\s\S]*?from\s+(['"][^'"]*['"])\s*;?\n?/gm;
+  const nodeImportRe =
+    /(?:^|\n)\s*import\s+(?:(?:type\s+)?(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?)\s+from\s+)?(['"][^'"]*['"])\s*;?\n?/gm;
   let afterNodeOut = '';
   let nodeCursor = 0;
   for (const m of nodeMasked.matchAll(nodeImportRe)) {
@@ -2041,7 +2040,9 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
   const pluginFingerprint = options.plugins?.map((p) => p.name).join(',') || 'noplug';
   const optionsSignature = `${target}:${options.minify ? 'min' : 'dev'}:${
     options.sourceMaps !== false ? 'map' : 'nomap'
-  }:${options.eliminateDeadBranches ?? 'auto'}:${options.dropConsole ? 'nocons' : 'cons'}:${defineFingerprint}:${aliasFingerprint}:${pluginFingerprint}`;
+  }:${options.hoistStatic !== false ? 1 : 0}${options.foldConstants !== false ? 1 : 0}:${
+    options.eliminateDeadBranches ?? 'auto'
+  }:${options.dropConsole ? 'nocons' : 'cons'}:${defineFingerprint}:${aliasFingerprint}:${pluginFingerprint}`;
 
   for (const mod of options.modules) {
     const cacheKey = `${optionsSignature}:${mod.file}:${fnv1aHex(mod.source)}`;
@@ -2648,12 +2649,16 @@ export function createIncrementalCompiler(
     explicitChanged?: string[],
     explicitRemoved: string[] = []
   ): IncrementalCompileUpdate {
-    rebuildReverseDeps();
     const orderedModules = Array.from(modulesMap.values()).sort((a, b) =>
       a.file.localeCompare(b.file)
     );
     const changedFiles = explicitChanged ?? orderedModules.map((m) => m.file);
-    const affectedFiles = collectAffectedFiles([...changedFiles, ...explicitRemoved]);
+    const affectedSet = new Set<string>(collectAffectedFiles([...changedFiles, ...explicitRemoved]));
+    rebuildReverseDeps();
+    for (const f of collectAffectedFiles(changedFiles)) {
+      affectedSet.add(f);
+    }
+    const affectedFiles = Array.from(affectedSet);
 
     const prevHits = cache.getStats().hits;
     const prevMisses = cache.getStats().misses;

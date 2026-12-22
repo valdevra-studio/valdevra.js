@@ -1,3 +1,5 @@
+const hasOwn = Object.prototype.hasOwnProperty;
+
 export class ValdevraSignalError extends Error {
   readonly code: string;
 
@@ -1098,7 +1100,7 @@ function createReactiveMapProxy<K, V>(
         sizeVersion.get();
         return target.size;
       }
-      if (Object.prototype.hasOwnProperty.call(instrumentations, prop)) {
+      if (hasOwn.call(instrumentations, prop)) {
         return instrumentations[prop];
       }
       const val = Reflect.get(target, prop, target);
@@ -1223,7 +1225,7 @@ function createReactiveSetProxy<T>(
         sizeVersion.get();
         return target.size;
       }
-      if (Object.prototype.hasOwnProperty.call(instrumentations, prop)) {
+      if (hasOwn.call(instrumentations, prop)) {
         return instrumentations[prop];
       }
       const val = Reflect.get(target, prop, target);
@@ -1368,8 +1370,8 @@ function createReactiveObjectInternal<T extends object>(
         return false;
       }
       const rawNext = toRaw(nextValue);
-      const hadKey = Object.prototype.hasOwnProperty.call(obj, prop);
-      const prevVal = Reflect.get(obj, prop, receiver);
+      const hadKey = hasOwn.call(obj, prop);
+      const prevVal = untrack(() => Reflect.get(obj, prop, receiver));
       const ok = Reflect.set(obj, prop, rawNext, receiver);
       if (!ok) return false;
       const wrapped = wrapValue(prop, rawNext);
@@ -1388,7 +1390,7 @@ function createReactiveObjectInternal<T extends object>(
       if (options.isReadonly) {
         return false;
       }
-      const hadKey = Object.prototype.hasOwnProperty.call(obj, prop);
+      const hadKey = hasOwn.call(obj, prop);
       const ok = Reflect.deleteProperty(obj, prop);
       if (ok && hadKey) {
         const existingSignal = propSignals.get(prop);

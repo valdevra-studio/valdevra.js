@@ -635,8 +635,11 @@ export function isSafeRedirectTarget(
         return false;
       }
       if (options.allowExternal) return true;
-      if (options.allowedOrigins && options.allowedOrigins.includes(parsed.origin)) {
-        return true;
+      if (options.allowedOrigins) {
+        const targetOrigin = parsed.origin.toLowerCase();
+        if (options.allowedOrigins.some((o) => o.trim().replace(/\/+$/, '').toLowerCase() === targetOrigin)) {
+          return true;
+        }
       }
       return false;
     } catch {
@@ -668,17 +671,20 @@ function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number
     : fallback;
 }
 
+function setRouterProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function sanitizeShallowRouterRecord(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (UNSAFE_ROUTER_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: v,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (!UNSAFE_ROUTER_KEYS.has(k)) setRouterProp(out, k, v);
   }
   return out;
 }
@@ -688,13 +694,7 @@ function sanitizeRouterPayload<T>(value: T, depth = 0): T {
   if (Array.isArray(value)) return value.map((item) => sanitizeRouterPayload(item, depth + 1)) as unknown as T;
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_ROUTER_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeRouterPayload(v, depth + 1),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (!UNSAFE_ROUTER_KEYS.has(k)) setRouterProp(clean, k, sanitizeRouterPayload(v, depth + 1));
   }
   return clean as T;
 }
@@ -705,12 +705,7 @@ function setQueryEntry(out: ParsedSearchParams, key: string, val: string): void 
   const existing = hasExisting ? out[key] : undefined;
   const nextVal =
     existing === undefined ? val : Array.isArray(existing) ? [...existing, val] : [existing, val];
-  Object.defineProperty(out, key, {
-    value: nextVal,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  setRouterProp(out, key, nextVal);
 }
 
 export function parseSearchParams(input: string | URLSearchParams): ParsedSearchParams {
@@ -751,13 +746,9 @@ export function parseSearchParams(input: string | URLSearchParams): ParsedSearch
 export function flattenSearchParams(parsed: ParsedSearchParams): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, val] of Object.entries(parsed)) {
-    if (UNSAFE_ROUTER_KEYS.has(key)) continue;
-    Object.defineProperty(out, key, {
-      value: Array.isArray(val) ? String(val[val.length - 1] ?? '') : val,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (!UNSAFE_ROUTER_KEYS.has(key)) {
+      setRouterProp(out, key, Array.isArray(val) ? String(val[val.length - 1] ?? '') : val);
+    }
   }
   return out;
 }
@@ -936,12 +927,7 @@ function matchCompiledSegments(
       }
       if (UNSAFE_ROUTER_KEYS.has(seg.value)) return { ...params };
       const next = { ...params };
-      Object.defineProperty(next, seg.value, {
-        value: decodedTail.join('/'),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setRouterProp(next, seg.value, decodedTail.join('/'));
       return next;
     }
 
@@ -951,12 +937,7 @@ function matchCompiledSegments(
           const decoded = decodeURIComponent(inputParts[partIdx]);
           const next = { ...params };
           if (!UNSAFE_ROUTER_KEYS.has(seg.value)) {
-            Object.defineProperty(next, seg.value, {
-              value: decoded,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setRouterProp(next, seg.value, decoded);
           }
           const consumed = step(segIdx + 1, partIdx + 1, next);
           if (consumed) return consumed;
@@ -976,12 +957,7 @@ function matchCompiledSegments(
         const decoded = decodeURIComponent(inputParts[partIdx]);
         const next = { ...params };
         if (!UNSAFE_ROUTER_KEYS.has(seg.value)) {
-          Object.defineProperty(next, seg.value, {
-            value: decoded,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setRouterProp(next, seg.value, decoded);
         }
         return step(segIdx + 1, partIdx + 1, next);
       } catch {
@@ -1008,12 +984,7 @@ function mergeChainMeta(chain: RouteDefinition<any, any, any, any, any>[]): Rout
       if (k === 'tags' && Array.isArray(v)) {
         for (const t of v) tagSet.add(String(t));
       } else if (v !== undefined) {
-        Object.defineProperty(merged, k, {
-          value: v,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setRouterProp(merged, k, v);
       }
     }
   }
@@ -1411,6 +1382,7 @@ export function createRouter(
   >();
   const backgroundRevalidations = new Set<Promise<void>>();
   const cacheEpochs = new Map<string, number>();
+  let globalCacheEpoch = 0;
 
   let prefetchHits = 0;
   let staleHits = 0;
@@ -1517,6 +1489,7 @@ export function createRouter(
 
   function clearAllCache(): number {
     const count = prefetchCache.size;
+    globalCacheEpoch += 1;
     for (const key of prefetchCache.keys()) {
       cacheEpochs.set(key, (cacheEpochs.get(key) ?? 0) + 1);
     }
@@ -1545,10 +1518,10 @@ export function createRouter(
     }
     const named = namedRoutes.get(pathOrName);
     if (named) {
-      const pattern = named.fullPattern;
+      const publicPattern = compilePattern(named.fullPattern).publicPath;
       let removed = 0;
       for (const [key, entry] of Array.from(prefetchCache.entries())) {
-        if (entry.matched.route.name === pathOrName || entry.matched.route.path === pattern) {
+        if (entry.matched.route.name === pathOrName || entry.matched.route.path === publicPattern) {
           if (removeCacheEntry(key)) removed += 1;
         }
       }
@@ -1754,12 +1727,7 @@ export function createRouter(
     for (const entry of settled) {
       const routeKey = entry.item.name ?? entry.item.path;
       if (entry.value !== undefined && !UNSAFE_ROUTER_KEYS.has(routeKey)) {
-        Object.defineProperty(loaderDataByRoute, routeKey, {
-          value: entry.value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setRouterProp(loaderDataByRoute, routeKey, entry.value);
       }
       if (entry.isLeaf) {
         leafData = entry.value ?? null;
@@ -1985,20 +1953,28 @@ export function createRouter(
       }
     }
 
+    const startEpoch = cacheEpochs.get(cacheKey) ?? 0;
+    const startGlobalEpoch = globalCacheEpoch;
     const loaded = await runDedupedLoaders(cacheKey, matched, pathname, ac.signal, locals);
-    setCacheEntry({
-      cacheKey,
-      path: cleanRaw,
-      storedAt: nowMs,
-      expiresAt: nowMs + ttlMs,
-      staleUntil: nowMs + ttlMs + swrMs,
-      tags: Array.from(tagSet),
-      matched,
-      leafData: loaded.leafData,
-      loaderDataByRoute: loaded.loaderDataByRoute,
-      layouts: loaded.layouts,
-    });
-    return { cached: true, path: pathname, timingMs: Number((performance.now() - start).toFixed(3)) };
+    if ((cacheEpochs.get(cacheKey) ?? 0) === startEpoch && globalCacheEpoch === startGlobalEpoch) {
+      setCacheEntry({
+        cacheKey,
+        path: cleanRaw,
+        storedAt: nowMs,
+        expiresAt: nowMs + ttlMs,
+        staleUntil: nowMs + ttlMs + swrMs,
+        tags: Array.from(tagSet),
+        matched,
+        leafData: loaded.leafData,
+        loaderDataByRoute: loaded.loaderDataByRoute,
+        layouts: loaded.layouts,
+      });
+    }
+    return {
+      cached: (cacheEpochs.get(cacheKey) ?? 0) === startEpoch && globalCacheEpoch === startGlobalEpoch,
+      path: pathname,
+      timingMs: Number((performance.now() - start).toFixed(3)),
+    };
   }
 
   async function resolveRequest(
@@ -2872,10 +2848,15 @@ export function createRouter(
       staleHits += 1;
 
       const startEpoch = cacheEpochs.get(cacheKey) ?? 0;
+      const startGlobalEpoch = globalCacheEpoch;
+      const prevTtlMs = Math.max(0, cachedEntry.expiresAt - cachedEntry.storedAt);
+      const prevSwrMs = Math.max(0, cachedEntry.staleUntil - cachedEntry.expiresAt);
+      const refreshTtlMs = cachePolicy.ttlMs > 0 ? cachePolicy.ttlMs : prevTtlMs;
+      const refreshSwrMs = cachePolicy.swrMs > 0 ? cachePolicy.swrMs : prevSwrMs;
       const bgAc = new AbortController();
       const bgPromise = runDedupedLoaders(cacheKey, matched, pathname, bgAc.signal, { ...locals }, navOptions.request)
         .then((fresh) => {
-          if ((cacheEpochs.get(cacheKey) ?? 0) !== startEpoch) return;
+          if ((cacheEpochs.get(cacheKey) ?? 0) !== startEpoch || globalCacheEpoch !== startGlobalEpoch) return;
           const refreshNow = getNow();
           const tagSet = new Set<string>(cachePolicy.tags);
           for (const seg of matched.matchedChain) {
@@ -2887,8 +2868,8 @@ export function createRouter(
             cacheKey,
             path: cleanRaw,
             storedAt: refreshNow,
-            expiresAt: refreshNow + cachePolicy.ttlMs,
-            staleUntil: refreshNow + cachePolicy.ttlMs + cachePolicy.swrMs,
+            expiresAt: refreshNow + refreshTtlMs,
+            staleUntil: refreshNow + refreshTtlMs + refreshSwrMs,
             tags: Array.from(tagSet),
             matched,
             leafData: fresh.leafData,
@@ -2904,6 +2885,8 @@ export function createRouter(
     } else {
       if (cachedEntry) removeCacheEntry(cacheKey);
       prefetchMisses += 1;
+      const startEpoch = cacheEpochs.get(cacheKey) ?? 0;
+      const startGlobalEpoch = globalCacheEpoch;
       try {
         const loaded = await runDedupedLoaders(
           cacheKey,
@@ -2930,7 +2913,11 @@ export function createRouter(
         loaderDataByRoute = loaded.loaderDataByRoute;
         layouts = loaded.layouts;
 
-        if (cachePolicy.ttlMs > 0) {
+        if (
+          cachePolicy.ttlMs > 0 &&
+          (cacheEpochs.get(cacheKey) ?? 0) === startEpoch &&
+          globalCacheEpoch === startGlobalEpoch
+        ) {
           const storeNow = getNow();
           const tagSet = new Set<string>(cachePolicy.tags);
           for (const seg of matched.matchedChain) {
@@ -3313,12 +3300,7 @@ export function createRouter(
       if (val === null || val === undefined) {
         delete merged[key];
       } else {
-        Object.defineProperty(merged, key, {
-          value: val,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setRouterProp(merged, key, val);
       }
     }
     return setQuery(merged, queryOptions);
@@ -3521,7 +3503,7 @@ export function bindBrowserRouter(
     }
 
     if (meta.source !== 'popstate' && meta.source !== 'initial') {
-      const qs = serializeSearchParams(state.query);
+      const qs = serializeSearchParams(state.searchParams ?? state.query);
       const internalFull = qs ? `${state.path}?${qs}` : state.path;
       const browserUrl = `${withBasePath(internalFull, basePath)}${pendingHash ?? ''}`;
 
@@ -3789,19 +3771,9 @@ async function parseActionRequestPayload(
       if (UNSAFE_ROUTER_KEYS.has(key)) continue;
       if (Object.prototype.hasOwnProperty.call(out, key)) {
         const prev = out[key];
-        Object.defineProperty(out, key, {
-          value: Array.isArray(prev) ? [...prev, val] : [prev, val],
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setRouterProp(out, key, Array.isArray(prev) ? [...prev, val] : [prev, val]);
       } else {
-        Object.defineProperty(out, key, {
-          value: val,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setRouterProp(out, key, val);
       }
     }
     return { ok: true, payload: out };

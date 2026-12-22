@@ -1472,15 +1472,17 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         staleHits += 1;
         if (!inflight.has(cacheKey)) {
           backgroundRevalidations += 1;
-          const p = executeLoaderNetwork(loader, effectiveInput, cacheKey, opts)
-            .catch(() => {})
-            .finally(() => {
-              if (inflight.get(cacheKey) === p) inflight.delete(cacheKey);
-              bgRevalidations.delete(bgTask);
-            });
-          const bgTask = p as Promise<void>;
+          const rawPromise = executeLoaderNetwork(loader, effectiveInput, cacheKey, opts).finally(() => {
+            if (inflight.get(cacheKey) === rawPromise) inflight.delete(cacheKey);
+          });
+          const bgTask = rawPromise.then(
+            () => {},
+            () => {}
+          ).finally(() => {
+            bgRevalidations.delete(bgTask);
+          });
           bgRevalidations.add(bgTask);
-          inflight.set(cacheKey, p);
+          inflight.set(cacheKey, rawPromise);
         }
         return { data: existing.value as TOutput, source: 'swr', key: cacheKey };
       }
@@ -1877,6 +1879,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       if (!rec || typeof rec.key !== 'string') continue;
       const safeUpdatedAt =
         typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : now();
+      fenceKey(rec.key);
       writeRecord({
         key: rec.key,
         loaderId: String(rec.loaderId ?? 'hydrated'),
@@ -2551,7 +2554,7 @@ function appendFormValue(target: Record<string, unknown>, rawKey: string, val: u
 function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): boolean {
   if (!rawHeader) return false;
   try {
-    return new URL(rawHeader).origin === expectedOrigin;
+    return new URL(rawHeader).origin.toLowerCase() === expectedOrigin;
   } catch {
     return false;
   }
@@ -2782,13 +2785,14 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       const originHeader = request.headers.get('origin');
       const refererHeader = request.headers.get('referer');
       const hasCustomFetchHeader = Boolean(request.headers.get('x-requested-with'));
-      const allowedOrigins = new Set([url.origin, ...(options.allowedOrigins ?? [])]);
+      const normOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
+      const allowedOrigins = new Set([normOrigin(url.origin), ...(options.allowedOrigins ?? []).map(normOrigin)]);
 
       let originOk = false;
       const hasOriginOrReferer = Boolean(originHeader || refererHeader);
       if (originHeader) {
         try {
-          originOk = allowedOrigins.has(new URL(originHeader).origin);
+          originOk = allowedOrigins.has(new URL(originHeader).origin.toLowerCase());
         } catch {
           originOk = false;
         }

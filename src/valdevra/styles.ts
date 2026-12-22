@@ -5,6 +5,8 @@
 
 export type ScopeMode = 'attribute' | 'class';
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
 export interface ScopeCssOptions {
   mode?: ScopeMode;
   minify?: boolean;
@@ -255,11 +257,28 @@ function stripCssComments(css: string): string {
 }
 
 export function minifyCss(css: string): string {
-  return stripCssComments(css)
+  const strs: string[] = [];
+  return css
+    .replace(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g,
+      (m) => (m[0] === '/' ? '' : `\u0000${strs.push(m) - 1}\u0000`)
+    )
     .replace(/\s+/g, ' ')
-    .replace(/\s*([{}:;,>+~])\s*/g, '$1')
+    .replace(/\s*([{};,>+~])\s*/g, '$1')
+    .replace(/(\s*):\s*/g, (m, before: string, offset: number, src: string) => {
+      if (before) {
+        const rest = src.slice(offset + m.length);
+        const brace = rest.indexOf('{');
+        const semi = rest.search(/[;}]/);
+        if (brace >= 0 && (semi < 0 || brace < semi) && !/\([^)]*$/.test(src.slice(0, offset))) {
+          return ' :';
+        }
+      }
+      return ':';
+    })
     .replace(/;}/g, '}')
-    .trim();
+    .trim()
+    .replace(/\u0000(\d+)\u0000/g, (_, idx) => strs[Number(idx)]);
 }
 
 interface ParsedCssBlock {
@@ -559,9 +578,9 @@ function rewriteKeyframeReferences(body: string, keyframesMap: Record<string, st
     .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|');
   const idRe = new RegExp(`(?<![\\w-])(?:${alt})(?![\\w-])`, 'g');
-  return body.replace(/(animation(?:-name)?\s*:)([^;]*)/gi, (_m, prefix: string, value: string) => {
+  return body.replace(/(?<![a-zA-Z-])(animation(?:-name)?\s*:)([^;]*)/gi, (_m, prefix: string, value: string) => {
     return `${prefix}${value.replace(idRe, (match) =>
-      Object.prototype.hasOwnProperty.call(keyframesMap, match) ? keyframesMap[match] : match
+      hasOwn.call(keyframesMap, match) ? keyframesMap[match] : match
     )}`;
   });
 }
@@ -1025,7 +1044,7 @@ export function compileCssModule(
   if (options.camelCaseLocals) {
     for (const [k, v] of Object.entries({ ...classes })) {
       const camel = toCamelCaseCssName(k);
-      if (camel !== k && !(camel in classes)) {
+      if (camel !== k && !hasOwn.call(classes, camel)) {
         classes[camel] = v;
       }
     }
@@ -1483,11 +1502,12 @@ export function buildAssetManifest(
     const bytes = byteLengthOf(input.content);
     totalBytes += bytes;
     const hash = fnv1aHex(input.content);
+    const slashIdx = cleanLogical.lastIndexOf('/');
     const dotIdx = cleanLogical.lastIndexOf('.');
-    const hashedRel =
-      dotIdx > 0
-        ? `${cleanLogical.slice(0, dotIdx)}.${hash}${cleanLogical.slice(dotIdx)}`
-        : `${cleanLogical}.${hash}`;
+    const hasExt = dotIdx > slashIdx + 1;
+    const hashedRel = hasExt
+      ? `${cleanLogical.slice(0, dotIdx)}.${hash}${cleanLogical.slice(dotIdx)}`
+      : `${cleanLogical}.${hash}`;
     const hashedPath = `${basePath}/${hashedRel}`;
     const mimeType = input.mimeType ?? inferAssetMimeType(cleanLogical);
 
@@ -1541,7 +1561,7 @@ export async function buildAssetManifestAsync(
 
 export function resolveAssetUrl(manifest: AssetManifest, logicalPath: string): string {
   const clean = logicalPath.replace(/^\/+/, '');
-  return Object.prototype.hasOwnProperty.call(manifest.entries, clean)
+  return hasOwn.call(manifest.entries, clean)
     ? manifest.entries[clean].hashedPath
     : `${manifest.basePath}/${clean}`;
 }

@@ -375,6 +375,10 @@ function sanitizeDomId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
+function setCleanProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function sanitizeClonedTree<T>(val: T): T {
   if (val === null || typeof val !== 'object') return val;
   if (val instanceof Date) return new Date(val.getTime()) as unknown as T;
@@ -387,14 +391,7 @@ function sanitizeClonedTree<T>(val: T): T {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    if (!UNSAFE_PATH_KEYS.has(k)) {
-      Object.defineProperty(out, k, {
-        value: sanitizeClonedTree(v),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
+    if (!UNSAFE_PATH_KEYS.has(k)) setCleanProp(out, k, sanitizeClonedTree(v));
   }
   return out as T;
 }
@@ -414,14 +411,7 @@ function cloneValue<T>(val: T): T {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    if (!UNSAFE_PATH_KEYS.has(k)) {
-      Object.defineProperty(out, k, {
-        value: cloneValue(v),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
+    if (!UNSAFE_PATH_KEYS.has(k)) setCleanProp(out, k, cloneValue(v));
   }
   return out as T;
 }
@@ -430,7 +420,9 @@ function deepEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== typeof b) return false;
   if (typeof a !== 'object') return false;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
@@ -963,6 +955,12 @@ export function createForm<
     }
   }
 
+  function clearAllAsync(): void {
+    for (const k of new Set([...asyncTimers.keys(), ...asyncAbortControllers.keys()])) {
+      clearAsyncFieldTimerAndAbort(k);
+    }
+  }
+
   function setSingleFieldError(name: string, msg: string | undefined | null, fromSync = false): void {
     const key = canon(name);
     const prev = fieldErrors.peek();
@@ -1097,6 +1095,20 @@ export function createForm<
     return { schemaFieldErrors, schemaFormError };
   }
 
+  async function mergeAsyncSchemaErrors(
+    sync: { errors: Record<string, string>; topError: string | null; needsAsyncSchemaFallback: boolean },
+    current: TValues
+  ): Promise<{ topError: string | null; schemaFieldErrors: Record<string, string> }> {
+    let topError = sync.topError;
+    if (!sync.needsAsyncSchemaFallback) return { topError, schemaFieldErrors: {} };
+    const extra = await resolveSchemaErrorsAsync(current);
+    for (const [k, v] of Object.entries(extra.schemaFieldErrors)) {
+      if (!(k in sync.errors)) sync.errors[k] = v;
+    }
+    if (extra.schemaFormError && !topError) topError = extra.schemaFormError;
+    return { topError, schemaFieldErrors: extra.schemaFieldErrors };
+  }
+
   function getAsyncValidator(name: string): FormAsyncValidator<TValues, unknown> | undefined {
     const key = canon(name);
     if (registeredOptions.get(key)?.asyncValidator) {
@@ -1206,16 +1218,10 @@ export function createForm<
     const current = values.peek();
     const sync = collectSyncFieldAndSchemaErrors(current);
 
-    let asyncSchemaErr: string | undefined;
-    let asyncTop: string | null = sync.topError;
-    if (sync.needsAsyncSchemaFallback) {
-      const extra = await resolveSchemaErrorsAsync(current);
-      for (const [k, v] of Object.entries(extra.schemaFieldErrors)) {
-        if (!(k in sync.errors)) sync.errors[k] = v;
-      }
-      if (extra.schemaFormError && !asyncTop) asyncTop = extra.schemaFormError;
-      asyncSchemaErr = extra.schemaFieldErrors[key];
-    }
+    const { topError: asyncTop, schemaFieldErrors } = sync.needsAsyncSchemaFallback
+      ? await mergeAsyncSchemaErrors(sync, current)
+      : { topError: sync.topError, schemaFieldErrors: {} as Record<string, string> };
+    const asyncSchemaErr = schemaFieldErrors[key];
 
     const syncErr = sync.errors[key] ?? asyncSchemaErr;
     batch(() => {
@@ -1257,17 +1263,9 @@ export function createForm<
     const scopedSet = new Set(targetKeys);
     const current = values.peek();
     const sync = collectSyncFieldAndSchemaErrors(current);
-    let topError = sync.topError;
-
-    if (sync.needsAsyncSchemaFallback) {
-      const extra = await resolveSchemaErrorsAsync(current);
-      for (const [k, v] of Object.entries(extra.schemaFieldErrors)) {
-        if (!(k in sync.errors)) sync.errors[k] = v;
-      }
-      if (extra.schemaFormError && !topError) {
-        topError = extra.schemaFormError;
-      }
-    }
+    const topError = sync.needsAsyncSchemaFallback
+      ? (await mergeAsyncSchemaErrors(sync, current)).topError
+      : sync.topError;
 
     batch(() => {
       reconcileSyncErrors({ ...sync, topError }, scopedSet);
@@ -1303,17 +1301,9 @@ export function createForm<
   ): Promise<FormValidateResult<TValues>> {
     const current = values.peek();
     const sync = collectSyncFieldAndSchemaErrors(current);
-    let topError = sync.topError;
-
-    if (sync.needsAsyncSchemaFallback) {
-      const extra = await resolveSchemaErrorsAsync(current);
-      for (const [k, v] of Object.entries(extra.schemaFieldErrors)) {
-        if (!(k in sync.errors)) sync.errors[k] = v;
-      }
-      if (extra.schemaFormError && !topError) {
-        topError = extra.schemaFormError;
-      }
-    }
+    const topError = sync.needsAsyncSchemaFallback
+      ? (await mergeAsyncSchemaErrors(sync, current)).topError
+      : sync.topError;
 
     batch(() => {
       syncOwnedErrors.clear();
@@ -1854,6 +1844,12 @@ export function createForm<
       return out;
     };
 
+    for (const k of new Set([...asyncTimers.keys(), ...asyncAbortControllers.keys()])) {
+      if (re.test(k)) {
+        clearAsyncFieldTimerAndAbort(k);
+        asyncSeq.set(k, (asyncSeq.get(k) ?? 0) + 1);
+      }
+    }
     const nextSyncOwned = new Set<string>();
     for (const k of syncOwnedErrors) {
       const m = k.match(re);
@@ -2101,7 +2097,9 @@ export function createForm<
   ): ParsedFormDataResult<TValues> {
     const parsed = parseFormData<TValues>(formData, opts);
     batch(() => {
+      const prevTouched = touchedFields.peek();
       if (opts.replace) {
+        fileMetadata.set({});
         values.set(cloneValue({ ...initialBaseline, ...parsed.values }) as TValues);
       } else {
         setValues(parsed.values as Partial<TValues> & Record<string, unknown>, {
@@ -2111,6 +2109,9 @@ export function createForm<
       }
       for (const [fileField, metas] of Object.entries(parsed.files)) {
         setFiles(fileField, metas);
+      }
+      if (!opts.touch) {
+        touchedFields.set(prevTouched);
       }
     });
     if (opts.validate) {
@@ -2213,14 +2214,7 @@ export function createForm<
       if (Array.isArray(obj)) return obj.map(stripUndefined);
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-        if (!UNSAFE_PATH_KEYS.has(k) && v !== undefined) {
-          Object.defineProperty(out, k, {
-            value: stripUndefined(v),
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
-        }
+        if (!UNSAFE_PATH_KEYS.has(k) && v !== undefined) setCleanProp(out, k, stripUndefined(v));
       }
       return out;
     };
@@ -2476,12 +2470,7 @@ export function createForm<
   }
 
   function reset(nextInitialValues?: TValues): void {
-    for (const k of Array.from(asyncTimers.keys())) {
-      clearAsyncFieldTimerAndAbort(k);
-    }
-    for (const k of Array.from(asyncAbortControllers.keys())) {
-      clearAsyncFieldTimerAndAbort(k);
-    }
+    clearAllAsync();
     if (submitAbortController) {
       submitAbortController.abort();
       submitAbortController = null;
@@ -2543,12 +2532,7 @@ export function createForm<
   }
 
   function destroy(): void {
-    for (const k of Array.from(asyncTimers.keys())) {
-      clearAsyncFieldTimerAndAbort(k);
-    }
-    for (const k of Array.from(asyncAbortControllers.keys())) {
-      clearAsyncFieldTimerAndAbort(k);
-    }
+    clearAllAsync();
     if (submitAbortController) {
       submitAbortController.abort();
       submitAbortController = null;

@@ -71,13 +71,7 @@ export function rscElement<TProps extends Record<string, unknown> = Record<strin
   const { key = null, ...rest } = (props ?? {}) as Record<string, unknown> & { key?: string | null };
   const mergedProps: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rest)) {
-    if (UNSAFE_RSC_KEYS.has(k)) continue;
-    Object.defineProperty(mergedProps, k, {
-      value: v,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+    if (!UNSAFE_RSC_KEYS.has(k)) setProp(mergedProps, k, v);
   }
   if (children.length === 1) {
     mergedProps.children = children[0];
@@ -139,6 +133,10 @@ function digestErrorMessage(message: string): string {
 
 const UNSAFE_RSC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function setProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
 const MAX_RSC_PAYLOAD_DEPTH = 32;
 
 function sanitizeRscPayload<T = unknown>(
@@ -162,13 +160,7 @@ function sanitizeRscPayload<T = unknown>(
     }
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (UNSAFE_RSC_KEYS.has(k)) continue;
-      Object.defineProperty(clean, k, {
-        value: sanitizeRscPayload(v, depth + 1, ancestors),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      if (!UNSAFE_RSC_KEYS.has(k)) setProp(clean, k, sanitizeRscPayload(v, depth + 1, ancestors));
     }
     return clean as T;
   } finally {
@@ -344,12 +336,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(props)) {
           if (k === 'key' || typeof v === 'function' || UNSAFE_RSC_KEYS.has(k)) continue;
-          Object.defineProperty(out, k, {
-            value: await serializeValue(v, depth + 1, ancestors),
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          });
+          setProp(out, k, await serializeValue(v, depth + 1, ancestors));
         }
         return out;
       };
@@ -379,6 +366,9 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
           }
           ancestors.add(value);
           try {
+            if (value instanceof Date) {
+              return Number.isNaN(value.getTime()) ? null : value.toISOString();
+            }
             if (Array.isArray(value)) {
               const items: unknown[] = [];
               for (const item of value) {
@@ -419,13 +409,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
             }
             const out: Record<string, unknown> = {};
             for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-              if (UNSAFE_RSC_KEYS.has(k)) continue;
-              Object.defineProperty(out, k, {
-                value: await serializeValue(v, depth + 1, ancestors),
-                writable: true,
-                enumerable: true,
-                configurable: true,
-              });
+              if (!UNSAFE_RSC_KEYS.has(k)) setProp(out, k, await serializeValue(v, depth + 1, ancestors));
             }
             return out;
           } finally {
@@ -585,11 +569,10 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             headers: { 'content-type': 'application/json; charset=utf-8' },
           });
         }
-        const allowedLower = new Set(
-          (options.allowedOrigins ?? []).map((o) => o.toLowerCase())
-        );
+        const normOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
+        const allowedLower = new Set((options.allowedOrigins ?? []).map(normOrigin));
         if (origin) {
-          const originLower = origin.toLowerCase();
+          const originLower = normOrigin(origin);
           if (originLower !== requestOrigin && !allowedLower.has(originLower)) {
             return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
               status: 403,

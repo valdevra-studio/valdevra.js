@@ -612,7 +612,7 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
   const resolveRootName = (root: ViewChild): string => {
     if (isValdevraElement(root)) {
       if (typeof root.type === 'string') return root.type;
-      if (typeof root.type === 'function') return root.type.name || 'Component';
+      if (typeof root.type === 'function') return root.type.displayName || root.type.name || 'Component';
     }
     return 'Root';
   };
@@ -1060,14 +1060,22 @@ function extractStaticAccessibleText(
   }
 }
 
+function parseFiniteTabIndex(props: Record<string, unknown>): number | null {
+  const raw = readStaticProp(props, 'tabindex') ?? readStaticProp(props, 'tabIndex');
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw)
+        : Number.NaN;
+  return Number.isFinite(num) ? num : null;
+}
+
 function isFocusableElement(tag: string, props: Record<string, unknown>): boolean {
   const disabled = readStaticProp(props, 'disabled');
   if (disabled === true || disabled === '' || disabled === 'disabled') return false;
-  const rawTabIndex = readStaticProp(props, 'tabindex') ?? readStaticProp(props, 'tabIndex');
-  if (rawTabIndex !== undefined && rawTabIndex !== null) {
-    const n = Number(rawTabIndex);
-    if (Number.isFinite(n)) return n >= 0;
-  }
+  const tabIndex = parseFiniteTabIndex(props);
+  if (tabIndex !== null) return tabIndex >= 0;
   if (tag === 'a') {
     const href = readStaticProp(props, 'href');
     return typeof href === 'string' && href.trim().length > 0;
@@ -1441,9 +1449,8 @@ export function auditRenderTreeA11y(
 
       // 16. Focusable separator missing aria-valuenow/aria-valuetext
       if (!hiddenHere && role === 'separator') {
-        const rawTab = readStaticProp(props, 'tabIndex') ?? readStaticProp(props, 'tabindex');
-        const numTab = typeof rawTab === 'number' ? rawTab : typeof rawTab === 'string' && rawTab.trim() !== '' ? Number(rawTab) : Number.NaN;
-        if (Number.isFinite(numTab) && numTab >= 0) {
+        const numTab = parseFiniteTabIndex(props);
+        if (numTab !== null && numTab >= 0) {
           const valNow = readStaticProp(props, 'aria-valuenow');
           const hasNow =
             (typeof valNow === 'number' && Number.isFinite(valNow)) ||
@@ -1598,6 +1605,11 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
     if (!isSafeHintHref(href)) continue;
     const asNorm = typeof res.as === 'string' ? res.as.trim().toLowerCase() : undefined;
     if (res.rel === 'preload' && (!asNorm || !/^[a-z]+$/.test(asNorm))) continue;
+    const typeNorm = typeof res.type === 'string' ? res.type.trim() : undefined;
+    const priorityNorm =
+      typeof res.fetchpriority === 'string'
+        ? (res.fetchpriority.trim().toLowerCase() as RenderResourceHint['fetchpriority'])
+        : undefined;
     const mediaNorm = typeof res.media === 'string' ? res.media.trim() : undefined;
     const crossNorm =
       typeof res.crossorigin === 'string'
@@ -1610,6 +1622,8 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
       ...res,
       href,
       ...(asNorm !== undefined ? { as: asNorm } : {}),
+      ...(typeNorm !== undefined ? { type: typeNorm } : {}),
+      ...(priorityNorm !== undefined ? { fetchpriority: priorityNorm } : {}),
       ...(mediaNorm !== undefined ? { media: mediaNorm } : {}),
       ...(crossNorm !== undefined ? { crossorigin: crossNorm } : {}),
     });

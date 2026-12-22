@@ -143,6 +143,7 @@ function escapeXmlAndHtml(raw: string): string {
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
+const hasOwn = Object.prototype.hasOwnProperty;
 
 function isSafeHttpOrRelativeUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -862,11 +863,12 @@ function lineNumberAt(source: string, index: number): number {
 }
 
 function parseAttributes(attrText: string): Record<string, string | true> {
-  const attrs: Record<string, string | true> = {};
+  const attrs: Record<string, string | true> = Object.create(null);
   const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(attrText)) !== null) {
     const name = m[1].toLowerCase();
+    if (hasOwn.call(attrs, name)) continue;
     const val = m[2] ?? m[3] ?? m[4];
     attrs[name] = val !== undefined ? val : true;
   }
@@ -1009,7 +1011,7 @@ function parseCssColor(raw: string): RgbaColor | null {
   const clean = raw.replace(/!important\s*$/i, '').trim().toLowerCase();
   if (!clean) return null;
 
-  const named = NAMED_CSS_COLORS[clean];
+  const named = hasOwn.call(NAMED_CSS_COLORS, clean) ? NAMED_CSS_COLORS[clean] : undefined;
   if (named) {
     return { r: named[0], g: named[1], b: named[2], a: named[3] };
   }
@@ -1106,7 +1108,7 @@ export function computeContrastRatio(foreground: string, background: string): nu
 }
 
 function parseInlineDeclarations(styleText: string): Record<string, string> {
-  const decls: Record<string, string> = {};
+  const decls: Record<string, string> = Object.create(null);
   for (const part of styleText.split(';')) {
     const colon = part.indexOf(':');
     if (colon <= 0) continue;
@@ -1199,6 +1201,10 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
   const VOID_HTML_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
   ]);
+  const hasStr = (v: string | true | undefined): boolean =>
+    typeof v === 'string' && v.trim().length > 0;
+  const hasLabelAttr = (a: Record<string, string | true>): boolean =>
+    hasStr(a['aria-label']) || hasStr(a['aria-labelledby']) || hasStr(a.title);
   const openTagStack: Array<{ tag: string; ariaHidden: boolean; interactiveContainer: boolean }> = [];
 
   for (let i = 0; i < elements.length; i++) {
@@ -1313,11 +1319,8 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     }
 
     if (el.tag === 'main' || el.attrs.role === 'main') {
-      hasMainLandmark = true;
-      if (
-        el.attrs['aria-hidden'] !== 'true' &&
-        !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden')
-      ) {
+      if (el.attrs['aria-hidden'] !== 'true' && !hasOwn.call(el.attrs, 'hidden')) {
+        hasMainLandmark = true;
         mainLandmarkCount += 1;
       }
     }
@@ -1328,10 +1331,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.attrs.role !== 'presentation' &&
       el.attrs.role !== 'none'
     ) {
-      const hasNavName =
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      const hasNavName = hasLabelAttr(el.attrs);
       navLandmarks.push({ tag: el.tag, line: el.line, hasName: hasNavName });
     }
 
@@ -1358,8 +1358,8 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
 
     if (
       !insideAriaHidden &&
-      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden') &&
-      Object.prototype.hasOwnProperty.call(el.attrs, 'autofocus')
+      !hasOwn.call(el.attrs, 'hidden') &&
+      hasOwn.call(el.attrs, 'autofocus')
     ) {
       issues.push({
         level: 'warning',
@@ -1374,7 +1374,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
 
     if (
       !insideAriaHidden &&
-      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden') &&
+      !hasOwn.call(el.attrs, 'hidden') &&
       typeof el.attrs.style === 'string' &&
       el.attrs.style.includes(':')
     ) {
@@ -1402,12 +1402,16 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       }
     }
 
+    const isDisabledControl =
+      hasOwn.call(el.attrs, 'disabled') &&
+      (el.tag === 'button' || el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea');
     const isNativelyFocusable =
-      el.tag === 'button' ||
-      (el.tag === 'a' && typeof el.attrs.href === 'string') ||
-      ((el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea') &&
-        (typeof el.attrs.type !== 'string' || el.attrs.type.toLowerCase() !== 'hidden')) ||
-      el.attrs.tabindex === '0';
+      !isDisabledControl &&
+      (el.tag === 'button' ||
+        (el.tag === 'a' && typeof el.attrs.href === 'string') ||
+        ((el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea') &&
+          (typeof el.attrs.type !== 'string' || el.attrs.type.toLowerCase() !== 'hidden')) ||
+        el.attrs.tabindex === '0');
     if (insideAriaHidden && isNativelyFocusable && el.attrs.tabindex !== '-1') {
       issues.push({
         level: 'error',
@@ -1495,10 +1499,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       (el.tag === 'dialog' || el.attrs.role === 'dialog' || el.attrs.role === 'alertdialog') &&
       el.attrs['aria-hidden'] !== 'true'
     ) {
-      const hasDialogName =
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      const hasDialogName = hasLabelAttr(el.attrs);
       if (!hasDialogName) {
         issues.push({
           level: 'error',
@@ -1519,10 +1520,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.attrs.role !== 'none' &&
       el.attrs['aria-hidden'] !== 'true'
     ) {
-      const hasAriaTableName =
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      const hasAriaTableName = hasLabelAttr(el.attrs);
       let hasCaption = false;
       if (!hasAriaTableName) {
         let depth = 1;
@@ -1586,10 +1584,10 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
           (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
           (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0)
-        : Object.prototype.hasOwnProperty.call(el.attrs, 'alt');
+        : hasOwn.call(el.attrs, 'alt');
       const decorative =
         el.attrs['aria-hidden'] === 'true' ||
-        (!isImageInput && el.attrs.role === 'presentation');
+        (!isImageInput && (el.attrs.role === 'presentation' || el.attrs.role === 'none'));
       if (!hasAlt && !decorative) {
         issues.push({
           level: 'error',
@@ -1612,12 +1610,9 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.attrs['aria-hidden'] !== 'true' &&
       el.attrs.role !== 'presentation' &&
       el.attrs.role !== 'none' &&
-      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden')
+      !hasOwn.call(el.attrs, 'hidden')
     ) {
-      const hasFrameTitle =
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0) ||
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0);
+      const hasFrameTitle = hasLabelAttr(el.attrs);
       if (!hasFrameTitle) {
         issues.push({
           level: 'error',
@@ -1648,10 +1643,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.tag !== 'img' &&
       el.attrs['aria-hidden'] !== 'true'
     ) {
-      const hasRoleImgName =
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      const hasRoleImgName = hasLabelAttr(el.attrs);
       if (!hasRoleImgName) {
         issues.push({
           level: 'error',
@@ -1669,10 +1661,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.attrs.role === 'tabpanel' &&
       el.attrs['aria-hidden'] !== 'true'
     ) {
-      const hasTabpanelName =
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      const hasTabpanelName = hasLabelAttr(el.attrs);
       if (!hasTabpanelName) {
         issues.push({
           level: 'warning',
@@ -1689,7 +1678,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     if (
       elRoleLower === 'combobox' &&
       el.attrs['aria-hidden'] !== 'true' &&
-      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden')
+      !hasOwn.call(el.attrs, 'hidden')
     ) {
       const hasExpanded =
         el.attrs['aria-expanded'] === 'true' || el.attrs['aria-expanded'] === 'false';
@@ -1722,10 +1711,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         el.attrs.role !== 'presentation' &&
         el.attrs.role !== 'none'
       ) {
-        const hasHeadingAria =
-          (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-          (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-          (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+        const hasHeadingAria = hasLabelAttr(el.attrs);
         const headingInner = getElementInnerHtml(html, elements, i);
         const headingText = stripTags(headingInner);
         const headingImgAlt = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(headingInner);
@@ -1759,13 +1745,10 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.tag !== 'textarea' &&
       INTERACTIVE_ARIA_ROLES.has(roleLower) &&
       el.attrs['aria-hidden'] !== 'true' &&
-      !Object.prototype.hasOwnProperty.call(el.attrs, 'hidden');
+      !hasOwn.call(el.attrs, 'hidden');
 
     if (isNativeActionControl || isCustomInteractiveRole) {
-      const hasAriaName =
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
+      const hasAriaName = hasLabelAttr(el.attrs);
 
       const innerHtml = getElementInnerHtml(html, elements, i);
       const textContent = stripTags(innerHtml);

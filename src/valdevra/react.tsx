@@ -462,6 +462,7 @@ export function useAiAgentRun(
 
   const reset = useCallback(() => {
     runSeqRef.current += 1;
+    activeSessionIdRef.current = sessionId ?? 'studio-session';
     setStatus('idle');
     setEvents([]);
     setFinalText('');
@@ -469,7 +470,7 @@ export function useAiAgentRun(
     setUsage(EMPTY_USAGE);
     setPendingApproval(null);
     setError(null);
-  }, []);
+  }, [sessionId]);
 
   return {
     status,
@@ -942,7 +943,7 @@ export function useForm<
       return undefined;
     }
     return () => {
-      ownedRef.current?.form.destroy();
+      form.destroy();
     };
   }, [isExternalForm, form, hookOptions?.destroyOnUnmount]);
 

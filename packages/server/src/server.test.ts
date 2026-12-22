@@ -7854,3 +7854,86 @@ test('Phase 136 (ADR-138): verifySignedValue type guard, negotiateEncoding casin
   assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8');
 });
 
+test('Phase 137 (ADR-143): SSR/staticRender preserve queries with extra ?, and buildPreloadLinks rejects invalid as values', async () => {
+  const { buildPreloadLinks } = await import('../../../src/valdevra/streaming.ts');
+
+  // 1. compileAppRoutes.renderPage preserves query string after a second '?'
+  const ssrApp = compileAppRoutes(
+    [
+      definePage({
+        path: '/search',
+        title: 'Search',
+        loader: ({ query }) => ({ next: query.next ?? '', page: query.page ?? '' }),
+        renderBody: (d: { next: string; page: string }) => `<main>${d.next}|${d.page}</main>`,
+      }),
+    ],
+    []
+  );
+  const ssrOut = await ssrApp.renderPage('/search?next=/login?from=docs&page=2');
+  assert.equal(ssrOut.status, 200);
+  assert.ok(ssrOut.html.includes('/login?from=docs|2'));
+
+  // 2. createIsrEngine preserves query string after a second '?'
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/redirect',
+        mode: 'ssr',
+        title: 'Redirect',
+        loader: ({ query }) => ({ to: query.to ?? '', tab: query.tab ?? '' }),
+        render: (d: { to: string; tab: string }) => `<main>${d.to}|${d.tab}</main>`,
+      }),
+    ],
+  });
+  const isrOut = await isr.resolve('/redirect?to=/app?mode=pro&tab=billing');
+  assert.equal(isrOut.status, 200);
+  assert.ok(isrOut.html.includes('/app?mode=pro|billing'));
+
+  // 3. buildPreloadLinks rejects invalid runtime 'as' values
+  const links = buildPreloadLinks([
+    { href: '/evil.js', as: 'script" onclick="x' as 'script' },
+    { href: '/ok.js', as: 'script' },
+  ]);
+  assert.equal(links.linkHeader, '</ok.js>; rel=modulepreload; as=script');
+  assert.ok(!links.headTagsHtml.includes('evil.js'));
+});
+
+test('Phase 138 (ADR-147): RSC Flight serializes Date values as ISO strings and normalizes allowedOrigins', async () => {
+  // 1. Valid Date -> ISO string; Invalid Date -> null (never silently collapsed to {})
+  const ts = new Date('2026-12-22T12:34:56.000Z');
+  const flight = renderRscFlightStream({
+    root: { createdAt: ts, broken: new Date(NaN) } as unknown as Parameters<typeof renderRscFlightStream>[0]['root'],
+  });
+  const text = await flight.collectText();
+  assert.ok(text.includes('"createdAt":"2026-12-22T12:34:56.000Z"'));
+  assert.ok(text.includes('"broken":null'));
+
+  // 2. allowedOrigins with trailing slash and whitespace matches incoming Origin header
+  const handler = createRscHandler({
+    resolveRoot: () => 'ok',
+    allowedOrigins: ['  HTTPS://APP.EXAMPLE///  '],
+    actions: [
+      defineServerAction({
+        id: 'ping',
+        handler: () => ({ pong: true }),
+      }),
+    ],
+  });
+  const res = await handler(
+    new Request('https://api.example/rsc', {
+      method: 'POST',
+      headers: {
+        origin: 'https://app.example/',
+        'x-valdevra-action': 'ping',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ args: {} }),
+    })
+  );
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as { ok: boolean; result: { pong: boolean } };
+  assert.equal(json.ok, true);
+  assert.equal(json.result.pong, true);
+});
+
+

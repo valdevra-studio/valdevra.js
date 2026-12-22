@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-141`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-147`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 96/96 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 102/102 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -101,4 +101,13 @@ This document reflects **actual implemented and verified** functionality in the 
 | AI Model SSE Sanitization, Router Redirect Parity & Compiler Bounds (`ADR-139`) | `VERIFIED` | `src/valdevra/{ai/models/openai,ai/models/anthropic,ai/models/gemini,router,compiler}.ts` + `{ai-models,core}.test.ts` + `ADR-139` |
 | Ollama Sanitization, Abort Guards, Toolset Cleanup & Budget Bounds (`ADR-140`) | `VERIFIED` | `src/valdevra/ai/{models/ollama,models/router,models/resilience,tools,context}.ts` + `{ai-models,ai-core}.test.ts` + `ADR-140` |
 | AI Evals Observability Isolation, Replay Bounds & Metric Guards (`ADR-141`) | `VERIFIED` | `src/valdevra/ai/evals/{observability,replay,eval}.ts` + `ai-evals.test.ts` + `ADR-141` |
+| Portal `ssrFallback` Hydration, Show Marker Reuse, `runComponent()` Cleanup, Island Guards & Scheduler Resilience (`ADR-142`) | `VERIFIED` | `src/valdevra/view.ts` + `core.test.ts` Phase 138 + `ADR-142` |
+| `viewInterop` `displayName` & `tabindex` Parity, Resource Hint Normalization, Multi-`?` Query Preservation & Stream Guards (`ADR-143`) | `VERIFIED` | `src/valdevra/{viewInterop,ssr,staticRender,streaming}.ts` + `core.test.ts` Phase 139 + `server.test.ts` Phase 137 + `ADR-143` |
+| RSC Client UTF-8 Bounds, Action Header/Status Guards, Client-Ref `fallback` Prop Parity & `useForm` Cleanup (`ADR-144`) | `VERIFIED` | `src/valdevra/{rscClient.tsx,react.tsx}` + `react.test.tsx` + `ADR-144` |
+| Compiler `<vwf-template>` `on*` Prop Guard, Side-Effect `node:*` Strip, Cache Signature Parity & Incremental Removal Tracking (`ADR-145`) | `VERIFIED` | `src/valdevra/compiler.ts` + `core.test.ts` Phase 140 + `ADR-145` |
+| UI `DropdownMenu` `ArrowUp` Focus, Headless `preventDefault`, `FilterChips` Deduplication, `PinInput` Overwrite, `Sparkline` Guard & `safeFormatJson` Built-Ins (`ADR-146`) | `VERIFIED` | `src/valdevra/{viewComponents,viewProComponents}.ts` + `core.test.ts` Phase 141 + `ADR-146` |
+| Form `Date` Equality, Array Async Cancel, `fromFormData` Replacement & RSC `Date` / Origin Normalization (`ADR-147`) | `VERIFIED` | `src/valdevra/{form,rsc}.ts` + `core.test.ts` Phase 142 + `server.test.ts` Phase 138 + `ADR-147` |
+| Router Origin Normalization, Cache Epoch Fencing, SWR TTL Preservation, Grouped Invalidation & Data SWR Inflight / Hydrate / CSRF Fixes (`ADR-148`) | `VERIFIED` | `src/valdevra/{router,data}.ts` + `core.test.ts` Phase 143 + `ADR-148` |
+| Reactive Set-Trap Untracking, Styles Minifier / Scoping / Manifest Edge Cases & i18n Case-Insensitive Plain Headers (`ADR-149`) | `VERIFIED` | `src/valdevra/{signals,styles,i18n}.ts` + `core.test.ts` Phase 144 + `ADR-149` |
+| Tiered Cache L1 Backfill Fencing & HTML / Security / A11y Prototype Guards (`ADR-150`) | `VERIFIED` | `src/valdevra/{store,security,seoA11y}.ts` + `core.test.ts` Phase 145 + `ADR-150` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

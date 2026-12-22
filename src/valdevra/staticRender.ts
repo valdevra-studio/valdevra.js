@@ -164,7 +164,9 @@ function stripGroups(rawPattern: string): string {
 function normalizeRoutePath(rawUrl: string): { pathname: string; query: Record<string, string> } {
   const hashIdx = rawUrl.indexOf('#');
   const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
-  const [rawPath, rawQuery = ''] = withoutHash.split('?');
+  const qIdx = withoutHash.indexOf('?');
+  const rawPath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const rawQuery = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : '';
   const cleaned = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
   const pathname = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
   const query: Record<string, string> = {};

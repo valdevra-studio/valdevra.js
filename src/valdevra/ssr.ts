@@ -231,7 +231,9 @@ function matchPagePattern(
 ): { params: Record<string, string>; query: Record<string, string>; score: number } | null {
   const hashIdx = rawUrl.indexOf('#');
   const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
-  const [rawPath, rawQuery = ''] = withoutHash.split('?');
+  const qIdx = withoutHash.indexOf('?');
+  const rawPath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const rawQuery = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : '';
   const normalizedPath = rawPath === '/' ? '/' : rawPath.replace(/\/+$/, '') || '/';
   const query: Record<string, string> = {};
   if (rawQuery) {
