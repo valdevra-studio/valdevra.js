@@ -844,3 +844,263 @@ test('@valdevra/ai-agents Phase 72: llmAgent handles BigInt/circular instruction
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
 
+test('@valdevra/ai-agents ADR-130: llmAgent instruction state preserves shared non-cyclic refs and formats Errors', async () => {
+  let capturedInstruction = '';
+  const baseModel = createMockModel({
+    id: 'mock-adr130-agent',
+    responses: ['ok'],
+  });
+  const model = {
+    ...baseModel,
+    async generate(req: Parameters<typeof baseModel.generate>[0]) {
+      capturedInstruction = req.systemInstruction ?? '';
+      return baseModel.generate(req);
+    },
+  };
+
+  const models = createModelRegistry();
+  models.register(model);
+  const sessionService = createMemorySessionService();
+
+  const shared = { tier: 'enterprise' };
+  const agent = createLlmAgent({
+    name: 'adr130_agent',
+    model: 'mock-adr130-agent',
+    instruction: 'dag={dag} err={err}',
+  });
+
+  const runner = createRunner({
+    appName: 'adr130-app',
+    agent,
+    models,
+    sessionService,
+  });
+
+  await sessionService.createSession({
+    appName: 'adr130-app',
+    userId: 'u1',
+    sessionId: 's_adr130',
+    initialState: {
+      dag: { first: shared, second: shared },
+      err: new Error('upstream-timeout'),
+    },
+  });
+
+  await runner.run({ userId: 'u1', sessionId: 's_adr130', message: 'go' });
+  assert.ok(!capturedInstruction.includes('[Circular]'));
+  assert.ok(capturedInstruction.includes('dag={"first":{"tier":"enterprise"},"second":{"tier":"enterprise"}}'));
+  assert.ok(capturedInstruction.includes('err={"name":"Error","message":"upstream-timeout"}'));
+});
+
+test('@valdevra/ai-agents ADR-131: createSession rolls back on invalid initialState & appendEvent preserves LRU order on clone failure', async () => {
+  const sessionService = createMemorySessionService({ maxSessions: 2 });
+
+  // 1. Failed createSession rolls back orphaned session entry and partial scoped state
+  await assert.rejects(() =>
+    sessionService.createSession({
+      appName: 'rb-app',
+      userId: 'u1',
+      sessionId: 'bad-sess',
+      initialState: {
+        goodKey: 'written-before-failure',
+        badKey: () => 'uncloneable',
+      },
+    })
+  );
+  assert.equal(
+    await sessionService.getSession({ appName: 'rb-app', userId: 'u1', sessionId: 'bad-sess' }),
+    null
+  );
+  assert.equal(sessionService.stateManager.get('session', 'bad-sess', 'goodKey'), undefined);
+
+  // 2. Failed appendEvent does not promote oldest session ahead of newer session in LRU
+  await sessionService.createSession({ appName: 'rb-app', userId: 'u1', sessionId: 's-old' });
+  await sessionService.createSession({ appName: 'rb-app', userId: 'u1', sessionId: 's-new' });
+  await assert.rejects(() =>
+    sessionService.appendEvent({
+      appName: 'rb-app',
+      userId: 'u1',
+      sessionId: 's-old',
+      event: {
+        id: 'ev-bad',
+        invocationId: 'inv-1',
+        author: 'user',
+        kind: 'user_message',
+        timestamp: new Date().toISOString(),
+        partial: false,
+        actions: { stateDelta: { fn: () => 'bad' } },
+        content: { role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+      },
+    })
+  );
+  await sessionService.createSession({ appName: 'rb-app', userId: 'u1', sessionId: 's-third' });
+  assert.equal(
+    await sessionService.getSession({ appName: 'rb-app', userId: 'u1', sessionId: 's-old' }),
+    null
+  );
+  assert.ok(
+    await sessionService.getSession({ appName: 'rb-app', userId: 'u1', sessionId: 's-new' })
+  );
+});
+
+test('@valdevra/ai-agents ADR-132: orchestration NaN bounds, early-exit abort, __proto__ safety & runner resume isolation', async () => {
+  const textAgent = (name: string, reply: string) =>
+    createSimpleTextAgent({ name, handler: () => reply });
+
+  // 1. ParallelAgent handles NaN concurrency without hanging and avoids __proto__ pollution
+  const protoAgent = textAgent('__proto__', 'safe-proto');
+  const peerAgent = textAgent('peer', 'safe-peer');
+  const parallel = createParallelAgent({
+    name: 'p-nan',
+    subAgents: [protoAgent, peerAgent],
+    concurrency: Number.NaN,
+    outputKey: 'results',
+  });
+  const parallelRunner = createRunner({ appName: 'app-a', agent: parallel });
+  const pRes = await parallelRunner.run({ userId: 'u1', message: 'go' });
+  const results = pRes.state.results as Record<string, string>;
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(Object.getPrototypeOf(results), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(results, '__proto__'), true);
+  assert.equal(results.peer, 'safe-peer');
+
+  // 2. ParallelAgent early break aborts in-flight sibling branch
+  let abortedInFlight = false;
+  const fastAgent = textAgent('fast', 'first');
+  const slowAgent = {
+    name: 'slow',
+    description: 'slow branch',
+    subAgents: [] as ReturnType<typeof textAgent>[],
+    plugins: [],
+    guardrails: [],
+    findAgent(name: string) {
+      return name === 'slow' ? this : undefined;
+    },
+    async *runAsync(ctx: { signal: AbortSignal; invocationId: string; sessionId?: string }) {
+      await new Promise<void>((resolve) => {
+        if (ctx.signal.aborted) {
+          abortedInFlight = true;
+          resolve();
+          return;
+        }
+        const t = setTimeout(resolve, 250);
+        ctx.signal.addEventListener(
+          'abort',
+          () => {
+            abortedInFlight = true;
+            clearTimeout(t);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+      yield createAiEvent({
+        invocationId: ctx.invocationId,
+        sessionId: ctx.sessionId,
+        author: 'slow',
+        kind: 'model_response',
+        content: createTextMessage('assistant', 'late'),
+      });
+    },
+  };
+  const cancelParallel = createParallelAgent({ name: 'p-cancel', subAgents: [fastAgent, slowAgent] });
+  const cancelRunner = createRunner({ appName: 'app-a', agent: cancelParallel });
+  for await (const ev of cancelRunner.runAsync({ userId: 'u1', message: 'stop-early' })) {
+    if (ev.kind === 'model_response' && ev.author === 'fast') {
+      break;
+    }
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(abortedInFlight, true);
+
+  // 3. LoopAgent with NaN maxIterations falls back instead of running 0 iterations
+  let loopHits = 0;
+  const loopAgent = createLoopAgent({
+    name: 'l-nan',
+    maxIterations: Number.NaN,
+    subAgents: [textAgent('step', 'ok')],
+    until: () => {
+      loopHits += 1;
+      return true;
+    },
+  });
+  const loopRunner = createRunner({ appName: 'app-a', agent: loopAgent });
+  await loopRunner.run({ userId: 'u1', message: 'loop' });
+  assert.equal(loopHits, 1);
+
+  // 4. GraphAgent with NaN concurrency runs cleanly without hanging
+  const graph = createGraphAgent({
+    name: 'g-nan',
+    concurrency: Number.NaN,
+    nodes: [
+      { id: 'n1', agent: textAgent('a1', 'one') },
+      { id: 'n2', agent: textAgent('a2', 'two') },
+    ],
+  });
+  const graphRunner = createRunner({ appName: 'app-a', agent: graph });
+  const gRes = await graphRunner.run({ userId: 'u1', message: 'graph' });
+  assert.equal(gRes.events.filter((e) => e.kind === 'model_response').length, 2);
+
+  // 5. Runner.resumeAsync enforces appName isolation & validates agentName before consuming ticket
+  const checkpoints = createMemoryRunnerCheckpointStore();
+  const approvals = createApprovalManager();
+  const ticket = approvals.request({
+    invocationId: 'inv-1',
+    callId: 'call-1',
+    toolName: 'danger',
+    args: {},
+    reason: 'confirm',
+  });
+  await checkpoints.save({
+    ticketId: ticket.ticketId,
+    appName: 'app-alpha',
+    userId: 'u1',
+    sessionId: 'sess-1',
+    invocationId: 'inv-1',
+    agentName: 'missing-agent',
+    pendingCall: { callId: 'call-1', toolName: 'danger', args: {}, ticketId: ticket.ticketId },
+    createdAt: new Date().toISOString(),
+  });
+
+  const wrongAppRunner = createRunner({
+    appName: 'app-beta',
+    agent: textAgent('root', 'ok'),
+    checkpointStore: checkpoints,
+    approvalManager: approvals,
+  });
+  await assert.rejects(
+    () =>
+      wrongAppRunner.resume({
+        userId: 'u1',
+        sessionId: 'sess-1',
+        ticketId: ticket.ticketId,
+        reviewerId: 'rev-1',
+        approved: true,
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'TOOL_PERMISSION_DENIED'
+  );
+  assert.equal(approvals.listPending('inv-1').length, 1);
+
+  const missingAgentRunner = createRunner({
+    appName: 'app-alpha',
+    agent: textAgent('root', 'ok'),
+    checkpointStore: checkpoints,
+    approvalManager: approvals,
+  });
+  await assert.rejects(
+    () =>
+      missingAgentRunner.resume({
+        userId: 'u1',
+        sessionId: 'sess-1',
+        ticketId: ticket.ticketId,
+        reviewerId: 'rev-1',
+        approved: true,
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'AGENT_NOT_FOUND'
+  );
+  assert.equal(approvals.listPending('inv-1').length, 1);
+  assert.ok(await checkpoints.get(ticket.ticketId));
+});
+
+
+

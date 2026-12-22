@@ -124,6 +124,7 @@ const SENSITIVE_KEY_PATTERN =
 const SENSITIVE_NON_SECRET_SUFFIX =
   /(?:ttl|ttlsec|ttlms|expiry|expires|expiresin|minlen|minlength|maxlength|policy|enabled|header|headername|cookiename|algorithm|alg|issuer|audience|scope)$/i;
 const REDACTED_MARKER = '[REDACTED]';
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 
 function readRuntimeEnv(): Record<string, string | undefined> {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
@@ -384,20 +385,24 @@ export function interpolateEnv(
       );
     }
 
-    if (!Object.prototype.hasOwnProperty.call(values, key)) {
-      return Object.prototype.hasOwnProperty.call(baseEnv, key) ? baseEnv[key] : undefined;
+    if (!hasOwn(values, key)) {
+      return hasOwn(baseEnv, key) ? baseEnv[key] : undefined;
     }
 
     const raw = values[key];
-    const entryMeta = meta[key];
+    const entryMeta = hasOwn(meta, key) ? meta[key] : undefined;
     if (entryMeta?.quoted === 'single' && !expandSingleQuoted) {
       resolved.set(key, raw);
       return raw;
     }
 
     visiting.add(key);
-    const expanded = expandTemplate(raw, [...stack, key]);
-    visiting.delete(key);
+    let expanded: string;
+    try {
+      expanded = expandTemplate(raw, [...stack, key]);
+    } finally {
+      visiting.delete(key);
+    }
     resolved.set(key, expanded);
     return expanded;
   };
@@ -537,7 +542,7 @@ export function loadEnvHierarchy(
   const warnings: string[] = [];
 
   for (const fileName of fileOrderChecked) {
-    const content = sources[fileName];
+    const content = hasOwn(sources, fileName) ? sources[fileName] : undefined;
     if (typeof content !== 'string') continue;
     loadedFiles.push(fileName);
     const parsed = parseDotEnvDetailed(content);
@@ -639,7 +644,7 @@ export function auditEnvParity(
   const presentKeys: string[] = [];
 
   for (const key of requiredOrTemplateKeys) {
-    if (!Object.prototype.hasOwnProperty.call(currentEnv, key) || currentEnv[key] === undefined) {
+    if (!hasOwn(currentEnv, key) || currentEnv[key] === undefined) {
       missingKeys.push(key);
     } else if (currentEnv[key] === '') {
       emptyKeys.push(key);
@@ -725,7 +730,7 @@ export function defineEnv<S extends Record<string, Schema<unknown>>>(
 
   for (const [key, schema] of Object.entries(shape)) {
     if (UNSAFE_CONFIG_KEYS.has(key)) continue;
-    const raw = Object.prototype.hasOwnProperty.call(source, key) ? source[key] : undefined;
+    const raw = hasOwn(source, key) ? source[key] : undefined;
     const candidate = typeof raw === 'string' ? coerceEnvValueForSchema(raw, schema) : raw;
 
     const parsed = schema.safeParse(candidate, key);
@@ -876,7 +881,7 @@ function getAtPath(obj: unknown, dotPath: string): unknown {
     if (UNSAFE_CONFIG_KEYS.has(part) || !isPlainRecord(cur)) {
       return undefined;
     }
-    if (!Object.prototype.hasOwnProperty.call(cur, part)) {
+    if (!hasOwn(cur, part)) {
       return undefined;
     }
     cur = cur[part];
@@ -1027,13 +1032,18 @@ function isPathAllowed(dotPath: string, allowedPatterns: ReadonlySet<string>): b
 }
 
 function safeSerializeForCompare(value: unknown): string {
-  const seen = new WeakSet<object>();
+  const stack: object[] = [];
   try {
-    return JSON.stringify(value, (_key, v) => {
+    return JSON.stringify(value, function (this: unknown, _key: string, v: unknown) {
       if (typeof v === 'bigint') return `__bigint__:${v.toString()}`;
+      if (v instanceof Error) return { name: v.name, message: v.message };
+      if (v instanceof RegExp) return v.toString();
       if (typeof v === 'object' && v !== null) {
-        if (seen.has(v)) return '[Circular]';
-        seen.add(v);
+        while (stack.length > 0 && stack[stack.length - 1] !== this) {
+          stack.pop();
+        }
+        if (stack.includes(v)) return '[Circular]';
+        stack.push(v);
       }
       return v;
     });
@@ -1083,6 +1093,7 @@ export function createConfigStore<TConfig extends Record<string, any>>(
   const publicSet = new Set<string>(options.publicPaths ?? []);
 
   for (const [dotPath, binding] of Object.entries(options.envBindings ?? {})) {
+    if (dotPath.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg))) continue;
     if (binding.secret) secretSet.add(dotPath);
   }
 
@@ -1143,7 +1154,7 @@ export function createConfigStore<TConfig extends Record<string, any>>(
     recordLayer(options.build as Record<string, unknown> | undefined, 'build', 'build');
 
     const envSpecificLayer =
-      options.environments && Object.prototype.hasOwnProperty.call(options.environments, environment)
+      options.environments && hasOwn(options.environments, environment)
         ? (options.environments[environment] as Record<string, unknown> | undefined)
         : undefined;
     recordLayer(envSpecificLayer, 'environment', `environments.${environment}`);
@@ -1153,9 +1164,8 @@ export function createConfigStore<TConfig extends Record<string, any>>(
     const envBindingsApplied: ConfigDiagnosticReport['envBindingsApplied'] = [];
 
     for (const [dotPath, binding] of Object.entries(options.envBindings ?? {})) {
-      const rawVal = Object.prototype.hasOwnProperty.call(envMap, binding.env)
-        ? envMap[binding.env]
-        : undefined;
+      if (dotPath.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg))) continue;
+      const rawVal = hasOwn(envMap, binding.env) ? envMap[binding.env] : undefined;
       const secret = Boolean(binding.secret) || isSecretPath(dotPath, secretSet);
       if (rawVal !== undefined) {
         const parsed = parseEnvBindingValue(rawVal, binding, dotPath);

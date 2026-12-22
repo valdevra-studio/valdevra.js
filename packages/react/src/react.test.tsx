@@ -909,4 +909,170 @@ test('@valdevra/react Phase 71: rscClient malformed-frame resilience, data: URL/
   assert.equal(badRes.error, 'RSC action request failed (502)');
 });
 
+test('@valdevra/react ADR-123: RSC Flight frame validation, lowercase prop/URL/style/ref guards, action sanitization, deep SSR nulling, inspector cycle/BigInt safety & island error context', async () => {
+  // 1. parseRscFlightLine rejects malformed M, S, and E payloads
+  assert.equal(parseRscFlightLine('1:Enull'), null);
+  assert.equal(parseRscFlightLine('2:M"bad"'), null);
+  assert.equal(parseRscFlightLine('3:S123'), null);
+  assert.equal(parseRscFlightLine('4:E{"noMessage":true}'), null);
+  const validMod = parseRscFlightLine('5:M{"id":"mod-1","name":"Widget","chunks":["a.js",42]}');
+  assert.ok(validMod && validMod.tag === 'M');
+  assert.deepEqual(validMod.payload.chunks, ['a.js']);
+
+  // 2. ValdevraRscOutlet strips lowercase unsafe props, non-object style, backslash URLs, non-function ref, and unsafe keys
+  const payload = [
+    '0:["$","div",{"bad":true},{"children":[',
+    '["$","p","p1",{"dangerouslysetinnerhtml":{"__html":"<b>x</b>"},"innerhtml":"<b>y</b>","style":"color:red","ref":"notFn","children":"safe"}],',
+    '["$","a","a1",{"href":"/\\\\evil.com","children":"bad-slash"}],',
+    '["$","a","a2",{"href":"\\\\evil.com","children":"bad-backslash"}],',
+    '["$","a","a3",{"href":"https://example.com/ok","children":"good"}]',
+    ']}]',
+  ].join('');
+  const html = renderToStaticMarkup(<ValdevraRscOutlet payload={payload} />);
+  assert.ok(html.includes('safe'));
+  assert.ok(html.includes('good'));
+  assert.ok(!html.includes('dangerouslysetinnerhtml'));
+  assert.ok(!html.includes('innerhtml'));
+  assert.ok(!html.includes('evil.com'));
+  assert.ok(!html.includes('color:red'));
+
+  // 3. callRscAction rejects control chars in actionId and strips prototype keys from JSON result
+  const ctrlRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'bad\naction',
+    fetchImpl: async () => {
+      throw new Error('fetch should not be called');
+    },
+  });
+  assert.equal(ctrlRes.ok, false);
+  assert.match(ctrlRes.error ?? '', /Invalid RSC actionId/);
+
+  const sanitizedAction = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'safeAction',
+    fetchImpl: async () =>
+      new Response(
+        '{"ok":true,"actionId":"safeAction","result":{"ok":true,"__proto__":{"polluted":true},"constructor":{"bad":1}}}',
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      ),
+  });
+  assert.equal(sanitizedAction.ok, true);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedAction.result as object, '__proto__'),
+    false
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(sanitizedAction.result as object, 'constructor'),
+    false
+  );
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 4. readValdevraSsrData returns null beyond depth 32 instead of leaking raw unsanitized objects
+  let deepJson = '{"__proto__":{"polluted":true},"leaf":1}';
+  for (let i = 0; i < 36; i++) {
+    deepJson = `{"n":${deepJson}}`;
+  }
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = {
+    getElementById: (id: string) => (id === '__VALDEVRA_DATA__' ? { textContent: deepJson } : null),
+  };
+  try {
+    const deep = readValdevraSsrData<Record<string, unknown>>();
+    assert.ok(deep);
+    let cur: unknown = deep;
+    for (let i = 0; i < 33; i++) {
+      assert.ok(cur && typeof cur === 'object');
+      cur = (cur as Record<string, unknown>).n;
+    }
+    assert.equal(cur, null);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  }
+
+  // 5. AiExecutionInspector renders cyclic + BigInt payloads across all 4 serialization sites
+  const cyclic: Record<string, unknown> = { count: BigInt(42) };
+  cyclic.self = cyclic;
+  const inspectorHtml = renderToStaticMarkup(
+    <AiExecutionInspector
+      status="approval_required"
+      state={cyclic}
+      pendingApproval={{ ticketId: 't-1', toolName: 'deploy', args: cyclic }}
+      events={[
+        {
+          id: 'e-1',
+          timestamp: '2026-12-22T00:00:00Z',
+          author: 'agent',
+          kind: 'tool',
+          content: {
+            role: 'model',
+            parts: [{ type: 'toolCall', name: 'run', args: cyclic }],
+          },
+        },
+        {
+          id: 'e-2',
+          timestamp: '2026-12-22T00:00:01Z',
+          author: 'tool',
+          kind: 'tool',
+          content: {
+            role: 'tool',
+            parts: [{ type: 'toolResult', name: 'run', output: cyclic }],
+          },
+        },
+      ]}
+    />
+  );
+  assert.ok(inspectorHtml.includes('42n'));
+  assert.ok(inspectorHtml.includes('[Circular]'));
+
+  // 6. ValdevraIsland throws contextual TypeError naming the island on circular props
+  const circularProps: Record<string, unknown> = {};
+  circularProps.self = circularProps;
+  assert.throws(
+    () =>
+      renderToStaticMarkup(
+        <ValdevraIsland name="MetricsCard" props={circularProps}>
+          <span>fallback</span>
+        </ValdevraIsland>
+      ),
+    (err: unknown) =>
+      err instanceof TypeError && err.message.includes('MetricsCard')
+  );
+});
+
+test('@valdevra/react ADR-124: renderReactElementToSsrDocument forwards lang, nonce, and headTags', () => {
+  const html = renderReactElementToSsrDocument({
+    element: <div>ssr parity</div>,
+    title: 'Parity Page',
+    description: 'React SSR parity',
+    lang: 'fr',
+    nonce: 'nonce-abc123',
+    headTags: '<meta name="theme-color" content="#0f172a" />',
+    state: { ok: true },
+  });
+  assert.ok(html.includes('<html lang="fr">'));
+  assert.ok(html.includes('nonce="nonce-abc123"'));
+  assert.ok(html.includes('name="theme-color"'));
+  assert.ok(html.includes('ssr parity'));
+});
+
+test('@valdevra/react ADR-130: AiExecutionInspector preserves shared non-cyclic refs and formats Errors', () => {
+  const shared = { region: 'eu-west' };
+  const html = renderToStaticMarkup(
+    <AiExecutionInspector
+      status="completed"
+      state={{ first: shared, second: shared, lastError: new TypeError('bad-input') }}
+      events={[]}
+    />
+  );
+  assert.ok(!html.includes('[Circular]'));
+  assert.ok(html.includes('TypeError'));
+  assert.ok(html.includes('bad-input'));
+  assert.equal(html.split('eu-west').length - 1 >= 2, true);
+});
+
 

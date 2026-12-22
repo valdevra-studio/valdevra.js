@@ -42,7 +42,16 @@ export function analyzeBundle(
   const byName = new Map<string, BundleModuleInput>(modules.map((m) => [m.name, m]));
   const reachable = new Set<string>();
 
-  const queue: string[] = byName.has(entryModuleName) ? [entryModuleName] : [];
+  const queue: string[] = [];
+  if (byName.has(entryModuleName)) {
+    queue.push(entryModuleName);
+  }
+  // Side-effectful modules and their transitive dependencies stay reachable
+  for (const mod of modules) {
+    if (mod.sideEffects) {
+      queue.push(mod.name);
+    }
+  }
   while (queue.length > 0) {
     const current = queue.shift()!;
     if (reachable.has(current)) continue;
@@ -53,13 +62,6 @@ export function analyzeBundle(
       if (!reachable.has(dep) && byName.has(dep)) {
         queue.push(dep);
       }
-    }
-  }
-
-  // Side-effectful modules stay reachable even without direct import edges
-  for (const mod of modules) {
-    if (mod.sideEffects) {
-      reachable.add(mod.name);
     }
   }
 

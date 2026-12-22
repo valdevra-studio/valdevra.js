@@ -75,19 +75,30 @@ function isPipelineTarget(
   return typeof target === 'object' && target !== null && 'pipeline' in target;
 }
 
-function structuralEqual(a: unknown, b: unknown): boolean {
+function structuralEqual(a: unknown, b: unknown, seen = new WeakMap<object, WeakSet<object>>()): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
+  }
+  const objA = a as object;
+  const objB = b as object;
+  const prev = seen.get(objA);
+  if (prev?.has(objB)) return true;
+  if (prev) prev.add(objB);
+  else seen.set(objA, new WeakSet([objB]));
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, i) => structuralEqual(item, b[i]));
+    return a.every((item, i) => structuralEqual(item, b[i], seen));
   }
   const ra = a as Record<string, unknown>;
   const rb = b as Record<string, unknown>;
   const ka = Object.keys(ra).filter((k) => ra[k] !== undefined);
   const kb = Object.keys(rb).filter((k) => rb[k] !== undefined);
   if (ka.length !== kb.length) return false;
-  return ka.every((k) => Object.prototype.hasOwnProperty.call(rb, k) && structuralEqual(ra[k], rb[k]));
+  return ka.every(
+    (k) => Object.prototype.hasOwnProperty.call(rb, k) && structuralEqual(ra[k], rb[k], seen)
+  );
 }
 
 function extractSetCookieHeaders(headers: Headers): string[] {
@@ -111,6 +122,23 @@ function setSafeTestHttpProp(target: Record<string, string>, key: string, value:
   });
 }
 
+function sanitizeTestHttpJson(value: unknown, depth = 0): unknown {
+  if (depth > 32) return null;
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeTestHttpJson(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_TEST_HTTP_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: sanitizeTestHttpJson(v, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
 function parseSetCookiePair(headerLine: string): { name: string; value: string; maxAgeZero: boolean } | null {
   const parts = headerLine.split(';').map((p) => p.trim());
   const first = parts[0];
@@ -126,11 +154,17 @@ function parseSetCookiePair(headerLine: string): { name: string; value: string; 
   } catch {
     value = rawVal;
   }
-  const maxAgeZero = parts.slice(1).some((attr) => {
-    const match = /^max-age=(-?\d+)$/i.exec(attr);
-    return match !== null && Number(match[1]) <= 0;
+  const expired = parts.slice(1).some((attr) => {
+    const maxAgeMatch = /^max-age\s*=\s*(-?\d+)$/i.exec(attr);
+    if (maxAgeMatch !== null) return Number(maxAgeMatch[1]) <= 0;
+    const expiresMatch = /^expires\s*=\s*(.+)$/i.exec(attr);
+    if (expiresMatch !== null) {
+      const parsedMs = Date.parse(expiresMatch[1].trim());
+      return Number.isFinite(parsedMs) && parsedMs <= Date.now();
+    }
+    return false;
   });
-  return { name, value, maxAgeZero: maxAgeZero || value === '' };
+  return { name, value, maxAgeZero: expired || value === '' };
 }
 
 function buildFetchFromPipeline(
@@ -154,7 +188,14 @@ function buildFetchFromPipeline(
       const rawText = await request.text();
       if (rawText) {
         if ((headers['content-type'] ?? '').includes('application/json')) {
-          body = JSON.parse(rawText);
+          try {
+            body = sanitizeTestHttpJson(JSON.parse(rawText));
+          } catch {
+            return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON request body' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            });
+          }
         } else if ((headers['content-type'] ?? '').includes('application/x-www-form-urlencoded')) {
           const params = new URLSearchParams(rawText);
           const formObj: Record<string, string> = {};
@@ -181,11 +222,15 @@ function buildFetchFromPipeline(
 
     const outHeaders = new Headers();
     for (const [k, v] of Object.entries(result.response.headers)) {
-      if (v !== undefined) outHeaders.set(k, v);
+      if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) {
+        outHeaders.set(k, v);
+      }
     }
 
+    const status = result.response.status;
+    const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
     let serialized: BodyInit | null = null;
-    if (method !== 'HEAD' && result.response.status !== 204 && result.response.body !== undefined) {
+    if (method !== 'HEAD' && !isNullBodyStatus && result.response.body !== undefined) {
       if (typeof result.response.body === 'string' || result.response.body instanceof Uint8Array) {
         serialized = result.response.body as BodyInit;
       } else {
@@ -197,7 +242,7 @@ function buildFetchFromPipeline(
     }
 
     return new Response(serialized, {
-      status: result.response.status,
+      status,
       headers: outHeaders,
     });
   };
@@ -278,7 +323,7 @@ export function createTestHttpClient(
     const raw = await fetchHandler(webReq);
     const responseHeaders: Record<string, string> = {};
     raw.headers.forEach((v, k) => {
-      responseHeaders[k.toLowerCase()] = v;
+      setSafeTestHttpProp(responseHeaders, k.toLowerCase(), v);
     });
 
     const setCookies = extractSetCookieHeaders(raw.headers);

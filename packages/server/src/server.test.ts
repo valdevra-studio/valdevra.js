@@ -7307,3 +7307,231 @@ test('ADR-122: SSR/streaming/preload CSP nonce validation, mountEndpoints Bearer
   assert.doesNotThrow(() => isr.getCachedSnapshot());
 });
 
+test('@valdevra/server ADR-124: createRscHandler HEAD/timeout/control-char guards & testHttp null-body/JSON/cookie/equality hardening', async () => {
+  // 1. createRscHandler short-circuits HEAD, rejects control-char actionId, and forwards timeoutMs
+  let rootCalls = 0;
+  const rscHandler124 = createRscHandler({
+    timeoutMs: 25,
+    resolveRoot: async () => {
+      rootCalls += 1;
+      await new Promise((r) => setTimeout(r, 120));
+      return rscElement('p', null, 'late');
+    },
+    actions: [
+      {
+        id: 'echo',
+        handler: async (input) => input,
+      },
+    ],
+  });
+
+  const headRes = await rscHandler124(new Request('https://example.test/_rsc', { method: 'HEAD' }));
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get('x-valdevra-protocol'), 'flight-v1');
+  assert.equal(await headRes.text(), '');
+  assert.equal(rootCalls, 0);
+
+  const badActionRes = await rscHandler124(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'bad\r\nid', args: {} }),
+    })
+  );
+  assert.equal(badActionRes.status, 400);
+  assert.deepEqual(await badActionRes.json(), { ok: false, error: 'Invalid RSC actionId' });
+
+  const timedOutRes = await rscHandler124(new Request('https://example.test/_rsc'));
+  assert.equal(timedOutRes.status, 200);
+  const timedOutBody = await timedOutRes.text();
+  assert.match(timedOutBody, /^0:E\{/);
+
+  // 2. testHttp buildFetchFromPipeline handles 304/205 null-body statuses, malformed JSON (400), and prototype-safe JSON
+  let seenBody: unknown;
+  const client124 = createTestHttpClient({
+    pipeline: {
+      async handle(req) {
+        seenBody = req.body;
+        if (req.path === '/not-modified') {
+          return {
+            response: {
+              status: 304,
+              headers: { etag: '"abc"' },
+              body: { leftover: true },
+            },
+          } as never;
+        }
+        return {
+          response: {
+            status: 200,
+            headers: {
+              'set-cookie': 'sid=1; Path=/',
+            },
+            body: { ok: true },
+          },
+        } as never;
+      },
+    },
+  });
+
+  const res304 = await client124.get('/not-modified');
+  assert.equal(res304.status, 304);
+  assert.equal(await res304.text(), '');
+
+  const badJsonRes = await client124.post('/echo', {
+    headers: { 'content-type': 'application/json' },
+    body: '{broken',
+  });
+  assert.equal(badJsonRes.status, 400);
+
+  await client124.post('/echo', {
+    headers: { 'content-type': 'application/json' },
+    body: '{"safe":1,"__proto__":{"polluted":true}}',
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(seenBody as object, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // 3. testHttp expires cookies on past Expires date and Max-Age with whitespace
+  const cookieClient = createTestHttpClient(async (req) => {
+    const mode = new URL(req.url).searchParams.get('mode');
+    const headers = new Headers();
+    if (mode === 'set') headers.append('set-cookie', 'tok=abc; Path=/');
+    if (mode === 'expire-date') headers.append('set-cookie', 'tok=abc; Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+    if (mode === 'expire-ws') headers.append('set-cookie', 'tok=abc; Max-Age = 0');
+    return new Response('ok', { headers });
+  });
+  await cookieClient.get('/c?mode=set');
+  assert.equal(cookieClient.getCookies().tok, 'abc');
+  await cookieClient.get('/c?mode=expire-date');
+  assert.equal(cookieClient.getCookies().tok, undefined);
+  await cookieClient.get('/c?mode=set');
+  assert.equal(cookieClient.getCookies().tok, 'abc');
+  await cookieClient.get('/c?mode=expire-ws');
+  assert.equal(cookieClient.getCookies().tok, undefined);
+});
+
+test('@valdevra/server ADR-125: analyzeBundle sideEffects transitive imports & codegen bounds/escaping/enum parity', async () => {
+  const { analyzeBundle } = await import('../../../src/valdevra/analyzer.ts');
+  const report = analyzeBundle('src/entry.ts', [
+    { name: 'src/entry.ts', code: 'export const x = 1;', imports: [] },
+    { name: 'src/polyfill.ts', code: 'globalThis.p = 1;', imports: ['src/polyfill-dep.ts'], sideEffects: true },
+    { name: 'src/polyfill-dep.ts', code: 'export const dep = 2;', imports: [] },
+    { name: 'src/dead.ts', code: 'export const dead = 3;', imports: [] },
+  ]);
+  const byName = new Map(report.modules.map((m) => [m.name, m]));
+  assert.equal(byName.get('src/polyfill.ts')?.reachable, true);
+  assert.equal(byName.get('src/polyfill-dep.ts')?.reachable, true);
+  assert.equal(byName.get('src/dead.ts')?.reachable, false);
+  assert.equal(report.reachableModules, 3);
+  assert.equal(report.deadModules, 1);
+
+  const { generateResourceScaffold, generateFormScaffold, generateI18nScaffold } = await import(
+    '../../../src/valdevra/codegen.ts'
+  );
+  const resFiles = generateResourceScaffold({
+    resourceName: 'Widget',
+    coreImportPath: "@valdevra/core'/*bad*/",
+    fields: [
+      { name: 'code', type: 'string', min: 2, max: 4 },
+      { name: 'score', type: 'number', min: 1, max: 5 },
+      { name: 'badBounds', type: 'number', min: Number.NaN, max: Number.POSITIVE_INFINITY },
+    ],
+  });
+  const schemaText = resFiles[0].content;
+  const testText = resFiles[3].content;
+  assert.ok(schemaText.includes("'@valdevra/core\\'/*bad*/'"));
+  assert.ok(!schemaText.includes('NaN'));
+  assert.ok(!schemaText.includes('Infinity'));
+  const codeMatch = /code: '([^']*)'/.exec(testText);
+  assert.ok(codeMatch && codeMatch[1].length >= 2 && codeMatch[1].length <= 4);
+  const scoreMatch = /score: (\d+)/.exec(testText);
+  assert.ok(scoreMatch && Number(scoreMatch[1]) >= 1 && Number(scoreMatch[1]) <= 5);
+
+  const formFiles = generateFormScaffold({
+    formName: 'Filter',
+    fields: [{ name: 'tier', type: 'enum', enumValues: ['free', 'pro'], required: false }],
+  });
+  assert.ok(formFiles[0].content.includes("tier?: 'free' | 'pro';"));
+  assert.ok(formFiles[1].content.includes("firstField.onInput('free');"));
+
+  const i18nFiles = generateI18nScaffold({
+    catalogName: 'Ui',
+    locales: ["en'x", 'fr'],
+  });
+  assert.ok(i18nFiles[1].content.includes("assert.equal(audit.defaultLocale, 'en\\'x');"));
+});
+
+test('ADR-126: benchmark budget own-property lookup & warmup pass execution', async () => {
+  const { evaluateBenchmarkBudgets, runValdevraBenchmarks } = await import(
+    '../../../src/valdevra/benchmarks.ts'
+  );
+
+  // Inherited Object.prototype properties must not be read as numeric ops/s budgets
+  const evalOut = evaluateBenchmarkBudgets(
+    [
+      {
+        id: 'toString',
+        suite: 'Inherited Key Guard',
+        iterations: 10,
+        elapsedMs: 1,
+        opsPerSec: 1000,
+        avgLatencyUs: 100,
+      },
+    ],
+    { minOpsPerSec: {} }
+  );
+  assert.equal(evalOut.passed, true);
+  assert.equal(evalOut.violations.length, 0);
+
+  // Warmup flag executes cleanly across newly aligned suites
+  const warmed = await runValdevraBenchmarks({ filter: 'tag-cache-lru', warmup: true });
+  assert.equal(warmed.length, 1);
+  assert.equal(warmed[0].id, 'tag-cache-lru');
+  assert.ok(warmed[0].opsPerSec > 0);
+});
+
+test('ADR-131: attachGracefulShutdown 32-bit timer clamp & checkDatabaseHealth pre-aborted signal guard', async () => {
+  // 1. attachGracefulShutdown clamps oversized timeoutMs so Node timer does not overflow to 1ms and close connections early
+  let closeAllCalled = false;
+  let finishClose!: () => void;
+  const fakeServer = {
+    close(cb: () => void) {
+      finishClose = cb;
+    },
+    closeIdleConnections() {},
+    closeAllConnections() {
+      closeAllCalled = true;
+    },
+  };
+  const gs = attachGracefulShutdown(fakeServer, { timeoutMs: 1e12, exitProcess: false });
+  const pending = gs.shutdown('SIGTERM');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(closeAllCalled, false);
+  finishClose();
+  await pending;
+
+  // 2. checkDatabaseHealth does not invoke query() when AbortSignal is already aborted
+  let queryCalls = 0;
+  const ac = new AbortController();
+  ac.abort();
+  const health = await checkDatabaseHealth(
+    {
+      dialect: 'postgres',
+      async query() {
+        queryCalls += 1;
+        return { rows: [], rowCount: 0 };
+      },
+      async execute() {
+        return { affectedRows: 0 };
+      },
+      async transaction(fn) {
+        return fn(this);
+      },
+    },
+    { signal: ac.signal }
+  );
+  assert.equal(queryCalls, 0);
+  assert.equal(health.status, 'unhealthy');
+  assert.match(health.error ?? '', /aborted/i);
+});
+

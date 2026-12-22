@@ -84,24 +84,30 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
     createPiiRedactionGuardrail(),
   ]);
 
-  let seeded = false;
-  async function ensureSeeded(): Promise<void> {
-    if (seeded) return;
-    seeded = true;
-    await memory.addEntry({
-      appName: 'valdevra-pro-server',
-      userId: 'studio-developer',
-      namespace: 'runtime',
-      content: 'Valdevra.js Pro exposes MCP JSON-RPC tools at /api/valdevra/ai/mcp and A2A agent discovery at /.well-known/agent.json.',
-      tags: ['mcp', 'a2a', 'architecture'],
-    });
-    await memory.addEntry({
-      appName: 'valdevra-pro-server',
-      userId: 'studio-developer',
-      namespace: 'runtime',
-      content: 'Server AI runs enforce composeGuardrails (prompt-injection + PII redaction), W3C traceparent spans, and HITL approval gates.',
-      tags: ['guardrails', 'hitl', 'observability'],
-    });
+  let seedPromise: Promise<void> | null = null;
+  function ensureSeeded(): Promise<void> {
+    if (!seedPromise) {
+      seedPromise = (async () => {
+        await memory.addEntry({
+          appName: 'valdevra-pro-server',
+          userId: 'studio-developer',
+          namespace: 'runtime',
+          content: 'Valdevra.js Pro exposes MCP JSON-RPC tools at /api/valdevra/ai/mcp and A2A agent discovery at /.well-known/agent.json.',
+          tags: ['mcp', 'a2a', 'architecture'],
+        });
+        await memory.addEntry({
+          appName: 'valdevra-pro-server',
+          userId: 'studio-developer',
+          namespace: 'runtime',
+          content: 'Server AI runs enforce composeGuardrails (prompt-injection + PII redaction), W3C traceparent spans, and HITL approval gates.',
+          tags: ['guardrails', 'hitl', 'observability'],
+        });
+      })().catch((err) => {
+        seedPromise = null;
+        throw err;
+      });
+    }
+    return seedPromise;
   }
 
   const lookupProjectTool = defineTool({

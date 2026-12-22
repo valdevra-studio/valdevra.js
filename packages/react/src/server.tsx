@@ -27,6 +27,9 @@ export function renderReactElementToSsrDocument(options: {
   title: string;
   description?: string;
   state?: unknown;
+  lang?: string;
+  nonce?: string;
+  headTags?: string;
 }): string {
   const bodyHtml = renderToString(options.element);
   return renderSsrDocument({
@@ -34,5 +37,8 @@ export function renderReactElementToSsrDocument(options: {
     description: options.description,
     bodyHtml,
     state: options.state ?? null,
+    lang: options.lang,
+    nonce: options.nonce,
+    headTags: options.headTags,
   });
 }

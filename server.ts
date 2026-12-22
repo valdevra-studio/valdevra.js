@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -169,6 +170,58 @@ function asyncRoute(
   return (req, res, next) => {
     void handler(req, res, next).catch(next);
   };
+}
+
+let entityIdSeq = 0;
+function nextEntityId(prefix: string): string {
+  entityIdSeq = (entityIdSeq + 1) % 1_679_616;
+  return `${prefix}_${Date.now().toString(36)}_${entityIdSeq.toString(36)}`;
+}
+
+function resolveMetricRouteLabel(req: express.Request): string {
+  const matchedRoute = req.route as { path?: unknown } | undefined;
+  if (matchedRoute && typeof matchedRoute.path === 'string') {
+    return `${req.method} ${req.baseUrl}${matchedRoute.path}`;
+  }
+  return `${req.method} :unmatched`;
+}
+
+async function pipeWebStreamToResponse(
+  stream: ReadableStream<Uint8Array>,
+  res: express.Response,
+  options: { signal?: AbortSignal; onFinally?: () => void } = {}
+): Promise<void> {
+  const reader = stream.getReader();
+  let closed = res.destroyed || res.writableEnded || Boolean(options.signal?.aborted);
+  const cancelReader = () => {
+    closed = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  const onClose = () => cancelReader();
+  res.on('close', onClose);
+  options.signal?.addEventListener('abort', cancelReader, { once: true });
+
+  try {
+    while (!closed && !res.writableEnded && !res.destroyed) {
+      const { value, done } = await reader.read();
+      if (done || closed || res.writableEnded || res.destroyed) break;
+      const canContinue = res.write(value);
+      if (!canContinue && !closed && !res.writableEnded && !res.destroyed) {
+        await Promise.race([
+          once(res, 'drain').catch(() => undefined),
+          once(res, 'close').catch(() => undefined),
+        ]);
+      }
+    }
+  } finally {
+    res.off('close', onClose);
+    options.signal?.removeEventListener('abort', cancelReader);
+    options.onFinally?.();
+    await reader.cancel().catch(() => undefined);
+    if (!res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  }
 }
 
 // 1. DI Service Container backed by @valdevra/core
@@ -549,7 +602,7 @@ const endpoints = [
     responseSchema: ProjectResponseSchema,
     handler: ({ body }) => {
       const created: ProvisionedProject = {
-        id: `prj_${Date.now().toString(36)}`,
+        id: nextEntityId('prj'),
         name: body.name,
         target: body.target,
         region: body.region,
@@ -980,7 +1033,7 @@ async function startServer() {
       trace.end(failed ? 'error' : 'ok', failed ? `HTTP ${res.statusCode}` : undefined);
       serverMetrics.increment('http.requests');
       serverMetrics.increment(`http.status.${Math.floor(res.statusCode / 100)}xx`);
-      serverMetrics.observeLatency(`${req.method} ${req.baseUrl}${req.path}`, elapsed);
+      serverMetrics.observeLatency(resolveMetricRouteLabel(req), elapsed);
     });
     next();
   });
@@ -1007,9 +1060,23 @@ async function startServer() {
     res.send(serverMetrics.toPrometheusText());
   });
 
+  const benchmarkInFlight = new Map<
+    boolean,
+    Promise<Awaited<ReturnType<typeof captureBenchmarkSnapshot>>>
+  >();
+
   app.get('/api/valdevra/benchmarks', asyncRoute(async (req, res) => {
     const warmup = req.query.warmup !== '0' && req.query.warmup !== 'false';
-    const snapshot = await captureBenchmarkSnapshot({ warmup });
+    let pending = benchmarkInFlight.get(warmup);
+    if (!pending) {
+      pending = new Promise<void>((resolve) => setImmediate(resolve))
+        .then(() => captureBenchmarkSnapshot({ warmup }))
+        .finally(() => {
+          benchmarkInFlight.delete(warmup);
+        });
+      benchmarkInFlight.set(warmup, pending);
+    }
+    const snapshot = await pending;
     res.setHeader('cache-control', 'no-store');
     res.json({
       ok: true,
@@ -1059,27 +1126,10 @@ async function startServer() {
     }
     res.setHeader('connection', 'close');
     res.flushHeaders?.();
-    const reader = sub.stream.getReader();
-    ac.signal.addEventListener(
-      'abort',
-      () => {
-        void reader.cancel().catch(() => undefined);
-      },
-      { once: true }
-    );
-    try {
-      while (!ac.signal.aborted && !res.writableEnded && !res.destroyed) {
-        const { value, done } = await reader.read();
-        if (done || res.writableEnded || res.destroyed) break;
-        res.write(value);
-      }
-    } finally {
-      sub.close();
-      await reader.cancel().catch(() => undefined);
-      if (!res.writableEnded) {
-        res.end();
-      }
-    }
+    await pipeWebStreamToResponse(sub.stream, res, {
+      signal: ac.signal,
+      onFinally: () => sub.close(),
+    });
   }));
 
   app.get('/api/valdevra/runtime', (_req, res) => {
@@ -1095,7 +1145,6 @@ async function startServer() {
   });
 
   app.get('/api/valdevra/stream-demo', asyncRoute(async (_req, res) => {
-    let closed = false;
     const streamResult = renderStreamingSsr({
       title: 'Valdevra.js Live Streamed SSR',
       preload: [{ href: '/assets/client-island.js', as: 'script' }],
@@ -1117,23 +1166,7 @@ async function startServer() {
     for (const [k, v] of Object.entries(streamResult.headers)) {
       res.setHeader(k, v);
     }
-    const reader = streamResult.stream.getReader();
-    res.on('close', () => {
-      closed = true;
-      void reader.cancel().catch(() => undefined);
-    });
-    try {
-      while (!closed && !res.writableEnded && !res.destroyed) {
-        const { value, done } = await reader.read();
-        if (done || closed || res.writableEnded || res.destroyed) break;
-        res.write(value);
-      }
-    } finally {
-      await reader.cancel().catch(() => undefined);
-      if (!res.writableEnded) {
-        res.end();
-      }
-    }
+    await pipeWebStreamToResponse(streamResult.stream, res);
   }));
 
   // 4b. GraphQL API Engine & DataLoader Endpoint + SDL
@@ -1184,7 +1217,13 @@ async function startServer() {
       projects: graphqlQuery({
         type: '[Project!]!',
         args: { limit: { type: 'Int', defaultValue: 10 } },
-        resolve: (_src, args) => provisionedProjects.slice(0, Number(args.limit ?? 10)),
+        resolve: (_src, args) => {
+          const rawLimit = Number(args.limit ?? 10);
+          const safeLimit = Number.isFinite(rawLimit)
+            ? Math.max(0, Math.min(100, Math.trunc(rawLimit)))
+            : 10;
+          return provisionedProjects.slice(0, safeLimit);
+        },
       }),
       project: graphqlQuery({
         type: 'Project',
@@ -1214,9 +1253,13 @@ async function startServer() {
           region: { type: 'String', defaultValue: 'eu-west' },
         },
         resolve: (_src, args) => {
+          const trimmedName = String(args.name ?? '').trim();
+          if (trimmedName.length < 2 || trimmedName.length > 50) {
+            throw new Error('Project name must be between 2 and 50 characters.');
+          }
           const project: ProvisionedProject = {
-            id: `prj_${Date.now().toString(36)}`,
-            name: String(args.name),
+            id: nextEntityId('prj'),
+            name: trimmedName,
             target:
               args.target === 'node' || args.target === 'static' ? args.target : 'edge',
             region:
@@ -1368,7 +1411,6 @@ async function startServer() {
   ]);
 
   app.get('/api/valdevra/rsc/flight', asyncRoute(async (_req, res) => {
-    let closed = false;
     const telemetry = container.resolve(TelemetryToken);
     const flight = renderRscFlightStream({
       root: () =>
@@ -1406,29 +1448,17 @@ async function startServer() {
     for (const [k, v] of Object.entries(flight.headers)) {
       res.setHeader(k, v);
     }
-    const reader = flight.stream.getReader();
-    res.on('close', () => {
-      closed = true;
-      void reader.cancel().catch(() => undefined);
-    });
-    try {
-      while (!closed && !res.writableEnded && !res.destroyed) {
-        const { value, done } = await reader.read();
-        if (done || closed || res.writableEnded || res.destroyed) break;
-        res.write(value);
-      }
-    } finally {
-      await reader.cancel().catch(() => undefined);
-      if (!res.writableEnded) {
-        res.end();
-      }
-    }
+    await pipeWebStreamToResponse(flight.stream, res);
   }));
 
   app.post('/api/valdevra/rsc/action', asyncRoute(async (req, res) => {
     const headerAction = req.get('x-valdevra-action');
     const body = (isPlainRecord(req.body) ? req.body : {}) as { actionId?: string; args?: unknown };
     const actionId = typeof headerAction === 'string' && headerAction ? headerAction : typeof body.actionId === 'string' ? body.actionId : '';
+    if (!actionId || actionId.length > 128 || /[\u0000-\u001f\u007f]/.test(actionId)) {
+      res.status(400).json({ ok: false, error: 'Invalid RSC action identifier' });
+      return;
+    }
     const action = serverRscActions.get(actionId);
     if (!action) {
       res.status(404).json({ ok: false, error: `Unknown RSC action "${actionId}"` });
@@ -1774,7 +1804,7 @@ async function startServer() {
     const values = serverForm.values.get();
     serverForm.destroy();
 
-    const submissionId = `sub_${Date.now().toString(36)}`;
+    const submissionId = nextEntityId('sub');
     serverAuditLog.record({
       category: 'runtime',
       action: 'form:submit',

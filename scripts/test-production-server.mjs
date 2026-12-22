@@ -482,8 +482,70 @@ try {
   sseAc.abort();
   await sseReader.cancel().catch(() => undefined);
 
+  // ADR-126: concurrent benchmark coalescing, unique project IDs, GraphQL bounds & RSC actionId validation
+  const [benchA, benchB] = await Promise.all([
+    fetch(`http://127.0.0.1:${port}/api/valdevra/benchmarks?warmup=0`, { signal: AbortSignal.timeout(10_000) }),
+    fetch(`http://127.0.0.1:${port}/api/valdevra/benchmarks?warmup=0`, { signal: AbortSignal.timeout(10_000) }),
+  ]);
+  const [benchAJson, benchBJson] = await Promise.all([benchA.json(), benchB.json()]);
+  if (benchA.status !== 200 || benchB.status !== 200 || benchAJson.measuredAt !== benchBJson.measuredAt) {
+    throw new Error(
+      `Concurrent /api/valdevra/benchmarks requests did not coalesce into a single flight (${benchA.status}:${benchAJson.measuredAt} vs ${benchB.status}:${benchBJson.measuredAt}).`
+    );
+  }
+
+  const [projA, projB] = await Promise.all([
+    fetch(`http://127.0.0.1:${port}/api/valdevra/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'uniq-proj-a', target: 'edge', region: 'eu-west' }),
+      signal: AbortSignal.timeout(2_000),
+    }).then((r) => r.json()),
+    fetch(`http://127.0.0.1:${port}/api/valdevra/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'uniq-proj-b', target: 'edge', region: 'eu-west' }),
+      signal: AbortSignal.timeout(2_000),
+    }).then((r) => r.json()),
+  ]);
+  if (!projA?.id || !projB?.id || projA.id === projB.id) {
+    throw new Error(`Concurrent POST /api/valdevra/projects collided IDs: ${projA?.id} vs ${projB?.id}`);
+  }
+
+  const gqlNegRes = await fetch(`http://127.0.0.1:${port}/api/graphql`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'query { projects(limit: -1) { id } }' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const gqlNegJson = await gqlNegRes.json();
+  if (gqlNegRes.status !== 200 || !Array.isArray(gqlNegJson?.data?.projects) || gqlNegJson.data.projects.length !== 0) {
+    throw new Error(`GraphQL projects(limit: -1) did not clamp to empty list: ${JSON.stringify(gqlNegJson)}`);
+  }
+
+  const gqlBadNameRes = await fetch(`http://127.0.0.1:${port}/api/graphql`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'mutation { registerProject(name: "x", target: "edge") { id } }' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const gqlBadNameJson = await gqlBadNameRes.json();
+  if (!Array.isArray(gqlBadNameJson?.errors) || gqlBadNameJson.errors.length === 0) {
+    throw new Error(`GraphQL registerProject accepted invalid 1-char name: ${JSON.stringify(gqlBadNameJson)}`);
+  }
+
+  const rscBadIdRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/rsc/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ actionId: 'bad\r\nid', args: {} }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (rscBadIdRes.status !== 400) {
+    throw new Error(`RSC action with control-char actionId did not reject with 400 (got ${rscBadIdRes.status}).`);
+  }
+
   console.log(
-    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks, SSR escaping, schema validation, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, and live WebSocket <-> SSE pub-sub verified on 127.0.0.1:${port}.`
+    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks (incl. coalescing), SSR escaping, schema validation, GraphQL bounds, RSC actionId guard, unique IDs, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, and live WebSocket <-> SSE pub-sub verified on 127.0.0.1:${port}.`
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {

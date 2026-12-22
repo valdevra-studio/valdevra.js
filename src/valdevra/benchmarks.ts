@@ -90,7 +90,11 @@ export function evaluateBenchmarkBudgets(
         message: `Suite "${item.id}" took ${item.elapsedMs} ms (> ${budgets.maxSuiteElapsedMs} ms)`,
       });
     }
-    const minOps = budgets.minOpsPerSec?.[item.id];
+    const minOps =
+      budgets.minOpsPerSec &&
+      Object.prototype.hasOwnProperty.call(budgets.minOpsPerSec, item.id)
+        ? budgets.minOpsPerSec[item.id]
+        : undefined;
     if (minOps !== undefined && Number.isFinite(minOps) && item.opsPerSec < minOps) {
       violations.push({
         suiteId: item.id,
@@ -158,6 +162,16 @@ export async function runValdevraBenchmarks(
     const b = signal(2);
     const sum = computed(() => a.get() + b.get());
     let sink = 0;
+
+    if (warmup) {
+      for (let i = 0; i < 64; i++) {
+        batch(() => {
+          a.set(i);
+          b.set(i + 1);
+        });
+        sink += sum.get();
+      }
+    }
 
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
@@ -421,6 +435,12 @@ export function MetricCard() {
       cache.set(`item:${i}`, { i }, { tags: [`tag:${i % 16}`] });
     }
 
+    if (warmup) {
+      for (let i = 0; i < 64; i++) {
+        cache.get<{ i: number }>(`item:${i % 256}`);
+      }
+    }
+
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {
       const idx = i % 256;
@@ -451,6 +471,12 @@ export function MetricCard() {
     });
     const ssg = await buildStaticSite({ routes: [route] });
     const isr = createIsrEngine({ routes: [route], initialArtifacts: ssg.artifacts });
+
+    if (warmup) {
+      for (let i = 0; i < 16; i++) {
+        await isr.resolve('/bench');
+      }
+    }
 
     const start = performance.now();
     for (let i = 0; i < iterations; i++) {

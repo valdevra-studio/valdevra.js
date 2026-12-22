@@ -2130,7 +2130,7 @@ export function attachGracefulShutdown(
   options: GracefulShutdownOptions = {}
 ) {
   let shuttingDown = false;
-  const timeoutMs = normalizePositiveEdgeInt(options.timeoutMs, 5000);
+  const timeoutMs = Math.min(2_147_483_647, normalizePositiveEdgeInt(options.timeoutMs, 5000));
 
   const nodeProcess = (globalThis as {
     process?: {

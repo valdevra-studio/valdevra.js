@@ -109,13 +109,17 @@ function sanitizeAgentJson<T>(value: T, depth = 0): T {
 }
 
 function safeStringifyStateValue(val: unknown): string {
-  const seen = new WeakSet<object>();
+  const stack: object[] = [];
   try {
-    return JSON.stringify(val, (_k, v) => {
+    return JSON.stringify(val, function (this: unknown, _k: string, v: unknown) {
       if (typeof v === 'bigint') return v.toString();
+      if (v instanceof Error) return { name: v.name, message: v.message };
       if (v && typeof v === 'object') {
-        if (seen.has(v)) return '[Circular]';
-        seen.add(v);
+        while (stack.length > 0 && stack[stack.length - 1] !== this) {
+          stack.pop();
+        }
+        if (stack.includes(v)) return '[Circular]';
+        stack.push(v);
       }
       return v;
     });

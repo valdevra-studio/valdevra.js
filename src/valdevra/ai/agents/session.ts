@@ -241,7 +241,13 @@ export function createMemorySessionService(
         metadata: input.metadata ? structuredClone(input.metadata) : {},
       };
       sessions.set(k, record);
-      applyStateDelta(input.appName, input.userId, id, input.initialState);
+      try {
+        applyStateDelta(input.appName, input.userId, id, input.initialState);
+      } catch (err) {
+        sessions.delete(k);
+        stateManager.clearScope('session', id);
+        throw err;
+      }
       return materialize(record);
     },
 
@@ -289,9 +295,9 @@ export function createMemorySessionService(
           `Session "${input.sessionId}" not found for app "${input.appName}"`
         );
       }
+      const cloned = structuredClone(input.event);
       sessions.delete(k);
       sessions.set(k, record);
-      const cloned = structuredClone(input.event);
       if (!cloned.partial) {
         record.events.push(cloned);
         if (record.events.length > maxEventsPerSession) {

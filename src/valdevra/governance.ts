@@ -204,30 +204,37 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
     recordOpts: { signingSecret?: string } = {}
   ): Promise<AuditEventRecord> {
     const task = async (): Promise<AuditEventRecord> => {
-      const nextSeq = ++seq;
-      const timestamp = new Date().toISOString();
       const cleanInput = sanitizeEventInput(input);
-      const previousHash = lastHash;
-      const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, previousHash);
-
       const secret = recordOpts.signingSecret ?? signingSecret;
-      let hmac: string | undefined;
-      if (secret) {
-        const sigPayload = `${nextSeq}:${timestamp}:${previousHash}:${hash}`;
-        hmac = await computeHmacSha256Hex(secret, sigPayload);
+      while (true) {
+        const expectedPrev = lastHash;
+        const nextSeq = seq + 1;
+        const timestamp = new Date().toISOString();
+        const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, expectedPrev);
+
+        let hmac: string | undefined;
+        if (secret) {
+          const sigPayload = `${nextSeq}:${timestamp}:${expectedPrev}:${hash}`;
+          hmac = await computeHmacSha256Hex(secret, sigPayload);
+        }
+
+        if (lastHash !== expectedPrev || seq !== nextSeq - 1) {
+          continue;
+        }
+
+        seq = nextSeq;
+        lastHash = hash;
+        const entry: AuditEventRecord = {
+          seq: nextSeq,
+          timestamp,
+          ...cleanInput,
+          previousHash: expectedPrev,
+          hash,
+          ...(hmac ? { hmac } : {}),
+        };
+
+        return appendEntry(entry);
       }
-
-      lastHash = hash;
-      const entry: AuditEventRecord = {
-        seq: nextSeq,
-        timestamp,
-        ...cleanInput,
-        previousHash,
-        hash,
-        ...(hmac ? { hmac } : {}),
-      };
-
-      return appendEntry(entry);
     };
 
     const next = asyncQueue.then(task, task);

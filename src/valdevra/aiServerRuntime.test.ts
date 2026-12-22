@@ -103,3 +103,19 @@ test('createServerAiPlatform runs guarded AI turns, HITL rollout approvals, MCP 
   const capRes = await capabilities.invoke('ai:health-probe', {}, { grantedPermissions: ['runtime:read'] });
   assert.equal((capRes.output as { agent: string }).agent, 'server-coordinator');
 });
+
+test('createServerAiPlatform concurrent cold-start seed() runs once (single-flight)', async () => {
+  const auditLog = createAuditLog({ maxEvents: 20 });
+  const platform = createServerAiPlatform({
+    release: '1.1.1',
+    auditLog,
+    getProjects: () => [],
+    getHealthSummary: () => ({ ok: true, status: 'healthy', uptimeSec: 1, requestsServed: 0, wsClients: 0 }),
+  });
+
+  const [s1, s2, s3] = await Promise.all([platform.getStatus(), platform.getStatus(), platform.getStatus()]);
+  assert.equal(s1.memoryEntries, 2);
+  assert.equal(s2.memoryEntries, 2);
+  assert.equal(s3.memoryEntries, 2);
+});
+

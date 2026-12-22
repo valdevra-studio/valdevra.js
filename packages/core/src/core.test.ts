@@ -13942,18 +13942,202 @@ test('Phase 118 (ADR-121): viewProComponents Avatar backslash guard, CopyButton 
   }
 });
 
+test('Phase 119 (ADR-127): testing.ts cyclic Set/Map deepEqual, DAG toMatchObject, RegExp flags, async toHaveProperty(undefined), minScore, FakeClock, afterAll & TestDom parity', async () => {
+  const {
+    createFakeClock,
+    createSnapshotStore,
+    createTestDom,
+    createTestSuite,
+    deepEqual,
+    expect,
+    renderTestView,
+  } = await import('./testing.ts');
 
+  // 1. Cyclic Set/Map deepEqual does not stack-overflow
+  const s1 = new Set<unknown>();
+  s1.add(s1);
+  const s2 = new Set<unknown>();
+  s2.add(s2);
+  assert.equal(deepEqual(s1, s2), true);
 
+  const m1 = new Map<unknown, unknown>();
+  m1.set('self', m1);
+  const m2 = new Map<unknown, unknown>();
+  m2.set('self', m2);
+  assert.equal(deepEqual(m1, m2), true);
 
+  // 2. Shared non-cyclic reference in toMatchObject validates every branch
+  const shared = { role: 'admin' };
+  assert.throws(() => {
+    expect({ a: { role: 'admin' }, b: { role: 'viewer' } }).toMatchObject({
+      a: shared,
+      b: shared,
+    });
+  });
 
+  // 3. Stateful /g and /y RegExp flags do not flake toThrow() or queryByText()
+  const globalErrRe = /boom/g;
+  expect(() => {
+    throw new Error('boom happened');
+  }).toThrow(globalErrRe);
+  expect(() => {
+    throw new Error('boom happened');
+  }).toThrow(globalErrRe);
 
+  const stickyRe = /Ready/y;
+  const view = renderTestView(() => h('div', null, h('span', null, 'Ready')));
+  assert.ok(view.queryByText(stickyRe));
+  assert.ok(view.queryByText(stickyRe));
+  view.unmount();
 
+  // 4. Snapshot initial seed filters unsafe prototype keys & non-strings
+  const initObj = Object.create(null) as Record<string, string>;
+  initObj['__proto__'] = '"evil"';
+  initObj['constructor'] = '"evil"';
+  initObj['ok'] = '"good"';
+  const snapStore = createSnapshotStore({ initial: initObj });
+  assert.equal(snapStore.has('__proto__'), false);
+  assert.equal(snapStore.has('constructor'), false);
+  assert.equal(snapStore.get('ok'), '"good"');
 
+  // 5. Async .resolves.toHaveProperty preserves explicit undefined expected value
+  await assert.rejects(
+    async () => {
+      await expect(Promise.resolve({ a: 1 })).resolves.toHaveProperty('a', undefined);
+    },
+    /Expected property "a" to equal undefined/
+  );
+  await expect(Promise.resolve({ a: undefined })).resolves.toHaveProperty('a', undefined);
 
+  // 6. toBeAccessible respects explicit minScore even when allowWarnings is true
+  assert.throws(() => {
+    expect('<html lang="en"><body><main><img src="a.png" alt="ok" /><a href="/x">click here</a></main></body></html>').toBeAccessible({
+      allowWarnings: true,
+      minScore: 100,
+    });
+  });
 
+  // 7. FakeClock rejects invalid timestamps and normalizes NaN intervals to 1ms
+  assert.throws(() => createFakeClock(Number.NaN), /valid finite timestamp/);
+  const clock = createFakeClock(0);
+  assert.throws(() => clock.setSystemTime(new Date('invalid')), /valid finite timestamp/);
+  let ticks = 0;
+  const ivId = clock.setInterval(() => {
+    ticks += 1;
+  }, Number.NaN);
+  clock.tick(3);
+  clock.clearInterval(ivId);
+  assert.equal(ticks, 3);
 
+  // 8. TestSuite formatEachTitle handles BigInt/cyclic %j, clamps huge timeoutMs, and runs all afterAll hooks
+  const order: string[] = [];
+  const suite = createTestSuite('ADR-127 Suite');
+  suite.afterAll(() => {
+    order.push('afterAll-1');
+  });
+  suite.afterAll(() => {
+    order.push('afterAll-2');
+    throw new Error('teardown-boom');
+  });
+  const cyclicRow: Record<string, unknown> = { ok: true };
+  cyclicRow.self = cyclicRow;
+  suite.it.each([cyclicRow])('handles cyclic %j', (row) => {
+    expect(row.ok).toBe(true);
+  }, { timeoutMs: 1e12 });
+  await assert.rejects(() => suite.run(), /teardown-boom/);
+  assert.deepEqual(order, ['afterAll-2', 'afterAll-1']);
 
+  // 9. TestDom supports remove(), capture/once options, and duplicate listener deduplication
+  const dom = createTestDom('div');
+  const btn = dom.createElement('button');
+  dom.root.appendChild(btn);
+  let hits = 0;
+  const onClick = () => {
+    hits += 1;
+  };
+  btn.addEventListener('click', onClick, { capture: false });
+  btn.addEventListener('click', onClick, { capture: false });
+  btn.addEventListener('click', onClick, { capture: true, once: true });
+  btn.dispatch('click');
+  assert.equal(hits, 2); // 1 bubble + 1 capture(once)
+  btn.dispatch('click');
+  assert.equal(hits, 3); // capture(once) auto-removed
+  btn.removeEventListener('click', onClick, { capture: false });
+  btn.dispatch('click');
+  assert.equal(hits, 3);
+  btn.remove();
+  assert.equal(dom.root.children.length, 0);
+});
 
+test('Phase 120 (ADR-129): env/config DAG serialization, Error/RegExp diffing, logger & unsafe binding guards', async () => {
+  const { createLogger } = await import('./config.ts');
 
+  // 1. diffConfig treats shared non-cyclic references identically to structurally equal objects
+  const shared = { host: 'db.local', port: 5432 };
+  assert.deepEqual(
+    diffConfig({ a: shared, b: shared }, { a: { host: 'db.local', port: 5432 }, b: { host: 'db.local', port: 5432 } }),
+    []
+  );
 
+  // 2. diffConfig detects RegExp and Error changes instead of collapsing both to "{}"
+  const reDiffs = diffConfig({ pattern: /alpha/i }, { pattern: /beta/g });
+  assert.equal(reDiffs.length, 1);
+  assert.equal(reDiffs[0].kind, 'changed');
+  const errDiffs = diffConfig({ lastErr: new Error('timeout') }, { lastErr: new Error('denied') });
+  assert.equal(errDiffs.length, 1);
+  assert.equal(errDiffs[0].kind, 'changed');
+
+  // 3. createLogger preserves shared non-cyclic refs and emits structured Error/RegExp fields
+  const logs: string[] = [];
+  const logger = createLogger({ format: 'json', sink: (_entry, formatted) => logs.push(formatted) });
+  const leaf = { id: 'svc-1' };
+  const cyclic: Record<string, unknown> = { ok: true };
+  cyclic.self = cyclic;
+  logger.error('dag-check', { first: leaf, second: leaf, err: new TypeError('bad-arg'), re: /ok/, cyclic });
+  const parsed = JSON.parse(logs[0] ?? '{}');
+  assert.deepEqual(parsed.context.first, { id: 'svc-1' });
+  assert.deepEqual(parsed.context.second, { id: 'svc-1' });
+  assert.deepEqual(parsed.context.err, { name: 'TypeError', message: 'bad-arg' });
+  assert.equal(parsed.context.re, '/ok/');
+  assert.equal(parsed.context.cyclic.self, '[Circular]');
+
+  // 4. createConfigStore skips unsafe dot-path envBindings so provenance/diagnostics never report applied: true
+  const store = createConfigStore({
+    schema: v.object({ name: v.string() }),
+    defaults: { name: 'ok' },
+    envSource: { BAD_VAL: '1' },
+    envBindings: {
+      'safe.__proto__.polluted': { env: 'BAD_VAL', secret: true },
+    },
+  });
+  const diag = store.diagnose();
+  assert.equal(diag.envBindingsApplied.length, 0);
+  assert.equal(store.explain('safe.__proto__.polluted'), null);
+
+  // 5. interpolateEnv handles inherited prototype keys on meta safely
+  const expanded = interpolateEnv({ VAL: '${toString}' }, { baseEnv: {}, meta: {} });
+  assert.equal(expanded.VAL, '');
+});
+
+test('Phase 121 (ADR-132): AuditLog recordAsync linearization against concurrent sync writes & non-finite HSTS guard', async () => {
+  // 1. Concurrent sync record() during async HMAC signing must not fork the audit hash chain
+  const audit = createAuditLog({ signingSecret: 'super-secret-signing-key-123456' });
+  const asyncPromises = [
+    audit.recordAsync({ category: 'auth', action: 'login:async-1', outcome: 'allowed' }),
+    audit.recordAsync({ category: 'auth', action: 'login:async-2', outcome: 'allowed' }),
+  ];
+  audit.record({ category: 'runtime', action: 'sync:interleave', outcome: 'allowed' });
+  await Promise.all(asyncPromises);
+  assert.equal(audit.count(), 3);
+  const chainCheck = audit.verifyIntegrity();
+  assert.equal(chainCheck.valid, true);
+  assert.equal(chainCheck.checkedCount, 3);
+  const cryptoCheck = await audit.verifyCryptographicIntegrity({ requireSignatures: false });
+  assert.equal(cryptoCheck.valid, true);
+  assert.equal(cryptoCheck.signedCount, 2);
+
+  // 2. Non-finite hstsMaxAge is flagged instead of silently bypassing SEC_HSTS_SHORT_MAX_AGE
+  const report = auditSecurityConfig({ hstsMaxAge: Number.NaN });
+  assert.ok(report.issues.some((i) => i.code === 'SEC_HSTS_SHORT_MAX_AGE'));
+});
 

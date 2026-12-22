@@ -32,11 +32,10 @@ export interface DecodedRscPayload {
 
 const UNSAFE_FLIGHT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const UNSAFE_INTRINSIC_PROPS = new Set([
-  'dangerouslySetInnerHTML',
+  'dangerouslysetinnerhtml',
   'srcdoc',
-  'srcDoc',
-  'innerHTML',
-  'outerHTML',
+  'innerhtml',
+  'outerhtml',
 ]);
 const URL_BEARING_PROPS = new Set([
   'href',
@@ -50,26 +49,43 @@ const URL_BEARING_PROPS = new Set([
   'data',
 ]);
 const NON_NEGATIVE_INT_RE = /^\d+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAX_FLIGHT_RECONSTRUCT_DEPTH = 64;
 
-function sanitizeFlightJson<T = unknown>(value: T, depth = 0): T {
-  if (depth > MAX_FLIGHT_RECONSTRUCT_DEPTH || value === null || typeof value !== 'object') {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeFlightJson<T = unknown>(
+  value: T,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet()
+): T {
+  if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeFlightJson(item, depth + 1)) as unknown as T;
+  if (depth > MAX_FLIGHT_RECONSTRUCT_DEPTH || ancestors.has(value as object)) {
+    return null as unknown as T;
   }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_FLIGHT_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeFlightJson(v, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+  ancestors.add(value as object);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeFlightJson(item, depth + 1, ancestors)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_FLIGHT_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeFlightJson(v, depth + 1, ancestors),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return clean as T;
+  } finally {
+    ancestors.delete(value as object);
   }
-  return clean as T;
 }
 
 const DISALLOWED_INTRINSIC_TAGS = new Set(['script', 'object', 'embed', 'base', 'link', 'meta']);
@@ -79,6 +95,9 @@ function isSafeFlightUrl(rawUrl: string): boolean {
   // eslint-disable-next-line no-control-regex
   const normalized = rawUrl.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
   if (!normalized) return true;
+  if (normalized.startsWith('/\\') || normalized.startsWith('\\')) {
+    return false;
+  }
   if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
     return false;
   }
@@ -114,12 +133,35 @@ export function parseRscFlightLine(line: string): RscFlightFrame | null {
     if (first === 'M' || first === 'S' || first === 'E') {
       const parsed = sanitizeFlightJson(JSON.parse(body.slice(1)));
       if (first === 'M') {
-        return { chunkId, tag: 'M', payload: parsed as FlightModuleChunkPayload, raw: trimmed };
+        if (!isPlainRecord(parsed) || typeof parsed.id !== 'string' || typeof parsed.name !== 'string') {
+          return null;
+        }
+        const chunks = Array.isArray(parsed.chunks)
+          ? parsed.chunks.filter((c): c is string => typeof c === 'string')
+          : [];
+        return {
+          chunkId,
+          tag: 'M',
+          payload: { id: parsed.id, name: parsed.name, chunks },
+          raw: trimmed,
+        };
       }
       if (first === 'S') {
-        return { chunkId, tag: 'S', payload: String(parsed), raw: trimmed };
+        if (typeof parsed !== 'string') return null;
+        return { chunkId, tag: 'S', payload: parsed, raw: trimmed };
       }
-      return { chunkId, tag: 'E', payload: parsed as FlightErrorChunkPayload, raw: trimmed };
+      if (!isPlainRecord(parsed) || typeof parsed.message !== 'string') {
+        return null;
+      }
+      return {
+        chunkId,
+        tag: 'E',
+        payload: {
+          message: parsed.message,
+          ...(typeof parsed.digest === 'string' ? { digest: parsed.digest } : {}),
+        },
+        raw: trimmed,
+      };
     }
 
     return {
@@ -268,6 +310,13 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; actionId: string; result?: TResult; error?: string }> {
+  if (CONTROL_CHAR_RE.test(options.actionId)) {
+    return {
+      ok: false,
+      actionId: options.actionId,
+      error: 'Invalid RSC actionId containing control characters',
+    };
+  }
   const f = options.fetchImpl ?? globalThis.fetch;
   const res = await f(options.endpoint, {
     method: 'POST',
@@ -283,13 +332,13 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   });
   const rawText = await res.text();
   try {
-    const parsed = JSON.parse(rawText) as {
+    const parsed = sanitizeFlightJson(JSON.parse(rawText)) as {
       ok?: unknown;
       actionId?: unknown;
       result?: TResult;
       error?: unknown;
     };
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    if (isPlainRecord(parsed)) {
       return {
         ok: Boolean(parsed.ok ?? res.ok),
         actionId: typeof parsed.actionId === 'string' ? parsed.actionId : options.actionId,
@@ -378,10 +427,9 @@ function reconstructFlightNode(
   if (Array.isArray(node)) {
     if (node[0] === '$' && typeof node[1] === 'string') {
       const rawType = node[1];
-      const elemKey = (node[2] as string | null | undefined) ?? keySeed;
-      const rawProps = (node[3] && typeof node[3] === 'object' && !Array.isArray(node[3])
-        ? node[3]
-        : {}) as Record<string, unknown>;
+      const elemKey =
+        typeof node[2] === 'string' || typeof node[2] === 'number' ? node[2] : keySeed;
+      const rawProps = (isPlainRecord(node[3]) ? node[3] : {}) as Record<string, unknown>;
 
       // Resolve Suspense symbol ($<chunkId>)
       if (/^\$\d+$/.test(rawType)) {
@@ -452,9 +500,12 @@ function reconstructFlightNode(
       for (const [k, v] of Object.entries(rawProps)) {
         if (k === 'children' || k === 'fallback' || UNSAFE_FLIGHT_KEYS.has(k)) continue;
         if (!isClientRef) {
-          if (UNSAFE_INTRINSIC_PROPS.has(k)) continue;
+          const lowerK = k.toLowerCase();
+          if (UNSAFE_INTRINSIC_PROPS.has(lowerK)) continue;
           if (/^on[A-Za-z]/.test(k) && typeof v !== 'function') continue;
-          if (URL_BEARING_PROPS.has(k.toLowerCase()) && typeof v === 'string' && !isSafeFlightUrl(v)) {
+          if (lowerK === 'ref' && v !== undefined && v !== null && typeof v !== 'function') continue;
+          if (lowerK === 'style' && v !== undefined && v !== null && !isPlainRecord(v)) continue;
+          if (URL_BEARING_PROPS.has(lowerK) && typeof v === 'string' && !isSafeFlightUrl(v)) {
             continue;
           }
         }

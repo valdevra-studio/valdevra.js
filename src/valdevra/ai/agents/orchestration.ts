@@ -46,6 +46,15 @@ function mergeSignal(
   return () => parent.removeEventListener('abort', onAbort);
 }
 
+function sanitizePositiveInt(
+  value: number | undefined,
+  fallback: number,
+  max = Number.MAX_SAFE_INTEGER
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.min(max, Math.floor(value)));
+}
+
 // ============================================================================
 // 1. SequentialAgent
 // ============================================================================
@@ -170,7 +179,11 @@ export class ParallelAgent extends BaseAgent {
     ctx: AiInvocationContext,
     input?: AiMessage
   ): AsyncIterable<AiEvent> {
-    const limit = Math.max(1, Math.min(this.subAgents.length, this.options.concurrency ?? this.subAgents.length));
+    const limit = sanitizePositiveInt(
+      this.options.concurrency,
+      this.subAgents.length,
+      this.subAgents.length
+    );
     const failFast = this.options.failFast ?? true;
     const abortCtrl = new AbortController();
     const detachParent = mergeSignal(ctx.signal, abortCtrl);
@@ -206,7 +219,12 @@ export class ParallelAgent extends BaseAgent {
         }
         const finalMsg = deriveNextInputFromEvents(events);
         const text = finalMsg ? extractTextFromParts(finalMsg.parts) : '';
-        branchTexts[sub.name] = text;
+        Object.defineProperty(branchTexts, sub.name, {
+          value: text,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       } catch (err) {
         if (firstError === null) {
           firstError = err;
@@ -264,6 +282,9 @@ export class ParallelAgent extends BaseAgent {
         });
       }
     } finally {
+      if (doneCount < this.subAgents.length && !abortCtrl.signal.aborted) {
+        abortCtrl.abort(new ValdevraAiError('CANCELLED', `ParallelAgent "${this.name}" cancelled`));
+      }
       detachParent();
     }
   }
@@ -319,7 +340,7 @@ export class LoopAgent extends BaseAgent {
     ctx: AiInvocationContext,
     input?: AiMessage
   ): AsyncIterable<AiEvent> {
-    const maxIterations = Math.max(1, this.options.maxIterations ?? 10);
+    const maxIterations = sanitizePositiveInt(this.options.maxIterations, 10);
     const iterationKey = this.options.iterationStateKey ?? 'temp:loopIteration';
     const passOutput = this.options.passOutputAsInput ?? true;
     let currentInput = input;
@@ -612,9 +633,10 @@ export class GraphAgent extends BaseAgent {
         continue;
       }
 
-      const limit = Math.max(
-        1,
-        Math.min(activeNodes.length, this.options.concurrency ?? activeNodes.length)
+      const limit = sanitizePositiveInt(
+        this.options.concurrency,
+        activeNodes.length,
+        activeNodes.length
       );
       const abortCtrl = new AbortController();
       const detachParent = mergeSignal(ctx.signal, abortCtrl);
@@ -686,6 +708,9 @@ export class GraphAgent extends BaseAgent {
         }
         if (paused) return;
       } finally {
+        if (doneCount < activeNodes.length && !abortCtrl.signal.aborted) {
+          abortCtrl.abort(new ValdevraAiError('CANCELLED', `GraphAgent "${this.name}" cancelled`));
+        }
         detachParent();
       }
     }

@@ -456,21 +456,25 @@ function canonicalSerializePart(part: unknown, seen = new WeakSet<object>(), dep
   if (Array.isArray(part)) {
     if (seen.has(part)) return '[Circular]';
     seen.add(part);
-    const out = `[${part.map((item) => canonicalSerializePart(item, seen, depth + 1)).join(',')}]`;
-    seen.delete(part);
-    return out;
+    try {
+      return `[${part.map((item) => canonicalSerializePart(item, seen, depth + 1)).join(',')}]`;
+    } finally {
+      seen.delete(part);
+    }
   }
   if (typeof part === 'object') {
     if (seen.has(part)) return '[Circular]';
     seen.add(part);
-    const entries = Object.entries(part as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    const out = `{${entries
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerializePart(v, seen, depth + 1)}`)
-      .join(',')}}`;
-    seen.delete(part);
-    return out;
+    try {
+      const entries = Object.entries(part as Record<string, unknown>)
+        .filter(([, v]) => v !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      return `{${entries
+        .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerializePart(v, seen, depth + 1)}`)
+        .join(',')}}`;
+    } finally {
+      seen.delete(part);
+    }
   }
   return String(part);
 }

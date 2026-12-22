@@ -645,7 +645,7 @@ return {
 function stripImportsForSandbox(source: string): string {
   return source
     .replace(
-      /^\s*import\s+[\s\S]*?from\s+['"]@valdevra\/(?:core|server|types|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?\s*$/gm,
+      /^\s*import\s+[\s\S]*?from\s+['"]@valdevra\/(?:core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?\s*$/gm,
       ''
     )
     .trim();
@@ -653,16 +653,21 @@ function stripImportsForSandbox(source: string): string {
 
 function formatSandboxLogArg(arg: unknown, pretty = false): string {
   if (typeof arg === 'string') return arg;
-  if (typeof arg === 'bigint') return arg.toString();
-  const seen = new WeakSet<object>();
+  if (typeof arg === 'bigint' || typeof arg === 'symbol') return arg.toString();
+  if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
+  const stack: object[] = [];
   try {
     const serialized = JSON.stringify(
       arg,
-      (_key, val) => {
-        if (typeof val === 'bigint') return val.toString();
+      function (this: unknown, _key: string, val: unknown) {
+        if (typeof val === 'bigint' || typeof val === 'symbol') return val.toString();
+        if (val instanceof Error) return `${val.name}: ${val.message}`;
         if (typeof val === 'object' && val !== null) {
-          if (seen.has(val)) return '[Circular]';
-          seen.add(val);
+          while (stack.length > 0 && stack[stack.length - 1] !== this) {
+            stack.pop();
+          }
+          if (stack.includes(val)) return '[Circular]';
+          stack.push(val);
         }
         return val;
       },
@@ -695,6 +700,12 @@ export async function executeValdevraSnippet(code: string): Promise<SandboxExecu
   const customConsole = {
     log: (...args: unknown[]) => {
       pushLog(args.map((arg) => formatSandboxLogArg(arg, true)).join(' '));
+    },
+    info: (...args: unknown[]) => {
+      pushLog('[info] ' + args.map((arg) => formatSandboxLogArg(arg, true)).join(' '));
+    },
+    debug: (...args: unknown[]) => {
+      pushLog('[debug] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));
     },
     warn: (...args: unknown[]) => {
       pushLog('[warn] ' + args.map((arg) => formatSandboxLogArg(arg, false)).join(' '));

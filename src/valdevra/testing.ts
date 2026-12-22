@@ -184,6 +184,9 @@ export interface ExpectSeoOptions {
 // ---------------------------------------------------------------------------
 
 const SPY_MARKER = Symbol.for('valdevra.testing.spy');
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const stripGy = (re: RegExp): RegExp => new RegExp(re.source, re.flags.replace(/[gy]/g, ''));
+const isUnsafeKey = (k: string): boolean => UNSAFE_KEYS.has(k);
 
 let activeSnapshotContext: { store: SnapshotStore; testName: string; counter: number } | null = null;
 
@@ -287,7 +290,7 @@ function deepEqualInternal(
   a: unknown,
   b: unknown,
   strict: boolean,
-  seen: WeakMap<object, object>
+  seen: Map<object, object>
 ): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
@@ -343,7 +346,7 @@ function deepEqualInternal(
     for (const aVal of a.values()) {
       let found = false;
       for (let i = 0; i < bValues.length; i++) {
-        if (!used[i] && deepEqualInternal(aVal, bValues[i], strict, new WeakMap())) {
+        if (!used[i] && deepEqualInternal(aVal, bValues[i], strict, new Map(seen))) {
           used[i] = true;
           found = true;
           break;
@@ -364,8 +367,8 @@ function deepEqualInternal(
       for (let i = 0; i < bEntries.length; i++) {
         if (
           !used[i] &&
-          deepEqualInternal(ak, bEntries[i][0], strict, new WeakMap()) &&
-          deepEqualInternal(av, bEntries[i][1], strict, seen)
+          deepEqualInternal(ak, bEntries[i][0], strict, new Map(seen)) &&
+          deepEqualInternal(av, bEntries[i][1], strict, new Map(seen))
         ) {
           used[i] = true;
           found = true;
@@ -396,7 +399,7 @@ function deepEqualInternal(
 }
 
 export function deepEqual(a: unknown, b: unknown, strict = false): boolean {
-  return deepEqualInternal(a, b, strict, new WeakMap());
+  return deepEqualInternal(a, b, strict, new Map());
 }
 
 function matchObjectSubset(actual: unknown, subset: unknown, seen = new WeakSet<object>()): boolean {
@@ -407,22 +410,26 @@ function matchObjectSubset(actual: unknown, subset: unknown, seen = new WeakSet<
   if (seen.has(subset)) return true;
   seen.add(subset);
 
-  if (subset instanceof Date || subset instanceof RegExp) {
-    return deepEqual(actual, subset, false);
-  }
-  if (Array.isArray(subset)) {
-    if (!Array.isArray(actual) || actual.length !== subset.length) return false;
-    return subset.every((item, idx) => matchObjectSubset(actual[idx], item, seen));
-  }
+  try {
+    if (subset instanceof Date || subset instanceof RegExp) {
+      return deepEqual(actual, subset, false);
+    }
+    if (Array.isArray(subset)) {
+      if (!Array.isArray(actual) || actual.length !== subset.length) return false;
+      return subset.every((item, idx) => matchObjectSubset(actual[idx], item, seen));
+    }
 
-  if (Array.isArray(actual)) return false;
-  const recA = actual as Record<string, unknown>;
-  const recS = subset as Record<string, unknown>;
-  for (const key of Object.keys(recS)) {
-    if (!Object.prototype.hasOwnProperty.call(recA, key)) return false;
-    if (!matchObjectSubset(recA[key], recS[key], seen)) return false;
+    if (Array.isArray(actual)) return false;
+    const recA = actual as Record<string, unknown>;
+    const recS = subset as Record<string, unknown>;
+    for (const key of Object.keys(recS)) {
+      if (!Object.prototype.hasOwnProperty.call(recA, key)) return false;
+      if (!matchObjectSubset(recA[key], recS[key], seen)) return false;
+    }
+    return true;
+  } finally {
+    seen.delete(subset);
   }
-  return true;
 }
 
 function getPropertyByPath(root: unknown, path: string | readonly string[]): { found: boolean; value: unknown } {
@@ -435,7 +442,7 @@ function getPropertyByPath(root: unknown, path: string | readonly string[]): { f
 
   let cursor: unknown = root;
   for (const seg of segments) {
-    if (seg === '__proto__' || seg === 'constructor' || seg === 'prototype') {
+    if (isUnsafeKey(seg)) {
       return { found: false, value: undefined };
     }
     if (cursor === null || (typeof cursor !== 'object' && typeof cursor !== 'function')) {
@@ -468,7 +475,7 @@ function matchesThrownError(
   }
   if (expected instanceof RegExp) {
     const msg = err instanceof Error ? err.message : String(err);
-    return expected.test(msg);
+    return stripGy(expected).test(msg);
   }
   if (typeof expected === 'function') {
     return err instanceof expected;
@@ -486,8 +493,15 @@ function assertIsSpy(actual: unknown): asserts actual is SpyFunction<unknown[], 
 // 3. Snapshot Store
 // ---------------------------------------------------------------------------
 
+function loadSafeSnapshots(target: Map<string, string>, source: Record<string, unknown>): void {
+  for (const [k, val] of Object.entries(source)) {
+    if (!isUnsafeKey(k) && typeof val === 'string') target.set(k, val);
+  }
+}
+
 export function createSnapshotStore(options: SnapshotStoreOptions = {}): SnapshotStore {
-  const snapshots = new Map<string, string>(Object.entries(options.initial ?? {}));
+  const snapshots = new Map<string, string>();
+  if (options.initial) loadSafeSnapshots(snapshots, options.initial);
   let matched = 0;
   let created = 0;
   let updated = 0;
@@ -543,10 +557,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
         throw new TypeError('Snapshot JSON must be a plain object mapping snapshot names to strings.');
       }
       snapshots.clear();
-      for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
-        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-        if (typeof val === 'string') snapshots.set(k, val);
-      }
+      loadSafeSnapshots(snapshots, parsed as Record<string, unknown>);
     },
     getStats: () => ({
       total: snapshots.size,
@@ -748,7 +759,7 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
       const str = typeof actual === 'string' ? actual : String(actual);
       const ok =
         typeof actual === 'string' &&
-        (typeof pattern === 'string' ? str.includes(pattern) : new RegExp(pattern.source, pattern.flags.replace('g', '')).test(str));
+        (typeof pattern === 'string' ? str.includes(pattern) : stripGy(pattern).test(str));
       verify(
         ok,
         `Expected ${formatShort(actual)} to match ${String(pattern)}`,
@@ -936,27 +947,19 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
               : null;
       if (htmlInput === null) {
         return fail(
-          `toBeAccessible() requires an HTML string, renderViewToString() result ({ html }), or renderTestView() result ({ ssrHtml }); received ${formatShort(actual)}`
+          `toBeAccessible() requires HTML string, renderViewToString() or renderTestView() result; received ${formatShort(actual)}`
         );
       }
       const report: A11yAuditReport = auditAccessibilityHtml(htmlInput);
-      const ignored = new Set(options.ignoreCodes ?? []);
-      const relevantIssues = report.issues.filter((issue) => {
-        if (ignored.has(issue.code)) return false;
-        if (options.allowWarnings && issue.level === 'warning') return false;
-        return true;
-      });
-      const minScore = options.minScore ?? (options.allowWarnings ? 0 : 100);
-      const passed =
-        relevantIssues.length === 0 && (ignored.size > 0 || options.allowWarnings ? true : report.score >= minScore);
-      const issueSummary = relevantIssues
+      const { passed, relevant } = evaluateAuditOutcome(report, options);
+      const summary = relevant
         .slice(0, 6)
         .map((i) => `  - [${i.code}${i.wcag ? ` / WCAG ${i.wcag}` : ''}] line ${i.line}: ${i.message} (${i.remediation})`)
         .join('\n');
       verify(
         passed,
-        `Expected HTML to pass accessibility audit (score ${report.score}/100, ${relevantIssues.length} issue(s)):\n${issueSummary}`,
-        `Expected HTML not to be accessible, but accessibility audit passed cleanly (score ${report.score}/100)`
+        `Expected HTML to pass accessibility audit (score ${report.score}/100, ${relevant.length} issue(s)):\n${summary}`,
+        `Expected HTML not to be accessible, but audit passed (${report.score}/100)`
       );
     },
     toHaveValidSeo(options: ExpectSeoOptions = {}) {
@@ -965,18 +968,13 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
       if (typeof actual === 'string') {
         htmlInput = actual;
       } else if (isRecord(actual)) {
-        if (typeof actual['html'] === 'string') {
-          htmlInput = actual['html'] as string;
-        } else if (typeof actual['ssrHtml'] === 'string') {
-          htmlInput = actual['ssrHtml'] as string;
-        }
-        if (isRecord(actual['meta'])) {
-          directMeta = actual['meta'] as SeoPageMetadata;
-        }
+        if (typeof actual['html'] === 'string') htmlInput = actual['html'] as string;
+        else if (typeof actual['ssrHtml'] === 'string') htmlInput = actual['ssrHtml'] as string;
+        if (isRecord(actual['meta'])) directMeta = actual['meta'] as SeoPageMetadata;
       }
       if (htmlInput === undefined && directMeta === undefined && options.meta === undefined) {
         return fail(
-          `toHaveValidSeo() requires an HTML string, renderViewToString()/renderTestView() output, or { html?, meta? }; received ${formatShort(actual)}`
+          `toHaveValidSeo() requires HTML string, render output, or { html?, meta? }; received ${formatShort(actual)}`
         );
       }
       const extractedMeta = htmlInput !== undefined ? extractSeoMetadataFromHtml(htmlInput) : {};
@@ -986,46 +984,43 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
         ...(options.meta ?? {}),
         openGraph:
           extractedMeta.openGraph || directMeta?.openGraph || options.meta?.openGraph
-            ? {
-                ...(extractedMeta.openGraph ?? {}),
-                ...(directMeta?.openGraph ?? {}),
-                ...(options.meta?.openGraph ?? {}),
-              }
+            ? { ...(extractedMeta.openGraph ?? {}), ...(directMeta?.openGraph ?? {}), ...(options.meta?.openGraph ?? {}) }
             : undefined,
         twitter:
           extractedMeta.twitter || directMeta?.twitter || options.meta?.twitter
-            ? {
-                ...(extractedMeta.twitter ?? {}),
-                ...(directMeta?.twitter ?? {}),
-                ...(options.meta?.twitter ?? {}),
-              }
+            ? { ...(extractedMeta.twitter ?? {}), ...(directMeta?.twitter ?? {}), ...(options.meta?.twitter ?? {}) }
             : undefined,
       };
       const report: SeoAuditReport = auditSeoMetadata(resolvedMeta, htmlInput);
-      const ignored = new Set(options.ignoreCodes ?? []);
-      const relevantIssues = report.issues.filter((issue) => {
-        if (ignored.has(issue.code)) return false;
-        if (options.allowWarnings && issue.level === 'warning') return false;
-        return true;
-      });
-      const meetsMinScore =
-        options.minScore !== undefined
-          ? report.score >= options.minScore
-          : ignored.size > 0 || options.allowWarnings
-            ? true
-            : report.score >= 100;
-      const passed = relevantIssues.length === 0 && meetsMinScore;
-      const issueSummary = relevantIssues
+      const { passed, relevant } = evaluateAuditOutcome(report, options);
+      const summary = relevant
         .slice(0, 6)
         .map((i) => `  - [${i.code}]${i.line ? ` line ${i.line}:` : ''} ${i.message} (${i.remediation})`)
         .join('\n');
       verify(
         passed,
-        `Expected document to pass SEO audit (score ${report.score}/100, ${relevantIssues.length} issue(s)):\n${issueSummary}`,
-        `Expected document not to have valid SEO, but SEO audit passed cleanly (score ${report.score}/100)`
+        `Expected document to pass SEO audit (score ${report.score}/100, ${relevant.length} issue(s)):\n${summary}`,
+        `Expected document not to have valid SEO, but audit passed (${report.score}/100)`
       );
     },
   };
+}
+
+function evaluateAuditOutcome<TIssue extends { code: string; level: string }>(
+  report: { score: number; issues: TIssue[] },
+  options: { allowWarnings?: boolean; ignoreCodes?: readonly string[]; minScore?: number }
+): { passed: boolean; relevant: TIssue[] } {
+  const ignored = new Set(options.ignoreCodes ?? []);
+  const relevant = report.issues.filter(
+    (issue) => !ignored.has(issue.code) && !(options.allowWarnings && issue.level === 'warning')
+  );
+  const meetsMin =
+    options.minScore !== undefined
+      ? report.score >= options.minScore
+      : ignored.size > 0 || options.allowWarnings
+        ? true
+        : report.score >= 100;
+  return { passed: relevant.length === 0 && meetsMin, relevant };
 }
 
 function buildAsyncMatchers(
@@ -1085,10 +1080,9 @@ function buildAsyncMatchers(
     toContain: (item) => settleAndRun('toContain', [item]),
     toContainEqual: (item) => settleAndRun('toContainEqual', [item]),
     toHaveLength: (length) => settleAndRun('toHaveLength', [length]),
-    toHaveProperty: (path, expectedValue) =>
-      expectedValue !== undefined
-        ? settleAndRun('toHaveProperty', [path, expectedValue])
-        : settleAndRun('toHaveProperty', [path]),
+    toHaveProperty(...propArgs) {
+      return settleAndRun('toHaveProperty', propArgs);
+    },
     toMatchObject: (subset) => settleAndRun('toMatchObject', [subset]),
     toBeInstanceOf: (ctor) => settleAndRun('toBeInstanceOf', [ctor]),
     toThrow: (expected) => settleAndRun('toThrow', [expected]),
@@ -1265,8 +1259,14 @@ interface ScheduledTimer {
   args: unknown[];
 }
 
+function toValidEpochMs(input: number | Date, label: string): number {
+  const ms = input instanceof Date ? input.getTime() : input;
+  if (!Number.isFinite(ms)) throw new Error(`${label} requires a valid finite timestamp or Date`);
+  return ms;
+}
+
 export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0, 1, 0, 0, 0)): FakeClock {
-  let currentMs = initialTimeMs instanceof Date ? initialTimeMs.getTime() : initialTimeMs;
+  let currentMs = toValidEpochMs(initialTimeMs, 'createFakeClock()');
   let nextTimerId = 1;
   const timers = new Map<number, ScheduledTimer>();
   let installed = false;
@@ -1283,10 +1283,9 @@ export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0,
     args: unknown[]
   ): number {
     const id = nextTimerId++;
-    const safeDelay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
     timers.set(id, {
       id,
-      runAt: currentMs + safeDelay,
+      runAt: currentMs + (Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0),
       intervalMs,
       callback,
       args,
@@ -1296,61 +1295,42 @@ export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0,
 
   function nextDueTimer(limitMs: number): ScheduledTimer | null {
     let earliest: ScheduledTimer | null = null;
-    for (const timer of timers.values()) {
-      if (timer.runAt <= limitMs) {
-        if (!earliest || timer.runAt < earliest.runAt || (timer.runAt === earliest.runAt && timer.id < earliest.id)) {
-          earliest = timer;
-        }
+    for (const t of timers.values()) {
+      if (t.runAt <= limitMs && (!earliest || t.runAt < earliest.runAt || (t.runAt === earliest.runAt && t.id < earliest.id))) {
+        earliest = t;
       }
     }
     return earliest;
   }
 
+  function fireTimer(due: ScheduledTimer): void {
+    currentMs = Math.max(currentMs, due.runAt);
+    if (due.intervalMs !== null) due.runAt = currentMs + Math.max(1, due.intervalMs);
+    else timers.delete(due.id);
+    due.callback(...due.args);
+  }
+
   function tick(ms: number): number {
-    if (!Number.isFinite(ms) || ms < 0) {
-      throw new Error('tick(ms) requires a non-negative finite number');
-    }
+    if (!Number.isFinite(ms) || ms < 0) throw new Error('tick(ms) requires a non-negative finite number');
     const targetMs = currentMs + ms;
     let steps = 0;
-    while (true) {
-      const due = nextDueTimer(targetMs);
-      if (!due) break;
-      currentMs = due.runAt;
-      if (due.intervalMs !== null) {
-        due.runAt = currentMs + Math.max(1, due.intervalMs);
-      } else {
-        timers.delete(due.id);
-      }
-      due.callback(...due.args);
-      if (++steps > 10_000) {
-        throw new Error('FakeClock tick exceeded 10,000 timer invocations (possible infinite interval loop)');
-      }
+    for (let due = nextDueTimer(targetMs); due; due = nextDueTimer(targetMs)) {
+      fireTimer(due);
+      if (++steps > 10_000) throw new Error('FakeClock tick exceeded 10,000 timer invocations');
     }
     currentMs = targetMs;
     return currentMs;
   }
 
   async function tickAsync(ms: number): Promise<number> {
-    if (!Number.isFinite(ms) || ms < 0) {
-      throw new Error('tickAsync(ms) requires a non-negative finite number');
-    }
+    if (!Number.isFinite(ms) || ms < 0) throw new Error('tickAsync(ms) requires a non-negative finite number');
     const targetMs = currentMs + ms;
     let steps = 0;
     await Promise.resolve();
-    while (true) {
-      const due = nextDueTimer(targetMs);
-      if (!due) break;
-      currentMs = due.runAt;
-      if (due.intervalMs !== null) {
-        due.runAt = currentMs + Math.max(1, due.intervalMs);
-      } else {
-        timers.delete(due.id);
-      }
-      due.callback(...due.args);
+    for (let due = nextDueTimer(targetMs); due; due = nextDueTimer(targetMs)) {
+      fireTimer(due);
       await Promise.resolve();
-      if (++steps > 10_000) {
-        throw new Error('FakeClock tickAsync exceeded 10,000 timer invocations');
-      }
+      if (++steps > 10_000) throw new Error('FakeClock tickAsync exceeded 10,000 timer invocations');
     }
     currentMs = targetMs;
     return currentMs;
@@ -1359,18 +1339,10 @@ export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0,
   function runAllTimers(maxSteps = 1000): number {
     let executed = 0;
     while (timers.size > 0) {
-      if (executed >= maxSteps) {
-        throw new Error(`FakeClock.runAllTimers exceeded maxSteps=${maxSteps}`);
-      }
+      if (executed >= maxSteps) throw new Error(`FakeClock.runAllTimers exceeded maxSteps=${maxSteps}`);
       const due = nextDueTimer(Number.POSITIVE_INFINITY);
       if (!due) break;
-      currentMs = Math.max(currentMs, due.runAt);
-      if (due.intervalMs !== null) {
-        due.runAt = currentMs + Math.max(1, due.intervalMs);
-      } else {
-        timers.delete(due.id);
-      }
-      due.callback(...due.args);
+      fireTimer(due);
       executed += 1;
     }
     return executed;
@@ -1380,7 +1352,7 @@ export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0,
     now: () => currentMs,
     date: () => new Date(currentMs),
     setSystemTime: (dateOrMs) => {
-      currentMs = dateOrMs instanceof Date ? dateOrMs.getTime() : dateOrMs;
+      currentMs = toValidEpochMs(dateOrMs, 'setSystemTime()');
     },
     tick,
     tickAsync,
@@ -1389,7 +1361,10 @@ export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0,
     clearTimeout: (id) => {
       timers.delete(id);
     },
-    setInterval: (cb, intervalMs, ...args) => schedule(cb, intervalMs, Math.max(1, intervalMs), args),
+    setInterval: (cb, intervalMs, ...args) => {
+      const safeInterval = Number.isFinite(intervalMs) && intervalMs >= 1 ? intervalMs : 1;
+      return schedule(cb, safeInterval, safeInterval, args);
+    },
     clearInterval: (id) => {
       timers.delete(id);
     },
@@ -1480,7 +1455,13 @@ function formatEachTitle(template: string, row: unknown, index: number): string 
     if (spec === '%') return '%';
     const val = args[argIdx++];
     if (spec === 'd') return String(Number(val));
-    if (spec === 'j') return JSON.stringify(val);
+    if (spec === 'j') {
+      try {
+        return JSON.stringify(val);
+      } catch {
+        return serializeSnapshotValue(val, 0);
+      }
+    }
     return String(val);
   });
   if (isPlainOrCustomObject(row)) {
@@ -1520,15 +1501,16 @@ async function runWithTimeout(
     await fn();
     return;
   }
+  const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, timeoutMs));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       Promise.resolve().then(fn),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          controller.abort(new Error(`Test timed out after ${timeoutMs}ms`));
-          reject(new Error(`Test timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
+          controller.abort(new Error(`Test timed out after ${safeTimeoutMs}ms`));
+          reject(new Error(`Test timed out after ${safeTimeoutMs}ms`));
+        }, safeTimeoutMs);
       }),
     ]);
   } finally {
@@ -1612,8 +1594,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
       if (options.tag && !entry.tags.includes(options.tag)) return false;
       if (!options.filter) return true;
       if (typeof options.filter === 'string') return entry.name.includes(options.filter);
-      const safeRe = new RegExp(options.filter.source, options.filter.flags.replace('g', ''));
-      return safeRe.test(entry.name);
+      return stripGy(options.filter).test(entry.name);
     };
 
     try {
@@ -1700,8 +1681,20 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
         }
       }
     } finally {
+      let firstAfterAllError: unknown = null;
+      let hasAfterAllError = false;
       for (let i = afterAllHooks.length - 1; i >= 0; i--) {
-        await afterAllHooks[i]!();
+        try {
+          await afterAllHooks[i]!();
+        } catch (err) {
+          if (!hasAfterAllError) {
+            hasAfterAllError = true;
+            firstAfterAllError = err;
+          }
+        }
+      }
+      if (hasAfterAllError) {
+        throw firstAfterAllError;
       }
     }
 
@@ -1804,6 +1797,7 @@ export interface TestDomElement extends DomElementLike {
   dispatch(type: string, event?: Record<string, unknown>): void;
   querySelector(selector: string): TestDomElement | null;
   querySelectorAll(selector: string): TestDomElement[];
+  remove(): void;
 }
 
 export interface TestDomEnvironment {
@@ -1857,7 +1851,10 @@ class TestDomElementImpl implements TestDomElement {
   readonly tagName: string;
   childNodes: TestDomNode[] = [];
   readonly attributes = new Map<string, string>();
-  private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+  private readonly listeners = new Map<
+    string,
+    Array<{ listener: (ev: unknown) => void; capture: boolean; once: boolean }>
+  >();
   parentNode: TestDomElementImpl | null = null;
   innerHTML = '';
   value = '';
@@ -1897,6 +1894,10 @@ class TestDomElementImpl implements TestDomElement {
     return this.attributes.get(name) ?? null;
   }
 
+  remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
   appendChild<T extends DomElementLike | DomTextLike>(node: T): T {
     const mNode = node as unknown as TestDomNode;
     if (mNode.parentNode) mNode.parentNode.removeChild(mNode);
@@ -1926,17 +1927,31 @@ class TestDomElementImpl implements TestDomElement {
     }
   }
 
-  addEventListener(type: string, listener: (ev: unknown) => void): void {
+  addEventListener(
+    type: string,
+    listener: (ev: unknown) => void,
+    options?: boolean | { capture?: boolean; once?: boolean; passive?: boolean }
+  ): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const once = typeof options === 'object' && options !== null ? Boolean(options.once) : false;
     const list = this.listeners.get(type) ?? [];
-    list.push(listener);
+    if (list.some((entry) => entry.listener === listener && entry.capture === capture)) {
+      return;
+    }
+    list.push({ listener, capture, once });
     this.listeners.set(type, list);
   }
 
-  removeEventListener(type: string, listener: (ev: unknown) => void): void {
+  removeEventListener(
+    type: string,
+    listener: (ev: unknown) => void,
+    options?: boolean | { capture?: boolean }
+  ): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
     const list = this.listeners.get(type) ?? [];
     this.listeners.set(
       type,
-      list.filter((fn) => fn !== listener)
+      list.filter((entry) => !(entry.listener === listener && entry.capture === capture))
     );
   }
 
@@ -1949,8 +1964,11 @@ class TestDomElementImpl implements TestDomElement {
       stopPropagation: () => {},
       ...event,
     };
-    for (const fn of [...(this.listeners.get(type) ?? [])]) {
-      fn(payload);
+    for (const entry of [...(this.listeners.get(type) ?? [])]) {
+      if (entry.once) {
+        this.removeEventListener(type, entry.listener, entry.capture);
+      }
+      entry.listener(payload);
     }
   }
 
@@ -2040,12 +2058,13 @@ export function renderTestView<TProps extends Record<string, any> = Record<strin
       return el;
     },
     queryByText(matcher) {
+      const safeRe = typeof matcher === 'string' ? null : stripGy(matcher);
       const visitAll = (el: TestDomElement): TestDomElement | null => {
         for (const child of el.children) {
           const hit = visitAll(child);
           if (hit) return hit;
           const txt = child.textContent;
-          if (typeof matcher === 'string' ? txt.includes(matcher) : matcher.test(txt)) {
+          if (typeof matcher === 'string' ? txt.includes(matcher) : safeRe!.test(txt)) {
             return child;
           }
         }

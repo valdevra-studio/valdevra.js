@@ -241,7 +241,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
 
       const emitFrame = (chunkId: number, tag: 'M' | 'S' | 'J' | 'E', payload: unknown) => {
         if (cancelled || closed) return;
-        const json = JSON.stringify(payload)
+        const json = (JSON.stringify(payload) ?? 'null')
           .replace(/\u2028/g, '\\u2028')
           .replace(/\u2029/g, '\\u2029');
         const line = `${chunkId}:${tag === 'J' ? '' : tag}${json}\n`;
@@ -510,7 +510,10 @@ export interface CreateRscHandlerOptions<TContext = Record<string, unknown>> {
   exposeErrors?: boolean;
   maxActionBodyBytes?: number;
   allowedOrigins?: string[];
+  timeoutMs?: number;
 }
+
+const RSC_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 async function readActionBody(
   request: Request,
@@ -650,13 +653,20 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             if (!actionId && typeof record.actionId === 'string') {
               actionId = record.actionId;
             }
-            payload = 'args' in record ? record.args : record;
+            payload = Object.prototype.hasOwnProperty.call(record, 'args') ? record.args : record;
           } else {
             payload = parsed;
           }
         }
       } catch {
         return new Response(JSON.stringify({ ok: false, error: 'Invalid RSC action JSON' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+
+      if (RSC_CONTROL_CHAR_RE.test(actionId)) {
+        return new Response(JSON.stringify({ ok: false, error: 'Invalid RSC actionId' }), {
           status: 400,
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
@@ -706,10 +716,23 @@ export function createRscHandler<TContext = Record<string, unknown>>(
       }
     }
 
+    if (request.method.toUpperCase() === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'content-type': 'text/x-component; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-valdevra-protocol': 'flight-v1',
+        },
+      });
+    }
+
     const flight = renderRscFlightStream({
       root: () => options.resolveRoot(request, context),
       context,
       exposeErrors: options.exposeErrors,
+      signal: request.signal,
+      timeoutMs: options.timeoutMs,
     });
 
     return new Response(flight.stream, {

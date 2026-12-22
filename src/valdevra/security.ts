@@ -2135,7 +2135,10 @@ export function auditSecurityConfig(config: SecurityConfigAuditInput): SecurityA
     });
   }
 
-  if (config.hstsMaxAge !== undefined && config.hstsMaxAge < 15_552_000) {
+  if (
+    config.hstsMaxAge !== undefined &&
+    (!Number.isFinite(config.hstsMaxAge) || config.hstsMaxAge < 15_552_000)
+  ) {
     issues.push({
       code: 'SEC_HSTS_SHORT_MAX_AGE',
       level: 'warning',

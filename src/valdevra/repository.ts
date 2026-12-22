@@ -3434,6 +3434,9 @@ export async function checkDatabaseHealth(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let onAbort: (() => void) | null = null;
   const runProbe = async (): Promise<void> => {
+    if (options.signal?.aborted) {
+      throw new ValdevraDatabaseError('HEALTH_CHECK_FAILED', 'Health check aborted');
+    }
     if (typeof replicaHolder.queryPrimary === 'function') {
       await replicaHolder.queryPrimary(probeSql);
       return;

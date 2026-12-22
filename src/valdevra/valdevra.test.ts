@@ -4846,3 +4846,38 @@ test('Phase 63: sandbox console log truncation & preview safety (ADR-088)', asyn
   assert.equal(res.logs.length, 501);
   assert.match(res.logs[500] ?? '', /Log output truncated at 500 entries/);
 });
+
+test('Phase 64: sandbox DAG log serialization, Error/Symbol/console parity & audit cleanup (ADR-128)', async () => {
+  const { executeValdevraSnippet } = await import('./sandbox.ts');
+  const res = await executeValdevraSnippet(`
+    import { createElement } from '@valdevra/react';
+    import { format } from '@valdevra/cli';
+    const shared = { ok: true, id: 42 };
+    const cyclic = { name: 'root' };
+    cyclic.self = cyclic;
+    console.log({ first: shared, second: shared });
+    console.log(cyclic);
+    console.info(new TypeError('top-err'));
+    console.debug({ err: new Error('nested-err'), sym: Symbol('tok') });
+    return typeof createElement === 'function' || typeof format === 'function' || true;
+  `);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.logs.length, 4);
+
+  const sharedParsed = JSON.parse(res.logs[0] ?? '{}');
+  assert.deepEqual(sharedParsed.first, { ok: true, id: 42 });
+  assert.deepEqual(sharedParsed.second, { ok: true, id: 42 });
+
+  const cyclicParsed = JSON.parse(res.logs[1] ?? '{}');
+  assert.equal(cyclicParsed.name, 'root');
+  assert.equal(cyclicParsed.self, '[Circular]');
+
+  assert.equal(res.logs[2], '[info] TypeError: top-err');
+  assert.equal(res.logs[3], '[debug] {"err":"Error: nested-err","sym":"Symbol(tok)"}');
+
+  const audit = await runUniversalCoreAudit('node');
+  assert.equal(audit.failed, 0);
+  assert.equal(audit.passed, audit.checks.length);
+  assert.ok(audit.checks.some((c) => c.id === 'signals-dag' && c.status === 'passed'));
+});
+

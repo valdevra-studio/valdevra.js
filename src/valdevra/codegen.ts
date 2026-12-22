@@ -78,12 +78,12 @@ function fieldToValidatorExpression(field: ScaffoldFieldSpec): string {
   let expr = 'v.string()';
   if (field.type === 'string') {
     expr = 'v.string().trim()';
-    if (field.min !== undefined) expr += `.min(${Math.floor(field.min)})`;
-    if (field.max !== undefined) expr += `.max(${Math.floor(field.max)})`;
+    if (field.min !== undefined && Number.isFinite(field.min)) expr += `.min(${Math.floor(field.min)})`;
+    if (field.max !== undefined && Number.isFinite(field.max)) expr += `.max(${Math.floor(field.max)})`;
   } else if (field.type === 'number') {
     expr = 'v.number()';
-    if (field.min !== undefined) expr += `.min(${field.min})`;
-    if (field.max !== undefined) expr += `.max(${field.max})`;
+    if (field.min !== undefined && Number.isFinite(field.min)) expr += `.min(${field.min})`;
+    if (field.max !== undefined && Number.isFinite(field.max)) expr += `.max(${field.max})`;
   } else if (field.type === 'boolean') {
     expr = 'v.boolean()';
   } else if (field.type === 'enum') {
@@ -103,11 +103,25 @@ function fieldToValidatorExpression(field: ScaffoldFieldSpec): string {
 function sampleValueForField(field: ScaffoldFieldSpec): string {
   if (field.type === 'string') {
     const base = `sample_${sanitizeIdentifier(field.name, 'field')}`;
-    const minLen = field.min !== undefined ? Math.floor(field.min) : 0;
-    const padded = base.length < minLen ? base.padEnd(minLen, 'x') : base;
-    return `'${padded}'`;
+    const minLen =
+      field.min !== undefined && Number.isFinite(field.min) ? Math.max(0, Math.floor(field.min)) : 0;
+    const maxLen =
+      field.max !== undefined && Number.isFinite(field.max) ? Math.max(0, Math.floor(field.max)) : undefined;
+    let out = base.length < minLen ? base.padEnd(minLen, 'x') : base;
+    if (maxLen !== undefined && out.length > maxLen) {
+      out = out.slice(0, maxLen);
+    }
+    return `'${out}'`;
   }
-  if (field.type === 'number') return String(field.min !== undefined ? Math.max(field.min, 10) : 10);
+  if (field.type === 'number') {
+    const min = field.min !== undefined && Number.isFinite(field.min) ? field.min : undefined;
+    const max = field.max !== undefined && Number.isFinite(field.max) ? field.max : undefined;
+    let num = min !== undefined ? Math.max(min, 10) : 10;
+    if (max !== undefined && num > max) {
+      num = min !== undefined ? min : max;
+    }
+    return String(num);
+  }
   if (field.type === 'boolean') return 'true';
   const firstEnum = field.enumValues?.[0] ?? 'active';
   return `'${escapeSingleQuoted(firstEnum)}'`;
@@ -118,7 +132,7 @@ export function generateResourceScaffold(spec: ResourceScaffoldSpec): GeneratedS
   const tableName = sanitizeIdentifier(slug.replace(/-/g, '_'), 'items');
   const pascal = toPascalCase(tableName);
   const camel = toCamelCase(tableName);
-  const coreImport = spec.coreImportPath ?? '../lib/valdevra-core.ts';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '../lib/valdevra-core.ts');
 
   const normalizedFields =
     spec.fields.length > 0
@@ -291,7 +305,7 @@ export function generatePluginScaffold(spec: PluginScaffoldSpec): GeneratedScaff
   const slug = toKebabCase(spec.pluginId);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const sdkVersion = escapeSingleQuoted(spec.sdkVersion ?? '^1.0.0');
   const safeName = escapeSingleQuoted(spec.name);
   const safeAuthor = escapeSingleQuoted(spec.author ?? 'Valdevra SDK Developer');
@@ -393,7 +407,7 @@ export function generateRouteScaffold(spec: RouteScaffoldSpec): GeneratedScaffol
   const slug = toKebabCase(spec.routeName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const serverImport = spec.serverImportPath ?? spec.coreImportPath ?? '@valdevra/server';
+  const serverImport = escapeSingleQuoted(spec.serverImportPath ?? spec.coreImportPath ?? '@valdevra/server');
   const groupSeg = spec.group ? `(${toKebabCase(spec.group)})/` : '';
   const routePath = escapeSingleQuoted(
     spec.routePath?.trim() || (spec.group ? `/(${toKebabCase(spec.group)})/${slug}` : `/${slug}`)
@@ -495,8 +509,8 @@ export interface ComponentScaffoldSpec {
 export function generateComponentScaffold(spec: ComponentScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.componentName);
   const pascal = toPascalIdentifier(spec.componentName);
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
-  const reactImport = spec.reactImportPath ?? '@valdevra/react';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
+  const reactImport = escapeSingleQuoted(spec.reactImportPath ?? '@valdevra/react');
 
   const componentFile = `import React from 'react';
 import { signal } from '${coreImport}';
@@ -558,7 +572,7 @@ export function generateApiScaffold(spec: ApiScaffoldSpec): GeneratedScaffoldFil
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const method = spec.method ?? 'POST';
   const apiPath = escapeSingleQuoted(spec.apiPath?.trim() || `/api/${slug}`);
-  const coreImport = spec.coreImportPath ?? '../../lib/valdevra-core.ts';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '../../lib/valdevra-core.ts');
 
   const apiFile = `import { defineEndpoint, v } from '${coreImport}';
 
@@ -616,7 +630,7 @@ export interface SchemaScaffoldSpec {
 export function generateSchemaScaffold(spec: SchemaScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.schemaName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '../lib/valdevra-core.ts';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '../lib/valdevra-core.ts');
   const normalizedFields =
     spec.fields && spec.fields.length > 0
       ? spec.fields.map((f) => ({ ...f, name: sanitizeIdentifier(f.name, 'field') }))
@@ -685,7 +699,7 @@ export function generateMiddlewareScaffold(spec: MiddlewareScaffoldSpec): Genera
   const slug = toKebabCase(spec.middlewareName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const serverImport = spec.coreImportPath ?? '@valdevra/server';
+  const serverImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/server');
 
   const mwFile = `import type { NamedMiddleware } from '${serverImport}';
 
@@ -749,10 +763,10 @@ export function generateAgentScaffold(spec: AgentScaffoldSpec): GeneratedScaffol
     spec.instruction ?? `You are ${pascal}, a concise and accurate Valdevra AI agent.`
   );
   const includeTool = spec.withTool !== false;
-  const aiAgentsImport = spec.aiAgentsImportPath ?? '@valdevra/ai-agents';
-  const aiCoreImport = spec.aiCoreImportPath ?? '@valdevra/ai-core';
-  const aiModelsImport = spec.aiModelsImportPath ?? '@valdevra/ai-models';
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const aiAgentsImport = escapeSingleQuoted(spec.aiAgentsImportPath ?? '@valdevra/ai-agents');
+  const aiCoreImport = escapeSingleQuoted(spec.aiCoreImportPath ?? '@valdevra/ai-core');
+  const aiModelsImport = escapeSingleQuoted(spec.aiModelsImportPath ?? '@valdevra/ai-models');
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
 
   const agentFile = `import { v } from '${coreImport}';
 import { defineTool } from '${aiCoreImport}';
@@ -845,8 +859,8 @@ export function generateAiToolScaffold(spec: AiToolScaffoldSpec): GeneratedScaff
   const snake = sanitizeIdentifier(slug.replace(/-/g, '_'), 'custom_tool');
   const camel = toCamelCase(snake);
   const pascal = toPascalCase(snake);
-  const aiCoreImport = spec.aiCoreImportPath ?? '@valdevra/ai-core';
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const aiCoreImport = escapeSingleQuoted(spec.aiCoreImportPath ?? '@valdevra/ai-core');
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const description = escapeSingleQuoted(spec.description ?? `Execute ${pascal} tool action`);
 
   const normalizedFields =
@@ -918,8 +932,8 @@ export function generateWorkflowScaffold(spec: WorkflowScaffoldSpec): GeneratedS
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const mode = spec.mode ?? 'sequential';
-  const aiAgentsImport = spec.aiAgentsImportPath ?? '@valdevra/ai-agents';
-  const aiModelsImport = spec.aiModelsImportPath ?? '@valdevra/ai-models';
+  const aiAgentsImport = escapeSingleQuoted(spec.aiAgentsImportPath ?? '@valdevra/ai-agents');
+  const aiModelsImport = escapeSingleQuoted(spec.aiModelsImportPath ?? '@valdevra/ai-models');
 
   const body =
     mode === 'parallel'
@@ -1033,9 +1047,9 @@ export function generateEvalScaffold(spec: EvalScaffoldSpec): GeneratedScaffoldF
   const slug = toKebabCase(spec.evalName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const aiEvalsImport = spec.aiEvalsImportPath ?? '@valdevra/ai-evals';
-  const aiAgentsImport = spec.aiAgentsImportPath ?? '@valdevra/ai-agents';
-  const aiModelsImport = spec.aiModelsImportPath ?? '@valdevra/ai-models';
+  const aiEvalsImport = escapeSingleQuoted(spec.aiEvalsImportPath ?? '@valdevra/ai-evals');
+  const aiAgentsImport = escapeSingleQuoted(spec.aiAgentsImportPath ?? '@valdevra/ai-agents');
+  const aiModelsImport = escapeSingleQuoted(spec.aiModelsImportPath ?? '@valdevra/ai-models');
 
   const evalFile = `import {
   defineEvalDataset,
@@ -1105,9 +1119,9 @@ export function generateMcpServerScaffold(spec: McpServerScaffoldSpec): Generate
   const slug = toKebabCase(spec.serverName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const aiProtocolsImport = spec.aiProtocolsImportPath ?? '@valdevra/ai-protocols/mcp';
-  const aiCoreImport = spec.aiCoreImportPath ?? '@valdevra/ai-core';
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const aiProtocolsImport = escapeSingleQuoted(spec.aiProtocolsImportPath ?? '@valdevra/ai-protocols/mcp');
+  const aiCoreImport = escapeSingleQuoted(spec.aiCoreImportPath ?? '@valdevra/ai-core');
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
 
   const mcpFile = `import { v } from '${coreImport}';
 import { defineTool } from '${aiCoreImport}';
@@ -1167,7 +1181,7 @@ export function generateGraphqlScaffold(spec: GraphqlScaffoldSpec): GeneratedSca
   const slug = toKebabCase(spec.schemaName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const serverImport = spec.serverImportPath ?? '@valdevra/server';
+  const serverImport = escapeSingleQuoted(spec.serverImportPath ?? '@valdevra/server');
 
   const schemaFile = `import {
   createDataLoader,
@@ -1241,7 +1255,7 @@ export interface RscScaffoldSpec {
 export function generateRscScaffold(spec: RscScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.componentName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const serverImport = spec.serverImportPath ?? '@valdevra/server';
+  const serverImport = escapeSingleQuoted(spec.serverImportPath ?? '@valdevra/server');
 
   const rscFile = `import {
   createRscHandler,
@@ -1302,7 +1316,7 @@ export interface ViewScaffoldSpec {
 export function generateViewScaffold(spec: ViewScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.viewName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
 
   const viewFile = `import {
   defineComponent,
@@ -1380,7 +1394,7 @@ export interface FormScaffoldSpec {
 export function generateFormScaffold(spec: FormScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.formName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const fields: ScaffoldFieldSpec[] =
     spec.fields && spec.fields.length > 0
       ? spec.fields
@@ -1415,8 +1429,16 @@ ${fields
   .map((f) => {
     const key = sanitizeIdentifier(f.name, 'field');
     const tsType =
-      f.type === 'number' ? 'number' : f.type === 'boolean' ? 'boolean' : 'string';
-    return `  ${key}: ${tsType};`;
+      f.type === 'number'
+        ? 'number'
+        : f.type === 'boolean'
+        ? 'boolean'
+        : f.type === 'enum'
+        ? (f.enumValues?.length ? f.enumValues : ['active', 'archived'])
+            .map((x) => `'${escapeSingleQuoted(x)}'`)
+            .join(' | ')
+        : 'string';
+    return `  ${key}${f.required === false ? '?' : ''}: ${tsType};`;
   })
   .join('\n')}
   tags: Array<{ label: string }>;
@@ -1457,10 +1479,12 @@ test('${pascal} form validates fields, manages arrays, and submits cleanly', asy
   const firstField = form.register(${JSON.stringify(sanitizeIdentifier(fields[0].name, 'field'))});
   ${
     fields[0].type === 'number'
-      ? 'firstField.onInput(5);'
+      ? `firstField.onInput(${sampleValueForField(fields[0])});`
       : fields[0].type === 'boolean'
         ? 'firstField.onInput(true);'
-        : "firstField.onInput('valdevra-app');"
+        : fields[0].type === 'enum'
+          ? `firstField.onInput(${sampleValueForField(fields[0])});`
+          : "firstField.onInput('valdevra-app');"
   }
 
   const res = await form.handleSubmit();
@@ -1486,7 +1510,7 @@ export function generateI18nScaffold(spec: I18nScaffoldSpec): GeneratedScaffoldF
   const slug = toKebabCase(spec.catalogName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const camel = toCamelCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const locales =
     spec.locales && spec.locales.length > 0
       ? Array.from(new Set(spec.locales.map((l) => l.trim()).filter(Boolean)))
@@ -1548,9 +1572,9 @@ test('${pascal} i18n translates, pluralizes, detects RTL, and validates catalog 
   assert.equal(${camel}.direction.get(), 'ltr');
 
   const audit = ${camel}.validateCatalogCompleteness();
-  assert.equal(audit.defaultLocale, '${defaultLocale}');
+  assert.equal(audit.defaultLocale, '${safeDefaultLocale}');
 
-  const neg = negotiate${pascal}Locale({ headers: { 'accept-language': '${locales[locales.length - 1] ?? defaultLocale};q=0.9,en;q=0.5' } });
+  const neg = negotiate${pascal}Locale({ headers: { 'accept-language': '${escapeSingleQuoted(locales[locales.length - 1] ?? defaultLocale)};q=0.9,en;q=0.5' } });
   assert.ok(neg.locale.length > 0);
 });
 `;
@@ -1572,7 +1596,7 @@ export function generateModuleScaffold(spec: ModuleScaffoldSpec): GeneratedScaff
   const slug = toKebabCase(spec.moduleName);
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
-  const coreImport = spec.coreImportPath ?? '@valdevra/core';
+  const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const version = escapeSingleQuoted(spec.version ?? '1.0.0');
   const dependencies = (spec.dependencies ?? [])
     .map((d) => d.trim())

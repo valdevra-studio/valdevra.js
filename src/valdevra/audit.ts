@@ -122,31 +122,40 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           effectRuns += 1;
           seen = d.get();
         });
-        a.set(5); // b=10, c=15, d=25 — must compute d & effect strictly ONCE without intermediate glitch
-        if (seen !== 25 || diamondRuns !== 2 || effectRuns !== 2) {
-          throw new Error(`Diamond glitch detected: seen=${seen}, diamondRuns=${diamondRuns}, effectRuns=${effectRuns}`);
+        try {
+          a.set(5); // b=10, c=15, d=25 — must compute d & effect strictly ONCE without intermediate glitch
+          if (seen !== 25 || diamondRuns !== 2 || effectRuns !== 2) {
+            throw new Error(`Diamond glitch detected: seen=${seen}, diamondRuns=${diamondRuns}, effectRuns=${effectRuns}`);
+          }
+        } finally {
+          stop();
         }
-        stop();
 
         // Early cutoff + effectScope + reactive Map
         const scope = effectScope();
-        let scopedDisposed = false;
         const mapProxy = reactive(new Map<string, number>([['k', 1]]));
         let mapVal = 0;
-        scope.run(() => {
-          const sel = createSelector(() => mapProxy.get('k') ?? 0);
-          effect(() => {
-            mapVal = sel(2) ? 200 : 100;
+        let activeAfterStop = true;
+        try {
+          scope.run(() => {
+            const sel = createSelector(() => mapProxy.get('k') ?? 0);
+            effect(() => {
+              mapVal = sel(2) ? 200 : 100;
+            });
           });
-        });
-        mapProxy.set('k', 2);
-        scope.stop();
-        mapProxy.set('k', 3);
-        if (mapVal !== 200 || scopedDisposed) {
+          mapProxy.set('k', 2);
+          scope.stop();
+          activeAfterStop = scope.active;
+          mapProxy.set('k', 3);
+        } finally {
+          if (scope.active) scope.stop();
+        }
+        if (mapVal !== 200) {
           throw new Error('effectScope/createSelector/Map reactive check failed');
         }
-        scopedDisposed = !scope.active;
-        if (!scopedDisposed) throw new Error('effectScope failed to deactivate');
+        if (activeAfterStop) {
+          throw new Error('effectScope failed to deactivate');
+        }
         return 'Zero-glitch Diamond DAG, early cutoff, effectScope, createSelector & reactive Map verified';
       }
     )
@@ -728,29 +737,32 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           })
         );
         await sdkApp.start();
-        if (
-          sdkApp.getExtensions(extPoint)[0] !== 'audit-ok' ||
-          !sdkApp.hasCapability('audit:verified') ||
-          pluginBootOrder.join(',') !== 'a,b' ||
-          !sdkApp.resolve(AuditToken).ready
-        ) {
-          throw new Error('Extension point, plugin ordering, provides, or capability registration failed');
-        }
-        const health = await sdkApp.checkHealth();
-        if (!health.healthy || health.status !== 'healthy') {
-          throw new Error('Core SDK health probe check failed');
-        }
-        let scopeCleaned = false;
-        await sdkApp.runInRequestScope({ requestId: 'req_audit' }, (scope) => {
-          scope.registerResource({
-            id: 'tmp-handle',
-            dispose: () => {
-              scopeCleaned = true;
-            },
+        try {
+          if (
+            sdkApp.getExtensions(extPoint)[0] !== 'audit-ok' ||
+            !sdkApp.hasCapability('audit:verified') ||
+            pluginBootOrder.join(',') !== 'a,b' ||
+            !sdkApp.resolve(AuditToken).ready
+          ) {
+            throw new Error('Extension point, plugin ordering, provides, or capability registration failed');
+          }
+          const health = await sdkApp.checkHealth();
+          if (!health.healthy || health.status !== 'healthy') {
+            throw new Error('Core SDK health probe check failed');
+          }
+          let scopeCleaned = false;
+          await sdkApp.runInRequestScope({ requestId: 'req_audit' }, (scope) => {
+            scope.registerResource({
+              id: 'tmp-handle',
+              dispose: () => {
+                scopeCleaned = true;
+              },
+            });
           });
-        });
-        if (!scopeCleaned) throw new Error('Request scope LIFO disposal failed');
-        await sdkApp.stop();
+          if (!scopeCleaned) throw new Error('Request scope LIFO disposal failed');
+        } finally {
+          await sdkApp.stop();
+        }
 
         const lockedFetch = createFetchHandler({
           endpoints: [
@@ -806,10 +818,15 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
         const reader = stream.getReader();
         const decoder = new TextDecoder();
         let streamedHtml = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          streamedHtml += decoder.decode(value, { stream: true });
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            streamedHtml += decoder.decode(value, { stream: true });
+          }
+          streamedHtml += decoder.decode();
+        } finally {
+          await reader.cancel().catch(() => undefined);
         }
         if (!streamedHtml.includes('<em>Ok</em>') || streamedHtml.includes('onerror')) {
           throw new Error('renderViewToStream sanitizedHtml parity check failed');
@@ -820,12 +837,15 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           schema: v.object({ email: v.string().email() }),
           initialValues: { email: 'bad' },
         });
-        const invalidRes = await form.validateAll();
-        if (invalidRes.valid) throw new Error('Form schema validation accepted invalid email');
-        form.setValue('email', 'team@valdevra.dev');
-        const validRes = await form.validateAll();
-        form.destroy();
-        if (!validRes.valid) throw new Error('Form schema validation rejected valid email');
+        try {
+          const invalidRes = await form.validateAll();
+          if (invalidRes.valid) throw new Error('Form schema validation accepted invalid email');
+          form.setValue('email', 'team@valdevra.dev');
+          const validRes = await form.validateAll();
+          if (!validRes.valid) throw new Error('Form schema validation rejected valid email');
+        } finally {
+          form.destroy();
+        }
 
         const compiled = compileValdevraSource({
           file: 'audit-card.vwf.ts',
@@ -972,8 +992,11 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           },
           { immediate: true }
         );
-        state.count = 7;
-        stop();
+        try {
+          state.count = 7;
+        } finally {
+          stop();
+        }
         if (observed !== 7) {
           throw new Error('reactive() + watch() sync tracking failed');
         }

@@ -130,20 +130,30 @@ export function useStore<TState>(store: {
 
 const UNSAFE_SSR_DATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function sanitizeSsrJson(value: unknown, depth = 0): unknown {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => sanitizeSsrJson(item, depth + 1));
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_SSR_DATA_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeSsrJson(v, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+function sanitizeSsrJson(
+  value: unknown,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet()
+): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 32 || ancestors.has(value as object)) return null;
+  ancestors.add(value as object);
+  try {
+    if (Array.isArray(value)) return value.map((item) => sanitizeSsrJson(item, depth + 1, ancestors));
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_SSR_DATA_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeSsrJson(v, depth + 1, ancestors),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return clean;
+  } finally {
+    ancestors.delete(value as object);
   }
-  return clean;
 }
 
 export function readValdevraSsrData<T = unknown>(scriptId = '__VALDEVRA_DATA__'): T | null {
@@ -211,7 +221,14 @@ export function ValdevraIsland<TProps extends Record<string, unknown>>({
   props,
   children,
 }: ValdevraIslandProps<TProps>) {
-  const serializedProps = JSON.stringify(props ?? {});
+  let serializedProps: string;
+  try {
+    serializedProps = JSON.stringify(props ?? {});
+  } catch (err) {
+    throw new TypeError(
+      `ValdevraIsland("${name}") props must be JSON-serializable: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
   return (
     <div data-valdevra-island={name} data-island-props={serializedProps}>
       {children}
@@ -341,7 +358,7 @@ export function useAiAgentRun(
   const [pendingApproval, setPendingApproval] = useState<AiInspectorApproval | null>(null);
   const [error, setError] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string>(options.sessionId ?? 'studio-session');
-  const cancelledRef = useRef(false);
+  const runSeqRef = useRef(0);
 
   const userId = options.userId ?? 'studio-user';
   const sessionId = options.sessionId;
@@ -367,7 +384,7 @@ export function useAiAgentRun(
         setStatus('error');
         return null;
       }
-      cancelledRef.current = false;
+      const seq = ++runSeqRef.current;
       setStatus('running');
       setError(null);
       setPendingApproval(null);
@@ -378,11 +395,11 @@ export function useAiAgentRun(
           sessionId,
           message,
         });
-        if (cancelledRef.current) return null;
+        if (seq !== runSeqRef.current) return null;
         applyRunResult(res);
         return res;
       } catch (err) {
-        if (cancelledRef.current) return null;
+        if (seq !== runSeqRef.current) return null;
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
         setStatus('error');
@@ -397,6 +414,7 @@ export function useAiAgentRun(
       if (!runner?.resume || !pendingApproval?.ticketId) {
         return null;
       }
+      const seq = ++runSeqRef.current;
       setStatus('running');
       setError(null);
       try {
@@ -408,6 +426,7 @@ export function useAiAgentRun(
           approved,
           note: reason,
         });
+        if (seq !== runSeqRef.current) return null;
         if (resumed.sessionId) {
           activeSessionIdRef.current = resumed.sessionId;
         }
@@ -427,6 +446,7 @@ export function useAiAgentRun(
         setStatus(nextPending ? 'approval_required' : 'completed');
         return resumed;
       } catch (err) {
+        if (seq !== runSeqRef.current) return null;
         setError(err instanceof Error ? err.message : String(err));
         setStatus('error');
         return null;
@@ -436,12 +456,12 @@ export function useAiAgentRun(
   );
 
   const cancel = useCallback(() => {
-    cancelledRef.current = true;
+    runSeqRef.current += 1;
     setStatus('idle');
   }, []);
 
   const reset = useCallback(() => {
-    cancelledRef.current = true;
+    runSeqRef.current += 1;
     setStatus('idle');
     setEvents([]);
     setFinalText('');
@@ -478,12 +498,38 @@ export interface AiExecutionInspectorProps {
   title?: string;
 }
 
+function safeInspectorJson(value: unknown, space?: number): string {
+  const stack: object[] = [];
+  try {
+    return (
+      JSON.stringify(
+        value,
+        function (this: unknown, _k: string, v: unknown) {
+          if (typeof v === 'bigint') return `${v.toString()}n`;
+          if (v instanceof Error) return { name: v.name, message: v.message };
+          if (v !== null && typeof v === 'object') {
+            while (stack.length > 0 && stack[stack.length - 1] !== this) {
+              stack.pop();
+            }
+            if (stack.includes(v)) return '[Circular]';
+            stack.push(v);
+          }
+          return v;
+        },
+        space
+      ) ?? 'undefined'
+    );
+  } catch {
+    return '[Unserializable]';
+  }
+}
+
 function summarizeInspectorEvent(ev: AiInspectorEvent): string {
   const parts = ev.content?.parts ?? [];
   const toolCall = parts.find((p) => p.type === 'toolCall');
-  if (toolCall) return `Call ${toolCall.name}(${JSON.stringify(toolCall.args ?? {})})`;
+  if (toolCall) return `Call ${toolCall.name}(${safeInspectorJson(toolCall.args ?? {})})`;
   const toolResult = parts.find((p) => p.type === 'toolResult');
-  if (toolResult) return `Result ${toolResult.name} -> ${JSON.stringify(toolResult.output)}`;
+  if (toolResult) return `Result ${toolResult.name} -> ${safeInspectorJson(toolResult.output)}`;
   const txt = extractTextFromInspectorEvent(ev);
   if (txt) return txt;
   if (ev.actions?.approvalRequest) {
@@ -536,7 +582,7 @@ export function AiExecutionInspector({
               Approval Required: <span className="font-mono">{pendingApproval.toolName}</span>
             </p>
             <p className="mt-0.5 truncate font-mono text-amber-800 dark:text-amber-300">
-              {JSON.stringify(pendingApproval.args)}
+              {safeInspectorJson(pendingApproval.args)}
             </p>
           </div>
           {onApprove && (
@@ -618,7 +664,7 @@ export function AiExecutionInspector({
         <div>
           <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">Session State</h3>
           <pre className="mt-1.5 max-h-36 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
-            {JSON.stringify(state, null, 2)}
+            {safeInspectorJson(state, 2)}
           </pre>
         </div>
       )}
