@@ -26,7 +26,9 @@ function sanitizeAvatarSrc(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return undefined;
-  if (trimmed.startsWith('//')) return undefined;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.startsWith('\\')) {
+    return undefined;
+  }
   if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
     return trimmed;
   }
@@ -908,6 +910,7 @@ export const TagInput = defineComponent<TagInputProps>(
           disabled: () => props.disabled === true || getTags().length >= maxTags,
           className: props.inputClassName,
           onInput: (ev: Event) => {
+            if (props.disabled) return;
             const raw = String((ev.target as HTMLInputElement | null)?.value ?? '');
             if (raw.includes(',')) {
               const parts = raw.split(',');
@@ -1110,6 +1113,7 @@ export const CopyButton = defineComponent<CopyButtonProps>(
         ? Math.min(2_147_483_647, Math.max(0, Math.floor(props.resetMs)))
         : 1800;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
 
     const clearTimer = () => {
       if (timer !== null) {
@@ -1117,7 +1121,10 @@ export const CopyButton = defineComponent<CopyButtonProps>(
         timer = null;
       }
     };
-    onCleanup(clearTimer);
+    onCleanup(() => {
+      disposed = true;
+      clearTimer();
+    });
 
     const resolveText = (): string => {
       if (typeof props.value === 'function') return String(props.value());
@@ -1127,16 +1134,16 @@ export const CopyButton = defineComponent<CopyButtonProps>(
 
     const scheduleReset = () => {
       clearTimer();
-      if (resetMs > 0) {
+      if (!disposed && resetMs > 0) {
         timer = setTimeout(() => {
           timer = null;
-          status.set('idle');
+          if (!disposed) status.set('idle');
         }, resetMs);
       }
     };
 
     const handleCopy = async () => {
-      if (props.disabled) return;
+      if (props.disabled || disposed) return;
       const text = resolveText();
       try {
         const nav = typeof navigator !== 'undefined' ? navigator : undefined;
@@ -1145,10 +1152,12 @@ export const CopyButton = defineComponent<CopyButtonProps>(
         } else {
           throw new Error('Clipboard API unavailable');
         }
+        if (disposed) return;
         status.set('copied');
         props.onCopy?.(text);
         scheduleReset();
       } catch (err) {
+        if (disposed) return;
         status.set('failed');
         props.onCopyError?.(err);
         scheduleReset();
@@ -1833,7 +1842,10 @@ const TREND_WORDS: Record<StatTrend, string> = {
 export const StatCard = defineComponent<StatCardProps>(
   (props) => {
     const tag = props.as ?? 'article';
-    const trend = props.trend ?? 'flat';
+    const trend: StatTrend =
+      props.trend && Object.prototype.hasOwnProperty.call(TREND_WORDS, props.trend)
+        ? props.trend
+        : 'flat';
     const resolveValue = (): string => {
       if (typeof props.value === 'function') return String(props.value());
       if (typeof props.value === 'object' && props.value !== null && typeof props.value.get === 'function') {
@@ -3677,6 +3689,7 @@ export const SearchField = defineComponent<SearchFieldProps>(
           if (props.disabled) return;
           if (ev.key === 'Escape' && getQuery().length > 0) {
             ev.preventDefault?.();
+            ev.stopPropagation?.();
             setQuery('');
           } else if (ev.key === 'Enter') {
             props.onSubmit?.(getQuery());
@@ -4114,10 +4127,14 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
       const onDocClick = (ev: Event) => {
         if (!open.get()) return;
         const target = ev.target as Node | null;
-        if (target && rootRef.current && typeof rootRef.current.contains === 'function') {
-          if (rootRef.current.contains(target)) return;
+        if (
+          target &&
+          rootRef.current &&
+          typeof rootRef.current.contains === 'function' &&
+          !rootRef.current.contains(target)
+        ) {
+          close(false);
         }
-        close(false);
       };
       document.addEventListener('pointerdown', onDocClick);
       onCleanup(() => document.removeEventListener('pointerdown', onDocClick));
@@ -4144,6 +4161,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
         onKeyDown: (ev: KeyboardEvent) => {
           if (ev.key === 'Escape' && open.get()) {
             ev.preventDefault?.();
+            ev.stopPropagation?.();
             close(true);
             return;
           }
@@ -4404,7 +4422,10 @@ export interface StatusDotProps {
  */
 export const StatusDot = defineComponent<StatusDotProps>(
   (props) => {
-    const tone: StatusDotTone = props.tone && props.tone in STATUS_DOT_COLORS ? props.tone : 'neutral';
+    const tone: StatusDotTone =
+      props.tone && Object.prototype.hasOwnProperty.call(STATUS_DOT_COLORS, props.tone)
+        ? props.tone
+        : 'neutral';
     const size =
       typeof props.size === 'number' && Number.isFinite(props.size)
         ? Math.min(24, Math.max(6, Math.round(props.size)))

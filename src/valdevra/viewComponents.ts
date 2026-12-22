@@ -22,6 +22,20 @@ function clampTimerMs(ms: number | undefined, fallback: number): number {
   return Math.min(MAX_TIMER_MS, Math.floor(ms));
 }
 
+function escapeAttrSelector(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/[\0-\x1f\x7f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `);
+}
+
+function containsSafe(container: Node, target: Node | null): boolean {
+  return typeof container.contains !== 'function' || container.contains(target);
+}
+
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
   if (typeof root.querySelectorAll !== 'function') return [];
   const selector = [
@@ -316,7 +330,8 @@ export const Tabs = defineComponent<TabsProps>(
     const autoId = useId(props.idPrefix ?? 'vwf-tabs');
     const orientation = props.orientation ?? 'horizontal';
     const items = Array.isArray(props.items) ? props.items : [];
-    const firstEnabled = items.find((item) => !item.disabled)?.id ?? items[0]?.id ?? '';
+    const firstEnabledId = items.find((item) => !item.disabled)?.id ?? '';
+    const firstEnabled = firstEnabledId || items[0]?.id || '';
     const internalActive = signal(props.defaultActiveId ?? firstEnabled);
     const listRef = createRef<HTMLElement>(null);
 
@@ -326,6 +341,11 @@ export const Tabs = defineComponent<TabsProps>(
       }
       if (typeof props.activeId === 'string') return props.activeId;
       return internalActive.get();
+    };
+
+    const getTabStopId = (): string => {
+      const cur = getActiveId();
+      return items.some((item) => item.id === cur && !item.disabled) ? cur : firstEnabledId;
     };
 
     const selectTab = (id: string, focusButton = false) => {
@@ -339,7 +359,7 @@ export const Tabs = defineComponent<TabsProps>(
       props.onChange?.(id);
       if (focusButton && listRef.current && typeof listRef.current.querySelector === 'function') {
         const btn = listRef.current.querySelector<HTMLElement>(
-          `[data-vwf-tab-id="${id.replace(/"/g, '\\"')}"]`
+          `[data-vwf-tab-id="${escapeAttrSelector(id)}"]`
         );
         btn?.focus?.();
       }
@@ -393,7 +413,7 @@ export const Tabs = defineComponent<TabsProps>(
               disabled: item.disabled === true,
               'aria-selected': () => (getActiveId() === item.id ? 'true' : 'false'),
               'aria-controls': panelDomId,
-              tabindex: () => (getActiveId() === item.id ? 0 : -1),
+              tabindex: () => (getTabStopId() === item.id ? 0 : -1),
               className: () => {
                 const base = props.tabClassName ?? '';
                 const state =
@@ -619,9 +639,9 @@ export const Dialog = defineComponent<DialogProps>(
             if (!panel) return;
             const focusable = getFocusableElements(panel);
             if (focusable.length > 0) {
-              focusable[0].focus();
-            } else if (typeof panel.focus === 'function') {
-              panel.focus();
+              focusable[0].focus?.();
+            } else {
+              panel.focus?.();
             }
           };
           const timer =
@@ -639,20 +659,20 @@ export const Dialog = defineComponent<DialogProps>(
               const focusable = getFocusableElements(panelRef.current);
               if (focusable.length === 0) {
                 ev.preventDefault();
-                panelRef.current.focus();
+                panelRef.current.focus?.();
                 return;
               }
               const first = focusable[0];
               const last = focusable[focusable.length - 1];
               const active = document.activeElement as HTMLElement | null;
               if (ev.shiftKey) {
-                if (active === first || !panelRef.current.contains(active)) {
+                if (active === first || !containsSafe(panelRef.current, active)) {
                   ev.preventDefault();
-                  last.focus();
+                  last.focus?.();
                 }
-              } else if (active === last || !panelRef.current.contains(active)) {
+              } else if (active === last || !containsSafe(panelRef.current, active)) {
                 ev.preventDefault();
-                first.focus();
+                first.focus?.();
               }
             }
           };
@@ -1519,7 +1539,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
       const targetItem = items[idx];
       if (!targetItem || !menuRef.current) return;
       const btn = menuRef.current.querySelector<HTMLElement>(
-        `[data-vwf-menu-item="${targetItem.id.replace(/"/g, '\\"')}"]`
+        `[data-vwf-menu-item="${escapeAttrSelector(targetItem.id)}"]`
       );
       btn?.focus?.();
     };
@@ -1536,12 +1556,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
 
           const onDocMouseDown = (ev: MouseEvent) => {
             const target = ev.target as Node | null;
-            if (
-              wrapperRef.current &&
-              target &&
-              typeof wrapperRef.current.contains === 'function' &&
-              !wrapperRef.current.contains(target)
-            ) {
+            if (wrapperRef.current && target && !containsSafe(wrapperRef.current, target)) {
               closeMenu(false);
             }
           };
@@ -1549,6 +1564,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
           const onKeyDown = (ev: KeyboardEvent) => {
             if (ev.key === 'Escape') {
               ev.preventDefault();
+              ev.stopPropagation?.();
               closeMenu(true);
               return;
             }
@@ -1632,6 +1648,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
               open.set(true);
             } else if (ev.key === 'Escape' && open.get()) {
               ev.preventDefault?.();
+              ev.stopPropagation?.();
               closeMenu(true);
             }
           },
@@ -1950,7 +1967,7 @@ export const Combobox = defineComponent<ComboboxProps>(
       if (typeof document === 'undefined') return;
       const onDocClick = (ev: MouseEvent) => {
         const target = ev.target as Node | null;
-        if (wrapRef.current && target && !wrapRef.current.contains(target)) {
+        if (wrapRef.current && target && !containsSafe(wrapRef.current, target)) {
           open.set(false);
           filtering.set(false);
         }
@@ -1962,6 +1979,10 @@ export const Combobox = defineComponent<ComboboxProps>(
     const onKeyDown = (ev: KeyboardEvent) => {
       const filtered = getFiltered();
       if (ev.key === 'Escape') {
+        if (open.get()) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+        }
         open.set(false);
         filtering.set(false);
         activeIdx.set(-1);

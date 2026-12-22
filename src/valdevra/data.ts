@@ -78,17 +78,20 @@ function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number
     : fallback;
 }
 
+function defineSafeProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function sanitizeObjectKeys(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: v,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (!UNSAFE_OBJECT_KEYS.has(k)) defineSafeProp(out, k, v);
   }
   return out;
 }
@@ -98,13 +101,7 @@ function sanitizeJsonTree<T>(value: T, depth = 0): T {
   if (Array.isArray(value)) return value.map((item) => sanitizeJsonTree(item, depth + 1)) as unknown as T;
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeJsonTree(v, depth + 1),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (!UNSAFE_OBJECT_KEYS.has(k)) defineSafeProp(clean, k, sanitizeJsonTree(v, depth + 1));
   }
   return clean as T;
 }
@@ -113,11 +110,48 @@ function issuesToFieldErrors(issues: readonly ValidationIssue[]): Record<string,
   const fieldErrors: Record<string, string> = {};
   for (const issue of issues) {
     const key = issue.path && issue.path.trim() ? issue.path.trim() : '_form';
-    if (!UNSAFE_OBJECT_KEYS.has(key) && fieldErrors[key] === undefined) {
-      fieldErrors[key] = issue.message;
+    if (!UNSAFE_OBJECT_KEYS.has(key) && !Object.prototype.hasOwnProperty.call(fieldErrors, key)) {
+      defineSafeProp(fieldErrors, key, issue.message);
     }
   }
   return fieldErrors;
+}
+
+function parseNdjsonFrame(line: string): DeferredStreamChunkFrame {
+  try {
+    const parsed = sanitizeJsonTree(JSON.parse(line)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('non-object');
+    }
+    return parsed as DeferredStreamChunkFrame;
+  } catch {
+    throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
+  }
+}
+
+function decodeBodyPayload(rawText: string, contentType: string): unknown {
+  if (contentType.includes('application/vnd.valdevra.wire+json')) {
+    return deserializeWireData(rawText);
+  }
+  const parsed = sanitizeJsonTree(JSON.parse(rawText)) as unknown;
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    (parsed as { $vwf?: unknown }).$vwf === 1 &&
+    Array.isArray((parsed as { pool?: unknown }).pool)
+  ) {
+    return deserializeWireData(parsed as WirePayloadEnvelope);
+  }
+  return parsed;
+}
+
+const JSON_CT = 'application/json; charset=utf-8';
+function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': JSON_CT, ...extraHeaders },
+  });
 }
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
@@ -496,9 +530,12 @@ export function deserializeWireData<T = unknown>(
         const out = new Map<unknown, unknown>();
         hydrated[idx] = 1;
         resolved[idx] = out;
-        const pairs = Array.isArray(raw[1]) ? (raw[1] as Array<[number, number]>) : [];
-        for (const [kIdx, vIdx] of pairs) {
-          out.set(decodeIndex(kIdx, depth + 1), decodeIndex(vIdx, depth + 1));
+        const pairs = Array.isArray(raw[1]) ? (raw[1] as unknown[]) : [];
+        for (const pair of pairs) {
+          if (!Array.isArray(pair) || pair.length !== 2) {
+            throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire map entry', 400);
+          }
+          out.set(decodeIndex(pair[0] as number, depth + 1), decodeIndex(pair[1] as number, depth + 1));
         }
         return out;
       }
@@ -529,12 +566,7 @@ export function deserializeWireData<T = unknown>(
               400
             );
           }
-          Object.defineProperty(out, key, {
-            value: decodeIndex(pair[1], depth + 1),
-            enumerable: true,
-            configurable: true,
-            writable: true,
-          });
+          defineSafeProp(out, key, decodeIndex(pair[1], depth + 1));
         }
         return out;
       }
@@ -647,13 +679,7 @@ export async function loadParallel<
     );
     const out = {} as { [K in keyof TTasks]: Awaited<ReturnType<TTasks[K]>> };
     for (const [k, v] of resolvedEntries) {
-      if (UNSAFE_OBJECT_KEYS.has(String(k))) continue;
-      Object.defineProperty(out, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      if (!UNSAFE_OBJECT_KEYS.has(String(k))) defineSafeProp(out, String(k), v);
     }
     return out;
   } finally {
@@ -678,7 +704,7 @@ export async function loadSequential<TInitial = Record<string, never>>(
     options.signal.addEventListener('abort', onAbort, { once: true });
   }
 
-  const acc: Record<string, unknown> = { ...(options.initial ?? {}) };
+  const acc = sanitizeObjectKeys(options.initial);
   try {
     for (const step of steps) {
       if (controller.signal.aborted) {
@@ -687,9 +713,7 @@ export async function loadSequential<TInitial = Record<string, never>>(
       const patch = await step(acc, { signal: controller.signal });
       if (patch && typeof patch === 'object') {
         for (const [k, v] of Object.entries(patch)) {
-          if (!UNSAFE_OBJECT_KEYS.has(k)) {
-            acc[k] = v;
-          }
+          if (!UNSAFE_OBJECT_KEYS.has(k)) defineSafeProp(acc, k, v);
         }
       }
     }
@@ -754,22 +778,29 @@ export function streamDeferredData<
   const encoder = new TextEncoder();
   const exposeErrors = options.exposeErrors ?? false;
   let aborted = false;
+  let closeController: (() => void) | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const sendFrame = (frame: DeferredStreamChunkFrame) => {
-        if (aborted) return;
-        controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
+      const closeSafe = () => {
+        try { controller.close(); } catch { /* already closed/cancelled */ }
+      };
+      const sendFrame = (frame: DeferredStreamChunkFrame): boolean => {
+        if (aborted) return false;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
+          return true;
+        } catch {
+          aborted = true;
+          return false;
+        }
       };
 
       const onAbort = () => {
         aborted = true;
-        try {
-          controller.close();
-        } catch {
-          // Ignore already closed stream
-        }
+        closeSafe();
       };
+      closeController = onAbort;
 
       if (options.signal) {
         if (options.signal.aborted) {
@@ -780,56 +811,37 @@ export function streamDeferredData<
       }
 
       try {
-        sendFrame({
-          type: 'critical',
-          ok: true,
-          wire: serializeWireData(envelope.critical),
-        });
+        if (!sendFrame({ type: 'critical', ok: true, wire: serializeWireData(envelope.critical) })) {
+          return;
+        }
 
         const completedKeys: string[] = [];
         const failedKeys: string[] = [];
-        const entries = Object.entries(envelope.deferred);
 
         await Promise.all(
-          entries.map(async ([key, promise]) => {
+          Object.entries(envelope.deferred).map(async ([key, promise]) => {
             try {
               const resolved = await promise;
               if (aborted) return;
-              completedKeys.push(key);
-              sendFrame({
-                type: 'chunk',
-                key,
-                ok: true,
-                wire: serializeWireData(resolved),
-              });
+              if (sendFrame({ type: 'chunk', key, ok: true, wire: serializeWireData(resolved) })) {
+                completedKeys.push(key);
+              }
             } catch (err) {
               if (aborted) return;
-              failedKeys.push(key);
-              sendFrame({
-                type: 'chunk',
-                key,
-                ok: false,
-                error:
-                  exposeErrors && err instanceof Error
-                    ? err.message
-                    : 'Deferred data chunk failed',
-              });
+              const msg = exposeErrors && err instanceof Error ? err.message : 'Deferred data chunk failed';
+              if (sendFrame({ type: 'chunk', key, ok: false, error: msg })) {
+                failedKeys.push(key);
+              }
             }
           })
         );
 
         if (!aborted) {
-          sendFrame({
-            type: 'done',
-            completedKeys,
-            failedKeys,
-          });
-          controller.close();
+          sendFrame({ type: 'done', completedKeys, failedKeys });
+          closeSafe();
         }
       } finally {
-        if (options.signal) {
-          options.signal.removeEventListener('abort', onAbort);
-        }
+        if (options.signal) options.signal.removeEventListener('abort', onAbort);
       }
     },
     cancel() {
@@ -843,48 +855,27 @@ export function streamDeferredData<
     const decoder = new TextDecoder();
     let buf = '';
     const frames: DeferredStreamChunkFrame[] = [];
-    const parseFrameLine = (line: string): DeferredStreamChunkFrame => {
-      try {
-        const parsed = sanitizeJsonTree(JSON.parse(line)) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('non-object');
-        }
-        return parsed as DeferredStreamChunkFrame;
-      } catch {
-        throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
-      }
-    };
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       if (buf.length > maxBufferBytes) {
         await reader.cancel().catch(() => {});
-        throw new ValdevraDataError(
-          'STREAM_PROTOCOL_ERROR',
-          `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
-          413
-        );
+        throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`, 413);
       }
       let nl = buf.indexOf('\n');
       while (nl !== -1) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (line) frames.push(parseFrameLine(line));
+        if (line) frames.push(parseNdjsonFrame(line));
         nl = buf.indexOf('\n');
       }
     }
     buf += decoder.decode();
     if (buf.length > maxBufferBytes) {
-      throw new ValdevraDataError(
-        'STREAM_PROTOCOL_ERROR',
-        `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
-        413
-      );
+      throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`, 413);
     }
-    if (buf.trim()) {
-      frames.push(parseFrameLine(buf.trim()));
-    }
+    if (buf.trim()) frames.push(parseNdjsonFrame(buf.trim()));
     return frames;
   }
 
@@ -897,7 +888,8 @@ export function streamDeferredData<
     },
     collectChunks,
     abort() {
-      aborted = true;
+      if (closeController) closeController();
+      else aborted = true;
     },
   };
 }
@@ -984,20 +976,13 @@ export async function consumeDeferredStream<
     try {
       const handleLine = (line: string) => {
         if (!line) return;
-        let frame: DeferredStreamChunkFrame;
-        try {
-          const parsed = sanitizeJsonTree(JSON.parse(line)) as unknown;
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new Error('non-object');
-          }
-          frame = parsed as DeferredStreamChunkFrame;
-        } catch {
-          throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
-        }
+        const frame = parseNdjsonFrame(line);
         if (frame.type === 'critical') {
-          criticalValue = frame.wire ? deserializeWireData<TCritical>(frame.wire) : (undefined as TCritical);
-          criticalResolved = true;
-          resolveCritical(criticalValue);
+          if (!criticalResolved) {
+            criticalValue = frame.wire ? deserializeWireData<TCritical>(frame.wire) : (undefined as TCritical);
+            criticalResolved = true;
+            resolveCritical(criticalValue);
+          }
           return;
         }
         if (frame.type === 'chunk' && frame.key && !UNSAFE_OBJECT_KEYS.has(frame.key)) {
@@ -1298,14 +1283,22 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
   const cache = new Map<string, DataCacheRecord>();
   const tagIndex = new Map<string, Set<string>>();
   const inflight = new Map<string, Promise<unknown>>();
+  const keyEpochs = new Map<string, number>();
+  let clearEpoch = 0;
   const bgRevalidations = new Set<Promise<void>>();
   const activeHandles = new Map<string, Set<{
     loader: DataLoaderDefinition<any, any>;
     input: unknown;
     opts: DataQueryOptions<any>;
-    setFromCache: (value: unknown, stale: boolean, ts: number) => void;
+    setFromCache: (value: unknown, stale: boolean, ts: number | null, status?: DataQueryStatus) => void;
     triggerRefetch: () => Promise<unknown>;
   }>>();
+  const fenceKey = (key: string) => {
+    keyEpochs.set(key, (keyEpochs.get(key) ?? 0) + 1);
+    inflight.delete(key);
+  };
+  const isFreshEpoch = (key: string, ce: number, ke: number) =>
+    ce === clearEpoch && (keyEpochs.get(key) ?? 0) === ke;
 
   let hits = 0;
   let staleHits = 0;
@@ -1357,12 +1350,18 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
     return rec;
   }
 
-  function notifyHandles(key: string, value: unknown, stale: boolean, ts: number): void {
+  function notifyHandles(
+    key: string,
+    value: unknown,
+    stale: boolean,
+    ts: number | null,
+    status: DataQueryStatus = 'success'
+  ): void {
     const set = activeHandles.get(key);
     if (!set) return;
     batch(() => {
       for (const h of set) {
-        h.setFromCache(value, stale, ts);
+        h.setFromCache(value, stale, ts, status);
       }
     });
   }
@@ -1399,6 +1398,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       opts.signal.addEventListener('abort', onOuterAbort, { once: true });
     }
 
+    const startClearEpoch = clearEpoch;
+    const startKeyEpoch = keyEpochs.get(cacheKey) ?? 0;
+
     try {
       const retryPolicy = opts.retry ?? loader.retry;
       const result = await runWithRetry(
@@ -1415,31 +1417,33 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         controller.signal
       );
 
-      const ttlMs = sanitizeFiniteNumber(opts.ttlMs ?? loader.cache?.ttlMs, defaultTtlMs, 0);
-      const swrMs = sanitizeFiniteNumber(
-        opts.swrMs ?? opts.staleWhileRevalidateMs ?? loader.cache?.staleWhileRevalidateMs,
-        defaultSwrMs,
-        0
-      );
-      const dynamicTags =
-        typeof loader.tags === 'function' ? loader.tags(validatedInput, result) : loader.tags ?? [];
-      const mergedTags = Array.from(
-        new Set([...(opts.tags ?? []), ...dynamicTags].map((t) => String(t).trim()).filter(Boolean))
-      );
+      if (isFreshEpoch(cacheKey, startClearEpoch, startKeyEpoch)) {
+        const ttlMs = sanitizeFiniteNumber(opts.ttlMs ?? loader.cache?.ttlMs, defaultTtlMs, 0);
+        const swrMs = sanitizeFiniteNumber(
+          opts.swrMs ?? opts.staleWhileRevalidateMs ?? loader.cache?.staleWhileRevalidateMs,
+          defaultSwrMs,
+          0
+        );
+        const dynamicTags =
+          typeof loader.tags === 'function' ? loader.tags(validatedInput, result) : loader.tags ?? [];
+        const mergedTags = Array.from(
+          new Set([...(opts.tags ?? []), ...dynamicTags].map((t) => String(t).trim()).filter(Boolean))
+        );
 
-      const ts = now();
-      if (ttlMs > 0 || swrMs > 0) {
-        writeRecord({
-          key: cacheKey,
-          loaderId: loader.id,
-          value: result,
-          updatedAt: ts,
-          ttlMs,
-          swrMs,
-          tags: mergedTags,
-        });
+        const ts = now();
+        if (ttlMs > 0 || swrMs > 0) {
+          writeRecord({
+            key: cacheKey,
+            loaderId: loader.id,
+            value: result,
+            updatedAt: ts,
+            ttlMs,
+            swrMs,
+            tags: mergedTags,
+          });
+        }
+        notifyHandles(cacheKey, result, false, ts);
       }
-      notifyHandles(cacheKey, result, false, ts);
       return result;
     } finally {
       if (opts.signal) {
@@ -1471,7 +1475,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
           const p = executeLoaderNetwork(loader, effectiveInput, cacheKey, opts)
             .catch(() => {})
             .finally(() => {
-              inflight.delete(cacheKey);
+              if (inflight.get(cacheKey) === p) inflight.delete(cacheKey);
               bgRevalidations.delete(bgTask);
             });
           const bgTask = p as Promise<void>;
@@ -1482,16 +1486,18 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       }
     }
 
-    const pending = inflight.get(cacheKey);
-    if (pending) {
-      deduped += 1;
-      const data = (await pending) as TOutput;
-      return { data, source: 'deduped', key: cacheKey };
+    if (!opts.force) {
+      const pending = inflight.get(cacheKey);
+      if (pending) {
+        deduped += 1;
+        const data = (await pending) as TOutput;
+        return { data, source: 'deduped', key: cacheKey };
+      }
     }
 
     misses += 1;
     const promise = executeLoaderNetwork(loader, effectiveInput, cacheKey, opts).finally(() => {
-      inflight.delete(cacheKey);
+      if (inflight.get(cacheKey) === promise) inflight.delete(cacheKey);
     });
     inflight.set(cacheKey, promise);
     const data = await promise;
@@ -1550,14 +1556,16 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       loader,
       input: effectiveInput,
       opts,
-      setFromCache: (value: unknown, stale: boolean, ts: number) => {
+      setFromCache: (value: unknown, stale: boolean, ts: number | null, status: DataQueryStatus = 'success') => {
         if (disposed) return;
-        dataSig.set(value as TOutput);
-        errorSig.set(null);
-        statusSig.set('success');
-        staleSig.set(stale);
-        updatedAtSig.set(ts);
-        fetchingSig.set(false);
+        batch(() => {
+          dataSig.set(value as TOutput);
+          errorSig.set(null);
+          statusSig.set(status);
+          staleSig.set(stale);
+          updatedAtSig.set(ts);
+          fetchingSig.set(false);
+        });
         emitSnap();
       },
       triggerRefetch: () => refetch({ force: true }),
@@ -1624,6 +1632,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
 
     function mutate(updater: TOutput | ((prev: TOutput | undefined) => TOutput)): void {
       if (disposed) return;
+      if (activeAbort && !activeAbort.signal.aborted) activeAbort.abort();
       const next =
         typeof updater === 'function'
           ? (updater as (prev: TOutput | undefined) => TOutput)(dataSig.peek())
@@ -1719,6 +1728,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         ...(setOpts.tags ?? []),
       ].filter(Boolean))
     );
+    fenceKey(key);
     writeRecord({
       key,
       loaderId: typeof keyOrLoader === 'string' ? prev?.loaderId ?? 'manual' : keyOrLoader.id,
@@ -1759,17 +1769,13 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       rollback() {
         if (settled) return;
         settled = true;
+        fenceKey(key);
         if (hadRecord && prevRecord) {
           writeRecord(prevRecord);
           notifyHandles(key, prevRecord.value, false, prevRecord.updatedAt);
         } else {
           removeRecord(key);
-          const handles = activeHandles.get(key);
-          if (handles) {
-            for (const h of handles) {
-              h.setFromCache(undefined, false, now());
-            }
-          }
+          notifyHandles(key, undefined, false, null, 'idle');
         }
       },
       commit(nextValue?: TOutput) {
@@ -1786,6 +1792,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
   }
 
   async function invalidateKey(key: string): Promise<boolean> {
+    fenceKey(key);
     const removed = removeRecord(key);
     const handles = activeHandles.get(key);
     if (handles && handles.size > 0) {
@@ -1804,6 +1811,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
     const affectedKeys = Array.from(bucket);
     let removed = 0;
     for (const k of affectedKeys) {
+      fenceKey(k);
       if (removeRecord(k)) removed += 1;
     }
     tagInvalidations += removed;
@@ -1900,6 +1908,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
     dehydrate,
     hydrate,
     clear() {
+      clearEpoch += 1;
+      keyEpochs.clear();
+      inflight.clear();
       cache.clear();
       tagIndex.clear();
     },
@@ -2272,27 +2283,13 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
       if (execOpts.request) {
         execOpts.request.headers.forEach((v, k) => {
           const lower = k.toLowerCase();
-          if (!UNSAFE_OBJECT_KEYS.has(lower)) {
-            Object.defineProperty(headers, lower, {
-              value: v,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
-          }
+          if (!UNSAFE_OBJECT_KEYS.has(lower)) defineSafeProp(headers, lower, v);
         });
       }
       if (execOpts.headers) {
         for (const [k, v] of Object.entries(execOpts.headers)) {
           const lower = k.toLowerCase();
-          if (!UNSAFE_OBJECT_KEYS.has(lower)) {
-            Object.defineProperty(headers, lower, {
-              value: v,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
-          }
+          if (!UNSAFE_OBJECT_KEYS.has(lower)) defineSafeProp(headers, lower, v);
         }
       }
 
@@ -2543,12 +2540,7 @@ function appendFormValue(target: Record<string, unknown>, rawKey: string, val: u
   if (!key || UNSAFE_OBJECT_KEYS.has(key)) return;
   const existing = Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined;
   if (existing === undefined) {
-    Object.defineProperty(target, key, {
-      value: val,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    defineSafeProp(target, key, val);
   } else if (Array.isArray(existing)) {
     existing.push(val);
   } else {
@@ -2634,10 +2626,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     try {
       url = new URL(request.url, 'http://valdevra.local');
     } catch {
-      return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
-        status: 400,
-        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-      });
+      return jsonResponse({ ok: false, error: 'Invalid request URL' }, 400, { 'cache-control': 'no-store' });
     }
     const method = request.method.toUpperCase();
     const accept = (request.headers.get('accept') ?? '').toLowerCase();
@@ -2650,53 +2639,30 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     const respondJson = (res: ActionExecutionResult<unknown>): Response => {
       const headers: Record<string, string> = {
         'cache-control': 'no-store',
-        'content-type': isWireAccept
-          ? 'application/vnd.valdevra.wire+json; charset=utf-8'
-          : 'application/json; charset=utf-8',
+        'content-type': isWireAccept ? 'application/vnd.valdevra.wire+json; charset=utf-8' : JSON_CT,
       };
-      if (res.redirectTo) {
-        headers['x-valdevra-action-redirect'] = res.redirectTo;
-      }
-      if (isWireAccept) {
-        return new Response(serializeWireData(res), {
-          status: res.redirectTo ? 200 : res.status,
-          headers,
-        });
-      }
-      return new Response(JSON.stringify(res), {
+      if (res.redirectTo) headers['x-valdevra-action-redirect'] = res.redirectTo;
+      return new Response(isWireAccept ? serializeWireData(res) : JSON.stringify(res), {
         status: res.redirectTo ? 200 : res.status,
         headers,
       });
     };
 
     if (method === 'GET' && url.pathname === basePath) {
-      return new Response(JSON.stringify({ actions: registry.listManifest() }), {
-        status: 200,
-        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-      });
+      return jsonResponse({ actions: registry.listManifest() }, 200, { 'cache-control': 'no-store' });
     }
 
     if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
-      return new Response(
-        JSON.stringify({ ok: false, error: `Method ${method} not allowed` }),
-        {
-          status: 405,
-          headers: {
-            allow: 'GET, POST, PUT, PATCH, DELETE',
-            'content-type': 'application/json; charset=utf-8',
-          },
-        }
-      );
+      return jsonResponse({ ok: false, error: `Method ${method} not allowed` }, 405, {
+        allow: 'GET, POST, PUT, PATCH, DELETE',
+      });
     }
 
     let actionId = request.headers.get('x-valdevra-action') ?? url.searchParams.get('action') ?? '';
     if (!actionId && url.pathname.startsWith(`${basePath}/`)) {
       const decodedId = safeDecodeUriSegment(url.pathname.slice(basePath.length + 1));
       if (decodedId === null) {
-        return new Response(JSON.stringify({ ok: false, error: 'Malformed action ID' }), {
-          status: 400,
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-        });
+        return jsonResponse({ ok: false, error: 'Malformed action ID' }, 400, { 'cache-control': 'no-store' });
       }
       actionId = decodedId;
     }
@@ -2754,25 +2720,11 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       ) {
         const rawText = await readLimitedText(request, maxBodyBytes);
         if (rawText.trim()) {
-          if (contentType.includes('application/vnd.valdevra.wire+json')) {
-            rawInput = deserializeWireData(rawText);
-          } else {
-            const parsed = sanitizeJsonTree(JSON.parse(rawText)) as Record<string, unknown>;
-            if (
-              parsed &&
-              typeof parsed === 'object' &&
-              (parsed as { $vwf?: unknown }).$vwf === 1 &&
-              Array.isArray((parsed as { pool?: unknown }).pool)
-            ) {
-              rawInput = deserializeWireData(parsed as unknown as WirePayloadEnvelope);
-            } else {
-              rawInput = parsed;
-            }
-          }
+          rawInput = decodeBodyPayload(rawText, contentType);
           if (
             typeof rawInput === 'object' &&
             rawInput !== null &&
-            '__valdevra_csrf' in rawInput &&
+            Object.prototype.hasOwnProperty.call(rawInput, '__valdevra_csrf') &&
             typeof (rawInput as { __valdevra_csrf?: unknown }).__valdevra_csrf === 'string' &&
             !extractedCsrf
           ) {
@@ -2941,36 +2893,24 @@ export function createDataLoaderHandler(
     try {
       url = new URL(request.url, 'http://valdevra.local');
     } catch {
-      return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
-        status: 400,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
+      return jsonResponse({ ok: false, error: 'Invalid request URL' }, 400);
     }
     const method = request.method.toUpperCase();
     if (method !== 'GET' && method !== 'POST') {
-      return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
-        status: 405,
-        headers: { allow: 'GET, POST', 'content-type': 'application/json; charset=utf-8' },
-      });
+      return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, { allow: 'GET, POST' });
     }
 
     let loaderId = url.searchParams.get('loader') ?? '';
     if (!loaderId && url.pathname.startsWith(`${basePath}/`)) {
       const decodedId = safeDecodeUriSegment(url.pathname.slice(basePath.length + 1));
       if (decodedId === null) {
-        return new Response(JSON.stringify({ ok: false, error: 'Malformed loader ID' }), {
-          status: 400,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        });
+        return jsonResponse({ ok: false, error: 'Malformed loader ID' }, 400);
       }
       loaderId = decodedId;
     }
     const loader = map.get(loaderId);
     if (!loader) {
-      return new Response(JSON.stringify({ ok: false, error: `Unknown data loader "${loaderId}"` }), {
-        status: 404,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
+      return jsonResponse({ ok: false, error: `Unknown data loader "${loaderId}"` }, 404);
     }
 
     let rawInput: unknown = {};
@@ -2980,21 +2920,13 @@ export function createDataLoaderHandler(
         try {
           rawInput = sanitizeJsonTree(JSON.parse(inputJson));
         } catch {
-          return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON input query parameter' }), {
-            status: 400,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
-          });
+          return jsonResponse({ ok: false, error: 'Invalid JSON input query parameter' }, 400);
         }
       } else {
         const qObj: Record<string, string> = {};
         url.searchParams.forEach((v, k) => {
           if (k !== 'loader' && k !== 'stream' && !UNSAFE_OBJECT_KEYS.has(k)) {
-            Object.defineProperty(qObj, k, {
-              value: v,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            defineSafeProp(qObj, k, v);
           }
         });
         rawInput = Object.keys(qObj).length > 0 ? qObj : undefined;
@@ -3002,27 +2934,25 @@ export function createDataLoaderHandler(
     } else {
       try {
         const text = await readLimitedText(request, 1_048_576);
-        rawInput = text.trim() ? sanitizeJsonTree(JSON.parse(text)) : undefined;
+        const ct = (request.headers.get('content-type') ?? '').toLowerCase();
+        rawInput = text.trim() ? decodeBodyPayload(text, ct) : undefined;
       } catch (err) {
         const status = err instanceof ValdevraDataError ? err.status : 400;
-        return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON loader input' }), {
-          status,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        });
+        return jsonResponse({ ok: false, error: 'Invalid JSON loader input' }, status);
       }
     }
 
     if (loader.inputSchema) {
       const parsed = await adaptSchema(loader.inputSchema).safeParseAsync(rawInput);
       if (!parsed.success) {
-        return new Response(
-          JSON.stringify({
+        return jsonResponse(
+          {
             ok: false,
             error: `Validation failed for loader "${loader.id}"`,
             issues: parsed.errors,
             fieldErrors: issuesToFieldErrors(parsed.errors),
-          }),
-          { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } }
+          },
+          400
         );
       }
       rawInput = parsed.data;
@@ -3060,24 +2990,18 @@ export function createDataLoaderHandler(
           },
         });
       }
-      return new Response(JSON.stringify({ ok: true, loaderId: loader.id, data: output }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-        },
-      });
+      return jsonResponse({ ok: true, loaderId: loader.id, data: output }, 200, { 'cache-control': 'no-store' });
     } catch (err) {
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           ok: false,
           loaderId: loader.id,
           error:
             options.exposeErrors && err instanceof Error
               ? err.message
               : 'Data loader execution failed',
-        }),
-        { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } }
+        },
+        500
       );
     }
   };

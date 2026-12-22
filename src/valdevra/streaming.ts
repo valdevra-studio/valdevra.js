@@ -1,4 +1,4 @@
-import { escapeHtml } from './ssr.ts';
+import { escapeHtml, isSafeCspNonce } from './ssr.ts';
 
 export interface PreloadAsset {
   href: string;
@@ -32,7 +32,7 @@ export function buildPreloadLinks(
   const safeAssets = assets
     .filter((a) => typeof a?.href === 'string' && isSafeAssetHref(a.href))
     .map((a) => ({ ...a, href: a.href.trim() }));
-  const nonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
+  const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const linkHeader = safeAssets
     .map((a) => {
       const rel = a.as === 'script' ? 'modulepreload' : 'preload';
@@ -258,7 +258,9 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         return;
       }
 
-      const scriptNonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
+      const scriptNonceAttr = isSafeCspNonce(options.nonce)
+        ? ` nonce="${escapeHtml(options.nonce)}"`
+        : '';
 
       if (islands.length > 0 && !cancelled && !closed) {
         let abortSlotTimer: (() => void) | undefined;
@@ -526,7 +528,14 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
           return;
         }
         if (retryMs !== undefined) {
-          controller.enqueue(encoder.encode(`retry: ${retryMs}\n\n`));
+          try {
+            controller.enqueue(encoder.encode(`retry: ${retryMs}\n\n`));
+          } catch {
+            closed = true;
+            queue.length = 0;
+            cleanup();
+            return;
+          }
         }
         if (heartbeatMs !== undefined) {
           heartbeatTimer = setInterval(() => {
@@ -538,7 +547,14 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
         if (queue.length > 0) {
           const chunk = queue.shift();
           if (chunk) {
-            controller.enqueue(chunk);
+            try {
+              controller.enqueue(chunk);
+            } catch {
+              closed = true;
+              queue.length = 0;
+              cleanup();
+              return;
+            }
           }
           waitingForPull = false;
           return;

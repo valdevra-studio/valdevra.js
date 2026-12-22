@@ -13000,6 +13000,951 @@ test('Phase 112: form manual error preservation & non-integer fieldArray guards,
   assert.equal((await dedupedB).data, 'deduped');
 });
 
+test('Phase 113: pro view primitives — Show zero-remount/hydration, reactive Portal, lazyComponent retries/timeout/reset, ErrorBoundary resetKeys/onReset, Suspense epoch/hooks/timeout, own-property slots & cleanup-on-throw (ADR-116)', async () => {
+  // 1. Show: static children preserve DOM identity across truthy->truthy updates; keyed remounts
+  const session = signal<{ id: number } | null>({ id: 1 });
+  let staticMounts = 0;
+  let keyedMounts = 0;
+  const StaticDash = defineComponent(() => {
+    staticMounts += 1;
+    return h('section', null, 'Dash');
+  });
+  const KeyedDash = defineComponent(() => {
+    keyedMounts += 1;
+    return h('section', null, 'Keyed');
+  });
+  const dom1 = createMockDom();
+  const showHandle = mountView(
+    dom1.adapter.createElement('div'),
+    h(
+      Fragment,
+      null,
+      h(Show, { when: () => session.get(), children: h(StaticDash, null) }),
+      h(Show, { when: () => session.get(), keyed: true, children: h(KeyedDash, null) })
+    ),
+    { document: dom1.adapter }
+  );
+  assert.equal(staticMounts, 1);
+  assert.equal(keyedMounts, 1);
+  session.set({ id: 2 });
+  assert.equal(staticMounts, 1);
+  assert.equal(keyedMounts, 2);
+  session.set(null);
+  session.set({ id: 3 });
+  assert.equal(staticMounts, 2);
+  assert.equal(keyedMounts, 3);
+  showHandle.unmount();
+
+  // Marked SSR hydration of Show
+  const hDom = createMockDom();
+  const hRoot = hDom.adapter.createElement('div');
+  const hP = hDom.adapter.createElement('p');
+  hP.appendChild(hDom.adapter.createTextNode('Hyd'));
+  hRoot.appendChild(hDom.adapter.createComment!('vwf-d'));
+  hRoot.appendChild(hP);
+  hRoot.appendChild(hDom.adapter.createComment!('/vwf-d'));
+  const hFlag = signal<{ v: number } | null>({ v: 1 });
+  let hMounts = 0;
+  let hMismatches = 0;
+  const hShow = hydrateView(
+    hRoot,
+    h(Show, {
+      when: () => hFlag.get(),
+      children: h(defineComponent(() => {
+        hMounts += 1;
+        return h('p', null, 'Hyd');
+      }), null),
+    }),
+    { document: hDom.adapter, onMismatch: () => { hMismatches += 1; } }
+  );
+  assert.equal(hMismatches, 0);
+  assert.equal(hMounts, 1);
+  hFlag.set({ v: 2 });
+  assert.equal(hMounts, 1);
+  hShow.unmount();
+
+  // 2. Portal: reactive target transitions null -> A -> A (no-op) -> B -> unmount
+  const pDom = createMockDom();
+  const targetA = pDom.adapter.createElement('div');
+  const targetB = pDom.adapter.createElement('div');
+  const pTarget = signal<DomElementLike | null>(null);
+  let pMounts = 0;
+  let pCleanups = 0;
+  const pHandle = mountView(
+    pDom.adapter.createElement('div'),
+    Portal({
+      target: () => pTarget.get(),
+      children: h(defineComponent(() => {
+        pMounts += 1;
+        onCleanup(() => { pCleanups += 1; });
+        return h('span', null, 'Overlay');
+      }), null),
+    }),
+    { document: pDom.adapter }
+  );
+  assert.equal(pMounts, 0);
+  pTarget.set(targetA);
+  assert.equal(pMounts, 1);
+  assert.equal(targetA.textContent, 'Overlay');
+  pTarget.set(targetA);
+  assert.equal(pMounts, 1);
+  pTarget.set(targetB);
+  assert.equal(pMounts, 2);
+  assert.equal(pCleanups, 1);
+  assert.equal(targetA.textContent, '');
+  assert.equal(targetB.textContent, 'Overlay');
+  pHandle.unmount();
+  assert.equal(pCleanups, 2);
+  assert.equal(targetB.textContent, '');
+
+  // 3. lazyComponent: retries, timeoutMs & reset() recovery
+  let attempts = 0;
+  const RetryingLazy = lazyComponent(
+    async () => {
+      attempts += 1;
+      if (attempts < 3) throw new Error(`transient-${attempts}`);
+      return defineComponent(() => h('span', null, 'LoadedOk'));
+    },
+    { name: 'RetryingLazy', retries: 2, retryDelayMs: 5 }
+  );
+  const retryComp = await RetryingLazy.preload();
+  assert.equal(attempts, 3);
+  assert.ok(renderViewToString(h(retryComp, {})).html.includes('LoadedOk'));
+
+  const TimedLazy = lazyComponent(() => new Promise<never>(() => {}), { name: 'TimedLazy', timeoutMs: 15 });
+  await assert.rejects(
+    () => TimedLazy.preload(),
+    (err: unknown) => err instanceof ValdevraViewError && err.code === 'LAZY_COMPONENT_TIMEOUT'
+  );
+
+  let resetCalls = 0;
+  const ResetLazy = lazyComponent(async () => {
+    resetCalls += 1;
+    if (resetCalls === 1) throw new Error('first-fail');
+    return defineComponent(() => h('span', null, 'ResetOk'));
+  });
+  await assert.rejects(() => ResetLazy.preload(), /first-fail/);
+  ResetLazy.reset();
+  const resetComp = await ResetLazy.preload();
+  assert.ok(renderViewToString(h(resetComp, {})).html.includes('ResetOk'));
+
+  // 4. ErrorBoundary: resetKeys auto-reset & onReset reasons
+  const shouldThrow = signal(true);
+  const routeKey = signal('a');
+  const resets: Array<{ reason: string; message: string }> = [];
+  let manualReset: (() => void) | null = null;
+  const ebDom = createMockDom();
+  const ebRoot = ebDom.adapter.createElement('div');
+  const ebHandle = mountView(
+    ebRoot,
+    h(ErrorBoundary, {
+      resetKeys: () => [routeKey.get()],
+      onReset: ({ reason, error }) => resets.push({ reason, message: error.message }),
+      fallback: (_err, reset) => {
+        manualReset = reset;
+        return h('p', null, 'Fallback');
+      },
+      children: h(defineComponent(() => {
+        if (shouldThrow.get()) throw new Error('eb-boom');
+        return h('p', null, 'Recovered');
+      }), null),
+    }),
+    { document: ebDom.adapter }
+  );
+  assert.equal(ebRoot.textContent, 'Fallback');
+  shouldThrow.set(false);
+  routeKey.set('b');
+  assert.equal(ebRoot.textContent, 'Recovered');
+  shouldThrow.set(true);
+  assert.equal(ebRoot.textContent, 'Fallback');
+  shouldThrow.set(false);
+  assert.ok(manualReset);
+  (manualReset as () => void)();
+  assert.equal(ebRoot.textContent, 'Recovered');
+  assert.deepEqual(resets, [
+    { reason: 'resetKeys', message: 'eb-boom' },
+    { reason: 'manual', message: 'eb-boom' },
+  ]);
+  ebHandle.unmount();
+
+  // 5. Suspense: onPending/onResolve & stale-promise epoch fence + timeoutMs
+  let pendCount = 0;
+  let resCount = 0;
+  let resolveStale!: () => void;
+  let resolveFresh!: () => void;
+  const staleP = new Promise<void>((r) => { resolveStale = r; });
+  const freshP = new Promise<void>((r) => { resolveFresh = r; });
+  const phase = signal<'stale' | 'fresh' | 'done'>('stale');
+  let childEvaluations = 0;
+  const spDom = createMockDom();
+  const spRoot = spDom.adapter.createElement('div');
+  const spHandle = mountView(
+    spRoot,
+    h(Suspense, {
+      fallback: h('p', null, 'Loading'),
+      onPending: () => { pendCount += 1; },
+      onResolve: () => { resCount += 1; },
+      children: h(defineComponent(() => {
+        childEvaluations += 1;
+        const p = phase.get();
+        if (p === 'stale') throw staleP;
+        if (p === 'fresh') throw freshP;
+        return h('p', null, 'Done');
+      }), null),
+    }),
+    { document: spDom.adapter }
+  );
+  assert.equal(spRoot.textContent, 'Loading');
+  assert.equal(pendCount, 1);
+  phase.set('fresh');
+  const evalsBeforeStale = childEvaluations;
+  resolveStale();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(childEvaluations, evalsBeforeStale); // stale promise fenced!
+  phase.set('done');
+  resolveFresh();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(spRoot.textContent, 'Done');
+  assert.equal(resCount, 1);
+  spHandle.unmount();
+
+  let timeoutMsg = '';
+  const stDom = createMockDom();
+  const stHandle = mountView(
+    stDom.adapter.createElement('div'),
+    h(ErrorBoundary, {
+      fallback: (err) => {
+        timeoutMsg = err.message;
+        return h('p', null, 'TimedOut');
+      },
+      children: h(Suspense, {
+        fallback: h('p', null, 'Wait'),
+        timeoutMs: 15,
+        children: () => {
+          throw new Promise(() => {});
+        },
+      }),
+    }),
+    { document: stDom.adapter }
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  assert.ok(timeoutMsg.includes('timed out'));
+  stHandle.unmount();
+
+  // 6. useSlots().has() ignores null & inherited prototype keys
+  let slotChecks: boolean[] = [];
+  const slotSsr = renderViewToString(
+    h(defineComponent(() => {
+      const slots = useSlots();
+      slotChecks = [
+        slots.has('header'),
+        slots.has('empty'),
+        slots.has('toString'),
+        slots.has('constructor'),
+      ];
+      return slots.render('header', undefined, 'fallback');
+    }), { slots: { header: h('h2', null, 'Hdr'), empty: null } })
+  );
+  assert.ok(slotSsr.html.includes('<h2>Hdr</h2>'));
+  assert.deepEqual(slotChecks, [true, false, false, false]);
+
+  // 7. runComponent() flushes pre-registered onCleanup callbacks on throw
+  let cleanedOnThrow = false;
+  const throwDom = createMockDom();
+  assert.throws(
+    () => mountView(
+      throwDom.adapter.createElement('div'),
+      h(defineComponent(() => {
+        onCleanup(() => { cleanedOnThrow = true; });
+        throw new Error('render-throw-cleanup');
+      }), null),
+      { document: throwDom.adapter }
+    ),
+    /render-throw-cleanup/
+  );
+  assert.equal(cleanedOnThrow, true);
+});
+
+test('Phase 114 (ADR-117): data layer prototype-safe props, NDJSON stream abort/cancel & duplicate critical frame hardening', async () => {
+  // 1. issuesToFieldErrors preserves inherited Object.prototype keys (toString/valueOf) as own props while blocking __proto__
+  const client = createDataClient();
+  const validatedLoader = defineDataLoader({
+    id: 'adr117-field-errors',
+    inputSchema: {
+      safeParse: () => ({
+        success: false as const,
+        error: {
+          issues: [
+            { path: ['toString'], message: 'Invalid toString' },
+            { path: ['valueOf'], message: 'Invalid valueOf' },
+            { path: ['valueOf'], message: 'Second valueOf ignored' },
+            { path: ['__proto__'], message: 'Blocked proto' },
+            { path: ['constructor'], message: 'Blocked ctor' },
+          ],
+        },
+      }),
+    },
+    run: () => 'never',
+  });
+  let caughtErr: ValdevraDataError | null = null;
+  try {
+    await client.fetchLoader(validatedLoader, {} as any);
+  } catch (err) {
+    caughtErr = err as ValdevraDataError;
+  }
+  assert.ok(caughtErr instanceof ValdevraDataError);
+  assert.equal(caughtErr.code, 'LOADER_VALIDATION_ERROR');
+  const fe = caughtErr.fieldErrors ?? {};
+  assert.equal(Object.prototype.hasOwnProperty.call(fe, 'toString'), true);
+  assert.equal(fe.toString, 'Invalid toString');
+  assert.equal(Object.prototype.hasOwnProperty.call(fe, 'valueOf'), true);
+  assert.equal(fe.valueOf, 'Invalid valueOf');
+  assert.equal(Object.prototype.hasOwnProperty.call(fe, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(fe, 'constructor'), false);
+
+  // 2. loadSequential sanitizes initial & step patches without polluting Object.prototype
+  const initialObj = JSON.parse('{"base":1,"__proto__":{"pollutedInitial":true}}');
+  const patchObj = JSON.parse('{"next":2,"__proto__":{"pollutedPatch":true},"constructor":"bad"}');
+  const seqOut = await loadSequential(
+    [() => patchObj],
+    { initial: initialObj }
+  );
+  assert.equal(seqOut.base, 1);
+  assert.equal(seqOut.next, 2);
+  assert.equal(Object.prototype.hasOwnProperty.call(seqOut, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(seqOut, 'constructor'), false);
+  assert.equal((Object.prototype as Record<string, unknown>).pollutedInitial, undefined);
+  assert.equal((Object.prototype as Record<string, unknown>).pollutedPatch, undefined);
+
+  // 3. streamDeferredData().abort() closes the underlying ReadableStream cleanly
+  let resolveSlowAbort!: (v: string) => void;
+  const slowAbortPromise = new Promise<string>((r) => { resolveSlowAbort = r; });
+  const abortable = streamDeferredData(deferData({ ok: true }, { slow: slowAbortPromise }));
+  const abortReader = abortable.stream.getReader();
+  const firstRead = await abortReader.read();
+  assert.equal(firstRead.done, false);
+  abortable.abort();
+  const afterAbort = await abortReader.read();
+  assert.equal(afterAbort.done, true);
+  resolveSlowAbort('late');
+  await new Promise((r) => setTimeout(r, 10));
+
+  // 4. streamDeferredData() consumer reader.cancel() mid-stream causes no unhandled error when deferred settles
+  let resolveLate!: (v: string) => void;
+  let rejectLate!: (e: Error) => void;
+  const cancellable = streamDeferredData(
+    deferData(
+      { page: 'home' },
+      {
+        a: new Promise<string>((r) => { resolveLate = r; }),
+        b: new Promise<string>((_, rej) => { rejectLate = rej; }),
+      }
+    ),
+    { exposeErrors: true }
+  );
+  const cancelReader = cancellable.stream.getReader();
+  const critRead = await cancelReader.read();
+  assert.equal(critRead.done, false);
+  await cancelReader.cancel('client-gone');
+  resolveLate('settled-after-cancel');
+  rejectLate(new Error('rejected-after-cancel'));
+  await new Promise((r) => setTimeout(r, 15));
+
+  // 5. consumeDeferredStream ignores duplicate critical frames & rejects malformed NDJSON
+  const enc = new TextEncoder();
+  const dupStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const f1 = JSON.stringify({ type: 'critical', ok: true, wire: serializeWireData({ version: 'first' }) });
+      const f2 = JSON.stringify({ type: 'critical', ok: true, wire: serializeWireData({ version: 'second' }) });
+      const f3 = JSON.stringify({ type: 'chunk', key: 'item', ok: true, wire: serializeWireData(42) });
+      const f4 = JSON.stringify({ type: 'done', completedKeys: ['item'], failedKeys: [] });
+      controller.enqueue(enc.encode(`${f1}\n${f2}\n${f3}\n${f4}\n`));
+      controller.close();
+    },
+  });
+  const consumed = await consumeDeferredStream<{ version: string }, { item: number }>(dupStream);
+  const doneSummary = await consumed.done;
+  assert.deepEqual(consumed.critical, { version: 'first' });
+  assert.equal(consumed.slots.item.peek().data, 42);
+  assert.deepEqual(doneSummary, { completedKeys: ['item'], failedKeys: [] });
+
+  const badStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode('{not-valid-json\n'));
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    () => consumeDeferredStream(badStream),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'STREAM_PROTOCOL_ERROR'
+  );
+});
+
+test('Phase 115 (ADR-118): data client epoch fencing, idle rollback, wire $Map guard & loader wire POST parity', async () => {
+  // 1. Stale-flight epoch fencing on invalidateTag() + force bypass of stale inflight dedupe
+  let callNum = 0;
+  let resolveFlight1!: (v: string) => void;
+  let resolveFlight2!: (v: string) => void;
+  const fencedLoader = defineDataLoader<void, string>({
+    id: 'adr118.fenced',
+    tags: ['items'],
+    cache: { ttlMs: 60_000 },
+    run: () => {
+      callNum += 1;
+      if (callNum === 1) return new Promise<string>((r) => { resolveFlight1 = r; });
+      if (callNum === 2) return new Promise<string>((r) => { resolveFlight2 = r; });
+      return Promise.resolve(`v${callNum}`);
+    },
+  });
+  const dc = createDataClient();
+  const f1Promise = dc.fetchLoader(fencedLoader);
+  // Force fetch must NOT dedupe onto f1Promise
+  const f2Promise = dc.fetchLoader(fencedLoader, undefined, { force: true });
+  assert.equal(callNum, 2);
+  // Resolve f2 first (fresh), then f1 (stale from earlier flight? same epoch so check invalidateKey fencing below)
+  resolveFlight2('fresh-2');
+  const f2Res = await f2Promise;
+  assert.equal(f2Res.source, 'fresh');
+  assert.equal(f2Res.data, 'fresh-2');
+  // Invalidate key before f1 settles -> f1 must NOT overwrite cache
+  await dc.invalidateKey(f2Res.key);
+  resolveFlight1('stale-1');
+  await f1Promise;
+  assert.equal(dc.getQueryData(fencedLoader), undefined);
+
+  // 2. clear() fences in-flight fetch so cache stays empty after clear
+  let resolveCleared!: (v: string) => void;
+  const clearLoader = defineDataLoader<void, string>({
+    id: 'adr118.clear',
+    cache: { ttlMs: 60_000 },
+    run: () => new Promise<string>((r) => { resolveCleared = r; }),
+  });
+  const clearFlight = dc.fetchLoader(clearLoader);
+  dc.clear();
+  resolveCleared('should-not-stick');
+  await clearFlight;
+  assert.equal(dc.getQueryData(clearLoader), undefined);
+
+  // 3. setQueryData / query.mutate() fences in-flight refetch and updates handle cleanly
+  let resolveMutRace!: (v: string) => void;
+  const mutLoader = defineDataLoader<void, string>({
+    id: 'adr118.mutate',
+    cache: { ttlMs: 60_000 },
+    run: () => new Promise<string>((r) => { resolveMutRace = r; }),
+  });
+  const mutHandle = dc.query(mutLoader);
+  assert.equal(mutHandle.isFetching.peek(), true);
+  mutHandle.mutate('manual-win');
+  assert.equal(mutHandle.status.peek(), 'success');
+  assert.equal(mutHandle.data.peek(), 'manual-win');
+  assert.equal(mutHandle.isFetching.peek(), false);
+  resolveMutRace('stale-refetch-lose');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(mutHandle.data.peek(), 'manual-win');
+  assert.equal(dc.getQueryData(mutLoader), 'manual-win');
+  mutHandle.dispose();
+
+  // 4. optimisticUpdate().rollback() on empty key resets active handle to idle (not success/undefined)
+  const emptyLoader = defineDataLoader<void, string>({
+    id: 'adr118.empty',
+    cache: { ttlMs: 60_000 },
+    run: () => 'loaded',
+  });
+  const idleHandle = dc.query(emptyLoader, undefined, { immediate: false });
+  assert.equal(idleHandle.status.peek(), 'idle');
+  const optEmpty = dc.optimisticUpdate(emptyLoader, 'temp-val');
+  assert.equal(idleHandle.status.peek(), 'success');
+  assert.equal(idleHandle.data.peek(), 'temp-val');
+  optEmpty.rollback();
+  assert.equal(idleHandle.status.peek(), 'idle');
+  assert.equal(idleHandle.data.peek(), undefined);
+  assert.equal(idleHandle.updatedAt.peek(), null);
+  assert.equal(dc.getQueryData(emptyLoader), undefined);
+  idleHandle.dispose();
+
+  // 5. deserializeWireData rejects malformed $Map entries with typed WIRE_DECODE_ERROR
+  assert.throws(
+    () => deserializeWireData(JSON.stringify({ $vwf: 1, pool: [['$Map', [null]]] })),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'WIRE_DECODE_ERROR' && err.status === 400
+  );
+
+  // 6. createDataLoaderHandler decodes application/vnd.valdevra.wire+json POST payloads
+  const echoLoader = defineDataLoader<{ at: Date; big: bigint }, { iso: string; bigStr: string }>({
+    id: 'adr118.wireEcho',
+    run: ({ input }) => ({
+      iso: input.at instanceof Date ? input.at.toISOString() : 'not-date',
+      bigStr: typeof input.big === 'bigint' ? input.big.toString() : 'not-bigint',
+    }),
+  });
+  const loaderHandler = createDataLoaderHandler([echoLoader]);
+  const wireResp = await loaderHandler(
+    new Request('http://valdevra.local/_valdevra/data/adr118.wireEcho', {
+      method: 'POST',
+      headers: { 'content-type': 'application/vnd.valdevra.wire+json' },
+      body: serializeWireData({ at: new Date('2026-12-22T01:00:00.000Z'), big: 90071992547409931n }),
+    })
+  );
+  assert.equal(wireResp.status, 200);
+  const wireJson = await wireResp.json() as { ok: boolean; data: { iso: string; bigStr: string } };
+  assert.equal(wireJson.ok, true);
+  assert.deepEqual(wireJson.data, { iso: '2026-12-22T01:00:00.000Z', bigStr: '90071992547409931' });
+});
+
+test('Phase 116 (ADR-119): viewInterop resource security, dedupe normalization, a11y audit & diagnostics hardening', () => {
+  // 1. isSafeHintHref blocks /\ protocol-relative backslash, \host, file:, ftp:, SVG data: while keeping safe URLs
+  const filteredHints = dedupeRenderResources([
+    { rel: 'stylesheet', href: '/\\evil.com/x.css' },
+    { rel: 'stylesheet', href: '\\evil.com/x.css' },
+    { rel: 'stylesheet', href: 'file:///etc/passwd' },
+    { rel: 'stylesheet', href: 'ftp://example.com/a.css' },
+    { rel: 'preload', as: 'image', href: 'data:image/svg+xml,<svg/>' },
+    { rel: 'preload', as: 'FONT', href: '/fonts/inter.woff2', crossorigin: 'ANONYMOUS' as 'anonymous', media: ' screen ' },
+    { rel: 'preload', as: 'font', href: '/fonts/inter.woff2', crossorigin: 'anonymous', media: 'screen' },
+    { rel: 'preload', as: 'image', href: 'data:image/png;base64,iVBORw0KGgo=' },
+    { rel: 'stylesheet', href: 'https://cdn.example.com/app.css' },
+  ]);
+  assert.equal(filteredHints.length, 3);
+  assert.equal(filteredHints[0].as, 'font');
+  assert.equal(filteredHints[0].crossorigin, 'anonymous');
+  assert.equal(filteredHints[0].media, 'screen');
+  assert.equal(filteredHints[1].href, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(filteredHints[2].href, 'https://cdn.example.com/app.css');
+
+  // 2. renderResourceHintTags rejects control/whitespace CSP nonces and preserves safe nonces
+  const badNonceHtml = renderResourceHintTags(
+    [{ rel: 'stylesheet', href: '/app.css' }],
+    { nonce: 'bad nonce\r\nx' }
+  );
+  assert.ok(!badNonceHtml.includes('nonce='));
+  const goodNonceHtml = renderResourceHintTags(
+    [{ rel: 'stylesheet', href: '/app.css' }],
+    { nonce: 'abc123XYZ' }
+  );
+  assert.ok(goodNonceHtml.includes('nonce="abc123XYZ"'));
+
+  // 3. auditRenderTreeA11y: <label for> inside aria-hidden must NOT silence INPUT_MISSING_LABEL
+  const hiddenLabelTree = h('div', null,
+    h('div', { 'aria-hidden': 'true' }, h('label', { htmlFor: 'email-fld' }, 'Email')),
+    h('input', { id: 'email-fld', type: 'text' })
+  );
+  const hiddenLabelReport = auditRenderTreeA11y(hiddenLabelTree);
+  assert.equal(hiddenLabelReport.passed, false);
+  assert.ok(hiddenLabelReport.issues.some((i) => i.code === 'INPUT_MISSING_LABEL'));
+
+  // 4. auditRenderTreeA11y: whitespace-only <a href="   "> is not flagged focusable inside aria-hidden, real href is
+  const blankHrefReport = auditRenderTreeA11y(
+    h('div', { 'aria-hidden': 'true' }, h('a', { href: '   ' }, 'spacer'))
+  );
+  assert.equal(blankHrefReport.issues.some((i) => i.code === 'INVALID_ARIA_HIDDEN_FOCUSABLE'), false);
+  const realHrefReport = auditRenderTreeA11y(
+    h('div', { 'aria-hidden': 'true' }, h('a', { href: '/go' }, 'go'))
+  );
+  assert.ok(realHrefReport.issues.some((i) => i.code === 'INVALID_ARIA_HIDDEN_FOCUSABLE'));
+
+  // 5. auditRenderTreeA11y: own-property readStaticProp ignores inherited Object.prototype properties
+  const protoTitle = Object.create({ title: 'inherited-title' }) as Record<string, unknown>;
+  const protoBtnReport = auditRenderTreeA11y(h('button', protoTitle));
+  assert.ok(protoBtnReport.issues.some((i) => i.code === 'BUTTON_MISSING_NAME'));
+
+  // 6. createRenderDiagnosticsSession().record() handles null-prototype detail safely
+  const diagSession = createRenderDiagnosticsSession();
+  diagSession.record({
+    kind: 'error',
+    component: 'Test',
+    durationMs: 1.5,
+    detail: Object.create(null) as unknown as string,
+  });
+  const summary = diagSession.getSummary();
+  assert.equal(summary.errors, 1);
+  assert.equal(summary.recent[0].detail, '[unserializable]');
+});
+
+test('Phase 117 (ADR-120): viewComponents Escape isolation, selector escaping, Tabs tabindex fallback & headless DOM guards', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    focus?: () => void;
+    contains?: (node: unknown) => boolean;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Tabs: roving tabindex falls back to first enabled tab when defaultActiveId is disabled or unmatched
+  const tabsHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tabsMount = mountView(
+    tabsHost,
+    h(Tabs, {
+      idPrefix: 't120',
+      defaultActiveId: 'dis',
+      items: [
+        { id: 'dis', label: 'Disabled', disabled: true, content: 'd' },
+        { id: 'a\\b"c', label: 'Special', content: 's' },
+        { id: 'last', label: 'Last', content: 'l' },
+      ],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const tabButtons = tabsHost.querySelectorAll('[role="tab"]');
+  assert.equal(tabButtons.length, 3);
+  assert.equal(tabButtons[0].getAttribute('tabindex'), '-1');
+  assert.equal(tabButtons[1].getAttribute('tabindex'), '0');
+  assert.equal(tabButtons[2].getAttribute('tabindex'), '-1');
+
+  // Selector escaping: ArrowRight from disabled tab focuses tab with backslash & quote id without throwing
+  const tabList = tabsHost.querySelector('[role="tablist"]')!;
+  let capturedSelector = '';
+  const origQs = tabList.querySelector.bind(tabList);
+  tabList.querySelector = (sel: string) => {
+    capturedSelector = sel;
+    return origQs(sel);
+  };
+  tabList.dispatch('keydown', { key: 'ArrowRight', preventDefault() {} });
+  await nextTick();
+  assert.ok(capturedSelector.includes('data-vwf-tab-id='));
+  assert.ok(capturedSelector.includes('\\\\') && capturedSelector.includes('\\"'));
+  tabsMount.unmount();
+
+  // 2. Tabs: when all items are disabled, no tab receives tabindex="0"
+  const allDisHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const allDisMount = mountView(
+    allDisHost,
+    h(Tabs, {
+      idPrefix: 'td120',
+      items: [
+        { id: 'x', label: 'X', disabled: true, content: 'x' },
+        { id: 'y', label: 'Y', disabled: true, content: 'y' },
+      ],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  for (const btn of allDisHost.querySelectorAll('[role="tab"]')) {
+    assert.equal(btn.getAttribute('tabindex'), '-1');
+  }
+  allDisMount.unmount();
+
+  // 3. Nested overlay Escape isolation & headless DOM guards
+  const prevDoc = (globalThis as any).document;
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  const fakeBody = dom.document.createElement('div') as unknown as TestDomEl & {
+    style: { overflow: string };
+  };
+  fakeBody.style = { overflow: '' };
+  (globalThis as any).document = {
+    activeElement: null,
+    body: fakeBody,
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = docListeners.get(type);
+      if (!s) {
+        s = new Set();
+        docListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+  try {
+    // 3a. DropdownMenu Escape calls stopPropagation on menu surface & open trigger
+    const dmHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const dmMount = mountView(
+      dmHost,
+      h(DropdownMenu, {
+        label: 'More',
+        items: [{ id: 'a\\b"c', label: 'Escaped' }],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const dmTrigger = dmHost.querySelector('button')!;
+    dmTrigger.dispatch('click', {});
+    await nextTick();
+    const menuEl = dmHost.querySelector('[role="menu"]')!;
+    let menuStopped = false;
+    let menuPrevented = false;
+    menuEl.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault() {
+        menuPrevented = true;
+      },
+      stopPropagation() {
+        menuStopped = true;
+      },
+    });
+    await nextTick();
+    assert.equal(menuPrevented, true);
+    assert.equal(menuStopped, true);
+
+    dmTrigger.dispatch('click', {});
+    await nextTick();
+    let triggerStopped = false;
+    dmTrigger.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault() {},
+      stopPropagation() {
+        triggerStopped = true;
+      },
+    });
+    await nextTick();
+    assert.equal(triggerStopped, true);
+    dmMount.unmount();
+
+    // 3b. Combobox Escape stops propagation ONLY when open, and mousedown without .contains() does not throw
+    const cbHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const cbMount = mountView(
+      cbHost,
+      h(Combobox, {
+        ariaLabel: 'Region',
+        options: [{ value: 'us', label: 'US' }],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const cbInput = cbHost.querySelector('input')!;
+    // Closed Escape must NOT stop propagation (lets parent Dialog handle Escape)
+    let closedStopped = false;
+    cbInput.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault() {},
+      stopPropagation() {
+        closedStopped = true;
+      },
+    });
+    assert.equal(closedStopped, false);
+    // Open via ArrowDown, then Escape MUST stop propagation and preventDefault
+    cbInput.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    await nextTick();
+    let openStopped = false;
+    let openPrevented = false;
+    cbInput.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault() {
+        openPrevented = true;
+      },
+      stopPropagation() {
+        openStopped = true;
+      },
+    });
+    assert.equal(openPrevented, true);
+    assert.equal(openStopped, true);
+    // Headless mousedown without .contains() must not throw
+    for (const fn of Array.from(docListeners.get('mousedown') ?? [])) {
+      fn({ target: {} });
+    }
+    cbMount.unmount();
+
+    // 3c. Dialog Tab handling without .contains() or .focus() on headless DOM does not throw
+    const dlgOpen = signal(true);
+    const dlgHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const dlgMount = mountView(
+      dlgHost,
+      h(Dialog, {
+        open: dlgOpen,
+        onClose: () => dlgOpen.set(false),
+        title: 'Headless',
+        ssrInline: true,
+        children: h('button', { type: 'button' }, 'Ok'),
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    await nextTick();
+    const dlgPanel = fakeBody.querySelector('[role="dialog"]')!;
+    assert.ok(dlgPanel);
+    delete dlgPanel.contains;
+    delete dlgPanel.focus;
+    for (const btn of dlgPanel.querySelectorAll('button')) {
+      delete btn.focus;
+    }
+    for (const fn of Array.from(docListeners.get('keydown') ?? [])) {
+      fn({ key: 'Tab', shiftKey: false, preventDefault() {}, stopPropagation() {} });
+      fn({ key: 'Tab', shiftKey: true, preventDefault() {}, stopPropagation() {} });
+    }
+    dlgMount.unmount();
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('Phase 118 (ADR-121): viewProComponents Avatar backslash guard, CopyButton dispose guard, prototype-safe tone/trend, Escape isolation & MultiSelect headless guard', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    value?: string;
+    contains?: (node: unknown) => boolean;
+    focus?: () => void;
+  };
+  const nextTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  // 1. Avatar blocks /\ and \ protocol-relative backslash URLs (falls back to initials)
+  const badAvatar1 = renderViewToString(h(Avatar, { name: 'Ada Lovelace', src: '/\\evil.com/a.png' })).html;
+  assert.ok(!badAvatar1.includes('<img'));
+  assert.ok(badAvatar1.includes('AL'));
+  const badAvatar2 = renderViewToString(h(Avatar, { name: 'Ada Lovelace', src: '\\evil.com/a.png' })).html;
+  assert.ok(!badAvatar2.includes('<img'));
+  assert.ok(badAvatar2.includes('AL'));
+
+  // 2. StatusDot & StatCard ignore Object.prototype keys ('toString' / 'constructor')
+  const protoDot = renderViewToString(
+    h(StatusDot, { label: 'Node', tone: 'toString' as unknown as 'online' })
+  ).html;
+  assert.ok(protoDot.includes('data-vwf-status-dot="neutral"'));
+  assert.ok(protoDot.includes('#94a3b8'));
+  const protoStat = renderViewToString(
+    h(StatCard, { label: 'RPS', value: 42, delta: '10%', trend: 'constructor' as unknown as 'up' })
+  ).html;
+  assert.ok(protoStat.includes('data-trend="flat"'));
+  assert.ok(protoStat.includes('Unchanged at 10%'));
+
+  // 3. TagInput ignores synthetic input events while disabled
+  const tagHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const tagSig = signal<string[]>([]);
+  const tagMount = mountView(
+    tagHost,
+    h(TagInput, { label: 'Tags', tags: tagSig, disabled: true }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const tagInput = tagHost.querySelector('input')!;
+  tagInput.dispatch('input', { target: { value: 'one,two' } });
+  assert.deepEqual(tagSig.get(), []);
+  tagMount.unmount();
+
+  // 4. CopyButton does not fire onCopy/onCopyError after unmount while clipboard promise is pending
+  const prevClipboard = Object.getOwnPropertyDescriptor(globalThis.navigator ?? {}, 'clipboard');
+  let resolveWrite: (() => void) | undefined;
+  let onCopyCalled = false;
+  let onCopyErrCalled = false;
+  Object.defineProperty(globalThis.navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve;
+        }),
+    },
+  });
+  try {
+    const cbHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const cbMount = mountView(
+      cbHost,
+      h(CopyButton, {
+        value: 'secret-token',
+        resetMs: 50,
+        onCopy: () => {
+          onCopyCalled = true;
+        },
+        onCopyError: () => {
+          onCopyErrCalled = true;
+        },
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    cbHost.querySelector('button')!.dispatch('click', {});
+    cbMount.unmount();
+    if (resolveWrite) resolveWrite();
+    await nextTick();
+    assert.equal(onCopyCalled, false);
+    assert.equal(onCopyErrCalled, false);
+  } finally {
+    if (prevClipboard) Object.defineProperty(globalThis.navigator, 'clipboard', prevClipboard);
+    else delete (globalThis.navigator as unknown as Record<string, unknown>).clipboard;
+  }
+
+  // 5. SearchField stops Escape propagation ONLY when query is non-empty
+  const sfHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const sfVal = signal('valdevra');
+  const sfMount = mountView(
+    sfHost,
+    h(SearchField, { label: 'Search', value: sfVal }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const sfInput = sfHost.querySelector('input')!;
+  let nonEmptyStopped = false;
+  sfInput.dispatch('keydown', {
+    key: 'Escape',
+    preventDefault() {},
+    stopPropagation() {
+      nonEmptyStopped = true;
+    },
+  });
+  assert.equal(nonEmptyStopped, true);
+  assert.equal(sfVal.get(), '');
+  let emptyStopped = false;
+  sfInput.dispatch('keydown', {
+    key: 'Escape',
+    preventDefault() {},
+    stopPropagation() {
+      emptyStopped = true;
+    },
+  });
+  assert.equal(emptyStopped, false);
+  sfMount.unmount();
+
+  // 6. MultiSelect stops Escape propagation when open & stays open on headless pointerdown without .contains()
+  const prevDoc = (globalThis as any).document;
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  (globalThis as any).document = {
+    activeElement: null,
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = docListeners.get(type);
+      if (!s) {
+        s = new Set();
+        docListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+  try {
+    const msHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const msMount = mountView(
+      msHost,
+      h(MultiSelect, {
+        label: 'Regions',
+        options: [
+          { value: 'us', label: 'US' },
+          { value: 'eu', label: 'EU' },
+        ],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const msTrigger = msHost.querySelector('button')!;
+    msTrigger.dispatch('click', {});
+    await nextTick();
+    assert.ok(msHost.querySelector('[role="listbox"]'));
+    // Strip .contains on root to simulate minimal/headless DOM
+    const msRoot = msHost.querySelector('[data-vwf-multiselect]')!;
+    delete msRoot.contains;
+    for (const fn of Array.from(docListeners.get('pointerdown') ?? [])) {
+      fn({ target: {} });
+    }
+    await nextTick();
+    assert.ok(msHost.querySelector('[role="listbox"]'));
+
+    let msStopped = false;
+    msRoot.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault() {},
+      stopPropagation() {
+        msStopped = true;
+      },
+    });
+    await nextTick();
+    assert.equal(msStopped, true);
+    assert.equal(msHost.querySelector('[role="listbox"]'), null);
+    msMount.unmount();
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+
+
+
 
 
 

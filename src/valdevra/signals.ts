@@ -816,7 +816,12 @@ export function effect(
   if (node.paused) {
     node.dirtyWhilePaused = true;
   } else {
-    node.execute(true);
+    try {
+      node.execute(true);
+    } catch (err) {
+      node.stop();
+      throw err;
+    }
   }
 
   return () => node.stop();

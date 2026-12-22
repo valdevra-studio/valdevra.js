@@ -425,6 +425,14 @@ export function createRenderDiagnosticsSession(
     record(event) {
       const durationMs =
         Number.isFinite(event.durationMs) && event.durationMs >= 0 ? event.durationMs : 0;
+      let detail: string | undefined;
+      if (event.detail !== undefined) {
+        try {
+          detail = String(event.detail);
+        } catch {
+          detail = '[unserializable]';
+        }
+      }
       const entry: RenderDiagnosticEvent = {
         kind: event.kind,
         component: event.component || 'Anonymous',
@@ -432,7 +440,7 @@ export function createRenderDiagnosticsSession(
         timestamp: typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
           ? event.timestamp
           : Date.now(),
-        ...(event.detail !== undefined ? { detail: String(event.detail) } : {}),
+        ...(detail !== undefined ? { detail } : {}),
       };
       totalEvents += 1;
       durationSum += durationMs;
@@ -763,19 +771,31 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
 
     renderToStream(root, streamOpts = {}) {
       assertAlive('renderToStream');
-      return renderViewToStream(root, {
-        ...streamOpts,
-        idPrefix: streamOpts.idPrefix ?? options.idPrefix,
-        onError: (err) => {
-          diagnostics.record({
-            kind: 'error',
-            component: `Stream:${resolveRootName(root)}`,
-            durationMs: 0,
-            detail: err.message,
-          });
-          streamOpts.onError?.(err);
-        },
-      });
+      const componentName = `Stream:${resolveRootName(root)}`;
+      const start = nowMs();
+      try {
+        return renderViewToStream(root, {
+          ...streamOpts,
+          idPrefix: streamOpts.idPrefix ?? options.idPrefix,
+          onError: (err) => {
+            diagnostics.record({
+              kind: 'error',
+              component: componentName,
+              durationMs: 0,
+              detail: err.message,
+            });
+            streamOpts.onError?.(err);
+          },
+        });
+      } catch (err) {
+        diagnostics.record({
+          kind: 'error',
+          component: componentName,
+          durationMs: Math.max(0, nowMs() - start),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
     },
 
     renderPage(pageOpts) {
@@ -931,6 +951,7 @@ export interface RenderA11yReport {
 }
 
 function readStaticProp(props: Record<string, unknown>, key: string): unknown {
+  if (!Object.prototype.hasOwnProperty.call(props, key)) return undefined;
   const val = props[key];
   if (typeof val === 'function') {
     try {
@@ -1048,7 +1069,8 @@ function isFocusableElement(tag: string, props: Record<string, unknown>): boolea
     if (Number.isFinite(n)) return n >= 0;
   }
   if (tag === 'a') {
-    return typeof readStaticProp(props, 'href') === 'string' && String(readStaticProp(props, 'href')).length > 0;
+    const href = readStaticProp(props, 'href');
+    return typeof href === 'string' && href.trim().length > 0;
   }
   if (tag === 'button' || tag === 'select' || tag === 'textarea') return true;
   if (tag === 'input') {
@@ -1197,8 +1219,8 @@ export function auditRenderTreeA11y(
         }
       }
 
-      // Track <label for/htmlFor> references
-      if (tag === 'label') {
+      // Track visible <label for/htmlFor> references
+      if (tag === 'label' && !hiddenHere) {
         const forVal = readStaticProp(props, 'htmlFor') ?? readStaticProp(props, 'for');
         if (typeof forVal === 'string' && forVal.trim().length > 0) {
           labelForIds.add(forVal.trim());
@@ -1536,9 +1558,14 @@ function isSafeHintHref(href: string): boolean {
   // eslint-disable-next-line no-control-regex
   if (!href || /[\u0000-\u0020\u007f]/.test(href)) return false;
   const cleaned = href.toLowerCase();
-  if (cleaned.startsWith('//')) return false;
-  if (cleaned.startsWith('javascript:') || cleaned.startsWith('vbscript:')) return false;
-  if (cleaned.startsWith('data:') && (!cleaned.startsWith('data:image/') || cleaned.startsWith('data:image/svg+xml'))) {
+  if (cleaned.startsWith('//') || cleaned.startsWith('/\\') || cleaned.startsWith('\\')) return false;
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/.exec(cleaned);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1];
+    if (scheme === 'http' || scheme === 'https') return true;
+    if (scheme === 'data') {
+      return cleaned.startsWith('data:image/') && !cleaned.startsWith('data:image/svg+xml');
+    }
     return false;
   }
   return true;
@@ -1554,6 +1581,11 @@ function isSafeMediaQuery(media: string): boolean {
   return media.length > 0 && media.length <= 256 && !/[\u0000-\u001f\u007f]/.test(media);
 }
 
+function isSafeNonce(nonce: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return nonce.length > 0 && nonce.length <= 256 && !/[\u0000-\u0020\u007f]/.test(nonce);
+}
+
 /**
  * Filters unsafe or invalid resource hints and removes duplicates deterministically.
  */
@@ -1564,11 +1596,23 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
     if (!res || !ALLOWED_RESOURCE_RELS.has(res.rel)) continue;
     const href = typeof res.href === 'string' ? res.href.trim() : '';
     if (!isSafeHintHref(href)) continue;
-    if (res.rel === 'preload' && (!res.as || !/^[a-z]+$/i.test(res.as))) continue;
-    const key = [res.rel, href, res.as ?? '', res.media ?? '', res.crossorigin ?? ''].join('\0');
+    const asNorm = typeof res.as === 'string' ? res.as.trim().toLowerCase() : undefined;
+    if (res.rel === 'preload' && (!asNorm || !/^[a-z]+$/.test(asNorm))) continue;
+    const mediaNorm = typeof res.media === 'string' ? res.media.trim() : undefined;
+    const crossNorm =
+      typeof res.crossorigin === 'string'
+        ? (res.crossorigin.trim().toLowerCase() as RenderResourceHint['crossorigin'])
+        : undefined;
+    const key = [res.rel, href, asNorm ?? '', mediaNorm ?? '', crossNorm ?? ''].join('\0');
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ ...res, href });
+    out.push({
+      ...res,
+      href,
+      ...(asNorm !== undefined ? { as: asNorm } : {}),
+      ...(mediaNorm !== undefined ? { media: mediaNorm } : {}),
+      ...(crossNorm !== undefined ? { crossorigin: crossNorm } : {}),
+    });
   }
   return out;
 }
@@ -1585,7 +1629,7 @@ export function renderResourceHintTags(
   const tags: string[] = [];
   for (const res of deduped) {
     const attrs: string[] = [`rel="${res.rel}"`, `href="${escapeHintAttr(res.href)}"`];
-    if (res.as && /^[a-z]+$/i.test(res.as)) {
+    if (res.as && /^[a-z]+$/.test(res.as)) {
       attrs.push(`as="${escapeHintAttr(res.as)}"`);
     }
     if (res.type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(res.type)) {
@@ -1603,8 +1647,13 @@ export function renderResourceHintTags(
     if (res.integrity && isSafeIntegrity(res.integrity)) {
       attrs.push(`integrity="${escapeHintAttr(res.integrity.trim())}"`);
     }
-    const nonceVal = res.nonce ?? options.nonce;
-    if (nonceVal && (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')) {
+    const rawNonce = res.nonce ?? options.nonce;
+    const nonceVal = typeof rawNonce === 'string' ? rawNonce.trim() : '';
+    if (
+      nonceVal &&
+      isSafeNonce(nonceVal) &&
+      (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')
+    ) {
       attrs.push(`nonce="${escapeHintAttr(nonceVal)}"`);
     }
     tags.push(`<link ${attrs.join(' ')} />`);

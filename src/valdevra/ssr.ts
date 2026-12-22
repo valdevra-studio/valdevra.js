@@ -158,6 +158,15 @@ function serializeSsrStateJson(state: unknown): string {
   }
 }
 
+export function isSafeCspNonce(value: string | undefined): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\s\u0000-\u001f\u007f]/.test(value)
+  );
+}
+
 export function renderSsrDocument(options: {
   title: string;
   description?: string;
@@ -170,7 +179,7 @@ export function renderSsrDocument(options: {
   const safeTitle = escapeHtml(options.title);
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
   const safeLang = escapeHtml(options.lang ?? 'en');
-  const nonceAttr = options.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
+  const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const serializedState = serializeSsrStateJson(options.state);
 
   return `<!doctype html>
@@ -445,11 +454,13 @@ export function mountEndpoints(
             return;
           }
           const authHeader = normalizedHeaders['authorization'] ?? '';
-          if (!authHeader.startsWith('Bearer ')) {
+          const bearerMatch = /^bearer\s+(.+)$/i.exec(authHeader.trim());
+          const token = bearerMatch ? bearerMatch[1].trim() : '';
+          if (!token) {
             res.status(401).json({ error: 'Missing Bearer authorization token' });
             return;
           }
-          const claims = await options.verifyAuth(authHeader.slice(7).trim());
+          const claims = await options.verifyAuth(token);
           if (!claims) {
             res.status(403).json({ error: 'Invalid or expired token' });
             return;
@@ -575,7 +586,13 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     opts: TagCacheSetOptions = {}
   ): Promise<{ artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
     const namespace = opts.namespace ?? defaultNamespace;
-    const tags = Array.from(new Set((opts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+    const tags = Array.from(
+      new Set(
+        (opts.tags ?? [])
+          .map((t) => String(t).replace(/[\r\n\0]/g, '').trim())
+          .filter(Boolean)
+      )
+    );
     const { value, source } = await cache.getOrSet<CachedRenderArtifact>(
       key,
       async () => {

@@ -7176,3 +7176,134 @@ test('ADR-112: weak If-None-Match comparison, streaming post-timeout rejection g
   assert.equal(removedAbort, true);
 });
 
+test('ADR-122: SSR/streaming/preload CSP nonce validation, mountEndpoints Bearer parsing, RenderCache/staticRender tag sanitization & overflow timestamp guard', async () => {
+  // 1. renderSsrDocument & renderStreamingSsr reject unsafe CSP nonces with whitespace/CRLF while preserving safe ones
+  const badSsrDoc = renderSsrDocument({
+    title: 'Doc',
+    nonce: 'bad nonce\r\nx',
+    bodyHtml: '<p>ok</p>',
+    state: null,
+  });
+  assert.ok(!badSsrDoc.includes('nonce='));
+  const goodSsrDoc = renderSsrDocument({
+    title: 'Doc',
+    nonce: 'Nonce_ABC123',
+    bodyHtml: '<p>ok</p>',
+    state: null,
+  });
+  assert.ok(goodSsrDoc.includes('nonce="Nonce_ABC123"'));
+
+  const badStreamHtml = await renderStreamingSsr({
+    title: 'Stream',
+    nonce: 'evil\nnonce',
+    shellHtml: '<!--island:s1-->',
+    preload: [{ href: '/app.js', as: 'script' }],
+    islands: [{ id: 's1', fallbackHtml: '...', resolve: async () => ({ html: '<span>ok</span>' }) }],
+  }).collectText();
+  assert.ok(!badStreamHtml.includes('nonce='));
+
+  const goodStreamHtml = await renderStreamingSsr({
+    title: 'Stream',
+    nonce: 'ValidNonce42',
+    shellHtml: '<!--island:s1-->',
+    preload: [{ href: '/app.js', as: 'script' }],
+    islands: [{ id: 's1', fallbackHtml: '...', resolve: async () => ({ html: '<span>ok</span>' }) }],
+  }).collectText();
+  assert.ok(goodStreamHtml.includes('<link rel="modulepreload" href="/app.js" as="script" nonce="ValidNonce42" />'));
+  assert.ok(goodStreamHtml.includes('<script nonce="ValidNonce42">'));
+
+  // 2. mountEndpoints parses Bearer case-insensitively and rejects empty/whitespace tokens
+  const routes = new Map<string, (req: any, res: any) => Promise<void>>();
+  const fakeApp = {
+    get: (p: string, fn: (req: any, res: any) => Promise<void>) => routes.set(p, fn),
+    post: () => {},
+    put: () => {},
+    patch: () => {},
+    delete: () => {},
+  };
+  let seenToken: string | null = null;
+  mountEndpoints(
+    fakeApp,
+    [
+      defineEndpoint({
+        id: 'sec',
+        method: 'GET',
+        path: '/sec',
+        summary: 'Secured',
+        authRequired: true,
+        handler: async ({ user }) => ({ ok: true, sub: user?.sub }),
+      }),
+    ],
+    {
+      verifyAuth: async (token) => {
+        seenToken = token;
+        return token === 'tok-1' ? { sub: 'u-1' } : null;
+      },
+    }
+  );
+  const invoke = async (authHeader: string) => {
+    let statusCode = 0;
+    let payload: unknown;
+    await routes.get('/sec')!(
+      { headers: { authorization: authHeader } },
+      {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(body: unknown) {
+          payload = body;
+          return body;
+        },
+      }
+    );
+    return { statusCode, payload };
+  };
+  assert.equal((await invoke('Bearer   ')).statusCode, 401);
+  assert.equal(seenToken, null);
+  const okLower = await invoke('bearer  tok-1');
+  assert.equal(okLower.statusCode, 200);
+  assert.equal(seenToken, 'tok-1');
+  assert.deepEqual(okLower.payload, { ok: true, sub: 'u-1' });
+
+  // 3. RenderCache strips CRLF/NUL from cached tags before setting x-valdevra-tags
+  const rc = createRenderCache();
+  const rcEntry = await rc.getOrRenderHtml('k1', () => '<p>hi</p>', {
+    tags: [' home\r\nX-Injected: 1 ', 'home\0', '  '],
+  });
+  assert.deepEqual(rcEntry.artifact.tags, ['homeX-Injected: 1', 'home']);
+  const rcRes = rc.toResponse(new Request('http://localhost/k1'), rcEntry);
+  assert.equal(rcRes.headers.get('x-valdevra-tags'), 'homeX-Injected: 1,home');
+
+  // 4. staticRender sanitizes CRLF/NUL tags and clamps overflow generatedAt timestamps
+  const built = await buildStaticSite({
+    routes: [
+      defineStaticRoute({
+        path: '/safe-tags',
+        title: 'Safe Tags',
+        tags: [' blog\r\nbad ', 'blog', '\0'],
+        render: () => '<p>ok</p>',
+      }),
+    ],
+    nowMs: 1e20,
+  });
+  assert.equal(built.artifacts.length, 1);
+  assert.deepEqual(built.artifacts[0].tags, ['blogbad', 'blog']);
+  assert.ok(Number.isFinite(built.artifacts[0].generatedAt));
+  assert.ok(Math.abs(built.artifacts[0].generatedAt) <= 8_640_000_000_000_000);
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/safe-tags',
+        title: 'Safe Tags',
+        tags: [' blog\r\nbad '],
+        render: () => '<p>ok</p>',
+      }),
+    ],
+    now: () => 1e20,
+  });
+  const snapRes = await isr.resolve('/safe-tags');
+  assert.equal(snapRes.status, 200);
+  assert.doesNotThrow(() => isr.getCachedSnapshot());
+});
+

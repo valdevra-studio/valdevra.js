@@ -151,7 +151,12 @@ function assignSafeProps(
   if (!source || typeof source !== 'object') return;
   for (const key of Object.keys(source)) {
     if (UNSAFE_PROP_KEYS.has(key)) continue;
-    target[key] = source[key];
+    Object.defineProperty(target, key, {
+      value: source[key],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 }
 
@@ -326,37 +331,25 @@ function createComponentSlotsMap(
   rawProps?: Record<string, unknown> | null
 ): ComponentSlotsMap {
   const named: Record<string, SlotValue> = {};
-  const rawSlots = rawProps?.slots;
-  if (rawSlots && typeof rawSlots === 'object') {
-    for (const [k, val] of Object.entries(rawSlots as Record<string, SlotValue>)) {
-      if (UNSAFE_PROP_KEYS.has(k)) continue;
-      named[k] = val;
-    }
+  if (rawProps?.slots && typeof rawProps.slots === 'object') {
+    assignSafeProps(named, rawProps.slots as Record<string, unknown>);
   }
+  const hasOwn = (name: string) => Object.prototype.hasOwnProperty.call(named, name);
   const defaultChild = rawProps?.children as ViewChild | undefined;
+  const pick = (name: string) => (hasOwn(name) ? named[name] : name === 'default' ? defaultChild : undefined);
   return {
     default: defaultChild,
     named,
     has(name = 'default') {
-      if (name === 'default') {
-        return named.default !== undefined || defaultChild !== undefined;
-      }
-      return named[name] !== undefined;
+      const val = pick(name);
+      return val !== undefined && val !== null;
     },
     render(name = 'default', slotProps?: Record<string, unknown>, fallback: ViewChild = null) {
-      const candidate =
-        name === 'default'
-          ? named.default !== undefined
-            ? named.default
-            : defaultChild
-          : named[name];
-      if (candidate === undefined || candidate === null) {
-        return fallback ?? null;
-      }
-      if (typeof candidate === 'function' && slotProps !== undefined) {
-        return (candidate as (p?: Record<string, unknown>) => ViewChild)(slotProps);
-      }
-      return candidate as ViewChild;
+      const candidate = name === 'default' && pick('default') === undefined ? defaultChild : pick(name);
+      if (candidate === undefined || candidate === null) return fallback ?? null;
+      return typeof candidate === 'function' && slotProps !== undefined
+        ? (candidate as (p?: Record<string, unknown>) => ViewChild)(slotProps)
+        : (candidate as ViewChild);
     },
   };
 }
@@ -437,21 +430,34 @@ export function onErrorCaptured(handler: (error: Error) => boolean | void): void
 // Structural Control Flow, Portal, Lazy Components, Suspense & ErrorBoundary
 // ---------------------------------------------------------------------------
 
-export function Show(props: {
+function clampTimerMs(ms: number | undefined): number | undefined {
+  return ms !== undefined && Number.isFinite(ms) && ms > 0
+    ? Math.max(1, Math.min(2_147_483_647, Math.floor(ms)))
+    : undefined;
+}
+
+export interface ShowProps {
   when: boolean | unknown | (() => unknown);
   fallback?: ViewChild;
+  /** When `true`, remounts children whenever the truthy value identity changes. Default: auto (`true` for callback children, `false` for static children). */
+  keyed?: boolean;
   children: ViewChild | ((value: any) => ViewChild);
-}): ViewChild {
-  return () => {
-    const cond = typeof props.when === 'function' ? (props.when as () => unknown)() : props.when;
-    if (cond) {
-      return typeof props.children === 'function'
-        ? (props.children as (v: any) => ViewChild)(cond)
-        : props.children;
-    }
-    return props.fallback ?? null;
-  };
 }
+
+export const Show: ComponentType<ShowProps> = Object.assign(
+  (props: ShowProps): ViewChild => {
+    return () => {
+      const cond = typeof props.when === 'function' ? (props.when as () => unknown)() : props.when;
+      if (cond) {
+        return typeof props.children === 'function'
+          ? (props.children as (v: any) => ViewChild)(cond)
+          : props.children;
+      }
+      return props.fallback ?? null;
+    };
+  },
+  { $$typeof: VWF_COMPONENT as typeof VWF_COMPONENT, displayName: 'ValdevraShow' }
+);
 
 export interface ForProps<T> {
   each: readonly T[] | (() => readonly T[]);
@@ -507,11 +513,25 @@ export interface LazyComponentState<TProps extends Record<string, any>> {
   promise: Promise<void> | null;
 }
 
+export interface LazyComponentOptions {
+  name?: string;
+  retries?: number;
+  retryDelayMs?: number;
+  timeoutMs?: number;
+}
+
 export function lazyComponent<TProps extends Record<string, any> = Record<string, any>>(
   loader: () => Promise<ComponentType<TProps> | { default: ComponentType<TProps> }>,
-  options: { name?: string } = {}
-): ComponentType<TProps> & { preload(): Promise<ComponentType<TProps>> } {
+  options: LazyComponentOptions = {}
+): ComponentType<TProps> & { preload(): Promise<ComponentType<TProps>>; reset(): void } {
   const trigger = signal(0);
+  const maxRetries =
+    options.retries !== undefined && Number.isFinite(options.retries)
+      ? Math.max(0, Math.floor(options.retries))
+      : 0;
+  const retryDelay = clampTimerMs(options.retryDelayMs);
+  const attemptTimeout = clampTimerMs(options.timeoutMs);
+  let epoch = 0;
   const state: LazyComponentState<TProps> = {
     status: 'idle',
     loaded: null,
@@ -519,20 +539,46 @@ export function lazyComponent<TProps extends Record<string, any> = Record<string
     promise: null,
   };
 
+  const runAttempt = () =>
+    !attemptTimeout
+      ? loader()
+      : new Promise<ComponentType<TProps> | { default: ComponentType<TProps> }>((res, rej) => {
+          const t = setTimeout(
+            () => rej(new ValdevraViewError(`Lazy component timed out after ${attemptTimeout}ms`, 'LAZY_COMPONENT_TIMEOUT')),
+            attemptTimeout
+          );
+          Promise.resolve().then(loader).then(res, rej).finally(() => clearTimeout(t));
+        });
+
   function ensureLoaded(): Promise<void> {
     if (state.promise) return state.promise;
+    const myEpoch = epoch;
     state.status = 'loading';
-    state.promise = loader()
-      .then((mod) => {
-        state.loaded = typeof mod === 'function' ? mod : mod.default;
-        state.status = 'resolved';
-        trigger.set((n) => n + 1);
-      })
-      .catch((err) => {
-        state.error = err;
-        state.status = 'rejected';
-        trigger.set((n) => n + 1);
-      });
+    state.error = null;
+    state.promise = (async () => {
+      let lastErr: unknown;
+      for (let i = 0; i <= maxRetries; i++) {
+        if (myEpoch !== epoch) return;
+        try {
+          const mod = await runAttempt();
+          if (myEpoch !== epoch) return;
+          state.loaded = typeof mod === 'function' ? mod : mod.default;
+          state.status = 'resolved';
+          trigger.set((n) => n + 1);
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (myEpoch !== epoch) return;
+          if (i < maxRetries && retryDelay) {
+            await new Promise((r) => setTimeout(r, retryDelay));
+          }
+        }
+      }
+      if (myEpoch !== epoch) return;
+      state.error = lastErr;
+      state.status = 'rejected';
+      trigger.set((n) => n + 1);
+    })();
     return state.promise;
   }
 
@@ -548,17 +594,25 @@ export function lazyComponent<TProps extends Record<string, any> = Record<string
             ? state.error
             : new ValdevraViewError('Failed to load lazy component', 'LAZY_COMPONENT_ERROR');
         }
-        const pending = ensureLoaded();
-        throw pending;
+        throw ensureLoaded();
       };
     },
     { name: options.name ?? 'LazyComponent' }
-  ) as ComponentType<TProps> & { preload(): Promise<ComponentType<TProps>> };
+  ) as ComponentType<TProps> & { preload(): Promise<ComponentType<TProps>>; reset(): void };
 
   LazyWrapper.preload = async () => {
     await ensureLoaded();
-    if (state.error) throw state.error;
+    if (state.status === 'rejected' || state.error) throw state.error;
     return state.loaded!;
+  };
+
+  LazyWrapper.reset = () => {
+    epoch += 1;
+    state.status = 'idle';
+    state.loaded = null;
+    state.error = null;
+    state.promise = null;
+    trigger.set((n) => n + 1);
   };
 
   return LazyWrapper;
@@ -567,6 +621,8 @@ export function lazyComponent<TProps extends Record<string, any> = Record<string
 export interface ErrorBoundaryProps {
   fallback: ViewChild | ((error: Error, reset: () => void) => ViewChild);
   onError?: (error: Error) => void;
+  resetKeys?: readonly unknown[] | (() => readonly unknown[]);
+  onReset?: (details: { reason: 'manual' | 'resetKeys'; error: Error }) => void;
   children?: ViewChild;
 }
 
@@ -579,6 +635,9 @@ export const ErrorBoundary = defineComponent<ErrorBoundaryProps>(
 
 export interface SuspenseProps {
   fallback: ViewChild;
+  onPending?: () => void;
+  onResolve?: () => void;
+  timeoutMs?: number;
   children?: ViewChild;
 }
 
@@ -672,12 +731,7 @@ function isSafeAttrUrl(attrName: string, value: string): boolean {
 }
 
 function escapeHtmlAttr(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return escapeHtmlText(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function escapeHtmlText(str: string): string {
@@ -817,6 +871,10 @@ function buildSerializableIslandProps(
   return serializableProps;
 }
 
+function isReservedPropKey(k: string): boolean {
+  return UNSAFE_PROP_KEYS.has(k) || k === 'children' || k === 'slots' || k === 'ref' || k === 'key';
+}
+
 function renderIntrinsicAttrsToString(props: Record<string, unknown>): {
   attrs: string[];
   trustedHtml: string | null;
@@ -825,15 +883,7 @@ function renderIntrinsicAttrsToString(props: Record<string, unknown>): {
   let trustedHtml: string | null = null;
 
   for (const [rawKey, rawVal] of Object.entries(props)) {
-    if (
-      UNSAFE_PROP_KEYS.has(rawKey) ||
-      rawKey === 'children' ||
-      rawKey === 'slots' ||
-      rawKey === 'ref' ||
-      rawKey === 'key' ||
-      rawVal === undefined ||
-      rawVal === null
-    ) {
+    if (isReservedPropKey(rawKey) || rawVal === undefined || rawVal === null) {
       continue;
     }
     if (rawKey === 'trustedHtml' && typeof rawVal === 'string') {
@@ -977,10 +1027,10 @@ function createSerializedTreeRenderer(config: {
       );
     }
     if (node === null || node === undefined || typeof node === 'boolean') return '';
+    const wrapM = (tag: string, inner: string) => (config.withMarkers ? `<!--${tag}-->${inner}<!--/${tag}-->` : inner);
     if (typeof node === 'string' || typeof node === 'number') return escapeHtmlText(String(node));
     if (typeof node === 'function') {
-      const inner = renderNode((node as ViewAccessor)(), depth + 1);
-      return config.withMarkers ? `<!--vwf-d-->${inner}<!--/vwf-d-->` : inner;
+      return wrapM('vwf-d', renderNode((node as ViewAccessor)(), depth + 1));
     }
     if (Array.isArray(node)) return node.map((item) => renderNode(item, depth + 1)).join('');
     if (!isValdevraElement(node)) return escapeHtmlText(String(node));
@@ -994,27 +1044,20 @@ function createSerializedTreeRenderer(config: {
         : '';
     }
     if (node.type === VWF_FOR || node.type === For) {
-      const forProps = node.props as unknown as ForProps<any>;
-      const inner = renderNode(resolveForChildren(forProps, depth), depth + 1);
-      return config.withMarkers ? `<!--vwf-for-->${inner}<!--/vwf-for-->` : inner;
+      return wrapM('vwf-for', renderNode(resolveForChildren(node.props as unknown as ForProps<any>, depth), depth + 1));
     }
     if (node.type === ErrorBoundary) {
       const ebProps = node.props as unknown as ErrorBoundaryProps;
       try {
-        const inner = renderNode(ebProps.children ?? null, depth + 1);
-        return config.withMarkers ? `<!--vwf-eb-->${inner}<!--/vwf-eb-->` : inner;
+        return wrapM('vwf-eb', renderNode(ebProps.children ?? null, depth + 1));
       } catch (err) {
         if (isThenable(err)) throw err;
         config.onRecoveredError?.();
         const errObj = err instanceof Error ? err : new Error(String(err));
         ebProps.onError?.(errObj);
         config.onBoundaryError?.(errObj);
-        const fb =
-          typeof ebProps.fallback === 'function'
-            ? ebProps.fallback(errObj, () => {})
-            : ebProps.fallback;
-        const innerFb = renderNode(fb, depth + 1);
-        return config.withMarkers ? `<!--vwf-eb-->${innerFb}<!--/vwf-eb-->` : innerFb;
+        const fb = typeof ebProps.fallback === 'function' ? ebProps.fallback(errObj, () => {}) : ebProps.fallback;
+        return wrapM('vwf-eb', renderNode(fb, depth + 1));
       }
     }
     if (node.type === Suspense) {
@@ -1108,10 +1151,7 @@ export function renderViewToString(
     },
   });
 
-  const rootScope = new Map<symbol, unknown>();
-  contextStack.push(rootScope);
-  idScopeStack.push({ prefix: options.idPrefix ?? '', counter: 0 });
-  try {
+  return withRootRenderScope(options.idPrefix, () => {
     const html = renderNode(root, 0);
     return {
       html,
@@ -1119,6 +1159,14 @@ export function renderViewToString(
       durationMs: Number((performance.now() - start).toFixed(2)),
       errorCount,
     };
+  });
+}
+
+function withRootRenderScope<T>(idPrefix: string | undefined, fn: () => T): T {
+  contextStack.push(new Map<symbol, unknown>());
+  idScopeStack.push({ prefix: idPrefix ?? '', counter: 0 });
+  try {
+    return fn();
   } finally {
     idScopeStack.pop();
     contextStack.pop();
@@ -1144,8 +1192,9 @@ export function renderViewToStream(
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
+      const isStopped = () => cancelled || closed || !!options.signal?.aborted;
       const enqueueSafe = (text: string): boolean => {
-        if (cancelled || closed || options.signal?.aborted) return false;
+        if (isStopped()) return false;
         try {
           controller.enqueue(encoder.encode(text));
           return true;
@@ -1166,37 +1215,25 @@ export function renderViewToStream(
         }
       };
 
-      if (cancelled || options.signal?.aborted) {
+      if (isStopped()) {
         closeSafe();
         return;
       }
-      const rootScope = new Map<symbol, unknown>();
-      contextStack.push(rootScope);
-      idScopeStack.push({ prefix: options.idPrefix ?? '', counter: 0 });
-      try {
-        const initialHtml = renderStreamingNode(root, 0);
-        if (!enqueueSafe(initialHtml)) {
-          closeSafe();
-          return;
-        }
-      } finally {
-        idScopeStack.pop();
-        contextStack.pop();
+      const halted = withRootRenderScope(options.idPrefix, () => !enqueueSafe(renderStreamingNode(root, 0)));
+      if (halted) {
+        closeSafe();
+        return;
       }
 
-      const deadlineAt =
-        typeof options.timeoutMs === 'number' &&
-        Number.isFinite(options.timeoutMs) &&
-        options.timeoutMs > 0
-          ? Date.now() + Math.min(2_147_483_647, Math.max(1, Math.floor(options.timeoutMs)))
-          : null;
+      const clampedMs = clampTimerMs(options.timeoutMs);
+      const deadlineAt = clampedMs !== undefined ? Date.now() + clampedMs : null;
 
       while (pending.length > 0) {
-        if (cancelled || closed || options.signal?.aborted) break;
+        if (isStopped()) break;
         const nextBatch = pending.splice(0, pending.length);
         await Promise.all(
           nextBatch.map(async (boundary) => {
-            if (cancelled || closed || options.signal?.aborted) return;
+            if (isStopped()) return;
             let timedOut = false;
             let timerId: ReturnType<typeof setTimeout> | undefined;
             let onAbort: (() => void) | undefined;
@@ -1232,13 +1269,14 @@ export function renderViewToStream(
                 options.signal.removeEventListener('abort', onAbort);
               }
             }
-            if (cancelled || closed || options.signal?.aborted) return;
+            if (isStopped()) return;
 
             const resolvedHtml = timedOut
               ? `<div data-vwf-stream-timeout="true">Streaming boundary timed out</div>`
               : neutralizeUnmatchedTemplateClose(boundary.renderResolved());
-            const chunk = `<template id="vwf-t-${boundary.id}">${resolvedHtml}</template><script${streamNonceAttr}>(function(){var b=document.getElementById("vwf-b-${boundary.id}"),t=document.getElementById("vwf-t-${boundary.id}");if(b&&t){b.replaceWith(t.content);t.remove();}})();</script>`;
-            enqueueSafe(chunk);
+            enqueueSafe(
+              `<template id="vwf-t-${boundary.id}">${resolvedHtml}</template><script${streamNonceAttr}>(function(){var b=document.getElementById("vwf-b-${boundary.id}"),t=document.getElementById("vwf-t-${boundary.id}");if(b&&t){b.replaceWith(t.content);t.remove();}})();</script>`
+            );
           })
         );
       }
@@ -1277,21 +1315,7 @@ export function renderValdevraPage(options: {
   const safeStyles = options.styles ? options.styles.replace(/<\/style/gi, '<\\/style') : '';
   const nonceAttr = options.nonce ? ` nonce="${escapeHtmlAttr(options.nonce)}"` : '';
 
-  return `<!doctype html>
-<html lang="${lang}">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${safeTitle}</title>
-    <meta name="description" content="${safeDesc}" />
-    ${options.headTags ?? ''}
-    ${safeStyles ? `<style${nonceAttr}>${safeStyles}</style>` : ''}
-  </head>
-  <body>
-    <div id="valdevra-root" data-vwf-ssr="native">${rendered.html}</div>
-    <script id="__VALDEVRA_STATE__"${nonceAttr} type="application/json">${safeState}</script>
-  </body>
-</html>`;
+  return `<!doctype html><html lang="${lang}"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>${safeTitle}</title><meta name="description" content="${safeDesc}" />${options.headTags ?? ''}${safeStyles ? `<style${nonceAttr}>${safeStyles}</style>` : ''}</head><body><div id="valdevra-root" data-vwf-ssr="native">${rendered.html}</div><script id="__VALDEVRA_STATE__"${nonceAttr} type="application/json">${safeState}</script></body></html>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,60 +1402,25 @@ export interface RenderHostAdapter {
 
 export function createRenderHost(doc: DomDocumentAdapter): RenderHostAdapter {
   return {
-    createElement(tag, namespace = 'html') {
-      if (namespace === 'svg' && doc.createElementNS) {
-        return doc.createElementNS(SVG_NAMESPACE, tag);
-      }
-      if (namespace === 'mathml' && doc.createElementNS) {
-        return doc.createElementNS(MATHML_NAMESPACE, tag);
-      }
-      return doc.createElement(tag);
+    createElement: (tag, ns = 'html') =>
+      ns === 'svg' && doc.createElementNS
+        ? doc.createElementNS(SVG_NAMESPACE, tag)
+        : ns === 'mathml' && doc.createElementNS
+          ? doc.createElementNS(MATHML_NAMESPACE, tag)
+          : doc.createElement(tag),
+    createTextNode: (t) => doc.createTextNode(t),
+    createComment: (d) => (doc.createComment ? doc.createComment(d) : doc.createTextNode('')),
+    insertNode: (p, n, ref) => (ref && p.insertBefore ? p.insertBefore(n, ref) : p.appendChild(n)),
+    removeNode: (n, p) => {
+      if (n.parentNode) n.parentNode.removeChild(n);
+      else if (n.parentNode === undefined && p) p.removeChild(n);
+      else if (n.parentNode === undefined && typeof n.remove === 'function') n.remove();
     },
-    createTextNode(text) {
-      return doc.createTextNode(text);
-    },
-    createComment(data) {
-      return doc.createComment ? doc.createComment(data) : doc.createTextNode('');
-    },
-    insertNode(parent, node, beforeRef) {
-      if (beforeRef && parent.insertBefore) {
-        parent.insertBefore(node, beforeRef);
-      } else {
-        parent.appendChild(node);
-      }
-    },
-    removeNode(node, parent) {
-      if (node.parentNode) {
-        node.parentNode.removeChild(node);
-      } else if (node.parentNode === undefined && parent) {
-        parent.removeChild(node);
-      } else if (node.parentNode === undefined && typeof node.remove === 'function') {
-        node.remove();
-      }
-    },
-    setAttribute(el, name, value) {
-      el.setAttribute(name, value);
-    },
-    removeAttribute(el, name) {
-      el.removeAttribute(name);
-    },
-    setText(node, value) {
-      node.data = value;
-    },
-    addEventListener(el, type, listener, options) {
-      if (options !== undefined) {
-        el.addEventListener(type, listener, options);
-      } else {
-        el.addEventListener(type, listener);
-      }
-    },
-    removeEventListener(el, type, listener, options) {
-      if (options !== undefined) {
-        el.removeEventListener(type, listener, options);
-      } else {
-        el.removeEventListener(type, listener);
-      }
-    },
+    setAttribute: (el, k, v) => el.setAttribute(k, v),
+    removeAttribute: (el, k) => el.removeAttribute(k),
+    setText: (n, v) => { n.data = v; },
+    addEventListener: (el, t, l, o) => (o !== undefined ? el.addEventListener(t, l, o) : el.addEventListener(t, l)),
+    removeEventListener: (el, t, l, o) => (o !== undefined ? el.removeEventListener(t, l, o) : el.removeEventListener(t, l)),
   };
 }
 
@@ -1544,17 +1533,7 @@ function createCoreDomEngine(
     onMismatchStrategy?: 'recover' | 'throw';
   }
 ) {
-  const stats: MountStats = {
-    nodesCreated: 0,
-    nodesAdopted: 0,
-    nodesReused: 0,
-    nodesMoved: 0,
-    nodesRemoved: 0,
-    reactiveUpdates: 0,
-    activeDisposers: 0,
-    errorsRecovered: 0,
-    hydrationMismatches: 0,
-  };
+  const stats = createEmptyMountStats();
 
   const namespaceStack: ElementNamespace[] = [];
 
@@ -1682,13 +1661,7 @@ function createCoreDomEngine(
     }
 
     for (const [rawKey, rawVal] of Object.entries(props)) {
-      if (
-        UNSAFE_PROP_KEYS.has(rawKey) ||
-        rawKey === 'children' ||
-        rawKey === 'slots' ||
-        rawKey === 'ref' ||
-        rawKey === 'key'
-      ) {
+      if (isReservedPropKey(rawKey)) {
         continue;
       }
 
@@ -1716,15 +1689,14 @@ function createCoreDomEngine(
               : null;
         if (binding) {
           const eventName = rawKey.slice(2).toLowerCase();
-          const hasOpts =
-            binding.capture !== undefined || binding.once !== undefined || binding.passive !== undefined;
-          const opts = hasOpts
-            ? {
-                ...(binding.capture !== undefined ? { capture: !!binding.capture } : {}),
-                ...(binding.once !== undefined ? { once: !!binding.once } : {}),
-                ...(binding.passive !== undefined ? { passive: !!binding.passive } : {}),
-              }
-            : undefined;
+          const opts: AddEventListenerOptions | undefined =
+            binding.capture !== undefined || binding.once !== undefined || binding.passive !== undefined
+              ? {
+                  capture: binding.capture !== undefined ? !!binding.capture : undefined,
+                  once: binding.once !== undefined ? !!binding.once : undefined,
+                  passive: binding.passive !== undefined ? !!binding.passive : undefined,
+                }
+              : undefined;
           host.addEventListener(el, eventName, binding.handler, opts);
           registerDisposer(disposers, () =>
             host.removeEventListener(el, eventName, binding.handler, opts?.capture ? { capture: true } : undefined)
@@ -1783,10 +1755,7 @@ function createCoreDomEngine(
             firstAttr = false;
             applyAttr(next);
           } catch (err) {
-            if (errSink && !isThenable(err) && errSink(err)) {
-              return;
-            }
-            throw err;
+            if (handleRegionErr(err, errSink)) return;
           }
         });
         registerDisposer(disposers, stopAttr);
@@ -1800,6 +1769,12 @@ function createCoreDomEngine(
     key: string | number;
     nodes: Array<DomElementLike | DomTextLike>;
     disposers: Array<() => void>;
+  }
+
+  function captureScopedEffect() {
+    const c = contextStack.slice();
+    const ns = currentNamespace();
+    return (fn: () => void) => effect(() => withRestoredContexts(c, fn, ns));
   }
 
   function mountForRegion(
@@ -1819,22 +1794,15 @@ function createCoreDomEngine(
     }
   ): Array<DomElementLike | DomTextLike> {
 
-    const endAnchor = adoptedInitial
-      ? adoptedInitial.anchor
-      : (() => {
-          const a = makeMarker('vwf-for-end');
-          insertNode(parent, a, null);
-          return a;
-        })();
+    const endAnchor = adoptedInitial ? adoptedInitial.anchor : makeMarker('vwf-for-end');
+    if (!adoptedInitial) insertNode(parent, endAnchor, null);
 
     let currentEntries: KeyedEntry[] = [];
     let fallbackNodes: Array<DomElementLike | DomTextLike> = [];
     let fallbackDisposers: Array<() => void> = [];
     let isFirstRun = true;
-    const capturedContexts = contextStack.slice();
-    const capturedNs = currentNamespace();
 
-    const stop = effect(() => withRestoredContexts(capturedContexts, () => {
+    const stop = captureScopedEffect()(() => {
       try {
         const rawList = typeof forProps.each === 'function' ? forProps.each() : forProps.each;
         const list = rawList ?? [];
@@ -1846,10 +1814,7 @@ function createCoreDomEngine(
         const targetParent = endAnchor.parentNode ?? parent;
 
         if (list.length === 0) {
-          for (const entry of currentEntries) {
-            runDisposers(entry.disposers);
-            removeDomNodes(entry.nodes, targetParent);
-          }
+          for (const entry of currentEntries) clearRegion(entry.disposers, entry.nodes, targetParent);
           currentEntries = [];
 
           if (isFirstRun && adoptedInitial?.nodes.length) {
@@ -1874,12 +1839,8 @@ function createCoreDomEngine(
           return;
         }
 
-        // Non-empty list: dispose fallback if active
         if (fallbackNodes.length > 0 || fallbackDisposers.length > 0) {
-          runDisposers(fallbackDisposers);
-          fallbackDisposers = [];
-          removeDomNodes(fallbackNodes, targetParent);
-          fallbackNodes = [];
+          clearRegion(fallbackDisposers, fallbackNodes, targetParent);
         }
 
         const seenKeys = new Set<string | number>();
@@ -1900,9 +1861,7 @@ function createCoreDomEngine(
           let finalKey = baseKey;
           if (seenKeys.has(finalKey)) {
             let dupIdx = 1;
-            while (seenKeys.has(`${String(baseKey)}#dup_${dupIdx}`)) {
-              dupIdx += 1;
-            }
+            while (seenKeys.has(`${String(baseKey)}#dup_${dupIdx}`)) dupIdx += 1;
             finalKey = `${String(baseKey)}#dup_${dupIdx}`;
           }
           seenKeys.add(finalKey);
@@ -1918,22 +1877,15 @@ function createCoreDomEngine(
         };
 
         if (isFirstRun && adoptedInitial?.hydrateNodes) {
-          const hydratedItems = desiredItems.map((d) => ({ key: d.key, view: resolveItemView(d) }));
-          currentEntries = adoptedInitial.hydrateNodes(adoptedInitial.nodes, hydratedItems, targetParent);
+          currentEntries = adoptedInitial.hydrateNodes(
+            adoptedInitial.nodes,
+            desiredItems.map((d) => ({ key: d.key, view: resolveItemView(d) })),
+            targetParent
+          );
           isFirstRun = false;
           return;
         }
         isFirstRun = false;
-
-        // Fast initial mount when no previous entries exist
-        if (currentEntries.length === 0) {
-          currentEntries = desiredItems.map((d) => {
-            const itemDisposers: Array<() => void> = [];
-            const createdNodes = renderIntoArray(targetParent, endAnchor, resolveItemView(d), itemDisposers, errSink);
-            return { key: d.key, nodes: createdNodes, disposers: itemDisposers };
-          });
-          return;
-        }
 
         // Keyed LIS Reconciliation
         const prevMap = new Map<string | number, { entry: KeyedEntry; index: number }>();
@@ -1943,10 +1895,7 @@ function createCoreDomEngine(
 
         const nextKeySet = new Set(desiredItems.map((d) => d.key));
         for (const oldEntry of currentEntries) {
-          if (!nextKeySet.has(oldEntry.key)) {
-            runDisposers(oldEntry.disposers);
-            removeDomNodes(oldEntry.nodes, targetParent);
-          }
+          if (!nextKeySet.has(oldEntry.key)) clearRegion(oldEntry.disposers, oldEntry.nodes, targetParent);
         }
 
         const prevPositions = desiredItems.map((d) => prevMap.get(d.key)?.index ?? -1);
@@ -1980,21 +1929,15 @@ function createCoreDomEngine(
 
         currentEntries = nextEntries;
       } catch (err) {
-        if (errSink && !isThenable(err) && errSink(err)) {
-          return;
-        }
-        throw err;
+        if (handleRegionErr(err, errSink)) return;
       }
-    }, capturedNs));
+    });
 
     registerDisposer(disposers, () => {
       stop();
-      runDisposers(fallbackDisposers);
-      removeDomNodes(fallbackNodes, endAnchor.parentNode ?? parent);
-      for (const entry of currentEntries) {
-        runDisposers(entry.disposers);
-        removeDomNodes(entry.nodes, endAnchor.parentNode ?? parent);
-      }
+      const p = endAnchor.parentNode ?? parent;
+      clearRegion(fallbackDisposers, fallbackNodes, p);
+      for (const entry of currentEntries) clearRegion(entry.disposers, entry.nodes, p);
       if (endAnchor.parentNode) endAnchor.parentNode.removeChild(endAnchor);
     });
 
@@ -2002,6 +1945,223 @@ function createCoreDomEngine(
     for (const e of currentEntries) outNodes.push(...e.nodes);
     outNodes.push(...fallbackNodes, endAnchor);
     return outNodes;
+  }
+
+  function clearRegion(
+    d: Array<() => void>,
+    n: Array<DomElementLike | DomTextLike>,
+    p: DomElementLike | null
+  ) {
+    runDisposers(d);
+    d.length = 0;
+    removeDomNodes(n, p);
+    n.length = 0;
+  }
+
+  function handleRegionErr(err: unknown, errSink: ErrorSink | null): boolean {
+    if (errSink && !isThenable(err) && errSink(err)) return true;
+    throw err;
+  }
+
+  function isTextLikeSlot(v: unknown): v is string | number | null | undefined | boolean {
+    return typeof v === 'string' || typeof v === 'number' || v === null || v === undefined || typeof v === 'boolean';
+  }
+
+  function isMemoEl(v: unknown): ValdevraElement | null {
+    return isValdevraElement(v) && typeof v.type === 'function' && v.type.memoCompare ? v : null;
+  }
+
+  function matchesMemo(prev: ValdevraElement | null, next: unknown): next is ValdevraElement {
+    return Boolean(
+      prev &&
+      isValdevraElement(next) &&
+      typeof next.type === 'function' &&
+      next.type === prev.type &&
+      next.type.memoCompare?.(prev.props, next.props)
+    );
+  }
+
+  function bindRegionDispose(
+    disposers: Array<() => void>,
+    stop: () => void,
+    innerDisposers: Array<() => void>,
+    currentNodes: Array<DomElementLike | DomTextLike>,
+    anchor: DomTextLike,
+    parent: DomElementLike,
+    extra?: () => void
+  ) {
+    registerDisposer(disposers, () => {
+      extra?.();
+      stop();
+      clearRegion(innerDisposers, currentNodes, anchor.parentNode ?? parent);
+      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+    });
+  }
+
+  function mountDynamicSlot(
+    parent: DomElementLike,
+    accessor: ViewAccessor,
+    disposers: Array<() => void>,
+    errSink: ErrorSink | null,
+    anchor: DomTextLike,
+    hydrateFirst?: (
+      nextVal: ViewChild,
+      innerDisposers: Array<() => void>,
+      setSlot: (txt: DomTextLike | null, nodes: Array<DomElementLike | DomTextLike>) => void
+    ) => void
+  ): Array<DomElementLike | DomTextLike> {
+    let currentNodes: Array<DomElementLike | DomTextLike> = [];
+    let innerDisposers: Array<() => void> = [];
+    let textNodeSlot: DomTextLike | null = null;
+    let prevMemoEl: ValdevraElement | null = null;
+    let isFirstRun = true;
+    const stop = captureScopedEffect()(() => {
+      try {
+        const nextVal = accessor();
+        if (!isFirstRun) stats.reactiveUpdates += 1;
+
+        if (isFirstRun && hydrateFirst) {
+          isFirstRun = false;
+          prevMemoEl = isMemoEl(nextVal);
+          hydrateFirst(nextVal, innerDisposers, (txt, nodes) => {
+            textNodeSlot = txt;
+            currentNodes.length = 0;
+            currentNodes.push(...nodes);
+          });
+          return;
+        }
+
+        if (!isFirstRun && matchesMemo(prevMemoEl, nextVal)) {
+          prevMemoEl = nextVal;
+          return;
+        }
+        isFirstRun = false;
+
+        if (textNodeSlot !== null && isTextLikeSlot(nextVal)) {
+          host.setText(textNodeSlot, nextVal === null || nextVal === undefined || typeof nextVal === 'boolean' ? '' : String(nextVal));
+          prevMemoEl = null;
+          return;
+        }
+
+        const targetParent = anchor.parentNode ?? parent;
+        clearRegion(innerDisposers, currentNodes, targetParent);
+        textNodeSlot = null;
+
+        if (typeof nextVal === 'string' || typeof nextVal === 'number') {
+          const txt = host.createTextNode(String(nextVal));
+          stats.nodesCreated += 1;
+          insertNode(targetParent, txt, anchor);
+          textNodeSlot = txt;
+          currentNodes.push(txt);
+          prevMemoEl = null;
+          return;
+        }
+
+        prevMemoEl = isMemoEl(nextVal);
+        currentNodes.push(...renderIntoArray(targetParent, anchor, nextVal, innerDisposers, errSink));
+      } catch (err) {
+        if (handleRegionErr(err, errSink)) return;
+      }
+    });
+
+    bindRegionDispose(disposers, stop, innerDisposers, currentNodes, anchor, parent);
+    return [anchor, ...currentNodes];
+  }
+
+  function mountPortalRegion(
+    parent: DomElementLike,
+    portalProps: PortalProps,
+    disposers: Array<() => void>,
+    errSink: ErrorSink | null,
+    beforeRef: DomElementLike | DomTextLike | null = null
+  ): Array<DomElementLike | DomTextLike> {
+    const anchor = makeMarker('vwf-portal');
+    insertNode(parent, anchor, beforeRef);
+    const pDisposers: Array<() => void> = [];
+    const pNodes: Array<DomElementLike | DomTextLike> = [];
+    let activeTarget: DomElementLike | null = null;
+
+    const syncTarget = (next: DomElementLike | null | undefined) => {
+      const normalized = next ?? null;
+      if (normalized === activeTarget) return;
+      clearRegion(pDisposers, pNodes, activeTarget);
+      activeTarget = normalized;
+      if (activeTarget) {
+        pNodes.push(...appendChildView(activeTarget, portalProps.children ?? null, pDisposers, errSink));
+      }
+    };
+
+    const stopTarget =
+      typeof portalProps.target === 'function'
+        ? captureScopedEffect()(() => syncTarget((portalProps.target as () => DomElementLike | null | undefined)()))
+        : (syncTarget(portalProps.target), null);
+
+    registerDisposer(disposers, () => {
+      stopTarget?.();
+      clearRegion(pDisposers, pNodes, activeTarget);
+      activeTarget = null;
+      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+    });
+    return [anchor];
+  }
+
+  function mountShowRegion(
+    parent: DomElementLike,
+    showProps: ShowProps,
+    disposers: Array<() => void>,
+    errSink: ErrorSink | null,
+    hydrationSlice?: {
+      anchor: DomTextLike;
+      ssrNodes: Array<DomElementLike | DomTextLike>;
+      path: string;
+    }
+  ): Array<DomElementLike | DomTextLike> {
+    const anchor = hydrationSlice ? hydrationSlice.anchor : makeMarker('vwf-show');
+    if (!hydrationSlice) parent.appendChild(anchor);
+    const currentNodes: Array<DomElementLike | DomTextLike> = [];
+    const innerDisposers: Array<() => void> = [];
+    let isFirstRun = true;
+    let prevTruthy = false;
+    let prevValue: unknown = undefined;
+    const isCallback = typeof showProps.children === 'function';
+    const isKeyed = showProps.keyed ?? isCallback;
+
+    const stop = captureScopedEffect()(() => {
+      try {
+        const value = typeof showProps.when === 'function' ? (showProps.when as () => unknown)() : showProps.when;
+        const truthy = Boolean(value);
+        if (!isFirstRun) {
+          if (truthy === prevTruthy && (!truthy || !isKeyed || Object.is(value, prevValue))) {
+            prevValue = value;
+            return;
+          }
+          stats.reactiveUpdates += 1;
+        }
+        prevTruthy = truthy;
+        prevValue = value;
+        const firstHydrate = isFirstRun && hydrationSlice !== undefined;
+        isFirstRun = false;
+
+        const targetParent = anchor.parentNode ?? parent;
+        if (!firstHydrate) clearRegion(innerDisposers, currentNodes, targetParent);
+
+        const nextView: ViewChild = truthy
+          ? isCallback
+            ? (showProps.children as (v: any) => ViewChild)(value)
+            : (showProps.children as ViewChild)
+          : (showProps.fallback ?? null);
+        currentNodes.push(
+          ...(firstHydrate
+            ? hydrateIntoParentBeforeAnchor(targetParent, hydrationSlice!.ssrNodes, anchor, nextView, innerDisposers, errSink, hydrationSlice!.path)
+            : renderIntoArray(targetParent, anchor, nextView, innerDisposers, errSink))
+        );
+      } catch (err) {
+        if (handleRegionErr(err, errSink)) return;
+      }
+    });
+
+    bindRegionDispose(disposers, stop, innerDisposers, currentNodes, anchor, parent);
+    return [...currentNodes, anchor];
   }
 
   function mountSuspenseRegion(
@@ -2016,82 +2176,84 @@ function createCoreDomEngine(
     }
   ): Array<DomElementLike | DomTextLike> {
     const anchor = hydrationSlice ? hydrationSlice.anchor : makeMarker('vwf-suspense');
-    if (!hydrationSlice) {
-      insertNode(parent, anchor, null);
-    }
+    if (!hydrationSlice) insertNode(parent, anchor, null);
     const retrySignal = signal(0);
-    let currentNodes: Array<DomElementLike | DomTextLike> = [];
-    let innerDisposers: Array<() => void> = [];
+    const currentNodes: Array<DomElementLike | DomTextLike> = [];
+    const innerDisposers: Array<() => void> = [];
     let isFirstRun = true;
+    let isPending = false;
     let disposed = false;
-    const capturedContexts = contextStack.slice();
-    const capturedNs = currentNamespace();
+    let pendingEpoch = 0;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const suspenseTimeout = clampTimerMs(spProps.timeoutMs);
 
-    const stop = effect(() => withRestoredContexts(capturedContexts, () => {
+    const clearTimer = () => {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+    };
+
+    const stop = captureScopedEffect()(() => {
       retrySignal.get();
+      const myEpoch = ++pendingEpoch;
+      clearTimer();
       const firstHydrate = isFirstRun && hydrationSlice !== undefined;
       if (!isFirstRun) stats.reactiveUpdates += 1;
       isFirstRun = false;
 
       const targetParent = anchor.parentNode ?? parent;
-      if (!firstHydrate) {
-        runDisposers(innerDisposers);
-        innerDisposers = [];
-        removeDomNodes(currentNodes, targetParent);
-        currentNodes = [];
-      }
+      if (!firstHydrate) clearRegion(innerDisposers, currentNodes, targetParent);
 
       try {
-        currentNodes = firstHydrate
-          ? hydrateIntoParentBeforeAnchor(
-              targetParent,
-              hydrationSlice!.ssrNodes,
-              anchor,
-              spProps.children ?? null,
-              innerDisposers,
-              errSink,
-              hydrationSlice!.path
-            )
-          : renderIntoArray(targetParent, anchor, spProps.children ?? null, innerDisposers, errSink);
+        currentNodes.push(
+          ...(firstHydrate
+            ? hydrateIntoParentBeforeAnchor(targetParent, hydrationSlice!.ssrNodes, anchor, spProps.children ?? null, innerDisposers, errSink, hydrationSlice!.path)
+            : renderIntoArray(targetParent, anchor, spProps.children ?? null, innerDisposers, errSink))
+        );
+        if (isPending) {
+          isPending = false;
+          spProps.onResolve?.();
+        }
       } catch (err) {
         if (isThenable(err)) {
-          runDisposers(innerDisposers);
-          innerDisposers = [];
-          removeDomNodes(currentNodes, targetParent);
-          currentNodes = firstHydrate && hydrationSlice!.ssrNodes.length > 0
-            ? hydrateIntoParentBeforeAnchor(
-                targetParent,
-                hydrationSlice!.ssrNodes,
-                anchor,
-                spProps.fallback,
-                innerDisposers,
-                errSink,
-                `${hydrationSlice!.path}:fallback`
-              )
-            : renderIntoArray(targetParent, anchor, spProps.fallback, innerDisposers, errSink);
-          void err.then(
-            () => {
-              if (!disposed) retrySignal.set((n) => n + 1);
-            },
-            () => {
-              if (!disposed) retrySignal.set((n) => n + 1);
-            }
+          if (!isPending) {
+            isPending = true;
+            spProps.onPending?.();
+          }
+          clearRegion(innerDisposers, currentNodes, targetParent);
+          currentNodes.push(
+            ...(firstHydrate && hydrationSlice!.ssrNodes.length > 0
+              ? hydrateIntoParentBeforeAnchor(targetParent, hydrationSlice!.ssrNodes, anchor, spProps.fallback, innerDisposers, errSink, `${hydrationSlice!.path}:fallback`)
+              : renderIntoArray(targetParent, anchor, spProps.fallback, innerDisposers, errSink))
           );
+          if (suspenseTimeout !== undefined) {
+            timeoutHandle = setTimeout(() => {
+              timeoutHandle = null;
+              if (disposed || myEpoch !== pendingEpoch) return;
+              pendingEpoch += 1;
+              const tErr = new ValdevraViewError(`Suspense boundary timed out after ${suspenseTimeout}ms`, 'SUSPENSE_TIMEOUT');
+              if (errSink && errSink(tErr)) return;
+              throw tErr;
+            }, suspenseTimeout);
+          }
+          const retry = () => {
+            if (disposed || myEpoch !== pendingEpoch) return;
+            clearTimer();
+            retrySignal.set((n) => n + 1);
+          };
+          void err.then(retry, retry);
           return;
         }
-        if (errSink && errSink(err)) {
-          return;
-        }
+        if (errSink && errSink(err)) return;
         throw err;
       }
-    }, capturedNs));
+    });
 
-    registerDisposer(disposers, () => {
+    bindRegionDispose(disposers, stop, innerDisposers, currentNodes, anchor, parent, () => {
       disposed = true;
-      stop();
-      runDisposers(innerDisposers);
-      removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+      pendingEpoch += 1;
+      clearTimer();
     });
     return [anchor, ...currentNodes];
   }
@@ -2113,128 +2275,110 @@ function createCoreDomEngine(
 
     const errorSignal = signal<Error | null>(null);
     const resetEpoch = signal(0);
-    let currentNodes: Array<DomElementLike | DomTextLike> = [];
-    let innerDisposers: Array<() => void> = [];
     let isFirstRun = true;
     let mountedWithError = false;
-    const capturedContexts = contextStack.slice();
-    const capturedNs = currentNamespace();
+    let lastErrorObj: Error | null = null;
+    let prevKeys: readonly unknown[] | null = null;
+    const runScoped = captureScopedEffect();
 
-    const reset = () => {
+    const readKeys = (): readonly unknown[] | null => {
+      if (ebProps.resetKeys === undefined) return null;
+      try {
+        const raw = typeof ebProps.resetKeys === 'function' ? ebProps.resetKeys() : ebProps.resetKeys;
+        return Array.isArray(raw) ? raw.slice() : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const doReset = (reason: 'manual' | 'resetKeys') => {
+      const err = lastErrorObj;
+      lastErrorObj = null;
+      if (err) ebProps.onReset?.({ reason, error: err });
       batch(() => {
         errorSignal.set(null);
         resetEpoch.set((n) => n + 1);
       });
     };
 
+    const reset = () => doReset('manual');
+
+    const stopKeys =
+      typeof ebProps.resetKeys === 'function'
+        ? runScoped(() => {
+            const next = readKeys();
+            const changed =
+              prevKeys !== null &&
+              (!next || next.length !== prevKeys.length || next.some((v, i) => !Object.is(v, prevKeys![i])));
+            prevKeys = next;
+            if (lastErrorObj !== null && changed) doReset('resetKeys');
+          })
+        : ((prevKeys = readKeys()), null);
+
     const handleChildError: ErrorSink = (err) => {
       if (isThenable(err)) return false;
       const errObj = err instanceof Error ? err : new Error(String(err));
+      lastErrorObj = errObj;
       stats.errorsRecovered += 1;
       ebProps.onError?.(errObj);
       errorSignal.set(errObj);
       return true;
     };
 
-    const stop = effect(() => withRestoredContexts(capturedContexts, () => {
+    const renderEbFallback = (targetParent: DomElementLike, errObj: Error): boolean => {
+      try {
+        const fb = typeof ebProps.fallback === 'function' ? ebProps.fallback(errObj, reset) : ebProps.fallback;
+        currentNodes.push(...renderIntoArray(targetParent, anchor, fb, innerDisposers, parentErrSink));
+        return true;
+      } catch (fbErr) {
+        if (handleRegionErr(fbErr, parentErrSink)) return false;
+        throw fbErr;
+      }
+    };
+
+    const currentNodes: Array<DomElementLike | DomTextLike> = [];
+    const innerDisposers: Array<() => void> = [];
+    const stop = runScoped(() => {
       const currentErr = errorSignal.get();
       resetEpoch.get();
-      if (!isFirstRun) {
-        stats.reactiveUpdates += 1;
-      }
-
+      if (!isFirstRun) stats.reactiveUpdates += 1;
       const targetParent = anchor.parentNode ?? parent;
-
-      if (!(isFirstRun && hydrationSlice)) {
-        runDisposers(innerDisposers);
-        innerDisposers = [];
-        removeDomNodes(currentNodes, targetParent);
-        currentNodes = [];
-      }
+      if (!(isFirstRun && hydrationSlice)) clearRegion(innerDisposers, currentNodes, targetParent);
 
       if (currentErr !== null) {
         mountedWithError = true;
-        try {
-          const fb =
-            typeof ebProps.fallback === 'function'
-              ? ebProps.fallback(currentErr, reset)
-              : ebProps.fallback;
-          currentNodes = renderIntoArray(targetParent, anchor, fb, innerDisposers, parentErrSink);
-        } catch (fbErr) {
-          if (parentErrSink && !isThenable(fbErr) && parentErrSink(fbErr)) {
-            return;
-          }
-          throw fbErr;
-        }
+        if (!renderEbFallback(targetParent, currentErr)) return;
         isFirstRun = false;
         return;
       }
 
       mountedWithError = false;
       try {
-        if (isFirstRun && hydrationSlice) {
-          currentNodes = hydrateIntoParentBeforeAnchor(
-            targetParent,
-            hydrationSlice.ssrNodes,
-            anchor,
-            ebProps.children ?? null,
-            innerDisposers,
-            handleChildError,
-            'error-boundary'
-          );
-        } else {
-          currentNodes = renderIntoArray(
-            targetParent,
-            anchor,
-            ebProps.children ?? null,
-            innerDisposers,
-            handleChildError
-          );
-        }
+        currentNodes.push(
+          ...(isFirstRun && hydrationSlice
+            ? hydrateIntoParentBeforeAnchor(targetParent, hydrationSlice.ssrNodes, anchor, ebProps.children ?? null, innerDisposers, handleChildError, 'error-boundary')
+            : renderIntoArray(targetParent, anchor, ebProps.children ?? null, innerDisposers, handleChildError))
+        );
       } catch (err) {
         if (isThenable(err)) {
-          runDisposers(innerDisposers);
-          innerDisposers = [];
-          removeDomNodes(currentNodes, targetParent);
-          currentNodes = [];
+          clearRegion(innerDisposers, currentNodes, targetParent);
           throw err;
         }
         const errObj = err instanceof Error ? err : new Error(String(err));
         if (!mountedWithError) {
+          lastErrorObj = errObj;
           stats.errorsRecovered += 1;
           ebProps.onError?.(errObj);
-          runDisposers(innerDisposers);
-          innerDisposers = [];
-          removeDomNodes(currentNodes, targetParent);
-          if (isFirstRun && hydrationSlice) {
-            removeDomNodes(hydrationSlice.ssrNodes, targetParent);
-          }
-          currentNodes = [];
-          try {
-            const fb =
-              typeof ebProps.fallback === 'function'
-                ? ebProps.fallback(errObj, reset)
-                : ebProps.fallback;
-            currentNodes = renderIntoArray(targetParent, anchor, fb, innerDisposers, parentErrSink);
-          } catch (fbErr) {
-            if (parentErrSink && !isThenable(fbErr) && parentErrSink(fbErr)) {
-              return;
-            }
-            throw fbErr;
-          }
+          clearRegion(innerDisposers, currentNodes, targetParent);
+          if (isFirstRun && hydrationSlice) removeDomNodes(hydrationSlice.ssrNodes, targetParent);
+          renderEbFallback(targetParent, errObj);
         }
       } finally {
         isFirstRun = false;
       }
-    }, capturedNs));
-
-    registerDisposer(disposers, () => {
-      stop();
-      runDisposers(innerDisposers);
-      removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
     });
 
+    bindRegionDispose(disposers, stop, innerDisposers, currentNodes, anchor, parent, () => stopKeys?.());
     return [...currentNodes, anchor];
   }
 
@@ -2259,90 +2403,7 @@ function createCoreDomEngine(
     if (typeof child === 'function') {
       const anchor = makeMarker('vwf-dyn');
       parent.appendChild(anchor);
-      let currentNodes: Array<DomElementLike | DomTextLike> = [];
-      let innerDisposers: Array<() => void> = [];
-      let textNodeSlot: DomTextLike | null = null;
-      let prevMemoEl: ValdevraElement | null = null;
-      let isFirstRun = true;
-      const capturedContexts = contextStack.slice();
-      const capturedNs = currentNamespace();
-
-      const stop = effect(() => withRestoredContexts(capturedContexts, () => {
-        try {
-          const nextVal = (child as ViewAccessor)();
-          if (!isFirstRun) {
-            stats.reactiveUpdates += 1;
-          }
-
-          if (
-            !isFirstRun &&
-            prevMemoEl &&
-            isValdevraElement(nextVal) &&
-            typeof nextVal.type === 'function' &&
-            nextVal.type === prevMemoEl.type &&
-            nextVal.type.memoCompare?.(prevMemoEl.props, nextVal.props)
-          ) {
-            prevMemoEl = nextVal;
-            return;
-          }
-          isFirstRun = false;
-
-          // Fast surgical O(1) path for primitive/text signal updates
-          if (
-            textNodeSlot !== null &&
-            (typeof nextVal === 'string' ||
-              typeof nextVal === 'number' ||
-              nextVal === null ||
-              nextVal === undefined ||
-              typeof nextVal === 'boolean')
-          ) {
-            host.setText(
-              textNodeSlot,
-              nextVal === null || nextVal === undefined || typeof nextVal === 'boolean'
-                ? ''
-                : String(nextVal)
-            );
-            prevMemoEl = null;
-            return;
-          }
-
-          runDisposers(innerDisposers);
-          innerDisposers = [];
-          removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-          currentNodes = [];
-          textNodeSlot = null;
-
-          const targetParent = anchor.parentNode ?? parent;
-          if (typeof nextVal === 'string' || typeof nextVal === 'number') {
-            const txt = host.createTextNode(String(nextVal));
-            stats.nodesCreated += 1;
-            insertNode(targetParent, txt, anchor);
-            textNodeSlot = txt;
-            currentNodes = [txt];
-            prevMemoEl = null;
-            return;
-          }
-
-          prevMemoEl =
-            isValdevraElement(nextVal) && typeof nextVal.type === 'function' && nextVal.type.memoCompare
-              ? nextVal
-              : null;
-          currentNodes = renderIntoArray(targetParent, anchor, nextVal, innerDisposers, errSink);
-        } catch (err) {
-          if (errSink && !isThenable(err) && errSink(err)) {
-            return;
-          }
-          throw err;
-        }
-      }, capturedNs));
-
-      registerDisposer(disposers, () => {
-        stop();
-        runDisposers(innerDisposers);
-        removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-        if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
-      });
-      return [anchor, ...currentNodes];
+      return mountDynamicSlot(parent, child as ViewAccessor, disposers, errSink, anchor);
     }
 
     if (Array.isArray(child)) {
@@ -2369,22 +2430,11 @@ function createCoreDomEngine(
     }
 
     if (child.type === VWF_PORTAL || child.type === Portal) {
-      const portalProps = child.props as unknown as PortalProps;
-      const anchor = makeMarker('vwf-portal');
-      parent.appendChild(anchor);
-      const portalDisposers: Array<() => void> = [];
-      let portalNodes: Array<DomElementLike | DomTextLike> = [];
-      const resolvedTarget =
-        typeof portalProps.target === 'function' ? portalProps.target() : portalProps.target;
-      if (resolvedTarget) {
-        portalNodes = appendChildView(resolvedTarget, portalProps.children ?? null, portalDisposers, errSink);
-      }
-      registerDisposer(disposers, () => {
-        runDisposers(portalDisposers);
-        removeDomNodes(portalNodes, resolvedTarget);
-        if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
-      });
-      return [anchor];
+      return mountPortalRegion(parent, child.props as unknown as PortalProps, disposers, errSink);
+    }
+
+    if (child.type === Show) {
+      return mountShowRegion(parent, child.props as unknown as ShowProps, disposers, errSink);
     }
 
     if (child.type === ErrorBoundary) {
@@ -2527,10 +2577,11 @@ function createCoreDomEngine(
       return txt;
     }
 
+    const describeNode = (n: DomElementLike | DomTextLike | undefined) =>
+      n ? (n.nodeType === 1 ? (n as DomElementLike).tagName.toLowerCase() : `#node(${n.nodeType})`) : 'eof';
+
     function walk(vNode: ViewChild, vPath: string): void {
-      if (vNode === null || vNode === undefined || typeof vNode === 'boolean') {
-        return;
-      }
+      if (vNode === null || vNode === undefined || typeof vNode === 'boolean') return;
 
       if (typeof vNode === 'string' || typeof vNode === 'number') {
         const expectedText = String(vNode);
@@ -2541,12 +2592,7 @@ function createCoreDomEngine(
           resultNodes.push(txt);
           return;
         }
-        reportMismatch({
-          path: vPath,
-          reason: 'missing-node',
-          expected: `text(${expectedText})`,
-          actual: cur ? (cur.nodeType === 1 ? (cur as DomElementLike).tagName.toLowerCase() : `#node(${cur.nodeType})`) : 'eof',
-        });
+        reportMismatch({ path: vPath, reason: 'missing-node', expected: `text(${expectedText})`, actual: describeNode(cur) });
         const txt = host.createTextNode(expectedText);
         stats.nodesCreated += 1;
         insertNode(parent, txt, nextBeforeRef());
@@ -2559,166 +2605,46 @@ function createCoreDomEngine(
         const region = consumeCommentRegion('vwf-d', '/vwf-d', 'vwf-dyn', vPath);
         const markedSlice = region?.closed ? region.slice : null;
         const anchor = region ? region.anchor : makeMarker('vwf-dyn');
-
-        let currentNodes: Array<DomElementLike | DomTextLike> = [];
-        let innerDisposers: Array<() => void> = [];
-        let textNodeSlot: DomTextLike | null = null;
-        let prevMemoEl: ValdevraElement | null = null;
-        let isFirstRun = true;
-        const capturedContexts = contextStack.slice();
-        const capturedNs = currentNamespace();
-
-        const stop = effect(() => withRestoredContexts(capturedContexts, () => {
-          try {
-            const nextVal = (vNode as ViewAccessor)();
-            if (!isFirstRun) {
-              stats.reactiveUpdates += 1;
-            }
-
-            if (isFirstRun) {
-              isFirstRun = false;
-              prevMemoEl =
-                isValdevraElement(nextVal) && typeof nextVal.type === 'function' && nextVal.type.memoCompare
-                  ? nextVal
-                  : null;
-              if (markedSlice !== null) {
-                if (
-                  markedSlice.length === 1 &&
-                  markedSlice[0].nodeType === 3 &&
-                  (typeof nextVal === 'string' || typeof nextVal === 'number')
-                ) {
-                  const txt = adoptText(markedSlice[0] as DomTextLike, String(nextVal), vPath);
-                  textNodeSlot = txt;
-                  currentNodes = [txt];
-                } else {
-                  currentNodes = hydrateIntoParentBeforeAnchor(
-                    parent,
-                    markedSlice,
-                    anchor,
-                    nextVal,
-                    innerDisposers,
-                    errSink,
-                    vPath
-                  );
-                }
-                return;
+        resultNodes.push(
+          ...mountDynamicSlot(parent, vNode as ViewAccessor, disposers, errSink, anchor, (nextVal, innerDisposers, setSlot) => {
+            if (markedSlice !== null) {
+              if (markedSlice.length === 1 && markedSlice[0].nodeType === 3 && (typeof nextVal === 'string' || typeof nextVal === 'number')) {
+                const txt = adoptText(markedSlice[0] as DomTextLike, String(nextVal), vPath);
+                setSlot(txt, [txt]);
+              } else {
+                setSlot(null, hydrateIntoParentBeforeAnchor(parent, markedSlice, anchor, nextVal, innerDisposers, errSink, vPath));
               }
-
-              // Markerless SSR hydration of dynamic slot
-              const maybeText = ssrNodes[cursor];
-              if (typeof nextVal === 'string' || typeof nextVal === 'number') {
-                const str = String(nextVal);
-                if (maybeText && maybeText.nodeType === 3) {
-                  const txt = adoptText(maybeText as DomTextLike, str, vPath);
-                  cursor += 1;
-                  insertNode(parent, anchor, nextBeforeRef());
-                  textNodeSlot = txt;
-                  currentNodes = [txt];
-                } else {
-                  reportMismatch({
-                    path: vPath,
-                    reason: 'missing-node',
-                    expected: `text(${str})`,
-                    actual: maybeText ? `#node(${maybeText.nodeType})` : 'eof',
-                  });
-                  insertNode(parent, anchor, nextBeforeRef());
-                  const txt = host.createTextNode(str);
-                  stats.nodesCreated += 1;
-                  insertNode(parent, txt, anchor);
-                  textNodeSlot = txt;
-                  currentNodes = [txt];
-                }
-                return;
-              }
-
-              if (nextVal === null || nextVal === undefined || typeof nextVal === 'boolean') {
-                insertNode(parent, anchor, nextBeforeRef());
-                currentNodes = [];
-                return;
-              }
-
-              const subRes = hydrateSlice(
-                parent,
-                ssrNodes.slice(cursor),
-                nextVal,
-                innerDisposers,
-                errSink,
-                vPath,
-                nextBeforeRef()
-              );
-              cursor += subRes.consumed;
-              insertNode(parent, anchor, nextBeforeRef());
-              currentNodes = subRes.adoptedAndCreated;
               return;
             }
-
-            if (
-              prevMemoEl &&
-              isValdevraElement(nextVal) &&
-              typeof nextVal.type === 'function' &&
-              nextVal.type === prevMemoEl.type &&
-              nextVal.type.memoCompare?.(prevMemoEl.props, nextVal.props)
-            ) {
-              prevMemoEl = nextVal;
-              return;
-            }
-
-            // Subsequent reactive runs (same O(1) path as mountView)
-            if (
-              textNodeSlot !== null &&
-              (typeof nextVal === 'string' ||
-                typeof nextVal === 'number' ||
-                nextVal === null ||
-                nextVal === undefined ||
-                typeof nextVal === 'boolean')
-            ) {
-              host.setText(
-                textNodeSlot,
-                nextVal === null || nextVal === undefined || typeof nextVal === 'boolean'
-                  ? ''
-                  : String(nextVal)
-              );
-              prevMemoEl = null;
-              return;
-            }
-
-            const targetParent = anchor.parentNode ?? parent;
-            runDisposers(innerDisposers);
-            innerDisposers = [];
-            removeDomNodes(currentNodes, targetParent);
-            currentNodes = [];
-            textNodeSlot = null;
-
+            const maybeText = ssrNodes[cursor];
             if (typeof nextVal === 'string' || typeof nextVal === 'number') {
-              const txt = host.createTextNode(String(nextVal));
-              stats.nodesCreated += 1;
-              insertNode(targetParent, txt, anchor);
-              textNodeSlot = txt;
-              currentNodes = [txt];
-              prevMemoEl = null;
+              const str = String(nextVal);
+              if (maybeText && maybeText.nodeType === 3) {
+                const txt = adoptText(maybeText as DomTextLike, str, vPath);
+                cursor += 1;
+                insertNode(parent, anchor, nextBeforeRef());
+                setSlot(txt, [txt]);
+              } else {
+                reportMismatch({ path: vPath, reason: 'missing-node', expected: `text(${str})`, actual: describeNode(maybeText) });
+                insertNode(parent, anchor, nextBeforeRef());
+                const txt = host.createTextNode(str);
+                stats.nodesCreated += 1;
+                insertNode(parent, txt, anchor);
+                setSlot(txt, [txt]);
+              }
               return;
             }
-
-            prevMemoEl =
-              isValdevraElement(nextVal) && typeof nextVal.type === 'function' && nextVal.type.memoCompare
-                ? nextVal
-                : null;
-            currentNodes = renderIntoArray(targetParent, anchor, nextVal, innerDisposers, errSink);
-          } catch (err) {
-            if (errSink && !isThenable(err) && errSink(err)) {
+            if (nextVal === null || nextVal === undefined || typeof nextVal === 'boolean') {
+              insertNode(parent, anchor, nextBeforeRef());
+              setSlot(null, []);
               return;
             }
-            throw err;
-          }
-        }, capturedNs));
-
-        registerDisposer(disposers, () => {
-          stop();
-          runDisposers(innerDisposers);
-          removeDomNodes(currentNodes, anchor.parentNode ?? parent);
-          if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
-        });
-        resultNodes.push(...currentNodes, anchor);
+            const subRes = hydrateSlice(parent, ssrNodes.slice(cursor), nextVal, innerDisposers, errSink, vPath, nextBeforeRef());
+            cursor += subRes.consumed;
+            insertNode(parent, anchor, nextBeforeRef());
+            setSlot(null, subRes.adoptedAndCreated);
+          })
+        );
         return;
       }
 
@@ -2740,23 +2666,24 @@ function createCoreDomEngine(
       }
 
       if (vNode.type === VWF_PORTAL || vNode.type === Portal) {
-        const portalProps = vNode.props as unknown as PortalProps;
-        const anchor = makeMarker('vwf-portal');
-        insertNode(parent, anchor, nextBeforeRef());
-        const portalDisposers: Array<() => void> = [];
-        let portalNodes: Array<DomElementLike | DomTextLike> = [];
-        const resolvedTarget =
-          typeof portalProps.target === 'function' ? portalProps.target() : portalProps.target;
-        if (resolvedTarget) {
-          portalNodes = appendChildView(resolvedTarget, portalProps.children ?? null, portalDisposers, errSink);
-        }
-        registerDisposer(disposers, () => {
-          runDisposers(portalDisposers);
-          removeDomNodes(portalNodes, resolvedTarget);
-          if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
-        });
-        resultNodes.push(anchor);
+        resultNodes.push(
+          ...mountPortalRegion(parent, vNode.props as unknown as PortalProps, disposers, errSink, nextBeforeRef())
+        );
         return;
+      }
+
+      if (vNode.type === Show) {
+        const region = consumeCommentRegion('vwf-d', '/vwf-d', 'vwf-show', vPath);
+        if (region?.closed) {
+          resultNodes.push(
+            ...mountShowRegion(parent, vNode.props as unknown as ShowProps, disposers, errSink, {
+              anchor: region.anchor,
+              ssrNodes: region.slice,
+              path: vPath,
+            })
+          );
+          return;
+        }
       }
 
       if (vNode.type === VWF_FOR || vNode.type === For) {
@@ -2846,42 +2773,30 @@ function createCoreDomEngine(
       }
 
       if (vNode.type === Suspense) {
-        const spProps = vNode.props as unknown as SuspenseProps;
         const cur = ssrNodes[cursor];
+        const spAnchor = makeMarker('vwf-suspense');
+        insertNode(parent, spAnchor, nextBeforeRef());
         let spSlice: Array<DomElementLike | DomTextLike>;
         if (
           cur &&
           cur.nodeType === 1 &&
-          typeof (cur as DomElementLike).getAttribute === 'function' &&
           ((cur as DomElementLike).getAttribute?.('id') ?? '').startsWith('vwf-b-')
         ) {
           spSlice = Array.from((cur as DomElementLike).childNodes ?? []) as Array<DomElementLike | DomTextLike>;
-          const spAnchor = makeMarker('vwf-suspense');
-          insertNode(parent, spAnchor, nextBeforeRef());
-          // Move placeholder children out before the anchor so resolved content swaps cleanly
-          for (const ch of spSlice) {
-            insertNode(parent, ch, spAnchor);
-          }
+          for (const ch of spSlice) insertNode(parent, ch, spAnchor);
           removeDomNodes([cur], parent);
           cursor += 1;
-          const mounted = mountSuspenseRegion(parent, spProps, disposers, errSink, {
+        } else {
+          spSlice = ssrNodes.slice(cursor);
+          cursor = ssrNodes.length;
+        }
+        resultNodes.push(
+          ...mountSuspenseRegion(parent, vNode.props as unknown as SuspenseProps, disposers, errSink, {
             anchor: spAnchor,
             ssrNodes: spSlice,
             path: `${vPath}>Suspense`,
-          });
-          resultNodes.push(...mounted);
-          return;
-        }
-        spSlice = ssrNodes.slice(cursor);
-        cursor = ssrNodes.length;
-        const spAnchor = makeMarker('vwf-suspense');
-        insertNode(parent, spAnchor, nextBeforeRef());
-        const mounted = mountSuspenseRegion(parent, spProps, disposers, errSink, {
-          anchor: spAnchor,
-          ssrNodes: spSlice,
-          path: `${vPath}>Suspense`,
-        });
-        resultNodes.push(...mounted);
+          })
+        );
         return;
       }
 
@@ -2939,19 +2854,14 @@ function createCoreDomEngine(
         path: `${vPath}>${expectedTag}`,
         reason: cur ? 'tag-mismatch' : 'missing-node',
         expected: expectedTag,
-        actual: cur
-          ? cur.nodeType === 1
-            ? (cur as DomElementLike).tagName.toLowerCase()
-            : `#node(${cur.nodeType})`
-          : 'eof',
+        actual: describeNode(cur),
       });
 
       if (cur) {
         removeDomNodes([cur], parent);
         cursor += 1;
       }
-      const created = renderIntoArray(parent, nextBeforeRef(), vNode, disposers, errSink);
-      resultNodes.push(...created);
+      resultNodes.push(...renderIntoArray(parent, nextBeforeRef(), vNode, disposers, errSink));
     }
 
     walk(node, path);
@@ -2969,12 +2879,18 @@ function createCoreDomEngine(
     const compDisposers: Array<() => void> = [];
     const compErrSink: ErrorSink = (err) =>
       notifyErrorCaptured(frame, err) || (errSink ? errSink(err) : false);
+    const flushCleanups = () => {
+      for (const cFn of frame.cleanupCallbacks) {
+        try { cFn(); } catch { /* ignore */ }
+      }
+    };
     let rendered: ViewChild = null;
     try {
       rendered = compFn(props);
     } catch (err) {
       componentFrameStack.pop();
       contextStack.pop();
+      flushCleanups();
       if (notifyErrorCaptured(frame, err)) return undefined;
       throw err;
     }
@@ -2987,13 +2903,7 @@ function createCoreDomEngine(
     }
     registerDisposer(disposers, () => {
       runDisposers(compDisposers);
-      for (const cFn of frame.cleanupCallbacks) {
-        try {
-          cFn();
-        } catch {
-          // ignore
-        }
-      }
+      flushCleanups();
     });
     componentFrameStack.push(frame);
     try {
@@ -3124,21 +3034,15 @@ export function hydrateIslands(
       }
     }
     const shouldHydrate = mode === 'hydrate' || (mode === 'auto' && (el.childNodes?.length ?? 0) > 0);
+    const baseOpts = { document: options.document, host: options.host, idPrefix: options.idPrefix };
     const activateNow = (): MountedViewHandle =>
       shouldHydrate
         ? hydrateView(el, h(comp, parsedProps), {
-            document: options.document,
-            host: options.host,
-            idPrefix: options.idPrefix,
+            ...baseOpts,
             onMismatch: options.onMismatch,
             onMismatchStrategy: options.onMismatchStrategy,
           })
-        : mountView(el, h(comp, parsedProps), {
-            document: options.document,
-            host: options.host,
-            idPrefix: options.idPrefix,
-            clearContainer: true,
-          });
+        : mountView(el, h(comp, parsedProps), { ...baseOpts, clearContainer: true });
 
     const strategy = (el.getAttribute?.('data-vwf-hydrate') ?? 'load').toLowerCase() as IslandHydrationStrategy;
     if (strategy !== 'idle' && strategy !== 'visible' && strategy !== 'interaction' && strategy !== 'media') {
@@ -3288,14 +3192,8 @@ export function createRenderScheduler(): RenderScheduler {
       timers[p] = p === 'microtask' ? false : null;
       if (!disposed) runQueue(p);
     };
-    if (p === 'microtask') {
-      timers[p] = true;
-      queueMicrotask(cb);
-    } else if (p === 'frame') {
-      timers[p] = g.requestAnimationFrame ? g.requestAnimationFrame(cb) : setTimeout(cb, 16);
-    } else {
-      timers[p] = g.requestIdleCallback ? g.requestIdleCallback(cb) : setTimeout(cb, 1);
-    }
+    const sched = p === 'frame' ? g.requestAnimationFrame : g.requestIdleCallback;
+    timers[p] = p === 'microtask' ? (queueMicrotask(cb), true) : sched ? sched(cb) : setTimeout(cb, p === 'frame' ? 16 : 1);
   };
   const cancelTimer = (p: 'frame' | 'idle') => {
     const id = timers[p];
@@ -3306,10 +3204,10 @@ export function createRenderScheduler(): RenderScheduler {
     timers[p] = null;
   };
   const clearAll = (countCancel: boolean) => {
-    if (countCancel) stats.cancelled += queues.microtask.size + queues.frame.size + queues.idle.size;
-    queues.microtask.clear();
-    queues.frame.clear();
-    queues.idle.clear();
+    for (const q of Object.values(queues)) {
+      if (countCancel) stats.cancelled += q.size;
+      q.clear();
+    }
     syncPending();
   };
 
@@ -3372,29 +3270,27 @@ export interface VirtualWindowResult {
 export function computeVirtualWindow(input: VirtualWindowInput): VirtualWindowResult {
   const nn = (v: number | undefined, fb = 0) => (v !== undefined && Number.isFinite(v) ? Math.max(0, v) : fb);
   const pos = (v: number) => (Number.isFinite(v) && v > 0 ? v : 1);
+  const win = (s: number, e: number, top: number, endTop: number, total: number): VirtualWindowResult => ({
+    startIndex: s,
+    endIndex: e,
+    offsetTop: top,
+    offsetBottom: Math.max(0, total - endTop),
+    totalHeight: total,
+    visibleCount: e - s,
+  });
   const count = Math.floor(nn(input.itemCount));
   const scrollTop = nn(input.scrollTop);
   const viewportHeight = nn(input.viewportHeight);
   const overscan = Math.floor(nn(input.overscan, 2));
 
-  if (count === 0) {
-    return { startIndex: 0, endIndex: 0, offsetTop: 0, offsetBottom: 0, totalHeight: 0, visibleCount: 0 };
-  }
+  if (count === 0) return win(0, 0, 0, 0, 0);
 
   if (typeof input.itemHeight !== 'function') {
     const h = pos(input.itemHeight);
-    const totalHeight = count * h;
-    const startIndex = Math.max(0, Math.min(count - 1, Math.floor(scrollTop / h) - overscan));
-    const endIndex = Math.max(startIndex, Math.min(count, Math.ceil((scrollTop + viewportHeight) / h) + overscan));
-    const offsetTop = startIndex * h;
-    return {
-      startIndex,
-      endIndex,
-      offsetTop,
-      offsetBottom: Math.max(0, totalHeight - endIndex * h),
-      totalHeight,
-      visibleCount: endIndex - startIndex,
-    };
+    const total = count * h;
+    const s = Math.max(0, Math.min(count - 1, Math.floor(scrollTop / h) - overscan));
+    const e = Math.max(s, Math.min(count, Math.ceil((scrollTop + viewportHeight) / h) + overscan));
+    return win(s, e, s * h, e * h, total);
   }
 
   const tops = new Array<number>(count + 1);
@@ -3410,17 +3306,9 @@ export function computeVirtualWindow(input: VirtualWindowInput): VirtualWindowRe
     if (startFound !== -1 && prev >= viewBottom && endFound === count) endFound = i;
   }
   if (startFound === -1) startFound = count - 1;
-  const startIndex = Math.max(0, startFound - overscan);
-  const endIndex = Math.max(startIndex, Math.min(count, endFound + overscan));
-  const totalHeight = tops[count];
-  return {
-    startIndex,
-    endIndex,
-    offsetTop: tops[startIndex],
-    offsetBottom: Math.max(0, totalHeight - tops[endIndex]),
-    totalHeight,
-    visibleCount: endIndex - startIndex,
-  };
+  const s = Math.max(0, startFound - overscan);
+  const e = Math.max(s, Math.min(count, endFound + overscan));
+  return win(s, e, tops[s], tops[e], tops[count]);
 }
 
 export interface RenderTreeInspection {

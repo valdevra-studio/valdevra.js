@@ -351,11 +351,14 @@ async function renderStaticArtifact(
     state: { mode, routePath, params, data },
   });
 
-  const resolvedTags = Array.isArray(route.tags)
-    ? [...route.tags]
+  const rawTags = Array.isArray(route.tags)
+    ? route.tags
     : typeof route.tags === 'function'
     ? route.tags(data, params)
     : [];
+  const resolvedTags = Array.from(
+    new Set(rawTags.map((t) => String(t).replace(/[\r\n\0]/g, '').trim()).filter(Boolean))
+  );
   const etag = computeWeakEtag(html);
   const contentHash = fnvHashHex(html);
   const dataPath = routePath === '/' ? '/_valdevra/data/index.json' : `/_valdevra/data${routePath}.json`;
@@ -369,7 +372,7 @@ async function renderStaticArtifact(
       : revalidateSeconds !== null
       ? revalidateSeconds * 2
       : 0;
-  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const safeNowMs = isValidStaticTimestamp(nowMs) ? nowMs : Date.now();
 
   return {
     routePath,
