@@ -170,8 +170,14 @@ export function createMemoryService(
   options: CreateMemoryServiceOptions = {}
 ): AiMemoryService {
   const entries = new Map<string, InternalMemoryRecord>();
-  const maxEntries = Math.max(10, options.maxEntries ?? 10_000);
-  const vectorWeight = Math.max(0, Math.min(1, options.vectorWeight ?? 0.65));
+  const maxEntries =
+    typeof options.maxEntries === 'number' && Number.isFinite(options.maxEntries)
+      ? Math.max(10, Math.floor(options.maxEntries))
+      : 10_000;
+  const vectorWeight =
+    typeof options.vectorWeight === 'number' && Number.isFinite(options.vectorWeight)
+      ? Math.max(0, Math.min(1, options.vectorWeight))
+      : 0.65;
 
   function pruneExpired(): void {
     const now = Date.now();

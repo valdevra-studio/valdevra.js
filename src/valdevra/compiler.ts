@@ -2247,7 +2247,10 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
 
   // Common / Shared chunk splitting across async & island subgraphs
   const splitShared = options.splitSharedChunks !== false;
-  const minSharedRefs = Math.max(2, options.sharedChunkMinRefs ?? 2);
+  const minSharedRefs =
+    typeof options.sharedChunkMinRefs === 'number' && Number.isFinite(options.sharedChunkMinRefs)
+      ? Math.max(2, Math.floor(options.sharedChunkMinRefs))
+      : 2;
   const asyncOwnersByModule = new Map<string, Set<string>>();
 
   if (splitShared && asyncSubgraphs.size >= minSharedRefs) {

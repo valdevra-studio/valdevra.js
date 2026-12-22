@@ -108,6 +108,7 @@ export interface McpAuthContext {
   actorId?: string;
   grantedPermissions?: Iterable<string>;
   claims?: Record<string, unknown>;
+  signal?: AbortSignal;
 }
 
 export interface McpClientTransport {
@@ -340,6 +341,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             actorId: auth?.actorId,
             grantedPermissions: perms,
             secrets: config.secrets,
+            signal: auth?.signal,
           });
 
           const toolCtx: AiToolContext = {
@@ -371,36 +373,39 @@ export function createMcpServer(config: McpServerConfig): McpServer {
 
           try {
             const validatedInput = await tool.validateInput(rawArgs);
-            const runPromise = Promise.resolve(tool.run(validatedInput, toolCtx));
+            if (invocation.signal.aborted) {
+              throw new ValdevraAiError('CANCELLED', `MCP tool "${name}" cancelled before execution`);
+            }
+            const runPromise = Promise.resolve().then(() => tool.run(validatedInput, toolCtx));
             const rawResult = await (async () => {
               const timeoutMs = tool.timeoutMs;
-              if (invocation.signal.aborted) {
-                throw new ValdevraAiError('CANCELLED', `MCP tool "${name}" cancelled before execution`);
-              }
-              if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-                return runPromise;
-              }
-              const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
+              const hasTimeout = timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0;
+              const safeTimeoutMs = hasTimeout
+                ? Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)))
+                : 0;
               return await new Promise<unknown>((resolve, reject) => {
                 let settled = false;
+                let timer: ReturnType<typeof setTimeout> | undefined;
                 const onAbort = () => {
                   if (settled) return;
                   settled = true;
-                  clearTimeout(timer);
+                  if (timer !== undefined) clearTimeout(timer);
                   reject(new ValdevraAiError('CANCELLED', `MCP tool "${name}" execution cancelled`));
                 };
-                const timer = setTimeout(() => {
-                  if (settled) return;
-                  settled = true;
-                  invocation.signal.removeEventListener('abort', onAbort);
-                  reject(
-                    new ValdevraAiError(
-                      'TIMEOUT',
-                      `MCP tool "${name}" timed out after ${safeTimeoutMs}ms`,
-                      { retryable: true }
-                    )
-                  );
-                }, safeTimeoutMs);
+                if (hasTimeout) {
+                  timer = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    invocation.signal.removeEventListener('abort', onAbort);
+                    reject(
+                      new ValdevraAiError(
+                        'TIMEOUT',
+                        `MCP tool "${name}" timed out after ${safeTimeoutMs}ms`,
+                        { retryable: true }
+                      )
+                    );
+                  }, safeTimeoutMs);
+                }
                 invocation.signal.addEventListener('abort', onAbort, { once: true });
                 runPromise.then(
                   (res) => {

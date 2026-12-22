@@ -111,6 +111,8 @@ export interface ChannelClientOptions {
   onBackpressureDrop?: (droppedSerialized: string) => void;
 }
 
+const MAX_SAFE_RT_TIMER_MS = 2_147_483_647;
+
 function normalizeRealtimePositiveInt(value: number | undefined, fallback: number, min = 1): number {
   if (value === undefined || !Number.isFinite(value) || value < 1) {
     return Math.max(min, fallback);
@@ -139,16 +141,19 @@ export function createChannelClient(options: ChannelClientOptions) {
   const maxPendingQueue = normalizeRealtimePositiveInt(options.maxPendingQueue, 256, 1);
   const maxBufferedAmountBytes = normalizeRealtimePositiveInt(options.maxBufferedAmountBytes, 1_048_576, 1024);
   const maxSeenEvents = normalizeRealtimePositiveInt(options.maxSeenEvents, 1000, 16);
-  const reconnectBaseDelayMs = normalizeRealtimePositiveInt(options.reconnectBaseDelayMs, 400, 1);
-  const reconnectMaxDelayMs = Math.max(
-    reconnectBaseDelayMs,
-    normalizeRealtimePositiveInt(options.reconnectMaxDelayMs, 5000, 1)
+  const reconnectBaseDelayMs = Math.min(
+    MAX_SAFE_RT_TIMER_MS,
+    normalizeRealtimePositiveInt(options.reconnectBaseDelayMs, 400, 1)
+  );
+  const reconnectMaxDelayMs = Math.min(
+    MAX_SAFE_RT_TIMER_MS,
+    Math.max(reconnectBaseDelayMs, normalizeRealtimePositiveInt(options.reconnectMaxDelayMs, 5000, 1))
   );
   const heartbeatIntervalMs =
     options.heartbeatIntervalMs !== undefined &&
     Number.isFinite(options.heartbeatIntervalMs) &&
     options.heartbeatIntervalMs > 0
-      ? Math.max(250, Math.floor(options.heartbeatIntervalMs))
+      ? Math.min(MAX_SAFE_RT_TIMER_MS, Math.max(250, Math.floor(options.heartbeatIntervalMs)))
       : 0;
 
   const pendingQueue: string[] = [];
@@ -1401,12 +1406,18 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     intervalMs = options.heartbeatSweepIntervalMs ?? Math.max(250, Math.floor(heartbeatTimeoutMs / 2))
   ) {
     stopHeartbeatMonitor();
-    const defaultSweep = normalizeRealtimePositiveInt(
-      options.heartbeatSweepIntervalMs,
-      Math.max(250, Math.floor(heartbeatTimeoutMs / 2)),
-      50
+    const defaultSweep = Math.min(
+      MAX_SAFE_RT_TIMER_MS,
+      normalizeRealtimePositiveInt(
+        options.heartbeatSweepIntervalMs,
+        Math.max(250, Math.floor(heartbeatTimeoutMs / 2)),
+        50
+      )
     );
-    const cleanIntervalMs = normalizeRealtimePositiveInt(intervalMs, defaultSweep, 50);
+    const cleanIntervalMs = Math.min(
+      MAX_SAFE_RT_TIMER_MS,
+      normalizeRealtimePositiveInt(intervalMs, defaultSweep, 50)
+    );
     heartbeatSweepTimer = setInterval(() => {
       pruneStaleConnections();
     }, cleanIntervalMs);

@@ -21,7 +21,7 @@ import {
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
-import { parseSseStream } from './sse.ts';
+import { parseSseStream, sanitizeModelJson } from './sse.ts';
 
 export interface GeminiModelOptions {
   model: string;
@@ -165,12 +165,20 @@ function buildPayload(request: AiModelRequest): Record<string, unknown> {
   return payload;
 }
 
+function toFiniteTokenCount(val: unknown): number {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 function mapUsage(raw: Record<string, unknown> | undefined, pricing?: AiModelPricing): AiUsage {
-  const inputTokens = Number(raw?.promptTokenCount ?? 0);
-  const outputTokens = Number(raw?.candidatesTokenCount ?? 0);
-  const cachedInputTokens = Number(raw?.cachedContentTokenCount ?? 0);
-  const reasoningTokens = Number(raw?.thoughtsTokenCount ?? 0);
-  const totalTokens = Number(raw?.totalTokenCount ?? inputTokens + outputTokens + reasoningTokens);
+  const inputTokens = toFiniteTokenCount(raw?.promptTokenCount);
+  const outputTokens = toFiniteTokenCount(raw?.candidatesTokenCount);
+  const cachedInputTokens = toFiniteTokenCount(raw?.cachedContentTokenCount);
+  const reasoningTokens = toFiniteTokenCount(raw?.thoughtsTokenCount);
+  const totalTokens =
+    raw?.totalTokenCount !== undefined
+      ? toFiniteTokenCount(raw.totalTokenCount)
+      : inputTokens + outputTokens + reasoningTokens;
   const usage: AiUsage = {
     inputTokens,
     outputTokens,
@@ -293,7 +301,7 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
 
       for await (const frame of parseSseStream(res.body, { signal: request.signal, stopOnDone: false })) {
         if (!frame.data.trim()) continue;
-        const json = JSON.parse(frame.data) as {
+        let json: {
           modelVersion?: string;
           candidates?: Array<{
             finishReason?: string;
@@ -301,6 +309,14 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
           }>;
           usageMetadata?: Record<string, unknown>;
         };
+        try {
+          json = sanitizeModelJson(JSON.parse(frame.data));
+        } catch (err) {
+          throw new ValdevraAiError(
+            'MODEL_ERROR',
+            `Malformed ${provider} SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
         if (json.modelVersion) modelName = json.modelVersion;
         if (json.usageMetadata) usage = mapUsage(json.usageMetadata, options.pricing);
 

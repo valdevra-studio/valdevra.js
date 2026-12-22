@@ -192,14 +192,19 @@ function safeParseJsonArgs(raw: string): Record<string, unknown> {
   }
 }
 
+function toFiniteTokenCount(val: unknown): number {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 function mapUsage(raw: Record<string, unknown> | undefined, pricing?: AiModelPricing): AiUsage {
-  const inputTokens = Number(raw?.prompt_tokens ?? 0);
-  const outputTokens = Number(raw?.completion_tokens ?? 0);
-  const totalTokens = Number(raw?.total_tokens ?? inputTokens + outputTokens);
+  const inputTokens = toFiniteTokenCount(raw?.prompt_tokens);
+  const outputTokens = toFiniteTokenCount(raw?.completion_tokens);
+  const totalTokens = raw?.total_tokens !== undefined ? toFiniteTokenCount(raw.total_tokens) : inputTokens + outputTokens;
   const promptDetails = raw?.prompt_tokens_details as Record<string, unknown> | undefined;
   const completionDetails = raw?.completion_tokens_details as Record<string, unknown> | undefined;
-  const cachedInputTokens = Number(promptDetails?.cached_tokens ?? 0);
-  const reasoningTokens = Number(completionDetails?.reasoning_tokens ?? 0);
+  const cachedInputTokens = toFiniteTokenCount(promptDetails?.cached_tokens);
+  const reasoningTokens = toFiniteTokenCount(completionDetails?.reasoning_tokens);
 
   const usage: AiUsage = {
     inputTokens,
@@ -329,7 +334,7 @@ export function createOpenAiCompatibleModel(
 
       for await (const frame of parseSseStream(res.body, { signal: request.signal })) {
         if (!frame.data.trim()) continue;
-        const parsed = JSON.parse(frame.data) as {
+        let parsed: {
           model?: string;
           usage?: Record<string, unknown>;
           choices?: Array<{
@@ -345,6 +350,14 @@ export function createOpenAiCompatibleModel(
             };
           }>;
         };
+        try {
+          parsed = sanitizeModelJson(JSON.parse(frame.data));
+        } catch (err) {
+          throw new ValdevraAiError(
+            'MODEL_ERROR',
+            `Malformed ${provider} SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
 
         if (parsed.model) modelName = parsed.model;
         if (parsed.usage) usage = mapUsage(parsed.usage, options.pricing);

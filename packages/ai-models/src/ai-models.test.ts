@@ -633,3 +633,293 @@ test('@valdevra/ai-models ADR-091: sanitizeModelJson cycle guard, malformed NDJS
   clearTimeout(timer);
   assert.equal(calls, 1);
 });
+
+test('@valdevra/ai-models ADR-139: malformed SSE JSON throws typed MODEL_ERROR and non-finite usage counts clamp to 0', async () => {
+  const req = { model: 'test-model', messages: [createTextMessage('user', 'hi')] };
+
+  const openAiBadSse = createOpenAiCompatibleModel({
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test',
+    async fetch() {
+      return sseResponse(['data: {bad-json\n\n']);
+    },
+  });
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of openAiBadSse.generateStream!(req)) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /malformed .* sse json/i.test(err.message)
+  );
+
+  const anthropicBadSse = createAnthropicModel({
+    model: 'claude-sonnet-4-5',
+    apiKey: 'ant-test',
+    async fetch() {
+      return sseResponse(['data: {bad-json\n\n']);
+    },
+  });
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of anthropicBadSse.generateStream!(req)) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /malformed .* sse json/i.test(err.message)
+  );
+
+  const geminiBadSse = createGeminiModel({
+    model: 'gemini-2.5-flash',
+    apiKey: 'gem-test',
+    async fetch() {
+      return sseResponse(['data: {bad-json\n\n']);
+    },
+  });
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of geminiBadSse.generateStream!(req)) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /malformed .* sse json/i.test(err.message)
+  );
+
+  const openAiBadUsage = createOpenAiCompatibleModel({
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          usage: {
+            prompt_tokens: 'oops',
+            completion_tokens: -5,
+            total_tokens: null,
+            prompt_tokens_details: { cached_tokens: 'NaN' },
+            completion_tokens_details: { reasoning_tokens: -1 },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const oRes = await openAiBadUsage.generate(req);
+  assert.equal(oRes.usage.inputTokens, 0);
+  assert.equal(oRes.usage.outputTokens, 0);
+  assert.equal(oRes.usage.totalTokens, 0);
+  assert.equal(oRes.usage.cachedInputTokens, 0);
+  assert.equal(oRes.usage.reasoningTokens, 0);
+
+  const anthropicBadUsage = createAnthropicModel({
+    model: 'claude-sonnet-4-5',
+    apiKey: 'ant-test',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 'bad', output_tokens: -2, cache_read_input_tokens: null },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const aRes = await anthropicBadUsage.generate(req);
+  assert.equal(aRes.usage.inputTokens, 0);
+  assert.equal(aRes.usage.outputTokens, 0);
+  assert.equal(aRes.usage.totalTokens, 0);
+  assert.equal(aRes.usage.cachedInputTokens, 0);
+
+  const geminiBadUsage = createGeminiModel({
+    model: 'gemini-2.5-flash',
+    apiKey: 'gem-test',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+          usageMetadata: {
+            promptTokenCount: 'bad',
+            candidatesTokenCount: -3,
+            cachedContentTokenCount: null,
+            thoughtsTokenCount: 'oops',
+            totalTokenCount: -1,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const gRes = await geminiBadUsage.generate(req);
+  assert.equal(gRes.usage.inputTokens, 0);
+  assert.equal(gRes.usage.outputTokens, 0);
+  assert.equal(gRes.usage.totalTokens, 0);
+  assert.equal(gRes.usage.cachedInputTokens, 0);
+  assert.equal(gRes.usage.reasoningTokens, 0);
+});
+
+test('@valdevra/ai-models ADR-140: Ollama JSON sanitization/usage clamp, router abort stop, and resilience onRetry abort guard', async () => {
+  const req = { model: 'test-model', messages: [createTextMessage('user', 'hi')] };
+
+  // 1. Ollama malformed JSON throws typed MODEL_ERROR
+  const ollamaBadJson = createOllamaModel({
+    model: 'llama3.2',
+    async fetch() {
+      return new Response('{bad-json', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  await assert.rejects(
+    () => ollamaBadJson.generate(req),
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /malformed ollama json/i.test(err.message)
+  );
+
+  // 2. Ollama strips unsafe keys and clamps non-finite/negative usage counts to 0
+  const ollamaSanitize = createOllamaModel({
+    model: 'llama3.2',
+    async fetch() {
+      return new Response(
+        '{"model":"llama3.2","message":{"content":"ok"},"__proto__":{"polluted":true},"prompt_eval_count":"bad","eval_count":-4}',
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const oRes = await ollamaSanitize.generate(req);
+  assert.equal(oRes.usage.inputTokens, 0);
+  assert.equal(oRes.usage.outputTokens, 0);
+  assert.equal(oRes.usage.totalTokens, 0);
+  assert.equal(Object.prototype.hasOwnProperty.call(oRes.raw as object, '__proto__'), false);
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+
+  // 3. ModelRouter stops falling back when request.signal is aborted even on non-CANCELLED errors
+  const abortCtrl = new AbortController();
+  let secondaryCalls = 0;
+  let fallbackEvents = 0;
+  const router = createModelRouter({
+    models: [
+      {
+        id: 'primary',
+        provider: 'mock',
+        capabilities: { streaming: true, toolCalling: false, structuredOutput: false, vision: false },
+        async generate() {
+          abortCtrl.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        },
+        async *generateStream() {
+          abortCtrl.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        },
+      },
+      {
+        id: 'secondary',
+        provider: 'mock',
+        capabilities: { streaming: true, toolCalling: false, structuredOutput: false, vision: false },
+        async generate() {
+          secondaryCalls += 1;
+          return {
+            model: 'secondary',
+            provider: 'mock',
+            message: createTextMessage('assistant', 'should-not-run'),
+            finishReason: 'stop',
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, estimatedCostUsd: 0 },
+          };
+        },
+      },
+    ],
+    onFallback: () => {
+      fallbackEvents += 1;
+    },
+  });
+  await assert.rejects(() => router.generate({ ...req, signal: abortCtrl.signal }));
+  assert.equal(secondaryCalls, 0);
+  assert.equal(fallbackEvents, 0);
+
+  const streamAbort = new AbortController();
+  const streamRouter = createModelRouter({
+    models: [
+      {
+        id: 's-primary',
+        provider: 'mock',
+        capabilities: { streaming: true, toolCalling: false, structuredOutput: false, vision: false },
+        async generate() {
+          throw new Error('unused');
+        },
+        async *generateStream() {
+          streamAbort.abort();
+          throw new DOMException('Aborted', 'AbortError');
+        },
+      },
+      {
+        id: 's-secondary',
+        provider: 'mock',
+        capabilities: { streaming: true, toolCalling: false, structuredOutput: false, vision: false },
+        async generate() {
+          secondaryCalls += 1;
+          throw new Error('should-not-run');
+        },
+      },
+    ],
+  });
+  await assert.rejects(async () => {
+    for await (const _chunk of streamRouter.generateStream!({ ...req, signal: streamAbort.signal })) {
+      // consume
+    }
+  });
+  assert.equal(secondaryCalls, 0);
+
+  // 4. wrapResilientModel skips onRetry when signal is already aborted
+  const retryAbort = new AbortController();
+  let retryCallbacks = 0;
+  const resilient = wrapResilientModel(
+    {
+      id: 'resilient-abort',
+      provider: 'mock',
+      capabilities: { streaming: true, toolCalling: false, structuredOutput: false, vision: false },
+      async generate() {
+        retryAbort.abort();
+        throw new TypeError('network aborted');
+      },
+      async *generateStream() {
+        retryAbort.abort();
+        throw new TypeError('network aborted');
+      },
+    },
+    {
+      maxRetries: 2,
+      baseDelayMs: 5,
+      onRetry: () => {
+        retryCallbacks += 1;
+      },
+    }
+  );
+  await assert.rejects(
+    () => resilient.generate({ ...req, signal: retryAbort.signal }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'CANCELLED'
+  );
+  assert.equal(retryCallbacks, 0);
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of resilient.generateStream!({ ...req, signal: retryAbort.signal })) {
+        // consume
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'CANCELLED'
+  );
+  assert.equal(retryCallbacks, 0);
+});
+
+

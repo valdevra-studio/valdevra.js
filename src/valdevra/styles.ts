@@ -552,15 +552,18 @@ function scopeCompoundSelector(selector: string, scopeToken: string): string {
 }
 
 function rewriteKeyframeReferences(body: string, keyframesMap: Record<string, string>): string {
-  let out = body;
-  for (const [orig, scoped] of Object.entries(keyframesMap)) {
-    const escaped = orig.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(
-      new RegExp(`(animation(?:-name)?\\s*:[^;]*?)\\b${escaped}\\b`, 'g'),
-      `$1${scoped}`
-    );
-  }
-  return out;
+  const keys = Object.keys(keyframesMap);
+  if (keys.length === 0) return body;
+  const alt = keys
+    .sort((a, b) => b.length - a.length)
+    .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  const idRe = new RegExp(`(?<![\\w-])(?:${alt})(?![\\w-])`, 'g');
+  return body.replace(/(animation(?:-name)?\s*:)([^;]*)/gi, (_m, prefix: string, value: string) => {
+    return `${prefix}${value.replace(idRe, (match) =>
+      Object.prototype.hasOwnProperty.call(keyframesMap, match) ? keyframesMap[match] : match
+    )}`;
+  });
 }
 
 export function createScopeId(seed: string): string {

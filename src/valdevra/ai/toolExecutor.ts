@@ -222,6 +222,11 @@ function createAbortRace<T>(
   const onParentAbort = () => controller.abort();
   signal.addEventListener('abort', onParentAbort, { once: true });
 
+  const safeTimeoutMs =
+    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)))
+      : undefined;
+
   return new Promise<T>((resolve, reject) => {
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer);
@@ -235,7 +240,7 @@ function createAbortRace<T>(
         new ValdevraAiError(
           timedOut ? 'TIMEOUT' : 'CANCELLED',
           timedOut
-            ? `Tool "${toolName}" timed out after ${timeoutMs}ms`
+            ? `Tool "${toolName}" timed out after ${safeTimeoutMs ?? timeoutMs}ms`
             : `Tool "${toolName}" execution cancelled`,
           { retryable: timedOut }
         )
@@ -243,8 +248,7 @@ function createAbortRace<T>(
     };
 
     controller.signal.addEventListener('abort', onAbort, { once: true });
-    if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
+    if (safeTimeoutMs !== undefined) {
       timer = setTimeout(() => {
         timedOut = true;
         controller.abort();
@@ -292,8 +296,10 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
     });
   }
 
+  let callSeq = 0;
+
   async function execute(input: ExecuteToolCallInput): Promise<ExecuteToolCallResult> {
-    const callId = input.callId ?? `call_${Date.now().toString(36)}`;
+    const callId = input.callId ?? `call_${Date.now().toString(36)}_${(++callSeq).toString(36)}`;
     const inv = input.invocation;
 
     if (deniedSet.has(input.name) || (allowedSet && !allowedSet.has(input.name))) {
@@ -345,7 +351,11 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
           toolName: tool.name,
           callId,
           invocationId: inv.invocationId,
-          args: (typeof input.args === 'object' && input.args !== null ? input.args : {}) as Record<string, unknown>,
+          args: (
+            typeof input.args === 'object' && input.args !== null && !Array.isArray(input.args)
+              ? input.args
+              : {}
+          ) as Record<string, unknown>,
           actorId: inv.actorId,
           reason,
         });
@@ -530,7 +540,12 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
     } finally {
       totalActive = Math.max(0, totalActive - 1);
       const curr = perToolActive.get(tool.name) ?? 1;
-      perToolActive.set(tool.name, Math.max(0, curr - 1));
+      const next = curr - 1;
+      if (next <= 0) {
+        perToolActive.delete(tool.name);
+      } else {
+        perToolActive.set(tool.name, next);
+      }
       if (tool.cleanup) {
         try {
           await tool.cleanup(toolCtx);

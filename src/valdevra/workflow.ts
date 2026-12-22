@@ -140,20 +140,27 @@ async function runWithTimeoutAndAbort<T>(
       }, safeTimeout);
     }
 
-    fn().then(
-      (val) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(val);
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      }
-    );
+    try {
+      Promise.resolve(fn()).then(
+        (val) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(val);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      );
+    } catch (err) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    }
   });
 }
 

@@ -296,3 +296,22 @@ test('@valdevra/ai-memory ADR-091: chunkDocument wraps non-cloneable metadata & 
   });
   assert.equal(ownHits.length, 1);
 });
+
+test('@valdevra/ai-memory ADR-137: createMemoryService normalizes NaN maxEntries and vectorWeight', async () => {
+  const svc = createMemoryService({
+    maxEntries: Number.NaN,
+    vectorWeight: Number.NaN,
+  });
+  await svc.addEntry({
+    appName: 'app',
+    userId: 'u1',
+    content: 'Valdevra hybrid memory check',
+  });
+  const hits = await svc.search('Valdevra hybrid memory', {
+    appName: 'app',
+    userId: 'u1',
+  });
+  assert.equal(hits.length, 1);
+  assert.equal(Number.isFinite(hits[0].score), true);
+  assert.ok(hits[0].score > 0);
+});

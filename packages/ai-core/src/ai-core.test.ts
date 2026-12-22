@@ -607,3 +607,125 @@ test('@valdevra/ai-core ADR-090: ToolExecutor 32-bit timeoutMs clamp & HITL max 
     (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
   );
 });
+
+test('@valdevra/ai-core ADR-138: toolExecutor unique default callIds and non-array approval args', async () => {
+  const approvals = createApprovalManager();
+  const capturedCallIds: string[] = [];
+
+  const fastTool = defineTool({
+    name: 'fast_id_tool',
+    description: 'Captures default callId',
+    parameters: v.object({}),
+    execute: async (_args, ctx) => {
+      capturedCallIds.push(ctx.callId);
+      return { ok: true };
+    },
+  });
+
+  const arrayApprovalTool = defineTool({
+    name: 'array_approval_tool',
+    description: 'Triggers requestApproval with array input',
+    execute: async (_args, ctx) => {
+      ctx.requestApproval('confirm array call');
+      return { ok: true };
+    },
+  });
+
+  const executor = createToolExecutor({
+    tools: [fastTool, arrayApprovalTool],
+    approvalManager: approvals,
+  });
+  const inv = createInvocationContext({ agentName: 'adr138-core' });
+
+  await Promise.all([
+    executor.execute({ name: 'fast_id_tool', args: {}, invocation: inv }),
+    executor.execute({ name: 'fast_id_tool', args: {}, invocation: inv }),
+  ]);
+  assert.equal(capturedCallIds.length, 2);
+  assert.notEqual(capturedCallIds[0], capturedCallIds[1]);
+
+  let ticket: AiApprovalTicket | undefined;
+  await assert.rejects(
+    async () => {
+      await executor.execute({
+        name: 'array_approval_tool',
+        args: ['not-a-record'],
+        invocation: inv,
+      });
+    },
+    (err: unknown) => {
+      if (err instanceof ValdevraAiError && err.code === 'APPROVAL_REQUIRED') {
+        ticket = err.causeDetail as AiApprovalTicket;
+        return true;
+      }
+      return false;
+    }
+  );
+  assert.ok(ticket);
+  assert.equal(Array.isArray(ticket!.args), false);
+  assert.deepEqual(ticket!.args, {});
+});
+
+test('@valdevra/ai-core ADR-140: Zod schema unsafe-key guard, toolset close error aggregation, and invocation budget NaN guards', async () => {
+  // 1. Zod-like shape with unsafe keys skips __proto__, constructor, prototype
+  const shapeObj: Record<string, unknown> = { ok: { _def: { typeName: 'ZodString' } } };
+  Object.defineProperty(shapeObj, '__proto__', {
+    value: { _def: { typeName: 'ZodString' } },
+    enumerable: true,
+    configurable: true,
+  });
+  Object.defineProperty(shapeObj, 'constructor', {
+    value: { _def: { typeName: 'ZodNumber' } },
+    enumerable: true,
+    configurable: true,
+  });
+  const schemaNode = extractToolJsonSchema({
+    _def: { typeName: 'ZodObject', shape: () => shapeObj },
+  } as never);
+  const props = schemaNode.properties as Record<string, unknown>;
+  assert.deepEqual(Object.keys(props), ['ok']);
+  assert.deepEqual(schemaNode.required, ['ok']);
+
+  // 2. createToolRegistry().close() attempts every toolset even when earlier ones reject
+  const closed: string[] = [];
+  const registry = createToolRegistry();
+  registry.registerToolset({
+    id: 'ts-fail-1',
+    getTools: () => [],
+    async close() {
+      closed.push('ts-fail-1');
+      throw new Error('close-err-1');
+    },
+  });
+  registry.registerToolset({
+    id: 'ts-ok',
+    getTools: () => [],
+    async close() {
+      closed.push('ts-ok');
+    },
+  });
+  registry.registerToolset({
+    id: 'ts-fail-2',
+    getTools: () => [],
+    async close() {
+      closed.push('ts-fail-2');
+      throw new Error('close-err-2');
+    },
+  });
+  await assert.rejects(
+    () => registry.close(),
+    (err: unknown) => err instanceof AggregateError && err.errors.length === 2
+  );
+  assert.deepEqual(closed, ['ts-fail-1', 'ts-ok', 'ts-fail-2']);
+
+  // 3. createInvocationContext guards NaN maxSteps and non-finite maxTotalTokens
+  const inv = createInvocationContext({
+    agentName: 'adr140-budget',
+    maxSteps: Number.NaN,
+    maxTotalTokens: Number.POSITIVE_INFINITY,
+  });
+  assert.equal(inv.budget.maxSteps, 25);
+  assert.equal(inv.budget.maxTotalTokens, undefined);
+});
+
+

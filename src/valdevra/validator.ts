@@ -652,7 +652,9 @@ export class NumberSchema extends BaseSchema<number> {
       type: this.isInt ? 'integer' : 'number',
       ...(this.minVal !== undefined ? { minimum: this.minVal } : {}),
       ...(this.maxVal !== undefined ? { maximum: this.maxVal } : {}),
-      ...(this.stepVal !== undefined ? { multipleOf: this.stepVal } : {}),
+      ...(this.stepVal !== undefined && Number.isFinite(this.stepVal) && this.stepVal > 0
+        ? { multipleOf: this.stepVal }
+        : {}),
     };
   }
 
@@ -714,8 +716,13 @@ export class NumberSchema extends BaseSchema<number> {
     const next = this.clone();
     next.stepVal = step;
     next.checks.push((val) => {
-      if (step <= 0 || !Number.isFinite(val)) return { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' };
+      if (!Number.isFinite(step) || step <= 0 || !Number.isFinite(val)) {
+        return { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' };
+      }
       const ratio = val / step;
+      if (!Number.isFinite(ratio)) {
+        return { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' };
+      }
       const rounded = Math.round(ratio);
       return Math.abs(ratio - rounded) > 1e-9
         ? { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' }

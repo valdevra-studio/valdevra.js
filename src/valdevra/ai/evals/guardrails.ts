@@ -54,7 +54,8 @@ function redactWithRules(
     if (re.test(out)) {
       matchedLabels.push(rule.label);
       const replaceRe = new RegExp(rule.pattern.source, flags);
-      out = out.replace(replaceRe, rule.replacement ?? `[REDACTED_${rule.label.toUpperCase()}]`);
+      const replacement = rule.replacement ?? `[REDACTED_${rule.label.toUpperCase()}]`;
+      out = out.replace(replaceRe, () => replacement);
     }
   }
   return { text: out, matchedLabels };

@@ -155,9 +155,15 @@ function inspectZodDefToJsonSchema(schema: unknown): JsonSchemaNode | null {
       const required: string[] = [];
       if (rawShape && typeof rawShape === 'object') {
         for (const [key, fieldSchema] of Object.entries(rawShape)) {
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
           const node = inspectZodDefToJsonSchema(fieldSchema) ?? {};
           const { optional: isOptional, ...cleanNode } = node;
-          properties[key] = cleanNode;
+          Object.defineProperty(properties, key, {
+            value: cleanNode,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
           if (!isOptional) {
             required.push(key);
           }
@@ -429,10 +435,19 @@ export function createToolRegistry(): AiToolRegistry {
       return [...merged.values()];
     },
     async close() {
+      const errors: unknown[] = [];
       for (const ts of toolsets.values()) {
         if (ts.close) {
-          await ts.close();
+          try {
+            await ts.close();
+          } catch (err) {
+            errors.push(err);
+          }
         }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) {
+        throw new AggregateError(errors, `Failed to close ${errors.length} toolsets`);
       }
     },
   };

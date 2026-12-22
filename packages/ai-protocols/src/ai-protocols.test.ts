@@ -1023,3 +1023,112 @@ test('@valdevra/ai-protocols ADR-091: OpenAPI dot-segment path guard, derefSchem
   };
   assert.equal(ok.status, 200);
 });
+
+test('@valdevra/ai-protocols ADR-137: MCP skips tool.run() when aborted before execution and cancels without timeoutMs', async () => {
+  let runCalls = 0;
+  const ac = new AbortController();
+  const guardedTool = defineTool({
+    name: 'guarded_op',
+    description: 'Should not execute when pre-aborted during validation',
+    parameters: v.object({
+      tag: v.string().refineAsync(async () => {
+        ac.abort();
+        return true;
+      }),
+    }),
+    execute: async () => {
+      runCalls += 1;
+      return { executed: true };
+    },
+  });
+
+  const mcp = createMcpServer({ name: 'abort-mcp', tools: [guardedTool] });
+  const rpcRes = await mcp.handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'abort-1',
+      method: 'tools/call',
+      params: { name: 'guarded_op', arguments: { tag: 'x' } },
+    },
+    { signal: ac.signal }
+  );
+  assert.equal(runCalls, 0);
+  const result = rpcRes?.result as { isError?: boolean; content: Array<{ text?: string }> };
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]?.text ?? '', /cancelled/i);
+
+  // Also cancels cleanly mid-execution when timeoutMs is omitted
+  const ac2 = new AbortController();
+  const endlessTool = defineTool({
+    name: 'endless_op',
+    description: 'Waits without timeoutMs',
+    parameters: v.object({}),
+    execute: async () => {
+      await new Promise((r) => setTimeout(r, 500));
+      return { done: true };
+    },
+  });
+  const mcp2 = createMcpServer({ name: 'abort-mcp-2', tools: [endlessTool] });
+  setTimeout(() => ac2.abort(), 15);
+  const rpcRes2 = await mcp2.handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'abort-2',
+      method: 'tools/call',
+      params: { name: 'endless_op', arguments: {} },
+    },
+    { signal: ac2.signal }
+  );
+  const result2 = rpcRes2?.result as { isError?: boolean; content: Array<{ text?: string }> };
+  assert.equal(result2.isError, true);
+  assert.match(result2.content[0]?.text ?? '', /cancelled/i);
+});
+
+test('@valdevra/ai-protocols ADR-138: A2A validates string taskId/contextId and forwards exposeErrors on stream delegation', async () => {
+  const echoAgent = createSimpleTextAgent({
+    name: 'adr138-a2a',
+    description: 'Echoes text',
+    handler: async () => 'ok-138',
+  });
+  const server = createA2aServer({ agent: echoAgent });
+
+  // Non-string taskId / contextId on message must fall back to generated string IDs
+  const sendRes = await server.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'a2a-138-1',
+    method: 'message/send',
+    params: {
+      message: {
+        role: 'user',
+        taskId: 12345,
+        contextId: { nested: true },
+        parts: [{ kind: 'text', text: 'hello' }],
+      },
+    },
+  });
+  assert.equal(sendRes.error, undefined);
+  const task = sendRes.result as { id: string; contextId: string };
+  assert.equal(typeof task.id, 'string');
+  assert.ok(task.id.startsWith('task_'));
+  assert.equal(typeof task.contextId, 'string');
+  assert.ok(task.contextId.startsWith('ctx_'));
+
+  // Stream delegation for non-streaming method forwards exposeErrors=false
+  const streamFrames: Array<{ error?: { message: string } }> = [];
+  for await (const frame of server.handleStreamJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'a2a-138-2',
+      method: 'tasks/get',
+      params: { id: 'missing-task-138' },
+    },
+    undefined,
+    undefined,
+    false
+  )) {
+    streamFrames.push(frame);
+  }
+  assert.equal(streamFrames.length, 1);
+  assert.ok(streamFrames[0]?.error);
+});
+

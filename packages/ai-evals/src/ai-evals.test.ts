@@ -416,3 +416,137 @@ test('@valdevra/ai-evals ADR-091: createPromptInjectionGuardrail strips /g and /
   assert.equal((first as { allowed: boolean }).allowed, false);
   assert.equal((second as { allowed: boolean }).allowed, false);
 });
+
+test('@valdevra/ai-evals ADR-137: createPiiRedactionGuardrail keeps $-patterns literal in replacement strings', () => {
+  const guard = createPiiRedactionGuardrail({
+    mode: 'redact',
+    rules: [
+      {
+        label: 'secret',
+        pattern: /SECRET-[0-9]+/g,
+        replacement: '[MASKED:$&]',
+      },
+    ],
+  });
+  const msg = createTextMessage('user', 'token=SECRET-999');
+  const verdict = guard.evaluateInput!(msg, {} as never) as { allowed: boolean; modifiedText?: string };
+  assert.equal(verdict.allowed, true);
+  assert.equal(verdict.modifiedText, 'token=[MASKED:$&]');
+});
+
+test('@valdevra/ai-evals ADR-141: concurrent observability span isolation, replay NaN chunkSize & abort, and eval NaN/unsafe-key guards', async () => {
+  // 1. Concurrent onError for invocation A must not close invocation B's active tool span
+  const obs = createAiObservabilityPlugin({ service: 'conc-eval' });
+  const dummyTool = defineTool({ name: 'work', description: 'Work', execute: () => ({ ok: true }) });
+  const ctxA = { invocationId: 'inv-A', agentName: 'agentA', callId: 'call-A' } as never;
+  const ctxB = { invocationId: 'inv-B', agentName: 'agentB', callId: 'call-B' } as never;
+
+  const startMsg = createTextMessage('user', 'start');
+  await obs.plugin.onRunStart!(ctxA, startMsg);
+  await obs.plugin.onRunStart!(ctxB, startMsg);
+  await obs.plugin.beforeTool!(dummyTool, {}, ctxA);
+  await obs.plugin.beforeTool!(dummyTool, {}, ctxB);
+  await obs.plugin.onError!(ctxA, new Error('A failed'));
+  await obs.plugin.afterTool!(dummyTool, {}, { ok: true }, ctxB);
+  await obs.plugin.onRunEnd!(ctxB, []);
+
+  const traces = obs.getTraces();
+  const traceA = traces.find((t) => t.rootName === 'ai.run:agentA');
+  const traceB = traces.find((t) => t.rootName === 'ai.run:agentB');
+  assert.ok(traceA && traceB);
+  const spanA = traceA!.spans.find((s) => s.name === 'ai.tool');
+  const spanB = traceB!.spans.find((s) => s.name === 'ai.tool');
+  assert.equal(spanA?.status, 'error');
+  assert.equal(spanB?.status, 'ok');
+
+  // 2. Replay model with NaN streamChunkSize falls back to 16 and honors mid-stream abort
+  const replay = createReplayModelAdapter(
+    {
+      id: 'rec-141',
+      recordedAt: new Date().toISOString(),
+      appName: 'app',
+      agentName: 'agent',
+      finalText: 'abcdefghijklmnopqrstuvwxyz012345',
+      toolTrajectory: [],
+      modelTurns: [
+        {
+          index: 0,
+          agentName: 'agent',
+          model: 'replay-m',
+          messageCount: 1,
+          response: {
+            model: 'replay-m',
+            provider: 'mock',
+            message: createTextMessage('assistant', 'abcdefghijklmnopqrstuvwxyz012345'),
+            finishReason: 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, cachedInputTokens: 0, reasoningTokens: 0, estimatedCostUsd: 0 },
+          },
+        },
+      ],
+      toolCalls: [],
+      events: [],
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, cachedInputTokens: 0, reasoningTokens: 0, estimatedCostUsd: 0 },
+    },
+    { streamChunkSize: Number.NaN, loopOnExhausted: true }
+  );
+  const deltas: string[] = [];
+  for await (const ch of replay.generateStream!({
+    model: 'replay-m',
+    messages: [createTextMessage('user', 'go')],
+  })) {
+    if (ch.deltaText) deltas.push(ch.deltaText);
+  }
+  assert.deepEqual(deltas, ['abcdefghijklmnop', 'qrstuvwxyz012345']);
+
+  const abortCtrl = new AbortController();
+  let seenChunks = 0;
+  await assert.rejects(
+    async () => {
+      for await (const ch of replay.generateStream!({
+        model: 'replay-m',
+        messages: [createTextMessage('user', 'go')],
+        signal: abortCtrl.signal,
+      })) {
+        if (ch.deltaText) {
+          seenChunks += 1;
+          abortCtrl.abort();
+        }
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'CANCELLED'
+  );
+  assert.equal(seenChunks, 1);
+
+  // 3. runAgentEvaluation clamps NaN metric scores to 0 and skips unsafe metric keys
+  const report = await runAgentEvaluation({
+    dataset: defineEvalDataset({
+      id: 'ds-141',
+      name: 'ADR-141 dataset',
+      cases: [{ id: 'c1', turns: ['hi'] }],
+    }),
+    runner: {
+      async run() {
+        return {
+          finalText: 'hello',
+          events: [],
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, cachedInputTokens: 0, reasoningTokens: 0, estimatedCostUsd: 0 },
+          state: {},
+        };
+      },
+    },
+    metrics: [
+      {
+        id: 'nan_metric',
+        evaluate: () => ({ metric: 'nan_metric', score: Number.NaN, passed: false, reason: 'bad' }),
+      },
+      {
+        id: '__proto__',
+        evaluate: () => ({ metric: '__proto__', score: 1, passed: true, reason: 'unsafe' }),
+      },
+    ],
+  });
+  assert.equal(report.metricAverages.nan_metric, 0);
+  assert.equal(Object.prototype.hasOwnProperty.call(report.metricAverages, '__proto__'), false);
+  assert.equal(Number.isFinite(report.averageScore), true);
+});
+

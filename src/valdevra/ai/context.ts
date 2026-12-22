@@ -237,8 +237,14 @@ export function createInvocationContext(
 
   const permissions = new Set(options.grantedPermissions ?? []);
   const logger = options.logger ?? createConsoleLoggerAdapter('info');
-  const maxSteps = Math.max(1, options.maxSteps ?? 25);
-  const maxTotalTokens = options.maxTotalTokens;
+  const maxSteps =
+    typeof options.maxSteps === 'number' && Number.isFinite(options.maxSteps)
+      ? Math.max(1, Math.floor(options.maxSteps))
+      : 25;
+  const maxTotalTokens =
+    typeof options.maxTotalTokens === 'number' && Number.isFinite(options.maxTotalTokens)
+      ? Math.max(0, Math.floor(options.maxTotalTokens))
+      : undefined;
   let stepsUsed = 0;
   let totalUsage = emptyAiUsage();
 

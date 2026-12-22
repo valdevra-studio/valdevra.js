@@ -175,6 +175,9 @@ export function wrapResilientModel(
         return await fn();
       } catch (err) {
         lastError = err;
+        if (signal?.aborted) {
+          throw new ValdevraAiError('CANCELLED', `Request aborted for model "${adapter.id}"`);
+        }
         if (attempt >= maxRetries || !isRetryableAiError(err)) {
           throw err;
         }
@@ -221,6 +224,9 @@ export function wrapResilientModel(
               return;
             } catch (err) {
               lastError = err;
+              if (request.signal?.aborted) {
+                throw new ValdevraAiError('CANCELLED', `Stream aborted for model "${adapter.id}"`);
+              }
               // Never silently retry a stream once chunks were already emitted to the consumer
               if (emittedAny || attempt >= maxRetries || !isRetryableAiError(err)) {
                 throw err;

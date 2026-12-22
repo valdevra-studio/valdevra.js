@@ -168,6 +168,7 @@ export async function signValue(value: string, secret: string): Promise<string> 
 }
 
 export async function verifySignedValue(signed: string, secret: string): Promise<string | null> {
+  if (typeof signed !== 'string' || typeof secret !== 'string') return null;
   const dotIdx = signed.lastIndexOf('.');
   if (dotIdx <= 0) return null;
   const payload = signed.slice(0, dotIdx);
@@ -1588,7 +1589,8 @@ export function negotiateEncoding(
   let bestEnc: SupportedCompressionEncoding | null = null;
   let bestQ = 0;
   for (const enc of supportedEncodings) {
-    const q = exactMap.has(enc) ? exactMap.get(enc)! : (wildcardQ ?? 0);
+    const normEnc = enc.toLowerCase();
+    const q = exactMap.has(normEnc) ? exactMap.get(normEnc)! : (wildcardQ ?? 0);
     if (q > 0 && q > bestQ) {
       bestQ = q;
       bestEnc = enc;
@@ -1660,6 +1662,11 @@ export function negotiateResponse(
   const status = options.status ?? 200;
   const matched = negotiateAccept(request.headers.get('accept'), supported);
   const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === 'content-type') {
+      delete headers[k];
+    }
+  }
   const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === 'vary');
   if (varyKey) {
     const existing = headers[varyKey];

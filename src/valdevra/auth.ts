@@ -176,9 +176,13 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
         if (!claims || typeof claims !== 'object' || Array.isArray(claims) || typeof claims.jti !== 'string' || !claims.jti) {
           return null;
         }
-        const expMs =
+        const rawExpMs =
           typeof claims.exp === 'number' && Number.isFinite(claims.exp)
             ? claims.exp * 1000
+            : Number.NaN;
+        const expMs =
+          Number.isFinite(rawExpMs) && rawExpMs <= 8_640_000_000_000_000
+            ? rawExpMs
             : safeNow + safeTtlSec * 1000;
         recordRevokedJti(claims.jti, Math.max(expMs, safeNow + 1000));
         return claims.jti;

@@ -135,7 +135,10 @@ export function createPipeline() {
         ctx.res.body = { error: 'Validation failed', issues: err.issues };
       } else if (
         err instanceof Error &&
-        typeof (err as { statusCode?: unknown }).statusCode === 'number'
+        typeof (err as Error & { statusCode?: unknown }).statusCode === 'number' &&
+        Number.isInteger((err as Error & { statusCode?: number }).statusCode) &&
+        ((err as Error & { statusCode?: number }).statusCode ?? 0) >= 100 &&
+        ((err as Error & { statusCode?: number }).statusCode ?? 0) <= 599
       ) {
         const httpErr = err as Error & { statusCode: number; code?: string; expose?: boolean; details?: unknown };
         const canExpose = httpErr.expose ?? httpErr.statusCode < 500;

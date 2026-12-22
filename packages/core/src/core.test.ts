@@ -14141,3 +14141,179 @@ test('Phase 121 (ADR-132): AuditLog recordAsync linearization against concurrent
   assert.ok(report.issues.some((i) => i.code === 'SEC_HSTS_SHORT_MAX_AGE'));
 });
 
+test('Phase 122 (ADR-133): CSS keyframe ident boundaries, roving tabindex NaN guards & chunked Redis delByPrefix', async () => {
+  // 1. scopeCss keyframe renaming must preserve hyphenated names, rewrite duplicates, and stay prototype-safe
+  const scoped = scopeCss(
+    `
+      @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      .a { animation: fade-in 1s, fade 0.5s; }
+      .b { animation-name: spin, spin; }
+    `,
+    'AnimCard',
+    { mode: 'attribute', minify: true }
+  );
+  assert.ok(scoped.css.includes('fade-in 1s'), `hyphenated animation name must not be corrupted: ${scoped.css}`);
+  const fadeScoped = scoped.css.match(/@keyframes\s+(fade_[^\s{]+)/)?.[1];
+  const spinScoped = scoped.css.match(/@keyframes\s+(spin_[^\s{]+)/)?.[1];
+  assert.ok(fadeScoped, 'expected scoped fade keyframe');
+  assert.ok(spinScoped, 'expected scoped spin keyframe');
+  assert.ok(scoped.css.includes(`${fadeScoped} 0.5s`), 'expected standalone fade reference to be scoped');
+  assert.ok(
+    scoped.css.includes(`animation-name:${spinScoped},${spinScoped}`) ||
+      scoped.css.includes(`animation-name: ${spinScoped}, ${spinScoped}`),
+    `expected both duplicate spin references to be scoped: ${scoped.css}`
+  );
+
+  // 2. createRovingTabindex must never poison active index to NaN
+  const rovingNan = createRovingTabindex(3, Number.NaN);
+  assert.equal(rovingNan.getActiveIndex(), 0);
+  assert.equal(rovingNan.getTabIndex(0), 0);
+  assert.equal(rovingNan.setActiveIndex(Number.NaN), 0);
+  assert.equal(rovingNan.setActiveIndex(Number.POSITIVE_INFINITY), 0);
+  assert.equal(rovingNan.setActiveIndex(2.9), 2);
+  assert.equal(rovingNan.reset(), 0);
+  const rovingBadCount = createRovingTabindex(Number.NaN, 5);
+  assert.equal(rovingBadCount.getActiveIndex(), 0);
+  assert.equal(rovingBadCount.onKeyDown('ArrowDown'), 0);
+
+  // 3. adaptRedisLikeCache chunks delByPrefix into batches of 500 and clamps EX TTL
+  const allKeys = Array.from({ length: 1205 }, (_, i) => `k:${i}`);
+  const batchSizes: number[] = [];
+  const recordedTtls: number[] = [];
+  const adapter = adaptRedisLikeCache(
+    {
+      async get() { return null; },
+      async set(_k: string, _v: string, _mode?: unknown, ttl?: unknown) {
+        if (typeof ttl === 'number') recordedTtls.push(ttl);
+      },
+      async del(...keys: string[]) {
+        batchSizes.push(keys.length);
+        return keys.length;
+      },
+      async keys() { return allKeys; },
+    },
+    { mode: 'ioredis' }
+  );
+  await adapter.set('big', 'val', 1e12);
+  assert.equal(recordedTtls[0], 2_147_483_647);
+  const deleted = await adapter.delByPrefix!('k:');
+  assert.equal(deleted, 1205);
+  assert.deepEqual(batchSizes, [500, 500, 205]);
+});
+
+test('Phase 123 (ADR-134): NumberSchema.multipleOf() rejects non-finite steps and ratio overflow and omits invalid JSON Schema', () => {
+  const nanStep = v.number().multipleOf(Number.NaN);
+  assert.equal(nanStep.safeParse(10).success, false);
+  assert.equal(nanStep.toJsonSchema().multipleOf, undefined);
+
+  const infStep = v.number().multipleOf(Number.POSITIVE_INFINITY);
+  assert.equal(infStep.safeParse(0).success, false);
+  assert.equal(infStep.toJsonSchema().multipleOf, undefined);
+
+  const negStep = v.number().multipleOf(-2);
+  assert.equal(negStep.safeParse(4).success, false);
+  assert.equal(negStep.toJsonSchema().multipleOf, undefined);
+
+  const overflowRatio = v.number().multipleOf(1e-308);
+  assert.equal(overflowRatio.safeParse(1e308).success, false);
+  assert.equal(overflowRatio.toJsonSchema().multipleOf, 1e-308);
+
+  const valid = v.number().multipleOf(0.5);
+  assert.equal(valid.safeParse(2.5).success, true);
+  assert.equal(valid.safeParse(2.3).success, false);
+  assert.equal(valid.toJsonSchema().multipleOf, 0.5);
+});
+
+test('Phase 124 (ADR-137): createHealthRegistry suppresses unhandled rejections when a probe fails after timeout', async () => {
+  let unhandled = false;
+  const onUnhandled = () => { unhandled = true; };
+  process.once('unhandledRejection', onUnhandled);
+  try {
+    const registry = createHealthRegistry({ defaultTimeoutMs: 15 });
+    registry.register('late-fail', async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      throw new Error('late failure after timeout');
+    });
+    const report = await registry.runAll();
+    assert.equal(report.status, 'unhealthy');
+    assert.match(report.checks[0]?.detail ?? '', /timed out/i);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(unhandled, false);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('Phase 137 (ADR-139): buildHref own-property lookup, malformed multipart 400, query-only redirects, and NaN sharedChunkMinRefs guard', async () => {
+  // 1. Prototype keys must not resolve from Object.prototype in buildHref()
+  assert.throws(
+    () => buildHref('/users/:toString', {}),
+    /Missing required route parameter "toString"/
+  );
+  assert.equal(buildHref('/files/*constructor', {}), '/files');
+  assert.equal(buildHref('/docs/:valueOf?', {}), '/docs');
+
+  // 2. Malformed multipart/form-data action POST returns 400 instead of crashing to 500
+  const router = createRouter([
+    defineTypedRoute({
+      path: '/upload',
+      action: async ({ payload }) => ({ ok: true, payload }),
+    }),
+    defineTypedRoute({
+      path: '/search',
+      redirectTo: { to: '/search?tab=all', status: 302 },
+    }),
+  ]);
+  const handler = createRouteRequestHandler(router);
+
+  const badMultipart = await handler(
+    new Request('https://valdevra.test/upload', {
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=valdevra-missing',
+        origin: 'https://valdevra.test',
+        host: 'valdevra.test',
+      },
+      body: 'not-a-valid-multipart-body',
+    })
+  );
+  assert.equal(badMultipart.status, 400);
+  const badBody = (await badMultipart.json()) as { error?: string };
+  assert.match(badBody.error ?? '', /multipart\/form-data/i);
+
+  // 3. Query-only redirect (/search -> /search?tab=all) emits 302 with Location
+  const queryRedirect = await handler(new Request('https://valdevra.test/search'));
+  assert.equal(queryRedirect.status, 302);
+  assert.equal(queryRedirect.headers.get('location'), '/search?tab=all');
+
+  // 4. NaN sharedChunkMinRefs falls back to 2 instead of disabling shared chunk splitting
+  const compiled = compileValdevraProject({
+    entry: 'src/main.ts',
+    splitSharedChunks: true,
+    sharedChunkMinRefs: Number.NaN,
+    modules: [
+      {
+        file: 'src/main.ts',
+        source: `export const loadA = () => import('./a.ts');\nexport const loadB = () => import('./b.ts');\n`,
+      },
+      {
+        file: 'src/a.ts',
+        source: `import { sharedVal } from './shared.ts';\nexport const a = sharedVal + 1;\n`,
+      },
+      {
+        file: 'src/b.ts',
+        source: `import { sharedVal } from './shared.ts';\nexport const b = sharedVal + 2;\n`,
+      },
+      {
+        file: 'src/shared.ts',
+        source: `export const sharedVal = 40;\n`,
+      },
+    ],
+  });
+  assert.ok(
+    compiled.manifest.dceReport.sharedChunksCount >= 1,
+    `Expected shared chunk with NaN sharedChunkMinRefs fallback, got ${compiled.manifest.dceReport.sharedChunksCount}`
+  );
+});
+

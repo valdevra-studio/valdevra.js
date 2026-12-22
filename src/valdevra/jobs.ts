@@ -594,7 +594,9 @@ function matchCronField(field: string, value: number, min: number, max: number):
     }
 
     if (rangePart.includes('-')) {
-      const [loRaw, hiRaw] = rangePart.split('-');
+      const rangeSegs = rangePart.split('-');
+      if (rangeSegs.length !== 2) return false;
+      const [loRaw, hiRaw] = rangeSegs;
       if (!/^\d+$/.test(loRaw) || !/^\d+$/.test(hiRaw)) return false;
       const lo = Number.parseInt(loRaw, 10);
       const hi = Number.parseInt(hiRaw, 10);

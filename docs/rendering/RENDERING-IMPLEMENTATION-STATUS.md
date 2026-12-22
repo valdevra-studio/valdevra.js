@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-132`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-141`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 87/87 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 96/96 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -92,4 +92,13 @@ This document reflects **actual implemented and verified** functionality in the 
 | React Inspector, LLM Agent & Cache Key DAG Serialization Safety (`ADR-130`) | `VERIFIED` | `src/valdevra/{react.tsx,ai/agents/llmAgent.ts,store.ts}` + `{react,ai-agents}.test.*` + `ADR-130` |
 | Graceful Shutdown Timer Clamp, Pre-Aborted DB Probe Guard & Session Rollback (`ADR-131`) | `VERIFIED` | `src/valdevra/{edgeHttp,repository,ai/agents/session}.ts` + `{server,ai-agents}.test.*` + `ADR-131` |
 | Orchestration NaN Bounds, Early-Exit Cancellation, Runner Isolation & Audit Chain Linearization (`ADR-132`) | `VERIFIED` | `src/valdevra/{ai/agents/orchestration,ai/agents/runner,governance,security}.ts` + `{core,ai-agents}.test.*` + `ADR-132` |
+| CSS Keyframe Ident Boundaries, Roving Tabindex NaN Guards, Chunked Redis Prefix Delete & Realtime Timer Clamp (`ADR-133`) | `VERIFIED` | `src/valdevra/{styles,seoA11y,adapters,realtime}.ts` + `{core,server}.test.ts` + `ADR-133` |
+| Validator `multipleOf` Guards, Workflow Cleanup Safety, Cloud Metadata Validation & Cron Range Check (`ADR-134`) | `VERIFIED` | `src/valdevra/{validator,workflow,cloudArtifacts,jobs}.ts` + `{core,server}.test.ts` + `ADR-134` |
+| GraphQL Variable Prototype Guards, Artifact Quota/Token Checks, OpenAPI Dedup & JWT Revocation Cap (`ADR-135`) | `VERIFIED` | `src/valdevra/{graphql,artifacts,openapi,auth}.ts` + `server.test.ts` + `ADR-135` |
+| Storage Weak `If-None-Match`, Token Type Guard, Health Timeout/Rejection Safety & Pipeline Status Validation (`ADR-136`) | `VERIFIED` | `src/valdevra/{storage,middleware}.ts` + `server.test.ts` + `ADR-136` |
+| Health Probe Late-Rejection Safety, MCP Pre-Execution Abort Guard, `$`-Safe PII Redaction & Memory `NaN` Bounds (`ADR-137`) | `VERIFIED` | `src/valdevra/{telemetry,ai/protocols/mcp,ai/evals/guardrails,ai/memory/memoryService}.ts` + `{core,ai-protocols,ai-evals,ai-memory}.test.ts` + `ADR-137` |
+| Tool Executor Hardening, A2A Validation & Edge HTTP Normalization (`ADR-138`) | `VERIFIED` | `src/valdevra/{ai/toolExecutor,ai/protocols/a2a,edgeHttp}.ts` + `{ai-core,ai-protocols,server}.test.ts` + `ADR-138` |
+| AI Model SSE Sanitization, Router Redirect Parity & Compiler Bounds (`ADR-139`) | `VERIFIED` | `src/valdevra/{ai/models/openai,ai/models/anthropic,ai/models/gemini,router,compiler}.ts` + `{ai-models,core}.test.ts` + `ADR-139` |
+| Ollama Sanitization, Abort Guards, Toolset Cleanup & Budget Bounds (`ADR-140`) | `VERIFIED` | `src/valdevra/ai/{models/ollama,models/router,models/resilience,tools,context}.ts` + `{ai-models,ai-core}.test.ts` + `ADR-140` |
+| AI Evals Observability Isolation, Replay Bounds & Metric Guards (`ADR-141`) | `VERIFIED` | `src/valdevra/ai/evals/{observability,replay,eval}.ts` + `ai-evals.test.ts` + `ADR-141` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

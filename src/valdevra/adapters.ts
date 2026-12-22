@@ -592,7 +592,7 @@ export function adaptRedisLikeCache(
     const payload = JSON.stringify(value) ?? 'null';
     const qk = qualify(key);
     if (ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
-      const ttl = Math.max(1, Math.ceil(ttlSeconds));
+      const ttl = Math.max(1, Math.min(2_147_483_647, Math.ceil(ttlSeconds)));
       if (mode === 'node-redis') {
         await client.set(qk, payload, { EX: ttl });
       } else {
@@ -606,7 +606,12 @@ export function adaptRedisLikeCache(
   async function delByPrefix(keyPrefix: string): Promise<number> {
     const matched = await scanKeysByPattern(`${qualify(keyPrefix)}*`);
     if (matched.length === 0) return 0;
-    return await client.del(...matched);
+    const chunkSize = 500;
+    let deleted = 0;
+    for (let i = 0; i < matched.length; i += chunkSize) {
+      deleted += await client.del(...matched.slice(i, i + chunkSize));
+    }
+    return deleted;
   }
 
   return {

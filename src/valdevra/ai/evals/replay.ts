@@ -204,10 +204,16 @@ export function createReplayModelAdapter(
     generate: nextTurn,
     async *generateStream(request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
       const res = await nextTurn(request);
-      const chunkSize = Math.max(1, options.streamChunkSize ?? 16);
+      const chunkSize =
+        typeof options.streamChunkSize === 'number' && Number.isFinite(options.streamChunkSize)
+          ? Math.max(1, Math.floor(options.streamChunkSize))
+          : 16;
       for (const part of res.message.parts) {
         if (part.type === 'text' && part.text.length > 0) {
           for (let i = 0; i < part.text.length; i += chunkSize) {
+            if (request.signal?.aborted) {
+              throw new ValdevraAiError('CANCELLED', 'Replay model aborted');
+            }
             yield {
               model: res.model,
               provider: 'replay',

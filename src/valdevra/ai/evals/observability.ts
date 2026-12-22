@@ -81,7 +81,10 @@ export function createAiObservabilityPlugin(
 
   const activeTraces = new Map<string, { trace: ActiveTrace; startedAt: number }>();
   const activeModelSpans = new Map<string, { span: ActiveSpan; startedAt: number; model: string }>();
-  const activeToolSpans = new Map<string, { span: ActiveSpan; startedAt: number; tool: string }>();
+  const activeToolSpans = new Map<
+    string,
+    { span: ActiveSpan; startedAt: number; tool: string; invocationId: string }
+  >();
   let cumulativeUsage = emptyAiUsage();
 
   const plugin = defineAiPlugin({
@@ -138,6 +141,7 @@ export function createAiObservabilityPlugin(
           span,
           startedAt: performance.now(),
           tool: tool.name,
+          invocationId: ctx.invocationId,
         });
       }
       metrics.increment('ai.tool.calls');
@@ -161,6 +165,7 @@ export function createAiObservabilityPlugin(
         mSpan.span.end('error', errMsg);
       }
       for (const [callId, tSpan] of activeToolSpans.entries()) {
+        if (tSpan.invocationId !== ctx.invocationId) continue;
         tSpan.span.end('error', errMsg);
         activeToolSpans.delete(callId);
       }
@@ -174,6 +179,16 @@ export function createAiObservabilityPlugin(
     },
 
     onRunEnd(ctx) {
+      const mSpan = activeModelSpans.get(ctx.invocationId);
+      if (mSpan) {
+        activeModelSpans.delete(ctx.invocationId);
+        mSpan.span.end('ok');
+      }
+      for (const [callId, tSpan] of activeToolSpans.entries()) {
+        if (tSpan.invocationId !== ctx.invocationId) continue;
+        tSpan.span.end('ok');
+        activeToolSpans.delete(callId);
+      }
       const entry = activeTraces.get(ctx.invocationId);
       if (entry) {
         activeTraces.delete(ctx.invocationId);

@@ -279,7 +279,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     const all = await backend.listAll();
     const currentTotal = all
       .filter((m) => !assertNotExpired(m))
-      .reduce((sum, m) => sum + m.sizeBytes, 0);
+      .reduce((sum, m) => sum + (Number.isFinite(m.sizeBytes) && m.sizeBytes > 0 ? m.sizeBytes : 0), 0);
     if (currentTotal + bytes.byteLength > maxTotalBytes) {
       throw new ValdevraArtifactError(
         'STORAGE_QUOTA_EXCEEDED',
@@ -422,7 +422,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     secretOverride?: string
   ): Promise<SignedArtifactClaims | null> {
     const secret = secretOverride?.trim() || defaultSigningSecret;
-    if (!secret) return null;
+    if (!secret || typeof token !== 'string') return null;
     const dotIdx = token.lastIndexOf('.');
     if (dotIdx <= 0) return null;
     const payload = token.slice(0, dotIdx);

@@ -39,9 +39,12 @@ function extractSchemaJson(schema?: EndpointSchema<any>): JsonSchemaNode | null 
 
 function extractPathParams(expressPath: string): Array<Record<string, unknown>> {
   const params: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
   const regex = /:([a-zA-Z0-9_]+)/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(expressPath)) !== null) {
+    if (seen.has(match[1])) continue;
+    seen.add(match[1]);
     params.push({
       name: match[1],
       in: 'path',
@@ -249,7 +252,7 @@ function jsonSchemaToTsType(node: JsonSchemaNode, indent = 0): string {
 }
 
 function escapeJsDoc(text: string): string {
-  return text.replace(/\*\//g, '*\\/');
+  return text.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '*\\/');
 }
 
 const RESERVED_CLIENT_METHODS = new Set([

@@ -879,7 +879,10 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
 function resolveAstValue(node: ValueNode, variables: Record<string, unknown>): unknown {
   switch (node.kind) {
     case 'Variable':
-      return variables[node.name];
+      return !UNSAFE_GRAPHQL_KEYS.has(node.name) &&
+        Object.prototype.hasOwnProperty.call(variables, node.name)
+        ? variables[node.name]
+        : undefined;
     case 'Int':
     case 'Float':
     case 'String':
@@ -1170,10 +1173,25 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
     setSafeGraphqlField(coercedVars, k, v);
   }
   for (const varDef of operation.variables) {
-    if (!UNSAFE_GRAPHQL_KEYS.has(varDef.name) && coercedVars[varDef.name] === undefined && varDef.defaultValue !== undefined) {
+    if (UNSAFE_GRAPHQL_KEYS.has(varDef.name)) {
+      return {
+        data: null,
+        errors: [
+          {
+            message: `Invalid variable name "$${varDef.name}"`,
+            extensions: { code: 'BAD_USER_INPUT', variable: varDef.name },
+          },
+        ],
+      };
+    }
+    const hasVar = Object.prototype.hasOwnProperty.call(coercedVars, varDef.name);
+    if ((!hasVar || coercedVars[varDef.name] === undefined) && varDef.defaultValue !== undefined) {
       setSafeGraphqlField(coercedVars, varDef.name, resolveAstValue(varDef.defaultValue, coercedVars));
     }
-    if (varDef.required && (coercedVars[varDef.name] === undefined || coercedVars[varDef.name] === null)) {
+    const resolvedVar = Object.prototype.hasOwnProperty.call(coercedVars, varDef.name)
+      ? coercedVars[varDef.name]
+      : undefined;
+    if (varDef.required && (resolvedVar === undefined || resolvedVar === null)) {
       return {
         data: null,
         errors: [

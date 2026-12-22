@@ -610,9 +610,28 @@ function matchesIfNoneMatchHeader(ifNoneMatch: string | null | undefined, etag: 
   const trimmed = ifNoneMatch.trim();
   if (!trimmed) return false;
   if (trimmed === '*') return true;
-  return trimmed.split(',').some((candidate) => {
+  const normalizeWeak = (value: string): string => {
+    const v = value.trim();
+    return v.startsWith('W/') ? v.slice(2).trim() : v;
+  };
+  const target = normalizeWeak(etag);
+  const candidates: string[] = [];
+  let inQuotes = false;
+  let start = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '"' && trimmed[i - 1] !== '\\') {
+      inQuotes = !inQuotes;
+    } else if (ch === ',' && !inQuotes) {
+      candidates.push(trimmed.slice(start, i));
+      start = i + 1;
+    }
+  }
+  candidates.push(trimmed.slice(start));
+  return candidates.some((candidate) => {
     const token = candidate.trim();
-    return token === '*' || token === etag;
+    if (!token) return false;
+    return token === '*' || normalizeWeak(token) === target;
   });
 }
 
@@ -2668,7 +2687,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     } = {}
   ): Promise<SignedStorageClaims | null> {
     const secret = verifyOptions.secret?.trim() || defaultSigningSecret;
-    if (!secret || !token) return null;
+    if (!secret || typeof token !== 'string' || !token) return null;
     const dot = token.lastIndexOf('.');
     if (dot <= 0) return null;
 
@@ -3199,7 +3218,7 @@ export async function checkStorageHealth(
   options: StorageHealthOptions = {}
 ): Promise<StorageHealthReport> {
   const startedAt = performance.now();
-  const timeoutMs = normalizePositiveStorageInt(options.timeoutMs, 2000, 10);
+  const timeoutMs = Math.min(2_147_483_647, normalizePositiveStorageInt(options.timeoutMs, 2000, 10));
   const degradedThreshold =
     options.degradedUtilizationThreshold !== undefined &&
     Number.isFinite(options.degradedUtilizationThreshold)
@@ -3272,6 +3291,8 @@ export async function checkStorageHealth(
       });
     }, timeoutMs);
   });
+
+  probePromise.catch(() => {});
 
   try {
     return await Promise.race([probePromise, timeoutPromise]);

@@ -99,7 +99,7 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
           return await candidate.generate({ ...request, model: candidate.id });
         } catch (err) {
           lastErr = err;
-          if (err instanceof ValdevraAiError && err.code === 'CANCELLED') {
+          if (request.signal?.aborted || (err instanceof ValdevraAiError && err.code === 'CANCELLED')) {
             throw err;
           }
           const next = candidates[i + 1];
@@ -138,7 +138,11 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
           return;
         } catch (err) {
           lastErr = err;
-          if (emitted || (err instanceof ValdevraAiError && err.code === 'CANCELLED')) {
+          if (
+            emitted ||
+            request.signal?.aborted ||
+            (err instanceof ValdevraAiError && err.code === 'CANCELLED')
+          ) {
             throw err;
           }
           const next = candidates[i + 1];

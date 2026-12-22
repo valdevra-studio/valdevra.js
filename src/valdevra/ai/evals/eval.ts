@@ -519,11 +519,15 @@ export async function runAgentEvaluation(options: {
       const scores: AiEvalMetricScore[] = [];
       for (const m of metrics) {
         const sc = await m.evaluate(trace);
-        scores.push(sc);
-        const bucket = metricTotals.get(sc.metric) ?? { sum: 0, count: 0 };
-        bucket.sum += sc.score;
-        bucket.count += 1;
-        metricTotals.set(sc.metric, bucket);
+        const safeScore = Number.isFinite(sc.score) ? sc.score : 0;
+        const normalized = safeScore === sc.score ? sc : { ...sc, score: safeScore };
+        scores.push(normalized);
+        if (!UNSAFE_EVAL_KEYS.has(normalized.metric)) {
+          const bucket = metricTotals.get(normalized.metric) ?? { sum: 0, count: 0 };
+          bucket.sum += normalized.score;
+          bucket.count += 1;
+          metricTotals.set(normalized.metric, bucket);
+        }
       }
 
       const avgCaseScore =
@@ -575,7 +579,13 @@ export async function runAgentEvaluation(options: {
 
   const metricAverages: Record<string, number> = {};
   for (const [metric, bucket] of metricTotals.entries()) {
-    metricAverages[metric] = Number((bucket.sum / Math.max(1, bucket.count)).toFixed(4));
+    if (UNSAFE_EVAL_KEYS.has(metric)) continue;
+    Object.defineProperty(metricAverages, metric, {
+      value: Number((bucket.sum / Math.max(1, bucket.count)).toFixed(4)),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
 
   return {

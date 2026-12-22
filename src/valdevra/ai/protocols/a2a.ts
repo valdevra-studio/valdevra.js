@@ -349,11 +349,15 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     const taskId =
       typeof params.taskId === 'string' && params.taskId
         ? params.taskId
-        : rawMsg.taskId || `task_${globalThis.crypto.randomUUID()}`;
+        : typeof rawMsg.taskId === 'string' && rawMsg.taskId
+          ? rawMsg.taskId
+          : `task_${globalThis.crypto.randomUUID()}`;
     const contextId =
       typeof params.contextId === 'string' && params.contextId
         ? params.contextId
-        : rawMsg.contextId || `ctx_${globalThis.crypto.randomUUID()}`;
+        : typeof rawMsg.contextId === 'string' && rawMsg.contextId
+          ? rawMsg.contextId
+          : `ctx_${globalThis.crypto.randomUUID()}`;
 
     if (activeControllers.has(taskId)) {
       yield makeA2aRpcError(id, -32002, `Task "${taskId}" is already executing`);
@@ -666,7 +670,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
       yield* executeTaskStream(id, params, auth, signal, exposeErrors);
       return;
     }
-    yield await handleJsonRpc(rawRequest, auth);
+    yield await handleJsonRpc(rawRequest, auth, exposeErrors);
   }
 
   function createFetchHandler(options: A2aServerFetchOptions = {}) {

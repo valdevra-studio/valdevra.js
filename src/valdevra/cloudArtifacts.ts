@@ -479,7 +479,9 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
     const raw = headers.get(`x-amz-meta-${META_HEADER_B64}`);
     if (!raw) return null;
     try {
-      return sanitizeCloudMeta(JSON.parse(fromBase64Utf8(raw))) as ArtifactRecordMetadata;
+      const parsed = JSON.parse(fromBase64Utf8(raw));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      return sanitizeCloudMeta(parsed) as ArtifactRecordMetadata;
     } catch {
       return null;
     }
@@ -833,7 +835,10 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
           }
           return out;
         };
-        return scrub(JSON.parse(fromBase64Utf8(item.metadata[META_HEADER_B64]))) as ArtifactRecordMetadata;
+        const parsedMeta = JSON.parse(fromBase64Utf8(item.metadata[META_HEADER_B64]));
+        if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+          return scrub(parsedMeta) as ArtifactRecordMetadata;
+        }
       } catch {
         // Fallback to fields below
       }

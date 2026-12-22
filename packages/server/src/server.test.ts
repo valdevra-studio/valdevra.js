@@ -11,6 +11,7 @@ import {
 } from '../../../src/valdevra/adapters.ts';
 import { createHealthRegistry, ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
 import { matchesIfNoneMatch } from '../../../src/valdevra/ssr.ts';
+import { verifySignedValue } from '../../../src/valdevra/edgeHttp.ts';
 import {
   attachGracefulShutdown,
   authenticateJwtOrApiKey,
@@ -7533,5 +7534,323 @@ test('ADR-131: attachGracefulShutdown 32-bit timer clamp & checkDatabaseHealth p
   assert.equal(queryCalls, 0);
   assert.equal(health.status, 'unhealthy');
   assert.match(health.error ?? '', /aborted/i);
+});
+
+test('Phase 131 (ADR-133): createRealtimeHub clamps heartbeat sweep interval to 32-bit safe ms', () => {
+  const prevSetInterval = globalThis.setInterval;
+  const prevClearInterval = globalThis.clearInterval;
+  const delays: number[] = [];
+  globalThis.setInterval = ((_fn: () => void, ms?: number) => {
+    delays.push(ms ?? 0);
+    return { unref() {} } as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  globalThis.clearInterval = (() => {}) as typeof clearInterval;
+  try {
+    const hub = createRealtimeHub({ heartbeatSweepIntervalMs: 1e12 });
+    hub.startHeartbeatMonitor();
+    hub.startHeartbeatMonitor(9e15);
+    hub.stopHeartbeatMonitor();
+    assert.deepEqual(delays, [2_147_483_647, 2_147_483_647]);
+  } finally {
+    globalThis.setInterval = prevSetInterval;
+    globalThis.clearInterval = prevClearInterval;
+  }
+});
+
+test('Phase 132 (ADR-134): workflow sync-throw listener cleanup, cloud non-object meta headers & malformed cron ranges', async () => {
+  // 1. Workflow step throwing synchronously must remove its AbortSignal listener and clear its timeout immediately
+  const ac = new AbortController();
+  const origAdd = ac.signal.addEventListener.bind(ac.signal);
+  const origRemove = ac.signal.removeEventListener.bind(ac.signal);
+  let activeListeners = 0;
+  ac.signal.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
+    if (type === 'abort') activeListeners += 1;
+    return origAdd(type, listener, opts);
+  }) as typeof ac.signal.addEventListener;
+  ac.signal.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, opts?: boolean | EventListenerOptions) => {
+    if (type === 'abort') activeListeners -= 1;
+    return origRemove(type, listener, opts);
+  }) as typeof ac.signal.removeEventListener;
+
+  const wf = createWorkflowEngine<{ ok: boolean }>({
+    name: 'sync-throw-cleanup',
+    steps: [
+      {
+        id: 'boom',
+        timeoutMs: 30_000,
+        run: () => {
+          throw new Error('sync boom');
+        },
+      },
+    ],
+  });
+  const wfRes = await wf.run({ ok: false }, { signal: ac.signal });
+  assert.equal(wfRes.status, 'failed');
+  assert.equal(activeListeners, 0);
+
+  // 2. S3 & GCS artifact backends ignore non-object JSON ("null", "[]") base64 metadata headers
+  for (const payload of ['null', '[]']) {
+    const b64 = Buffer.from(payload, 'utf8').toString('base64');
+    const s3 = createS3ArtifactBackend({
+      bucket: 'valdevra-test',
+      region: 'us-east-1',
+      accessKeyId: 'AKIA',
+      secretAccessKey: 'SECRET',
+      fetch: async () =>
+        new Response('hello', {
+          status: 200,
+          headers: {
+            'content-type': 'text/plain',
+            'x-amz-meta-valdevra-meta': b64,
+            'x-amz-meta-owner-id': 'fallback-owner',
+          },
+        }),
+    });
+    const rec = await s3.get('doc.txt', 1);
+    assert.ok(rec);
+    assert.equal(rec.ownerId, 'fallback-owner');
+    assert.equal(rec.key, 'doc.txt');
+
+    const gcs = createGcsArtifactBackend({
+      bucket: 'valdevra-gcs',
+      accessToken: 'valid-token',
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                name: 'doc.txt.v1',
+                size: '5',
+                metadata: {
+                  'valdevra-meta': b64,
+                  'owner-id': 'gcs-fallback',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        ),
+    });
+    const listed = await gcs.listAll();
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].ownerId, 'gcs-fallback');
+    assert.equal(listed[0].key, 'doc.txt');
+  }
+
+  // 3. Cron expression rejects malformed multi-hyphen ranges
+  assert.throws(() => matchesCronExpression('1-2-3 * * * *', new Date('2026-01-01T00:01:00Z')), /Invalid cron range/i);
+  assert.equal(matchesCronExpression('1-2 * * * *', new Date('2026-01-01T00:01:00Z')), true);
+});
+
+test('Phase 133 (ADR-135): GraphQL variable prototype guards, artifact NaN quota/token checks, OpenAPI dedup/JSDoc & JWT revoke exp overflow cap', async () => {
+  // 1. GraphQL variable lookup & required-variable check must ignore Object.prototype properties and reject unsafe variable names
+  const { executeGraphql } = await import('../../../src/valdevra/graphql.ts');
+  const gqlSchema = defineGraphqlSchema({
+    query: {
+      ping: graphqlQuery({
+        type: 'String!',
+        args: { msg: { type: 'String' } },
+        resolve: (_src, args) => String(args.msg ?? 'none'),
+      }),
+    },
+  });
+
+  const protoRequired = await executeGraphql({
+    schema: gqlSchema,
+    source: 'query($toString: String!) { ping(msg: $toString) }',
+  });
+  assert.equal(protoRequired.data, null);
+  assert.equal(protoRequired.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const protoDir = await executeGraphql({
+    schema: gqlSchema,
+    source: 'query { ping(msg: "ok") @skip(if: $toString) }',
+  });
+  assert.equal(protoDir.data?.ping, 'ok');
+
+  const unsafeVarName = await executeGraphql({
+    schema: gqlSchema,
+    source: 'query($constructor: String) { ping(msg: $constructor) }',
+  });
+  assert.equal(unsafeVarName.data, null);
+  assert.equal(unsafeVarName.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  // 2. Artifact store clamps corrupt NaN/negative sizeBytes when checking total quota and rejects non-string signed tokens
+  const store = createArtifactStore({
+    maxTotalBytes: 10,
+    signingSecret: 'phase133-artifact-secret-key-1234',
+    backend: {
+      async put() {},
+      async get() { return null; },
+      async listVersions() { return []; },
+      async listAll() {
+        return [
+          {
+            key: 'corrupt-nan',
+            version: 1,
+            ownerId: 'u1',
+            contentType: 'text/plain',
+            sizeBytes: Number.NaN,
+            digestSha256: '',
+            metadata: {},
+            createdAt: new Date().toISOString(),
+            expiresAt: null,
+          },
+          {
+            key: 'real-bytes',
+            version: 1,
+            ownerId: 'u1',
+            contentType: 'text/plain',
+            sizeBytes: 8,
+            digestSha256: '',
+            metadata: {},
+            createdAt: new Date().toISOString(),
+            expiresAt: null,
+          },
+        ];
+      },
+      async delete() { return 0; },
+    },
+  });
+  await assert.rejects(
+    () => store.save({ key: 'new.txt', ownerId: 'u1', data: '12345' }),
+    (err: unknown) => (err as { code?: string }).code === 'STORAGE_QUOTA_EXCEEDED'
+  );
+  assert.equal(await store.verifySignedAccessToken(null as unknown as string), null);
+
+  // 3. OpenAPI deduplicates repeated path parameters and collapses newlines in generated JSDoc summaries
+  const endpoints = [
+    defineEndpoint({
+      id: 'dupParamOp',
+      method: 'GET',
+      path: '/items/:id/sub/:id',
+      summary: 'Line one\nLine two */ safe',
+      responseSchema: v.object({ ok: v.boolean() }),
+      handler: async () => ({ ok: true }),
+    }),
+  ];
+  const spec = generateOpenApiSpec({ title: 'Dedup API', version: '1.0.0', endpoints });
+  const params = (spec.paths['/items/{id}/sub/{id}'].get as { parameters: Array<{ name: string }> }).parameters;
+  assert.equal(params.length, 1);
+  assert.equal(params[0].name, 'id');
+  const clientCode = generateTypeScriptClient(spec, endpoints);
+  assert.ok(clientCode.includes('/** Line one Line two *\\/ safe */'));
+
+  // 4. JWT revokeToken() clamps overflowing exp claims so entries remain prunable
+  const jwt = createJwtManager({ secret: 'phase133-jwt-secret-key-1234567890', defaultTtlSec: 60 });
+  const hdr = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const forgedPayload = Buffer.from(JSON.stringify({ jti: 'overflow-jti', exp: 1e308 })).toString('base64url');
+  const now = Date.now();
+  assert.equal(jwt.revokeToken(`${hdr}.${forgedPayload}.sig`, 60, now), 'overflow-jti');
+  assert.equal(jwt.isRevoked('overflow-jti', now + 10_000), true);
+  assert.equal(jwt.isRevoked('overflow-jti', now + 120_000), false);
+});
+
+test('Phase 134 (ADR-136): storage weak If-None-Match, non-string signed token, health timer/late-rejection safety & middleware statusCode guard', async () => {
+  // 1. Storage weak ETag If-None-Match & non-string signed token
+  const { createStorageDisk, checkStorageHealth } = await import('../../../src/valdevra/storage.ts');
+  const disk = createStorageDisk({
+    name: 'p134-disk',
+    signingSecret: 'phase134-storage-secret-key-1234',
+  });
+  await disk.put({
+    key: 'hello.txt',
+    data: new TextEncoder().encode('hello world'),
+    contentType: 'text/plain',
+    acl: 'public-read',
+  });
+  const head = await disk.head('hello.txt');
+  assert.ok(head?.etag);
+  const weakEtag = head.etag.startsWith('W/') ? head.etag : `W/${head.etag}`;
+  const req304 = new Request('https://example.com/files/hello.txt', {
+    headers: { 'if-none-match': `"other,tag", ${weakEtag}` },
+  });
+  const res304 = await disk.serveDownloadResponse(req304, 'hello.txt');
+  assert.equal(res304.status, 304);
+  assert.equal(await disk.verifySignedToken({} as unknown as string), null);
+
+  // 2. checkStorageHealth clamps huge timeoutMs and suppresses late rejections after timeout
+  const prevSetTimeout = globalThis.setTimeout;
+  const seenDelays: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    seenDelays.push(ms ?? 0);
+    return prevSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    const okReport = await checkStorageHealth(disk, { timeoutMs: 1e12 });
+    assert.equal(okReport.status, 'healthy');
+    assert.equal(seenDelays[0], 2_147_483_647);
+  } finally {
+    globalThis.setTimeout = prevSetTimeout;
+  }
+
+  let unhandled = false;
+  const onUnhandled = () => { unhandled = true; };
+  process.once('unhandledRejection', onUnhandled);
+  try {
+    const { createMemoryStorageAdapter } = await import('../../../src/valdevra/storage.ts');
+    const baseAdapter = createMemoryStorageAdapter();
+    const slowRejectDisk = createStorageDisk({
+      name: 'p134-slow-disk',
+      adapter: {
+        ...baseAdapter,
+        async ping() {
+          await new Promise((r) => setTimeout(r, 40));
+          throw new Error('late ping failure');
+        },
+      },
+    });
+    const timedOut = await checkStorageHealth(slowRejectDisk, { timeoutMs: 15 });
+    assert.equal(timedOut.status, 'unhealthy');
+    assert.match(timedOut.message, /timed out/i);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(unhandled, false);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+
+  // 3. createPipeline ignores invalid thrown statusCode values (NaN, out-of-range)
+  const pipeline = createPipeline();
+  const nanRes = await pipeline.handle({ method: 'GET', path: '/bad-nan' }, () => {
+    const e = new Error('boom') as Error & { statusCode: number };
+    e.statusCode = Number.NaN;
+    throw e;
+  });
+  assert.equal(nanRes.response.status, 500);
+
+  const highRes = await pipeline.handle({ method: 'GET', path: '/bad-999' }, () => {
+    const e = new Error('boom') as Error & { statusCode: number };
+    e.statusCode = 999;
+    throw e;
+  });
+  assert.equal(highRes.response.status, 500);
+
+  const validRes = await pipeline.handle({ method: 'GET', path: '/ok-422' }, () => {
+    const e = new Error('unprocessable') as Error & { statusCode: number };
+    e.statusCode = 422;
+    throw e;
+  });
+  assert.equal(validRes.response.status, 422);
+});
+
+test('Phase 136 (ADR-138): verifySignedValue type guard, negotiateEncoding casing, and negotiateResponse Content-Type dedup', async () => {
+  // 1. Non-string inputs return null instead of throwing TypeError
+  assert.equal(await verifySignedValue(null as unknown as string, 'secret'), null);
+  assert.equal(await verifySignedValue(123 as unknown as string, 'secret'), null);
+  assert.equal(await verifySignedValue('a.b', null as unknown as string), null);
+
+  // 2. negotiateEncoding matches mixed-case supported encoding names
+  assert.equal(
+    negotiateEncoding('gzip;q=0.9, deflate;q=0.4', ['GZIP', 'DEFLATE'] as unknown as ('gzip' | 'deflate')[]),
+    'GZIP'
+  );
+
+  // 3. negotiateResponse replaces pre-existing mixed-case Content-Type instead of duplicating it
+  const res = negotiateResponse(
+    new Request('http://localhost/item', { headers: { accept: 'application/json' } }),
+    { ok: true },
+    { headers: { 'Content-Type': 'text/plain' } }
+  );
+  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8');
 });
 

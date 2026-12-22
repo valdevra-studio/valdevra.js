@@ -17,7 +17,7 @@ import {
   readHttpErrorDetail,
   type FetchLike,
 } from './resilience.ts';
-import { parseNdjsonStream } from './sse.ts';
+import { parseNdjsonStream, sanitizeModelJson } from './sse.ts';
 
 export interface OllamaModelOptions {
   model: string;
@@ -104,9 +104,14 @@ function buildPayload(
   return payload;
 }
 
-function mapUsage(raw: { prompt_eval_count?: number; eval_count?: number }): AiUsage {
-  const inputTokens = Number(raw.prompt_eval_count ?? 0);
-  const outputTokens = Number(raw.eval_count ?? 0);
+function toFiniteTokenCount(val: unknown): number {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+}
+
+function mapUsage(raw: { prompt_eval_count?: unknown; eval_count?: unknown }): AiUsage {
+  const inputTokens = toFiniteTokenCount(raw.prompt_eval_count);
+  const outputTokens = toFiniteTokenCount(raw.eval_count);
   return {
     inputTokens,
     outputTokens,
@@ -157,16 +162,25 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
       const res = await postChat(request, false);
-      const json = (await res.json()) as {
+      let json: {
         model?: string;
         done_reason?: string;
         message?: {
           content?: string;
           tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>;
         };
-        prompt_eval_count?: number;
-        eval_count?: number;
+        prompt_eval_count?: unknown;
+        eval_count?: unknown;
       };
+      try {
+        json = sanitizeModelJson(await res.json()) as typeof json;
+      } catch (err) {
+        if (err instanceof ValdevraAiError) throw err;
+        throw new ValdevraAiError(
+          'MODEL_ERROR',
+          `Malformed ollama JSON response: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
 
       const parts: AiPart[] = [];
       if (json.message?.content) parts.push({ type: 'text', text: json.message.content });

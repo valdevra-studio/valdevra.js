@@ -1032,12 +1032,13 @@ export function buildHref(
   const parts =
     pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
   const resolvedParts: string[] = [];
+  const own = (k: string) => (Object.prototype.hasOwnProperty.call(params, k) ? params[k] : undefined);
 
   for (const part of parts) {
     if (isGroupSegment(part)) continue;
     if (part.startsWith('*')) {
       const key = part.slice(1) || 'wildcard';
-      const val = params[key];
+      const val = own(key);
       if (val !== undefined && String(val).length > 0) {
         resolvedParts.push(
           ...String(val)
@@ -1050,7 +1051,7 @@ export function buildHref(
     }
     if (part.startsWith(':') && part.endsWith('?') && part.length > 2) {
       const key = part.slice(1, -1);
-      const val = params[key];
+      const val = own(key);
       if (val !== undefined && String(val).length > 0) {
         resolvedParts.push(encodeURIComponent(String(val)));
       }
@@ -1058,7 +1059,7 @@ export function buildHref(
     }
     if (part.startsWith(':')) {
       const key = part.slice(1);
-      const val = params[key];
+      const val = own(key);
       if (val === undefined) {
         throw new Error(`Missing required route parameter "${key}" for pattern "${pattern}"`);
       }
@@ -3772,7 +3773,12 @@ async function parseActionRequestPayload(
   }
 
   if (contentType.includes('multipart/form-data')) {
-    const fd = await request.formData();
+    let fd: FormData;
+    try {
+      fd = await request.formData();
+    } catch {
+      return { ok: false, status: 400, error: 'Invalid multipart/form-data request payload' };
+    }
     const out: Record<string, unknown> = {};
     let totalSize = 0;
     for (const [key, val] of fd.entries()) {
@@ -4005,13 +4011,14 @@ export function createRouteRequestHandler(
         bypassCache: options.bypassRouterCache,
       });
 
-      const resolvedInternalFull = `${state.path}${
-        Object.keys(state.query).length > 0 ? `?${serializeSearchParams(state.query)}` : ''
-      }`;
-      const requestedPathOnly = normalizePath(routePath).pathname;
-
-      if (state.redirectStatus && state.path !== requestedPathOnly) {
-        const location = withBasePath(resolvedInternalFull, basePath);
+      const fmt = (p: string, q: QueryInput, sort = false) =>
+        Object.keys(q).length ? `${p}?${serializeSearchParams(q, { sort })}` : p;
+      const requestedParsed = normalizePath(routePath);
+      if (
+        state.redirectStatus &&
+        fmt(state.path, state.query, true) !== fmt(requestedParsed.pathname, requestedParsed.query, true)
+      ) {
+        const location = withBasePath(fmt(state.path, state.query), basePath);
         if (isDataMode) {
           return new Response(
             JSON.stringify({

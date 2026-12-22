@@ -117,10 +117,15 @@ function mapMessagesToAnthropic(request: AiModelRequest): {
   };
 }
 
+function toFiniteTokenCount(val: unknown): number {
+  const n = Number(val ?? 0);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 function mapUsage(raw: Record<string, unknown> | undefined, pricing?: AiModelPricing): AiUsage {
-  const inputTokens = Number(raw?.input_tokens ?? 0);
-  const outputTokens = Number(raw?.output_tokens ?? 0);
-  const cachedInputTokens = Number(raw?.cache_read_input_tokens ?? 0);
+  const inputTokens = toFiniteTokenCount(raw?.input_tokens);
+  const outputTokens = toFiniteTokenCount(raw?.output_tokens);
+  const cachedInputTokens = toFiniteTokenCount(raw?.cache_read_input_tokens);
   const usage: AiUsage = {
     inputTokens,
     outputTokens,
@@ -272,7 +277,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
 
       for await (const frame of parseSseStream(res.body, { signal: request.signal, stopOnDone: false })) {
         if (!frame.data.trim()) continue;
-        const ev = JSON.parse(frame.data) as {
+        let ev: {
           type?: string;
           index?: number;
           message?: { model?: string; usage?: Record<string, unknown> };
@@ -286,6 +291,14 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
           };
           usage?: Record<string, unknown>;
         };
+        try {
+          ev = sanitizeModelJson(JSON.parse(frame.data));
+        } catch (err) {
+          throw new ValdevraAiError(
+            'MODEL_ERROR',
+            `Malformed ${provider} SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
 
         if (ev.type === 'message_start') {
           if (ev.message?.model) modelName = ev.message.model;

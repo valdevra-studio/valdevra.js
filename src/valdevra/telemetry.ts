@@ -916,10 +916,12 @@ export function createHealthRegistry(options: HealthRegistryOptions = {}) {
         }, effectiveTimeoutMs);
       });
 
-      const raw = await Promise.race([
-        Promise.resolve(probe.check({ signal: ac.signal, timeoutMs: effectiveTimeoutMs })),
-        timeoutPromise,
-      ]);
+      const probePromise = Promise.resolve().then(() =>
+        probe.check({ signal: ac.signal, timeoutMs: effectiveTimeoutMs })
+      );
+      probePromise.catch(() => {});
+
+      const raw = await Promise.race([probePromise, timeoutPromise]);
 
       if (timedOut) {
         throw new Error(`Health check "${probe.name}" timed out after ${effectiveTimeoutMs}ms`);

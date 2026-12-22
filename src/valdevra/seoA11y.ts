@@ -2003,31 +2003,36 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
 }
 
 export function createRovingTabindex(itemCount: number, initialIndex = 0) {
-  let active = itemCount > 0 ? Math.min(Math.max(0, initialIndex), itemCount - 1) : 0;
-
+  const count = Number.isFinite(itemCount) && itemCount > 0 ? Math.floor(itemCount) : 0;
+  const clampInitial = () =>
+    count > 0 && Number.isFinite(initialIndex)
+      ? Math.min(Math.max(0, Math.floor(initialIndex)), count - 1)
+      : 0;
+  let active = clampInitial();
   return {
     getActiveIndex: () => active,
     setActiveIndex: (index: number) => {
-      if (itemCount <= 0) return 0;
-      active = ((index % itemCount) + itemCount) % itemCount;
+      if (count <= 0) return 0;
+      if (!Number.isFinite(index)) return active;
+      active = ((Math.floor(index) % count) + count) % count;
       return active;
     },
     onKeyDown: (key: string) => {
-      if (itemCount <= 0) return 0;
+      if (count <= 0) return 0;
       if (key === 'ArrowRight' || key === 'ArrowDown') {
-        active = (active + 1) % itemCount;
+        active = (active + 1) % count;
       } else if (key === 'ArrowLeft' || key === 'ArrowUp') {
-        active = (active - 1 + itemCount) % itemCount;
+        active = (active - 1 + count) % count;
       } else if (key === 'Home') {
         active = 0;
       } else if (key === 'End') {
-        active = itemCount - 1;
+        active = count - 1;
       }
       return active;
     },
     getTabIndex: (index: number): 0 | -1 => (index === active ? 0 : -1),
     reset: () => {
-      active = itemCount > 0 ? Math.min(Math.max(0, initialIndex), itemCount - 1) : 0;
+      active = clampInitial();
       return active;
     },
   };
