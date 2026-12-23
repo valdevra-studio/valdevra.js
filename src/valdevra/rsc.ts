@@ -615,7 +615,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
     }
 
     if (request.method.toUpperCase() === 'POST') {
-      let actionId = request.headers.get('x-valdevra-action') ?? '';
+      let actionId = (request.headers.get('x-valdevra-action') ?? '').trim();
       let payload: unknown = {};
       try {
         const body = await readActionBody(request, maxActionBodyBytes);
@@ -625,13 +625,13 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             headers: { 'content-type': 'application/json; charset=utf-8' },
           });
         }
-        const raw = body.text;
+        const raw = body.text.trim();
         if (raw) {
           const parsed = sanitizeRscPayload(JSON.parse(raw)) as unknown;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const record = parsed as { actionId?: unknown; args?: unknown };
             if (!actionId && typeof record.actionId === 'string') {
-              actionId = record.actionId;
+              actionId = record.actionId.trim();
             }
             payload = Object.prototype.hasOwnProperty.call(record, 'args') ? record.args : record;
           } else {
@@ -645,7 +645,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
         });
       }
 
-      if (RSC_CONTROL_CHAR_RE.test(actionId)) {
+      if (!actionId || RSC_CONTROL_CHAR_RE.test(actionId)) {
         return new Response(JSON.stringify({ ok: false, error: 'Invalid RSC actionId' }), {
           status: 400,
           headers: { 'content-type': 'application/json; charset=utf-8' },

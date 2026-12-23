@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-178`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-184`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 133/133 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 139/139 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -138,4 +138,10 @@ This document reflects **actual implemented and verified** functionality in the 
 | Analyzer Dedup/BFS/Gzip/Imports, Benchmarks Fail-Closed Metrics & AI Server Runtime Turn/HITL Validation (`ADR-176`) | `VERIFIED` | `src/valdevra/{analyzer,benchmarks,aiServerRuntime}.ts` + `server.test.ts` + `ADR-176` |
 | Cloud Artifacts SigV4/Bucket/Depth/GCS Guards, Governance Metadata/TTL/Metrics & Testing Engine Equality/Clock/DOM Parity (`ADR-177`) | `VERIFIED` | `src/valdevra/{cloudArtifacts,governance,testing}.ts` + `server.test.ts` + `ADR-177` |
 | CLI Lexical Parsing, Prototype-Key Guards, Format Containment & Dev Server Request Hardening (`ADR-178`) | `VERIFIED` | `src/valdevra/cli.ts` + `server.test.ts` + `ADR-178` |
+| Portal A11y Scope Reset, MIME-Aware Resource Hints, Exact Scheduler Timer Cancellation & SSR/Stream Hardening (`ADR-179`) | `VERIFIED` | `src/valdevra/{viewInterop,view,ssr,streaming}.ts` + `{core,server}.test.ts` + `ADR-179` |
+| ISR Protocol-Relative URL Rejection, Cache-Control Directive Parsing, Normalized Tag Fencing & RSC Action Whitespace Trimming (`ADR-180`) | `VERIFIED` | `src/valdevra/{staticRender,rsc}.ts` + `server.test.ts` + `ADR-180` |
+| Streaming Blank `lang` Parity, SSE Null-Body `toResponse()`, RenderCache Tag Normalization & HMR Query Preservation (`ADR-181`) | `VERIFIED` | `src/valdevra/{streaming,ssr,compiler}.ts` + `{core,server}.test.ts` + `ADR-181` |
+| UI `DataTable` Infinity-Safe Sorting & Headless DOM Event Listener Guards (`ADR-182`) | `VERIFIED` | `src/valdevra/{viewComponents,viewProComponents}.ts` + `core.test.ts` Phase 165 + `ADR-182` |
+| RSC `srcSet` Candidate Validation, `actionId` Normalization & `useDataQuery` Key Safety (`ADR-183`) | `VERIFIED` | `src/valdevra/{rscClient.tsx,rsc.ts,react.tsx}` + `{react,server}.test.*` + `ADR-183` |
+| SEO/Styles Backslash Protocol-Relative URL Guards & Root `basePath` Asset Normalization (`ADR-184`) | `VERIFIED` | `src/valdevra/{seoA11y,styles}.ts` + `core.test.ts` Phase 166 + `ADR-184` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

@@ -1187,7 +1187,15 @@ function escapeCssStringLiteral(raw: string): string {
 
 function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
   const trimmed = url.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed) || trimmed.startsWith('//')) return false;
+  if (
+    !trimmed ||
+    /[\u0000-\u001f\u007f]/.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  ) {
+    return false;
+  }
   if (/^data:/i.test(trimmed)) return allowedDataRe.test(trimmed);
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
   if (!schemeMatch) return true;
@@ -1523,7 +1531,7 @@ export function buildAssetManifest(
     const hashedRel = hasExt
       ? `${cleanLogical.slice(0, dotIdx)}.${hash}${cleanLogical.slice(dotIdx)}`
       : `${cleanLogical}.${hash}`;
-    const hashedPath = `${basePath}/${hashedRel}`;
+    const hashedPath = `${basePath === '/' ? '' : basePath}/${hashedRel}`;
     const mimeType = input.mimeType ?? inferAssetMimeType(cleanLogical);
 
     let preloadAs = input.preloadAs;
@@ -1578,7 +1586,7 @@ export function resolveAssetUrl(manifest: AssetManifest, logicalPath: string): s
   const clean = logicalPath.replace(/^\/+/, '');
   return hasOwn.call(manifest.entries, clean)
     ? manifest.entries[clean].hashedPath
-    : `${manifest.basePath}/${clean}`;
+    : `${manifest.basePath === '/' ? '' : manifest.basePath}/${clean}`;
 }
 
 export function buildResponsiveSrcSet(

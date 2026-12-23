@@ -242,7 +242,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         }
       }
 
-      const safeLang = escapeHtml(options.lang ?? 'en');
+      const safeLang = escapeHtml(options.lang?.trim() || 'en');
       const shellDoc = `<!doctype html>
 <html lang="${safeLang}">
   <head>
@@ -355,13 +355,17 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let result = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      result += decoder.decode(value, { stream: true });
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        result += decoder.decode(value, { stream: true });
+      }
+      result += decoder.decode();
+      return result;
+    } finally {
+      reader.releaseLock();
     }
-    result += decoder.decode();
-    return result;
   }
 
   return {
@@ -607,8 +611,15 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
         assertSafeHttpHeaderEntry(k, v);
         mergedHeaders.set(k, v);
       }
+      const status = init.status ?? 200;
+      if (status === 101 || status === 204 || status === 205 || status === 304) {
+        abortClose();
+        mergedHeaders.delete('content-length');
+        mergedHeaders.delete('transfer-encoding');
+        return new Response(null, { status, headers: mergedHeaders });
+      }
       return new Response(stream, {
-        status: init.status ?? 200,
+        status,
         headers: mergedHeaders,
       });
     },

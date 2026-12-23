@@ -148,7 +148,7 @@ const hasOwn = Object.prototype.hasOwnProperty;
 function isSafeHttpOrRelativeUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return false;
-  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -411,7 +411,8 @@ export function normalizeCanonicalUrl(
   options: CanonicalUrlOptions = {}
 ): string {
   const trimmed = rawUrl.trim();
-  const isRelative = trimmed.startsWith('/') && !trimmed.startsWith('//');
+  const isRelative =
+    trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
   const parsed = new URL(trimmed, 'https://valdevra.local');
 
   if (options.stripHash !== false) {

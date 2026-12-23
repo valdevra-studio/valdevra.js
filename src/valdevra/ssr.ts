@@ -179,7 +179,7 @@ export function renderSsrDocument(options: {
 }): string {
   const safeTitle = escapeHtml(options.title);
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
-  const safeLang = escapeHtml(options.lang ?? 'en');
+  const safeLang = escapeHtml(options.lang?.trim() || 'en');
   const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const serializedState = serializeSsrStateJson(options.state);
 
@@ -520,8 +520,13 @@ export function mountEndpoints(
         });
 
         const statusCode = ep.statusCode ?? (ep.method === 'POST' ? 201 : 200);
-        if (statusCode === 204 && typeof res.end === 'function') {
-          res.status(204).end?.();
+        if (statusCode === 204 || statusCode === 205 || statusCode === 304) {
+          const target = res.status(statusCode);
+          if (typeof target?.end === 'function') {
+            target.end();
+          } else if (typeof res.end === 'function') {
+            res.end();
+          }
           return;
         }
         res.status(statusCode).json(result);
@@ -585,6 +590,8 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
   const cache = createTagCache(options);
   const encoder = new TextEncoder();
 
+  const normalizeRenderTag = (t: unknown) => String(t).replace(/[\r\n\0]/g, '').trim();
+
   async function getOrRenderHtml(
     key: string,
     renderFn: () => Promise<string> | string,
@@ -594,7 +601,7 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     const tags = Array.from(
       new Set(
         (opts.tags ?? [])
-          .map((t) => String(t).replace(/[\r\n\0]/g, '').trim())
+          .map(normalizeRenderTag)
           .filter(Boolean)
       )
     );
@@ -681,7 +688,10 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     getOrRenderHtml,
     getOrRenderView,
     toResponse,
-    invalidateTag: (tag: string) => cache.invalidateTag(tag),
+    invalidateTag: (tag: string) => {
+      const norm = normalizeRenderTag(tag);
+      return norm ? cache.invalidateTag(norm) : 0;
+    },
     invalidateNamespace: (ns = defaultNamespace) => cache.invalidateNamespace(ns),
     delete: (key: string, ns = defaultNamespace) => cache.delete(key, ns),
     pruneExpired: (nowMs?: number) => cache.pruneExpired(nowMs),

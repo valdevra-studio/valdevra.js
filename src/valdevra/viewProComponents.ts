@@ -1590,7 +1590,13 @@ export const SplitPane = defineComponent<SplitPaneProps>(
     });
 
     const handlePointerDown = (ev: PointerEvent) => {
-      if (typeof window === 'undefined' || !rootRef.current) return;
+      if (
+        typeof window === 'undefined' ||
+        typeof window.addEventListener !== 'function' ||
+        !rootRef.current
+      ) {
+        return;
+      }
       ev.preventDefault?.();
       const container = rootRef.current;
       stopDrag?.();
@@ -1606,9 +1612,9 @@ export const SplitPane = defineComponent<SplitPaneProps>(
         }
       };
       const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
+        window.removeEventListener?.('pointermove', onMove);
+        window.removeEventListener?.('pointerup', onUp);
+        window.removeEventListener?.('pointercancel', onUp);
         stopDrag = null;
       };
       window.addEventListener('pointermove', onMove);
@@ -4125,7 +4131,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
     };
 
     onMount(() => {
-      if (typeof document === 'undefined') return;
+      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
       const onDocClick = (ev: Event) => {
         if (!open.get()) return;
         const target = ev.target as Node | null;
@@ -4139,7 +4145,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
         }
       };
       document.addEventListener('pointerdown', onDocClick);
-      onCleanup(() => document.removeEventListener('pointerdown', onDocClick));
+      onCleanup(() => document.removeEventListener?.('pointerdown', onDocClick));
     });
 
     const summaryText = (): string => {

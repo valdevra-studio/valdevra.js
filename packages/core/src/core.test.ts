@@ -16736,8 +16736,283 @@ test('Phase 162: env cycle guards, pickClientEnv split-prefix & normalized secre
   assert.deepEqual(store.getPublicConfig(), { public: { title: 'App' } });
 });
 
+test('Phase 163: Portal a11y scope isolation, MIME-type hint dedupe, preload as allowlist & scheduler timer cancellation (ADR-179)', () => {
+  // 1. <Portal> resets inherited aria-hidden and label ancestor scopes in auditRenderTreeA11y()
+  const portalInHidden = h(
+    'div',
+    { 'aria-hidden': 'true' },
+    h(Portal, { target: null, children: h('button', { type: 'button' }, 'Dialog Action') })
+  );
+  const hiddenReport = auditRenderTreeA11y(portalInHidden);
+  assert.equal(
+    hiddenReport.issues.some((i) => i.code === 'INVALID_ARIA_HIDDEN_FOCUSABLE'),
+    false
+  );
 
+  const portalInLabel = h(
+    'label',
+    null,
+    'Outer label',
+    h(Portal, { target: null, children: h('input', { type: 'text', id: 'portaled-input' }) })
+  );
+  const labelReport = auditRenderTreeA11y(portalInLabel);
+  assert.equal(
+    labelReport.issues.some((i) => i.code === 'INPUT_MISSING_LABEL'),
+    true
+  );
 
+  // 2. dedupeRenderResources() preserves distinct MIME types (case-insensitively deduping identical ones)
+  const deduped = dedupeRenderResources([
+    { rel: 'preload', href: '/hero', as: 'image', type: 'image/avif' },
+    { rel: 'preload', href: '/hero', as: 'image', type: 'image/webp' },
+    { rel: 'preload', href: '/hero', as: 'image', type: 'IMAGE/AVIF' },
+  ]);
+  assert.equal(deduped.length, 2);
+  assert.deepEqual(
+    deduped.map((r) => r.type),
+    ['image/avif', 'image/webp']
+  );
 
+  // 3. renderResourceHintTags() enforces ALLOWED_PRELOAD_AS on non-preload rels
+  const hintHtml = renderResourceHintTags([
+    { rel: 'prefetch', href: '/next', as: 'bogusdest' },
+    { rel: 'prefetch', href: '/next-ok', as: 'document' },
+  ]);
+  assert.equal(hintHtml.includes('as="bogusdest"'), false);
+  assert.equal(hintHtml.includes('as="document"'), true);
 
+  // 4. createRenderScheduler() cancels exact matching timer on flush() and dispose() (incl. rAF id 0)
+  const g = globalThis as {
+    requestAnimationFrame?: (cb: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+  const prevRaf = g.requestAnimationFrame;
+  const prevCancel = g.cancelAnimationFrame;
+  const cancelledIds: number[] = [];
+  const callbacks: Array<() => void> = [];
+  g.requestAnimationFrame = (cb) => {
+    const id = callbacks.length;
+    callbacks.push(cb);
+    return id;
+  };
+  g.cancelAnimationFrame = (id) => {
+    cancelledIds.push(id);
+  };
+  try {
+    const sched = createRenderScheduler();
+    let ran = 0;
+    sched.schedule(() => {
+      ran += 1;
+    }, { priority: 'frame' });
+    assert.equal(sched.flush('frame'), 1);
+    assert.equal(ran, 1);
+    assert.deepEqual(cancelledIds, [0]);
+
+    sched.schedule(() => {
+      ran += 1;
+    }, { priority: 'frame' });
+    sched.dispose();
+    assert.deepEqual(cancelledIds, [0, 1]);
+    callbacks.forEach((cb) => cb());
+    assert.equal(ran, 1);
+  } finally {
+    if (prevRaf === undefined) delete g.requestAnimationFrame;
+    else g.requestAnimationFrame = prevRaf;
+    if (prevCancel === undefined) delete g.cancelAnimationFrame;
+    else g.cancelAnimationFrame = prevCancel;
+  }
+});
+
+test('Phase 164: createLiveReloadScript preserves non-v stylesheet query parameters (ADR-181)', () => {
+  const script = createLiveReloadScript({ ssePath: '/__valdevra/hmr' });
+  const match = /function refreshStyles\(rev\)\{([\s\S]*?)\n  \}/.exec(script);
+  assert.ok(match, 'expected refreshStyles helper');
+  const setCalls: string[] = [];
+  const fakeLinks = [
+    { getAttribute: () => '/app.css', setAttribute: (_k: string, v: string) => setCalls.push(v) },
+    { getAttribute: () => '/app.css?v=1', setAttribute: (_k: string, v: string) => setCalls.push(v) },
+    { getAttribute: () => '/fonts.css?family=Inter&v=1#top', setAttribute: (_k: string, v: string) => setCalls.push(v) },
+    { getAttribute: () => '/app.css?v=1&v=2&dev=1', setAttribute: (_k: string, v: string) => setCalls.push(v) },
+  ];
+  const fn = new Function('document', 'rev', match[1]);
+  fn({ querySelectorAll: () => fakeLinks }, 42);
+  assert.deepEqual(setCalls, [
+    '/app.css?v=42',
+    '/app.css?v=42',
+    '/fonts.css?family=Inter&v=42#top',
+    '/app.css?dev=1&v=42',
+  ]);
+});
+
+test('Phase 165: DataTable Infinity-safe numeric sorting & headless DOM listener guards (ADR-182)', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+  };
+
+  // 1. DataTable sorts equal Infinity / -Infinity values deterministically without NaN
+  const sortState = signal<{ key: string; dir: 'asc' | 'desc' } | null>({ key: 'score', dir: 'asc' });
+  const dtHost = dom.document.createElement('div') as unknown as TestDomEl;
+  const dtMount = mountView(
+    dtHost,
+    h(DataTable<{ id: string; score: number }>, {
+      ariaLabel: 'Extreme scores',
+      sortState,
+      keyFn: (r) => r.id,
+      rows: [
+        { id: 'posInfA', score: Infinity },
+        { id: 'negInfA', score: -Infinity },
+        { id: 'nan1', score: Number.NaN },
+        { id: 'posInfB', score: Infinity },
+        { id: 'mid', score: 10 },
+        { id: 'negInfB', score: -Infinity },
+      ],
+      columns: [
+        { key: 'id', header: 'ID', render: (r) => r.id },
+        { key: 'score', header: 'Score', sortable: true, render: (r) => String(r.score) },
+      ],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const readOrder = () =>
+    dtHost.querySelector('tbody')!.querySelectorAll('tr').map((tr) => tr.querySelectorAll('td')[0]?.textContent);
+  assert.deepEqual(readOrder(), ['negInfA', 'negInfB', 'mid', 'posInfA', 'posInfB', 'nan1']);
+  sortState.set({ key: 'score', dir: 'desc' });
+  await nextTick();
+  assert.deepEqual(readOrder(), ['posInfA', 'posInfB', 'mid', 'negInfA', 'negInfB', 'nan1']);
+  dtMount.unmount();
+
+  // 2. Dialog, DropdownMenu, Combobox, MultiSelect, and SplitPane safely handle minimal headless globals
+  const prevDoc = (globalThis as any).document;
+  const prevWin = (globalThis as any).window;
+  (globalThis as any).document = { activeElement: null };
+  (globalThis as any).window = {};
+  try {
+    const dlgHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const dlgMount = mountView(
+      dlgHost,
+      h(Dialog, {
+        open: signal(true),
+        title: 'Headless Dialog',
+        ssrInline: true,
+        children: 'Body',
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    dlgMount.unmount();
+
+    const menuHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const menuMount = mountView(
+      menuHost,
+      h(DropdownMenu, {
+        label: 'Actions',
+        items: [{ id: 'a', label: 'Edit', onSelect: () => {} }],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    menuHost.querySelector('button')?.dispatch('click');
+    await nextTick();
+    menuMount.unmount();
+
+    const cbHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const cbMount = mountView(
+      cbHost,
+      h(Combobox, {
+        ariaLabel: 'Pick',
+        options: [{ value: '1', label: 'One' }],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    cbMount.unmount();
+
+    const msHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const msMount = mountView(
+      msHost,
+      h(MultiSelect, {
+        label: 'Tags',
+        options: [{ value: 'a', label: 'Alpha' }],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    msMount.unmount();
+
+    const spHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const spMount = mountView(
+      spHost,
+      h(SplitPane, {
+        primary: 'Left',
+        secondary: 'Right',
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const sep = spHost.querySelector('[role="separator"]');
+    sep?.dispatch('pointerdown', { preventDefault: () => {} });
+    spMount.unmount();
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
+});
+
+test('Phase 166: Backslash protocol-relative URL guards & root basePath asset manifest joining (ADR-184)', () => {
+  // 1. seoA11y rejects /\evil.com in head tags, SEO audit, and canonical normalization
+  const head = renderSeoHeadTags({
+    title: 'Docs',
+    canonical: '/\\evil.example/path',
+    openGraph: { image: '/\\evil.example/og.png', url: '/\\evil.example/page' },
+    twitter: { card: 'summary_large_image', image: '/\\evil.example/tw.png' },
+    alternates: [{ hreflang: 'en', href: '/\\evil.example/alt' }],
+  });
+  assert.ok(!head.includes('evil.example'));
+
+  const seoReport = auditSeoMetadata({
+    title: 'Valid Page Title',
+    description: 'A sufficiently long valid meta description for SEO verification.',
+    canonical: '/\\evil.example/canon',
+    openGraph: { image: '/\\evil.example/og.png', url: '/\\evil.example/url' },
+    twitter: { card: 'summary', image: '/\\evil.example/tw.png' },
+  });
+  assert.equal(seoReport.passed, false);
+  assert.ok(seoReport.issues.some((i) => i.code === 'SEO_INVALID_CANONICAL'));
+  assert.ok(seoReport.issues.some((i) => i.code === 'SEO_INVALID_OG_IMAGE'));
+  assert.ok(seoReport.issues.some((i) => i.code === 'SEO_INVALID_OG_URL'));
+  assert.ok(seoReport.issues.some((i) => i.code === 'SEO_INVALID_TWITTER_IMAGE'));
+
+  assert.equal(normalizeCanonicalUrl('/\\evil.example/x'), 'https://evil.example/x');
+
+  // 2. styles rejects /\ and \ prefixes in renderFontFaceCss and renderResponsivePicture
+  const fonts = renderFontFaceCss([
+    {
+      family: 'BadFont',
+      sources: [
+        { url: '/\\evil.example/f.woff2', format: 'woff2' },
+        { url: '\\evil.example/f.woff2', format: 'woff2' },
+        { url: 'https://cdn.example/ok.woff2', format: 'woff2' },
+      ],
+    },
+  ]);
+  assert.ok(!fonts.includes('evil.example'));
+  assert.ok(fonts.includes('https://cdn.example/ok.woff2'));
+
+  assert.throws(
+    () => renderResponsivePicture({ src: '/\\evil.example/hero.png', alt: 'Hero', widths: [400] }),
+    /disallowed scheme/i
+  );
+  assert.throws(
+    () => renderResponsivePicture({ src: '\\evil.example/hero.png', alt: 'Hero', widths: [400] }),
+    /disallowed scheme/i
+  );
+
+  // 3. buildAssetManifest and resolveAssetUrl with basePath: '/' never emit protocol-relative '//' paths
+  const rootManifest = buildAssetManifest([{ path: 'app.css', content: 'body{}' }], { basePath: '/' });
+  assert.ok(rootManifest.entries['app.css'].hashedPath.startsWith('/app.'));
+  assert.ok(!rootManifest.entries['app.css'].hashedPath.startsWith('//'));
+  assert.equal(resolveAssetUrl(rootManifest, 'app.css'), rootManifest.entries['app.css'].hashedPath);
+  assert.equal(resolveAssetUrl(rootManifest, 'missing.js'), '/missing.js');
+});
 

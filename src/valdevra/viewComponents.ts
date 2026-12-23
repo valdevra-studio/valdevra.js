@@ -646,7 +646,7 @@ export const Dialog = defineComponent<DialogProps>(
             }
           };
           const timer =
-            typeof window !== 'undefined' ? window.setTimeout(focusPanel, 0) : null;
+            typeof window !== 'undefined' ? (window.setTimeout?.(focusPanel, 0) ?? null) : null;
 
           const onKeyDown = (ev: KeyboardEvent) => {
             if (isModal && !isTopActiveModal(modalToken)) return;
@@ -678,13 +678,13 @@ export const Dialog = defineComponent<DialogProps>(
             }
           };
 
-          document.addEventListener('keydown', onKeyDown, true);
+          document.addEventListener?.('keydown', onKeyDown, true);
 
           return () => {
             if (timer !== null && typeof window !== 'undefined') {
-              window.clearTimeout(timer);
+              window.clearTimeout?.(timer);
             }
-            document.removeEventListener('keydown', onKeyDown, true);
+            document.removeEventListener?.('keydown', onKeyDown, true);
             if (isModal) {
               const idx = activeModalStack.lastIndexOf(modalToken);
               if (idx >= 0) activeModalStack.splice(idx, 1);
@@ -1392,7 +1392,7 @@ export function DataTable<T>(props: DataTableProps<T>): ViewChild {
         if (aNaN && bNaN) return 0;
         if (aNaN) return 1;
         if (bNaN) return -1;
-        cmp = va - vb;
+        cmp = va === vb ? 0 : va - vb;
       } else {
         cmp = String(va).localeCompare(String(vb));
       }
@@ -1558,7 +1558,7 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
           const initialIdx = resolveNextEnabledIndex(items, -1, initialKey, 'vertical');
           const t =
             typeof window !== 'undefined' && initialIdx >= 0
-              ? window.setTimeout(() => focusItem(initialIdx), 0)
+              ? (window.setTimeout?.(() => focusItem(initialIdx), 0) ?? null)
               : null;
 
           const onDocMouseDown = (ev: MouseEvent) => {
@@ -1594,12 +1594,12 @@ export const DropdownMenu = defineComponent<DropdownMenuProps>(
           };
 
           const menuEl = menuRef.current;
-          document.addEventListener('mousedown', onDocMouseDown, true);
-          menuEl?.addEventListener('keydown', onKeyDown);
+          document.addEventListener?.('mousedown', onDocMouseDown, true);
+          menuEl?.addEventListener?.('keydown', onKeyDown);
           return () => {
-            if (t !== null && typeof window !== 'undefined') window.clearTimeout(t);
-            document.removeEventListener('mousedown', onDocMouseDown, true);
-            menuEl?.removeEventListener('keydown', onKeyDown);
+            if (t !== null && typeof window !== 'undefined') window.clearTimeout?.(t);
+            document.removeEventListener?.('mousedown', onDocMouseDown, true);
+            menuEl?.removeEventListener?.('keydown', onKeyDown);
           };
         });
 
@@ -1985,8 +1985,8 @@ export const Combobox = defineComponent<ComboboxProps>(
           closePopup();
         }
       };
-      document.addEventListener('mousedown', onDocClick, true);
-      return () => document.removeEventListener('mousedown', onDocClick, true);
+      document.addEventListener?.('mousedown', onDocClick, true);
+      return () => document.removeEventListener?.('mousedown', onDocClick, true);
     });
 
     const onKeyDown = (ev: KeyboardEvent) => {

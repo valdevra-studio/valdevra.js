@@ -49,6 +49,7 @@ const URL_BEARING_PROPS = new Set([
   'data',
   'cite',
 ]);
+const SRCSET_PROPS = new Set(['srcset', 'imagesrcset']);
 const NON_NEGATIVE_INT_RE = /^\d+$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAX_FLIGHT_RECONSTRUCT_DEPTH = 64;
@@ -146,6 +147,24 @@ function isSafeFlightUrl(rawUrl: string): boolean {
     (!normalized.startsWith('data:image/') || normalized.startsWith('data:image/svg+xml'))
   ) {
     return false;
+  }
+  return true;
+}
+
+function isSafeFlightSrcSet(raw: string): boolean {
+  const parts = raw.split(',');
+  for (let i = 0; i < parts.length; i += 1) {
+    let candidate = parts[i].trim();
+    if (!candidate) continue;
+    // Preserve data: URLs whose payload contains a comma (e.g. data:image/png;base64,AAA 1x)
+    if (/^data:[^,\s]*$/i.test(candidate) && i + 1 < parts.length) {
+      i += 1;
+      candidate = `${candidate},${parts[i]}`;
+    }
+    const urlPart = candidate.split(/\s+/)[0] ?? '';
+    if (!isSafeFlightUrl(urlPart)) {
+      return false;
+    }
   }
   return true;
 }
@@ -354,22 +373,25 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; actionId: string; result?: TResult; error?: string }> {
-  if (CONTROL_CHAR_RE.test(options.actionId)) {
+  const actionId = options.actionId.trim();
+  if (!actionId || CONTROL_CHAR_RE.test(actionId)) {
     return {
       ok: false,
       actionId: options.actionId,
-      error: 'Invalid RSC actionId containing control characters',
+      error: !actionId
+        ? 'Invalid RSC actionId: must be non-empty'
+        : 'Invalid RSC actionId containing control characters',
     };
   }
   const headers = new Headers(options.headers);
   headers.set('content-type', 'application/json');
-  headers.set('x-valdevra-action', options.actionId);
+  headers.set('x-valdevra-action', actionId);
   const f = options.fetchImpl ?? globalThis.fetch;
   const res = await f(options.endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      actionId: options.actionId,
+      actionId,
       args: options.args !== undefined ? options.args : {},
     }),
   });
@@ -560,6 +582,13 @@ function reconstructFlightNode(
             URL_BEARING_PROPS.has(lowerK) &&
             typeof resolvedPropValue === 'string' &&
             !isSafeFlightUrl(resolvedPropValue)
+          ) {
+            continue;
+          }
+          if (
+            SRCSET_PROPS.has(lowerK) &&
+            typeof resolvedPropValue === 'string' &&
+            !isSafeFlightSrcSet(resolvedPropValue)
           ) {
             continue;
           }

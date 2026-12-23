@@ -117,6 +117,11 @@ export function defineStaticRoute<TData = any>(
 
 const UNSAFE_STATIC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_STATIC_DATE_MS = 8_640_000_000_000_000;
+const CACHE_BYPASS_DIRECTIVE_RE = /(?:^|,)\s*(?:no-cache|no-store)\s*(?:=|,|$)/i;
+
+function normalizeStaticTag(raw: unknown): string {
+  return String(raw).replace(/[\r\n\0]/g, '').trim();
+}
 
 function isValidStaticTimestamp(ms: number): boolean {
   return Number.isFinite(ms) && Math.abs(ms) <= MAX_STATIC_DATE_MS;
@@ -359,7 +364,7 @@ async function renderStaticArtifact(
     ? route.tags(data, params)
     : [];
   const resolvedTags = Array.from(
-    new Set(rawTags.map((t) => String(t).replace(/[\r\n\0]/g, '').trim()).filter(Boolean))
+    new Set(rawTags.map((t) => normalizeStaticTag(t)).filter(Boolean))
   );
   const etag = computeWeakEtag(html);
   const contentHash = fnvHashHex(html);
@@ -597,6 +602,9 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     const rawUrl = isWebReq ? requestOrPath.url : requestOrPath;
     let urlObj: URL;
     try {
+      if (rawUrl.startsWith('//') || rawUrl.startsWith('/\\') || rawUrl.startsWith('\\')) {
+        throw new TypeError('Protocol-relative request URL is not allowed');
+      }
       urlObj =
         rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
           ? new URL(rawUrl)
@@ -666,7 +674,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       mode === 'ssr' ||
       (method !== 'GET' && method !== 'HEAD') ||
       isPrivateReq ||
-      Boolean(hdrs['cache-control']?.toLowerCase().includes('no-cache'));
+      CACHE_BYPASS_DIRECTIVE_RE.test(hdrs['cache-control'] ?? '');
 
     if (bypassCache) {
       bypasses += 1;
@@ -894,9 +902,10 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     tag: string,
     opts: { immediate?: boolean } = {}
   ): Promise<{ tag: string; invalidatedPaths: string[]; rebuiltCount: number }> {
+    const normalizedTag = normalizeStaticTag(tag);
     const targetPaths: Array<{ path: string; prevCount: number }> = [];
     for (const [p, entry] of cache.entries()) {
-      if (entry.tags.includes(tag)) {
+      if (normalizedTag && entry.tags.includes(normalizedTag)) {
         targetPaths.push({ path: p, prevCount: entry.generationCount });
       }
     }
@@ -912,7 +921,10 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       if (!matched) continue;
       const hasDynamicTags = typeof matched.route.tags === 'function';
       const routeTags = Array.isArray(matched.route.tags) ? matched.route.tags : [];
-      if (hasDynamicTags || routeTags.includes(tag)) {
+      if (
+        hasDynamicTags ||
+        (normalizedTag && routeTags.some((t) => normalizeStaticTag(t) === normalizedTag))
+      ) {
         bumpInvalidationEpoch(inFlightPath);
       }
     }

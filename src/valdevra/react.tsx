@@ -710,13 +710,7 @@ export function useDataQuery<TInput = unknown, TOutput = unknown>(
   options?: DataQueryOptions<TInput>
 ): UseDataQueryResult<TOutput> {
   const ownsHandle = !isDataQueryHandle<TOutput>(handleOrClient);
-  const serializedInput = useMemo(() => {
-    try {
-      return JSON.stringify(input ?? null);
-    } catch {
-      return String(input);
-    }
-  }, [input]);
+  const serializedInput = useMemo(() => safeInspectorJson(input ?? null), [input]);
 
   const handle = useMemo<DataQueryHandle<TOutput>>(() => {
     if (isDataQueryHandle<TOutput>(handleOrClient)) {

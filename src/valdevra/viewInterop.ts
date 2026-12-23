@@ -1163,7 +1163,7 @@ export function auditRenderTreeA11y(
         return;
       }
       if (node.type === VWF_PORTAL || node.type === Portal) {
-        walk(props.children as ViewChild, depth + 1, `${path}.Portal`, inAriaHidden, inLabel);
+        walk(props.children as ViewChild, depth + 1, `${path}.Portal`, false, false);
         return;
       }
       if (node.type === VWF_FOR || node.type === For) {
@@ -1599,7 +1599,7 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
       typeof res.crossorigin === 'string'
         ? (res.crossorigin.trim().toLowerCase() as RenderResourceHint['crossorigin'])
         : undefined;
-    const key = [res.rel, href, asNorm ?? '', mediaNorm ?? '', crossNorm ?? ''].join('\0');
+    const key = [res.rel, href, asNorm, typeNorm?.toLowerCase(), mediaNorm, crossNorm].join('\0');
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
@@ -1627,7 +1627,7 @@ export function renderResourceHintTags(
   const tags: string[] = [];
   for (const res of deduped) {
     const attrs: string[] = [`rel="${res.rel}"`, `href="${escapeHintAttr(res.href)}"`];
-    if (res.as && /^[a-z]+$/.test(res.as)) {
+    if (res.as && ALLOWED_PRELOAD_AS.has(res.as)) {
       attrs.push(`as="${escapeHintAttr(res.as)}"`);
     }
     if (res.type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(res.type)) {

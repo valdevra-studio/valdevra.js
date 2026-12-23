@@ -3238,8 +3238,8 @@ export function createRenderScheduler(): RenderScheduler {
     frame: new Map(),
     idle: new Map(),
   };
-  const timers: Record<AsyncPrio, number | ReturnType<typeof setTimeout> | boolean | null> = {
-    microtask: false,
+  const timers: Record<AsyncPrio, (() => void) | 1 | null> = {
+    microtask: null,
     frame: null,
     idle: null,
   };
@@ -3288,21 +3288,26 @@ export function createRenderScheduler(): RenderScheduler {
     return n;
   };
   const trigger = (p: AsyncPrio) => {
-    if (timers[p] !== null && timers[p] !== false) return;
+    if (timers[p]) return;
     const cb = () => {
-      timers[p] = p === 'microtask' ? false : null;
+      timers[p] = null;
       if (!disposed) runQueue(p);
     };
-    const sched = p === 'frame' ? g.requestAnimationFrame : g.requestIdleCallback;
-    timers[p] = p === 'microtask' ? (queueMicrotask(cb), true) : sched ? sched(cb) : setTimeout(cb, p === 'frame' ? 16 : 1);
+    if (p === 'microtask') {
+      timers[p] = 1;
+      queueMicrotask(cb);
+      return;
+    }
+    const isF = p === 'frame';
+    const sched = isF ? g.requestAnimationFrame : g.requestIdleCallback;
+    const cancel = isF ? g.cancelAnimationFrame : g.cancelIdleCallback;
+    const id = sched ? sched(cb) : setTimeout(cb, isF ? 16 : 1);
+    timers[p] = () => (sched ? cancel?.(id as number) : clearTimeout(id));
   };
   const cancelTimer = (p: 'frame' | 'idle') => {
-    const id = timers[p];
-    if (id === null || typeof id === 'boolean') return;
-    const cancel = p === 'frame' ? g.cancelAnimationFrame : g.cancelIdleCallback;
-    if (cancel && typeof id === 'number') cancel(id);
-    else clearTimeout(id as ReturnType<typeof setTimeout>);
+    const fn = timers[p];
     timers[p] = null;
+    if (typeof fn === 'function') fn();
   };
   const clearAll = (countCancel: boolean) => {
     for (const q of Object.values(queues)) {
@@ -3337,7 +3342,8 @@ export function createRenderScheduler(): RenderScheduler {
     },
     flush(priority) {
       if (disposed || priority === 'sync') return 0;
-      return priority ? runQueue(priority) : runQueue('microtask') + runQueue('frame') + runQueue('idle');
+      const run = (p: AsyncPrio) => (p !== 'microtask' && cancelTimer(p), runQueue(p));
+      return priority ? run(priority) : run('microtask') + run('frame') + run('idle');
     },
     clear: () => clearAll(true),
     dispose() {

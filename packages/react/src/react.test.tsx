@@ -1231,3 +1231,74 @@ test('@valdevra/react ADR-160: RSC Flight round-trip unescapes $$ string props o
   assert.ok(html.includes('data-tags="$sale|$$vip"'));
 });
 
+test('@valdevra/react ADR-183: ValdevraRscOutlet validates srcset/imageSrcSet, callRscAction trims/rejects empty actionId & useDataQuery handles BigInt/cyclic inputs', async () => {
+  // 1. Unsafe srcset / imageSrcSet candidates are blocked while safe https and base64 data:image/* survive
+  const badSrcSetFlight = [
+    '0:["$","img","i1",{"src":"/ok.png","srcSet":"javascript:alert(1) 1x, https://cdn.example/a.png 2x","imageSrcSet":"data:image/svg+xml,<svg/> 1x"}]',
+  ].join('\n');
+  const badHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={badSrcSetFlight} />);
+  assert.ok(badHtml.includes('src="/ok.png"'));
+  assert.ok(!badHtml.includes('javascript:'));
+  assert.ok(!badHtml.includes('srcSet='));
+  assert.ok(!badHtml.includes('srcset='));
+  assert.ok(!badHtml.includes('imageSrcSet='));
+  assert.ok(!badHtml.includes('imagesrcset='));
+
+  const badDataFlight = [
+    '0:["$","img","i2",{"srcSet":"data:text/html,<script>alert(1)</script> 1x"}]',
+  ].join('\n');
+  const badDataHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={badDataFlight} />);
+  assert.ok(!badDataHtml.includes('data:text/html'));
+
+  const safeSrcSetFlight = [
+    '0:["$","img","i3",{"srcSet":"data:image/png;base64,iVBORw0KGgo= 1x, https://cdn.example/b.png 2x"}]',
+  ].join('\n');
+  const safeHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={safeSrcSetFlight} />);
+  assert.ok(safeHtml.includes('data:image/png;base64,iVBORw0KGgo= 1x'));
+  assert.ok(safeHtml.includes('https://cdn.example/b.png 2x'));
+
+  // 2. callRscAction rejects empty/whitespace actionId and trims before sending header/body
+  const emptyRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: '   ',
+    fetchImpl: async () => {
+      throw new Error('fetch should not run for blank actionId');
+    },
+  });
+  assert.equal(emptyRes.ok, false);
+  assert.match(emptyRes.error ?? '', /Invalid RSC actionId/);
+
+  let seenHeader = '';
+  let seenBodyActionId = '';
+  const trimmedRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: '  saveItem  ',
+    fetchImpl: async (_url, init) => {
+      const hdrs = new Headers(init?.headers);
+      seenHeader = hdrs.get('x-valdevra-action') ?? '';
+      seenBodyActionId = (JSON.parse(String(init?.body)) as { actionId: string }).actionId;
+      return new Response(JSON.stringify({ ok: true, actionId: seenBodyActionId, result: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(trimmedRes.ok, true);
+  assert.equal(seenHeader, 'saveItem');
+  assert.equal(seenBodyActionId, 'saveItem');
+
+  // 3. useDataQuery safely serializes BigInt and circular inputs without throwing
+  const bigLoader = defineDataLoader<{ id: bigint; self?: unknown }, { ok: boolean }>({
+    id: 'big-loader',
+    run: async () => ({ ok: true }),
+  });
+  const client = createDataClient();
+  const circularInput: { id: bigint; self?: unknown } = { id: 42n };
+  circularInput.self = circularInput;
+  function QueryProbe() {
+    const q = useDataQuery(client, bigLoader, circularInput, { immediate: false });
+    return <span data-status={q.status}>{q.status}</span>;
+  }
+  const probeHtml = renderToStaticMarkup(<QueryProbe />);
+  assert.ok(probeHtml.includes('data-status="idle"'));
+});

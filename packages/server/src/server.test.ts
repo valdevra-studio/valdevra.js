@@ -9510,3 +9510,238 @@ test('ADR-178: CLI prototype guards, comment-safe inspection, format containment
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('ADR-179: renderSsrDocument blank lang fallback, mountEndpoints null-body 204/205/304 & renderStreamingSsr collectText reader lock release', async () => {
+  // 1. Blank/whitespace lang defaults to 'en' instead of emitting lang=""
+  const blankLangDoc = renderSsrDocument({
+    title: 'Blank Lang',
+    lang: '   ',
+    bodyHtml: '<main>ok</main>',
+    state: null,
+  });
+  assert.match(blankLangDoc, /<html lang="en">/);
+
+  // 2. mountEndpoints handles 204/205/304 without calling res.json()
+  for (const code of [204, 205, 304]) {
+    let handler: ((req: any, res: any) => Promise<void>) | undefined;
+    const router = {
+      get: (_path: string, fn: any) => { handler = fn; },
+      post: () => {},
+      put: () => {},
+      patch: () => {},
+      delete: () => {},
+    };
+    const ep = defineEndpoint({
+      id: `null-body-${code}`,
+      method: 'GET',
+      path: `/null-${code}`,
+      summary: 'null body test',
+      statusCode: code,
+      handler: () => ({ ignored: true }),
+    });
+    assert.equal(mountEndpoints(router, [ep]), 1);
+    let recordedStatus = 0;
+    let ended = false;
+    let jsonCalled = false;
+    const res = {
+      status(s: number) {
+        recordedStatus = s;
+        return res;
+      },
+      json() {
+        jsonCalled = true;
+        return res;
+      },
+      end() {
+        ended = true;
+        return res;
+      },
+    };
+    await handler!({ headers: {}, query: {}, params: {} }, res);
+    assert.equal(recordedStatus, code);
+    assert.equal(ended, true);
+    assert.equal(jsonCalled, false);
+  }
+
+  // 3. renderStreamingSsr().collectText() releases reader lock even if stream fails
+  const failingStream = renderStreamingSsr({
+    title: 'Fail Stream',
+    shellHtml: '<div>shell</div>',
+    islands: [],
+  });
+  const origGetReader = failingStream.stream.getReader.bind(failingStream.stream);
+  let lockReleased = false;
+  (failingStream.stream as any).getReader = () => {
+    const inner = origGetReader();
+    return {
+      async read() {
+        throw new Error('simulated read failure');
+      },
+      releaseLock() {
+        lockReleased = true;
+        inner.releaseLock();
+      },
+    };
+  };
+  await assert.rejects(() => failingStream.collectText(), /simulated read failure/);
+  assert.equal(lockReleased, true);
+  assert.equal(failingStream.stream.locked, false);
+});
+
+test('ADR-180: ISR protocol-relative URL rejection, RFC 9111 cache-control directives, normalized tag fencing & RSC action whitespace trimming', async () => {
+  // 1. Protocol-relative & backslash URLs fail closed with HTTP 400
+  let renders = 0;
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>((r) => {
+    releaseSlow = r;
+  });
+  const engine = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/secret',
+        title: 'Secret',
+        revalidateSeconds: 60,
+        render: () => '<main>secret</main>',
+      }),
+      defineStaticRoute({
+        path: '/article',
+        title: 'Article',
+        revalidateSeconds: 60,
+        tags: [' blog\r\n '],
+        loader: async () => {
+          renders += 1;
+          if (renders === 1) await slowGate;
+          return { v: renders };
+        },
+        render: (d) => `<main>v${d.v}</main>`,
+      }),
+    ],
+  });
+
+  for (const bad of ['//evil.com/secret', '/\\evil.com/secret', '\\evil.com/secret']) {
+    const res = await engine.resolve(bad);
+    assert.equal(res.status, 400);
+  }
+
+  // 2. Cache-Control: no-store bypasses cache; substring x-no-cache=1 does not
+  const miss = await engine.resolve('/secret');
+  assert.equal(miss.cacheStatus, 'MISS');
+  const hit = await engine.resolve('/secret', { headers: { 'cache-control': 'x-no-cache=1' } });
+  assert.equal(hit.cacheStatus, 'HIT');
+  const bypass = await engine.resolve('/secret', { headers: { 'cache-control': 'no-store' } });
+  assert.equal(bypass.cacheStatus, 'BYPASS');
+  const bypassNoCache = await engine.resolve('/secret', {
+    headers: { 'cache-control': 'max-age=0, no-cache' },
+  });
+  assert.equal(bypassNoCache.cacheStatus, 'BYPASS');
+
+  // 3. revalidateTag(' blog ') fences in-flight render with raw tag ' blog\r\n '
+  const inFlightReq = engine.resolve('/article');
+  await new Promise((r) => setTimeout(r, 10));
+  await engine.revalidateTag('  blog  ');
+  releaseSlow();
+  const staleInFlight = await inFlightReq;
+  assert.match(staleInFlight.html, /v1/);
+  assert.equal(engine.getCachedSnapshot().some((c) => c.path === '/article'), false);
+  const freshAfterFence = await engine.resolve('/article');
+  assert.equal(freshAfterFence.cacheStatus, 'MISS');
+  assert.match(freshAfterFence.html, /v2/);
+
+  // 4. createRscHandler trims whitespace-only x-valdevra-action header and whitespace-only body
+  const rscHandler = createRscHandler({
+    resolveRoot: () => 'ok',
+    actions: [
+      defineServerAction({
+        id: 'echo',
+        handler: (input) => ({ received: input }),
+      }),
+    ],
+  });
+  const bodyFallbackRes = await rscHandler(
+    new Request('https://app.example/_rsc', {
+      method: 'POST',
+      headers: { 'x-valdevra-action': '   ', 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'echo', args: { ok: true } }),
+    })
+  );
+  assert.equal(bodyFallbackRes.status, 200);
+  const bodyFallbackJson = (await bodyFallbackRes.json()) as { ok: boolean; result: { received: { ok: boolean } } };
+  assert.equal(bodyFallbackJson.ok, true);
+  assert.equal(bodyFallbackJson.result.received.ok, true);
+
+  const wsBodyRes = await rscHandler(
+    new Request('https://app.example/_rsc', {
+      method: 'POST',
+      headers: { 'x-valdevra-action': ' echo ', 'content-type': 'application/json' },
+      body: '   \n\t  ',
+    })
+  );
+  assert.equal(wsBodyRes.status, 200);
+  const wsBodyJson = (await wsBodyRes.json()) as { ok: boolean; result: { received: Record<string, unknown> } };
+  assert.equal(wsBodyJson.ok, true);
+  assert.deepEqual(wsBodyJson.result.received, {});
+});
+
+test('ADR-181: renderStreamingSsr blank lang fallback, createSseStream null-body toResponse & createRenderCache normalized invalidateTag', async () => {
+  // 1. Blank/whitespace lang in renderStreamingSsr falls back to 'en'
+  const stream = renderStreamingSsr({
+    title: 'Blank Lang Stream',
+    lang: '   ',
+    shellHtml: '<div>ok</div>',
+    islands: [],
+  });
+  const html = await stream.collectText();
+  assert.match(html, /<html lang="en">/);
+
+  // 2. createSseStream().toResponse() closes stream and returns null body for 204/304
+  for (const code of [204, 304]) {
+    const sse = createSseStream();
+    sse.send({ data: { ping: true } });
+    const res = sse.toResponse({ status: code });
+    assert.equal(res.status, code);
+    assert.equal(res.body, null);
+    assert.equal(sse.isClosed(), true);
+  }
+
+  // 3. createRenderCache().invalidateTag() normalizes CRLF/whitespace consistently
+  const rc = createRenderCache();
+  await rc.getOrRenderHtml('k1', () => '<p>cached</p>', { tags: [' blog\r\n '] });
+  assert.equal(rc.invalidateTag('  blog  '), 1);
+  assert.equal(rc.invalidateTag('   '), 0);
+});
+
+test('ADR-183: createRscHandler trims body actionId and rejects empty/whitespace actionId with 400', async () => {
+  const echo = defineServerAction<{ msg: string }, { msg: string }>({
+    id: 'echo',
+    handler: async (input) => ({ msg: input.msg }),
+  });
+  const handler = createRscHandler({
+    actions: [echo],
+    resolveRoot: () => 'ok',
+  });
+
+  const paddedRes = await handler(
+    new Request('http://localhost/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: '  echo  ', args: { msg: 'hi' } }),
+    })
+  );
+  assert.equal(paddedRes.status, 200);
+  const paddedJson = (await paddedRes.json()) as { ok: boolean; actionId: string; result: { msg: string } };
+  assert.equal(paddedJson.ok, true);
+  assert.equal(paddedJson.actionId, 'echo');
+  assert.deepEqual(paddedJson.result, { msg: 'hi' });
+
+  for (const body of [{ actionId: '   ', args: {} }, {}]) {
+    const res = await handler(
+      new Request('http://localhost/_rsc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    );
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { ok: false, error: 'Invalid RSC actionId' });
+  }
+});
