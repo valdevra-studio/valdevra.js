@@ -128,6 +128,9 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function fromBase64Url(input: string): Uint8Array | null {
+  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
+    return null;
+  }
   try {
     const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
     const binary = atob(padded);
@@ -314,10 +317,18 @@ export function cookieCsrfGuard(
       }
 
       const headers = ctx.req.headers ?? {};
-      const origin = headers['origin'];
-      const forwardedHost = trustProxy ? headers['x-forwarded-host']?.split(',')[0]?.trim() : undefined;
-      const host = forwardedHost || headers['host']?.trim();
-      const customVal = headers[customHeader];
+      const getHeaderCI = (name: string): string | undefined => {
+        const lower = name.toLowerCase();
+        if (headers[lower] !== undefined) return headers[lower];
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() === lower) return v;
+        }
+        return undefined;
+      };
+      const origin = getHeaderCI('origin');
+      const forwardedHost = trustProxy ? getHeaderCI('x-forwarded-host')?.split(',')[0]?.trim() : undefined;
+      const host = forwardedHost || getHeaderCI('host')?.trim();
+      const customVal = getHeaderCI(customHeader);
       const hasCustomHeader = typeof customVal === 'string' && customVal.trim().length > 0 && !/[\r\n]/.test(customVal);
 
       if (origin && host) {
@@ -1165,7 +1176,13 @@ function setSafeEdgeProperty(target: Record<string, unknown>, key: string, value
 }
 
 function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 32) {
+    throw new ValdevraHttpError(400, 'JSON payload exceeds maximum nesting depth', {
+      code: 'INVALID_JSON',
+      expose: true,
+    });
+  }
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeParsedJson(item, depth + 1)) as unknown as T;
   }
@@ -1443,7 +1460,8 @@ export async function parseRequestBody(
         files: [],
         byteLength: rawBytes.byteLength,
       };
-    } catch {
+    } catch (err) {
+      if (err instanceof ValdevraHttpError) throw err;
       throw new ValdevraHttpError(400, 'Invalid JSON request body', {
         code: 'INVALID_JSON',
         expose: true,

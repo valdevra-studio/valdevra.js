@@ -20,10 +20,76 @@ export interface GeneratedScaffoldFile {
   content: string;
 }
 
+const UNSAFE_OR_RESERVED_IDENTIFIERS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'import',
+  'in',
+  'instanceof',
+  'let',
+  'new',
+  'null',
+  'return',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+
 function sanitizeIdentifier(raw: string, fallback: string): string {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9_]/g, '_');
   if (!cleaned || /^[0-9]/.test(cleaned)) return fallback;
+  if (UNSAFE_OR_RESERVED_IDENTIFIERS.has(cleaned)) {
+    return `${fallback}_${cleaned === '__proto__' ? 'proto' : cleaned}`;
+  }
   return cleaned;
+}
+
+function normalizeUniqueFields(
+  fields: ScaffoldFieldSpec[] | undefined,
+  defaultFields: ScaffoldFieldSpec[],
+  fallbackName: string
+): ScaffoldFieldSpec[] {
+  const source = fields && fields.length > 0 ? fields : defaultFields;
+  const seen = new Set<string>();
+  return source.map((f) => {
+    const base = sanitizeIdentifier(f.name, fallbackName);
+    let candidate = base;
+    let suffix = 2;
+    while (seen.has(candidate)) {
+      candidate = `${base}_${suffix++}`;
+    }
+    seen.add(candidate);
+    return { ...f, name: candidate };
+  });
 }
 
 function escapeSingleQuoted(raw: string): string {
@@ -134,13 +200,11 @@ export function generateResourceScaffold(spec: ResourceScaffoldSpec): GeneratedS
   const camel = toCamelCase(tableName);
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '../lib/valdevra-core.ts');
 
-  const normalizedFields =
-    spec.fields.length > 0
-      ? spec.fields.map((f) => ({
-          ...f,
-          name: sanitizeIdentifier(f.name, 'label'),
-        }))
-      : [{ name: 'title', type: 'string' as const, required: true, min: 2 }];
+  const normalizedFields = normalizeUniqueFields(
+    spec.fields,
+    [{ name: 'title', type: 'string' as const, required: true, min: 2 }],
+    'label'
+  );
 
   const schemaFieldsCode = normalizedFields
     .map((f) => `  ${f.name}: ${fieldToValidatorExpression(f)},`)
@@ -631,10 +695,11 @@ export function generateSchemaScaffold(spec: SchemaScaffoldSpec): GeneratedScaff
   const slug = toKebabCase(spec.schemaName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '../lib/valdevra-core.ts');
-  const normalizedFields =
-    spec.fields && spec.fields.length > 0
-      ? spec.fields.map((f) => ({ ...f, name: sanitizeIdentifier(f.name, 'field') }))
-      : [{ name: 'name', type: 'string' as const, required: true, min: 2 }];
+  const normalizedFields = normalizeUniqueFields(
+    spec.fields,
+    [{ name: 'name', type: 'string' as const, required: true, min: 2 }],
+    'field'
+  );
 
   const schemaFields = normalizedFields
     .map((f) => `  ${f.name}: ${fieldToValidatorExpression(f)},`)
@@ -863,10 +928,11 @@ export function generateAiToolScaffold(spec: AiToolScaffoldSpec): GeneratedScaff
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const description = escapeSingleQuoted(spec.description ?? `Execute ${pascal} tool action`);
 
-  const normalizedFields =
-    spec.fields && spec.fields.length > 0
-      ? spec.fields.map((f) => ({ ...f, name: sanitizeIdentifier(f.name, 'input') }))
-      : [{ name: 'query', type: 'string' as const, required: true, min: 1 }];
+  const normalizedFields = normalizeUniqueFields(
+    spec.fields,
+    [{ name: 'query', type: 'string' as const, required: true, min: 1 }],
+    'input'
+  );
 
   const schemaFields = normalizedFields
     .map((f) => `    ${f.name}: ${fieldToValidatorExpression(f)},`)
@@ -1395,26 +1461,26 @@ export function generateFormScaffold(spec: FormScaffoldSpec): GeneratedScaffoldF
   const slug = toKebabCase(spec.formName);
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
-  const fields: ScaffoldFieldSpec[] =
-    spec.fields && spec.fields.length > 0
-      ? spec.fields
-      : [
-          { name: 'workspaceName', type: 'string', required: true, min: 2 },
-          { name: 'replicas', type: 'number', required: true, min: 1 },
-        ];
+  const fields = normalizeUniqueFields(
+    spec.fields,
+    [
+      { name: 'workspaceName', type: 'string', required: true, min: 2 },
+      { name: 'replicas', type: 'number', required: true, min: 1 },
+    ],
+    'field'
+  );
   const actionUrl = escapeSingleQuoted(spec.actionUrl ?? `/api/forms/${slug}`);
 
   const schemaFields = fields
-    .map((f) => `  ${sanitizeIdentifier(f.name, 'field')}: ${fieldToValidatorExpression(f)},`)
+    .map((f) => `  ${f.name}: ${fieldToValidatorExpression(f)},`)
     .join('\n');
 
   const initialDefaults = fields
     .map((f) => {
-      const key = sanitizeIdentifier(f.name, 'field');
-      if (f.type === 'number') return `  ${key}: 1,`;
-      if (f.type === 'boolean') return `  ${key}: true,`;
-      if (f.type === 'enum') return `  ${key}: ${JSON.stringify(f.enumValues?.[0] ?? 'edge')},`;
-      return `  ${key}: '',`;
+      if (f.type === 'number') return `  ${f.name}: 1,`;
+      if (f.type === 'boolean') return `  ${f.name}: true,`;
+      if (f.type === 'enum') return `  ${f.name}: ${JSON.stringify(f.enumValues?.[0] ?? 'edge')},`;
+      return `  ${f.name}: '',`;
     })
     .join('\n');
 

@@ -124,9 +124,52 @@ async function computeHmacSha256Hex(secret: string, payload: string): Promise<st
     .join('');
 }
 
+const UNSAFE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setSafeProp(target: Record<string, unknown>, k: string, value: unknown): void {
+  Object.defineProperty(target, k, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function clampMinInt(val: unknown, min: number, fallback: number): number {
+  return typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.floor(val)) : fallback;
+}
+
+function formatSchemaIssues(errors: Array<{ path: string; message: string }>): string[] {
+  return errors.map((e) => `${e.path}: ${e.message}`);
+}
+
+function emitGovAudit(
+  log: AuditLog | undefined,
+  category: AuditCategory,
+  action: string,
+  outcome: AuditOutcome,
+  resource: string,
+  actorId?: string,
+  detail?: string,
+  metadata?: Record<string, string | number | boolean>
+): void {
+  log?.record({
+    category,
+    action,
+    outcome,
+    actorId,
+    resource,
+    ...(detail ? { detail } : {}),
+    ...(metadata ? { metadata } : {}),
+  });
+}
+
+function cloneAuditMeta(
+  meta: Record<string, string | number | boolean>
+): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(meta)) {
+    if (!UNSAFE_META_KEYS.has(k)) setSafeProp(out, k, v);
+  }
+  return out;
+}
+
 function sanitizeEventInput(input: AuditEventInput): AuditEventInput {
-  const sanitizedMetadata: Record<string, string | number | boolean> | undefined =
-    input.metadata ? { ...input.metadata } : undefined;
   return {
     category: input.category,
     action: input.action,
@@ -134,22 +177,19 @@ function sanitizeEventInput(input: AuditEventInput): AuditEventInput {
     ...(input.actorId ? { actorId: input.actorId } : {}),
     ...(input.resource ? { resource: input.resource } : {}),
     ...(input.detail ? { detail: input.detail } : {}),
-    ...(sanitizedMetadata ? { metadata: sanitizedMetadata } : {}),
+    ...(input.metadata ? { metadata: cloneAuditMeta(input.metadata) } : {}),
   };
 }
 
 function cloneAuditRecord(e: AuditEventRecord): AuditEventRecord {
   return {
     ...e,
-    ...(e.metadata ? { metadata: { ...e.metadata } } : {}),
+    ...(e.metadata ? { metadata: cloneAuditMeta(e.metadata) } : {}),
   };
 }
 
 export function createAuditLog(options: { maxEvents?: number; signingSecret?: string } = {}) {
-  const maxEvents =
-    typeof options.maxEvents === 'number' && Number.isFinite(options.maxEvents)
-      ? Math.max(10, Math.floor(options.maxEvents))
-      : 500;
+  const maxEvents = clampMinInt(options.maxEvents, 10, 500);
   const signingSecret = options.signingSecret;
   const events: AuditEventRecord[] = [];
   const listeners = new Set<(event: AuditEventRecord) => void>();
@@ -267,24 +307,10 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
     }
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
-      if (i > 0 && ev.previousHash !== events[i - 1].hash) {
-        return { valid: false, checkedCount: i + 1, brokenAtSeq: ev.seq };
-      }
-      const expected = computeAuditEventHash(
-        ev.seq,
-        ev.timestamp,
-        {
-          category: ev.category,
-          action: ev.action,
-          outcome: ev.outcome,
-          ...(ev.actorId ? { actorId: ev.actorId } : {}),
-          ...(ev.resource ? { resource: ev.resource } : {}),
-          ...(ev.detail ? { detail: ev.detail } : {}),
-          ...(ev.metadata ? { metadata: ev.metadata } : {}),
-        },
-        ev.previousHash
-      );
-      if (expected !== ev.hash) {
+      if (
+        (i > 0 && ev.previousHash !== events[i - 1].hash) ||
+        computeAuditEventHash(ev.seq, ev.timestamp, ev, ev.previousHash) !== ev.hash
+      ) {
         return { valid: false, checkedCount: i + 1, brokenAtSeq: ev.seq };
       }
     }
@@ -312,48 +338,32 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
     const requireSignatures = verifyOpts.requireSignatures ?? Boolean(secret);
     let signedCount = 0;
 
+    const failCrypto = (
+      i: number,
+      brokenAtSeq: number,
+      reason: AuditCryptographicIntegrityResult['reason']
+    ): AuditCryptographicIntegrityResult => ({
+      valid: false,
+      checkedCount: i + 1,
+      brokenAtSeq,
+      signedCount,
+      prunedCount,
+      anchorHash,
+      reason,
+    });
+
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (!ev.hmac) {
-        if (requireSignatures) {
-          return {
-            valid: false,
-            checkedCount: i + 1,
-            brokenAtSeq: ev.seq,
-            signedCount,
-            prunedCount,
-            anchorHash,
-            reason: 'missing_hmac',
-          };
-        }
+        if (requireSignatures) return failCrypto(i, ev.seq, 'missing_hmac');
         continue;
       }
-      if (!secret) {
-        return {
-          valid: false,
-          checkedCount: i + 1,
-          brokenAtSeq: ev.seq,
-          signedCount,
-          prunedCount,
-          anchorHash,
-          reason: 'missing_secret',
-        };
-      }
+      if (!secret) return failCrypto(i, ev.seq, 'missing_secret');
       const expectedSig = await computeHmacSha256Hex(
         secret,
         `${ev.seq}:${ev.timestamp}:${ev.previousHash}:${ev.hash}`
       );
-      if (!timingSafeEqualStr(ev.hmac, expectedSig)) {
-        return {
-          valid: false,
-          checkedCount: i + 1,
-          brokenAtSeq: ev.seq,
-          signedCount,
-          prunedCount,
-          anchorHash,
-          reason: 'invalid_hmac',
-        };
-      }
+      if (!timingSafeEqualStr(ev.hmac, expectedSig)) return failCrypto(i, ev.seq, 'invalid_hmac');
       signedCount += 1;
     }
 
@@ -472,16 +482,18 @@ export function createEnvSecretProvider(options: {
     return proc?.env ?? {};
   };
 
+  const getVal = (key: string): string | null => {
+    const env = readEnv();
+    const fullKey = `${prefix}${key}`;
+    if (!Object.prototype.hasOwnProperty.call(env, fullKey)) return null;
+    const val = env[fullKey];
+    return typeof val === 'string' && val.length > 0 ? val : null;
+  };
+
   return {
     name: prefix ? `env:${prefix}` : 'env',
-    getSecret: (key) => {
-      const val = readEnv()[`${prefix}${key}`];
-      return typeof val === 'string' && val.length > 0 ? val : null;
-    },
-    hasSecret: (key) => {
-      const val = readEnv()[`${prefix}${key}`];
-      return typeof val === 'string' && val.length > 0;
-    },
+    getSecret: getVal,
+    hasSecret: (key) => getVal(key) !== null,
   };
 }
 
@@ -522,58 +534,44 @@ export function createSecretManager(options: {
   const cache = new Map<string, { value: string; provider: string; expiresAt: number | null }>();
   const knownSecrets = new Set<string>();
 
-  async function resolveSecret(
-    key: string,
-    opts: { actorId?: string; bypassCache?: boolean; ttlSeconds?: number } = {}
-  ): Promise<SecretEnvelope | null> {
+  function cacheSecret(cleanKey: string, value: string, provider: string, now: number, ttlOpt?: number): void {
+    const rawTtl = ttlOpt ?? defaultTtlSeconds;
+    const ttl = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 0;
+    const exp = now + ttl * 1000;
+    cache.set(cleanKey, { value, provider, expiresAt: ttl > 0 && Number.isFinite(exp) ? exp : null });
+    if (value.length >= 4) knownSecrets.add(value);
+  }
+
+  function requireSecretKey(key: string): string {
     const cleanKey = key.trim();
     if (!cleanKey) {
       throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key must be non-empty');
     }
+    return cleanKey;
+  }
 
+  async function resolveSecret(
+    key: string,
+    opts: { actorId?: string; bypassCache?: boolean; ttlSeconds?: number } = {}
+  ): Promise<SecretEnvelope | null> {
+    const cleanKey = requireSecretKey(key);
     const now = Date.now();
     const cached = !opts.bypassCache ? cache.get(cleanKey) : undefined;
     if (cached && (cached.expiresAt === null || now < cached.expiresAt)) {
-      options.auditLog?.record({
-        category: 'secret',
-        action: 'secret:read',
-        outcome: 'allowed',
-        actorId: opts.actorId,
-        resource: cleanKey,
-        metadata: { provider: cached.provider, cached: true },
-      });
+      emitGovAudit(options.auditLog, 'secret', 'secret:read', 'allowed', cleanKey, opts.actorId, undefined, { provider: cached.provider, cached: true });
       return makeEnvelope(cleanKey, cached.provider, cached.value);
     }
 
     for (const provider of providers) {
       const val = await provider.getSecret(cleanKey);
       if (val !== null && val !== undefined) {
-        const rawTtl = opts.ttlSeconds ?? defaultTtlSeconds;
-        const ttl = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 0;
-        const expiresAt = ttl > 0 ? now + ttl * 1000 : null;
-        cache.set(cleanKey, { value: val, provider: provider.name, expiresAt });
-        if (val.length >= 4) knownSecrets.add(val);
-
-        options.auditLog?.record({
-          category: 'secret',
-          action: 'secret:read',
-          outcome: 'allowed',
-          actorId: opts.actorId,
-          resource: cleanKey,
-          metadata: { provider: provider.name, cached: false },
-        });
+        cacheSecret(cleanKey, val, provider.name, now, opts.ttlSeconds);
+        emitGovAudit(options.auditLog, 'secret', 'secret:read', 'allowed', cleanKey, opts.actorId, undefined, { provider: provider.name, cached: false });
         return makeEnvelope(cleanKey, provider.name, val);
       }
     }
 
-    options.auditLog?.record({
-      category: 'secret',
-      action: 'secret:read',
-      outcome: 'denied',
-      actorId: opts.actorId,
-      resource: cleanKey,
-      detail: 'Secret not found in configured providers',
-    });
+    emitGovAudit(options.auditLog, 'secret', 'secret:read', 'denied', cleanKey, opts.actorId, 'Secret not found in configured providers');
     return null;
   }
 
@@ -604,11 +602,8 @@ export function createSecretManager(options: {
     newValue: string,
     opts: { actorId?: string; ttlSeconds?: number } = {}
   ): Promise<SecretEnvelope> {
-    const cleanKey = key.trim();
-    if (!cleanKey) {
-      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key must be non-empty');
-    }
-    if (!newValue) {
+    const cleanKey = requireSecretKey(key);
+    if (typeof newValue !== 'string' || !newValue) {
       throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Rotated secret value must be non-empty');
     }
 
@@ -632,21 +627,8 @@ export function createSecretManager(options: {
     }
 
     invalidate(cleanKey);
-    const rawTtl = opts.ttlSeconds ?? defaultTtlSeconds;
-    const ttl = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 0;
-    const expiresAt = ttl > 0 ? Date.now() + ttl * 1000 : null;
-    cache.set(cleanKey, { value: newValue, provider: updatedProvider, expiresAt });
-    if (newValue.length >= 4) knownSecrets.add(newValue);
-
-    options.auditLog?.record({
-      category: 'secret',
-      action: 'secret:rotate',
-      outcome: 'allowed',
-      actorId: opts.actorId,
-      resource: cleanKey,
-      metadata: { provider: updatedProvider },
-    });
-
+    cacheSecret(cleanKey, newValue, updatedProvider, Date.now(), opts.ttlSeconds);
+    emitGovAudit(options.auditLog, 'secret', 'secret:rotate', 'allowed', cleanKey, opts.actorId, undefined, { provider: updatedProvider });
     return makeEnvelope(cleanKey, updatedProvider, newValue);
   }
 
@@ -720,12 +702,7 @@ export function createSecretManager(options: {
       const out: Record<string, unknown> = {};
       seen.set(curr, out);
       for (const [k, v] of Object.entries(curr)) {
-        Object.defineProperty(out, k, {
-          value: walk(v, k),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setSafeProp(out, k, walk(v, k));
       }
       return out;
     }
@@ -869,21 +846,19 @@ export function createCapabilityRegistry(options: {
   maxConcurrentTotal?: number;
   hooks?: CapabilityRegistryHooks;
 } = {}) {
-  const maxConcurrentTotal =
-    typeof options.maxConcurrentTotal === 'number' && Number.isFinite(options.maxConcurrentTotal)
-      ? Math.max(1, Math.floor(options.maxConcurrentTotal))
-      : 64;
+  const maxConcurrentTotal = clampMinInt(options.maxConcurrentTotal, 1, 64);
   const entries = new Map<
     string,
     {
       def: CapabilityDefinition<unknown, unknown>;
       active: number;
       total: number;
+      completed: number;
       errors: number;
       totalDurationMs: number;
     }
   >();
-  const rateBuckets = new Map<string, number[]>();
+  const rateBuckets = new Map<string, { stamps: number[]; expiresAt: number }>();
   let totalActive = 0;
 
   function register<TInput, TOutput>(def: CapabilityDefinition<TInput, TOutput>) {
@@ -902,6 +877,7 @@ export function createCapabilityRegistry(options: {
       def: def as unknown as CapabilityDefinition<unknown, unknown>,
       active: 0,
       total: 0,
+      completed: 0,
       errors: 0,
       totalDurationMs: 0,
     });
@@ -936,57 +912,64 @@ export function createCapabilityRegistry(options: {
     return out;
   }
 
+  function requireEntry(id: string) {
+    const cleanId = id.trim();
+    const record = entries.get(cleanId);
+    if (!record) {
+      throw new ValdevraCapabilityError('CAPABILITY_NOT_FOUND', `Capability "${cleanId}" is not registered`, cleanId);
+    }
+    return { cleanId, record };
+  }
+
+  function denyCap(
+    cleanId: string,
+    code: string,
+    msg: string,
+    detail: string,
+    actorId?: string,
+    category: AuditCategory = 'capability',
+    outcome: AuditOutcome = 'denied'
+  ): never {
+    emitGovAudit(options.auditLog, category, 'capability:invoke', outcome, cleanId, actorId, detail);
+    throw new ValdevraCapabilityError(code, msg, cleanId);
+  }
+
   async function validateInput(
     id: string,
     rawInput: unknown
   ): Promise<{ valid: boolean; data?: unknown; errors?: string[] }> {
-    const cleanId = id.trim();
-    const record = entries.get(cleanId);
-    if (!record) {
-      throw new ValdevraCapabilityError(
-        'CAPABILITY_NOT_FOUND',
-        `Capability "${cleanId}" is not registered`,
-        cleanId
-      );
-    }
-    if (!record.def.inputSchema) {
-      return { valid: true, data: rawInput };
-    }
+    const { record } = requireEntry(id);
+    if (!record.def.inputSchema) return { valid: true, data: rawInput };
     const parsed = await adaptSchema(record.def.inputSchema).safeParseAsync(rawInput);
-    if (!parsed.success) {
-      return {
-        valid: false,
-        errors: parsed.errors.map((e) => `${e.path}: ${e.message}`),
-      };
-    }
-    return { valid: true, data: parsed.data };
+    return parsed.success
+      ? { valid: true, data: parsed.data }
+      : { valid: false, errors: formatSchemaIssues(parsed.errors) };
   }
 
   function checkRateLimit(cleanId: string, policy: CapabilityRateLimitPolicy, actorId?: string): void {
     const safeWindowMs = Number.isFinite(policy.windowMs) ? Math.max(1, policy.windowMs) : 60_000;
-    const safeMaxCalls = Number.isFinite(policy.maxCalls) ? Math.max(1, Math.floor(policy.maxCalls)) : 1;
+    const safeMaxCalls = clampMinInt(policy.maxCalls, 1, 1);
     const key = `${cleanId}:${actorId ?? 'anonymous'}`;
     const now = Date.now();
+    if (rateBuckets.size > 1024) {
+      for (const [bKey, b] of rateBuckets) {
+        if (b.expiresAt <= now) rateBuckets.delete(bKey);
+      }
+    }
     const cutoff = now - safeWindowMs;
-    const stamps = (rateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+    const stamps = (rateBuckets.get(key)?.stamps ?? []).filter((ts) => ts > cutoff);
     if (stamps.length >= safeMaxCalls) {
-      rateBuckets.set(key, stamps);
-      options.auditLog?.record({
-        category: 'capability',
-        action: 'capability:invoke',
-        outcome: 'denied',
-        actorId,
-        resource: cleanId,
-        detail: `Capability rate limit (${safeMaxCalls}/${safeWindowMs}ms) exceeded`,
-      });
-      throw new ValdevraCapabilityError(
+      rateBuckets.set(key, { stamps, expiresAt: stamps[stamps.length - 1] + safeWindowMs });
+      denyCap(
+        cleanId,
         'RATE_LIMIT_EXCEEDED',
         `Capability "${cleanId}" rate limit (${safeMaxCalls} per ${safeWindowMs}ms) exceeded`,
-        cleanId
+        `Capability rate limit (${safeMaxCalls}/${safeWindowMs}ms) exceeded`,
+        actorId
       );
     }
     stamps.push(now);
-    rateBuckets.set(key, stamps);
+    rateBuckets.set(key, { stamps, expiresAt: now + safeWindowMs });
   }
 
   async function invoke<TInput = unknown, TOutput = unknown>(
@@ -1000,95 +983,33 @@ export function createCapabilityRegistry(options: {
       onProgress?: (event: CapabilityProgressEvent) => void;
     } = {}
   ): Promise<CapabilityInvokeResult<TOutput>> {
-    const cleanId = id.trim();
-    const record = entries.get(cleanId);
-    if (!record) {
-      throw new ValdevraCapabilityError(
-        'CAPABILITY_NOT_FOUND',
-        `Capability "${cleanId}" is not registered`,
-        cleanId
-      );
-    }
-
+    const { cleanId, record } = requireEntry(id);
     const def = record.def;
     const granted = new Set(invokeOpts.grantedPermissions ?? []);
-    const required = def.requiredPermissions ?? [];
-    for (const perm of required) {
+    for (const perm of def.requiredPermissions ?? []) {
       if (!granted.has(perm)) {
-        options.auditLog?.record({
-          category: 'permission',
-          action: 'capability:invoke',
-          outcome: 'denied',
-          actorId: invokeOpts.actorId,
-          resource: cleanId,
-          detail: `Missing required permission "${perm}"`,
-        });
-        throw new ValdevraCapabilityError(
-          'PERMISSION_DENIED',
-          `Capability "${cleanId}" requires permission "${perm}"`,
-          cleanId
-        );
+        denyCap(cleanId, 'PERMISSION_DENIED', `Capability "${cleanId}" requires permission "${perm}"`, `Missing required permission "${perm}"`, invokeOpts.actorId, 'permission');
       }
     }
 
-    if (def.rateLimit) {
-      checkRateLimit(cleanId, def.rateLimit, invokeOpts.actorId);
-    }
+    if (def.rateLimit) checkRateLimit(cleanId, def.rateLimit, invokeOpts.actorId);
 
     if (totalActive >= maxConcurrentTotal) {
-      options.auditLog?.record({
-        category: 'capability',
-        action: 'capability:invoke',
-        outcome: 'denied',
-        actorId: invokeOpts.actorId,
-        resource: cleanId,
-        detail: `Global concurrency quota (${maxConcurrentTotal}) exceeded`,
-      });
-      throw new ValdevraCapabilityError(
-        'QUOTA_EXCEEDED',
-        `Global capability concurrency quota (${maxConcurrentTotal}) exceeded`,
-        cleanId
-      );
+      denyCap(cleanId, 'QUOTA_EXCEEDED', `Global capability concurrency quota (${maxConcurrentTotal}) exceeded`, `Global concurrency quota (${maxConcurrentTotal}) exceeded`, invokeOpts.actorId);
     }
 
     const capMaxConcurrent =
-      typeof def.maxConcurrent === 'number' && Number.isFinite(def.maxConcurrent)
-        ? Math.max(1, Math.floor(def.maxConcurrent))
-        : undefined;
+      def.maxConcurrent !== undefined ? clampMinInt(def.maxConcurrent, 1, 1) : undefined;
     if (capMaxConcurrent !== undefined && record.active >= capMaxConcurrent) {
-      options.auditLog?.record({
-        category: 'capability',
-        action: 'capability:invoke',
-        outcome: 'denied',
-        actorId: invokeOpts.actorId,
-        resource: cleanId,
-        detail: `Capability concurrency quota (${capMaxConcurrent}) exceeded`,
-      });
-      throw new ValdevraCapabilityError(
-        'QUOTA_EXCEEDED',
-        `Capability "${cleanId}" concurrency quota (${capMaxConcurrent}) exceeded`,
-        cleanId
-      );
+      denyCap(cleanId, 'QUOTA_EXCEEDED', `Capability "${cleanId}" concurrency quota (${capMaxConcurrent}) exceeded`, `Capability concurrency quota (${capMaxConcurrent}) exceeded`, invokeOpts.actorId);
     }
 
     let validatedInput: unknown = rawInput;
     if (def.inputSchema) {
       const parsed = await adaptSchema(def.inputSchema).safeParseAsync(rawInput);
       if (!parsed.success) {
-        const msg = parsed.errors.map((e) => `${e.path}: ${e.message}`).join('; ');
-        options.auditLog?.record({
-          category: 'capability',
-          action: 'capability:invoke',
-          outcome: 'error',
-          actorId: invokeOpts.actorId,
-          resource: cleanId,
-          detail: `Input validation failed: ${msg}`,
-        });
-        throw new ValdevraCapabilityError(
-          'INVALID_INPUT',
-          `Capability "${cleanId}" input invalid: ${msg}`,
-          cleanId
-        );
+        const msg = formatSchemaIssues(parsed.errors).join('; ');
+        denyCap(cleanId, 'INVALID_INPUT', `Capability "${cleanId}" input invalid: ${msg}`, `Input validation failed: ${msg}`, invokeOpts.actorId, 'capability', 'error');
       }
       validatedInput = parsed.data;
     }
@@ -1210,7 +1131,7 @@ export function createCapabilityRegistry(options: {
       if (def.outputSchema) {
         const outParsed = await adaptSchema(def.outputSchema).safeParseAsync(rawOutput);
         if (!outParsed.success) {
-          const msg = outParsed.errors.map((e) => `${e.path}: ${e.message}`).join('; ');
+          const msg = formatSchemaIssues(outParsed.errors).join('; ');
           throw new ValdevraCapabilityError(
             'INVALID_OUTPUT',
             `Capability "${cleanId}" output invalid: ${msg}`,
@@ -1221,6 +1142,7 @@ export function createCapabilityRegistry(options: {
       }
 
       const durationMs = Number((performance.now() - startPerf).toFixed(3));
+      record.completed += 1;
       record.totalDurationMs += durationMs;
 
       if (options.hooks?.afterInvoke) {
@@ -1232,14 +1154,7 @@ export function createCapabilityRegistry(options: {
         });
       }
 
-      options.auditLog?.record({
-        category: 'capability',
-        action: 'capability:invoke',
-        outcome: 'allowed',
-        actorId: invokeOpts.actorId,
-        resource: cleanId,
-        metadata: { durationMs, invocationId },
-      });
+      emitGovAudit(options.auditLog, 'capability', 'capability:invoke', 'allowed', cleanId, invokeOpts.actorId, undefined, { durationMs, invocationId });
 
       return {
         invocationId,
@@ -1261,14 +1176,7 @@ export function createCapabilityRegistry(options: {
           // Hook failure must not mask primary error
         }
       }
-      options.auditLog?.record({
-        category: 'capability',
-        action: 'capability:invoke',
-        outcome: 'error',
-        actorId: invokeOpts.actorId,
-        resource: cleanId,
-        detail: err instanceof Error ? err.message : String(err),
-      });
+      emitGovAudit(options.auditLog, 'capability', 'capability:invoke', 'error', cleanId, invokeOpts.actorId, err instanceof Error ? err.message : String(err));
       throw err;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -1303,7 +1211,7 @@ export function createCapabilityRegistry(options: {
         totalInvocations: rec.total,
         errorCount: rec.errors,
         avgDurationMs:
-          rec.total > 0 ? Number((rec.totalDurationMs / rec.total).toFixed(3)) : 0,
+          rec.completed > 0 ? Number((rec.totalDurationMs / rec.completed).toFixed(3)) : 0,
       });
     }
     return {

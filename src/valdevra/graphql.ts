@@ -154,34 +154,36 @@ export function createDataLoader<K, V>(
     }
   }
 
+  function load(key: K): Promise<V> {
+    stats.keysRequested += 1;
+    if (enableCache && cache.has(key)) {
+      stats.cacheHits += 1;
+      return cache.get(key)!;
+    }
+
+    const promise = new Promise<V>((resolve, reject) => {
+      queue.push({ key, resolve, reject });
+      if (!scheduled) {
+        scheduled = true;
+        queueMicrotask(() => {
+          void dispatchQueue();
+        });
+      }
+    });
+
+    if (enableCache) {
+      cache.set(key, promise);
+    }
+    return promise;
+  }
+
   return {
-    load(key: K): Promise<V> {
-      stats.keysRequested += 1;
-      if (enableCache && cache.has(key)) {
-        stats.cacheHits += 1;
-        return cache.get(key)!;
-      }
-
-      const promise = new Promise<V>((resolve, reject) => {
-        queue.push({ key, resolve, reject });
-        if (!scheduled) {
-          scheduled = true;
-          queueMicrotask(() => {
-            void dispatchQueue();
-          });
-        }
-      });
-
-      if (enableCache) {
-        cache.set(key, promise);
-      }
-      return promise;
-    },
+    load,
 
     loadMany(keys: K[]): Promise<Array<V | Error>> {
       return Promise.all(
         keys.map((k) =>
-          this.load(k).catch((err) => (err instanceof Error ? err : new Error(String(err))))
+          load(k).catch((err) => (err instanceof Error ? err : new Error(String(err))))
         )
       );
     },
@@ -490,12 +492,18 @@ function tokenizeGraphql(source: string): Token[] {
       if (source[i] === '.') {
         isFloat = true;
         i++;
+        if (i >= len || source[i] < '0' || source[i] > '9') {
+          throw new GraphqlSyntaxError(`Invalid float literal at position ${start}`, start);
+        }
         while (i < len && source[i] >= '0' && source[i] <= '9') i++;
       }
       if (source[i] === 'e' || source[i] === 'E') {
         isFloat = true;
         i++;
         if (source[i] === '+' || source[i] === '-') i++;
+        if (i >= len || source[i] < '0' || source[i] > '9') {
+          throw new GraphqlSyntaxError(`Invalid exponent in number literal at position ${start}`, start);
+        }
         while (i < len && source[i] >= '0' && source[i] <= '9') i++;
       }
       tokens.push({
@@ -604,7 +612,13 @@ function setSafeGraphqlField(target: Record<string, unknown>, key: string, value
 }
 
 function sanitizeGraphqlInput<T = unknown>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 32) {
+    throw new GraphqlExecutionError(
+      'GraphQL input exceeds maximum nesting depth (32)',
+      'BAD_USER_INPUT'
+    );
+  }
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeGraphqlInput(item, depth + 1)) as unknown as T;
   }
@@ -769,7 +783,7 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
             directives,
             selectionSet,
           });
-        } else if (peek().kind === 'PUNCT' && peek().value === '{') {
+        } else if (peek().kind === 'PUNCT' && (peek().value === '{' || peek().value === '@')) {
           const directives = parseDirectives(depth + 1);
           const selectionSet = parseSelectionSet(depth + 1);
           selections.push({
@@ -1073,7 +1087,9 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
   contextValue?: TContext;
   maxDepth?: number;
   maxComplexity?: number;
+  exposeErrors?: boolean;
 }): Promise<GraphqlExecutionResult> {
+  const exposeErrors = options.exposeErrors !== false;
   const start = performance.now();
   const errors: GraphqlFormattedError[] = [];
 
@@ -1167,7 +1183,22 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
   }
 
   // Coerce variables + apply default values
-  const supplied = sanitizeGraphqlInput(options.variableValues ?? {});
+  let supplied: Record<string, unknown>;
+  try {
+    supplied = sanitizeGraphqlInput(options.variableValues ?? {});
+  } catch (err) {
+    return {
+      data: null,
+      errors: [
+        {
+          message: err instanceof Error ? err.message : 'Invalid GraphQL variables',
+          extensions: {
+            code: err instanceof GraphqlExecutionError ? err.code : 'BAD_USER_INPUT',
+          },
+        },
+      ],
+    };
+  }
   const coercedVars: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(supplied)) {
     setSafeGraphqlField(coercedVars, k, v);
@@ -1432,7 +1463,8 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
     }
 
     if (objectType.name === 'Query' && fieldNode.name === '__type') {
-      const nameArg = fieldNode.args.name ? String(resolveAstValue(fieldNode.args.name, coercedVars)) : '';
+      const rawName = fieldNode.args.name ? resolveAstValue(fieldNode.args.name, coercedVars) : '';
+      const nameArg = typeof rawName === 'string' ? rawName : '';
       const info = buildIntrospectionObject(options.schema, nameArg);
       if (!info) return null;
       return fieldNode.selectionSet ? projectPlainObject(info, fieldNode.selectionSet) : info;
@@ -1496,11 +1528,16 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
       try {
         setSafeGraphqlField(result, responseKey, await executeField(objectType, source, f, fieldPath));
       } catch (err) {
+        const isKnownGraphqlErr = err instanceof GraphqlExecutionError;
         errors.push({
-          message: err instanceof Error ? err.message : 'GraphQL field execution error',
+          message: isKnownGraphqlErr
+            ? err.message
+            : exposeErrors && err instanceof Error
+              ? err.message
+              : 'GraphQL field execution error',
           path: fieldPath,
           extensions: {
-            code: err instanceof GraphqlExecutionError ? err.code : 'RESOLVER_ERROR',
+            code: isKnownGraphqlErr ? err.code : 'RESOLVER_ERROR',
           },
         });
         setSafeGraphqlField(result, responseKey, null);
@@ -1634,7 +1671,7 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
           );
         }
         const text = body.text;
-        if (ct.includes('application/graphql')) {
+        if (ct.toLowerCase().includes('application/graphql')) {
           query = text;
         } else {
           const rawParsed = JSON.parse(text || '{}') as unknown;
@@ -1706,6 +1743,39 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
       );
     }
 
+    if (method === 'GET') {
+      try {
+        const parsedDoc = parseGraphqlDocument(query);
+        const targetOp = operationName
+          ? parsedDoc.operations.find((op) => op.name === operationName)
+          : parsedDoc.operations.length === 1
+            ? parsedDoc.operations[0]
+            : undefined;
+        if (targetOp?.operation === 'mutation') {
+          return new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  message: 'GraphQL mutations are not allowed over HTTP GET',
+                  extensions: { code: 'METHOD_NOT_ALLOWED' },
+                },
+              ],
+            }),
+            {
+              status: 405,
+              headers: {
+                'content-type': 'application/json; charset=utf-8',
+                allow: 'POST',
+                'cache-control': 'no-store',
+              },
+            }
+          );
+        }
+      } catch {
+        // Syntax errors handled consistently by executeGraphql below
+      }
+    }
+
     const result = await executeGraphql({
       schema: options.schema,
       source: query,
@@ -1714,6 +1784,7 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
       contextValue,
       maxDepth: options.maxDepth,
       maxComplexity: options.maxComplexity,
+      exposeErrors: options.exposeErrors ?? false,
     });
 
     const isSyntaxError = result.errors?.some(

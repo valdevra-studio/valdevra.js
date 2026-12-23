@@ -58,13 +58,18 @@ export function evaluateBenchmarkBudgets(
   budgets: BenchmarkBudgetThreshold = {}
 ): BenchmarkBudgetEvaluation {
   const violations: BenchmarkBudgetEvaluation['violations'] = [];
-  const totalElapsedMs = Number(
-    results.reduce((sum, item) => sum + item.elapsedMs, 0).toFixed(2)
-  );
+  let rawTotalElapsed = 0;
+  for (const item of results) {
+    if (Number.isFinite(item.elapsedMs) && item.elapsedMs >= 0) {
+      rawTotalElapsed += item.elapsedMs;
+    }
+  }
+  const totalElapsedMs = Number(rawTotalElapsed.toFixed(2));
 
   if (
     budgets.maxTotalElapsedMs !== undefined &&
     Number.isFinite(budgets.maxTotalElapsedMs) &&
+    budgets.maxTotalElapsedMs >= 0 &&
     totalElapsedMs > budgets.maxTotalElapsedMs
   ) {
     violations.push({
@@ -80,14 +85,17 @@ export function evaluateBenchmarkBudgets(
     if (
       budgets.maxSuiteElapsedMs !== undefined &&
       Number.isFinite(budgets.maxSuiteElapsedMs) &&
-      item.elapsedMs > budgets.maxSuiteElapsedMs
+      budgets.maxSuiteElapsedMs >= 0 &&
+      (!Number.isFinite(item.elapsedMs) || item.elapsedMs < 0 || item.elapsedMs > budgets.maxSuiteElapsedMs)
     ) {
       violations.push({
         suiteId: item.id,
         metric: 'elapsedMs',
         actual: item.elapsedMs,
         limit: budgets.maxSuiteElapsedMs,
-        message: `Suite "${item.id}" took ${item.elapsedMs} ms (> ${budgets.maxSuiteElapsedMs} ms)`,
+        message: !Number.isFinite(item.elapsedMs) || item.elapsedMs < 0
+          ? `Suite "${item.id}" reported invalid elapsedMs (${String(item.elapsedMs)})`
+          : `Suite "${item.id}" took ${item.elapsedMs} ms (> ${budgets.maxSuiteElapsedMs} ms)`,
       });
     }
     const minOps =
@@ -95,13 +103,20 @@ export function evaluateBenchmarkBudgets(
       Object.prototype.hasOwnProperty.call(budgets.minOpsPerSec, item.id)
         ? budgets.minOpsPerSec[item.id]
         : undefined;
-    if (minOps !== undefined && Number.isFinite(minOps) && item.opsPerSec < minOps) {
+    if (
+      minOps !== undefined &&
+      Number.isFinite(minOps) &&
+      minOps >= 0 &&
+      (!Number.isFinite(item.opsPerSec) || item.opsPerSec < minOps)
+    ) {
       violations.push({
         suiteId: item.id,
         metric: 'opsPerSec',
         actual: item.opsPerSec,
         limit: minOps,
-        message: `Suite "${item.id}" achieved ${item.opsPerSec} ops/s (< ${minOps} ops/s)`,
+        message: !Number.isFinite(item.opsPerSec)
+          ? `Suite "${item.id}" reported invalid opsPerSec (${String(item.opsPerSec)})`
+          : `Suite "${item.id}" achieved ${item.opsPerSec} ops/s (< ${minOps} ops/s)`,
       });
     }
   }

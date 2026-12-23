@@ -220,30 +220,64 @@ function ensureInsideDir(rootDir: string, relativePath: string): string {
   return resolvedTarget;
 }
 
+const UNSAFE_CLI_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function decodeSafeRequestPath(rawPathname: string): string {
+  let decodedPath = rawPathname;
+  let converged = false;
+  for (let i = 0; i < 8; i++) {
+    const next = decodeURIComponent(decodedPath);
+    if (next === decodedPath) {
+      converged = true;
+      break;
+    }
+    decodedPath = next;
+  }
+  if (!converged || /[\x00-\x1f\x7f\\]/.test(decodedPath)) {
+    throw new Error('Unsafe path encoding');
+  }
+  return decodedPath;
+}
+
+function assertRealPathInsideRoot(rootDir: string, filePath: string): string {
+  const realRoot = fs.realpathSync(rootDir);
+  const realFile = fs.realpathSync(filePath);
+  const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  if (realFile !== realRoot && !realFile.startsWith(rootPrefix)) {
+    throw new Error('Path escapes root via symlink');
+  }
+  return realFile;
+}
+
 function loadProjectCompilerAliases(
   rootDir: string,
   cliAliases?: string[]
 ): Record<string, string> | undefined {
-  const aliases: Record<string, string> = {};
+  const aliases: Record<string, string> = Object.create(null) as Record<string, string>;
   const tsconfigPath = path.join(rootDir, 'tsconfig.json');
   if (fs.existsSync(tsconfigPath)) {
     try {
-      const raw = fs
-        .readFileSync(tsconfigPath, 'utf8')
-        .replace(/^\s*\/\/.*$/gm, '')
-        .replace(/\/\*[\s\S]*?\*\//g, '');
+      const raw = stripCommentsLexical(fs.readFileSync(tsconfigPath, 'utf8'));
       const parsed = JSON.parse(raw) as {
         compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
       };
-      const baseUrl = (parsed.compilerOptions?.baseUrl ?? '.').replace(/^\.\//, '').replace(/\/$/, '');
-      const pathsMap = parsed.compilerOptions?.paths ?? {};
-      for (const [key, targets] of Object.entries(pathsMap)) {
-        if (!Array.isArray(targets) || targets.length === 0) continue;
-        const rawTarget = targets[0].replace(/^\.\//, '');
-        aliases[key] =
-          baseUrl && baseUrl !== '.' && !rawTarget.startsWith(baseUrl + '/')
-            ? `${baseUrl}/${rawTarget}`
-            : rawTarget;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rawBaseUrl = typeof parsed.compilerOptions?.baseUrl === 'string'
+          ? parsed.compilerOptions.baseUrl
+          : '.';
+        const baseUrl = rawBaseUrl.replace(/^\.\//, '').replace(/\/$/, '');
+        const pathsMap = parsed.compilerOptions?.paths;
+        if (pathsMap && typeof pathsMap === 'object' && !Array.isArray(pathsMap)) {
+          for (const [key, targets] of Object.entries(pathsMap)) {
+            if (!key || UNSAFE_CLI_KEYS.has(key)) continue;
+            if (!Array.isArray(targets) || targets.length === 0 || typeof targets[0] !== 'string') continue;
+            const rawTarget = targets[0].replace(/^\.\//, '');
+            aliases[key] =
+              baseUrl && baseUrl !== '.' && !rawTarget.startsWith(baseUrl + '/')
+                ? `${baseUrl}/${rawTarget}`
+                : rawTarget;
+          }
+        }
       }
     } catch {
       // Ignore malformed optional tsconfig.json comments/trailing commas
@@ -252,20 +286,24 @@ function loadProjectCompilerAliases(
   for (const item of cliAliases ?? []) {
     const eqIdx = item.indexOf('=');
     if (eqIdx <= 0) continue;
-    aliases[item.slice(0, eqIdx).trim()] = item.slice(eqIdx + 1).trim();
+    const key = item.slice(0, eqIdx).trim();
+    const val = item.slice(eqIdx + 1).trim();
+    if (!key || !val || UNSAFE_CLI_KEYS.has(key)) continue;
+    aliases[key] = val;
   }
-  return Object.keys(aliases).length > 0 ? aliases : undefined;
+  const keys = Object.keys(aliases);
+  return keys.length > 0 ? { ...aliases } : undefined;
 }
 
 function parseCliDefineFlags(flags?: string[]): Record<string, CompilerDefineValue> | undefined {
   if (!flags || flags.length === 0) return undefined;
-  const out: Record<string, CompilerDefineValue> = {};
+  const out: Record<string, CompilerDefineValue> = Object.create(null) as Record<string, CompilerDefineValue>;
   for (const item of flags) {
     const eqIdx = item.indexOf('=');
     if (eqIdx <= 0) continue;
     const key = item.slice(0, eqIdx).trim();
     const rawVal = item.slice(eqIdx + 1).trim();
-    if (!key) continue;
+    if (!key || UNSAFE_CLI_KEYS.has(key)) continue;
     if (rawVal === 'true') out[key] = true;
     else if (rawVal === 'false') out[key] = false;
     else if (rawVal === 'null') out[key] = null;
@@ -279,7 +317,7 @@ function parseCliDefineFlags(flags?: string[]): Record<string, CompilerDefineVal
       out[key] = rawVal;
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  return Object.keys(out).length > 0 ? { ...out } : undefined;
 }
 
 function writeScaffoldFiles(
@@ -700,16 +738,20 @@ export function inspectValdevraProject(
 
   const extractCallBlocks = (src: string, fnRegex: RegExp): string[] => {
     const blocks: string[] = [];
-    for (const match of src.matchAll(fnRegex)) {
+    const cleanSrc = stripCommentsLexical(src);
+    for (const match of cleanSrc.matchAll(fnRegex)) {
       const startBrace = (match.index ?? 0) + match[0].length - 1;
       let depth = 0;
       let inStr: string | null = null;
       let endIdx = -1;
-      for (let i = startBrace; i < src.length; i++) {
-        const ch = src[i];
-        const prev = i > 0 ? src[i - 1] : '';
+      for (let i = startBrace; i < cleanSrc.length; i++) {
+        const ch = cleanSrc[i];
         if (inStr) {
-          if (ch === inStr && prev !== '\\') inStr = null;
+          if (ch === inStr) {
+            let backslashes = 0;
+            for (let j = i - 1; j >= 0 && cleanSrc[j] === '\\'; j--) backslashes++;
+            if (backslashes % 2 === 0) inStr = null;
+          }
           continue;
         }
         if (ch === "'" || ch === '"' || ch === '`') {
@@ -726,7 +768,7 @@ export function inspectValdevraProject(
         }
       }
       if (endIdx > startBrace) {
-        blocks.push(src.slice(startBrace + 1, endIdx));
+        blocks.push(cleanSrc.slice(startBrace + 1, endIdx));
       }
     }
     return blocks;
@@ -1777,7 +1819,7 @@ export function initValdevraProject(
   } else if (existingPkg && force) {
     const nextPkg = { ...existingPkg };
     const existingDeps =
-      nextPkg.dependencies && typeof nextPkg.dependencies === 'object'
+      nextPkg.dependencies && typeof nextPkg.dependencies === 'object' && !Array.isArray(nextPkg.dependencies)
         ? { ...(nextPkg.dependencies as Record<string, string>) }
         : {};
     if (!existingDeps['@valdevra/core']) {
@@ -1915,7 +1957,7 @@ export function formatValdevraProject(
 
   if (options.paths && options.paths.length > 0) {
     for (const p of options.paths) {
-      const abs = path.resolve(rootDir, p);
+      const abs = ensureInsideDir(rootDir, p);
       if (!fs.existsSync(abs)) continue;
       const stat = fs.statSync(abs);
       if (stat.isDirectory()) {
@@ -2072,7 +2114,11 @@ export function checkValdevraUpgrade(
   for (const pkgFile of pkgFiles) {
     let manifest: Record<string, unknown>;
     try {
-      manifest = JSON.parse(fs.readFileSync(pkgFile.abs, 'utf8')) as Record<string, unknown>;
+      const parsedManifest = JSON.parse(fs.readFileSync(pkgFile.abs, 'utf8'));
+      if (!parsedManifest || typeof parsedManifest !== 'object' || Array.isArray(parsedManifest)) {
+        continue;
+      }
+      manifest = parsedManifest as Record<string, unknown>;
     } catch {
       continue;
     }
@@ -3373,19 +3419,7 @@ export async function runValdevraCli(
         return;
       }
       try {
-        let decodedPath = reqUrl.pathname;
-        let converged = false;
-        for (let i = 0; i < 8; i++) {
-          const next = decodeURIComponent(decodedPath);
-          if (next === decodedPath) {
-            converged = true;
-            break;
-          }
-          decodedPath = next;
-        }
-        if (!converged || /[\x00-\x1f\x7f\\]/.test(decodedPath)) {
-          throw new Error('Unsafe path encoding');
-        }
+        const decodedPath = decodeSafeRequestPath(reqUrl.pathname);
         let relPath = decodedPath.replace(/^\/+/, '');
         if (!relPath) {
           relPath = fs.existsSync(path.join(artifactDir, 'index.html'))
@@ -3404,12 +3438,7 @@ export async function runValdevraCli(
           res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
           return;
         }
-        const realRoot = fs.realpathSync(artifactDir);
-        const realFile = fs.realpathSync(filePath);
-        const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
-        if (realFile !== realRoot && !realFile.startsWith(rootPrefix)) {
-          throw new Error('Path escapes artifact root via symlink');
-        }
+        const realFile = assertRealPathInsideRoot(artifactDir, filePath);
         const body = fs.readFileSync(realFile);
         const hash = crypto.createHash('sha1').update(body).digest('hex').slice(0, 16);
         const etag = `W/"${body.length}-${hash}"`;
@@ -3572,15 +3601,17 @@ export async function runValdevraCli(
 
     for (const defFlag of parsed.values.define ?? []) {
       const eq = defFlag.indexOf('=');
-      if (eq <= 0 || !defFlag.slice(0, eq).trim()) {
-        error(`Invalid --define value "${defFlag}". Expected KEY=VALUE.`);
+      const defKey = eq > 0 ? defFlag.slice(0, eq).trim() : '';
+      if (!defKey || UNSAFE_CLI_KEYS.has(defKey)) {
+        error(`Invalid --define value "${defFlag}". Expected safe KEY=VALUE.`);
         return 1;
       }
     }
     for (const aliasFlag of parsed.values.alias ?? []) {
       const eq = aliasFlag.indexOf('=');
-      if (eq <= 0 || !aliasFlag.slice(0, eq).trim() || !aliasFlag.slice(eq + 1).trim()) {
-        error(`Invalid --alias value "${aliasFlag}". Expected ALIAS=TARGET.`);
+      const aliasKey = eq > 0 ? aliasFlag.slice(0, eq).trim() : '';
+      if (!aliasKey || !aliasFlag.slice(eq + 1).trim() || UNSAFE_CLI_KEYS.has(aliasKey)) {
+        error(`Invalid --alias value "${aliasFlag}". Expected safe ALIAS=TARGET.`);
         return 1;
       }
     }
@@ -5746,7 +5777,30 @@ export async function createValdevraDevServer(
       return;
     }
 
-    let relPath = reqUrl.pathname.replace(/^\/+/, '');
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405, {
+        allow: 'GET, HEAD',
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({ error: 'Method Not Allowed', allow: ['GET', 'HEAD'] }));
+      return;
+    }
+
+    let decodedPath: string;
+    try {
+      decodedPath = decodeSafeRequestPath(reqUrl.pathname);
+    } catch {
+      res.writeHead(400, {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid asset path' }));
+      return;
+    }
+
+    let relPath = decodedPath.replace(/^\/+/, '');
     if (!relPath) {
       relPath = 'index.html';
     }
@@ -5755,7 +5809,7 @@ export async function createValdevraDevServer(
         'content-type': 'application/json; charset=utf-8',
         'x-content-type-options': 'nosniff',
       });
-      res.end(JSON.stringify({ error: 'Not Found' }));
+      res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found' }));
       return;
     }
 
@@ -5770,7 +5824,7 @@ export async function createValdevraDevServer(
           candidate = path.join(candidate, 'index.html');
         }
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          resolvedFilePath = candidate;
+          resolvedFilePath = assertRealPathInsideRoot(baseRoot, candidate);
           break;
         }
       } catch {
@@ -5778,7 +5832,7 @@ export async function createValdevraDevServer(
           'content-type': 'application/json; charset=utf-8',
           'x-content-type-options': 'nosniff',
         });
-        res.end(JSON.stringify({ error: 'Invalid asset path' }));
+        res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid asset path' }));
         return;
       }
     }

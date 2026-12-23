@@ -322,6 +322,15 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     }
   }
 
+  function notifySettled(job: JobRecord): void {
+    if (!options.onJobSettled) return;
+    try {
+      options.onJobSettled(job);
+    } catch {
+      // Isolate observer failures so settled jobs are never retried or dead-lettered
+    }
+  }
+
   async function executeClaimedJob(job: JobRecord): Promise<void> {
     const handler = handlers.get(job.topic);
     if (!handler) {
@@ -330,7 +339,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       job.updatedAt = Date.now();
       releaseDedupeKey(job);
       pushDeadLetter(job);
-      options.onJobSettled?.(job);
+      notifySettled(job);
       trimRetainedJobs(job.updatedAt);
       return;
     }
@@ -363,7 +372,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
         job.cancelledAt = job.cancelledAt ?? Date.now();
         job.updatedAt = Date.now();
         releaseDedupeKey(job);
-        options.onJobSettled?.(job);
+        notifySettled(job);
         return;
       }
 
@@ -371,14 +380,14 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       job.status = 'completed';
       job.updatedAt = Date.now();
       releaseDedupeKey(job);
-      options.onJobSettled?.(job);
+      notifySettled(job);
     } catch (err) {
       if (cancelledIds.has(job.id)) {
         job.status = 'cancelled';
         job.cancelledAt = job.cancelledAt ?? Date.now();
         job.updatedAt = Date.now();
         releaseDedupeKey(job);
-        options.onJobSettled?.(job);
+        notifySettled(job);
         return;
       }
 
@@ -394,7 +403,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
         job.status = 'failed';
         releaseDedupeKey(job);
         pushDeadLetter(job);
-        options.onJobSettled?.(job);
+        notifySettled(job);
       }
     } finally {
       if (timeoutHandle !== null) {
@@ -471,7 +480,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
 
     job.status = 'cancelled';
     releaseDedupeKey(job);
-    options.onJobSettled?.(job);
+    notifySettled(job);
     return true;
   }
 
@@ -484,11 +493,16 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     job.attempts = 0;
     job.status = 'queued';
     job.availableAt = Date.now();
+    job.result = undefined;
     job.lastError = undefined;
     job.cancelledAt = undefined;
     job.updatedAt = Date.now();
     if (job.dedupeKey) {
-      dedupeIndex.set(job.dedupeKey, job.id);
+      const existingId = dedupeIndex.get(job.dedupeKey);
+      const existing = existingId ? jobs.get(existingId) : undefined;
+      if (!existing || TERMINAL_JOB_STATUSES.has(existing.status)) {
+        dedupeIndex.set(job.dedupeKey, job.id);
+      }
     }
     trimRetainedJobs(job.updatedAt);
     return true;
@@ -609,6 +623,12 @@ function matchCronField(field: string, value: number, min: number, max: number):
 
     if (!/^\d+$/.test(rangePart)) return false;
     const exact = Number.parseInt(rangePart, 10);
+    if (stepPart !== undefined) {
+      if (value >= exact && value <= max && (value - exact) % step === 0) {
+        return true;
+      }
+      continue;
+    }
     if (exact === value) {
       return true;
     }
@@ -668,7 +688,10 @@ function validateCronFieldSyntax(field: string, expr: string, min: number, max: 
 }
 
 export function matchesCronExpression(expr: string, date: Date): boolean {
-  const normalized = CRON_ALIASES[expr.trim()] ?? expr.trim();
+  const trimmed = expr.trim();
+  const normalized = Object.prototype.hasOwnProperty.call(CRON_ALIASES, trimmed)
+    ? CRON_ALIASES[trimmed]
+    : trimmed;
   const fields = normalized.split(/\s+/);
   if (fields.length !== 5) {
     throw new Error(`Invalid 5-field cron expression "${expr}"`);
@@ -682,6 +705,9 @@ export function matchesCronExpression(expr: string, date: Date): boolean {
   ];
   for (let i = 0; i < fields.length; i++) {
     validateCronFieldSyntax(fields[i], expr, bounds[i][0], bounds[i][1]);
+  }
+  if (!Number.isFinite(date.getTime())) {
+    return false;
   }
 
   const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
@@ -792,7 +818,11 @@ export function createScheduler(options: SchedulerOptions = {}) {
       task.lastRunAt = nowMs;
       task.lastStatus = 'error';
       task.lastError = err instanceof Error ? err.message : String(err);
-      options.onError?.(task.name, err);
+      try {
+        options.onError?.(task.name, err);
+      } catch {
+        // Isolate observer failures so remaining scheduled tasks still execute
+      }
       return false;
     } finally {
       task.running = false;

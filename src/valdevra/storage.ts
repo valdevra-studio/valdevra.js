@@ -525,6 +525,9 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function fromBase64Url(input: string): Uint8Array | null {
+  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
+    return null;
+  }
   try {
     const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
     const bin = atob(padded);
@@ -551,20 +554,22 @@ function randomTokenHex(byteCount = 12): string {
 
 const UNSAFE_STORAGE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function defineSafeProp<T>(target: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
 function sanitizeStorageJson<T>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (depth > 32) {
+    throw new RangeError('Storage JSON exceeds maximum nesting depth');
+  }
+  if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeStorageJson(item, depth + 1)) as unknown as T;
   }
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (UNSAFE_STORAGE_META_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeStorageJson(v, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+    defineSafeProp(clean, k, sanitizeStorageJson(v, depth + 1));
   }
   return clean as T;
 }
@@ -576,12 +581,7 @@ function sanitizeCustomMetadata(
   if (!raw || typeof raw !== 'object') return clean;
   for (const [k, v] of Object.entries(raw)) {
     if (!k || UNSAFE_STORAGE_META_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: v,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+    defineSafeProp(clean, k, v);
   }
   return clean;
 }
@@ -1132,7 +1132,7 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
       if (!st.isFile()) return null;
       const bytes = await io.fs.readFile(dataPath);
       const sha256 = await computeSha256(bytes);
-      const iso = new Date(st.mtimeMs).toISOString();
+      const iso = new Date(Number.isFinite(st.mtimeMs) ? st.mtimeMs : Date.now()).toISOString();
       return {
         key: safeKey,
         sizeBytes: bytes.byteLength,
@@ -1543,9 +1543,17 @@ export function createArtifactStorageAdapter(
   function toStorageMeta(art: ArtifactRecordMetadata): StorageObjectMetadata {
     const custom: Record<string, string | number | boolean> = {};
     for (const [k, v] of Object.entries(art.metadata ?? {})) {
-      if (k !== META_ACL_KEY && k !== META_TENANT_KEY && k !== META_ETAG_KEY && k !== META_ACTORS_KEY) {
-        custom[k] = v;
+      if (
+        !k ||
+        UNSAFE_STORAGE_META_KEYS.has(k) ||
+        k === META_ACL_KEY ||
+        k === META_TENANT_KEY ||
+        k === META_ETAG_KEY ||
+        k === META_ACTORS_KEY
+      ) {
+        continue;
       }
+      defineSafeProp(custom, k, v);
     }
     const rawAcl = art.metadata?.[META_ACL_KEY];
     const acl: StorageAcl =
@@ -1592,8 +1600,17 @@ export function createArtifactStorageAdapter(
   }): Record<string, string | number | boolean> {
     const out: Record<string, string | number | boolean> = {};
     for (const [k, v] of Object.entries(input.customMetadata ?? {})) {
-      if (k === META_ACL_KEY || k === META_TENANT_KEY || k === META_ETAG_KEY || k === META_ACTORS_KEY) continue;
-      out[k] = v;
+      if (
+        !k ||
+        UNSAFE_STORAGE_META_KEYS.has(k) ||
+        k === META_ACL_KEY ||
+        k === META_TENANT_KEY ||
+        k === META_ETAG_KEY ||
+        k === META_ACTORS_KEY
+      ) {
+        continue;
+      }
+      defineSafeProp(out, k, v);
     }
     out[META_ACL_KEY] = input.acl;
     out[META_ETAG_KEY] = input.etag;
@@ -1618,7 +1635,11 @@ export function createArtifactStorageAdapter(
     async put(input) {
       const cleanKey = normalizeStorageKey(input.key);
       const versions = await backend.listVersions(cleanKey);
-      const nextVersion = versions.length > 0 ? Math.max(...versions.map((v) => v.version)) + 1 : 1;
+      let maxVersion = 0;
+      for (const v of versions) {
+        if (v.version > maxVersion) maxVersion = v.version;
+      }
+      const nextVersion = versions.length > 0 ? maxVersion + 1 : 1;
       const now = input.updatedAt ?? new Date().toISOString();
       const record: StoredArtifact = {
         key: cleanKey,
@@ -2732,8 +2753,16 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     if (verifyOptions.expectedAction && claims.action !== verifyOptions.expectedAction) {
       return null;
     }
-    if (verifyOptions.expectedKey && normalizeStorageKey(verifyOptions.expectedKey) !== claims.key) {
-      return null;
+    if (verifyOptions.expectedKey) {
+      let normalizedExpected: string;
+      try {
+        normalizedExpected = normalizeStorageKey(verifyOptions.expectedKey);
+      } catch {
+        return null;
+      }
+      if (normalizedExpected !== claims.key) {
+        return null;
+      }
     }
 
     if (claims.singleUse) {
@@ -3334,9 +3363,13 @@ export function createStorageRegistry(): StorageRegistry {
 
   const registry: StorageRegistry = {
     register(name, disk, options = {}) {
-      const cleanName = name.trim();
-      if (!cleanName) {
-        throw new ValdevraStorageError('INVALID_CONFIG', 'Storage disk name must be non-empty', 400);
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+      if (!cleanName || UNSAFE_STORAGE_META_KEYS.has(cleanName)) {
+        throw new ValdevraStorageError(
+          'INVALID_CONFIG',
+          'Storage disk name must be a non-empty safe identifier',
+          400
+        );
       }
       disks.set(cleanName, disk);
       if (options.default || defaultName === null) {
@@ -3387,7 +3420,9 @@ export function createStorageRegistry(): StorageRegistry {
       let overall: StorageHealthStatus = 'healthy';
       for (const [name, disk] of disks.entries()) {
         const rep = await checkStorageHealth(disk, options);
-        results[name] = rep;
+        if (!UNSAFE_STORAGE_META_KEYS.has(name)) {
+          defineSafeProp(results, name, rep);
+        }
         if (rep.status === 'unhealthy') overall = 'unhealthy';
         else if (rep.status === 'degraded' && overall === 'healthy') overall = 'degraded';
       }

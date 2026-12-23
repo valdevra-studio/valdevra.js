@@ -40,7 +40,8 @@ function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
   if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '__proto__' || cleaned === 'constructor' || cleaned === 'prototype') {
     return fallback;
   }
-  return cleaned;
+  const capped = cleaned.slice(0, 63).replace(/[.-]+$/g, '');
+  return capped || fallback;
 }
 
 function sanitizeDeployValue(raw: string | undefined, fallback: string): string {
@@ -81,7 +82,8 @@ export function generateDeployBundle(options: GenerateDeployBundleOptions): Depl
   const port = sanitizeDeployPort(config.port);
   const region = sanitizeDeploySlug(options.region, 'iad');
   const healthPath = sanitizeHealthPath(options.healthPath, '/api/health');
-  const rawCompatDate = options.compatibilityDate?.trim() ?? '';
+  const rawCompatDate =
+    typeof options.compatibilityDate === 'string' ? options.compatibilityDate.trim() : '';
   const isValidCompatDate = (() => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawCompatDate);
     if (!m) return false;

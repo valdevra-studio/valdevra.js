@@ -645,10 +645,18 @@ return {
 function stripImportsForSandbox(source: string): string {
   return source
     .replace(
-      /^\s*import\s+[\s\S]*?from\s+['"]@valdevra\/(?:core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?\s*$/gm,
+      /^\s*import\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]@valdevra\/(?:core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?\s*$/gm,
       ''
     )
     .trim();
+}
+
+function safeToString(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '[Unserializable]';
+  }
 }
 
 function formatSandboxLogArg(arg: unknown, pretty = false): string {
@@ -673,9 +681,9 @@ function formatSandboxLogArg(arg: unknown, pretty = false): string {
       },
       pretty ? 2 : undefined
     );
-    return serialized ?? String(arg);
+    return serialized ?? safeToString(arg);
   } catch {
-    return String(arg);
+    return safeToString(arg);
   }
 }
 

@@ -14,6 +14,9 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function fromBase64Url(input: string): Uint8Array | null {
+  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
+    return null;
+  }
   try {
     const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
     const binary = atob(padded);
@@ -82,8 +85,11 @@ function normalizeFiniteNowMs(
 }
 
 function sanitizeAuthValue<T>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') {
+  if (value === null || typeof value !== 'object') {
     return value;
+  }
+  if (depth > 32) {
+    throw new Error('Auth payload exceeds maximum nesting depth');
   }
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeAuthValue(item, depth + 1)) as unknown as T;
@@ -162,9 +168,12 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
   }
 
   function revokeToken(tokenOrJti: string, ttlSec = defaultTtlSec, nowMs = Date.now()): string | null {
+    if (typeof tokenOrJti !== 'string') return null;
     const safeNow = normalizeFiniteNowMs(nowMs);
     const safeTtlSec =
-      typeof ttlSec === 'number' && Number.isFinite(ttlSec) ? Math.max(1, Math.floor(ttlSec)) : defaultTtlSec;
+      typeof ttlSec === 'number' && Number.isFinite(ttlSec)
+        ? Math.min(MAX_SAFE_TTL_SEC, Math.max(1, Math.floor(ttlSec)))
+        : Math.min(MAX_SAFE_TTL_SEC, defaultTtlSec);
     pruneRevoked(safeNow);
     const trimmed = tokenOrJti.trim();
     if (!trimmed) return null;
@@ -211,7 +220,9 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
   ): Promise<string> {
     const safeNow = normalizeFiniteNowMs(nowMs);
     const safeTtl =
-      typeof ttlSec === 'number' && Number.isFinite(ttlSec) ? Math.floor(ttlSec) : defaultTtlSec;
+      typeof ttlSec === 'number' && Number.isFinite(ttlSec)
+        ? Math.min(MAX_SAFE_TTL_SEC, Math.max(-MAX_SAFE_TTL_SEC, Math.floor(ttlSec)))
+        : Math.min(MAX_SAFE_TTL_SEC, defaultTtlSec);
     const iat = Math.floor(safeNow / 1000);
     const headerJson = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
     const sanitizedClaims = sanitizeAuthValue(claims);
@@ -244,6 +255,9 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     | { valid: true; claims: TClaims; header: { alg: string; typ: string } }
     | { valid: false; reason: string }
   > {
+    if (typeof token !== 'string') {
+      return { valid: false, reason: 'Malformed JWT structure' };
+    }
     const safeNow = normalizeFiniteNowMs(nowMs);
     const parts = token.trim().split('.');
     if (parts.length !== 3) {
@@ -277,8 +291,14 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       return { valid: false, reason: 'Malformed JWT JSON object' };
     }
 
-    const header = sanitizeAuthValue(rawHeader as { alg: string; typ: string });
-    const claims = sanitizeAuthValue(rawClaims as TClaims);
+    let header: { alg: string; typ: string };
+    let claims: TClaims;
+    try {
+      header = sanitizeAuthValue(rawHeader as { alg: string; typ: string });
+      claims = sanitizeAuthValue(rawClaims as TClaims);
+    } catch {
+      return { valid: false, reason: 'JWT payload exceeds maximum nesting depth' };
+    }
 
     if (header.alg !== 'HS256') {
       return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
@@ -434,6 +454,9 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     rawKey: string,
     nowMs = Date.now()
   ): Promise<{ valid: true; record: ApiKeyPublicRecord } | { valid: false; reason: string }> {
+    if (typeof rawKey !== 'string') {
+      return { valid: false, reason: 'Malformed API key' };
+    }
     const safeNowMs = normalizeFiniteNowMs(nowMs);
     const dotIdx = rawKey.indexOf('.');
     if (dotIdx <= 0) {
@@ -570,8 +593,8 @@ export function authenticateJwtOrApiKey(options: {
     name: 'authenticateJwtOrApiKey',
     handler: async (ctx, next) => {
       const headers = ctx.req.headers ?? {};
-      const apiKeyHeader = headers['x-api-key'];
-      const authHeader = headers['authorization'] ?? '';
+      const apiKeyHeader = readHeaderCaseInsensitive(headers, 'x-api-key');
+      const authHeader = readHeaderCaseInsensitive(headers, 'authorization') ?? '';
 
       if (apiKeyHeader && options.apiKeys) {
         const res = await options.apiKeys.verify(apiKeyHeader);
@@ -1047,6 +1070,14 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     if (!decoded) {
       return { valid: false, delta: null, counter: null, reason: 'Invalid Base32 TOTP secret' };
     }
+    if (typeof code !== 'string') {
+      return {
+        valid: false,
+        delta: null,
+        counter: null,
+        reason: `Expected ${digits}-digit numeric TOTP code`,
+      };
+    }
     const normalizedCode = code.replace(/\s+/g, '');
     if (!/^\d+$/.test(normalizedCode) || normalizedCode.length !== digits) {
       return {
@@ -1282,11 +1313,11 @@ export function createOneTimeTokenStore<
       if (oldestHash !== undefined) recordsByHash.delete(oldestHash);
     }
 
-    const ttlSec = normalizeAuthInt(input.ttlSec, defaultTtlSec, 1);
+    const ttlSec = normalizeAuthInt(input.ttlSec, defaultTtlSec, 1, MAX_SAFE_TTL_SEC);
     const token = `vwt_${generateRandomSecret(32)}`;
     const tokenHash = await sha256Hex(token);
     const tokenId = `tok_${++seq}_${nowMs.toString(36)}`;
-    const expiresAtMs = nowMs + ttlSec * 1000;
+    const expiresAtMs = Math.min(8_640_000_000_000_000, nowMs + ttlSec * 1000);
     const safeMetadata =
       input.metadata !== undefined ? sanitizeAuthValue(input.metadata) : undefined;
 
@@ -1315,6 +1346,9 @@ export function createOneTimeTokenStore<
     | { ok: true; stored: StoredOneTimeToken<TMetadata> }
     | { ok: false; code: OneTimeTokenErrorCode; reason: string }
   > {
+    if (typeof rawToken !== 'string') {
+      return { ok: false, code: 'TOKEN_MALFORMED', reason: 'Malformed verification token' };
+    }
     const safeNow = normalizeFiniteNowMs(nowMs);
     const trimmed = rawToken.trim();
     if (!trimmed || !trimmed.startsWith('vwt_')) {
@@ -1599,6 +1633,7 @@ export function createServerSessionStore<
   async function resolveStoredByRawToken(
     rawToken: string
   ): Promise<{ tokenHash: string; stored: StoredSessionRecord<TData> } | null> {
+    if (typeof rawToken !== 'string') return null;
     const trimmed = rawToken.trim();
     if (!trimmed || !trimmed.startsWith('vses_')) return null;
     const candidateHash = await sha256Hex(trimmed);
@@ -2137,6 +2172,9 @@ export async function verifyJwtWithJwks<
   jwt: string,
   options: VerifyJwtWithJwksOptions
 ): Promise<VerifiedJwksJwtResult<TClaims>> {
+  if (typeof jwt !== 'string') {
+    return { valid: false, reason: 'Malformed JWT structure' };
+  }
   const parts = jwt.trim().split('.');
   if (parts.length !== 3) {
     return { valid: false, reason: 'Malformed JWT structure' };
@@ -2169,8 +2207,14 @@ export async function verifyJwtWithJwks<
     return { valid: false, reason: 'Malformed JWT JSON object' };
   }
 
-  const header = sanitizeAuthValue(rawHeader as { alg?: string; kid?: string; typ?: string });
-  const claims = sanitizeAuthValue(rawClaims as TClaims);
+  let header: { alg?: string; kid?: string; typ?: string };
+  let claims: TClaims;
+  try {
+    header = sanitizeAuthValue(rawHeader as { alg?: string; kid?: string; typ?: string });
+    claims = sanitizeAuthValue(rawClaims as TClaims);
+  } catch {
+    return { valid: false, reason: 'JWT payload exceeds maximum nesting depth' };
+  }
 
   const alg = header.alg;
   const allowedAlgs = options.allowedAlgs ?? DEFAULT_ALLOWED_JWKS_ALGS;
@@ -2780,6 +2824,9 @@ export function createOAuth2Client(
     expectedNonce?: string,
     nowMs = nowFn()
   ): Promise<OidcIdTokenClaims> {
+    if (typeof idToken !== 'string') {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Malformed OIDC id_token');
+    }
     const parts = idToken.trim().split('.');
     if (parts.length !== 3) {
       throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Malformed OIDC id_token');
@@ -2797,7 +2844,12 @@ export function createOAuth2Client(
     if (!rawClaims || typeof rawClaims !== 'object' || Array.isArray(rawClaims)) {
       throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Malformed OIDC id_token claims object');
     }
-    const claims = sanitizeAuthValue(rawClaims as OidcIdTokenClaims);
+    let claims: OidcIdTokenClaims;
+    try {
+      claims = sanitizeAuthValue(rawClaims as OidcIdTokenClaims);
+    } catch {
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'OIDC id_token exceeds maximum nesting depth');
+    }
 
     if (options.verifyIdTokenSignature) {
       const sigOk = await options.verifyIdTokenSignature(idToken, config);

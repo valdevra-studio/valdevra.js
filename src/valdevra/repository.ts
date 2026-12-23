@@ -345,7 +345,7 @@ export function compileInsertManySql(
   const params: unknown[] = [];
   const tupleStrings = records.map((rec) => {
     const rowPlaceholders = keys.map((col) => {
-      params.push(rec[col]);
+      params.push(Object.prototype.hasOwnProperty.call(rec, col) ? rec[col] : undefined);
       return placeholderFor(dialect, params.length);
     });
     return `(${rowPlaceholders.join(', ')})`;
@@ -537,7 +537,7 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
   if (!where) return true;
   for (const [key, rawCond] of Object.entries(where)) {
     if (rawCond === undefined) continue;
-    const actual = row[key];
+    const actual = Object.prototype.hasOwnProperty.call(row, key) ? row[key] : undefined;
 
     if (!isOperatorObject(rawCond)) {
       if (rawCond === null) {
@@ -599,10 +599,22 @@ export interface QueryExecutionResult<TRecord> {
 function compareFieldValues(av: unknown, bv: unknown, direction: 'asc' | 'desc'): number {
   const mult = direction === 'desc' ? -1 : 1;
   if (av instanceof Date && bv instanceof Date) {
-    return (av.getTime() - bv.getTime()) * mult;
+    const at = av.getTime();
+    const bt = bv.getTime();
+    const aInvalid = Number.isNaN(at);
+    const bInvalid = Number.isNaN(bt);
+    if (aInvalid || bInvalid) {
+      return (aInvalid === bInvalid ? 0 : aInvalid ? 1 : -1) * mult;
+    }
+    return (at < bt ? -1 : at > bt ? 1 : 0) * mult;
   }
   if (typeof av === 'number' && typeof bv === 'number') {
-    return (av - bv) * mult;
+    const aInvalid = Number.isNaN(av);
+    const bInvalid = Number.isNaN(bv);
+    if (aInvalid || bInvalid) {
+      return (aInvalid === bInvalid ? 0 : aInvalid ? 1 : -1) * mult;
+    }
+    return (av < bv ? -1 : av > bv ? 1 : 0) * mult;
   }
   if (typeof av === 'bigint' && typeof bv === 'bigint') {
     return (av < bv ? -1 : av > bv ? 1 : 0) * mult;
@@ -610,6 +622,35 @@ function compareFieldValues(av: unknown, bv: unknown, direction: 'asc' | 'desc')
   const sa = String(av ?? '');
   const sb = String(bv ?? '');
   return (sa < sb ? -1 : sa > sb ? 1 : 0) * mult;
+}
+
+function mergeCursorWhere<TRecord extends Record<string, unknown>>(
+  baseWhere: WhereFilter<TRecord> | undefined,
+  cursorField: keyof TRecord & string,
+  cursor: string | number | Date | bigint | null | undefined,
+  direction: 'asc' | 'desc'
+): WhereFilter<TRecord> | undefined {
+  if (cursor === undefined || cursor === null) return baseWhere;
+  const op = direction === 'desc' ? 'lt' : 'gt';
+  const existing =
+    baseWhere && Object.prototype.hasOwnProperty.call(baseWhere, cursorField)
+      ? baseWhere[cursorField]
+      : undefined;
+  if (existing === undefined) {
+    return { ...(baseWhere ?? {}), [cursorField]: { [op]: cursor } } as WhereFilter<TRecord>;
+  }
+  if (isOperatorObject(existing)) {
+    const merged: WhereOperator<unknown> = { ...existing };
+    const existingBound = merged[op];
+    if (existingBound === undefined || matchesRangeOp(cursor, existingBound, op)) {
+      merged[op] = cursor;
+    }
+    return { ...(baseWhere ?? {}), [cursorField]: merged } as WhereFilter<TRecord>;
+  }
+  if (existing === null) {
+    return { ...(baseWhere ?? {}), [cursorField]: { isNull: true, [op]: cursor } } as WhereFilter<TRecord>;
+  }
+  return { ...(baseWhere ?? {}), [cursorField]: { eq: existing, [op]: cursor } } as WhereFilter<TRecord>;
 }
 
 export function createRepository<TRecord extends Record<string, unknown>>(
@@ -817,7 +858,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   ): WhereFilter<TRecord> | undefined {
     if (!tableDef.softDeleteField || includeDeleted) return where;
     const softKey = tableDef.softDeleteField;
-    if (where && softKey in where) return where;
+    if (where && Object.prototype.hasOwnProperty.call(where, softKey)) return where;
     return { ...(where ?? {}), [softKey]: { isNull: true } } as WhereFilter<TRecord>;
   }
 
@@ -1080,13 +1121,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         }
         const pageLimit = Math.max(1, Math.floor(paginateOpts.limit));
         const baseWhere = effectiveWhere();
-        const cursorWhere: WhereFilter<TRecord> | undefined =
-          paginateOpts.cursor !== undefined && paginateOpts.cursor !== null
-            ? ({
-                ...(baseWhere ?? {}),
-                [cursorField]: direction === 'desc' ? { lt: paginateOpts.cursor } : { gt: paginateOpts.cursor },
-              } as WhereFilter<TRecord>)
-            : baseWhere;
+        const cursorWhere = mergeCursorWhere(baseWhere, cursorField, paginateOpts.cursor, direction);
 
         const compiled = compileSqlQuery({
           table: tableDef.name,
@@ -1147,13 +1182,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         }
         const pageLimit = Math.max(1, Math.floor(paginateOpts.limit));
         const baseWhere = effectiveWhere();
-        const cursorWhere: WhereFilter<TRecord> | undefined =
-          paginateOpts.cursor !== undefined && paginateOpts.cursor !== null
-            ? ({
-                ...(baseWhere ?? {}),
-                [cursorField]: direction === 'desc' ? { lt: paginateOpts.cursor } : { gt: paginateOpts.cursor },
-              } as WhereFilter<TRecord>)
-            : baseWhere;
+        const cursorWhere = mergeCursorWhere(baseWhere, cursorField, paginateOpts.cursor, direction);
 
         const compiled = compileSqlQuery({
           table: tableDef.name,

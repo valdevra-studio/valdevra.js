@@ -101,6 +101,7 @@ function toBase64UrlBytes(bytes: Uint8Array): string {
 }
 
 function fromBase64UrlBytes(input: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]*$/.test(input)) return null;
   try {
     const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
     const binary = atob(padded);

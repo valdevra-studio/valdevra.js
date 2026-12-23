@@ -70,11 +70,21 @@ export interface ServerAiPlatform {
 
 function extractTextParts(parts: readonly AiPart[]): string {
   return parts
-    .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+    .filter((p): p is { type: 'text'; text: string } => p.type === 'text' && typeof p.text === 'string')
     .map((p) => p.text)
     .join('\n')
     .trim();
 }
+
+function safeJsonForSummary(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? 'null';
+  } catch {
+    return '[Unserializable tool output]';
+  }
+}
+
+const MAX_SERVER_AI_PROMPT_CHARS = 16_384;
 
 export function createServerAiPlatform(options: ServerAiPlatformOptions): ServerAiPlatform {
   const memory = createMemoryService({ maxEntries: 200 });
@@ -175,14 +185,15 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
         const last = req.messages[req.messages.length - 1];
         const toolResultPart = last?.parts.find((p) => p.type === 'toolResult');
         if (toolResultPart && toolResultPart.type === 'toolResult') {
+          const serializedOutput = safeJsonForSummary(toolResultPart.output);
           const summary =
             toolResultPart.name === 'approve_edge_rollout'
-              ? `Production rollout approved and completed: ${JSON.stringify(toolResultPart.output)}`
+              ? `Production rollout approved and completed: ${serializedOutput}`
               : toolResultPart.name === 'check_cluster_health'
-              ? `Live cluster status verified: ${JSON.stringify(toolResultPart.output)}`
+              ? `Live cluster status verified: ${serializedOutput}`
               : toolResultPart.name === 'lookup_project'
-              ? `Server project inventory lookup complete: ${JSON.stringify(toolResultPart.output)}`
-              : `Tool ${toolResultPart.name} returned: ${JSON.stringify(toolResultPart.output)}`;
+              ? `Server project inventory lookup complete: ${serializedOutput}`
+              : `Tool ${toolResultPart.name} returned: ${serializedOutput}`;
           return {
             provider: 'valdevra-server',
             model: 'valdevra:server-coordinator',
@@ -381,11 +392,17 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
       };
     },
     async runTurn(input) {
+      if (typeof input?.message !== 'string' || !input.message.trim()) {
+        throw new TypeError('AI prompt message must be a non-empty string');
+      }
+      if (input.message.length > MAX_SERVER_AI_PROMPT_CHARS) {
+        throw new RangeError(`AI prompt message exceeds maximum length of ${MAX_SERVER_AI_PROMPT_CHARS} characters`);
+      }
       await ensureSeeded();
       const res = await runner.run({
         userId: input.userId ?? 'studio-developer',
         sessionId: input.sessionId,
-        message: input.message,
+        message: input.message.trim(),
       });
       options.auditLog.record({
         category: 'capability',
@@ -402,21 +419,28 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
       return res;
     },
     async approveTurn(input) {
+      if (typeof input?.sessionId !== 'string' || !input.sessionId.trim()) {
+        throw new TypeError('HITL approval requires a non-empty sessionId');
+      }
+      if (typeof input?.ticketId !== 'string' || !input.ticketId.trim()) {
+        throw new TypeError('HITL approval requires a non-empty ticketId');
+      }
+      const approved = input.approved === true;
       await ensureSeeded();
       const res = await runner.resume({
         userId: input.userId ?? 'studio-developer',
-        sessionId: input.sessionId,
-        ticketId: input.ticketId,
+        sessionId: input.sessionId.trim(),
+        ticketId: input.ticketId.trim(),
         reviewerId: input.reviewerId ?? 'studio-reviewer',
-        approved: input.approved,
+        approved,
         note: input.note,
       });
       options.auditLog.record({
         category: 'capability',
-        action: input.approved ? 'ai:hitl-approved' : 'ai:hitl-rejected',
-        outcome: input.approved ? 'allowed' : 'denied',
+        action: approved ? 'ai:hitl-approved' : 'ai:hitl-rejected',
+        outcome: approved ? 'allowed' : 'denied',
         actorId: input.reviewerId ?? 'studio-reviewer',
-        resource: input.ticketId,
+        resource: input.ticketId.trim(),
       });
       return res;
     },

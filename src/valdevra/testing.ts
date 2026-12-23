@@ -236,7 +236,7 @@ export function serializeSnapshotValue(value: unknown, indent = 0, seen = new We
       }
       if (ArrayBuffer.isView(value)) {
         const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-        return `${value.constructor.name}[${Array.from(bytes).join(', ')}]`;
+        return `${value.constructor?.name ?? 'TypedArray'}[${Array.from(bytes).join(', ')}]`;
       }
       if (Array.isArray(value)) {
         if (value.length === 0) return '[]';
@@ -385,10 +385,10 @@ function deepEqualInternal(
   const recB = b as Record<string, unknown>;
   const keysA = strict
     ? Object.keys(recA)
-    : Object.keys(recA).filter((k) => recA[k] !== undefined || k in recB);
+    : Object.keys(recA).filter((k) => recA[k] !== undefined || Object.prototype.hasOwnProperty.call(recB, k));
   const keysB = strict
     ? Object.keys(recB)
-    : Object.keys(recB).filter((k) => recB[k] !== undefined || k in recA);
+    : Object.keys(recB).filter((k) => recB[k] !== undefined || Object.prototype.hasOwnProperty.call(recA, k));
 
   if (keysA.length !== keysB.length) return false;
   for (const key of keysA) {
@@ -744,15 +744,17 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
       );
     },
     toBeCloseTo(expected: number, precision = 2) {
-      const tolerance = Math.pow(10, -precision) / 2;
+      const safePrecision = Number.isFinite(precision) ? precision : 2;
+      const tolerance = Math.pow(10, -safePrecision) / 2;
       const pass =
         typeof actual === 'number' &&
         !Number.isNaN(actual) &&
-        Math.abs(expected - actual) < tolerance;
+        !Number.isNaN(expected) &&
+        (expected === actual || Math.abs(expected - actual) < tolerance);
       verify(
         pass,
-        `Expected ${String(actual)} to be close to ${expected} (precision=${precision})`,
-        `Expected ${String(actual)} not to be close to ${expected} (precision=${precision})`
+        `Expected ${String(actual)} to be close to ${expected} (precision=${safePrecision})`,
+        `Expected ${String(actual)} not to be close to ${expected} (precision=${safePrecision})`
       );
     },
     toMatch(pattern: RegExp | string) {
@@ -1337,9 +1339,10 @@ export function createFakeClock(initialTimeMs: number | Date = Date.UTC(2026, 0,
   }
 
   function runAllTimers(maxSteps = 1000): number {
+    const limit = Number.isFinite(maxSteps) && maxSteps >= 0 ? Math.floor(maxSteps) : 1000;
     let executed = 0;
     while (timers.size > 0) {
-      if (executed >= maxSteps) throw new Error(`FakeClock.runAllTimers exceeded maxSteps=${maxSteps}`);
+      if (executed >= limit) throw new Error(`FakeClock.runAllTimers exceeded maxSteps=${limit}`);
       const due = nextDueTimer(Number.POSITIVE_INFINITY);
       if (!due) break;
       fireTimer(due);
@@ -1597,6 +1600,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
       return stripGy(options.filter).test(entry.name);
     };
 
+    let hasRunError = false;
     try {
       for (const hook of beforeAllHooks) {
         await hook();
@@ -1680,6 +1684,9 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
           });
         }
       }
+    } catch (runErr) {
+      hasRunError = true;
+      throw runErr;
     } finally {
       let firstAfterAllError: unknown = null;
       let hasAfterAllError = false;
@@ -1693,7 +1700,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
           }
         }
       }
-      if (hasAfterAllError) {
+      if (!hasRunError && hasAfterAllError) {
         throw firstAfterAllError;
       }
     }
@@ -1888,6 +1895,7 @@ class TestDomElementImpl implements TestDomElement {
 
   removeAttribute(name: string): void {
     this.attributes.delete(name);
+    if (name === 'value') this.value = '';
   }
 
   getAttribute(name: string): string | null {
@@ -2051,7 +2059,15 @@ export function renderTestView<TProps extends Record<string, any> = Record<strin
     query: (selector) => dom.root.querySelector(selector),
     queryAll: (selector) => dom.root.querySelectorAll(selector),
     getByTestId(testId) {
-      const el = dom.root.querySelector(`[data-testid="${testId}"]`);
+      const findTestId = (el: TestDomElement): TestDomElement | null => {
+        for (const child of el.children) {
+          if (child.getAttribute?.('data-testid') === testId) return child;
+          const nested = findTestId(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      const el = findTestId(dom.root);
       if (!el) {
         throw new Error(`renderTestView: unable to find element with data-testid="${testId}"`);
       }

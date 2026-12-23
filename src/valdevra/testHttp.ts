@@ -123,7 +123,9 @@ function setSafeTestHttpProp(target: Record<string, string>, key: string, value:
 }
 
 function sanitizeTestHttpJson(value: unknown, depth = 0): unknown {
-  if (depth > 32) return null;
+  if (depth > 32) {
+    throw new RangeError('JSON payload exceeds maximum nesting depth');
+  }
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((item) => sanitizeTestHttpJson(item, depth + 1));
   const out: Record<string, unknown> = {};
@@ -187,7 +189,8 @@ function buildFetchFromPipeline(
     if (method !== 'GET' && method !== 'HEAD') {
       const rawText = await request.text();
       if (rawText) {
-        if ((headers['content-type'] ?? '').includes('application/json')) {
+        const contentType = (headers['content-type'] ?? '').toLowerCase();
+        if (contentType.includes('application/json')) {
           try {
             body = sanitizeTestHttpJson(JSON.parse(rawText));
           } catch {
@@ -196,7 +199,7 @@ function buildFetchFromPipeline(
               headers: { 'content-type': 'application/json; charset=utf-8' },
             });
           }
-        } else if ((headers['content-type'] ?? '').includes('application/x-www-form-urlencoded')) {
+        } else if (contentType.includes('application/x-www-form-urlencoded')) {
           const params = new URLSearchParams(rawText);
           const formObj: Record<string, string> = {};
           params.forEach((v, k) => {
@@ -223,7 +226,11 @@ function buildFetchFromPipeline(
     const outHeaders = new Headers();
     for (const [k, v] of Object.entries(result.response.headers)) {
       if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) {
-        outHeaders.set(k, v);
+        try {
+          outHeaders.set(k, v);
+        } catch {
+          // Skip malformed header name/value
+        }
       }
     }
 
@@ -290,12 +297,13 @@ export function createTestHttpClient(
       for (const [k, v] of jar.entries()) setSafeTestHttpProp(mergedCookies, k, v);
     }
     for (const [k, v] of Object.entries(options.cookies ?? {})) {
-      setSafeTestHttpProp(mergedCookies, k, v);
+      if (!/[;=\r\n\0]/.test(k)) setSafeTestHttpProp(mergedCookies, k, v);
     }
     if (Object.keys(mergedCookies).length > 0 && !headers.has('cookie')) {
       headers.set(
         'cookie',
         Object.entries(mergedCookies)
+          .filter(([k]) => !/[;=\r\n\0]/.test(k))
           .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
           .join('; ')
       );
@@ -351,7 +359,7 @@ export function createTestHttpClient(
 
     async function readJson<T = unknown>(): Promise<T> {
       const txt = await readText();
-      return JSON.parse(txt) as T;
+      return JSON.parse(txt, (key, val) => (UNSAFE_TEST_HTTP_KEYS.has(key) ? undefined : val)) as T;
     }
 
     const wrapper: TestHttpResponse = {
@@ -440,7 +448,7 @@ export function createTestHttpClient(
     options: (path, opts) => request('OPTIONS', path, opts),
     getCookies: () => Object.fromEntries(jar.entries()),
     setCookie: (name, value) => {
-      if (!name || UNSAFE_TEST_HTTP_KEYS.has(name)) return;
+      if (!name || UNSAFE_TEST_HTTP_KEYS.has(name) || /[;=\r\n\0]/.test(name)) return;
       jar.set(name, value);
     },
     clearCookies: () => {

@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-170`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-178`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 125/125 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 133/133 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -130,4 +130,12 @@ This document reflects **actual implemented and verified** functionality in the 
 | Telemetry Tracestate/OTLP/Middleware & Config Bundle Validator Hardening (`ADR-168`) | `VERIFIED` | `src/valdevra/{telemetry,config}.ts` + `core.test.ts` Phase 161 + `ADR-168` |
 | Middleware Header/Q-Value/Reader-Lock & Env Cycle/Path Normalization Guards (`ADR-169`) | `VERIFIED` | `src/valdevra/{middleware,env}.ts` + `core.test.ts` Phase 162 + `server.test.ts` + `ADR-169` |
 | Tenancy Region Cloning/FQDN/Query Guards & Workflow Cancellation Propagation (`ADR-170`) | `VERIFIED` | `src/valdevra/{tenancy,workflow}.ts` + `server.test.ts` + `ADR-170` |
+| Jobs Settlement/Dedupe/Cron/Scheduler Isolation & Realtime Client/Hub Lifecycle Guards (`ADR-171`) | `VERIFIED` | `src/valdevra/{jobs,realtime}.ts` + `server.test.ts` + `ADR-171` |
+| GraphQL Lexer/Fragments/GET-Mutation/`exposeErrors`/DataLoader, OpenAPI 3.1 Types & Artifacts/SigV4 Guards (`ADR-172`) | `VERIFIED` | `src/valdevra/{graphql,openapi,artifacts,cloudArtifacts}.ts` + `server.test.ts` + `ADR-172` |
+| Auth Base64URL/Depth/TTL/Type/Header, Edge HTTP CSRF/Depth/Base64URL & Repository Own-Prop/Sort/Cursor Hardening (`ADR-173`) | `VERIFIED` | `src/valdevra/{auth,edgeHttp,repository}.ts` + `server.test.ts` + `ADR-173` |
+| Storage Base64URL/Depth/Meta/Registry, Adapters Schema/Cache/Tx/Auth/HTTP & Deployers Slug/Date Hardening (`ADR-174`) | `VERIFIED` | `src/valdevra/{storage,adapters,deployers}.ts` + `server.test.ts` + `ADR-174` |
+| Sandbox Import-Strip/Log Safety, Codegen Reserved-Key/Dedup & Test HTTP Depth/Content-Type/Header/Cookie/JSON Hardening (`ADR-175`) | `VERIFIED` | `src/valdevra/{sandbox,codegen,testHttp}.ts` + `server.test.ts` + `ADR-175` |
+| Analyzer Dedup/BFS/Gzip/Imports, Benchmarks Fail-Closed Metrics & AI Server Runtime Turn/HITL Validation (`ADR-176`) | `VERIFIED` | `src/valdevra/{analyzer,benchmarks,aiServerRuntime}.ts` + `server.test.ts` + `ADR-176` |
+| Cloud Artifacts SigV4/Bucket/Depth/GCS Guards, Governance Metadata/TTL/Metrics & Testing Engine Equality/Clock/DOM Parity (`ADR-177`) | `VERIFIED` | `src/valdevra/{cloudArtifacts,governance,testing}.ts` + `server.test.ts` + `ADR-177` |
+| CLI Lexical Parsing, Prototype-Key Guards, Format Containment & Dev Server Request Hardening (`ADR-178`) | `VERIFIED` | `src/valdevra/cli.ts` + `server.test.ts` + `ADR-178` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

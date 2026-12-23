@@ -218,10 +218,27 @@ function jsonSchemaToTsType(node: JsonSchemaNode, indent = 0): string {
     return extended.anyOf.map((variant) => jsonSchemaToTsType(variant, indent)).join(' | ');
   }
   if (extended.allOf && extended.allOf.length > 0) {
-    return extended.allOf.map((variant) => jsonSchemaToTsType(variant, indent)).join(' & ');
+    return extended.allOf
+      .map((variant) => {
+        const rendered = jsonSchemaToTsType(variant, indent);
+        const needsParens =
+          Boolean(variant.oneOf?.length) ||
+          Boolean((variant as { anyOf?: JsonSchemaNode[] }).anyOf?.length) ||
+          Array.isArray(variant.type) ||
+          (Array.isArray(variant.enum) && variant.enum.length > 1);
+        return needsParens ? `(${rendered})` : rendered;
+      })
+      .join(' & ');
   }
   if (node.const !== undefined) return JSON.stringify(node.const);
-  if (node.enum) return node.enum.map((v) => JSON.stringify(v)).join(' | ');
+  if (node.enum) {
+    return node.enum.length > 0 ? node.enum.map((v) => JSON.stringify(v)).join(' | ') : 'never';
+  }
+  if (Array.isArray(node.type)) {
+    return node.type.length > 0
+      ? node.type.map((t) => jsonSchemaToTsType({ ...node, type: t as JsonSchemaNode['type'] }, indent)).join(' | ')
+      : 'never';
+  }
   if ((node.type as string) === 'null') return 'null';
   if (node.type === 'string') return 'string';
   if (node.type === 'number' || node.type === 'integer') return 'number';
@@ -252,7 +269,7 @@ function jsonSchemaToTsType(node: JsonSchemaNode, indent = 0): string {
 }
 
 function escapeJsDoc(text: string): string {
-  return text.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '*\\/');
+  return text.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\*\//g, '*\\/');
 }
 
 const RESERVED_CLIENT_METHODS = new Set([
@@ -381,16 +398,16 @@ export function generateTypeScriptClient(
       isNoContent
         ? 'return;'
         : `if (res.status === 204) return undefined as ${resType};
-    const ct = res.headers.get('content-type') ?? '';
-    if (ct.includes('application/json')) return res.json() as Promise<${resType}>;
+    const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (ct.includes('application/json') || ct.includes('+json')) return res.json() as Promise<${resType}>;
     return res.text() as unknown as Promise<${resType}>;`
     }
   }`;
   });
 
-  const safeTitle = String(spec.info.title ?? '').replace(/[\r\n]+/g, ' ');
-  const safeVersion = String(spec.info.version ?? '').replace(/[\r\n]+/g, ' ');
-  const safeOpenApi = String(spec.openapi ?? '').replace(/[\r\n]+/g, ' ');
+  const safeTitle = String(spec.info.title ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const safeVersion = String(spec.info.version ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const safeOpenApi = String(spec.openapi ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
 
   return `// Auto-generated typed client for ${safeTitle} (${safeVersion})
 // OpenAPI ${safeOpenApi}

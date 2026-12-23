@@ -6,12 +6,15 @@ import path from 'node:path';
 import { v } from '../../../src/valdevra/validator.ts';
 import {
   adaptRedisLikeCache,
+  adaptSchema,
   adaptSqlPool,
+  authenticateWithProvider,
   createMemoryCacheAdapter,
+  createNodeHttpRequestListener,
 } from '../../../src/valdevra/adapters.ts';
 import { createHealthRegistry, ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
 import { matchesIfNoneMatch } from '../../../src/valdevra/ssr.ts';
-import { verifySignedValue } from '../../../src/valdevra/edgeHttp.ts';
+import { cookieCsrfGuard, verifySignedValue } from '../../../src/valdevra/edgeHttp.ts';
 import {
   attachGracefulShutdown,
   authenticateJwtOrApiKey,
@@ -8290,5 +8293,1220 @@ test('@valdevra/server ADR-170: tenancy allowedRegions/FQDN/query guards & workf
   assert.equal(secondWhenCalled, false);
 });
 
+test('@valdevra/server ADR-171: jobs settlement/dedupe/cron/scheduler isolation & realtime client/hub lifecycle guards', async () => {
+  // 1. Throwing onJobSettled must NOT revert completed jobs or dead-letter them, nor throw out of cancelJob
+  let settledCalls = 0;
+  const q1 = createJobQueue({
+    defaultMaxRetries: 2,
+    onJobSettled: () => {
+      settledCalls += 1;
+      throw new Error('observer-boom');
+    },
+  });
+  q1.register('ok', () => 'done-171');
+  const completed = q1.enqueue('ok', { a: 1 });
+  await q1.drain();
+  assert.equal(q1.getJob(completed.id)?.status, 'completed');
+  assert.equal(q1.getJob(completed.id)?.result, 'done-171');
+  assert.equal(q1.getDeadLetters().length, 0);
+  assert.equal(settledCalls, 1);
 
+  const pendingCancel = q1.enqueue('ok', { a: 2 }, { delayMs: 60_000 });
+  assert.equal(q1.cancelJob(pendingCancel.id, 'stop'), true);
+  assert.equal(q1.getJob(pendingCancel.id)?.status, 'cancelled');
+  assert.equal(settledCalls, 2);
 
+  // 2. retryDeadLetter() clears stale result and does NOT hijack active dedupeIndex owner
+  const q2 = createJobQueue({ defaultMaxRetries: 0 });
+  let shouldFail = true;
+  q2.register('deduped', () => {
+    if (shouldFail) throw new Error('first-fail');
+    return 'second-ok';
+  });
+  const deadJob = q2.enqueue('deduped', { n: 1 }, { dedupeKey: 'k-171' });
+  await q2.drain();
+  assert.equal(q2.getJob(deadJob.id)?.status, 'failed');
+
+  shouldFail = false;
+  const activeReplacement = q2.enqueue('deduped', { n: 2 }, { dedupeKey: 'k-171' });
+  assert.notEqual(activeReplacement.id, deadJob.id);
+  assert.equal(q2.retryDeadLetter(deadJob.id), true);
+  // Enqueueing with same dedupeKey must still deduplicate to the active replacement
+  const dedupedAgain = q2.enqueue('deduped', { n: 3 }, { dedupeKey: 'k-171' });
+  assert.equal(dedupedAgain.id, activeReplacement.id);
+  assert.equal(q2.getJob(deadJob.id)?.result, undefined);
+
+  // 3. Cron single-value step matching, CRON_ALIASES prototype key guard & invalid Date guard
+  assert.equal(matchesCronExpression('5/15 * * * *', new Date('2026-06-03T10:05:00Z')), true);
+  assert.equal(matchesCronExpression('5/15 * * * *', new Date('2026-06-03T10:20:00Z')), true);
+  assert.equal(matchesCronExpression('5/15 * * * *', new Date('2026-06-03T10:35:00Z')), true);
+  assert.equal(matchesCronExpression('5/15 * * * *', new Date('2026-06-03T10:50:00Z')), true);
+  assert.equal(matchesCronExpression('5/15 * * * *', new Date('2026-06-03T10:06:00Z')), false);
+  assert.equal(matchesCronExpression('5/15 * * * *', new Date('2026-06-03T10:15:00Z')), false);
+  assert.throws(() => matchesCronExpression('constructor', new Date()), /Invalid 5-field cron expression/);
+  assert.throws(() => matchesCronExpression('__proto__', new Date()), /Invalid 5-field cron expression/);
+  assert.equal(matchesCronExpression('*/5 * * * *', new Date('invalid')), false);
+
+  // 4. Scheduler isolates throwing onError so subsequent due tasks still run in the same tick
+  let secondRan = false;
+  const sched = createScheduler({
+    onError: () => {
+      throw new Error('onError-boom');
+    },
+  });
+  sched.schedule('first-fails', '* * * * *', () => {
+    throw new Error('task-boom');
+  });
+  sched.schedule('second-runs', '* * * * *', () => {
+    secondRan = true;
+  });
+  await sched.tick(new Date('2026-06-03T10:10:00Z'));
+  assert.equal(secondRan, true);
+
+  // 5. createChannelClient stale onmessage guard & send/close throw resilience
+  const prevWs = (globalThis as Record<string, unknown>).WebSocket;
+  const createdSockets: Array<{
+    readyState: number;
+    onopen: (() => void) | null;
+    onmessage: ((evt: { data: string }) => void) | null;
+    onclose: (() => void) | null;
+    onerror: (() => void) | null;
+    send: (data: string) => void;
+    close: () => void;
+  }> = [];
+  let shouldThrowSend = false;
+  class MockWs {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((evt: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(_url: string) {
+      createdSockets.push(this);
+    }
+    send(_data: string) {
+      if (shouldThrowSend) throw new Error('send-failed');
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  (globalThis as Record<string, unknown>).WebSocket = MockWs;
+  const receivedEvents: string[] = [];
+  const statuses: string[] = [];
+  try {
+    const client = createChannelClient({
+      url: 'wss://example.test/ws',
+      room: 'r1',
+      clientId: 'c1',
+      displayName: 'Test',
+      onEvent: (rec) => receivedEvents.push(rec.id),
+      onStatusChange: (s) => statuses.push(s),
+    });
+    client.connect();
+    const sock1 = createdSockets[0];
+    sock1.onopen?.();
+    shouldThrowSend = true;
+    assert.equal(client.ping(), false);
+    client.disconnect();
+    assert.equal(statuses.at(-1), 'disconnected');
+    // Stale frame delivered on detached sock1 must be ignored
+    sock1.onmessage?.({
+      data: JSON.stringify({
+        type: 'channel:event',
+        room: 'r1',
+        record: { id: 'stale-evt', room: 'r1', event: 'msg', payload: null, senderId: 'x', senderName: 'X', timestamp: 1 },
+      }),
+    });
+    assert.deepEqual(receivedEvents, []);
+  } finally {
+    (globalThis as Record<string, unknown>).WebSocket = prevWs;
+  }
+
+  // 6. createRealtimeHub: rejected subscribe, late envelope after close, auth-after-detach, failing authorizeRoom & close resilience
+  const scalingHandlers: Array<(env: any) => void> = [];
+  const closedHub = createRealtimeHub({
+    scalingAdapter: {
+      publish: () => {},
+      subscribe: (handler) => {
+        scalingHandlers.push(handler);
+        return () => {};
+      },
+      close: async () => {
+        throw new Error('adapter-close-boom');
+      },
+    },
+  });
+  await closedHub.close();
+  scalingHandlers[0]?.({
+    originInstanceId: 'other-node',
+    room: 'ghost-room',
+    message: {
+      type: 'channel:event',
+      room: 'ghost-room',
+      record: { id: 'late-1', room: 'ghost-room', event: 'ping', payload: null, senderId: 's', senderName: 'S', timestamp: 1 },
+    },
+  });
+  assert.equal(closedHub.listRooms().length, 0);
+
+  // Async rejected subscribe must not produce unhandled rejection
+  const rejectedSubHub = createRealtimeHub({
+    scalingAdapter: {
+      publish: () => {},
+      subscribe: async () => {
+        throw new Error('subscribe-failed');
+      },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  await rejectedSubHub.close();
+
+  // Detached socket before async auth finishes must not increment unauthorizedAttempts or call close(4001)
+  let releaseAuth!: (p: null) => void;
+  const authHub = createRealtimeHub({
+    requireAuth: true,
+    authenticateConnection: () =>
+      new Promise<null>((resolve) => {
+        releaseAuth = resolve;
+      }),
+    authorizeRoom: () => {
+      throw new Error('authz-boom');
+    },
+  });
+  let closeCalls = 0;
+  const detachSock = {
+    readyState: 1,
+    send: () => {},
+    close: () => {
+      closeCalls += 1;
+    },
+  };
+  const hDetach = authHub.attachConnection(detachSock, { token: 't1' });
+  await Promise.resolve();
+  hDetach.detach();
+  releaseAuth(null);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(authHub.getStats().unauthorizedAttempts, 0);
+  assert.equal(closeCalls, 0);
+  await authHub.close();
+
+  // Throwing authorizeRoom fails closed with error frame instead of unhandled rejection
+  const authzFrames: string[] = [];
+  const authzHub = createRealtimeHub({
+    authorizeRoom: () => {
+      throw new Error('authz-internal-secret');
+    },
+  });
+  const authzSock = {
+    readyState: 1,
+    send: (d: string) => authzFrames.push(d),
+    close: () => {},
+  };
+  const hAuthz = authzHub.attachConnection(authzSock);
+  await hAuthz.handleMessage(
+    JSON.stringify({ type: 'channel:join', room: 'priv', clientId: 'c1', displayName: 'Ada' })
+  );
+  assert.equal(authzHub.getRoomSnapshot('priv'), null);
+  assert.equal(authzHub.getStats().unauthorizedAttempts, 1);
+  assert.equal(authzFrames.some((f) => f.includes('Room authorization failed') && !f.includes('authz-internal-secret')), true);
+  await authzHub.close();
+});
+
+test('@valdevra/server ADR-172: GraphQL lexer/fragments/GET-mutation/exposeErrors/DataLoader, OpenAPI 3.1 types & artifacts/SigV4 guards', async () => {
+  const { createDataLoader, executeGraphql, parseGraphqlDocument, graphqlMutation } =
+    await import('../../../src/valdevra/graphql.ts');
+  const { createAwsV4PresignedUrl } = await import('../../../src/valdevra/cloudArtifacts.ts');
+
+  // 1. Destructured DataLoader.loadMany works without `this` binding
+  const loader = createDataLoader<string, string>(async (keys) => keys.map((k) => `val:${k}`));
+  const { loadMany } = loader;
+  assert.deepEqual(await loadMany(['a', 'b']), ['val:a', 'val:b']);
+
+  // 2. GraphQL lexer rejects malformed floats/exponents & parses untyped inline fragment with directives
+  assert.throws(() => parseGraphqlDocument('{ a(x: 1.) }'), /Invalid float literal/);
+  assert.throws(() => parseGraphqlDocument('{ a(x: 1e+) }'), /Invalid exponent/);
+  const fragDoc = parseGraphqlDocument('query($ok: Boolean!) { ... @include(if: $ok) { ping } }');
+  assert.equal(fragDoc.operations[0].selectionSet[0].kind, 'InlineFragment');
+
+  // 3. GraphQL deep variable input (>32) returns BAD_USER_INPUT; __type(name: null) returns null safely
+  const schema = defineGraphqlSchema({
+    query: {
+      ping: graphqlQuery({ type: 'String!', resolve: () => 'pong' }),
+      boom: graphqlQuery({
+        type: 'String',
+        resolve: () => {
+          throw new Error('secret-db-password');
+        },
+      }),
+    },
+    mutation: {
+      writeItem: graphqlMutation({ type: 'Boolean!', resolve: () => true }),
+    },
+  });
+  let deepVar: unknown = { leaf: 1 };
+  for (let i = 0; i < 36; i++) deepVar = { next: deepVar };
+  const deepRes = await executeGraphql({
+    schema,
+    source: 'query($v: JSON) { ping }',
+    variableValues: { v: deepVar },
+  });
+  assert.equal(deepRes.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+
+  const nullTypeRes = await executeGraphql({
+    schema,
+    source: 'query { __type(name: null) { name } }',
+  });
+  assert.equal(nullTypeRes.data?.__type, null);
+
+  // 4. createGraphqlHandler rejects mutations over GET (405 + Allow: POST), accepts mixed-case application/graphql & redacts resolver errors by default
+  const gqlHandler = createGraphqlHandler({ schema });
+  const getMutRes = await gqlHandler(
+    new Request('http://localhost/graphql?query=' + encodeURIComponent('mutation { writeItem }'), {
+      method: 'GET',
+    })
+  );
+  assert.equal(getMutRes.status, 405);
+  assert.equal(getMutRes.headers.get('allow'), 'POST');
+
+  const postGqlRes = await gqlHandler(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'Application/GraphQL' },
+      body: 'query { ping boom }',
+    })
+  );
+  assert.equal(postGqlRes.status, 200);
+  const postGqlJson = (await postGqlRes.json()) as {
+    data: { ping: string; boom: null };
+    errors?: Array<{ message: string }>;
+  };
+  assert.equal(postGqlJson.data.ping, 'pong');
+  assert.equal(postGqlJson.data.boom, null);
+  assert.equal(postGqlJson.errors?.[0]?.message, 'GraphQL field execution error');
+
+  // 5. OpenAPI 3.1 TS codegen handles type arrays, empty enum, allOf union parens, U+2028/U+2029 comments & +json responses
+  const trickyEp = defineEndpoint({
+    id: 'trickyOp',
+    method: 'POST',
+    path: '/tricky',
+    summary: 'Line1\u2028Line2\u2029End',
+    requestSchema: {
+      parse: (x: unknown) => x,
+      safeParse: (x: unknown) => ({ success: true as const, data: x }),
+      toJsonSchema: () => ({
+        type: 'object',
+        properties: {
+          nullableName: { type: ['string', 'null'] },
+          impossible: { enum: [] },
+          combined: {
+            allOf: [
+              { oneOf: [{ type: 'string' }, { type: 'number' }] },
+              { type: 'string' },
+            ],
+          },
+        },
+        required: ['nullableName', 'impossible', 'combined'],
+      }),
+    } as any,
+    responseSchema: v.object({ ok: v.boolean() }),
+    handler: async () => ({ ok: true }),
+  });
+  const oapiSpec = generateOpenApiSpec({ title: 'Title\u2028Safe', version: '1.0\u2029.0', endpoints: [trickyEp] });
+  const oapiClient = generateTypeScriptClient(oapiSpec, [trickyEp]);
+  assert.ok(oapiClient.includes('nullableName: string | null;'));
+  assert.ok(oapiClient.includes('impossible: never;'));
+  assert.ok(oapiClient.includes('combined: (string | number) & string;'));
+  assert.ok(!oapiClient.includes('\u2028') && !oapiClient.includes('\u2029'));
+  assert.ok(oapiClient.includes("ct.includes('+json')"));
+
+  // 6. Artifacts strict base64url rejects whitespace/non-canonical signed tokens
+  const artStore = createArtifactStore({ signingSecret: 'adr-172-art-secret' });
+  const validTok = await artStore.createSignedAccessToken({ key: 'a/b.txt', actorId: 'u1' });
+  const [tokBody, tokSig] = validTok.split('.');
+  assert.ok(await artStore.verifySignedAccessToken(validTok));
+  assert.equal(await artStore.verifySignedAccessToken(`${tokBody}.${tokSig} `), null);
+  assert.equal(await artStore.verifySignedAccessToken(`${tokBody}.${tokSig.slice(0, -1)}+`), null);
+
+  // 7. Cloud SigV4 excludes caller Authorization from SignedHeaders, validates region/service & S3 HEAD 404 returns null
+  const sig = await signAwsV4Request({
+    method: 'GET',
+    url: 'https://my-bucket.s3.us-east-1.amazonaws.com/test.txt',
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+    headers: { Authorization: 'Bearer stale-should-not-be-signed', 'x-custom': '1' },
+    now: new Date('2026-06-01T00:00:00Z'),
+  });
+  assert.equal(sig.headers.authorization.includes('SignedHeaders='), true);
+  const signedHeadersPart = /SignedHeaders=([^,]+)/.exec(sig.headers.authorization)?.[1] ?? '';
+  assert.equal(signedHeadersPart.split(';').includes('authorization'), false);
+
+  await assert.rejects(
+    () =>
+      createAwsV4PresignedUrl({
+        url: 'https://my-bucket.s3.us-east-1.amazonaws.com/test.txt',
+        region: 'us-east-1/evil',
+        credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+      }),
+    /SigV4 region/
+  );
+
+  const s3Missing = createS3ArtifactBackend({
+    bucket: 'bkt',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    fetch: async (input, init) => {
+      const method = init?.method ?? 'GET';
+      const url = String(input);
+      if (method === 'GET' && url.includes('list-type=2')) {
+        return new Response(
+          '<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>gone.txt.v1</Key><Size>5</Size></Contents></ListBucketResult>',
+          { status: 200, headers: { 'content-type': 'application/xml' } }
+        );
+      }
+      if (method === 'HEAD') {
+        return new Response('', { status: 404 });
+      }
+      return new Response('', { status: 500 });
+    },
+  });
+  assert.deepEqual(await s3Missing.listVersions('gone.txt'), []);
+});
+
+test('@valdevra/server ADR-173: auth Base64URL/depth/TTL/type/header, edgeHttp CSRF/depth/Base64URL, and repository own-prop/sort/cursor hardening', async () => {
+  // 1. auth.ts: strict RFC 4648 Base64URL decoding rejects malleable padding/whitespace/+/=
+  const jwt = createJwtManager({ secret: 'adr173_jwt_secret_key_for_tests', defaultTtlSec: 60 });
+  const signed = await jwt.sign({ sub: 'u1', roles: ['admin'] });
+  const [hdr, pay, sig] = signed.split('.');
+  const padVerify = await jwt.verify(`${hdr}.${pay}.${sig}=`);
+  assert.equal(padVerify.valid, false);
+  assert.equal(padVerify.valid ? '' : padVerify.reason, 'Invalid Base64URL encoding');
+  const plusVerify = await jwt.verify(`${hdr}.${pay.slice(0, -1)}+.$${sig}`);
+  assert.equal(plusVerify.valid, false);
+  assert.equal(plusVerify.valid ? '' : plusVerify.reason, 'Invalid Base64URL encoding');
+  const slashVerify = await jwt.verify(`${hdr}.${pay.slice(0, -1)}/.${sig}`);
+  assert.equal(slashVerify.valid, false);
+  assert.equal(slashVerify.valid ? '' : slashVerify.reason, 'Invalid Base64URL encoding');
+  const spaceVerify = await jwt.verify(` ${hdr}.${pay}. ${sig}`);
+  assert.equal(spaceVerify.valid, false);
+  assert.equal(spaceVerify.valid ? '' : spaceVerify.reason, 'Invalid Base64URL encoding');
+
+  // Non-string runtime guards
+  assert.equal((await jwt.verify(null as unknown as string)).valid, false);
+  assert.equal(jwt.revokeToken(123 as unknown as string), null);
+  const apiKeys = createApiKeyStore();
+  assert.equal((await apiKeys.verify(undefined as unknown as string)).valid, false);
+  const totp = createTotpManager();
+  assert.equal((await totp.verifyCode('JBSWY3DPEHPK3PXP', 123456 as unknown as string)).valid, false);
+  const ott = createOneTimeTokenStore();
+  assert.equal((await ott.verify(42 as unknown as string)).valid, false);
+  const sessions = createServerSessionStore();
+  assert.equal(await sessions.get({} as unknown as string), null);
+  assert.equal((await verifyJwtWithJwks(null as unknown as string, { jwks: { keys: [] } })).valid, false);
+  const oauth = createOAuth2Client(
+    createGenericOAuthConfig({
+      provider: 'adr173',
+      clientId: 'cid',
+      redirectUri: 'https://app.example.com/cb',
+      authorizationEndpoint: 'https://idp.example.com/auth',
+      tokenEndpoint: 'https://idp.example.com/token',
+    })
+  );
+  await assert.rejects(
+    () => oauth.verifyAndDecodeIdToken(123 as unknown as string),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_ID_TOKEN'
+  );
+
+  // TTL clamping avoids Date overflow in JWT sign() and one-time tokens
+  const farFutureJwt = await jwt.sign({ sub: 'u1' }, 1e15);
+  assert.equal((await jwt.verify(farFutureJwt)).valid, true);
+  const farFutureOtt = await ott.issue({ subjectId: 'u1', purpose: 'verify', ttlSec: 1e15 });
+  assert.equal(Number.isFinite(Date.parse(farFutureOtt.record.expiresAt)), true);
+
+  // Excessive nesting depth rejected in JWT sign() and verify()
+  let deep: Record<string, unknown> = { leaf: true };
+  for (let i = 0; i < 36; i++) deep = { nested: deep };
+  await assert.rejects(() => jwt.sign({ sub: 'u1', deep } as any), /nesting depth/i);
+  const deepPayloadB64 = Buffer.from(JSON.stringify({ sub: 'u1', deep })).toString('base64url');
+  const deepHeaderB64 = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const deepVerify = await jwt.verify(`${deepHeaderB64}.${deepPayloadB64}.${sig}`);
+  assert.equal(deepVerify.valid, false);
+  assert.match(deepVerify.valid ? '' : deepVerify.reason, /nesting depth/i);
+
+  // Standalone authenticateJwtOrApiKey reads mixed-case headers
+  const authMw = authenticateJwtOrApiKey({ jwt, apiKeys });
+  let passedMixedJwt = false;
+  const jwtCtx = {
+    req: { method: 'GET' as const, path: '/x', headers: { Authorization: `Bearer ${signed}` } },
+    res: { status: 200, headers: {}, body: null as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await authMw.handler(jwtCtx, async () => {
+    passedMixedJwt = true;
+  });
+  assert.equal(passedMixedJwt, true);
+  assert.equal((jwtCtx.state.user as { id: string }).id, 'u1');
+
+  const issuedKey = await apiKeys.issue({ ownerId: 'svc1', name: 'adr173', scopes: ['read'] });
+  let passedMixedKey = false;
+  const keyCtx = {
+    req: { method: 'GET' as const, path: '/x', headers: { 'X-API-Key': issuedKey.rawKey } },
+    res: { status: 200, headers: {}, body: null as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await authMw.handler(keyCtx, async () => {
+    passedMixedKey = true;
+  });
+  assert.equal(passedMixedKey, true);
+  assert.equal((keyCtx.state.user as { id: string }).id, 'svc1');
+
+  // 2. edgeHttp.ts: strict Base64URL, mixed-case standalone CSRF headers, and JSON nesting depth cap
+  assert.equal(await verifySignedValue('payload.abc=def', 'secret'), null);
+  assert.equal(await verifySignedValue('payload.abc def', 'secret'), null);
+  const csrf = cookieCsrfGuard();
+  let csrfAllowed = false;
+  await csrf.handler(
+    {
+      req: {
+        method: 'POST',
+        path: '/mutate',
+        headers: { Origin: 'https://app.example.com', Host: 'app.example.com' },
+      },
+      res: { status: 200, headers: {}, body: null },
+      state: {},
+    },
+    async () => {
+      csrfAllowed = true;
+    }
+  );
+  assert.equal(csrfAllowed, true);
+
+  let csrfHeaderAllowed = false;
+  await csrf.handler(
+    {
+      req: {
+        method: 'POST',
+        path: '/mutate',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      },
+      res: { status: 200, headers: {}, body: null },
+      state: {},
+    },
+    async () => {
+      csrfHeaderAllowed = true;
+    }
+  );
+  assert.equal(csrfHeaderAllowed, true);
+
+  await assert.rejects(
+    () =>
+      parseRequestBody(
+        new Request('https://app.example.com/api', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(deep),
+        })
+      ),
+    (err: unknown) => err instanceof ValdevraHttpError && err.statusCode === 400 && /nesting depth/i.test(err.message)
+  );
+
+  // 3. repository.ts: own-property match, stable NaN/invalid Date sorting, and non-destructive cursor pagination
+  const itemsTable = defineTable<{ id: string; seq: number; score: number }>({
+    name: 'adr173_items',
+    primaryKey: 'id',
+    schema: {
+      safeParse: (data: unknown) => ({ success: true, data: data as { id: string; seq: number; score: number } }),
+    } as any,
+  });
+  const repo = createRepository(itemsTable, {
+    initialRows: [
+      { id: 'a', seq: 1, score: Number.NaN },
+      { id: 'b', seq: 2, score: 10 },
+      { id: 'c', seq: 3, score: Number.POSITIVE_INFINITY },
+      { id: 'd', seq: 4, score: 5 },
+      { id: 'e', seq: 5, score: 20 },
+    ],
+  });
+
+  // Inherited prototype keys must not match row filters
+  assert.equal(
+    repo.query({ where: { toString: Object.prototype.toString } as any }).execute().rows.length,
+    0
+  );
+
+  // Total ordering with NaN / Infinity does not break sorting
+  const sortedScores = repo.query({ orderBy: { field: 'score', direction: 'asc' } }).execute().rows.map((r) => r.id);
+  assert.equal(sortedScores[0], 'd');
+  assert.equal(sortedScores[1], 'b');
+  assert.equal(sortedScores[2], 'e');
+  assert.equal(sortedScores[3], 'c');
+  assert.equal(sortedScores[4], 'a');
+
+  // Cursor pagination preserves existing baseWhere bounds on the cursorField
+  const boundedPage = repo.query({ where: { seq: { lte: 3 } } }).paginate({ field: 'seq', cursor: 1, limit: 10 });
+  assert.deepEqual(
+    boundedPage.items.map((r) => r.seq),
+    [2, 3]
+  );
+  const tighterPage = repo.query({ where: { seq: { gt: 3 } } }).paginate({ field: 'seq', cursor: 1, limit: 10 });
+  assert.deepEqual(
+    tighterPage.items.map((r) => r.seq),
+    [4, 5]
+  );
+  const batchSql = compileInsertManySql('adr173_items', [{ id: 'x', seq: 1, toString: 'ok' } as any, { id: 'y', seq: 2 } as any]);
+  assert.equal(batchSql.params[5], undefined);
+});
+
+test('ADR-174: storage base64url/depth/metadata/registry, adapters schema/cache/tx/auth/HTTP & deployers slug/date hardening', async () => {
+  // 1. storage.ts: canonical base64url, nesting depth rejection, safe expectedKey, artifact version loop/meta guards, registry prototype safety
+  const secret = 'adr174-storage-secret-key-123456';
+  const memAdapter = createMemoryStorageAdapter({ name: 'adr174-mem' });
+  const disk = createStorageDisk({ name: 'adr174-disk', adapter: memAdapter, signingSecret: secret });
+  const signed = await disk.createSignedUrl({ key: 'docs/report.pdf', action: 'read', ttlSeconds: 60 });
+  const validToken = new URL(signed.url).searchParams.get('token')!;
+  const [payB64, sigB64] = validToken.split('.');
+
+  // Non-canonical base64url characters must be rejected
+  assert.equal(await disk.verifySignedToken(`${payB64.slice(0, -1)}+${sigB64 ? `.${sigB64}` : ''}`), null);
+  assert.equal(await disk.verifySignedToken(`${payB64}=${sigB64 ? `.${sigB64}` : ''}`), null);
+
+  // Traversal expectedKey returns null instead of throwing
+  assert.equal(await disk.verifySignedToken(validToken, { expectedKey: '../etc/passwd' }), null);
+
+  // Deeply nested signed claims (>32 levels) are rejected
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  let deep: Record<string, unknown> = { leaf: true };
+  for (let i = 0; i < 40; i++) deep = { nested: deep };
+  const deepPayload = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      disk: 'adr174-disk',
+      key: 'docs/report.pdf',
+      action: 'read',
+      jti: 'deep-1',
+      exp: Math.floor(Date.now() / 1000) + 60,
+      extra: deep,
+    })
+  ).toString('base64url');
+  const deepSig = Buffer.from(
+    new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(deepPayload)))
+  ).toString('base64url');
+  assert.equal(await disk.verifySignedToken(`${deepPayload}.${deepSig}`), null);
+
+  // Registry rejects unsafe prototype disk names
+  const reg = createStorageRegistry();
+  assert.throws(
+    () => reg.register('__proto__', disk),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'INVALID_CONFIG'
+  );
+  assert.throws(
+    () => reg.register('constructor', disk),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'INVALID_CONFIG'
+  );
+
+  // Artifact storage adapter filters unsafe metadata keys cleanly
+  const artBackend = createAdapterArtifactBackend();
+  const artAdapter = createArtifactStorageAdapter(artBackend);
+  const unsafeCustom = Object.create(null) as Record<string, string | number | boolean>;
+  unsafeCustom['__proto__'] = 'bad';
+  unsafeCustom['constructor'] = 'evil';
+  unsafeCustom['safeKey'] = 'ok';
+  const storedArt = await artAdapter.put({
+    key: 'builds/app.bin',
+    data: new Uint8Array([1, 2, 3]),
+    contentType: 'application/octet-stream',
+    etag: '"abc"',
+    sha256: 'abc',
+    acl: 'private',
+    customMetadata: unsafeCustom,
+  });
+  assert.equal(storedArt.customMetadata.safeKey, 'ok');
+  assert.equal(Object.prototype.hasOwnProperty.call(storedArt.customMetadata, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(storedArt.customMetadata, 'constructor'), false);
+
+  // 2. adapters.ts: empty Zod issues fallback, memory cache TTL clamp, Redis ping/scan guards, rollback error preservation, standalone auth header casing, HTTP listener URL validation
+  const emptyIssueSchema = {
+    safeParse: () => ({ success: false as const, error: { issues: [] } }),
+  };
+  const adaptedRes = await adaptSchema(emptyIssueSchema).safeParseAsync('bad');
+  assert.equal(adaptedRes.success, false);
+  if (!adaptedRes.success) {
+    assert.equal(adaptedRes.errors.length, 1);
+    assert.equal(adaptedRes.errors[0].message, 'Validation failed');
+  }
+
+  const memCache = createMemoryCacheAdapter();
+  await memCache.set('huge-ttl', 'v', 1e15);
+  const ttl = await memCache.ttl?.('huge-ttl');
+  assert.ok(typeof ttl === 'number' && ttl <= 2_147_483_647 && ttl > 0);
+
+  const errRedis = adaptRedisLikeCache({
+    get: async () => null,
+    set: async () => 'OK',
+    del: async () => 0,
+    ping: async () => 'ERROR',
+    scan: async () => null as any,
+  });
+  assert.equal(await errRedis.ping?.(), false);
+  assert.deepEqual(await errRedis.keys?.('*'), []);
+
+  const txExec = adaptSqlPool({
+    query: async (sql: string) => {
+      if (sql === 'ROLLBACK') throw new Error('rollback failed');
+      return { rows: [], rowCount: 0 };
+    },
+  });
+  await assert.rejects(
+    () =>
+      txExec.transaction(async () => {
+        throw new Error('original tx error');
+      }),
+    /original tx error/
+  );
+
+  const authMw = authenticateWithProvider({
+    name: 'oidc',
+    verifyToken: async (tok) => (tok === 'valid-tok' ? { sub: 'u1' } : null),
+  });
+  let authNext = false;
+  const authCtx: any = {
+    req: { method: 'GET', path: '/me', headers: { Authorization: 'Bearer valid-tok' } },
+    res: { status: 200, headers: {}, body: null },
+    state: {},
+  };
+  await authMw.handler(authCtx, async () => {
+    authNext = true;
+  });
+  assert.equal(authNext, true);
+  assert.deepEqual(authCtx.state.user, { sub: 'u1' });
+
+  const listener = createNodeHttpRequestListener(async (req) => new Response(req.url, { status: 200 }));
+  const badRes = {
+    statusCode: 0,
+    headers: {} as Record<string, string>,
+    body: '',
+    setHeader(name: string, value: string) {
+      this.headers[name] = value;
+    },
+    end(chunk?: Uint8Array | string) {
+      this.body = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk ?? new Uint8Array());
+    },
+  };
+  await listener(
+    {
+      method: 'GET',
+      url: '/ok',
+      headers: { Host: 'bad host with spaces\r\ninjected' },
+      async *[Symbol.asyncIterator]() {},
+    },
+    badRes
+  );
+  assert.equal(badRes.statusCode, 400);
+  assert.match(badRes.body, /Invalid request URL or Host header/i);
+
+  // 3. deployers.ts: 63-char slug cap & non-string compatibilityDate runtime guard
+  const longCfg = defineConfig({ appName: `app-${'a'.repeat(100)}`, target: 'edge', port: 3000 });
+  const cfLong = generateDeployBundle({
+    platform: 'cloudflare-workers',
+    config: longCfg,
+    compatibilityDate: 12345 as unknown as string,
+  });
+  const wranglerLong = cfLong.find((f) => f.path === 'wrangler.toml')?.content ?? '';
+  const nameMatch = /^name = "([^"]+)"$/m.exec(wranglerLong);
+  assert.ok(nameMatch);
+  assert.ok(nameMatch[1].length <= 63);
+  assert.ok(wranglerLong.includes('compatibility_date = "2026-01-15"'));
+});
+
+test('ADR-175: sandbox import-strip/log safety, codegen reserved-key/dedup & testHttp depth/content-type/header/cookie/JSON hardening', async () => {
+  // 1. sandbox.ts: cross-statement import stripping boundary & throwing toString() safety
+  const { executeValdevraSnippet } = await import('../../../src/valdevra/sandbox.ts');
+  const sb = await executeValdevraSnippet(`
+    const marker = 'kept';
+    import { signal } from '@valdevra/core';
+    const count = signal(1);
+    const bad = {
+      toString() { throw new Error('boom'); },
+      valueOf() { throw new Error('boom'); }
+    };
+    console.log(Object.create(null));
+    console.log(bad);
+    return { marker, count: count.get() };
+  `);
+  assert.equal(sb.ok, true);
+  assert.deepEqual(sb.returnValue, { marker: 'kept', count: 1 });
+
+  // Verify non-valdevra code between a semicolon and an @valdevra import is never swallowed
+  const sb2 = await executeValdevraSnippet(`
+    const keepMe = 42;
+    import { signal } from '@valdevra/core';
+    return keepMe + signal(8).get();
+  `);
+  assert.equal(sb2.ok, true);
+  assert.equal(sb2.returnValue, 50);
+
+  // 2. codegen.ts: reserved/prototype field identifiers and duplicate field deduplication
+  const { generateResourceScaffold: genRes, generateFormScaffold: genForm, generateSchemaScaffold: genSchema } =
+    await import('../../../src/valdevra/codegen.ts');
+  const resFiles = genRes({
+    resourceName: 'ConfigItem',
+    fields: [
+      { name: 'class', type: 'string' },
+      { name: '__proto__', type: 'string' },
+      { name: 'label', type: 'string' },
+      { name: 'label', type: 'number' },
+    ],
+  });
+  const schemaSrc = resFiles[0].content;
+  assert.ok(schemaSrc.includes('label_class:'));
+  assert.ok(schemaSrc.includes('label_proto:'));
+  assert.ok(schemaSrc.includes('label:'));
+  assert.ok(schemaSrc.includes('label_2:'));
+  assert.equal(/\n\s*__proto__:/.test(schemaSrc), false);
+  assert.equal(/\n\s*class:/.test(schemaSrc), false);
+
+  const formFiles = genForm({
+    formName: 'Settings',
+    fields: [
+      { name: 'return', type: 'string' },
+      { name: 'title', type: 'string' },
+      { name: 'title', type: 'boolean' },
+    ],
+  });
+  assert.ok(formFiles[0].content.includes('field_return:'));
+  assert.ok(formFiles[0].content.includes('title_2:'));
+
+  const schFiles = genSchema({
+    schemaName: 'Payload',
+    fields: [
+      { name: 'constructor', type: 'string' },
+      { name: 'constructor', type: 'number' },
+    ],
+  });
+  assert.ok(schFiles[0].content.includes('field_constructor:'));
+  assert.ok(schFiles[0].content.includes('field_constructor_2:'));
+
+  // 3. testHttp.ts: depth > 32 returns 400, uppercase Content-Type JSON parsing, malformed header skipping, cookie injection guard, prototype-safe readJson
+  let receivedBody: unknown = null;
+  let receivedCookie = '';
+  const client = createTestHttpClient({
+    pipeline: {
+      async handle(req) {
+        receivedBody = req.body;
+        receivedCookie = req.headers?.cookie ?? '';
+        return {
+          response: {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'bad\r\nheader': 'x',
+            },
+            body: '{"ok":true,"__proto__":{"polluted":1},"constructor":"evil"}',
+          },
+        } as never;
+      },
+    },
+  });
+
+  // Case-insensitive Content-Type JSON body parsing
+  const okRes = await client.post('/echo', {
+    headers: { 'Content-Type': 'APPLICATION/JSON' },
+    body: JSON.stringify({ hello: 'world' }),
+    cookies: { safe: '1', 'evil;admin=1': '2', 'crlf\r\n': '3' },
+  });
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(receivedBody, { hello: 'world' });
+  assert.equal(receivedCookie, 'safe=1');
+
+  // Prototype-polluting keys stripped on readJson()
+  const jsonBody = await okRes.json<Record<string, unknown>>();
+  assert.equal(jsonBody.ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(jsonBody, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(jsonBody, 'constructor'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // Cookie name injection rejected in setCookie()
+  client.setCookie('bad;name=1', 'x');
+  assert.equal(Object.keys(client.getCookies()).length, 0);
+
+  // Deeply nested JSON (>32 levels) returns 400 instead of silently becoming null
+  let deep: Record<string, unknown> = { leaf: 1 };
+  for (let i = 0; i < 40; i++) deep = { nested: deep };
+  const deepRes = await client.post('/deep', {
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(deep),
+  });
+  assert.equal(deepRes.status, 400);
+});
+
+test('ADR-176: analyzer dedup/gzip/immutable-imports, benchmarks fail-closed non-finite checks & aiServerRuntime strict turn/HITL validation', async () => {
+  // 1. analyzer.ts: duplicate module names deduplicated, empty module gzip=0, imports array cloned
+  const { analyzeBundle } = await import('../../../src/valdevra/analyzer.ts');
+  const sharedImports = ['dep.ts'];
+  const report = analyzeBundle('entry.ts', [
+    { name: 'entry.ts', code: 'export const old = 1;', imports: [] },
+    { name: 'entry.ts', code: 'export const next = 2;', imports: sharedImports },
+    { name: 'dep.ts', code: '   /* comment only */   ', imports: [] },
+  ]);
+  sharedImports.push('mutated.ts');
+  assert.equal(report.modules.length, 2);
+  assert.equal(report.reachableModules, 2);
+  assert.equal(report.deadModules, 0);
+  const entryMod = report.modules.find((m) => m.name === 'entry.ts')!;
+  const emptyMod = report.modules.find((m) => m.name === 'dep.ts')!;
+  assert.deepEqual(entryMod.imports, ['dep.ts']);
+  assert.equal(emptyMod.minifiedBytes, 0);
+  assert.equal(emptyMod.gzipEstimateBytes, 0);
+
+  // 2. benchmarks.ts: NaN/Infinity/negative metrics fail closed against budgets
+  const { evaluateBenchmarkBudgets } = await import('../../../src/valdevra/benchmarks.ts');
+  const evalBad = evaluateBenchmarkBudgets(
+    [
+      {
+        id: 'suite-a',
+        suite: 'Invalid Metrics',
+        iterations: 10,
+        elapsedMs: Number.NaN,
+        opsPerSec: Number.NaN,
+        avgLatencyUs: 0,
+      },
+    ],
+    { maxSuiteElapsedMs: 50, minOpsPerSec: { 'suite-a': 100 } }
+  );
+  assert.equal(evalBad.passed, false);
+  assert.equal(evalBad.violations.length, 2);
+
+  // 3. aiServerRuntime.ts: empty/oversized prompts & invalid HITL ids rejected; non-boolean approved cannot approve
+  const { createAuditLog } = await import('../../../src/valdevra/governance.ts');
+  const { createServerAiPlatform } = await import('../../../src/valdevra/aiServerRuntime.ts');
+  const auditLog = createAuditLog();
+  const ai = createServerAiPlatform({
+    release: '1.1.1',
+    auditLog,
+    getProjects: () => [],
+    getHealthSummary: () => ({ ok: true, status: 'healthy', uptimeSec: 1, requestsServed: 1, wsClients: 0 }),
+  });
+
+  await assert.rejects(() => ai.runTurn({ message: '   ' }), /non-empty string/i);
+  await assert.rejects(() => ai.runTurn({ message: 'x'.repeat(20_000) }), /maximum length/i);
+  await assert.rejects(
+    () => ai.approveTurn({ sessionId: ' ', ticketId: 't1', approved: true }),
+    /non-empty sessionId/i
+  );
+  await assert.rejects(
+    () => ai.approveTurn({ sessionId: 's1', ticketId: '', approved: true }),
+    /non-empty ticketId/i
+  );
+});
+
+test('ADR-177: cloudArtifacts SigV4/bucket/depth/GCS guards, governance metadata/TTL/metrics & testing engine equality/clock/DOM parity', async () => {
+  // 1. cloudArtifacts.ts
+  const {
+    signAwsV4Request,
+    createAwsV4PresignedUrl,
+    createS3ArtifactBackend,
+    createGcsArtifactBackend,
+  } = await import('../../../src/valdevra/cloudArtifacts.ts');
+
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        method: 'GET\r\nX-Injected: 1',
+        url: 'https://example.com/a',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+      }),
+    /INVALID_METHOD|invalid/i
+  );
+  await assert.rejects(
+    () =>
+      createAwsV4PresignedUrl({
+        url: 'https://example.com/a',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIA\r\nBAD', secretAccessKey: 'SECRET' },
+      }),
+    /accessKeyId/i
+  );
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'bad/bucket',
+        region: 'us-east-1',
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+      }),
+    /bucket/i
+  );
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'valid-bucket',
+        region: 'us-east-1/evil',
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+      }),
+    /region/i
+  );
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'valid-bucket',
+        region: 'us-east-1',
+        endpoint: 'file:///etc/passwd',
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+      }),
+    /http or https/i
+  );
+
+  // GCS null JSON list & malformed GET metadata response handling
+  const gcs = createGcsArtifactBackend({
+    bucket: 'test-bucket',
+    accessToken: 'tok-123',
+    fetch: async (input) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/o?')) {
+        return new Response('null', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (urlStr.includes('/o/')) {
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.deepEqual(await gcs.listAll(), []);
+  await assert.rejects(async () => gcs.get('report', 1), /malformed/i);
+
+  // Deeply nested metadata header is rejected safely (falls back to header fields)
+  let nested: Record<string, unknown> = { ok: true };
+  for (let i = 0; i < 20; i++) nested = { child: nested };
+  const deepB64 = Buffer.from(JSON.stringify(nested), 'utf8').toString('base64');
+  const gcsDeep = createGcsArtifactBackend({
+    bucket: 'test-bucket',
+    accessToken: 'tok-123',
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          items: [{ name: 'doc.v1', size: '5', metadata: { 'valdevra-meta': deepB64, 'owner-id': 'fallback-owner' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      ),
+  });
+  const deepList = await gcsDeep.listAll();
+  assert.equal(deepList.length, 1);
+  assert.equal(deepList[0].ownerId, 'fallback-owner');
+
+  // 2. governance.ts
+  const {
+    createAuditLog,
+    createEnvSecretProvider,
+    createMemorySecretProvider,
+    createSecretManager,
+    createCapabilityRegistry,
+  } = await import('../../../src/valdevra/governance.ts');
+
+  const audit = createAuditLog();
+  const unsafeMeta = JSON.parse('{"__proto__":{"polluted":true},"ok":true}') as Record<string, string | number | boolean>;
+  const ev = audit.record({ category: 'runtime', action: 'test', outcome: 'allowed', metadata: unsafeMeta });
+  assert.equal(Object.prototype.hasOwnProperty.call(ev.metadata ?? {}, '__proto__'), false);
+  assert.equal(audit.verifyIntegrity().valid, true);
+
+  const envProvider = createEnvSecretProvider({ envSource: { REAL_KEY: 'val' } });
+  assert.equal(envProvider.getSecret('toString'), null);
+  assert.equal(envProvider.hasSecret?.('toString'), false);
+  assert.equal(envProvider.getSecret('REAL_KEY'), 'val');
+
+  const memProvider = createMemorySecretProvider({ API: 'init-val' });
+  const sm = createSecretManager({ providers: [memProvider] });
+  const envOverflow = await sm.resolveSecret('API', { ttlSeconds: 1e308 });
+  assert.equal(envOverflow?.reveal(), 'init-val');
+  await assert.rejects(() => sm.rotateSecret('API', '' as string), /non-empty/i);
+
+  const capReg = createCapabilityRegistry();
+  let shouldFail = false;
+  capReg.register({
+    id: 'work:timed',
+    execute: async () => {
+      if (shouldFail) throw new Error('boom');
+      await new Promise((r) => setTimeout(r, 15));
+      return 'ok';
+    },
+  });
+  await capReg.invoke('work:timed', null);
+  shouldFail = true;
+  await assert.rejects(() => capReg.invoke('work:timed', null), /boom/);
+  const metrics = capReg.getMetrics().capabilities.find((c) => c.id === 'work:timed')!;
+  assert.equal(metrics.totalInvocations, 2);
+  assert.equal(metrics.errorCount, 1);
+  assert.ok(metrics.avgDurationMs >= 10, `expected avgDurationMs over completed call only, got ${metrics.avgDurationMs}`);
+
+  // 3. testing.ts
+  const {
+    deepEqual,
+    expect,
+    createFakeClock,
+    createTestSuite,
+    createTestDom,
+    renderTestView,
+    serializeSnapshotValue,
+  } = await import('../../../src/valdevra/testing.ts');
+  const { h } = await import('../../../src/valdevra/view.ts');
+
+  assert.equal(deepEqual({ toString: undefined }, {}, false), true);
+  assert.doesNotThrow(() => expect(Number.POSITIVE_INFINITY).toBeCloseTo(Number.POSITIVE_INFINITY, 2));
+  assert.doesNotThrow(() => expect(1.001).toBeCloseTo(1.0, Number.NaN));
+
+  const nullCtorView = new Uint8Array([1, 2]);
+  Object.defineProperty(nullCtorView, 'constructor', { value: undefined });
+  assert.equal(serializeSnapshotValue(nullCtorView), 'TypedArray[1, 2]');
+
+  const clock = createFakeClock(0);
+  clock.setTimeout(() => {}, 10);
+  assert.equal(clock.runAllTimers(Number.NaN), 1);
+
+  const suite = createTestSuite('error-preservation');
+  suite.beforeAll(() => {
+    throw new Error('primary-beforeAll');
+  });
+  suite.afterAll(() => {
+    throw new Error('secondary-afterAll');
+  });
+  await assert.rejects(() => suite.run(), /primary-beforeAll/);
+
+  const testDom = createTestDom('div');
+  const inputEl = testDom.createElement('input');
+  inputEl.setAttribute('value', 'abc');
+  assert.equal(inputEl.value, 'abc');
+  inputEl.removeAttribute('value');
+  assert.equal(inputEl.value, '');
+
+  const trickyTestId = 'card["x"]';
+  const rendered = renderTestView(() => h('div', { 'data-testid': trickyTestId }, 'found'));
+  assert.equal(rendered.getByTestId(trickyTestId).textContent, 'found');
+  rendered.unmount();
+});
+
+test('ADR-178: CLI prototype guards, comment-safe inspection, format containment & dev server path/method checks', async () => {
+  const os = await import('node:os');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    runValdevraCli,
+    inspectValdevraProject,
+    formatValdevraProject,
+    initValdevraProject,
+    checkValdevraUpgrade,
+    createValdevraDevServer,
+  } = await import('../../../src/valdevra/cli.ts');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vwf-adr178-'));
+  try {
+    // 1. build fails closed on unsafe --define / --alias keys
+    const errs: string[] = [];
+    const logs: string[] = [];
+    const defCode = await runValdevraCli(['build', '--compile-only', '--define', '__proto__=bad'], {
+      cwd: tmpRoot,
+      log: (l) => logs.push(l),
+      error: (e) => errs.push(e),
+    });
+    assert.equal(defCode, 1);
+    assert.ok(errs.some((e) => e.includes('--define')));
+
+    errs.length = 0;
+    const aliasCode = await runValdevraCli(['build', '--compile-only', '--alias', 'constructor=./x.ts'], {
+      cwd: tmpRoot,
+      log: (l) => logs.push(l),
+      error: (e) => errs.push(e),
+    });
+    assert.equal(aliasCode, 1);
+    assert.ok(errs.some((e) => e.includes('--alias')));
+
+    // 2. formatValdevraProject refuses escaping paths
+    assert.throws(
+      () => formatValdevraProject(tmpRoot, { paths: ['../escape.ts'] }),
+      /outside target directory/
+    );
+
+    // 3. initValdevraProject handles array dependencies in existing package.json cleanly
+    fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'arr-deps', dependencies: ['bad'] }));
+    const initReport = initValdevraProject(tmpRoot, { force: true });
+    assert.equal(initReport.packageJsonUpdated, true);
+    const updatedPkg = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    };
+    assert.equal(Array.isArray(updatedPkg.dependencies), false);
+    assert.equal(typeof updatedPkg.dependencies['@valdevra/core'], 'string');
+
+    // 4. checkValdevraUpgrade skips non-object JSON manifests
+    const badPkgDir = path.join(tmpRoot, 'bad-pkg');
+    fs.mkdirSync(badPkgDir, { recursive: true });
+    fs.writeFileSync(path.join(badPkgDir, 'package.json'), '[]');
+    const upgReport = checkValdevraUpgrade(badPkgDir);
+    assert.equal(upgReport.upToDate, true);
+
+    // 5. inspectValdevraProject skips unmatched braces/quotes in comments and handles escaped backslashes
+    const srcDir = path.join(tmpRoot, 'src');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(srcDir, 'routes.ts'),
+      [
+        'import { defineEndpoint } from "@valdevra/server";',
+        'export const ep = defineEndpoint({',
+        '  // unmatched quote " and closing brace } inside comment',
+        '  id: "backslash-test",',
+        '  method: "GET",',
+        '  note: "trailing\\\\",',
+        '  path: "/api/adr178",',
+        '});',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(srcDir, 'main.ts'), 'export const ok = true;\n');
+    const inspected = inspectValdevraProject(tmpRoot, 'routes');
+    assert.ok(inspected.routes.some((r) => r.path === '/api/adr178' && r.method === 'GET'));
+
+    // 6. tsconfig.json with // and /* inside strings & __proto__ paths key stays safe
+    fs.writeFileSync(
+      path.join(tmpRoot, 'tsconfig.json'),
+      '{\n  /* comment */\n  "compilerOptions": {\n    "paths": {\n      "__proto__": ["evil"],\n      "@app/*": ["src/*"]\n    }\n  }\n}\n'
+    );
+    fs.writeFileSync(path.join(tmpRoot, '.env'), 'SECRET=topsecret\n');
+
+    // 7. createValdevraDevServer enforces GET/HEAD, blocks encoded dotfiles & unsafe path encoding
+    const dev = await createValdevraDevServer({
+      projectDir: tmpRoot,
+      host: '127.0.0.1',
+      port: 0,
+      watch: false,
+      log: () => {},
+      error: () => {},
+    });
+    try {
+      const postRes = await fetch(`${dev.url}/`, { method: 'POST' });
+      assert.equal(postRes.status, 405);
+      assert.equal(postRes.headers.get('allow'), 'GET, HEAD');
+
+      const encodedDotRes = await fetch(`${dev.url}/%2eenv`);
+      assert.equal(encodedDotRes.status, 404);
+
+      const badEncRes = await fetch(`${dev.url}/%255csecret`);
+      assert.equal(badEncRes.status, 400);
+
+      const okRes = await fetch(`${dev.url}/`);
+      assert.equal(okRes.status, 200);
+    } finally {
+      await dev.stop();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

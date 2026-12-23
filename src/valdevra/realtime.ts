@@ -225,8 +225,12 @@ export function createChannelClient(options: ChannelClientOptions) {
 
   function ping(): boolean {
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-    socket.send(JSON.stringify({ type: 'channel:ping', ts: Date.now() } satisfies InboundWsMessage));
-    return true;
+    try {
+      socket.send(JSON.stringify({ type: 'channel:ping', ts: Date.now() } satisfies InboundWsMessage));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function connect() {
@@ -248,20 +252,26 @@ export function createChannelClient(options: ChannelClientOptions) {
       if (socket !== nextSocket) return;
       reconnectAttempts = 0;
       setStatus('connected');
-      nextSocket.send(
-        JSON.stringify({
-          type: 'channel:join',
-          room: activeRoom,
-          clientId: options.clientId,
-          displayName: options.displayName,
-          ...(options.token ? { token: options.token } : {}),
-        } satisfies InboundWsMessage)
-      );
+      try {
+        nextSocket.send(
+          JSON.stringify({
+            type: 'channel:join',
+            room: activeRoom,
+            clientId: options.clientId,
+            displayName: options.displayName,
+            ...(options.token ? { token: options.token } : {}),
+          } satisfies InboundWsMessage)
+        );
+      } catch {
+        // Socket transitioned out of OPEN mid-handshake; onclose handles reconnect
+        return;
+      }
       flushQueue();
       startHeartbeat();
     };
 
     nextSocket.onmessage = (evt) => {
+      if (socket !== nextSocket) return;
       try {
         const sanitizeWsJson = <T>(val: T, depth = 0): T => {
           if (depth > 24 || val === null || typeof val !== 'object') return val;
@@ -374,15 +384,23 @@ export function createChannelClient(options: ChannelClientOptions) {
     }
     if (socket) {
       if (socket.readyState === WebSocket.OPEN) {
-        socket.send(
-          JSON.stringify({
-            type: 'channel:leave',
-            room: activeRoom,
-            clientId: options.clientId,
-          })
-        );
+        try {
+          socket.send(
+            JSON.stringify({
+              type: 'channel:leave',
+              room: activeRoom,
+              clientId: options.clientId,
+            })
+          );
+        } catch {
+          // Ignore send failure during disconnect
+        }
       }
-      socket.close();
+      try {
+        socket.close();
+      } catch {
+        // Ignore close failure during disconnect
+      }
     }
     socket = null;
     setStatus('disconnected');
@@ -669,20 +687,33 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
   let closed = false;
 
   if (options.scalingAdapter) {
-    const maybeUnsub = options.scalingAdapter.subscribe((envelope) => {
-      if (envelope.originInstanceId === instanceId) return;
-      applyRemoteScalingEnvelope(envelope);
-    });
-    if (typeof maybeUnsub === 'function') {
-      unsubscribeAdapter = maybeUnsub;
-    } else if (maybeUnsub && typeof (maybeUnsub as Promise<() => void>).then === 'function') {
-      void (maybeUnsub as Promise<() => void>).then((fn) => {
-        if (closed) {
-          fn();
-        } else {
-          unsubscribeAdapter = fn;
-        }
+    try {
+      const maybeUnsub = options.scalingAdapter.subscribe((envelope) => {
+        if (closed || envelope.originInstanceId === instanceId) return;
+        applyRemoteScalingEnvelope(envelope);
       });
+      if (typeof maybeUnsub === 'function') {
+        unsubscribeAdapter = maybeUnsub;
+      } else if (maybeUnsub && typeof (maybeUnsub as Promise<() => void>).then === 'function') {
+        void (maybeUnsub as Promise<() => void>).then(
+          (fn) => {
+            if (closed) {
+              try {
+                fn();
+              } catch {
+                // Ignore late unsubscribe failure
+              }
+            } else {
+              unsubscribeAdapter = fn;
+            }
+          },
+          () => {
+            // Swallow async subscribe rejection to avoid unhandled rejection
+          }
+        );
+      }
+    } catch {
+      // Isolate synchronous scalingAdapter.subscribe failure
     }
   }
 
@@ -763,6 +794,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
   }
 
   function applyRemoteScalingEnvelope(envelope: RealtimeScalingMessage): void {
+    if (closed) return;
     const room = getOrCreateRoom(envelope.room);
     if (!room) return;
     if (envelope.message.type === 'channel:event') {
@@ -809,11 +841,15 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     if (!options.authorizeRoom) {
       return { allow: true };
     }
-    const decision = await options.authorizeRoom(ctx);
-    if (typeof decision === 'boolean') {
-      return { allow: decision, reason: decision ? undefined : 'Access to room denied' };
+    try {
+      const decision = await options.authorizeRoom(ctx);
+      if (typeof decision === 'boolean') {
+        return { allow: decision, reason: decision ? undefined : 'Access to room denied' };
+      }
+      return decision;
+    } catch {
+      return { allow: false, reason: 'Room authorization failed' };
     }
-    return decision;
   }
 
   function attachConnection(
@@ -862,6 +898,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
           })
         )
         .then((principal) => {
+          if (conn.detached) return;
           conn.principal = principal;
           if (requireAuth && !principal) {
             conn.authFailed = true;
@@ -876,6 +913,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
           }
         })
         .catch(() => {
+          if (conn.detached) return;
           conn.authFailed = true;
           unauthorizedAttempts += 1;
           sendSocketMessage(socket, {
@@ -1361,7 +1399,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
       close: cleanup,
     });
 
-    sse.send({
+    const initialSent = sse.send({
       event: 'channel:state',
       data: {
         type: 'channel:state',
@@ -1370,6 +1408,9 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         events: [...room.events],
       } satisfies OutboundWsMessage,
     });
+    if (!initialSent) {
+      cleanup();
+    }
 
     return {
       ok: true,
@@ -1470,11 +1511,20 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     closed = true;
     stopHeartbeatMonitor();
     if (unsubscribeAdapter) {
-      unsubscribeAdapter();
+      const unsub = unsubscribeAdapter;
       unsubscribeAdapter = null;
+      try {
+        unsub();
+      } catch {
+        // Ignore adapter unsubscribe errors during shutdown
+      }
     }
     if (options.scalingAdapter?.close) {
-      await options.scalingAdapter.close();
+      try {
+        await options.scalingAdapter.close();
+      } catch {
+        // Ensure socket/SSE cleanup continues even if scaling adapter close fails
+      }
     }
     for (const sock of Array.from(connections.keys())) {
       detachConnection(sock);

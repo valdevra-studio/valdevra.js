@@ -49,66 +49,54 @@ export function adaptLogger(
     options.style ??
     (isWinstonLogger(target) ? 'winston' : isPinoLogger(target) ? 'pino' : 'valdevra');
 
+  const make = (
+    emit: (level: LogLevel, msg: string, ctx?: Record<string, unknown>) => void,
+    child?: (bindings: Record<string, unknown>) => ValdevraLoggerAdapter
+  ): ValdevraLoggerAdapter => ({
+    debug: (m, c) => emit('debug', m, c),
+    info: (m, c) => emit('info', m, c),
+    warn: (m, c) => emit('warn', m, c),
+    error: (m, c) => emit('error', m, c),
+    child,
+  });
+
   if (style === 'winston') {
     const w = target as WinstonLikeLogger;
-    const wrap = (inst: WinstonLikeLogger): ValdevraLoggerAdapter => ({
-      debug: (msg, ctx) => inst.log('debug', msg, ctx),
-      info: (msg, ctx) => inst.log('info', msg, ctx),
-      warn: (msg, ctx) => inst.log('warn', msg, ctx),
-      error: (msg, ctx) => inst.log('error', msg, ctx),
-      child: inst.child ? (bindings) => wrap(inst.child!(bindings)) : undefined,
-    });
-    return wrap(w);
+    return make(
+      (level, msg, ctx) => w.log(level, msg, ctx),
+      w.child ? (bindings) => adaptLogger(w.child!(bindings), { style: 'winston' }) : undefined
+    );
   }
 
   if (style === 'pino') {
     const p = target as PinoLikeLogger;
-    const call = (fn: PinoLikeLogger['info'], msg: string, ctx?: Record<string, unknown>) => {
-      if (ctx && Object.keys(ctx).length > 0) {
-        fn.call(p, ctx, msg);
-      } else {
-        fn.call(p, msg);
-      }
-    };
-    return {
-      debug: (msg, ctx) => call(p.debug, msg, ctx),
-      info: (msg, ctx) => call(p.info, msg, ctx),
-      warn: (msg, ctx) => call(p.warn, msg, ctx),
-      error: (msg, ctx) => call(p.error, msg, ctx),
-      child: p.child ? (bindings) => adaptLogger(p.child!(bindings), { style: 'pino' }) : undefined,
-    };
+    return make(
+      (level, msg, ctx) => (ctx && Object.keys(ctx).length > 0 ? p[level](ctx, msg) : p[level](msg)),
+      p.child ? (bindings) => adaptLogger(p.child!(bindings), { style: 'pino' }) : undefined
+    );
   }
 
   const vLogger = target as ValdevraLoggerAdapter;
-  return {
-    debug: (msg, ctx) => vLogger.debug(msg, ctx),
-    info: (msg, ctx) => vLogger.info(msg, ctx),
-    warn: (msg, ctx) => vLogger.warn(msg, ctx),
-    error: (msg, ctx) => vLogger.error(msg, ctx),
-    child: vLogger.child ? (bindings) => adaptLogger(vLogger.child!(bindings), { style: 'valdevra' }) : undefined,
-  };
+  return make(
+    (level, msg, ctx) => vLogger[level](msg, ctx),
+    vLogger.child ? (bindings) => adaptLogger(vLogger.child!(bindings), { style: 'valdevra' }) : undefined
+  );
 }
 
 export function createConsoleLoggerAdapter(minLevel: LogLevel = 'info'): ValdevraLoggerAdapter {
   const rank: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
-  const allow = (level: LogLevel) => rank[level] >= rank[minLevel];
-
-  const make = (baseCtx: Record<string, unknown> = {}): ValdevraLoggerAdapter => ({
-    debug: (msg, ctx) => {
-      if (allow('debug')) console.debug(msg, { ...baseCtx, ...ctx });
-    },
-    info: (msg, ctx) => {
-      if (allow('info')) console.info(msg, { ...baseCtx, ...ctx });
-    },
-    warn: (msg, ctx) => {
-      if (allow('warn')) console.warn(msg, { ...baseCtx, ...ctx });
-    },
-    error: (msg, ctx) => {
-      if (allow('error')) console.error(msg, { ...baseCtx, ...ctx });
-    },
-    child: (bindings) => make({ ...baseCtx, ...bindings }),
-  });
-
+  const make = (base: Record<string, unknown> = {}): ValdevraLoggerAdapter => {
+    const emit = (level: LogLevel, msg: string, ctx?: Record<string, unknown>) => {
+      if (rank[level] >= rank[minLevel]) console[level](msg, { ...base, ...ctx });
+    };
+    return {
+      debug: (msg, ctx) => emit('debug', msg, ctx),
+      info: (msg, ctx) => emit('info', msg, ctx),
+      warn: (msg, ctx) => emit('warn', msg, ctx),
+      error: (msg, ctx) => emit('error', msg, ctx),
+      child: (bindings) => make({ ...base, ...bindings }),
+    };
+  };
   return make();
 }
 
@@ -200,57 +188,51 @@ export function adaptSchema<T>(
     };
   }
 
-  if (isStandardSchema<T>(schema)) {
-    const std = schema['~standard'];
-    return {
-      vendor: std.vendor,
-      async safeParseAsync(input: unknown): Promise<SafeParseResult<T>> {
-        const result = await std.validate(input);
-        if (!result.issues) {
-          return { success: true, data: result.value };
-        }
-        const errors: ValidationIssue[] = result.issues.map((issue) => ({
-          path: formatStandardPath(issue.path),
-          message: issue.message,
-          code: 'external_validation_error',
-        }));
-        return { success: false, errors };
-      },
-      async parseAsync(input: unknown): Promise<T> {
-        const res = await this.safeParseAsync(input);
-        if (!res.success) {
-          throw new Error(res.errors.map((e) => `${e.path}: ${e.message}`).join('; '));
-        }
-        return res.data;
-      },
-    };
-  }
+  const toErrors = (
+    issues: ReadonlyArray<{ readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>; readonly message: string }>
+  ): ValidationIssue[] =>
+    issues.map((issue) => ({
+      path: formatStandardPath(issue.path),
+      message: issue.message,
+      code: 'external_validation_error',
+    }));
 
-  // Fallback: Zod-style .safeParse(input)
-  const zodLike = schema as ZodLikeSchema<T>;
-  return {
-    vendor: 'zod-compatible',
-    async safeParseAsync(input: unknown): Promise<SafeParseResult<T>> {
-      const res = zodLike.safeParse(input);
-      if (res.success) {
-        return { success: true, data: res.data };
-      }
-      const rawIssues = res.error?.issues ?? [{ path: [], message: 'Validation failed' }];
-      const errors: ValidationIssue[] = rawIssues.map((issue) => ({
-        path: issue.path && issue.path.length > 0 ? issue.path.map(String).join('.') : 'root',
-        message: issue.message,
-        code: 'external_validation_error',
-      }));
-      return { success: false, errors };
-    },
+  const makeAdapter = (
+    vendor: string,
+    safeParseAsync: (input: unknown) => Promise<SafeParseResult<T>>
+  ): ValidationAdapter<T> => ({
+    vendor,
+    safeParseAsync,
     async parseAsync(input: unknown): Promise<T> {
-      const res = await this.safeParseAsync(input);
+      const res = await safeParseAsync(input);
       if (!res.success) {
         throw new Error(res.errors.map((e) => `${e.path}: ${e.message}`).join('; '));
       }
       return res.data;
     },
-  };
+  });
+
+  if (isStandardSchema<T>(schema)) {
+    const std = schema['~standard'];
+    return makeAdapter(std.vendor, async (input) => {
+      const result = await std.validate(input);
+      return !result.issues
+        ? { success: true, data: result.value }
+        : { success: false, errors: toErrors(result.issues) };
+    });
+  }
+
+  // Fallback: Zod-style .safeParse(input)
+  const zodLike = schema as ZodLikeSchema<T>;
+  return makeAdapter('zod-compatible', async (input) => {
+    const res = zodLike.safeParse(input);
+    if (res.success) return { success: true, data: res.data };
+    const rawIssues =
+      res.error?.issues && res.error.issues.length > 0
+        ? res.error.issues
+        : [{ path: [], message: 'Validation failed' }];
+    return { success: false, errors: toErrors(rawIssues) };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -450,7 +432,7 @@ export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}
 
     const expiresAt =
       ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0
-        ? nowMs + ttlSeconds * 1000
+        ? nowMs + Math.min(2_147_483_647, ttlSeconds) * 1000
         : null;
     store.set(key, { value: storedVal, expiresAt, bytes });
     totalBytes += bytes;
@@ -574,9 +556,11 @@ export function adaptRedisLikeCache(
           mode === 'node-redis'
             ? await client.scan(cursor, { MATCH: qualifiedPattern, COUNT: 100 })
             : await client.scan(cursor, 'MATCH', qualifiedPattern, 'COUNT', 100);
+        if (!res || typeof res !== 'object') break;
         const nextCursor: string | number = Array.isArray(res) ? res[0] : res.cursor;
         const batch: string[] = Array.isArray(res) ? res[1] : res.keys;
         if (Array.isArray(batch)) found.push(...batch);
+        if (nextCursor === undefined || nextCursor === null) break;
         cursor = nextCursor;
         guard += 1;
       } while (String(cursor) !== '0' && guard < 1000);
@@ -639,28 +623,18 @@ export function adaptRedisLikeCache(
     async mget<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
       if (keys.length === 0) return [];
       const qualified = keys.map(qualify);
-      if (typeof client.mget === 'function') {
-        const rawList = await client.mget(...qualified);
-        return rawList.map((raw) => {
-          if (raw === null || raw === undefined) {
-            misses += 1;
-            return null;
-          }
-          hits += 1;
-          return parseRaw<T>(raw);
-        });
-      }
-      return await Promise.all(
-        qualified.map(async (qk) => {
-          const raw = await client.get(qk);
-          if (raw === null || raw === undefined) {
-            misses += 1;
-            return null;
-          }
-          hits += 1;
-          return parseRaw<T>(raw);
-        })
-      );
+      const rawList =
+        typeof client.mget === 'function'
+          ? await client.mget(...qualified)
+          : await Promise.all(qualified.map((qk) => client.get(qk)));
+      return rawList.map((raw) => {
+        if (raw === null || raw === undefined) {
+          misses += 1;
+          return null;
+        }
+        hits += 1;
+        return parseRaw<T>(raw);
+      });
     },
     async mset<T = unknown>(
       entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>
@@ -681,7 +655,7 @@ export function adaptRedisLikeCache(
     async ping(): Promise<boolean> {
       if (typeof client.ping === 'function') {
         const pong = await client.ping();
-        return String(pong).toUpperCase() === 'PONG' || Boolean(pong);
+        return (pong as unknown) === true || (typeof pong === 'string' && /^(PONG|OK)$/i.test(pong.trim()));
       }
       await client.get(qualify('__health__'));
       return true;
@@ -771,7 +745,11 @@ function wrapQueryExecutor(
         await executor.query('COMMIT');
         return result;
       } catch (err) {
-        await executor.query('ROLLBACK');
+        try {
+          await executor.query('ROLLBACK');
+        } catch {
+          // Preserve original transaction failure error
+        }
         throw err;
       }
     },
@@ -827,6 +805,17 @@ export interface AuthProviderAdapter<TPrincipal = Record<string, unknown>> {
   verifyToken(token: string): Promise<TPrincipal | null>;
 }
 
+function getHeaderCI(
+  headers: Record<string, string | string[] | undefined> | undefined,
+  target: string
+): string | string[] | undefined {
+  if (!headers) return undefined;
+  for (const [k, val] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return val;
+  }
+  return undefined;
+}
+
 export function authenticateWithProvider<TPrincipal = Record<string, unknown>>(
   provider: AuthProviderAdapter<TPrincipal>,
   options: { stateKey?: string } = {}
@@ -835,7 +824,9 @@ export function authenticateWithProvider<TPrincipal = Record<string, unknown>>(
   return {
     name: `auth:${provider.name}`,
     handler: async (ctx, next) => {
-      const m = /^Bearer\s+(.*)$/i.exec(ctx.req.headers?.['authorization'] ?? '');
+      const raw = getHeaderCI(ctx.req.headers, 'authorization');
+      const rawAuth = typeof raw === 'string' ? raw : '';
+      const m = /^Bearer\s+(.*)$/i.exec(rawAuth);
       const token = m?.[1]?.trim() ?? '';
       if (!token) {
         ctx.res.status = 401;
@@ -881,14 +872,29 @@ export function createNodeHttpRequestListener(
 ): (req: NodeIncomingMessageLike, res: NodeServerResponseLike) => Promise<void> {
   return async (req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
-    const hostHeader = req.headers['host'];
-    const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader ?? 'localhost';
-    const url = new URL(req.url ?? '/', `http://${host}`);
+    const hostHeader = getHeaderCI(req.headers, 'host');
+    const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader)?.trim() || 'localhost';
+    let url: URL;
+    try {
+      if (/[\r\n\0]/.test(rawHost) || /[\r\n\0]/.test(req.url ?? '')) {
+        throw new TypeError('Invalid request target');
+      }
+      url = new URL(req.url ?? '/', `http://${rawHost}`);
+    } catch {
+      res.statusCode = 400;
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      res.end('{"error":"Invalid request URL or Host header"}');
+      return;
+    }
 
     const headers = new Headers();
     for (const [k, val] of Object.entries(req.headers)) {
-      if (typeof val === 'string') headers.set(k, val);
-      else if (Array.isArray(val)) headers.set(k, val.join(', '));
+      try {
+        if (typeof val === 'string') headers.set(k, val);
+        else if (Array.isArray(val)) headers.set(k, val.join(', '));
+      } catch {
+        // Skip malformed header name/value
+      }
     }
 
     let body: BodyInit | undefined = undefined;
