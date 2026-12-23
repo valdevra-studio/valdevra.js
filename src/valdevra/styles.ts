@@ -202,6 +202,8 @@ export interface AssetManifest {
   entries: Record<string, AssetManifestEntry>;
 }
 
+const textEnc = new TextEncoder();
+
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
@@ -230,8 +232,7 @@ const LAYER_ORDER: Record<StyleLayerKind, number> = {
 };
 
 function fnv1aHex(bytesOrText: string | Uint8Array): string {
-  const bytes =
-    typeof bytesOrText === 'string' ? new TextEncoder().encode(bytesOrText) : bytesOrText;
+  const bytes = typeof bytesOrText === 'string' ? textEnc.encode(bytesOrText) : bytesOrText;
   let hash = 0x811c9dc5;
   for (let i = 0; i < bytes.length; i++) {
     hash ^= bytes[i];
@@ -241,7 +242,7 @@ function fnv1aHex(bytesOrText: string | Uint8Array): string {
 }
 
 function byteLengthOf(input: string | Uint8Array): number {
-  return typeof input === 'string' ? new TextEncoder().encode(input).length : input.byteLength;
+  return typeof input === 'string' ? textEnc.encode(input).length : input.byteLength;
 }
 
 function escapeAttrValue(value: string): string {
@@ -287,6 +288,64 @@ interface ParsedCssBlock {
   body: string;
 }
 
+function skipCssString(src: string, start: number): number {
+  const quote = src[start];
+  let i = start + 1;
+  while (i < src.length && src[i] !== quote) {
+    if (src[i] === '\\') i++;
+    i++;
+  }
+  return i + 1;
+}
+
+function scanBraceBlockEnd(src: string, openIdx: number): number {
+  let depth = 1;
+  let i = openIdx + 1;
+  while (i < src.length && depth > 0) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'") {
+      i = skipCssString(src, i);
+      continue;
+    }
+    if (ch === '\\') i++;
+    else if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    i++;
+  }
+  return depth > 0 ? -1 : i;
+}
+
+function collectKeyframes(blocks: ParsedCssBlock[], suffix: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const block of blocks) {
+    if (block.kind === 'atrule') {
+      const m = /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.exec(block.prelude);
+      if (m?.[1]) map[m[1]] = `${m[1]}_${suffix}`;
+    }
+  }
+  return map;
+}
+
+function renderAtRuleBlock(
+  block: ParsedCssBlock,
+  keyframesMap: Record<string, string>,
+  diagnostics: CssDiagnostic[],
+  recurse: (items: ParsedCssBlock[]) => string
+): string {
+  if (!block.body) return block.prelude;
+  const kfMatch = /^(@(?:-webkit-)?keyframes\s+)([a-zA-Z0-9_-]+)(.*)$/i.exec(block.prelude);
+  if (kfMatch) {
+    const scopedName = hasOwn.call(keyframesMap, kfMatch[2]) ? keyframesMap[kfMatch[2]] : kfMatch[2];
+    return `${kfMatch[1]}${scopedName}${kfMatch[3]} {\n${block.body}\n}`;
+  }
+  if (/^@(?:font-face|property|page)\b/i.test(block.prelude)) {
+    return `${block.prelude} {\n  ${block.body}\n}`;
+  }
+  const inner = parseTopLevelCssBlocks(block.body);
+  diagnostics.push(...inner.diagnostics);
+  return `${block.prelude} {\n${recurse(inner.blocks)}\n}`;
+}
+
 function parseTopLevelCssBlocks(source: string): {
   blocks: ParsedCssBlock[];
   diagnostics: CssDiagnostic[];
@@ -302,13 +361,7 @@ function parseTopLevelCssBlocks(source: string): {
   while (i < len) {
     const ch = clean[i];
     if (ch === '"' || ch === "'") {
-      const quote = ch;
-      i++;
-      while (i < len && clean[i] !== quote) {
-        if (clean[i] === '\\') i++;
-        i++;
-      }
-      i++;
+      i = skipCssString(clean, i);
       continue;
     }
 
@@ -322,27 +375,8 @@ function parseTopLevelCssBlocks(source: string): {
 
     if (ch === '{') {
       const prelude = clean.slice(start, i).trim();
-      let depth = 1;
-      const bodyStart = i + 1;
-      i++;
-      while (i < len && depth > 0) {
-        const inner = clean[i];
-        if (inner === '"' || inner === "'") {
-          const q = inner;
-          i++;
-          while (i < len && clean[i] !== q) {
-            if (clean[i] === '\\') i++;
-            i++;
-          }
-        } else if (inner === '{') {
-          depth++;
-        } else if (inner === '}') {
-          depth--;
-        }
-        i++;
-      }
-
-      if (depth > 0) {
+      const end = scanBraceBlockEnd(clean, i);
+      if (end < 0) {
         diagnostics.push({
           level: 'error',
           code: 'CSS_UNCLOSED_BLOCK',
@@ -351,12 +385,13 @@ function parseTopLevelCssBlocks(source: string): {
         break;
       }
 
-      const body = clean.slice(bodyStart, i - 1).trim();
+      const body = clean.slice(i + 1, end - 1).trim();
       blocks.push({
         kind: prelude.startsWith('@') ? 'atrule' : 'rule',
         prelude,
         body,
       });
+      i = end;
       start = i;
       continue;
     }
@@ -604,13 +639,7 @@ function splitRuleBodyMembers(body: string): {
   while (i < len) {
     const ch = body[i];
     if (ch === '"' || ch === "'") {
-      const q = ch;
-      i++;
-      while (i < len && body[i] !== q) {
-        if (body[i] === '\\') i++;
-        i++;
-      }
-      i++;
+      i = skipCssString(body, i);
       continue;
     }
     if (ch === '\\') {
@@ -626,28 +655,8 @@ function splitRuleBodyMembers(body: string): {
     }
     if (ch === '{') {
       const prelude = body.slice(segmentStart, i).trim();
-      let depth = 1;
-      const innerStart = i + 1;
-      i++;
-      while (i < len && depth > 0) {
-        const inner = body[i];
-        if (inner === '"' || inner === "'") {
-          const q = inner;
-          i++;
-          while (i < len && body[i] !== q) {
-            if (body[i] === '\\') i++;
-            i++;
-          }
-        } else if (inner === '\\') {
-          i++;
-        } else if (inner === '{') {
-          depth++;
-        } else if (inner === '}') {
-          depth--;
-        }
-        i++;
-      }
-      if (depth > 0) {
+      const end = scanBraceBlockEnd(body, i);
+      if (end < 0) {
         diagnostics.push({
           level: 'error',
           code: 'CSS_UNCLOSED_BLOCK',
@@ -658,8 +667,9 @@ function splitRuleBodyMembers(body: string): {
       nestedBlocks.push({
         kind: prelude.startsWith('@') ? 'atrule' : 'rule',
         prelude,
-        body: body.slice(innerStart, i - 1).trim(),
+        body: body.slice(i + 1, end - 1).trim(),
       });
+      i = end;
       segmentStart = i;
       continue;
     }
@@ -722,17 +732,7 @@ export function scopeCss(
   const rawBytes = byteLengthOf(css);
 
   const { blocks, diagnostics } = parseTopLevelCssBlocks(css);
-  const keyframesMap: Record<string, string> = {};
-
-  // First pass: record @keyframes names
-  for (const block of blocks) {
-    if (block.kind === 'atrule' && /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.test(block.prelude)) {
-      const m = /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.exec(block.prelude);
-      if (m?.[1]) {
-        keyframesMap[m[1]] = `${m[1]}_${scopeId.slice(4)}`;
-      }
-    }
-  }
+  const keyframesMap = collectKeyframes(blocks, scopeId.slice(4));
 
   let selectorsRewritten = 0;
 
@@ -768,25 +768,7 @@ export function scopeCss(
     const parts: string[] = [];
     for (const block of items) {
       if (block.kind === 'atrule') {
-        if (!block.body) {
-          parts.push(block.prelude);
-          continue;
-        }
-        const kfMatch = /^(@(?:-webkit-)?keyframes\s+)([a-zA-Z0-9_-]+)(.*)$/i.exec(block.prelude);
-        if (kfMatch) {
-          const origName = kfMatch[2];
-          const scopedName = hasOwn.call(keyframesMap, origName) ? keyframesMap[origName] : origName;
-          parts.push(`${kfMatch[1]}${scopedName}${kfMatch[3]} {\n${block.body}\n}`);
-          continue;
-        }
-        if (/^@(?:font-face|property|page)\b/i.test(block.prelude)) {
-          parts.push(`${block.prelude} {\n  ${block.body}\n}`);
-          continue;
-        }
-        // Conditional / grouping at-rules: @media, @supports, @container, @layer, @scope
-        const inner = parseTopLevelCssBlocks(block.body);
-        diagnostics.push(...inner.diagnostics);
-        parts.push(`${block.prelude} {\n${transformBlocks(inner.blocks)}\n}`);
+        parts.push(renderAtRuleBlock(block, keyframesMap, diagnostics, transformBlocks));
         continue;
       }
 
@@ -924,14 +906,7 @@ export function compileCssModule(
   const classes: Record<string, string> = {};
   const composedFrom: Record<string, string[]> = {};
   const pendingComposes: Array<{ targetClass: string; refs: string[] }> = [];
-  const keyframesMap: Record<string, string> = {};
-
-  for (const block of blocks) {
-    if (block.kind === 'atrule' && /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.test(block.prelude)) {
-      const m = /^@(?:-webkit-)?keyframes\s+([a-zA-Z0-9_-]+)/i.exec(block.prelude);
-      if (m?.[1]) keyframesMap[m[1]] = `${m[1]}_${hashSuffix}`;
-    }
-  }
+  const keyframesMap = collectKeyframes(blocks, hashSuffix);
 
   const extractComposes = (body: string, rewrittenSelectors: string[]): string => {
     const keptLines: string[] = [];
@@ -969,23 +944,7 @@ export function compileCssModule(
   const renderBlocks = (items: ParsedCssBlock[], out: string[] = []): string => {
     for (const block of items) {
       if (block.kind === 'atrule') {
-        if (!block.body) {
-          out.push(block.prelude);
-          continue;
-        }
-        const kfMatch = /^(@(?:-webkit-)?keyframes\s+)([a-zA-Z0-9_-]+)(.*)$/i.exec(block.prelude);
-        if (kfMatch) {
-          const scopedName = hasOwn.call(keyframesMap, kfMatch[2]) ? keyframesMap[kfMatch[2]] : kfMatch[2];
-          out.push(`${kfMatch[1]}${scopedName}${kfMatch[3]} {\n${block.body}\n}`);
-          continue;
-        }
-        if (/^@(?:font-face|property|page)\b/i.test(block.prelude)) {
-          out.push(`${block.prelude} {\n  ${block.body}\n}`);
-          continue;
-        }
-        const inner = parseTopLevelCssBlocks(block.body);
-        diagnostics.push(...inner.diagnostics);
-        out.push(`${block.prelude} {\n${renderBlocks(inner.blocks)}\n}`);
+        out.push(renderAtRuleBlock(block, keyframesMap, diagnostics, renderBlocks));
         continue;
       }
 
@@ -1362,6 +1321,10 @@ export function processCss(css: string, options: ProcessCssOptions = {}): Proces
 export function createStyleRegistry(): StyleRegistry {
   const entries = new Map<string, StyleRegistryEntry>();
 
+  const toCss: StyleRegistry['toCss'] = (opts = {}) => {
+    const ordered = orderStyleLayers(Array.from(entries.values()));
+    return opts.minify ? minifyCss(ordered) : ordered;
+  };
   return {
     register(id, css, opts = {}) {
       const cleanId = id.trim();
@@ -1377,14 +1340,9 @@ export function createStyleRegistry(): StyleRegistry {
     has: (id) => entries.has(id.trim()),
     ids: () => Array.from(entries.keys()),
     size: () => entries.size,
-    toCss: (opts = {}) => {
-      const ordered = orderStyleLayers(Array.from(entries.values()));
-      return opts.minify ? minifyCss(ordered) : ordered;
-    },
+    toCss,
     toStyleTag: (opts = {}) => {
-      const ordered = orderStyleLayers(Array.from(entries.values()));
-      const cssText = opts.minify ? minifyCss(ordered) : ordered;
-      const safeCss = cssText.replace(/<\/style/gi, '<\\/style');
+      const safeCss = toCss(opts).replace(/<\/style/gi, '<\\/style');
       const nonceAttr =
         typeof opts.nonce === 'string' &&
         opts.nonce.length > 0 &&
@@ -1461,16 +1419,18 @@ export function renderResponsivePicture(options: ResponsivePictureOptions): stri
   if (options.height !== undefined && Number.isFinite(options.height) && options.height > 0) {
     imgAttrs.push(`height="${Math.floor(options.height)}"`);
   }
-  if (options.loading) imgAttrs.push(`loading="${options.loading}"`);
-  if (options.decoding) imgAttrs.push(`decoding="${options.decoding}"`);
-  if (options.fetchPriority) imgAttrs.push(`fetchpriority="${options.fetchPriority}"`);
+  if (options.loading && /^(?:eager|lazy)$/.test(options.loading)) imgAttrs.push(`loading="${options.loading}"`);
+  if (options.decoding && /^(?:a?sync|auto)$/.test(options.decoding)) imgAttrs.push(`decoding="${options.decoding}"`);
+  if (options.fetchPriority && /^(?:high|low|auto)$/.test(options.fetchPriority)) {
+    imgAttrs.push(`fetchpriority="${options.fetchPriority}"`);
+  }
   if (options.className) imgAttrs.push(`class="${escapeAttrValue(options.className)}"`);
 
   return `<picture>\n${sourceTags.join('\n')}${sourceTags.length > 0 ? '\n' : ''}  <img ${imgAttrs.join(' ')} />\n</picture>`;
 }
 
 export async function computeSriSha256(content: string | Uint8Array): Promise<string> {
-  const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+  const bytes = typeof content === 'string' ? textEnc.encode(content) : content;
   const cryptoObj = (globalThis as { crypto?: Crypto }).crypto;
   if (!cryptoObj?.subtle) {
     return `fnv1a-${fnv1aHex(bytes)}`;
@@ -1489,7 +1449,7 @@ export function buildAssetManifest(
   inputs: readonly AssetInputEntry[],
   options: { basePath?: string; generatedAt?: string } = {}
 ): AssetManifest {
-  const basePathRaw = (options.basePath ?? '/assets').replace(/\/+$/, '');
+  const basePathRaw = (options.basePath ?? '/assets').trim().replace(/\/+$/, '');
   const basePath = basePathRaw.startsWith('/') ? basePathRaw : `/${basePathRaw}`;
   if (basePath.startsWith('//') || /[\u0000-\u001f\u007f\\]/.test(basePath)) {
     throw new Error(`Invalid asset basePath "${options.basePath ?? ''}": disallowed scheme or characters.`);
@@ -1503,7 +1463,7 @@ export function buildAssetManifest(
   for (const input of inputs) {
     const cleanLogical = input.path.replace(/^\/+/, '');
     let cur = cleanLogical;
-    let bad = !cleanLogical || isBadAssetPath(cleanLogical) || cleanLogical === '__proto__' || cleanLogical === 'constructor' || cleanLogical === 'prototype';
+    let bad = !cleanLogical || isBadAssetPath(cleanLogical) || /^(?:__proto__|constructor|prototype)$/.test(cleanLogical);
     for (let pass = 0; pass <= 8 && !bad; pass++) {
       let next: string;
       try {
@@ -1534,13 +1494,19 @@ export function buildAssetManifest(
     const hashedPath = `${basePath === '/' ? '' : basePath}/${hashedRel}`;
     const mimeType = input.mimeType ?? inferAssetMimeType(cleanLogical);
 
-    let preloadAs = input.preloadAs;
-    if (!preloadAs && input.preload) {
-      if (mimeType.startsWith('text/css')) preloadAs = 'style';
-      else if (mimeType.startsWith('application/javascript')) preloadAs = 'script';
-      else if (mimeType.startsWith('font/')) preloadAs = 'font';
-      else if (mimeType.startsWith('image/')) preloadAs = 'image';
-    }
+    const preloadAs =
+      input.preloadAs ??
+      (input.preload
+        ? mimeType.startsWith('text/css')
+          ? 'style'
+          : mimeType.startsWith('application/javascript')
+            ? 'script'
+            : mimeType.startsWith('font/')
+              ? 'font'
+              : mimeType.startsWith('image/')
+                ? 'image'
+                : undefined
+        : undefined);
 
     entries[cleanLogical] = {
       logicalPath: cleanLogical,

@@ -17016,3 +17016,183 @@ test('Phase 166: Backslash protocol-relative URL guards & root basePath asset ma
   assert.equal(resolveAssetUrl(rootManifest, 'missing.js'), '/missing.js');
 });
 
+test('Phase 167: view srcset/imagesrcset & backslash URL guards and sanitizeSrcset data:image preservation (ADR-185)', async () => {
+  // 1. SSR blocks /\ and leading \ URLs, unsafe srcset/imagesrcset candidates, and SVG data URIs outside src
+  const { html: ssrHtml } = renderViewToString(
+    h(
+      'div',
+      null,
+      h('a', { href: '/\\evil.example/path' }, 'bad-href'),
+      h('img', { src: '\\evil.example/a.png', alt: 'bad-src' }),
+      h('img', { srcset: 'https://cdn.example/a.png 1x, javascript:alert(1) 2x', alt: 'bad-js-srcset' }),
+      h('img', { srcset: 'data:image/svg+xml,<svg/> 1x', alt: 'bad-svg-srcset' }),
+      h('link', { rel: 'preload', as: 'image', imagesrcset: '/\\evil.example/a.webp 1x' }),
+      h('img', {
+        srcset: 'data:image/png;base64,iVBORw0KGgo= 1x, https://cdn.example/b.png 2x',
+        alt: 'ok-data-srcset',
+      }),
+      h('img', { src: 'data:image/svg+xml;base64,PHN2Zz4=', alt: 'ok-svg-src' }),
+      h('img', { src: '//cdn.example/ok.png', alt: 'ok-proto-rel' })
+    )
+  );
+  assert.ok(!ssrHtml.includes('evil.example'));
+  assert.ok(!ssrHtml.includes('javascript:alert'));
+  assert.ok(!ssrHtml.includes('data:image/svg+xml,<svg'));
+  assert.ok(ssrHtml.includes('srcset="data:image/png;base64,iVBORw0KGgo= 1x, https://cdn.example/b.png 2x"'));
+  assert.ok(ssrHtml.includes('src="data:image/svg+xml;base64,PHN2Zz4="'));
+  assert.ok(ssrHtml.includes('src="//cdn.example/ok.png"'));
+
+  // 2. DOM mount and reactive attribute updates remove unsafe href / srcset / imagesrcset dynamically
+  const { createTestDom } = await import('./testing.ts');
+  const dom = createTestDom();
+  const host = dom.document.createElement('div');
+  const hrefSig = signal('https://example.com/ok');
+  const srcsetSig = signal('data:image/png;base64,iVBORw0KGgo= 1x, https://cdn.example/b.png 2x');
+  const imgSrcSetSig = signal('https://cdn.example/a.webp 1x');
+  const mounted = mountView(
+    host,
+    h(
+      'div',
+      null,
+      h('a', { href: () => hrefSig.get() }, 'link'),
+      h('img', { srcset: () => srcsetSig.get(), alt: 'img' }),
+      h('link', { rel: 'preload', as: 'image', imagesrcset: () => imgSrcSetSig.get() })
+    ),
+    { document: dom.document }
+  );
+  const root = host.children?.[0] as unknown as {
+    children: Array<{ getAttribute: (n: string) => string | null }>;
+  };
+  const [aEl, imgEl, linkEl] = root.children;
+  assert.equal(aEl.getAttribute('href'), 'https://example.com/ok');
+  assert.equal(
+    imgEl.getAttribute('srcset'),
+    'data:image/png;base64,iVBORw0KGgo= 1x, https://cdn.example/b.png 2x'
+  );
+  assert.equal(linkEl.getAttribute('imagesrcset'), 'https://cdn.example/a.webp 1x');
+
+  hrefSig.set('/\\evil.example/bounce');
+  srcsetSig.set('https://cdn.example/a.png 1x, data:image/svg+xml,<svg/> 2x');
+  imgSrcSetSig.set('\\evil.example/a.webp 1x');
+  assert.equal(aEl.getAttribute('href'), null);
+  assert.equal(imgEl.getAttribute('srcset'), null);
+  assert.equal(linkEl.getAttribute('imagesrcset'), null);
+  mounted.unmount();
+
+  // 3. sanitizeHtmlSubset preserves comma-bearing data:image/png;base64,... srcset candidates when allowDataImages: true
+  const sanitized = sanitizeHtmlSubset(
+    '<img srcset="data:image/png;base64,iVBORw0KGgo= 1x, javascript:alert(1) 2x, data:image/svg+xml,<svg/> 3x, vbscript:msgbox(1) 4x, https://cdn.example/b.png 5x" alt="pic">',
+    { allowDataImages: true }
+  );
+  assert.ok(sanitized.includes('data:image/png;base64,iVBORw0KGgo= 1x'));
+  assert.ok(sanitized.includes('https://cdn.example/b.png 5x'));
+  assert.ok(!sanitized.includes('javascript:'));
+  assert.ok(!sanitized.includes('vbscript:'));
+  assert.ok(!sanitized.includes('svg+xml'));
+});
+
+test('Phase 168: renderResponsivePicture enum allowlists and buildAssetManifest basePath trim guard (ADR-186)', () => {
+  // 1. renderResponsivePicture drops unsafe/invalid loading, decoding, and fetchPriority values
+  const unsafePic = renderResponsivePicture({
+    src: 'https://cdn.example/hero.png',
+    alt: 'Hero',
+    widths: [400],
+    loading: 'lazy" onload="alert(1)' as 'lazy',
+    decoding: 'async" data-x="1' as 'async',
+    fetchPriority: 'high" onmouseover="alert(1)' as 'high',
+  });
+  assert.ok(!unsafePic.includes('onload='));
+  assert.ok(!unsafePic.includes('data-x='));
+  assert.ok(!unsafePic.includes('onmouseover='));
+  assert.ok(!unsafePic.includes('loading='));
+  assert.ok(!unsafePic.includes('decoding='));
+  assert.ok(!unsafePic.includes('fetchpriority='));
+
+  const validPic = renderResponsivePicture({
+    src: 'https://cdn.example/hero.png',
+    alt: 'Hero',
+    widths: [400],
+    loading: 'lazy',
+    decoding: 'async',
+    fetchPriority: 'high',
+  });
+  assert.ok(validPic.includes('loading="lazy"'));
+  assert.ok(validPic.includes('decoding="async"'));
+  assert.ok(validPic.includes('fetchpriority="high"'));
+
+  // 2. buildAssetManifest trims basePath before rejecting protocol-relative // or normalizing paths
+  assert.throws(
+    () => buildAssetManifest([{ path: 'app.css', content: 'body{}' }], { basePath: '  //evil.example' }),
+    /Invalid asset basePath/
+  );
+  assert.throws(
+    () => buildAssetManifest([{ path: 'app.css', content: 'body{}' }], { basePath: '\t/\\evil.example' }),
+    /Invalid asset basePath/
+  );
+  const trimmedManifest = buildAssetManifest([{ path: 'app.css', content: 'body{}' }], {
+    basePath: '  /static/  ',
+  });
+  assert.equal(trimmedManifest.basePath, '/static');
+  assert.ok(trimmedManifest.entries['app.css'].hashedPath.startsWith('/static/app.'));
+});
+
+test('Phase 170: sanitizeHtmlSubset HTML5 comment terminators and renderValdevraPage blank lang parity (ADR-188)', () => {
+  // 1. HTML5 abrupt/bang comment terminators cannot bypass sanitization with preserveComments true or false
+  for (const preserveComments of [false, true]) {
+    const abruptImg = sanitizeHtmlSubset('<!--><img src="x" onerror="alert(1)">-->', {
+      preserveComments,
+    });
+    assert.ok(!abruptImg.includes('onerror'), `preserveComments=${preserveComments}: ${abruptImg}`);
+    assert.ok(!abruptImg.includes('<!-->'), `preserveComments=${preserveComments}: ${abruptImg}`);
+
+    const abrupt3 = sanitizeHtmlSubset('<!---><script>bad()</script>-->', {
+      preserveComments,
+    });
+    assert.ok(!abrupt3.includes('<script'), `preserveComments=${preserveComments}: ${abrupt3}`);
+    assert.ok(!abrupt3.includes('bad()'), `preserveComments=${preserveComments}: ${abrupt3}`);
+    assert.ok(!abrupt3.includes('<!--->'), `preserveComments=${preserveComments}: ${abrupt3}`);
+
+    const bangClose = sanitizeHtmlSubset('<!-- x --!><script>bad()</script>-->', {
+      preserveComments,
+    });
+    assert.ok(!bangClose.includes('<script'), `preserveComments=${preserveComments}: ${bangClose}`);
+    assert.ok(!bangClose.includes('bad()'), `preserveComments=${preserveComments}: ${bangClose}`);
+    assert.ok(!bangClose.includes('--!>'), `preserveComments=${preserveComments}: ${bangClose}`);
+
+    const multiDash = sanitizeHtmlSubset('<!--a---->', { preserveComments });
+    assert.ok(!multiDash.includes('---->'), `preserveComments=${preserveComments}: ${multiDash}`);
+    if (preserveComments) {
+      assert.equal(multiDash, '<!--a-->');
+    } else {
+      assert.equal(multiDash, '');
+    }
+  }
+
+  // Legitimate comments survive safely when preserveComments is enabled
+  assert.equal(sanitizeHtmlSubset('<!-- ok --><p>hi</p>', { preserveComments: true }), '<!-- ok --><p>hi</p>');
+  const dashLead = sanitizeHtmlSubset('<!---bar--><p>hi</p>', { preserveComments: true });
+  assert.equal(dashLead, '<!---bar--><p>hi</p>');
+  assert.equal(sanitizeHtmlSubset('<!-- ok --><p>hi</p>', { preserveComments: false }), '<p>hi</p>');
+
+  // 2. renderValdevraPage trims blank/whitespace lang to 'en' (parity with ssr.ts and streaming.ts)
+  const wsLangPage = renderValdevraPage({
+    title: 'Blank Lang',
+    lang: '   ',
+    body: h('p', null, 'hello'),
+  });
+  assert.ok(wsLangPage.includes('<html lang="en">'));
+
+  const emptyLangPage = renderValdevraPage({
+    title: 'Empty Lang',
+    lang: '',
+    body: h('p', null, 'hello'),
+  });
+  assert.ok(emptyLangPage.includes('<html lang="en">'));
+
+  const customLangPage = renderValdevraPage({
+    title: 'French',
+    lang: '  fr  ',
+    body: h('p', null, 'bonjour'),
+  });
+  assert.ok(customLangPage.includes('<html lang="fr">'));
+});

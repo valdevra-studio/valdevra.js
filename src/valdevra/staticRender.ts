@@ -602,13 +602,24 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     const rawUrl = isWebReq ? requestOrPath.url : requestOrPath;
     let urlObj: URL;
     try {
-      if (rawUrl.startsWith('//') || rawUrl.startsWith('/\\') || rawUrl.startsWith('\\')) {
-        throw new TypeError('Protocol-relative request URL is not allowed');
+      const trimmedUrl = rawUrl.trim();
+      if (
+        !trimmedUrl ||
+        // eslint-disable-next-line no-control-regex
+        /[\u0000-\u001f\u007f]/.test(trimmedUrl) ||
+        trimmedUrl.startsWith('//') ||
+        trimmedUrl.startsWith('/\\') ||
+        trimmedUrl.startsWith('\\')
+      ) {
+        throw new TypeError('Protocol-relative or malformed request URL is not allowed');
       }
       urlObj =
-        rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
-          ? new URL(rawUrl)
-          : new URL(rawUrl, 'http://localhost');
+        trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')
+          ? new URL(trimmedUrl)
+          : new URL(trimmedUrl, 'http://localhost');
+      if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
+        throw new TypeError('Unsupported request URL protocol');
+      }
     } catch {
       const badUrlHtml = renderSsrDocument({
         title: '400 — Invalid Request URL',

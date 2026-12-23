@@ -16,17 +16,23 @@ function isReadableSignal<T>(value: T | Signal<T> | (() => T)): value is Signal<
   return (
     typeof value === 'object' &&
     value !== null &&
+    !Array.isArray(value) &&
     typeof (value as Signal<T>).get === 'function'
   );
 }
 
 function readSource<T>(src: T | { get: () => T } | (() => T)): T {
-  if (typeof src === 'function') return (src as () => T)();
-  if (typeof src === 'object' && src !== null && 'get' in src && typeof (src as { get: unknown }).get === 'function') {
-    return (src as { get: () => T }).get();
-  }
-  return src as T;
+  return typeof src === 'function'
+    ? (src as () => T)()
+    : isReadableSignal<T>(src as T | Signal<T> | (() => T))
+      ? (src as { get: () => T }).get()
+      : (src as T);
 }
+
+const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+const isOutside = (root: { contains?: (t: Node) => boolean } | null | undefined, node: Node | null): boolean =>
+  Boolean(node && root && typeof root.contains === 'function' && !root.contains(node));
 
 const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=]+$/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -513,12 +519,9 @@ export const Popover = defineComponent<PopoverProps>(
         const active = typeof document !== 'undefined' ? (document.activeElement as Node | null) : null;
         const root = rootRef.current;
         if (
-          active &&
           active !== document.body &&
           active !== document.documentElement &&
-          root &&
-          typeof root.contains === 'function' &&
-          !root.contains(active)
+          isOutside(root, active)
         ) {
           return;
         }
@@ -527,9 +530,7 @@ export const Popover = defineComponent<PopoverProps>(
       };
       const onPointerDown = (ev: Event) => {
         if (!closeOnOutsideClick || !openSig.get()) return;
-        const target = (ev as MouseEvent).target as Node | null;
-        const root = rootRef.current;
-        if (root && target && typeof root.contains === 'function' && !root.contains(target)) {
+        if (isOutside(rootRef.current, (ev as MouseEvent).target as Node | null)) {
           setOpen(false, false);
         }
       };
@@ -1853,17 +1854,8 @@ const TREND_WORDS: Record<StatTrend, string> = {
 export const StatCard = defineComponent<StatCardProps>(
   (props) => {
     const tag = props.as ?? 'article';
-    const trend: StatTrend =
-      props.trend && Object.prototype.hasOwnProperty.call(TREND_WORDS, props.trend)
-        ? props.trend
-        : 'flat';
-    const resolveValue = (): string => {
-      if (typeof props.value === 'function') return String(props.value());
-      if (typeof props.value === 'object' && props.value !== null && typeof props.value.get === 'function') {
-        return String(props.value.get());
-      }
-      return String(props.value ?? '');
-    };
+    const trend: StatTrend = props.trend && hasOwn(TREND_WORDS, props.trend) ? props.trend : 'flat';
+    const resolveValue = (): string => String(readSource(props.value) ?? '');
     return h(
       tag,
       {
@@ -2976,7 +2968,7 @@ export const FilterChips = defineComponent<FilterChipsProps>(
         : Number.POSITIVE_INFINITY;
 
     const isSelSignal = (v: typeof props.selected): v is Signal<string[]> =>
-      typeof v === 'object' && v !== null && !Array.isArray(v) && 'get' in v && typeof v.get === 'function';
+      isReadableSignal<string[]>(v as string[] | Signal<string[]>);
     const getSelected = (): string[] => {
       if (isSelSignal(props.selected)) return Array.from(new Set(props.selected.get()));
       if (Array.isArray(props.selected)) return Array.from(new Set(props.selected));
@@ -4134,13 +4126,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
       if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
       const onDocClick = (ev: Event) => {
         if (!open.get()) return;
-        const target = ev.target as Node | null;
-        if (
-          target &&
-          rootRef.current &&
-          typeof rootRef.current.contains === 'function' &&
-          !rootRef.current.contains(target)
-        ) {
+        if (isOutside(rootRef.current, ev.target as Node | null)) {
           close(false);
         }
       };
@@ -4197,13 +4183,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
         },
         onFocusOut: (ev: FocusEvent) => {
           if (!open.get()) return;
-          const next = ev.relatedTarget as Node | null;
-          if (
-            next &&
-            rootRef.current &&
-            typeof rootRef.current.contains === 'function' &&
-            !rootRef.current.contains(next)
-          ) {
+          if (isOutside(rootRef.current, ev.relatedTarget as Node | null)) {
             close(false);
           }
         },
@@ -4443,9 +4423,7 @@ export interface StatusDotProps {
 export const StatusDot = defineComponent<StatusDotProps>(
   (props) => {
     const tone: StatusDotTone =
-      props.tone && Object.prototype.hasOwnProperty.call(STATUS_DOT_COLORS, props.tone)
-        ? props.tone
-        : 'neutral';
+      props.tone && hasOwn(STATUS_DOT_COLORS, props.tone) ? props.tone : 'neutral';
     const size =
       typeof props.size === 'number' && Number.isFinite(props.size)
         ? Math.min(24, Math.max(6, Math.round(props.size)))

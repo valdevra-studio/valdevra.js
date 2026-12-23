@@ -1077,30 +1077,17 @@ const NAMED_URL_ENTITIES: Record<string, string> = {
 function decodeHtmlEntities(input: string): string {
   return input.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z0-9#]+);?/gi, (full, body: string) => {
     const lower = body.toLowerCase();
-    if (lower.startsWith('#x')) {
-      const code = Number.parseInt(lower.slice(2), 16);
-      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
-        return String.fromCodePoint(code);
-      }
-      return '';
-    }
-    if (lower.startsWith('#')) {
-      const code = Number.parseInt(lower.slice(1), 10);
-      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
-        return String.fromCodePoint(code);
-      }
-      return '';
+    if (lower[0] === '#') {
+      const hex = lower[1] === 'x';
+      const code = Number.parseInt(lower.slice(hex ? 2 : 1), hex ? 16 : 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     }
     return hasOwn.call(NAMED_URL_ENTITIES, lower) ? NAMED_URL_ENTITIES[lower] : full;
   });
 }
 
 function escapeHtmlAttr(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return escapeHtmlText(raw).replace(/"/g, '&quot;');
 }
 
 function escapeHtmlText(raw: string): string {
@@ -1302,23 +1289,21 @@ const DEFAULT_TAG_ATTRS: Record<string, readonly string[]> = {
 };
 
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'poster', 'cite', 'xlink:href']);
+const HTML_COMMENT_RE = /<!--(?:(-?>)|[\s\S]*?(?:(--!?>)|$))/y;
 
 function sanitizeSrcset(raw: string, urlOptions: SanitizeUrlOptions): string {
-  const candidates = raw
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  const safeParts: string[] = [];
-  for (const cand of candidates) {
-    const tokens = cand.split(/\s+/);
-    const urlPart = tokens[0] ?? '';
-    const descriptor = tokens.slice(1).join(' ');
+  const parts = raw.split(',');
+  const out: string[] = [];
+  const fb = urlOptions.fallback ?? '#blocked';
+  for (let i = 0; i < parts.length; i++) {
+    let cand = parts[i].trim();
+    if (!cand) continue;
+    if (/^data:[^,\s]*$/i.test(cand) && i + 1 < parts.length) cand += `,${parts[++i].trimEnd()}`;
+    const [urlPart = '', ...desc] = cand.split(/\s+/);
     const safe = sanitizeUrl(urlPart, urlOptions);
-    if (safe !== '#blocked' && safe !== (urlOptions.fallback ?? '#blocked')) {
-      safeParts.push(descriptor ? `${safe} ${descriptor}` : safe);
-    }
+    if (safe !== '#blocked' && safe !== fb) out.push(desc.length ? `${safe} ${desc.join(' ')}` : safe);
   }
-  return safeParts.join(', ');
+  return out.join(', ');
 }
 
 function parseTagAttributesFromSlice(rawAttrs: string): Array<{ name: string; value: string; hasValue: boolean }> {
@@ -1406,16 +1391,15 @@ export function sanitizeHtmlSubset(html: string, options: HtmlSanitizeOptions = 
       out += escapeHtmlText(decodeHtmlEntities(src.slice(i, lt)));
     }
 
-    // Comment <!-- ... -->
+    // Comment <!-- ... --> (HTML5 abrupt <!-->, <!---> and --!> terminators)
     if (src.startsWith('<!--', lt)) {
-      const endComment = src.indexOf('-->', lt + 4);
-      const nextPos = endComment === -1 ? src.length : endComment + 3;
-      if (dropStack.length === 0 && options.preserveComments) {
-        const inner = src
-          .slice(lt + 4, endComment === -1 ? src.length : endComment)
-          .replace(/-->/g, '')
-          .replace(/--!>/g, '');
-        out += `<!--${inner}-->`;
+      HTML_COMMENT_RE.lastIndex = lt;
+      const m = HTML_COMMENT_RE.exec(src);
+      const nextPos = m ? lt + m[0].length : src.length;
+      const innerEnd = nextPos - (m?.[1]?.length ?? m?.[2]?.length ?? 0);
+      if (dropStack.length === 0 && options.preserveComments && !m?.[1] && innerEnd > lt + 4) {
+        const inner = src.slice(lt + 4, innerEnd).replace(/--!?>/g, '').replace(/^-?>|-+$/g, '');
+        if (inner && !/^--!?>/.test(inner)) out += `<!--${inner}-->`;
       }
       i = nextPos;
       continue;

@@ -658,34 +658,13 @@ export const Suspense = defineComponent<SuspenseProps>(
 // HTML Escaping, Attribute Security & Independent Server-Side / Streaming Renderer
 // ---------------------------------------------------------------------------
 
-const VOID_HTML_TAGS = new Set([
-  'area',
-  'base',
-  'br',
-  'col',
-  'embed',
-  'hr',
-  'img',
-  'input',
-  'link',
-  'meta',
-  'param',
-  'source',
-  'track',
-  'wbr',
-]);
+const VOID_HTML_TAGS = new Set(
+  'area,base,br,col,embed,hr,img,input,link,meta,param,source,track,wbr'.split(',')
+);
 
-const URL_BEARING_ATTRS = new Set([
-  'href',
-  'xlink:href',
-  'src',
-  'action',
-  'formaction',
-  'poster',
-  'cite',
-  'data',
-  'background',
-]);
+const URL_BEARING_ATTRS = new Set(
+  'href,xlink:href,src,action,formaction,poster,cite,data,background'.split(',')
+);
 
 function isSafeAttrName(name: string): boolean {
   if (!name || UNSAFE_PROP_KEYS.has(name) || name.toLowerCase() === 'srcdoc') return false;
@@ -694,44 +673,38 @@ function isSafeAttrName(name: string): boolean {
   return true;
 }
 
-const HTML_ATTR_ALIASES: Record<string, string> = {
-  className: 'class',
-  htmlFor: 'for',
-  tabIndex: 'tabindex',
-  readOnly: 'readonly',
-  maxLength: 'maxlength',
-  minLength: 'minlength',
-  colSpan: 'colspan',
-  rowSpan: 'rowspan',
-  autoComplete: 'autocomplete',
-  autoFocus: 'autofocus',
-  inputMode: 'inputmode',
-  spellCheck: 'spellcheck',
-  noValidate: 'novalidate',
-  crossOrigin: 'crossorigin',
-  referrerPolicy: 'referrerpolicy',
-  contentEditable: 'contenteditable',
-  enterKeyHint: 'enterkeyhint',
-  autoCapitalize: 'autocapitalize',
-  autoCorrect: 'autocorrect',
-};
+const LOWER_ATTR_ALIASES = new Set(
+  'tabIndex,readOnly,maxLength,minLength,colSpan,rowSpan,autoComplete,autoFocus,inputMode,spellCheck,noValidate,crossOrigin,referrerPolicy,contentEditable,enterKeyHint,autoCapitalize,autoCorrect'.split(',')
+);
 
 function normalizeAttrName(rawKey: string): string {
-  return hasOwnProp(HTML_ATTR_ALIASES, rawKey) ? HTML_ATTR_ALIASES[rawKey] : rawKey;
+  return rawKey === 'className'
+    ? 'class'
+    : rawKey === 'htmlFor'
+      ? 'for'
+      : LOWER_ATTR_ALIASES.has(rawKey)
+        ? rawKey.toLowerCase()
+        : rawKey;
 }
 
 function isSafeAttrUrl(attrName: string, value: string): boolean {
-  if (!URL_BEARING_ATTRS.has(attrName.toLowerCase())) return true;
-  // eslint-disable-next-line no-control-regex
-  const cleaned = value.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-  if (cleaned.startsWith('javascript:') || cleaned.startsWith('vbscript:')) {
-    return false;
-  }
-  if (cleaned.startsWith('data:')) {
-    if (!cleaned.startsWith('data:image/')) return false;
-    if (cleaned.startsWith('data:image/svg+xml') && attrName.toLowerCase() !== 'src') {
-      return false;
-    }
+  const lo = attrName.toLowerCase();
+  const ok = (v: string): boolean => {
+    // eslint-disable-next-line no-control-regex
+    const c = v.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+    return /^(?:\/?\\|javascript:|vbscript:)/.test(c)
+      ? false
+      : c.startsWith('data:')
+        ? c.startsWith('data:image/') && (lo === 'src' || !c.startsWith('data:image/svg+xml'))
+        : true;
+  };
+  if (lo !== 'srcset' && lo !== 'imagesrcset') return !URL_BEARING_ATTRS.has(lo) || ok(value);
+  const parts = value.split(',');
+  for (let i = 0; i < parts.length; i++) {
+    let cand = parts[i].trim();
+    if (!cand) continue;
+    if (/^data:[^,\s]*$/i.test(cand) && i + 1 < parts.length) cand += `,${parts[++i]}`;
+    if (!ok(cand.split(/\s+/)[0] ?? '')) return false;
   }
   return true;
 }
@@ -1346,7 +1319,7 @@ export function renderValdevraPage(options: {
   });
   const safeTitle = escapeHtmlText(options.title);
   const safeDesc = escapeHtmlAttr(options.description ?? 'Rendered natively by Valdevra.js View Engine');
-  const lang = escapeHtmlAttr(options.lang ?? 'en');
+  const lang = escapeHtmlAttr(options.lang?.trim() || 'en');
   const safeState = safeSerializeJsonState(options.state);
   const safeStyles = options.styles ? options.styles.replace(/<\/style/gi, '<\\/style') : '';
   const nonceAttr = safeNonceAttr(options.nonce);

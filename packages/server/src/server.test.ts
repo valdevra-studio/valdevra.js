@@ -9745,3 +9745,119 @@ test('ADR-183: createRscHandler trims body actionId and rejects empty/whitespace
     assert.deepEqual(await res.json(), { ok: false, error: 'Invalid RSC actionId' });
   }
 });
+
+test('ADR-186: createIsrEngine().resolve() rejects whitespace-prefixed protocol-relative, control-char, empty & non-http(s) URLs with 400', async () => {
+  const engine = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/ok',
+        title: 'OK',
+        render: () => '<main>ok</main>',
+      }),
+    ],
+  });
+
+  for (const bad of [
+    '',
+    '   ',
+    '  //evil.example/ok',
+    '\t/\\evil.example/ok',
+    ' \\evil.example/ok',
+    '/ok\r\nheader:1',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'data:text/html,<script>alert(1)</script>',
+  ]) {
+    const res = await engine.resolve(bad);
+    assert.equal(res.status, 400, `Expected 400 for ${JSON.stringify(bad)}, got ${res.status}`);
+  }
+
+  const good = await engine.resolve('  /ok  ');
+  assert.equal(good.status, 200);
+  assert.match(good.html, /<main>ok<\/main>/);
+});
+
+test('ADR-187: renderStreamingSsr neutralizeUnmatchedTemplateClose blocks comment, attribute, raw-text & abrupt-comment breakouts and preserves template-* custom elements', async () => {
+  const cases: Array<{ id: string; html: string; mustContain: string[]; mustNotContain: string[] }> = [
+    {
+      id: 'comment',
+      html: '<!-- <template> --></template><script>bad()</script>',
+      mustContain: ['<!-- <template> -->&lt;/template><script>bad()</script>'],
+      mustNotContain: ['--></template><script>bad()'],
+    },
+    {
+      id: 'abrupt-comment',
+      html: '<!--></template><script>bad()</script><!-- -->',
+      mustContain: ['<!-->&lt;/template><script>bad()</script><!-- -->'],
+      mustNotContain: ['<!--></template>'],
+    },
+    {
+      id: 'abrupt-comment-3',
+      html: '<!---></template><script>bad()</script><!-- -->',
+      mustContain: ['<!--->&lt;/template><script>bad()</script><!-- -->'],
+      mustNotContain: ['<!---></template>'],
+    },
+    {
+      id: 'bang-comment',
+      html: '<!-- x --!></template><script>bad()</script>',
+      mustContain: ['<!-- x --!>&lt;/template><script>bad()</script>'],
+      mustNotContain: ['--!></template>'],
+    },
+    {
+      id: 'attr-quote',
+      html: '<div data-x="<template>"></div></template><script>bad()</script>',
+      mustContain: ['<div data-x="<template>"></div>&lt;/template><script>bad()</script>'],
+      mustNotContain: ['</div></template>'],
+    },
+    {
+      id: 'script-raw',
+      html: '<script>var x="<template>";</script></template><script>bad()</script>',
+      mustContain: ['<script>var x="<template>";</script>&lt;/template><script>bad()</script>'],
+      mustNotContain: ['</script></template><script>bad()'],
+    },
+    {
+      id: 'style-raw',
+      html: '<style>/* <template> */</style></template><script>bad()</script>',
+      mustContain: ['<style>/* <template> */</style>&lt;/template><script>bad()</script>'],
+      mustNotContain: ['</style></template>'],
+    },
+    {
+      id: 'textarea-rcdata',
+      html: '<textarea><template></textarea></template><script>bad()</script>',
+      mustContain: ['<textarea><template></textarea>&lt;/template><script>bad()</script>'],
+      mustNotContain: ['</textarea></template>'],
+    },
+    {
+      id: 'nested-template',
+      html: '<template><p>ok</p></template></template><script>bad()</script>',
+      mustContain: ['<template><p>ok</p></template>&lt;/template><script>bad()</script>'],
+      mustNotContain: ['</template></template>'],
+    },
+    {
+      id: 'custom-element',
+      html: '<template-card><span>ok</span></template-card>',
+      mustContain: ['<template-card><span>ok</span></template-card>'],
+      mustNotContain: ['&lt;/template-card>'],
+    },
+  ];
+
+  const streamed = renderStreamingSsr({
+    title: 'Template Boundary Test',
+    shellHtml: cases.map((c) => `<!--island:${c.id}-->`).join(''),
+    islands: cases.map((c) => ({
+      id: c.id,
+      fallbackHtml: 'loading',
+      resolve: async () => ({ html: c.html }),
+    })),
+  });
+  const out = await streamed.collectText();
+
+  for (const c of cases) {
+    for (const s of c.mustContain) {
+      assert.equal(out.includes(s), true, `[${c.id}] expected output to include ${JSON.stringify(s)}`);
+    }
+    for (const s of c.mustNotContain) {
+      assert.equal(out.includes(s), false, `[${c.id}] expected output NOT to include ${JSON.stringify(s)}`);
+    }
+  }
+});

@@ -80,19 +80,171 @@ function serializeIslandJson(value: unknown, label: string): string {
   }
 }
 
-function neutralizeUnmatchedTemplateClose(html: string): string {
-  let depth = 0;
-  return html.replace(/<\/?template\b/gi, (match) => {
-    if (match.startsWith('</')) {
-      if (depth > 0) {
-        depth -= 1;
-        return match;
-      }
-      return '&lt;/template';
+const RAW_TEXT_TEMPLATE_IGNORE_TAGS = new Set([
+  'script',
+  'style',
+  'textarea',
+  'title',
+  'xmp',
+  'noembed',
+  'noframes',
+  'iframe',
+]);
+
+function isHtmlTagNameChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 45 || // -
+    code === 46 || // .
+    code === 58 || // :
+    code === 95 // _
+  );
+}
+
+function scanHtmlTagEnd(html: string, start: number): number {
+  let i = start;
+  let quote = 0;
+  while (i < html.length) {
+    const ch = html.charCodeAt(i);
+    if (quote !== 0) {
+      if (ch === quote) quote = 0;
+    } else if (ch === 34 || ch === 39) {
+      quote = ch;
+    } else if (ch === 62) {
+      return i + 1;
     }
-    depth += 1;
-    return match;
-  });
+    i += 1;
+  }
+  return html.length;
+}
+
+function findRawTextCloseEnd(html: string, from: number, tagName: string): number {
+  const len = html.length;
+  const tagLen = tagName.length;
+  let i = from;
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) return len;
+    if (
+      lt + 2 + tagLen <= len &&
+      html.charCodeAt(lt + 1) === 47 &&
+      html.slice(lt + 2, lt + 2 + tagLen).toLowerCase() === tagName
+    ) {
+      const nextPos = lt + 2 + tagLen;
+      if (nextPos >= len) return len;
+      const nextCh = html.charCodeAt(nextPos);
+      if (nextCh === 62 || nextCh === 47 || nextCh <= 32) {
+        return scanHtmlTagEnd(html, nextPos);
+      }
+    }
+    i = lt + 1;
+  }
+  return len;
+}
+
+function neutralizeUnmatchedTemplateClose(html: string): string {
+  const len = html.length;
+  let depth = 0;
+  let i = 0;
+  let out = '';
+
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      out += html.slice(i);
+      break;
+    }
+    if (lt > i) {
+      out += html.slice(i, lt);
+    }
+
+    if (html.startsWith('<!--', lt)) {
+      let next: number;
+      if (html.startsWith('<!-->', lt)) {
+        next = lt + 5;
+      } else if (html.startsWith('<!--->', lt)) {
+        next = lt + 6;
+      } else {
+        const endStd = html.indexOf('-->', lt + 4);
+        const endBang = html.indexOf('--!>', lt + 4);
+        if (endStd >= 0 && (endBang < 0 || endStd < endBang)) {
+          next = endStd + 3;
+        } else if (endBang >= 0) {
+          next = endBang + 4;
+        } else {
+          next = len;
+        }
+      }
+      out += html.slice(lt, next);
+      i = next;
+      continue;
+    }
+    if (html.startsWith('<![CDATA[', lt)) {
+      const endCdata = html.indexOf(']]>', lt + 9);
+      const next = endCdata >= 0 ? endCdata + 3 : len;
+      out += html.slice(lt, next);
+      i = next;
+      continue;
+    }
+    if (lt + 1 < len && (html.charCodeAt(lt + 1) === 33 || html.charCodeAt(lt + 1) === 63)) {
+      const endDecl = html.indexOf('>', lt + 2);
+      const next = endDecl >= 0 ? endDecl + 1 : len;
+      out += html.slice(lt, next);
+      i = next;
+      continue;
+    }
+
+    const isClose = lt + 1 < len && html.charCodeAt(lt + 1) === 47;
+    const nameStart = lt + (isClose ? 2 : 1);
+    if (nameStart >= len) {
+      out += html.slice(lt);
+      break;
+    }
+    const firstCode = html.charCodeAt(nameStart);
+    const isAsciiAlpha = (firstCode >= 65 && firstCode <= 90) || (firstCode >= 97 && firstCode <= 122);
+    if (!isAsciiAlpha) {
+      out += '<';
+      i = lt + 1;
+      continue;
+    }
+
+    let nameEnd = nameStart + 1;
+    while (nameEnd < len && isHtmlTagNameChar(html.charCodeAt(nameEnd))) {
+      nameEnd += 1;
+    }
+    const tagName = html.slice(nameStart, nameEnd).toLowerCase();
+    const tagEnd = scanHtmlTagEnd(html, nameEnd);
+
+    if (tagName === 'template') {
+      if (isClose) {
+        if (depth > 0) {
+          depth -= 1;
+          out += html.slice(lt, tagEnd);
+        } else {
+          out += `&lt;${html.slice(lt + 1, tagEnd)}`;
+        }
+      } else {
+        depth += 1;
+        out += html.slice(lt, tagEnd);
+      }
+      i = tagEnd;
+      continue;
+    }
+
+    if (!isClose && RAW_TEXT_TEMPLATE_IGNORE_TAGS.has(tagName)) {
+      const blockEnd = findRawTextCloseEnd(html, tagEnd, tagName);
+      out += html.slice(lt, blockEnd);
+      i = blockEnd;
+      continue;
+    }
+
+    out += html.slice(lt, tagEnd);
+    i = tagEnd;
+  }
+
+  return out;
 }
 
 export function defineIsland<TProps extends Record<string, unknown>>(

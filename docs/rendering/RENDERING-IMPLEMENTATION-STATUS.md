@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-184`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-188`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 139/139 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 143/143 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -144,4 +144,8 @@ This document reflects **actual implemented and verified** functionality in the 
 | UI `DataTable` Infinity-Safe Sorting & Headless DOM Event Listener Guards (`ADR-182`) | `VERIFIED` | `src/valdevra/{viewComponents,viewProComponents}.ts` + `core.test.ts` Phase 165 + `ADR-182` |
 | RSC `srcSet` Candidate Validation, `actionId` Normalization & `useDataQuery` Key Safety (`ADR-183`) | `VERIFIED` | `src/valdevra/{rscClient.tsx,rsc.ts,react.tsx}` + `{react,server}.test.*` + `ADR-183` |
 | SEO/Styles Backslash Protocol-Relative URL Guards & Root `basePath` Asset Normalization (`ADR-184`) | `VERIFIED` | `src/valdevra/{seoA11y,styles}.ts` + `core.test.ts` Phase 166 + `ADR-184` |
+| View `srcset`/`imagesrcset` & Backslash URL Guards and `sanitizeSrcset()` Data-URL Preservation (`ADR-185`) | `VERIFIED` | `src/valdevra/{view,security}.ts` + `core.test.ts` Phase 167 + `ADR-185` |
+| ISR URL Whitespace/Protocol Hardening & `styles.ts` Picture Enum / `basePath` Trim Guards (`ADR-186`) | `VERIFIED` | `src/valdevra/{staticRender,styles}.ts` + `{core,server}.test.ts` + `ADR-186` |
+| HTML5-Aware Streaming `<template>` Close Neutralization & Custom-Element Preservation (`ADR-187`) | `VERIFIED` | `src/valdevra/streaming.ts` + `server.test.ts` + `ADR-187` |
+| `sanitizeHtmlSubset` HTML5 Comment Terminators, `renderValdevraPage` Blank `lang` Parity & `renderAtRuleBlock` Dedup (`ADR-188`) | `VERIFIED` | `src/valdevra/{security,view,styles}.ts` + `core.test.ts` Phase 170 + `ADR-188` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |
