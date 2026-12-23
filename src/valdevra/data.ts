@@ -147,6 +147,7 @@ function decodeBodyPayload(rawText: string, contentType: string): unknown {
 }
 
 const JSON_CT = 'application/json; charset=utf-8';
+const WIRE_CT = 'application/vnd.valdevra.wire+json; charset=utf-8';
 function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -2549,10 +2550,14 @@ function appendFormValue(target: Record<string, unknown>, rawKey: string, val: u
   }
 }
 
+const HTTP_HIER_RE = /^https?:\/\//i;
+
 function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): boolean {
   if (!rawHeader) return false;
+  const trimmed = rawHeader.trim();
+  if (!HTTP_HIER_RE.test(trimmed)) return false;
   try {
-    return new URL(rawHeader).origin.toLowerCase() === expectedOrigin;
+    return new URL(trimmed).origin.toLowerCase() === expectedOrigin;
   } catch {
     return false;
   }
@@ -2644,7 +2649,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     const respondJson = (res: ActionExecutionResult<unknown>): Response => {
       const headers: Record<string, string> = {
         'cache-control': 'no-store',
-        'content-type': isWireAccept ? 'application/vnd.valdevra.wire+json; charset=utf-8' : JSON_CT,
+        'content-type': isWireAccept ? WIRE_CT : JSON_CT,
       };
       if (res.redirectTo) headers['x-valdevra-action-redirect'] = res.redirectTo;
       return new Response(isWireAccept ? serializeWireData(res) : JSON.stringify(res), {
@@ -2794,14 +2799,9 @@ export function createActionHandler<TContext = Record<string, unknown>>(
 
       let originOk = false;
       const hasOriginOrReferer = Boolean(originHeader || refererHeader);
-      if (originHeader) {
-        try {
-          originOk = allowedOrigins.has(new URL(originHeader).origin.toLowerCase());
-        } catch {
-          originOk = false;
-        }
-      } else if (refererHeader) {
-        originOk = Array.from(allowedOrigins).some((orig) => isSameOriginUrl(refererHeader, orig));
+      const originSrc = originHeader || refererHeader;
+      if (originSrc) {
+        originOk = Array.from(allowedOrigins).some((orig) => isSameOriginUrl(originSrc, orig));
       } else if (hasCustomFetchHeader) {
         originOk = true;
       }
@@ -2843,9 +2843,9 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       let target = result.redirectTo;
       if (!target) {
         const ref = request.headers.get('referer');
-        if (ref) {
+        if (ref && HTTP_HIER_RE.test(ref.trim())) {
           try {
-            const refUrl = new URL(ref);
+            const refUrl = new URL(ref.trim());
             if (refUrl.origin === url.origin) {
               target = `${refUrl.pathname}${refUrl.search}`;
             }
@@ -2996,7 +2996,7 @@ export function createDataLoaderHandler(
         return new Response(serializeWireData({ ok: true, loaderId: loader.id, data: output }), {
           status: 200,
           headers: {
-            'content-type': 'application/vnd.valdevra.wire+json; charset=utf-8',
+            'content-type': WIRE_CT,
             'cache-control': 'no-store',
           },
         });
@@ -3181,10 +3181,10 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       if (isFormDataBody) {
         body = input as FormData;
       } else if (useWire) {
-        headers['content-type'] = 'application/vnd.valdevra.wire+json; charset=utf-8';
+        headers['content-type'] = WIRE_CT;
         body = serializeWireData(input ?? {});
       } else {
-        headers['content-type'] = 'application/json; charset=utf-8';
+        headers['content-type'] = JSON_CT;
         body = JSON.stringify(input ?? {});
       }
 

@@ -613,10 +613,11 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       ) {
         throw new TypeError('Protocol-relative or malformed request URL is not allowed');
       }
-      urlObj =
-        trimmedUrl.startsWith('http://') || trimmedUrl.startsWith('https://')
-          ? new URL(trimmedUrl)
-          : new URL(trimmedUrl, 'http://localhost');
+      const isAbsHttp = /^https?:\/\//i.test(trimmedUrl);
+      if (!isAbsHttp && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedUrl)) {
+        throw new TypeError('Unsupported or malformed request URL scheme');
+      }
+      urlObj = isAbsHttp ? new URL(trimmedUrl) : new URL(trimmedUrl, 'http://localhost');
       if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
         throw new TypeError('Unsupported request URL protocol');
       }

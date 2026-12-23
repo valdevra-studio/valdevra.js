@@ -1,3 +1,5 @@
+import { escapeHtmlText, HTML_COMMENT_RE, scanTagEnd, VOID_HTML_TAGS } from './htmlInternals.ts';
+
 export class ValdevraSecurityError extends Error {
   readonly code: string;
   readonly statusCode: number;
@@ -589,6 +591,8 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
   return h === p;
 }
 
+const HTTP_HIER_RE = /^https?:\/\//i;
+
 export function validateOutboundUrl(
   rawUrl: string,
   policy: OutboundUrlPolicy = {}
@@ -605,6 +609,9 @@ export function validateOutboundUrl(
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !HTTP_HIER_RE.test(trimmed)) {
+      throw 0;
+    }
   } catch {
     return { ok: false, code: 'INVALID_URL', reason: 'Malformed outbound URL' };
   }
@@ -1090,13 +1097,6 @@ function escapeHtmlAttr(raw: string): string {
   return escapeHtmlText(raw).replace(/"/g, '&quot;');
 }
 
-function escapeHtmlText(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 export function sanitizeUrl(rawUrl: string, options: SanitizeUrlOptions = {}): string {
   const fallback = options.fallback ?? '#blocked';
   const allowRelative = options.allowRelative ?? true;
@@ -1127,6 +1127,7 @@ export function sanitizeUrl(rawUrl: string, options: SanitizeUrlOptions = {}): s
     }
     try {
       if (scheme === 'http' || scheme === 'https') {
+        if (!HTTP_HIER_RE.test(decoded)) return fallback;
         const parsed = new URL(decoded);
         return parsed.toString();
       }
@@ -1228,23 +1229,6 @@ const DEFAULT_ALLOWED_HTML_TAGS = new Set([
   'wbr',
 ]);
 
-const VOID_HTML_TAGS = new Set([
-  'area',
-  'base',
-  'br',
-  'col',
-  'embed',
-  'hr',
-  'img',
-  'input',
-  'link',
-  'meta',
-  'param',
-  'source',
-  'track',
-  'wbr',
-]);
-
 const DROP_CONTAINER_TAGS = new Set([
   'script',
   'style',
@@ -1289,7 +1273,6 @@ const DEFAULT_TAG_ATTRS: Record<string, readonly string[]> = {
 };
 
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'poster', 'cite', 'xlink:href']);
-const HTML_COMMENT_RE = /<!--(?:(-?>)|[\s\S]*?(?:(--!?>)|$))/y;
 
 function sanitizeSrcset(raw: string, urlOptions: SanitizeUrlOptions): string {
   const parts = raw.split(',');
@@ -1341,23 +1324,6 @@ function parseTagAttributesFromSlice(rawAttrs: string): Array<{ name: string; va
     }
   }
   return attrs;
-}
-
-function scanTagEnd(input: string, ltIndex: number): number {
-  let quote: string | null = null;
-  for (let i = ltIndex + 1; i < input.length; i++) {
-    const ch = input[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '>') {
-      return i;
-    }
-  }
-  return -1;
 }
 
 export function sanitizeHtmlSubset(html: string, options: HtmlSanitizeOptions = {}): string {
@@ -2006,15 +1972,24 @@ export interface SecurityAuditReport {
 
 export function auditSecurityConfig(config: SecurityConfigAuditInput): SecurityAuditReport {
   const issues: SecurityAuditIssue[] = [];
+  const push = (
+    code: string,
+    level: SecurityAuditIssue['level'],
+    cwe: string,
+    message: string,
+    remediation: string
+  ) => {
+    issues.push({ code, level, cwe, message, remediation });
+  };
 
   if (config.corsOrigin === '*') {
-    issues.push({
-      code: 'SEC_CORS_WILDCARD',
-      level: 'error',
-      cwe: 'CWE-942',
-      message: 'CORS origin is configured as wildcard "*", allowing arbitrary cross-origin requests.',
-      remediation: 'Restrict cors({ origin }) to an explicit list of trusted origins.',
-    });
+    push(
+      'SEC_CORS_WILDCARD',
+      'error',
+      'CWE-942',
+      'CORS origin is configured as wildcard "*", allowing arbitrary cross-origin requests.',
+      'Restrict cors({ origin }) to an explicit list of trusted origins.'
+    );
   }
 
   for (const [label, secretVal, code] of [
@@ -2022,167 +1997,167 @@ export function auditSecurityConfig(config: SecurityConfigAuditInput): SecurityA
     ['jwtSecret', config.jwtSecret, 'SEC_WEAK_JWT_SECRET'],
   ] as const) {
     if (secretVal !== undefined && secretVal.trim().length > 0 && secretVal.trim().length < 24) {
-      issues.push({
+      push(
         code,
-        level: 'error',
-        cwe: 'CWE-326',
-        message: `${label} is shorter than 24 characters (${secretVal.trim().length} chars).`,
-        remediation: `Use at least 32 random bytes from CSPRNG or secret manager for ${label}.`,
-      });
+        'error',
+        'CWE-326',
+        `${label} is shorter than 24 characters (${secretVal.trim().length} chars).`,
+        `Use at least 32 random bytes from CSPRNG or secret manager for ${label}.`
+      );
     }
   }
 
   if (config.cookieHttpOnly === false) {
-    issues.push({
-      code: 'SEC_COOKIE_NOT_HTTPONLY',
-      level: 'error',
-      cwe: 'CWE-1004',
-      message: 'Session cookies have httpOnly disabled, exposing tokens to document.cookie scripts.',
-      remediation: 'Enable httpOnly: true on session cookies.',
-    });
+    push(
+      'SEC_COOKIE_NOT_HTTPONLY',
+      'error',
+      'CWE-1004',
+      'Session cookies have httpOnly disabled, exposing tokens to document.cookie scripts.',
+      'Enable httpOnly: true on session cookies.'
+    );
   }
 
   if (config.cookieSameSite === 'None' && config.cookieSecure === false) {
-    issues.push({
-      code: 'SEC_COOKIE_SAMESITE_INSECURE',
-      level: 'error',
-      cwe: 'CWE-614',
-      message: 'SameSite=None cookies require Secure=true.',
-      remediation: 'Set secure: true when issuing SameSite=None cookies over HTTPS.',
-    });
+    push(
+      'SEC_COOKIE_SAMESITE_INSECURE',
+      'error',
+      'CWE-614',
+      'SameSite=None cookies require Secure=true.',
+      'Set secure: true when issuing SameSite=None cookies over HTTPS.'
+    );
   } else if (config.cookieSecure === false) {
-    issues.push({
-      code: 'SEC_COOKIE_NOT_SECURE',
-      level: 'warning',
-      cwe: 'CWE-614',
-      message: 'Cookies do not enforce the Secure flag in production.',
-      remediation: 'Enable cookieSecure: true in production TLS environments.',
-    });
+    push(
+      'SEC_COOKIE_NOT_SECURE',
+      'warning',
+      'CWE-614',
+      'Cookies do not enforce the Secure flag in production.',
+      'Enable cookieSecure: true in production TLS environments.'
+    );
   }
 
   if (config.csrfEnabled === false) {
-    issues.push({
-      code: 'SEC_CSRF_DISABLED',
-      level: 'error',
-      cwe: 'CWE-352',
-      message: 'CSRF protection is disabled for state-changing routes.',
-      remediation: 'Enable cookieCsrfGuard() or createCsrfTokenManager() on mutations.',
-    });
+    push(
+      'SEC_CSRF_DISABLED',
+      'error',
+      'CWE-352',
+      'CSRF protection is disabled for state-changing routes.',
+      'Enable cookieCsrfGuard() or createCsrfTokenManager() on mutations.'
+    );
   }
 
   if (config.exposeStackTraces === true) {
-    issues.push({
-      code: 'SEC_STACK_TRACE_EXPOSURE',
-      level: 'error',
-      cwe: 'CWE-209',
-      message: 'Internal stack traces are exposed to HTTP clients.',
-      remediation: 'Use createErrorBoundary({ exposeInternalErrors: false }) in production.',
-    });
+    push(
+      'SEC_STACK_TRACE_EXPOSURE',
+      'error',
+      'CWE-209',
+      'Internal stack traces are exposed to HTTP clients.',
+      'Use createErrorBoundary({ exposeInternalErrors: false }) in production.'
+    );
   }
 
   if (config.cspEnabled === false) {
-    issues.push({
-      code: 'SEC_CSP_DISABLED',
-      level: 'warning',
-      cwe: 'CWE-693',
-      message: 'Content-Security-Policy header generation is disabled.',
-      remediation: 'Generate per-request nonces via generateCspNonce() and buildCspHeader().',
-    });
+    push(
+      'SEC_CSP_DISABLED',
+      'warning',
+      'CWE-693',
+      'Content-Security-Policy header generation is disabled.',
+      'Generate per-request nonces via generateCspNonce() and buildCspHeader().'
+    );
   }
 
   if (config.cspDirectives) {
     const scriptTokens = config.cspDirectives.scriptSrc ?? [];
     if (scriptTokens.includes("'unsafe-eval'")) {
-      issues.push({
-        code: 'SEC_CSP_UNSAFE_EVAL',
-        level: 'error',
-        cwe: 'CWE-79',
-        message: "CSP script-src permits 'unsafe-eval', weakening XSS script execution protection.",
-        remediation: "Remove 'unsafe-eval' and rely on CSP nonces or hashes.",
-      });
+      push(
+        'SEC_CSP_UNSAFE_EVAL',
+        'error',
+        'CWE-79',
+        "CSP script-src permits 'unsafe-eval', weakening XSS script execution protection.",
+        "Remove 'unsafe-eval' and rely on CSP nonces or hashes."
+      );
     }
     if (scriptTokens.includes("'unsafe-inline'") || scriptTokens.includes('*')) {
-      issues.push({
-        code: 'SEC_CSP_WEAK_SCRIPT_SRC',
-        level: 'warning',
-        cwe: 'CWE-79',
-        message: "CSP script-src uses 'unsafe-inline' or wildcard '*'.",
-        remediation: "Use generateCspNonce() per-request nonces instead of 'unsafe-inline' or '*'.",
-      });
+      push(
+        'SEC_CSP_WEAK_SCRIPT_SRC',
+        'warning',
+        'CWE-79',
+        "CSP script-src uses 'unsafe-inline' or wildcard '*'.",
+        "Use generateCspNonce() per-request nonces instead of 'unsafe-inline' or '*'."
+      );
     }
   }
 
   if (config.rateLimitEnabled === false) {
-    issues.push({
-      code: 'SEC_RATE_LIMIT_DISABLED',
-      level: 'warning',
-      cwe: 'CWE-770',
-      message: 'API rate limiting is disabled, increasing brute-force and DoS risk.',
-      remediation: 'Attach rateLimit() middleware or createRateLimiter() on sensitive endpoints.',
-    });
+    push(
+      'SEC_RATE_LIMIT_DISABLED',
+      'warning',
+      'CWE-770',
+      'API rate limiting is disabled, increasing brute-force and DoS risk.',
+      'Attach rateLimit() middleware or createRateLimiter() on sensitive endpoints.'
+    );
   }
 
   if (config.httpsEnforced === false) {
-    issues.push({
-      code: 'SEC_HTTP_UNENCRYPTED',
-      level: 'warning',
-      cwe: 'CWE-319',
-      message: 'HTTPS transport enforcement is disabled.',
-      remediation: 'Enforce HTTPS with Strict-Transport-Security in production.',
-    });
+    push(
+      'SEC_HTTP_UNENCRYPTED',
+      'warning',
+      'CWE-319',
+      'HTTPS transport enforcement is disabled.',
+      'Enforce HTTPS with Strict-Transport-Security in production.'
+    );
   }
 
   if (
     config.hstsMaxAge !== undefined &&
     (!Number.isFinite(config.hstsMaxAge) || config.hstsMaxAge < 15_552_000)
   ) {
-    issues.push({
-      code: 'SEC_HSTS_SHORT_MAX_AGE',
-      level: 'warning',
-      cwe: 'CWE-319',
-      message: `HSTS max-age (${config.hstsMaxAge}s) is below recommended 180-day minimum (15552000s).`,
-      remediation: 'Configure Strict-Transport-Security with maxAgeSec >= 31536000.',
-    });
+    push(
+      'SEC_HSTS_SHORT_MAX_AGE',
+      'warning',
+      'CWE-319',
+      `HSTS max-age (${config.hstsMaxAge}s) is below recommended 180-day minimum (15552000s).`,
+      'Configure Strict-Transport-Security with maxAgeSec >= 31536000.'
+    );
   }
 
   if (config.hidePoweredBy === false) {
-    issues.push({
-      code: 'SEC_POWERED_BY_EXPOSED',
-      level: 'warning',
-      cwe: 'CWE-200',
-      message: 'X-Powered-By header exposes runtime fingerprinting metadata.',
-      remediation: 'Enable securityHeaders({ hidePoweredBy: true }) in production.',
-    });
+    push(
+      'SEC_POWERED_BY_EXPOSED',
+      'warning',
+      'CWE-200',
+      'X-Powered-By header exposes runtime fingerprinting metadata.',
+      'Enable securityHeaders({ hidePoweredBy: true }) in production.'
+    );
   }
 
   if (config.coop === false) {
-    issues.push({
-      code: 'SEC_COOP_DISABLED',
-      level: 'warning',
-      cwe: 'CWE-693',
-      message: 'Cross-Origin-Opener-Policy header is explicitly disabled.',
-      remediation: 'Configure crossOriginOpenerPolicy: "same-origin" via buildSecurityHeaders().',
-    });
+    push(
+      'SEC_COOP_DISABLED',
+      'warning',
+      'CWE-693',
+      'Cross-Origin-Opener-Policy header is explicitly disabled.',
+      'Configure crossOriginOpenerPolicy: "same-origin" via buildSecurityHeaders().'
+    );
   }
 
   if (config.corp === false) {
-    issues.push({
-      code: 'SEC_CORP_DISABLED',
-      level: 'warning',
-      cwe: 'CWE-693',
-      message: 'Cross-Origin-Resource-Policy header is explicitly disabled.',
-      remediation: 'Configure crossOriginResourcePolicy: "same-origin" via buildSecurityHeaders().',
-    });
+    push(
+      'SEC_CORP_DISABLED',
+      'warning',
+      'CWE-693',
+      'Cross-Origin-Resource-Policy header is explicitly disabled.',
+      'Configure crossOriginResourcePolicy: "same-origin" via buildSecurityHeaders().'
+    );
   }
 
   if (config.webhookSignatureRequired === false) {
-    issues.push({
-      code: 'SEC_WEBHOOK_UNSIGNED',
-      level: 'error',
-      cwe: 'CWE-345',
-      message: 'Inbound webhook signature verification is disabled.',
-      remediation: 'Verify HMAC-SHA256 signatures and replay timestamps with createRequestSigner().',
-    });
+    push(
+      'SEC_WEBHOOK_UNSIGNED',
+      'error',
+      'CWE-345',
+      'Inbound webhook signature verification is disabled.',
+      'Verify HMAC-SHA256 signatures and replay timestamps with createRequestSigner().'
+    );
   }
 
   const errorCount = issues.filter((i) => i.level === 'error').length;

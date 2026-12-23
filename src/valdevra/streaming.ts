@@ -14,6 +14,7 @@ function isSafeAssetHref(href: string): boolean {
   const pathPart = trimmed.split('?')[0].split('#')[0];
   if (/[;,\\]/.test(pathPart)) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  if (!/^https?:\/\//i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';

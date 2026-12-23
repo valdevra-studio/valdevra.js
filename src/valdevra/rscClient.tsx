@@ -142,9 +142,12 @@ function isSafeFlightUrl(rawUrl: string): boolean {
   if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
     return false;
   }
+  if (/^https?:/.test(normalized) && !/^https?:\/\//.test(normalized)) {
+    return false;
+  }
   if (
     normalized.startsWith('data:') &&
-    (!normalized.startsWith('data:image/') || normalized.startsWith('data:image/svg+xml'))
+    (!normalized.startsWith('data:image/') || normalized.startsWith('data:image/svg'))
   ) {
     return false;
   }

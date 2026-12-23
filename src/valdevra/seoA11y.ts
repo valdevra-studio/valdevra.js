@@ -2,6 +2,7 @@
 // Valdevra.js SEO, Metadata, Sitemap, Robots & Accessibility Diagnostics
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
+import { VOID_HTML_TAGS } from './htmlInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -149,17 +150,12 @@ function isSafeHttpOrRelativeUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
+  return isSafeAbsoluteHttpUrl(trimmed);
 }
 
 function isSafeAbsoluteHttpUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return false;
+  if (!/^https?:\/\//i.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -532,118 +528,135 @@ export function generateSitemapIndexXml(sitemaps: readonly SitemapIndexEntry[]):
 
 export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAuditReport {
   const issues: DiagnosticIssue[] = [];
+  const pushIssue = (
+    level: DiagnosticIssue['level'],
+    code: string,
+    message: string,
+    remediation: string,
+    tag?: string,
+    line?: number
+  ) => {
+    issues.push({
+      level,
+      code,
+      ...(tag !== undefined ? { tag } : {}),
+      ...(line !== undefined ? { line } : {}),
+      message,
+      remediation,
+    });
+  };
 
   const title = (meta.title ?? '').trim();
   if (!title) {
-    issues.push({
-      level: 'error',
-      code: 'SEO_MISSING_TITLE',
-      message: 'Page metadata is missing a <title>.',
-      remediation: 'Provide a descriptive 15-60 character page title.',
-    });
+    pushIssue(
+      'error',
+      'SEO_MISSING_TITLE',
+      'Page metadata is missing a <title>.',
+      'Provide a descriptive 15-60 character page title.'
+    );
   } else if (title.length < 10 || title.length > 65) {
-    issues.push({
-      level: 'warning',
-      code: 'SEO_TITLE_LENGTH',
-      message: `Title length is ${title.length} chars (recommended 10-65 chars).`,
-      remediation: 'Refine title length so search snippets avoid truncation.',
-    });
+    pushIssue(
+      'warning',
+      'SEO_TITLE_LENGTH',
+      `Title length is ${title.length} chars (recommended 10-65 chars).`,
+      'Refine title length so search snippets avoid truncation.'
+    );
   }
 
   const desc = (meta.description ?? '').trim();
   if (!desc) {
-    issues.push({
-      level: 'error',
-      code: 'SEO_MISSING_DESCRIPTION',
-      message: 'Page metadata is missing a meta description.',
-      remediation: 'Add a 50-160 character meta description summarizing the page.',
-    });
+    pushIssue(
+      'error',
+      'SEO_MISSING_DESCRIPTION',
+      'Page metadata is missing a meta description.',
+      'Add a 50-160 character meta description summarizing the page.'
+    );
   } else if (desc.length < 50 || desc.length > 160) {
-    issues.push({
-      level: 'warning',
-      code: 'SEO_DESCRIPTION_LENGTH',
-      message: `Meta description is ${desc.length} chars (recommended 50-160 chars).`,
-      remediation: 'Adjust description length between 50 and 160 characters.',
-    });
+    pushIssue(
+      'warning',
+      'SEO_DESCRIPTION_LENGTH',
+      `Meta description is ${desc.length} chars (recommended 50-160 chars).`,
+      'Adjust description length between 50 and 160 characters.'
+    );
   }
 
   if (!meta.canonical) {
-    issues.push({
-      level: 'warning',
-      code: 'SEO_MISSING_CANONICAL',
-      message: 'Canonical URL is not set.',
-      remediation: 'Specify meta.canonical to prevent duplicate indexing across query variants.',
-    });
+    pushIssue(
+      'warning',
+      'SEO_MISSING_CANONICAL',
+      'Canonical URL is not set.',
+      'Specify meta.canonical to prevent duplicate indexing across query variants.'
+    );
   } else if (!isSafeHttpOrRelativeUrl(meta.canonical)) {
-    issues.push({
-      level: 'error',
-      code: 'SEO_INVALID_CANONICAL',
-      message: `Unsafe or invalid canonical URL "${meta.canonical}".`,
-      remediation: 'Use an https:// URL or root-relative /path.',
-    });
+    pushIssue(
+      'error',
+      'SEO_INVALID_CANONICAL',
+      `Unsafe or invalid canonical URL "${meta.canonical}".`,
+      'Use an https:// URL or root-relative /path.'
+    );
   }
 
   if (!meta.openGraph?.image) {
-    issues.push({
-      level: 'warning',
-      code: 'SEO_MISSING_OG_IMAGE',
-      message: 'Open Graph preview image (og:image) is not configured.',
-      remediation: 'Configure openGraph.image for rich social share previews.',
-    });
+    pushIssue(
+      'warning',
+      'SEO_MISSING_OG_IMAGE',
+      'Open Graph preview image (og:image) is not configured.',
+      'Configure openGraph.image for rich social share previews.'
+    );
   } else if (!isSafeHttpOrRelativeUrl(meta.openGraph.image)) {
-    issues.push({
-      level: 'error',
-      code: 'SEO_INVALID_OG_IMAGE',
-      message: `Unsafe or invalid Open Graph image URL "${meta.openGraph.image}".`,
-      remediation: 'Use an https:// URL or root-relative /path for openGraph.image.',
-    });
+    pushIssue(
+      'error',
+      'SEO_INVALID_OG_IMAGE',
+      `Unsafe or invalid Open Graph image URL "${meta.openGraph.image}".`,
+      'Use an https:// URL or root-relative /path for openGraph.image.'
+    );
   }
 
   if (meta.openGraph?.url && !isSafeHttpOrRelativeUrl(meta.openGraph.url)) {
-    issues.push({
-      level: 'error',
-      code: 'SEO_INVALID_OG_URL',
-      message: `Unsafe or invalid Open Graph URL "${meta.openGraph.url}".`,
-      remediation: 'Use an https:// URL or root-relative /path for openGraph.url.',
-    });
+    pushIssue(
+      'error',
+      'SEO_INVALID_OG_URL',
+      `Unsafe or invalid Open Graph URL "${meta.openGraph.url}".`,
+      'Use an https:// URL or root-relative /path for openGraph.url.'
+    );
   }
 
   if (meta.twitter?.image && !isSafeHttpOrRelativeUrl(meta.twitter.image)) {
-    issues.push({
-      level: 'error',
-      code: 'SEO_INVALID_TWITTER_IMAGE',
-      message: `Unsafe or invalid Twitter card image URL "${meta.twitter.image}".`,
-      remediation: 'Use an https:// URL or root-relative /path for twitter.image.',
-    });
+    pushIssue(
+      'error',
+      'SEO_INVALID_TWITTER_IMAGE',
+      `Unsafe or invalid Twitter card image URL "${meta.twitter.image}".`,
+      'Use an https:// URL or root-relative /path for twitter.image.'
+    );
   }
 
   if (html) {
     const parsedTags = tokenizeHtmlElements(html);
     const h1Count = parsedTags.filter((t) => !t.closing && t.tag === 'h1').length;
     if (h1Count === 0) {
-      issues.push({
-        level: 'warning',
-        code: 'SEO_MISSING_H1',
-        message: 'Document markup contains no <h1> primary heading.',
-        remediation: 'Include a single semantic <h1> describing the primary topic.',
-      });
+      pushIssue(
+        'warning',
+        'SEO_MISSING_H1',
+        'Document markup contains no <h1> primary heading.',
+        'Include a single semantic <h1> describing the primary topic.'
+      );
     } else if (h1Count > 1) {
-      issues.push({
-        level: 'warning',
-        code: 'SEO_MULTIPLE_H1',
-        message: `Document contains ${h1Count} <h1> headings.`,
-        remediation: 'Prefer a single top-level <h1> and nest sub-sections with <h2>/<h3>.',
-      });
+      pushIssue(
+        'warning',
+        'SEO_MULTIPLE_H1',
+        `Document contains ${h1Count} <h1> headings.`,
+        'Prefer a single top-level <h1> and nest sub-sections with <h2>/<h3>.'
+      );
     }
 
     const titleTags = parsedTags.filter((t) => !t.closing && t.tag === 'title').length;
     if (titleTags > 1) {
-      issues.push({
-        level: 'warning',
-        code: 'SEO_DUPLICATE_TITLE',
-        message: `HTML contains ${titleTags} <title> tags.`,
-        remediation: 'Emit only a single <title> element in <head>.',
-      });
+      pushIssue(
+        'warning',
+        'SEO_DUPLICATE_TITLE',
+        `HTML contains ${titleTags} <title> tags.`,
+        'Emit only a single <title> element in <head>.'
+      );
     }
 
     const metaDescTags = parsedTags.filter(
@@ -654,12 +667,12 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
         t.attrs.name.toLowerCase() === 'description'
     ).length;
     if (metaDescTags > 1) {
-      issues.push({
-        level: 'warning',
-        code: 'SEO_DUPLICATE_DESCRIPTION',
-        message: `HTML contains ${metaDescTags} <meta name="description"> tags.`,
-        remediation: 'Deduplicate meta descriptions using mergePageMetadata().',
-      });
+      pushIssue(
+        'warning',
+        'SEO_DUPLICATE_DESCRIPTION',
+        `HTML contains ${metaDescTags} <meta name="description"> tags.`,
+        'Deduplicate meta descriptions using mergePageMetadata().'
+      );
     }
 
     const robotsMeta = parsedTags.find(
@@ -672,12 +685,12 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
         /\bnoindex\b/i.test(t.attrs.content)
     );
     if (robotsMeta) {
-      issues.push({
-        level: 'warning',
-        code: 'SEO_NOINDEX_DIRECTIVE',
-        message: 'Document contains a robots "noindex" directive.',
-        remediation: 'Ensure "noindex" is intentional before deploying indexable landing pages.',
-      });
+      pushIssue(
+        'warning',
+        'SEO_NOINDEX_DIRECTIVE',
+        'Document contains a robots "noindex" directive.',
+        'Ensure "noindex" is intentional before deploying indexable landing pages.'
+      );
     }
 
     for (const tok of parsedTags) {
@@ -691,14 +704,14 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
       }
       const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(tok.innerStart));
       if (!closeMatch) {
-        issues.push({
-          level: 'error',
-          code: 'SEO_INVALID_JSON_LD',
-          tag: 'script',
-          line: tok.line,
-          message: 'Unclosed <script type="application/ld+json"> structured data block.',
-          remediation: 'Close the JSON-LD script block cleanly with </script>.',
-        });
+        pushIssue(
+          'error',
+          'SEO_INVALID_JSON_LD',
+          'Unclosed <script type="application/ld+json"> structured data block.',
+          'Close the JSON-LD script block cleanly with </script>.',
+          'script',
+          tok.line
+        );
         continue;
       }
       const rawJson = html.slice(tok.innerStart, tok.innerStart + closeMatch.index).trim();
@@ -714,14 +727,14 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
         }
       }
       if (!validJsonLd) {
-        issues.push({
-          level: 'error',
-          code: 'SEO_INVALID_JSON_LD',
-          tag: 'script',
-          line: tok.line,
-          message: 'Malformed or empty JSON-LD inside <script type="application/ld+json">.',
-          remediation: 'Emit valid JSON-LD via buildJsonLdScript() containing a JSON object or array.',
-        });
+        pushIssue(
+          'error',
+          'SEO_INVALID_JSON_LD',
+          'Malformed or empty JSON-LD inside <script type="application/ld+json">.',
+          'Emit valid JSON-LD via buildJsonLdScript() containing a JSON object or array.',
+          'script',
+          tok.line
+        );
       }
     }
   }
@@ -1204,14 +1217,29 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
   const navLandmarks: Array<{ tag: string; line: number; hasName: boolean }> = [];
   const headingLevels: Array<{ level: number; line: number }> = [];
   let checkedElements = 0;
-
-  const VOID_HTML_TAGS = new Set([
-    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
-  ]);
   const hasStr = (v: string | true | undefined): boolean =>
     typeof v === 'string' && v.trim().length > 0;
   const hasLabelAttr = (a: Record<string, string | true>): boolean =>
     hasStr(a['aria-label']) || hasStr(a['aria-labelledby']) || hasStr(a.title);
+  const pushIssue = (
+    level: DiagnosticIssue['level'],
+    code: string,
+    wcag: string,
+    tag: string,
+    line: number | undefined,
+    message: string,
+    remediation: string
+  ) => {
+    issues.push({
+      level,
+      code,
+      wcag,
+      tag,
+      ...(line !== undefined ? { line } : {}),
+      message,
+      remediation,
+    });
+  };
   const openTagStack: Array<{
     tag: string;
     ariaHidden: boolean;
@@ -1265,15 +1293,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const count = (seenIds.get(id) ?? 0) + 1;
       seenIds.set(id, count);
       if (count === 2) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_DUPLICATE_ID',
-          wcag: '4.1.1',
-          tag: el.tag,
-          line: el.line,
-          message: `Duplicate element id="${id}" detected.`,
-          remediation: 'Ensure every id attribute in the rendered document is unique.',
-        });
+        pushIssue(
+          'error',
+          'A11Y_DUPLICATE_ID',
+          '4.1.1',
+          el.tag,
+          el.line,
+          `Duplicate element id="${id}" detected.`,
+          'Ensure every id attribute in the rendered document is unique.'
+        );
       }
     }
 
@@ -1310,15 +1338,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const maxScaleMatch = /maximum-scale\s*=\s*([0-9.]+)/.exec(vp);
       const lockedScale = maxScaleMatch ? Number(maxScaleMatch[1]) < 2 : false;
       if (/user-scalable\s*=\s*(?:no|0)/.test(vp) || lockedScale) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_VIEWPORT_ZOOM_LOCK',
-          wcag: '1.4.4',
-          tag: 'meta',
-          line: el.line,
-          message: 'Viewport meta tag disables pinch-to-zoom (user-scalable=no or maximum-scale < 2).',
-          remediation: 'Remove user-scalable=no and allow zooming up to at least 200%.',
-        });
+        pushIssue(
+          'error',
+          'A11Y_VIEWPORT_ZOOM_LOCK',
+          '1.4.4',
+          'meta',
+          el.line,
+          'Viewport meta tag disables pinch-to-zoom (user-scalable=no or maximum-scale < 2).',
+          'Remove user-scalable=no and allow zooming up to at least 200%.'
+        );
       }
     }
 
@@ -1327,15 +1355,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       typeof el.attrs['http-equiv'] === 'string' &&
       el.attrs['http-equiv'].trim().toLowerCase() === 'refresh'
     ) {
-      issues.push({
-        level: 'error',
-        code: 'A11Y_META_REFRESH',
-        wcag: '2.2.1',
-        tag: 'meta',
-        line: el.line,
-        message: 'Document uses <meta http-equiv="refresh"> auto-refresh or redirect.',
-        remediation: 'Remove automatic meta refresh or use server-side HTTP redirects with user control.',
-      });
+      pushIssue(
+        'error',
+        'A11Y_META_REFRESH',
+        '2.2.1',
+        'meta',
+        el.line,
+        'Document uses <meta http-equiv="refresh"> auto-refresh or redirect.',
+        'Remove automatic meta refresh or use server-side HTTP redirects with user control.'
+      );
     }
 
     if (el.tag === 'main' || el.attrs.role === 'main') {
@@ -1364,15 +1392,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     if (typeof el.attrs.tabindex === 'string') {
       const parsedTab = Number(el.attrs.tabindex);
       if (Number.isFinite(parsedTab) && parsedTab > 0) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_POSITIVE_TABINDEX',
-          wcag: '2.4.3',
-          tag: el.tag,
-          line: el.line,
-          message: `Element <${el.tag}> uses tabindex="${parsedTab}" (> 0).`,
-          remediation: 'Use tabindex="0" or native DOM order instead of positive tabindex values.',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_POSITIVE_TABINDEX',
+          '2.4.3',
+          el.tag,
+          el.line,
+          `Element <${el.tag}> uses tabindex="${parsedTab}" (> 0).`,
+          'Use tabindex="0" or native DOM order instead of positive tabindex values.'
+        );
       }
     }
 
@@ -1381,15 +1409,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       !hasOwn.call(el.attrs, 'hidden') &&
       hasOwn.call(el.attrs, 'autofocus')
     ) {
-      issues.push({
-        level: 'warning',
-        code: 'A11Y_AUTOFOCUS',
-        wcag: '2.4.3',
-        tag: el.tag,
-        line: el.line,
-        message: `Element <${el.tag}> uses autofocus, which can disorient keyboard and screen-reader users on load.`,
-        remediation: 'Remove autofocus or trigger focus intentionally after an explicit user interaction.',
-      });
+      pushIssue(
+        'warning',
+        'A11Y_AUTOFOCUS',
+        '2.4.3',
+        el.tag,
+        el.line,
+        `Element <${el.tag}> uses autofocus, which can disorient keyboard and screen-reader users on load.`,
+        'Remove autofocus or trigger focus intentionally after an explicit user interaction.'
+      );
     }
 
     if (
@@ -1408,15 +1436,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           const ratio = computeContrastRatio(fgColor, bgColor);
           const minRatio = isLargeInlineText(decls) ? 3.0 : 4.5;
           if (ratio !== null && ratio < minRatio) {
-            issues.push({
-              level: 'error',
-              code: 'A11Y_LOW_CONTRAST',
-              wcag: '1.4.3',
-              tag: el.tag,
-              line: el.line,
-              message: `Inline style contrast ratio on <${el.tag}> is ${ratio}:1 (${fgColor} on ${bgColor}), below WCAG AA ${minRatio}:1.`,
-              remediation: `Adjust foreground color or background so contrast reaches at least ${minRatio}:1.`,
-            });
+            pushIssue(
+              'error',
+              'A11Y_LOW_CONTRAST',
+              '1.4.3',
+              el.tag,
+              el.line,
+              `Inline style contrast ratio on <${el.tag}> is ${ratio}:1 (${fgColor} on ${bgColor}), below WCAG AA ${minRatio}:1.`,
+              `Adjust foreground color or background so contrast reaches at least ${minRatio}:1.`
+            );
           }
         }
       }
@@ -1433,15 +1461,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           (typeof el.attrs.type !== 'string' || el.attrs.type.toLowerCase() !== 'hidden')) ||
         el.attrs.tabindex === '0');
     if (insideAriaHidden && isNativelyFocusable && el.attrs.tabindex !== '-1') {
-      issues.push({
-        level: 'error',
-        code: 'A11Y_ARIA_HIDDEN_FOCUSABLE',
-        wcag: '4.1.2',
-        tag: el.tag,
-        line: el.line,
-        message: `Focusable <${el.tag}> is exposed inside aria-hidden="true".`,
-        remediation: 'Remove aria-hidden="true" from focusable controls/ancestors or add tabindex="-1".',
-      });
+      pushIssue(
+        'error',
+        'A11Y_ARIA_HIDDEN_FOCUSABLE',
+        '4.1.2',
+        el.tag,
+        el.line,
+        `Focusable <${el.tag}> is exposed inside aria-hidden="true".`,
+        'Remove aria-hidden="true" from focusable controls/ancestors or add tabindex="-1".'
+      );
     }
 
     if (
@@ -1451,15 +1479,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
           (typeof el.attrs.type !== 'string' || el.attrs.type.toLowerCase() !== 'hidden'))) &&
       el.attrs['aria-hidden'] !== 'true'
     ) {
-      issues.push({
-        level: 'error',
-        code: 'A11Y_NESTED_INTERACTIVE',
-        wcag: '4.1.2',
-        tag: el.tag,
-        line: el.line,
-        message: `Interactive <${el.tag}> is nested inside another interactive control (<button> or <a href>).`,
-        remediation: 'Keep interactive buttons, links, and inputs as siblings rather than nesting them.',
-      });
+      pushIssue(
+        'error',
+        'A11Y_NESTED_INTERACTIVE',
+        '4.1.2',
+        el.tag,
+        el.line,
+        `Interactive <${el.tag}> is nested inside another interactive control (<button> or <a href>).`,
+        'Keep interactive buttons, links, and inputs as siblings rather than nesting them.'
+      );
     }
 
     if (
@@ -1467,25 +1495,25 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       (el.attrs.onclick !== undefined || el.attrs['on-click'] !== undefined)
     ) {
       if (typeof el.attrs.role !== 'string') {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_CLICKABLE_NON_SEMANTIC',
-          wcag: '4.1.2',
-          tag: el.tag,
-          line: el.line,
-          message: `Interactive <${el.tag} onclick> lacks native semantics.`,
-          remediation: 'Replace with a semantic <button type="button"> or <a href>.',
-        });
+        pushIssue(
+          'error',
+          'A11Y_CLICKABLE_NON_SEMANTIC',
+          '4.1.2',
+          el.tag,
+          el.line,
+          `Interactive <${el.tag} onclick> lacks native semantics.`,
+          'Replace with a semantic <button type="button"> or <a href>.'
+        );
       } else if (el.attrs.tabindex === undefined) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_CLICKABLE_NO_TABINDEX',
-          wcag: '2.1.1',
-          tag: el.tag,
-          line: el.line,
-          message: `Interactive <${el.tag} role="${String(el.attrs.role)}"> is missing tabindex="0".`,
-          remediation: 'Prefer native <button> or add tabindex="0" and keyboard Enter/Space handlers.',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_CLICKABLE_NO_TABINDEX',
+          '2.1.1',
+          el.tag,
+          el.line,
+          `Interactive <${el.tag} role="${String(el.attrs.role)}"> is missing tabindex="0".`,
+          'Prefer native <button> or add tabindex="0" and keyboard Enter/Space handlers.'
+        );
       }
     }
 
@@ -1503,15 +1531,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         }
       }
       if (!hasLegend) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_FIELDSET_MISSING_LEGEND',
-          wcag: '1.3.1',
-          tag: 'fieldset',
-          line: el.line,
-          message: '<fieldset> is missing a descriptive <legend> element.',
-          remediation: 'Add a <legend> as the first child of <fieldset>.',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_FIELDSET_MISSING_LEGEND',
+          '1.3.1',
+          'fieldset',
+          el.line,
+          '<fieldset> is missing a descriptive <legend> element.',
+          'Add a <legend> as the first child of <fieldset>.'
+        );
       }
     }
 
@@ -1521,15 +1549,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     ) {
       const hasDialogName = hasLabelAttr(el.attrs);
       if (!hasDialogName) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_DIALOG_NAME',
-          wcag: '4.1.2',
-          tag: el.tag,
-          line: el.line,
-          message: `<${el.tag}> dialog container lacks an accessible name.`,
-          remediation: 'Add aria-label="..." or aria-labelledby="..." pointing to the dialog title.',
-        });
+        pushIssue(
+          'error',
+          'A11Y_DIALOG_NAME',
+          '4.1.2',
+          el.tag,
+          el.line,
+          `<${el.tag}> dialog container lacks an accessible name.`,
+          'Add aria-label="..." or aria-labelledby="..." pointing to the dialog title.'
+        );
       }
     }
 
@@ -1563,15 +1591,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         }
       }
       if (!hasAriaTableName && !hasCaption) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_TABLE_NAME',
-          wcag: '1.3.1',
-          tag: 'table',
-          line: el.line,
-          message: '<table> element has no accessible <caption> or aria-label.',
-          remediation: 'Add a descriptive <caption> inside <table> or set aria-label="..." / aria-labelledby="...".',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_TABLE_NAME',
+          '1.3.1',
+          'table',
+          el.line,
+          '<table> element has no accessible <caption> or aria-label.',
+          'Add a descriptive <caption> inside <table> or set aria-label="..." / aria-labelledby="...".'
+        );
       }
     }
 
@@ -1582,15 +1610,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const hasExplicitId = typeof el.attrs.id === 'string' && el.attrs.id.trim().length > 0;
       const insideLayoutTable = openTagStack.some((node) => node.tag === 'table' && node.ariaHidden);
       if (!validScope && !hasExplicitId && !insideLayoutTable) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_TH_SCOPE',
-          wcag: '1.3.1',
-          tag: 'th',
-          line: el.line,
-          message: '<th> header cell is missing a scope attribute (col/row).',
-          remediation: 'Add scope="col" or scope="row" to associate headers cleanly with data cells.',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_TH_SCOPE',
+          '1.3.1',
+          'th',
+          el.line,
+          '<th> header cell is missing a scope attribute (col/row).',
+          'Add scope="col" or scope="row" to associate headers cleanly with data cells.'
+        );
       }
     }
 
@@ -1606,19 +1634,19 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         el.attrs['aria-hidden'] === 'true' ||
         (!isImageInput && (el.attrs.role === 'presentation' || el.attrs.role === 'none'));
       if (!hasAlt && !decorative) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_IMG_MISSING_ALT',
-          wcag: '1.1.1',
-          tag: el.tag,
-          line: el.line,
-          message: isImageInput
+        pushIssue(
+          'error',
+          'A11Y_IMG_MISSING_ALT',
+          '1.1.1',
+          el.tag,
+          el.line,
+          isImageInput
             ? '<input type="image"> button is missing an alt attribute or accessible label.'
             : '<img> element is missing an alt attribute.',
-          remediation: isImageInput
+          isImageInput
             ? 'Add a descriptive alt="..." (or aria-label="...") to <input type="image">.'
-            : 'Add a descriptive alt="..." text or alt="" if strictly decorative.',
-        });
+            : 'Add a descriptive alt="..." text or alt="" if strictly decorative.'
+        );
       }
     }
 
@@ -1631,28 +1659,28 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     ) {
       const hasFrameTitle = hasLabelAttr(el.attrs);
       if (!hasFrameTitle) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_IFRAME_TITLE',
-          wcag: '2.4.1',
-          tag: 'iframe',
-          line: el.line,
-          message: '<iframe> element is missing an accessible title or aria-label.',
-          remediation: 'Add a descriptive title="..." attribute or aria-label="..." to the <iframe>.',
-        });
+        pushIssue(
+          'error',
+          'A11Y_IFRAME_TITLE',
+          '2.4.1',
+          'iframe',
+          el.line,
+          '<iframe> element is missing an accessible title or aria-label.',
+          'Add a descriptive title="..." attribute or aria-label="..." to the <iframe>.'
+        );
       }
     }
 
     if (el.tag === 'marquee' || el.tag === 'blink') {
-      issues.push({
-        level: 'error',
-        code: 'A11Y_MARQUEE_BLINK',
-        wcag: '2.2.2',
-        tag: el.tag,
-        line: el.line,
-        message: `Deprecated <${el.tag}> element causes continuous motion/blinking without pause control.`,
-        remediation: `Remove <${el.tag}> and use static typography or prefers-reduced-motion-respecting transitions.`,
-      });
+      pushIssue(
+        'error',
+        'A11Y_MARQUEE_BLINK',
+        '2.2.2',
+        el.tag,
+        el.line,
+        `Deprecated <${el.tag}> element causes continuous motion/blinking without pause control.`,
+        `Remove <${el.tag}> and use static typography or prefers-reduced-motion-respecting transitions.`
+      );
     }
 
     if (
@@ -1662,15 +1690,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     ) {
       const hasRoleImgName = hasLabelAttr(el.attrs);
       if (!hasRoleImgName) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_ROLE_IMG_ALT',
-          wcag: '1.1.1',
-          tag: el.tag,
-          line: el.line,
-          message: `<${el.tag} role="img"> has no accessible alternative text.`,
-          remediation: 'Add aria-label="..." / aria-labelledby="..." or aria-hidden="true" if decorative.',
-        });
+        pushIssue(
+          'error',
+          'A11Y_ROLE_IMG_ALT',
+          '1.1.1',
+          el.tag,
+          el.line,
+          `<${el.tag} role="img"> has no accessible alternative text.`,
+          'Add aria-label="..." / aria-labelledby="..." or aria-hidden="true" if decorative.'
+        );
       }
     }
 
@@ -1680,15 +1708,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     ) {
       const hasTabpanelName = hasLabelAttr(el.attrs);
       if (!hasTabpanelName) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_TABPANEL_LABEL',
-          wcag: '4.1.2',
-          tag: el.tag,
-          line: el.line,
-          message: 'Element with role="tabpanel" is missing aria-labelledby or aria-label.',
-          remediation: 'Associate each tabpanel with its controlling tab via aria-labelledby="..." or aria-label="...".',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_TABPANEL_LABEL',
+          '4.1.2',
+          el.tag,
+          el.line,
+          'Element with role="tabpanel" is missing aria-labelledby or aria-label.',
+          'Associate each tabpanel with its controlling tab via aria-labelledby="..." or aria-label="...".'
+        );
       }
     }
 
@@ -1702,22 +1730,21 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const hasControls =
         typeof el.attrs['aria-controls'] === 'string' && el.attrs['aria-controls'].trim().length > 0;
       if (!hasExpanded || !hasControls) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_COMBOBOX_ATTRS',
-          wcag: '4.1.2',
-          tag: el.tag,
-          line: el.line,
-          message: `<${el.tag} role="combobox"> is missing required ${
+        pushIssue(
+          'error',
+          'A11Y_COMBOBOX_ATTRS',
+          '4.1.2',
+          el.tag,
+          el.line,
+          `<${el.tag} role="combobox"> is missing required ${
             !hasExpanded && !hasControls
               ? 'aria-expanded and aria-controls'
               : !hasExpanded
               ? 'aria-expanded ("true" | "false")'
               : 'aria-controls'
           } attribute(s).`,
-          remediation:
-            'Add aria-expanded="true"|"false" and aria-controls="<listbox-id>" to elements with role="combobox".',
-        });
+          'Add aria-expanded="true"|"false" and aria-controls="<listbox-id>" to elements with role="combobox".'
+        );
       }
     }
 
@@ -1733,15 +1760,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
         const headingText = stripTags(headingInner);
         const headingImgAlt = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(headingInner);
         if (!hasHeadingAria && !headingText && !headingImgAlt?.[1]?.trim()) {
-          issues.push({
-            level: 'warning',
-            code: 'A11Y_EMPTY_HEADING',
-            wcag: '1.3.1',
-            tag: el.tag,
-            line: el.line,
-            message: `<${el.tag}> heading element has no visible or accessible text content.`,
-            remediation: 'Provide descriptive heading text inside <h1-h6> or remove empty heading elements.',
-          });
+          pushIssue(
+            'warning',
+            'A11Y_EMPTY_HEADING',
+            '1.3.1',
+            el.tag,
+            el.line,
+            `<${el.tag}> heading element has no visible or accessible text content.`,
+            'Provide descriptive heading text inside <h1-h6> or remove empty heading elements.'
+          );
         }
       }
     }
@@ -1771,38 +1798,38 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const textContent = stripTags(innerHtml);
       const imgAltMatch = /<img\b[^>]*\balt\s*=\s*["']([^"']+)["']/i.exec(innerHtml);
       if (!hasAriaName && !textContent && !imgAltMatch?.[1]?.trim()) {
-        issues.push({
-          level: 'error',
-          code: isCustomInteractiveRole
+        pushIssue(
+          'error',
+          isCustomInteractiveRole
             ? 'A11Y_ROLE_INTERACTIVE_NAME'
             : el.tag === 'button'
             ? 'A11Y_BUTTON_NAME'
             : 'A11Y_LINK_NAME',
-          wcag: '4.1.2',
-          tag: el.tag,
-          line: el.line,
-          message: isCustomInteractiveRole
+          '4.1.2',
+          el.tag,
+          el.line,
+          isCustomInteractiveRole
             ? `<${el.tag} role="${roleLower}"> control has no accessible name.`
             : `<${el.tag}> control has no accessible text label.`,
-          remediation: isCustomInteractiveRole
+          isCustomInteractiveRole
             ? `Provide visible text inside <${el.tag} role="${roleLower}"> or add aria-label="..." / aria-labelledby="...".`
-            : `Provide visible text inside <${el.tag}> or add aria-label="...".`,
-        });
+            : `Provide visible text inside <${el.tag}> or add aria-label="...".`
+        );
       } else if (
         el.tag === 'a' &&
         !hasAriaName &&
         textContent &&
         GENERIC_LINK_LABELS.has(textContent.toLowerCase())
       ) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_GENERIC_LINK_TEXT',
-          wcag: '2.4.4',
-          tag: 'a',
-          line: el.line,
-          message: `Link text "${textContent}" is too generic out of context.`,
-          remediation: 'Use descriptive link text explaining the destination or set a specific aria-label="...".',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_GENERIC_LINK_TEXT',
+          '2.4.4',
+          'a',
+          el.line,
+          `Link text "${textContent}" is too generic out of context.`,
+          'Use descriptive link text explaining the destination or set a specific aria-label="...".'
+        );
       }
     }
   }
@@ -1810,44 +1837,44 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
   for (const check of ariaRefChecks) {
     for (const refId of check.refIds) {
       if (!allElementIds.has(refId)) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_BROKEN_ARIA_REF',
-          wcag: '1.3.1',
-          tag: check.tag,
-          line: check.line,
-          message: `${check.attr}="${refId}" references a missing element id.`,
-          remediation: `Ensure an element with id="${refId}" exists in the rendered document.`,
-        });
+        pushIssue(
+          'warning',
+          'A11Y_BROKEN_ARIA_REF',
+          '1.3.1',
+          check.tag,
+          check.line,
+          `${check.attr}="${refId}" references a missing element id.`,
+          `Ensure an element with id="${refId}" exists in the rendered document.`
+        );
       }
     }
   }
 
   for (const link of inPageLinks) {
     if (!allElementIds.has(link.targetId)) {
-      issues.push({
-        level: 'warning',
-        code: 'A11Y_BROKEN_SKIP_LINK',
-        wcag: '2.4.1',
-        tag: 'a',
-        line: link.line,
-        message: `In-page anchor href="#${link.targetId}" targets a missing element id.`,
-        remediation: `Ensure a target element with id="${link.targetId}" (e.g., <main id="${link.targetId}">) exists.`,
-      });
+      pushIssue(
+        'warning',
+        'A11Y_BROKEN_SKIP_LINK',
+        '2.4.1',
+        'a',
+        link.line,
+        `In-page anchor href="#${link.targetId}" targets a missing element id.`,
+        `Ensure a target element with id="${link.targetId}" (e.g., <main id="${link.targetId}">) exists.`
+      );
     }
   }
 
   for (const lbl of labelForEntries) {
     if (!allElementIds.has(lbl.id)) {
-      issues.push({
-        level: 'warning',
-        code: 'A11Y_ORPHAN_LABEL_FOR',
-        wcag: '1.3.1',
-        tag: 'label',
-        line: lbl.line,
-        message: `<label for="${lbl.id}"> does not match any element id in the document.`,
-        remediation: `Ensure the associated form control carries id="${lbl.id}".`,
-      });
+      pushIssue(
+        'warning',
+        'A11Y_ORPHAN_LABEL_FOR',
+        '1.3.1',
+        'label',
+        lbl.line,
+        `<label for="${lbl.id}"> does not match any element id in the document.`,
+        `Ensure the associated form control carries id="${lbl.id}".`
+      );
     }
   }
 
@@ -1872,15 +1899,15 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       const id = typeof el.attrs.id === 'string' ? el.attrs.id.trim() : '';
       const hasExplicitLabel = (id && labelForIds.has(id)) || hasLabelAttr(el.attrs);
       if (!hasExplicitLabel && !(meta & 2)) {
-        issues.push({
-          level: 'error',
-          code: 'A11Y_FORM_LABEL',
-          wcag: '1.3.1',
-          tag: el.tag,
-          line: el.line,
-          message: `Form control <${el.tag}> has no associated <label> or aria-label.`,
-          remediation: 'Associate a <label for="..."> element or set aria-label="...".',
-        });
+        pushIssue(
+          'error',
+          'A11Y_FORM_LABEL',
+          '1.3.1',
+          el.tag,
+          el.line,
+          `Form control <${el.tag}> has no associated <label> or aria-label.`,
+          'Associate a <label for="..."> element or set aria-label="...".'
+        );
       }
     }
   }
@@ -1889,86 +1916,89 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     const prev = headingLevels[i - 1];
     const cur = headingLevels[i];
     if (cur.level - prev.level > 1) {
-      issues.push({
-        level: 'warning',
-        code: 'A11Y_HEADING_ORDER',
-        wcag: '1.3.1',
-        tag: `h${cur.level}`,
-        line: cur.line,
-        message: `Heading level jumped from <h${prev.level}> to <h${cur.level}>.`,
-        remediation: `Use <h${prev.level + 1}> sequentially without skipping heading levels.`,
-      });
+      pushIssue(
+        'warning',
+        'A11Y_HEADING_ORDER',
+        '1.3.1',
+        `h${cur.level}`,
+        cur.line,
+        `Heading level jumped from <h${prev.level}> to <h${cur.level}>.`,
+        `Use <h${prev.level + 1}> sequentially without skipping heading levels.`
+      );
     }
   }
 
   if (hasHtmlRoot && !htmlHasLang) {
-    issues.push({
-      level: 'error',
-      code: 'A11Y_HTML_LANG',
-      wcag: '3.1.1',
-      tag: 'html',
-      line: 1,
-      message: 'Root <html> element is missing a valid lang attribute.',
-      remediation: 'Set <html lang="en"> (or active i18n locale) and matching dir.',
-    });
+    pushIssue(
+      'error',
+      'A11Y_HTML_LANG',
+      '3.1.1',
+      'html',
+      1,
+      'Root <html> element is missing a valid lang attribute.',
+      'Set <html lang="en"> (or active i18n locale) and matching dir.'
+    );
   } else if (hasHtmlRoot && htmlLangVal) {
     const primaryLang = htmlLangVal.split('-')[0];
     if (RTL_LANG_PREFIXES.has(primaryLang) && htmlDirVal !== 'rtl') {
-      issues.push({
-        level: 'warning',
-        code: 'A11Y_RTL_DIR_MISSING',
-        wcag: '1.3.2',
-        tag: 'html',
-        line: 1,
-        message: `Root <html lang="${htmlLangVal}"> uses an RTL language without dir="rtl".`,
-        remediation: 'Set dir="rtl" from i18n.getDocumentAttributes() on the root <html> element.',
-      });
+      pushIssue(
+        'warning',
+        'A11Y_RTL_DIR_MISSING',
+        '1.3.2',
+        'html',
+        1,
+        `Root <html lang="${htmlLangVal}"> uses an RTL language without dir="rtl".`,
+        'Set dir="rtl" from i18n.getDocumentAttributes() on the root <html> element.'
+      );
     }
   }
 
   if (hasHtmlRoot && !headingLevels.some((h) => h.level === 1)) {
-    issues.push({
-      level: 'warning',
-      code: 'A11Y_MISSING_H1',
-      wcag: '2.4.6',
-      tag: 'h1',
-      message: 'Document contains no top-level <h1> heading.',
-      remediation: 'Include one primary <h1> heading describing the rendered page.',
-    });
+    pushIssue(
+      'warning',
+      'A11Y_MISSING_H1',
+      '2.4.6',
+      'h1',
+      undefined,
+      'Document contains no top-level <h1> heading.',
+      'Include one primary <h1> heading describing the rendered page.'
+    );
   }
 
   if (hasHtmlRoot && !hasMainLandmark) {
-    issues.push({
-      level: 'warning',
-      code: 'A11Y_LANDMARK_MAIN',
-      wcag: '2.4.1',
-      tag: 'main',
-      message: 'Document has no <main> landmark region.',
-      remediation: 'Wrap primary page content in a single <main> landmark element.',
-    });
+    pushIssue(
+      'warning',
+      'A11Y_LANDMARK_MAIN',
+      '2.4.1',
+      'main',
+      undefined,
+      'Document has no <main> landmark region.',
+      'Wrap primary page content in a single <main> landmark element.'
+    );
   } else if (mainLandmarkCount > 1) {
-    issues.push({
-      level: 'warning',
-      code: 'A11Y_DUPLICATE_MAIN',
-      wcag: '1.3.1',
-      tag: 'main',
-      message: `Document defines ${mainLandmarkCount} visible <main> landmarks; expected at most one.`,
-      remediation: 'Keep a single visible <main> landmark per rendered page.',
-    });
+    pushIssue(
+      'warning',
+      'A11Y_DUPLICATE_MAIN',
+      '1.3.1',
+      'main',
+      undefined,
+      `Document defines ${mainLandmarkCount} visible <main> landmarks; expected at most one.`,
+      'Keep a single visible <main> landmark per rendered page.'
+    );
   }
 
   if (navLandmarks.length > 1) {
     for (const nav of navLandmarks) {
       if (!nav.hasName) {
-        issues.push({
-          level: 'warning',
-          code: 'A11Y_NAV_LABEL',
-          wcag: '1.3.1',
-          tag: nav.tag,
-          line: nav.line,
-          message: 'Multiple navigation landmarks exist without a distinguishing aria-label or aria-labelledby.',
-          remediation: 'Add a unique aria-label="..." to distinguish each <nav> landmark.',
-        });
+        pushIssue(
+          'warning',
+          'A11Y_NAV_LABEL',
+          '1.3.1',
+          nav.tag,
+          nav.line,
+          'Multiple navigation landmarks exist without a distinguishing aria-label or aria-labelledby.',
+          'Add a unique aria-label="..." to distinguish each <nav> landmark.'
+        );
       }
     }
   }

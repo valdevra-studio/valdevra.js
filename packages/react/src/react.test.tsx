@@ -1302,3 +1302,19 @@ test('@valdevra/react ADR-183: ValdevraRscOutlet validates srcset/imageSrcSet, c
   const probeHtml = renderToStaticMarkup(<QueryProbe />);
   assert.ok(probeHtml.includes('data-status="idle"'));
 });
+
+test('@valdevra/react ADR-191: ValdevraRscOutlet rejects malformed http:/https: without // and bare data:image/svg', () => {
+  const flight = [
+    '0:["$","div","r1",{"children":[',
+    '["$","a","a1",{"href":"http:evil.example/a","children":"bad1"}],',
+    '["$","a","a2",{"href":"https:evil.example/b","children":"bad2"}],',
+    '["$","img","i1",{"src":"data:image/svg,<svg/>","alt":"badsvg"}],',
+    '["$","a","a3",{"href":"https://cdn.example/ok","children":"good"}]',
+    ']}]',
+  ].join('');
+  const html = renderToStaticMarkup(<ValdevraRscOutlet payload={flight} />);
+  assert.equal(html.includes('evil.example'), false);
+  assert.equal(html.includes('data:image/svg'), false);
+  assert.ok(html.includes('href="https://cdn.example/ok"'));
+});
+

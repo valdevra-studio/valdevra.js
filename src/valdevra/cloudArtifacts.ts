@@ -79,6 +79,9 @@ function assertSafeBucketName(raw: string, provider: 'S3' | 'GCS'): string {
 
 function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(trimmed)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must use http or https protocol (missing //)`);
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);

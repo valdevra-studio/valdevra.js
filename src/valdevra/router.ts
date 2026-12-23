@@ -632,6 +632,7 @@ export function isSafeRedirectTarget(
     return false;
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    if (!/^https?:\/\//i.test(trimmed)) return false;
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -1914,6 +1915,17 @@ export function createRouter(
     return promise;
   }
 
+  const msSince = (s: number) => Number((performance.now() - s).toFixed(3));
+  const collectCacheTags = (matched: RouteMatch, ctx: RouteContext, baseTags: string[]): string[] => {
+    const tagSet = new Set<string>(baseTags);
+    for (const seg of matched.matchedChain) {
+      if (typeof seg.cache?.tags === 'function') {
+        for (const t of seg.cache.tags(ctx)) tagSet.add(String(t));
+      }
+    }
+    return Array.from(tagSet);
+  };
+
   async function prefetch(
     rawPath: string,
     prefetchOptions: { ttlMs?: number; staleWhileRevalidateMs?: number } = {}
@@ -1924,7 +1936,7 @@ export function createRouter(
 
     const matched = match(cleanRaw);
     if (!matched) {
-      return { cached: false, path: pathname, timingMs: Number((performance.now() - start).toFixed(3)) };
+      return { cached: false, path: pathname, timingMs: msSince(start) };
     }
 
     await hydrateChainLazy(matched);
@@ -1945,19 +1957,19 @@ export function createRouter(
     const nowMs = getNow();
     const existing = getCachedEntry(cacheKey);
     if (existing && existing.expiresAt > nowMs) {
-      return { cached: true, path: pathname, timingMs: Number((performance.now() - start).toFixed(3)) };
+      return { cached: true, path: pathname, timingMs: msSince(start) };
     }
 
     const mwDecision = await runChainMiddleware(matched, pathname, ac.signal, locals);
     if (!mwDecision.allow) {
-      return { cached: false, path: pathname, timingMs: Number((performance.now() - start).toFixed(3)) };
+      return { cached: false, path: pathname, timingMs: msSince(start) };
     }
 
     for (const item of matched.matchedChain) {
       if (item.guard) {
         const decision = await item.guard(ctx);
         if (!decision.allow) {
-          return { cached: false, path: pathname, timingMs: Number((performance.now() - start).toFixed(3)) };
+          return { cached: false, path: pathname, timingMs: msSince(start) };
         }
       }
     }
@@ -1969,13 +1981,6 @@ export function createRouter(
       0
     );
     const swrMs = sanitizeFiniteNumber(prefetchOptions.staleWhileRevalidateMs, policy.swrMs, 0);
-    const tagSet = new Set<string>(policy.tags);
-    for (const seg of matched.matchedChain) {
-      if (typeof seg.cache?.tags === 'function') {
-        for (const t of seg.cache.tags(ctx)) tagSet.add(String(t));
-      }
-    }
-
     const startEpoch = cacheEpochs.get(cacheKey) ?? 0;
     const startGlobalEpoch = globalCacheEpoch;
     const loaded = await runDedupedLoaders(cacheKey, matched, pathname, ac.signal, locals);
@@ -1988,7 +1993,7 @@ export function createRouter(
         storedAt: storeNow,
         expiresAt: storeNow + ttlMs,
         staleUntil: storeNow + ttlMs + swrMs,
-        tags: Array.from(tagSet),
+        tags: collectCacheTags(matched, ctx, policy.tags),
         matched,
         leafData: loaded.leafData,
         loaderDataByRoute: loaded.loaderDataByRoute,
@@ -1998,7 +2003,7 @@ export function createRouter(
     return {
       cached: isFresh,
       path: pathname,
-      timingMs: Number((performance.now() - start).toFixed(3)),
+      timingMs: msSince(start),
     };
   }
 
@@ -2347,15 +2352,87 @@ export function createRouter(
     const { pathname, query, searchParams } = normalizePath(cleanRaw);
     const visited = navOptions._visitedRedirects ?? new Set<string>();
     const source: NavigationSource = navOptions.source ?? 'navigate';
-    const cancelledState = (error: string, m?: RouteMatch): RouterState => ({
+    const routeState = (
+      status: RouterState['status'],
+      m: RouteMatch | undefined,
+      extra?: Partial<RouterState>
+    ): RouterState => ({
       path: pathname,
       params: m ? m.params : {},
       query: m ? m.query : query,
       searchParams: m ? m.searchParams : searchParams,
       data: null,
-      status: 'cancelled',
-      error,
+      status,
+      ...extra,
     });
+    const traceNav = (
+      status: NavigationTrace['status'],
+      params: Record<string, string>,
+      extra?: Partial<NavigationTrace>
+    ) =>
+      recordTrace({
+        id: `nav_${traces.length + 1}`,
+        path: cleanRaw,
+        status,
+        durationMs: msSince(start),
+        params,
+        timestamp: getNow(),
+        source,
+        ...extra,
+      });
+    const cancelledState = (error: string, m?: RouteMatch): RouterState =>
+      routeState('cancelled', m, { error });
+    const followRedirect = (
+      target: string,
+      status: 301 | 302 | 303 | 307 | 308,
+      m?: RouteMatch,
+      extra?: Partial<RouterState>,
+      traceReason?: string,
+      setQueryOnErr = false,
+      idlePath = pathname
+    ): Promise<RouterState> | RouterState => {
+      const safe = assertSafeRedirect(target);
+      if (!safe.ok || target === cleanRaw || visited.has(target) || visited.size >= 10) {
+        const errState = routeState('error', m, {
+          ...extra,
+          error: safe.ok ? `Redirect cycle detected involving "${target}"` : safe.error,
+        });
+        current.set(errState);
+        if (setQueryOnErr) querySignal.set(query);
+        resetTransitionToIdle(idlePath);
+        return errState;
+      }
+      const nextVisited = new Set(visited);
+      nextVisited.add(cleanRaw);
+      if (traceReason) traceNav('redirected', m!.params, { reason: traceReason });
+      return navigate(target, {
+        replace: true,
+        source,
+        _visitedRedirects: nextVisited,
+        _redirectStatus: navOptions._redirectStatus ?? status,
+      });
+    };
+
+    const handleNavError = (
+      err: unknown,
+      fallbackMsg: string,
+      m: RouteMatch,
+      extra?: Partial<RouterState>
+    ): RouterState => {
+      const errObj = err instanceof Error ? err : new Error(fallbackMsg);
+      const boundaryOut = resolveErrorBoundary(m, pathname, errObj);
+      const errState = routeState('error', m, {
+        ...extra,
+        error: errObj.message,
+        ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
+      });
+      current.set(errState);
+      querySignal.set(m.query);
+      traceNav('error', m.params, { reason: errObj.message });
+      resetTransitionToIdle(pathname);
+      for (const h of errorHooks) h(errObj, { path: pathname });
+      return errState;
+    };
 
     setNavPhase('resolving', prevPath, pathname, true);
 
@@ -2366,68 +2443,13 @@ export function createRouter(
         return cancelledState('Navigation superseded by a newer request');
       }
       if (decision && decision.redirect && decision.redirect !== cleanRaw) {
-        const safe = assertSafeRedirect(decision.redirect);
-        if (!safe.ok) {
-          const errState: RouterState = {
-            path: pathname,
-            params: {},
-            query,
-            searchParams,
-            data: null,
-            status: 'error',
-            error: safe.error,
-          };
-          current.set(errState);
-          querySignal.set(query);
-          resetTransitionToIdle(prevPath);
-          return errState;
-        }
-        if (visited.has(decision.redirect) || visited.size >= 10) {
-          const cycleState: RouterState = {
-            path: pathname,
-            params: {},
-            query,
-            searchParams,
-            data: null,
-            status: 'error',
-            error: `Redirect cycle detected involving "${decision.redirect}"`,
-          };
-          current.set(cycleState);
-          querySignal.set(query);
-          resetTransitionToIdle(prevPath);
-          return cycleState;
-        }
-        const nextVisited = new Set(visited);
-        nextVisited.add(cleanRaw);
-        return navigate(decision.redirect, {
-          replace: true,
-          source,
-          _visitedRedirects: nextVisited,
-          _redirectStatus: navOptions._redirectStatus ?? 302,
-        });
+        return followRedirect(decision.redirect, 302, undefined, undefined, undefined, true, prevPath);
       }
       if (decision && decision.cancel) {
-        const cancelled: RouterState = {
-          path: pathname,
-          params: {},
-          query,
-          searchParams,
-          data: null,
-          status: 'cancelled',
-          error: decision.reason ?? 'Navigation cancelled by lifecycle hook',
-        };
+        const cancelled = cancelledState(decision.reason ?? 'Navigation cancelled by lifecycle hook');
         current.set(cancelled);
         querySignal.set(query);
-        recordTrace({
-          id: `nav_${traces.length + 1}`,
-          path: cleanRaw,
-          status: 'cancelled',
-          durationMs: Number((performance.now() - start).toFixed(3)),
-          params: {},
-          timestamp: getNow(),
-          source,
-          reason: cancelled.error,
-        });
+        traceNav('cancelled', {}, { reason: cancelled.error });
         resetTransitionToIdle(pathname);
         return cancelled;
       }
@@ -2449,28 +2471,15 @@ export function createRouter(
           return cancelledState('Navigation superseded while loading 404 route');
         }
       }
-      const state: RouterState = {
-        path: pathname,
-        params: {},
-        query,
-        searchParams,
+      const state = routeState('not_found', undefined, {
         data: nfData,
-        status: 'not_found',
         error: `No route matched "${pathname}"`,
         ...(notFoundRoute?.meta?.title ? { metaTitle: notFoundRoute.meta.title } : {}),
         ...(notFoundRoute?.meta ? { meta: notFoundRoute.meta } : {}),
-      };
+      });
       current.set(state);
       querySignal.set(query);
-      recordTrace({
-        id: `nav_${traces.length + 1}`,
-        path: cleanRaw,
-        status: 'not_found',
-        durationMs: Number((performance.now() - start).toFixed(3)),
-        params: {},
-        timestamp: getNow(),
-        source,
-      });
+      traceNav('not_found', {});
       resetTransitionToIdle(pathname);
       for (const hook of afterHooks) {
         await hook(state, { rawPath: cleanRaw, replace: Boolean(navOptions.replace), source });
@@ -2488,33 +2497,7 @@ export function createRouter(
       if (controller.signal.aborted || currentSeq !== navSequence) {
         return cancelledState('Navigation superseded while loading route module', matched);
       }
-      const errObj = err instanceof Error ? err : new Error('Failed to load lazy route module');
-      const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-      const errState: RouterState = {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        data: null,
-        status: 'error',
-        error: errObj.message,
-        ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
-      };
-      current.set(errState);
-      querySignal.set(matched.query);
-      recordTrace({
-        id: `nav_${traces.length + 1}`,
-        path: cleanRaw,
-        status: 'error',
-        durationMs: Number((performance.now() - start).toFixed(3)),
-        params: matched.params,
-        timestamp: getNow(),
-        source,
-        reason: errObj.message,
-      });
-      resetTransitionToIdle(pathname);
-      for (const h of errorHooks) h(errObj, { path: pathname });
-      return errState;
+      return handleNavError(err, 'Failed to load lazy route module', matched);
     }
 
     // Declarative route redirect
@@ -2523,55 +2506,9 @@ export function createRouter(
         typeof matched.route.redirectTo === 'string'
           ? matched.route.redirectTo
           : matched.route.redirectTo.to;
-      const safe = assertSafeRedirect(target);
-      if (!safe.ok) {
-        const errState: RouterState = {
-          path: pathname,
-          params: matched.params,
-          query: matched.query,
-          searchParams: matched.searchParams,
-          data: null,
-          status: 'error',
-          error: safe.error,
-        };
-        current.set(errState);
-        resetTransitionToIdle(pathname);
-        return errState;
-      }
-      if (target === cleanRaw || visited.has(target) || visited.size >= 10) {
-        const cycleState: RouterState = {
-          path: pathname,
-          params: matched.params,
-          query: matched.query,
-          searchParams: matched.searchParams,
-          data: null,
-          status: 'error',
-          error: `Redirect cycle detected involving "${target}"`,
-        };
-        current.set(cycleState);
-        resetTransitionToIdle(pathname);
-        return cycleState;
-      }
-      const nextVisited = new Set(visited);
-      nextVisited.add(cleanRaw);
-      recordTrace({
-        id: `nav_${traces.length + 1}`,
-        path: cleanRaw,
-        status: 'redirected',
-        durationMs: Number((performance.now() - start).toFixed(3)),
-        params: matched.params,
-        timestamp: getNow(),
-        source,
-        reason: `Redirected to ${target}`,
-      });
       const redirectCode =
         typeof matched.route.redirectTo === 'object' ? matched.route.redirectTo.status ?? 302 : 302;
-      return navigate(target, {
-        replace: true,
-        source,
-        _visitedRedirects: nextVisited,
-        _redirectStatus: navOptions._redirectStatus ?? redirectCode,
-      });
+      return followRedirect(target, redirectCode, matched, undefined, `Redirected to ${target}`);
     }
 
     const locals: Record<string, unknown> = sanitizeShallowRouterRecord(navOptions.locals);
@@ -2593,34 +2530,7 @@ export function createRouter(
         }
       }
     } catch (err) {
-      const errObj = err instanceof Error ? err : new Error('Parameter validation failed');
-      const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-      const errState: RouterState = {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        locals,
-        data: null,
-        status: 'error',
-        error: errObj.message,
-        ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
-      };
-      current.set(errState);
-      querySignal.set(matched.query);
-      recordTrace({
-        id: `nav_${traces.length + 1}`,
-        path: cleanRaw,
-        status: 'error',
-        durationMs: Number((performance.now() - start).toFixed(3)),
-        params: matched.params,
-        timestamp: getNow(),
-        source,
-        reason: errObj.message,
-      });
-      resetTransitionToIdle(pathname);
-      for (const h of errorHooks) h(errObj, { path: pathname });
-      return errState;
+      return handleNavError(err, 'Parameter validation failed', matched, { locals });
     }
 
     // Route-level middleware chain
@@ -2638,78 +2548,21 @@ export function createRouter(
     }
     if (!mwDecision.allow) {
       if (mwDecision.redirect && mwDecision.redirect !== cleanRaw) {
-        const safe = assertSafeRedirect(mwDecision.redirect);
-        if (!safe.ok) {
-          const errState: RouterState = {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            locals,
-            data: null,
-            status: 'error',
-            error: safe.error,
-          };
-          current.set(errState);
-          resetTransitionToIdle(pathname);
-          return errState;
-        }
-        if (visited.has(mwDecision.redirect) || visited.size >= 10) {
-          const cycleState: RouterState = {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            locals,
-            data: null,
-            status: 'error',
-            error: `Redirect cycle detected involving "${mwDecision.redirect}"`,
-          };
-          current.set(cycleState);
-          resetTransitionToIdle(pathname);
-          return cycleState;
-        }
-        const nextVisited = new Set(visited);
-        nextVisited.add(cleanRaw);
-        recordTrace({
-          id: `nav_${traces.length + 1}`,
-          path: cleanRaw,
-          status: 'redirected',
-          durationMs: Number((performance.now() - start).toFixed(3)),
-          params: matched.params,
-          timestamp: getNow(),
-          source,
-          reason: `Middleware redirected to ${mwDecision.redirect}`,
-        });
-        return navigate(mwDecision.redirect, {
-          replace: true,
-          source,
-          _visitedRedirects: nextVisited,
-          _redirectStatus: navOptions._redirectStatus ?? mwDecision.status ?? 302,
-        });
+        return followRedirect(
+          mwDecision.redirect,
+          mwDecision.status ?? 302,
+          matched,
+          { locals },
+          `Middleware redirected to ${mwDecision.redirect}`
+        );
       }
-      const blockedState: RouterState = {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
+      const blockedState = routeState('blocked', matched, {
         locals,
-        data: null,
-        status: 'blocked',
         error: mwDecision.reason ?? 'Navigation blocked by route middleware',
-      };
+      });
       current.set(blockedState);
       querySignal.set(matched.query);
-      recordTrace({
-        id: `nav_${traces.length + 1}`,
-        path: cleanRaw,
-        status: 'blocked',
-        durationMs: Number((performance.now() - start).toFixed(3)),
-        params: matched.params,
-        timestamp: getNow(),
-        source,
-        reason: blockedState.error,
-      });
+      traceNav('blocked', matched.params, { reason: blockedState.error });
       resetTransitionToIdle(pathname);
       return blockedState;
     }
@@ -2736,78 +2589,21 @@ export function createRouter(
         }
         if (!decision.allow) {
           if (decision.redirect && decision.redirect !== cleanRaw) {
-            const safe = assertSafeRedirect(decision.redirect);
-            if (!safe.ok) {
-              const errState: RouterState = {
-                path: pathname,
-                params: matched.params,
-                query: matched.query,
-                searchParams: matched.searchParams,
-                locals,
-                data: null,
-                status: 'error',
-                error: safe.error,
-              };
-              current.set(errState);
-              resetTransitionToIdle(pathname);
-              return errState;
-            }
-            if (visited.has(decision.redirect) || visited.size >= 10) {
-              const cycleState: RouterState = {
-                path: pathname,
-                params: matched.params,
-                query: matched.query,
-                searchParams: matched.searchParams,
-                locals,
-                data: null,
-                status: 'error',
-                error: `Redirect cycle detected involving "${decision.redirect}"`,
-              };
-              current.set(cycleState);
-              resetTransitionToIdle(pathname);
-              return cycleState;
-            }
-            const nextVisited = new Set(visited);
-            nextVisited.add(cleanRaw);
-            recordTrace({
-              id: `nav_${traces.length + 1}`,
-              path: cleanRaw,
-              status: 'redirected',
-              durationMs: Number((performance.now() - start).toFixed(3)),
-              params: matched.params,
-              timestamp: getNow(),
-              source,
-              reason: `Redirected to ${decision.redirect}`,
-            });
-            return navigate(decision.redirect, {
-              replace: true,
-              source,
-              _visitedRedirects: nextVisited,
-              _redirectStatus: navOptions._redirectStatus ?? decision.status ?? 302,
-            });
+            return followRedirect(
+              decision.redirect,
+              decision.status ?? 302,
+              matched,
+              { locals },
+              `Redirected to ${decision.redirect}`
+            );
           }
-          const blockedState: RouterState = {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
+          const blockedState = routeState('blocked', matched, {
             locals,
-            data: null,
-            status: 'blocked',
             error: decision.reason ?? 'Navigation blocked by route guard',
-          };
+          });
           current.set(blockedState);
           querySignal.set(matched.query);
-          recordTrace({
-            id: `nav_${traces.length + 1}`,
-            path: cleanRaw,
-            status: 'blocked',
-            durationMs: Number((performance.now() - start).toFixed(3)),
-            params: matched.params,
-            timestamp: getNow(),
-            source,
-            reason: blockedState.error,
-          });
+          traceNav('blocked', matched.params, { reason: blockedState.error });
           resetTransitionToIdle(pathname);
           return blockedState;
         }
@@ -2855,19 +2651,13 @@ export function createRouter(
         .then((fresh) => {
           if ((cacheEpochs.get(cacheKey) ?? 0) !== startEpoch || globalCacheEpoch !== startGlobalEpoch) return;
           const refreshNow = getNow();
-          const tagSet = new Set<string>(cachePolicy.tags);
-          for (const seg of matched.matchedChain) {
-            if (typeof seg.cache?.tags === 'function') {
-              for (const t of seg.cache.tags(ctx)) tagSet.add(String(t));
-            }
-          }
           setCacheEntry({
             cacheKey,
             path: cleanRaw,
             storedAt: refreshNow,
             expiresAt: refreshNow + refreshTtlMs,
             staleUntil: refreshNow + refreshTtlMs + refreshSwrMs,
-            tags: Array.from(tagSet),
+            tags: collectCacheTags(matched, ctx, cachePolicy.tags),
             matched,
             leafData: fresh.leafData,
             loaderDataByRoute: fresh.loaderDataByRoute,
@@ -2894,16 +2684,7 @@ export function createRouter(
           navOptions.request
         );
         if (controller.signal.aborted || currentSeq !== navSequence) {
-          recordTrace({
-            id: `nav_${traces.length + 1}`,
-            path: cleanRaw,
-            status: 'cancelled',
-            durationMs: Number((performance.now() - start).toFixed(3)),
-            params: matched.params,
-            timestamp: getNow(),
-            source,
-            reason: 'Superseded by newer navigation',
-          });
+          traceNav('cancelled', matched.params, { reason: 'Superseded by newer navigation' });
           return cancelledState('Navigation superseded by newer request', matched);
         }
         leafData = loaded.leafData;
@@ -2916,19 +2697,13 @@ export function createRouter(
           globalCacheEpoch === startGlobalEpoch
         ) {
           const storeNow = getNow();
-          const tagSet = new Set<string>(cachePolicy.tags);
-          for (const seg of matched.matchedChain) {
-            if (typeof seg.cache?.tags === 'function') {
-              for (const t of seg.cache.tags(ctx)) tagSet.add(String(t));
-            }
-          }
           setCacheEntry({
             cacheKey,
             path: cleanRaw,
             storedAt: storeNow,
             expiresAt: storeNow + cachePolicy.ttlMs,
             staleUntil: storeNow + cachePolicy.ttlMs + cachePolicy.swrMs,
-            tags: Array.from(tagSet),
+            tags: collectCacheTags(matched, ctx, cachePolicy.tags),
             matched,
             leafData,
             loaderDataByRoute,
@@ -2939,34 +2714,7 @@ export function createRouter(
         if (controller.signal.aborted || currentSeq !== navSequence) {
           return cancelledState('Navigation superseded by newer request', matched);
         }
-        const errObj = err instanceof Error ? err : new Error('Loader failed');
-        const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-        const errorState: RouterState = {
-          path: pathname,
-          params: matched.params,
-          query: matched.query,
-          searchParams: matched.searchParams,
-          locals,
-          data: null,
-          status: 'error',
-          error: errObj.message,
-          ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
-        };
-        current.set(errorState);
-        querySignal.set(matched.query);
-        recordTrace({
-          id: `nav_${traces.length + 1}`,
-          path: cleanRaw,
-          status: 'error',
-          durationMs: Number((performance.now() - start).toFixed(3)),
-          params: matched.params,
-          timestamp: getNow(),
-          source,
-          reason: errObj.message,
-        });
-        resetTransitionToIdle(pathname);
-        for (const h of errorHooks) h(errObj, { path: pathname });
-        return errorState;
+        return handleNavError(err, 'Loader failed', matched, { locals });
       }
     }
 
@@ -2979,11 +2727,7 @@ export function createRouter(
     setNavPhase('rendering', prevPath, pathname);
 
     const renderedHtml = composeRenderedHtml(matched, loaderDataByRoute, leafData, locals);
-    const nextState: RouterState = {
-      path: pathname,
-      params: matched.params,
-      query: matched.query,
-      searchParams: matched.searchParams,
+    const nextState = routeState('matched', matched, {
       locals,
       data: leafData,
       layouts,
@@ -2994,23 +2738,12 @@ export function createRouter(
       ...(navOptions._redirectStatus ? { redirectStatus: navOptions._redirectStatus } : {}),
       fromPrefetch,
       fromCache,
-      status: 'matched',
       metaTitle: matched.mergedMeta.title,
-    };
+    });
 
     current.set(nextState);
     querySignal.set(matched.query);
-    recordTrace({
-      id: `nav_${traces.length + 1}`,
-      path: cleanRaw,
-      status: 'matched',
-      durationMs: Number((performance.now() - start).toFixed(3)),
-      params: matched.params,
-      fromPrefetch,
-      fromCache,
-      source,
-      timestamp: getNow(),
-    });
+    traceNav('matched', matched.params, { fromPrefetch, fromCache });
     resetTransitionToIdle(pathname);
 
     for (const hook of afterHooks) {
@@ -3870,25 +3603,26 @@ export function createRouteRequestHandler(
   const csrfProtect = options.csrfProtect ?? true;
   const maxBodyBytes = sanitizeFiniteInt(options.maxBodyBytes, 1_048_576, 1024);
 
+  const JSON_CT = 'application/json; charset=utf-8';
+  const jsonRes = (body: unknown, status: number, extra?: Record<string, string>) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': JSON_CT, ...extra },
+    });
+
   return async (request: Request): Promise<Response> => {
     const method = (request.method || 'GET').toUpperCase();
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(request.url);
     } catch {
-      return new Response(JSON.stringify({ error: 'Invalid request URL' }), {
-        status: 400,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
+      return jsonRes({ error: 'Invalid request URL' }, 400);
     }
 
     const rawPathWithQuery = `${parsedUrl.pathname}${parsedUrl.search}`;
     const stripped = stripBasePath(rawPathWithQuery, basePath);
     if (basePath && !stripped.matchedBasePath) {
-      return new Response(JSON.stringify({ error: `Path outside configured basePath "${basePath}"` }), {
-        status: 404,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
+      return jsonRes({ error: `Path outside configured basePath "${basePath}"` }, 404);
     }
 
     const routePath = stripped.path;
@@ -3905,15 +3639,11 @@ export function createRouteRequestHandler(
           const host = rawHost ? rawHost.split(',')[0].trim().toLowerCase() : null;
           const customHeader = request.headers.get('x-requested-with');
           let csrfOk = false;
-          if (origin && host) {
+          const csrfSrc = origin || referer;
+          if (csrfSrc && host) {
             try {
-              csrfOk = new URL(origin).host.toLowerCase() === host;
-            } catch {
-              csrfOk = false;
-            }
-          } else if (!origin && referer && host) {
-            try {
-              csrfOk = new URL(referer).host.toLowerCase() === host;
+              const trimmedSrc = csrfSrc.trim();
+              csrfOk = /^https?:\/\//i.test(trimmedSrc) && new URL(trimmedSrc).host.toLowerCase() === host;
             } catch {
               csrfOk = false;
             }
@@ -3921,22 +3651,13 @@ export function createRouteRequestHandler(
             csrfOk = true;
           }
           if (!csrfOk) {
-            return new Response(
-              JSON.stringify({ error: 'Cross-site route action blocked by CSRF policy' }),
-              {
-                status: 403,
-                headers: { 'content-type': 'application/json; charset=utf-8' },
-              }
-            );
+            return jsonRes({ error: 'Cross-site route action blocked by CSRF policy' }, 403);
           }
         }
 
         const parsedBody = await parseActionRequestPayload(request, maxBodyBytes);
         if (!parsedBody.ok) {
-          return new Response(JSON.stringify({ error: parsedBody.error }), {
-            status: parsedBody.status,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
-          });
+          return jsonRes({ error: parsedBody.error }, parsedBody.status);
         }
 
         const actionResult = await router.executeAction(routePath, parsedBody.payload, {
@@ -3951,23 +3672,13 @@ export function createRouteRequestHandler(
               allowedOrigins: options.allowedRedirectOrigins,
             })
           ) {
-            return new Response(JSON.stringify({ error: 'Unsafe action redirect blocked' }), {
-              status: 400,
-              headers: { 'content-type': 'application/json; charset=utf-8' },
-            });
+            return jsonRes({ error: 'Unsafe action redirect blocked' }, 400);
           }
           const location = withBasePath(actionResult.redirectTo, basePath);
           if (isDataMode) {
-            return new Response(
-              JSON.stringify({ ...actionResult, redirectTo: location }),
-              {
-                status: 200,
-                headers: {
-                  'content-type': 'application/json; charset=utf-8',
-                  'x-valdevra-route-redirect': location,
-                },
-              }
-            );
+            return jsonRes({ ...actionResult, redirectTo: location }, 200, {
+              'x-valdevra-route-redirect': location,
+            });
           }
           return new Response(null, { status: 303, headers: { location } });
         }
@@ -3982,19 +3693,12 @@ export function createRouteRequestHandler(
           return new Response(null, { status: 303, headers: { location: safeTarget } });
         }
 
-        return new Response(JSON.stringify(actionResult), {
-          status: actionResult.status ?? (actionResult.ok ? 200 : 400),
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        });
+        return jsonRes(actionResult, actionResult.status ?? (actionResult.ok ? 200 : 400));
       }
 
       if (method !== 'GET' && method !== 'HEAD') {
-        return new Response(JSON.stringify({ error: `Method ${method} not allowed` }), {
-          status: 405,
-          headers: {
-            'content-type': 'application/json; charset=utf-8',
-            allow: 'GET, HEAD, POST, PUT, PATCH, DELETE',
-          },
+        return jsonRes({ error: `Method ${method} not allowed` }, 405, {
+          allow: 'GET, HEAD, POST, PUT, PATCH, DELETE',
         });
       }
 
@@ -4013,8 +3717,8 @@ export function createRouteRequestHandler(
       ) {
         const location = withBasePath(fmt(state.path, state.query), basePath);
         if (isDataMode) {
-          return new Response(
-            JSON.stringify({
+          return jsonRes(
+            {
               status: state.redirectStatus,
               redirectTo: location,
               path: state.path,
@@ -4023,14 +3727,9 @@ export function createRouteRequestHandler(
               data: state.data,
               layouts: state.layouts,
               meta: state.meta,
-            }),
-            {
-              status: 200,
-              headers: {
-                'content-type': 'application/json; charset=utf-8',
-                'x-valdevra-route-redirect': location,
-              },
-            }
+            },
+            200,
+            { 'x-valdevra-route-redirect': location }
           );
         }
         return new Response(null, {
@@ -4052,7 +3751,7 @@ export function createRouteRequestHandler(
       }
 
       if (isDataMode) {
-        headers.set('content-type', 'application/json; charset=utf-8');
+        headers.set('content-type', JSON_CT);
         headers.set('x-valdevra-route-status', state.status);
         if (method === 'HEAD') {
           return new Response(null, { status: httpStatus, headers });
@@ -4081,10 +3780,7 @@ export function createRouteRequestHandler(
     } catch (err) {
       const errObj = err instanceof Error ? err : new Error('Route dispatch failure');
       options.onError?.(errObj, request);
-      return new Response(JSON.stringify({ error: 'Internal route handler error' }), {
-        status: 500,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
+      return jsonRes({ error: 'Internal route handler error' }, 500);
     }
   };
 }

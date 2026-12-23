@@ -17196,3 +17196,227 @@ test('Phase 170: sanitizeHtmlSubset HTML5 comment terminators and renderValdevra
   });
   assert.ok(customLangPage.includes('<html lang="fr">'));
 });
+
+test('Phase 171: view.ts HTML5 template-close scanner and viewInterop.ts observedAttributes/hint URL guards (ADR-189)', async () => {
+  const collectStream = async (view: unknown): Promise<string> => {
+    const stream = renderViewToStream(view as Parameters<typeof renderViewToStream>[0]);
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let out = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      out += decoder.decode(value, { stream: true });
+    }
+    return out + decoder.decode();
+  };
+
+  const streamPayload = async (rawHtml: string): Promise<string> => {
+    const Lazy = lazyComponent(
+      () => Promise.resolve(defineComponent(() => h('div', { trustedHtml: rawHtml }), { name: 'RawPayload' })),
+      { name: 'LazyRawPayload' }
+    );
+    return collectStream(
+      h(Suspense, {
+        fallback: h('span', null, 'loading'),
+        children: h(Lazy, null),
+      })
+    );
+  };
+
+  const getChunkInner = (full: string): string => {
+    const m = full.match(/<template id="vwf-t-[^"]+">([\s\S]*?)<\/template><script/);
+    assert.ok(m, `Expected deferred template chunk in: ${full}`);
+    return m[1];
+  };
+
+  // 1. Unmatched </template> is neutralized; balanced <template> and custom elements survive
+  assert.ok(
+    getChunkInner(await streamPayload('<p>a</p></template><p>b</p>')).includes('&lt;/template>')
+  );
+  const balanced = getChunkInner(await streamPayload('<template><p>ok</p></template>'));
+  assert.ok(balanced.includes('<template><p>ok</p></template>'));
+  assert.ok(!balanced.includes('&lt;/template>'));
+
+  const customEl = getChunkInner(await streamPayload('<template-card>hi</template-card>'));
+  assert.ok(customEl.includes('<template-card>hi</template-card>'));
+  assert.ok(!customEl.includes('&lt;/template-card>'));
+
+  // 2. HTML comments (standard, abrupt, bang), quoted attributes, CDATA cannot spoof open <template>
+  const trickOpeners = [
+    '<!-- <template> -->x</template>',
+    '<!-->x--></template>',
+    '<!--->x--></template>',
+    '<!-- c --!>x</template>',
+    '<div data-x="<template>">ok</div></template>',
+    '<![CDATA[<template>]]>x</template>',
+  ];
+  for (const snippet of trickOpeners) {
+    const inner = getChunkInner(await streamPayload(snippet));
+    assert.ok(inner.endsWith('&lt;/template></div>'), `Expected trailing </template> neutralized for: ${snippet} -> ${inner}`);
+  }
+
+  // 3. Raw-text / RCData elements cannot spoof open <template> before a trailing </template>
+  for (const rawTag of ['script', 'style', 'textarea', 'title', 'xmp', 'noembed', 'noframes', 'iframe']) {
+    const snippet = `<${rawTag}><template></${rawTag}></template>`;
+    const inner = getChunkInner(await streamPayload(snippet));
+    assert.ok(inner.endsWith('&lt;/template></div>'), `Expected trailing </template> neutralized after <${rawTag}>: ${inner}`);
+  }
+
+  // 4. defineCustomElement().elementClass.observedAttributes returns a defensive copy
+  const defined = new Map<string, CustomElementConstructor>();
+  class MockCeHost {
+    attachShadow() { return { appendChild() {}, childNodes: [], textContent: '' }; }
+  }
+  const CardComp = defineComponent<{ label?: string }>((props) => h('span', null, props.label ?? ''), {
+    name: 'Adr189Card',
+  });
+  const reg = defineCustomElement('vwf-adr189-card', CardComp, {
+    observedAttributes: ['label', 'tone'],
+    registry: {
+      get: (n: string) => defined.get(n),
+      define: (n: string, ctor: CustomElementConstructor) => { defined.set(n, ctor); },
+    },
+    baseClass: MockCeHost as unknown as new (...args: any[]) => HTMLElement,
+  });
+  const Ctor = reg.elementClass as unknown as { observedAttributes: string[] };
+  assert.ok(Ctor);
+  const attrs1 = Ctor.observedAttributes;
+  attrs1.push('mutated');
+  assert.deepEqual(Ctor.observedAttributes, ['label', 'tone']);
+
+  // 5. dedupeRenderResources / renderResourceHintTags reject malformed http:/https:/\ schemes
+  const hints = dedupeRenderResources([
+    { rel: 'preload', href: 'http:evil.example/a.css', as: 'style' },
+    { rel: 'preload', href: 'https:/\\evil.example/b.js', as: 'script' },
+    { rel: 'preload', href: 'https://cdn.example/ok.css', as: 'style' },
+    { rel: 'preload', href: '/app.js', as: 'script' },
+  ]);
+  const renderedHints = renderResourceHintTags(hints);
+  assert.ok(!renderedHints.includes('evil.example'));
+  assert.ok(renderedHints.includes('https://cdn.example/ok.css'));
+  assert.ok(renderedHints.includes('/app.js'));
+});
+
+test('Phase 172: security.ts and seoA11y.ts require explicit http:// or https:// authority delimiters (ADR-190)', () => {
+  // 1. validateOutboundUrl rejects malformed http:/https: without // while preserving PROTOCOL_FORBIDDEN for non-http(s)
+  const badHttp = validateOutboundUrl('http:evil.example/api', { allowHttp: true });
+  assert.equal(badHttp.ok, false);
+  assert.equal(badHttp.code, 'INVALID_URL');
+  const badHttps = validateOutboundUrl('https:evil.example/api');
+  assert.equal(badHttps.ok, false);
+  assert.equal(badHttps.code, 'INVALID_URL');
+  const badSlash = validateOutboundUrl('https:/evil.example/api');
+  assert.equal(badSlash.ok, false);
+  assert.equal(badSlash.code, 'INVALID_URL');
+  const badProto = validateOutboundUrl('ftp://example.com/file');
+  assert.equal(badProto.ok, false);
+  assert.equal(badProto.code, 'PROTOCOL_BLOCKED');
+  assert.equal(validateOutboundUrl('https://api.example.com/v1').ok, true);
+
+  // 2. sanitizeUrl blocks http:host, https:/host, and embedded control/tab obfuscation
+  assert.equal(sanitizeUrl('http:evil.example/path'), '#blocked');
+  assert.equal(sanitizeUrl('https:/evil.example/path'), '#blocked');
+  assert.equal(sanitizeUrl('https:\t//evil.example/path'), '#blocked');
+  assert.equal(sanitizeUrl('https://ok.example/path'), 'https://ok.example/path');
+  assert.equal(sanitizeUrl('/safe/path'), '/safe/path');
+
+  // 3. auditSeoMetadata flags malformed http:/https: URLs lacking //
+  const report = auditSeoMetadata({
+    title: 'Valid Page Title For Testing',
+    description: 'A valid and descriptive meta description long enough to satisfy SEO audit requirements.',
+    canonical: 'https:evil.example/page',
+    openGraph: { image: 'http:evil.example/og.png' },
+    twitter: { image: 'https:/evil.example/tw.png' },
+  });
+  const codes = new Set(report.issues.map((i) => i.code));
+  assert.ok(codes.has('SEO_INVALID_CANONICAL'), `Expected SEO_INVALID_CANONICAL in ${[...codes]}`);
+  assert.ok(codes.has('SEO_INVALID_OG_IMAGE'), `Expected SEO_INVALID_OG_IMAGE in ${[...codes]}`);
+  assert.ok(codes.has('SEO_INVALID_TWITTER_IMAGE'), `Expected SEO_INVALID_TWITTER_IMAGE in ${[...codes]}`);
+});
+
+test('Phase 173: router, Avatar, and action CSRF guards require explicit http(s):// authority delimiters (ADR-191)', async () => {
+  // 1. isSafeRedirectTarget rejects http:/https: without // even when allowExternal or allowedOrigins matches
+  assert.equal(isSafeRedirectTarget('http:evil.example/cb', { allowExternal: true }), false);
+  assert.equal(isSafeRedirectTarget('https:evil.example/cb', { allowExternal: true }), false);
+  assert.equal(
+    isSafeRedirectTarget('https:trusted.valdevra.dev/ok', {
+      allowedOrigins: ['https://trusted.valdevra.dev'],
+    }),
+    false
+  );
+  assert.equal(
+    isSafeRedirectTarget('HTTPS://trusted.valdevra.dev/ok', {
+      allowedOrigins: ['https://trusted.valdevra.dev'],
+    }),
+    true
+  );
+
+  // 2. Avatar sanitizeAvatarSrc rejects http:/https: without // and falls back to initials
+  for (const bad of ['http:evil.example/a.png', 'https:evil.example/a.png']) {
+    const html = renderViewToString(h(Avatar, { name: 'Grace Hopper', src: bad })).html;
+    assert.equal(html.includes('<img'), false, `Avatar must reject ${bad}`);
+    assert.ok(html.includes('GH'));
+  }
+  const okAvatar = renderViewToString(
+    h(Avatar, { name: 'Grace Hopper', src: 'HTTPS://cdn.example/a.png' })
+  ).html;
+  assert.ok(okAvatar.includes('<img'));
+
+  // 3. data.ts createActionHandler rejects malformed Origin/Referer lacking //
+  const { createActionRegistry } = await import('../../../src/valdevra/data.ts');
+  const reg = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'ping191',
+        handler: async () => ({ pong: true }),
+      }),
+    ],
+  });
+  const dataHandler = createActionHandler(reg, { requireCsrf: true });
+  for (const [hdrName, hdrVal] of [
+    ['origin', 'https:app.valdevra.test'],
+    ['referer', 'https:app.valdevra.test/form'],
+  ] as const) {
+    const res = await dataHandler(
+      new Request('https://app.valdevra.test/_valdevra/actions/ping191', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json', [hdrName]: hdrVal },
+        body: JSON.stringify({}),
+      })
+    );
+    const body = (await res.json()) as { ok: boolean; status: number };
+    assert.equal(body.ok, false);
+    assert.equal(body.status, 403, `Expected 403 for malformed ${hdrName}: ${hdrVal}`);
+  }
+
+  // 4. router.ts createRouteRequestHandler rejects malformed CSRF Origin/Referer lacking //
+  const { createRouter, defineRoute, createRouteRequestHandler } = await import(
+    '../../../src/valdevra/router.ts'
+  );
+  const r = createRouter([
+    defineRoute({
+      path: '/form',
+      action: async () => ({ ok: true }),
+    }),
+  ]);
+  const routeHandler = createRouteRequestHandler(r, { csrfProtect: true });
+  for (const [hdrName, hdrVal] of [
+    ['origin', 'https:app.valdevra.test'],
+    ['referer', 'https:app.valdevra.test/form'],
+  ] as const) {
+    const res = await routeHandler(
+      new Request('https://app.valdevra.test/form', {
+        method: 'POST',
+        headers: {
+          host: 'app.valdevra.test',
+          'content-type': 'application/json',
+          accept: 'application/json',
+          [hdrName]: hdrVal,
+        },
+        body: JSON.stringify({}),
+      })
+    );
+    assert.equal(res.status, 403, `Expected 403 for malformed route ${hdrName}: ${hdrVal}`);
+  }
+});

@@ -1,4 +1,5 @@
 import { batch, effect, signal } from './signals.ts';
+import { escapeHtmlText, HTML_COMMENT_RE, scanTagEnd, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
 import type { Schema } from './validator.ts';
 
@@ -658,10 +659,6 @@ export const Suspense = defineComponent<SuspenseProps>(
 // HTML Escaping, Attribute Security & Independent Server-Side / Streaming Renderer
 // ---------------------------------------------------------------------------
 
-const VOID_HTML_TAGS = new Set(
-  'area,base,br,col,embed,hr,img,input,link,meta,param,source,track,wbr'.split(',')
-);
-
 const URL_BEARING_ATTRS = new Set(
   'href,xlink:href,src,action,formaction,poster,cite,data,background'.split(',')
 );
@@ -721,13 +718,6 @@ function safeNonceAttr(nonce?: string): string {
     !/[\s\u0000-\u001f\u007f]/.test(nonce)
     ? ` nonce="${escapeHtmlAttr(nonce)}"`
     : '';
-}
-
-function escapeHtmlText(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 function camelToKebabCss(key: string): string {
@@ -997,19 +987,58 @@ function notifyErrorCaptured(frame: ActiveComponentFrame, err: unknown): boolean
   return false;
 }
 
+const RAW_TMPL_SKIP_RE = /^(?:script|style|textarea|title|xmp|noembed|noframes|iframe)$/i;
+const TMPL_TAG_RE = /(\/?)([a-zA-Z][\w.:-]*)/y;
+
 function neutralizeUnmatchedTemplateClose(html: string): string {
+  const len = html.length;
   let depth = 0;
-  return html.replace(/<\/?template\b/gi, (match) => {
-    if (match.startsWith('</')) {
-      if (depth > 0) {
-        depth -= 1;
-        return match;
+  let out = '';
+  let last = 0;
+  let i = 0;
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    if (html.startsWith('<!--', lt)) {
+      HTML_COMMENT_RE.lastIndex = lt;
+      const cm = HTML_COMMENT_RE.exec(html);
+      i = cm ? lt + cm[0].length : len;
+    } else if (html.startsWith('<![CDATA[', lt)) {
+      const e = html.indexOf(']]>', lt + 9);
+      i = e < 0 ? len : e + 3;
+    } else if (html[lt + 1] === '!' || html[lt + 1] === '?') {
+      const e = html.indexOf('>', lt + 2);
+      i = e < 0 ? len : e + 1;
+    } else {
+      TMPL_TAG_RE.lastIndex = lt + 1;
+      const m = TMPL_TAG_RE.exec(html);
+      if (!m) {
+        i = lt + 1;
+        continue;
       }
-      return '&lt;/template';
+      const gt = scanTagEnd(html, lt + m[0].length);
+      const end = gt < 0 ? len : gt + 1;
+      const tag = m[2].toLowerCase();
+      if (tag === 'template') {
+        if (m[1]) {
+          if (depth > 0) depth--;
+          else {
+            out += `${html.slice(last, lt)}&lt;${html.slice(lt + 1, end)}`;
+            last = end;
+          }
+        } else depth++;
+        i = end;
+      } else if (!m[1] && RAW_TMPL_SKIP_RE.test(tag)) {
+        const cm = new RegExp(`</${tag}(?=[\\s/>]|$)`, 'gi');
+        cm.lastIndex = end;
+        const hit = cm.exec(html);
+        if (!hit) break;
+        const cg = scanTagEnd(html, hit.index + hit[0].length - 1);
+        i = cg < 0 ? len : cg + 1;
+      } else i = end;
     }
-    depth += 1;
-    return match;
-  });
+  }
+  return last ? out + html.slice(last) : html;
 }
 
 function createSerializedTreeRenderer(config: {

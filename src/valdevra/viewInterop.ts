@@ -266,7 +266,7 @@ export function defineCustomElement<
 
   class ValdevraCustomElement extends BaseClass {
     static get observedAttributes(): string[] {
-      return observed;
+      return [...observed];
     }
 
     #mountHandle: MountedViewHandle | null = null;
@@ -972,6 +972,23 @@ function hasNonEmptyStringProp(props: Record<string, unknown>, key: string): boo
 const hasAriaLabel = (props: Record<string, unknown>): boolean =>
   hasNonEmptyStringProp(props, 'aria-label') || hasNonEmptyStringProp(props, 'aria-labelledby');
 
+const isBoolAriaProp = (props: Record<string, unknown>, key: string): boolean => {
+  const v = readStaticProp(props, key);
+  return v === true || v === false || v === 'true' || v === 'false';
+};
+
+const ROLE_LABEL_ISSUE_CODES: Record<string, RenderA11yIssueCode> = {
+  __proto__: null as unknown as RenderA11yIssueCode,
+  dialog: 'DIALOG_MISSING_NAME',
+  alertdialog: 'DIALOG_MISSING_NAME',
+  tabpanel: 'TABPANEL_MISSING_NAME',
+  progressbar: 'PROGRESSBAR_MISSING_LABEL',
+  listbox: 'LISTBOX_MISSING_LABEL',
+  radiogroup: 'RADIOGROUP_MISSING_LABEL',
+  tree: 'TREE_MISSING_LABEL',
+  meter: 'METER_MISSING_LABEL',
+};
+
 function isAriaHidden(props: Record<string, unknown>): boolean {
   const v = readStaticProp(props, 'aria-hidden');
   return v === true || v === 'true';
@@ -1323,134 +1340,40 @@ export function auditRenderTreeA11y(
         }
       }
 
-      // 7. Dialog / AlertDialog missing accessible name
-      if (!hiddenHere && (role === 'dialog' || role === 'alertdialog') && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'DIALOG_MISSING_NAME',
-          path: nodePath,
-          tag,
-          message: `Element with role="${role}" must specify aria-label or aria-labelledby.`,
-        });
-      }
+      const addIssue = (code: RenderA11yIssueCode, message: string) => {
+        issues.push({ code, path: nodePath, tag, message });
+      };
 
-      // 8. Tabpanel missing accessible name
-      if (!hiddenHere && role === 'tabpanel' && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'TABPANEL_MISSING_NAME',
-          path: nodePath,
-          tag,
-          message: 'Element with role="tabpanel" must specify aria-label or aria-labelledby.',
-        });
-      }
-
-      // 9. Combobox missing aria-controls
-      if (!hiddenHere && role === 'combobox' && !hasNonEmptyStringProp(props, 'aria-controls')) {
-        issues.push({
-          code: 'COMBOBOX_MISSING_CONTROLS',
-          path: nodePath,
-          tag,
-          message: 'Element with role="combobox" must specify aria-controls referencing its popup.',
-        });
-      }
-
-      // 10. Progressbar missing accessible label
-      if (!hiddenHere && role === 'progressbar' && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'PROGRESSBAR_MISSING_LABEL',
-          path: nodePath,
-          tag,
-          message: 'Element with role="progressbar" must specify aria-label or aria-labelledby.',
-        });
-      }
-
-      // 11. Switch missing aria-checked
-      if (!hiddenHere && role === 'switch') {
-        const checkedVal = readStaticProp(props, 'aria-checked');
-        const hasChecked =
-          checkedVal === true ||
-          checkedVal === false ||
-          checkedVal === 'true' ||
-          checkedVal === 'false';
-        if (!hasChecked) {
-          issues.push({
-            code: 'SWITCH_MISSING_CHECKED',
-            path: nodePath,
-            tag,
-            message: 'Element with role="switch" must specify aria-checked ("true" or "false").',
-          });
+      // 7–14, 17. Roles requiring aria-label or aria-labelledby
+      if (!hiddenHere) {
+        const reqLabelCode = ROLE_LABEL_ISSUE_CODES[role];
+        if (reqLabelCode && !hasAriaLabel(props)) {
+          addIssue(reqLabelCode, `Element with role="${role}" must specify aria-label or aria-labelledby.`);
         }
-      }
-
-      // 12. Listbox missing accessible label
-      if (!hiddenHere && role === 'listbox' && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'LISTBOX_MISSING_LABEL',
-          path: nodePath,
-          tag,
-          message: 'Element with role="listbox" must specify aria-label or aria-labelledby.',
-        });
-      }
-
-      // 13. Radiogroup missing accessible label
-      if (!hiddenHere && role === 'radiogroup' && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'RADIOGROUP_MISSING_LABEL',
-          path: nodePath,
-          tag,
-          message: 'Element with role="radiogroup" must specify aria-label or aria-labelledby.',
-        });
-      }
-
-      // 14. Tree missing accessible label
-      if (!hiddenHere && role === 'tree' && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'TREE_MISSING_LABEL',
-          path: nodePath,
-          tag,
-          message: 'Element with role="tree" must specify aria-label or aria-labelledby.',
-        });
-      }
-
-      // 15. Treeitem missing aria-selected
-      if (!hiddenHere && role === 'treeitem') {
-        const selVal = readStaticProp(props, 'aria-selected');
-        if (selVal !== true && selVal !== false && selVal !== 'true' && selVal !== 'false') {
-          issues.push({
-            code: 'TREEITEM_MISSING_SELECTED',
-            path: nodePath,
-            tag,
-            message: 'Element with role="treeitem" must specify aria-selected ("true" or "false").',
-          });
+        // 9. Combobox missing aria-controls
+        if (role === 'combobox' && !hasNonEmptyStringProp(props, 'aria-controls')) {
+          addIssue('COMBOBOX_MISSING_CONTROLS', 'Element with role="combobox" must specify aria-controls referencing its popup.');
         }
-      }
-
-      // 16. Focusable separator missing aria-valuenow/aria-valuetext
-      if (!hiddenHere && role === 'separator') {
-        const numTab = parseFiniteTabIndex(props);
-        if (numTab !== null && numTab >= 0) {
-          const valNow = readStaticProp(props, 'aria-valuenow');
-          const hasNow =
-            (typeof valNow === 'number' && Number.isFinite(valNow)) ||
-            (typeof valNow === 'string' && valNow.trim().length > 0);
-          if (!hasNow && !hasNonEmptyStringProp(props, 'aria-valuetext')) {
-            issues.push({
-              code: 'SEPARATOR_MISSING_VALUENOW',
-              path: nodePath,
-              tag,
-              message: 'Focusable element with role="separator" must specify aria-valuenow or aria-valuetext.',
-            });
+        // 11 & 15. Switch / Treeitem boolean ARIA state
+        if (role === 'switch' && !isBoolAriaProp(props, 'aria-checked')) {
+          addIssue('SWITCH_MISSING_CHECKED', 'Element with role="switch" must specify aria-checked ("true" or "false").');
+        }
+        if (role === 'treeitem' && !isBoolAriaProp(props, 'aria-selected')) {
+          addIssue('TREEITEM_MISSING_SELECTED', 'Element with role="treeitem" must specify aria-selected ("true" or "false").');
+        }
+        // 16. Focusable separator missing aria-valuenow/aria-valuetext
+        if (role === 'separator') {
+          const numTab = parseFiniteTabIndex(props);
+          if (numTab !== null && numTab >= 0) {
+            const valNow = readStaticProp(props, 'aria-valuenow');
+            const hasNow =
+              (typeof valNow === 'number' && Number.isFinite(valNow)) ||
+              (typeof valNow === 'string' && valNow.trim().length > 0);
+            if (!hasNow && !hasNonEmptyStringProp(props, 'aria-valuetext')) {
+              addIssue('SEPARATOR_MISSING_VALUENOW', 'Focusable element with role="separator" must specify aria-valuenow or aria-valuetext.');
+            }
           }
         }
-      }
-
-      // 17. Meter missing accessible label
-      if (!hiddenHere && role === 'meter' && !hasAriaLabel(props)) {
-        issues.push({
-          code: 'METER_MISSING_LABEL',
-          path: nodePath,
-          tag,
-          message: 'Element with role="meter" must specify aria-label or aria-labelledby.',
-        });
       }
 
       walk(
@@ -1553,7 +1476,7 @@ function isSafeHintHref(href: string): boolean {
   const schemeMatch = /^([a-z][a-z0-9+.-]*):/.exec(cleaned);
   if (schemeMatch) {
     const scheme = schemeMatch[1];
-    if (scheme === 'http' || scheme === 'https') return true;
+    if (scheme === 'http' || scheme === 'https') return cleaned.startsWith(`${scheme}://`);
     if (scheme === 'data') {
       return cleaned.startsWith('data:image/') && !cleaned.startsWith('data:image/svg+xml');
     }

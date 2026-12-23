@@ -9861,3 +9861,73 @@ test('ADR-187: renderStreamingSsr neutralizeUnmatchedTemplateClose blocks commen
     }
   }
 });
+
+test('ADR-190: buildPreloadLinks and createIsrEngine reject malformed http:/https: schemes lacking // and handle uppercase HTTP(S)://', async () => {
+  const { buildPreloadLinks } = await import('../../../src/valdevra/streaming.ts');
+  const links = buildPreloadLinks([
+    { href: 'http:evil.example/a.js', as: 'script' },
+    { href: 'https:evil.example/b.css', as: 'style' },
+    { href: 'https:/evil.example/c.js', as: 'script' },
+    { href: 'https://cdn.example/ok.js', as: 'script' },
+    { href: '/app.css', as: 'style' },
+  ]);
+  assert.equal(links.linkHeader.includes('evil.example'), false);
+  assert.equal(links.headTagsHtml.includes('evil.example'), false);
+  assert.equal(links.linkHeader.includes('https://cdn.example/ok.js'), true);
+  assert.equal(links.linkHeader.includes('/app.css'), true);
+
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/about',
+        title: 'About',
+        render: () => '<main>About</main>',
+      }),
+    ],
+  });
+  for (const bad of ['http:evil.example/about', 'https:evil.example/about', 'javascript:alert(1)']) {
+    const res = await isr.resolve(bad);
+    assert.equal(res.status, 400, `Expected 400 for ${bad}, got ${res.status}`);
+  }
+  const upperRes = await isr.resolve('HTTPS://example.com/about');
+  assert.equal(upperRes.status, 200);
+  const relRes = await isr.resolve('/about');
+  assert.equal(relRes.status, 200);
+});
+
+test('ADR-191: S3 artifact backend and OAuth2 client reject malformed http:/https: endpoint URLs lacking //', async () => {
+  for (const bad of ['http:evil.example/s3', 'https:evil.example/s3']) {
+    assert.throws(
+      () =>
+        createS3ArtifactBackend({
+          bucket: 'valid-bucket',
+          region: 'us-east-1',
+          endpoint: bad,
+          accessKeyId: 'AKIA',
+          secretAccessKey: 'SECRET',
+        }),
+      /http or https/i
+    );
+  }
+
+  const { createOAuth2Client, createGenericOAuthConfig } = await import(
+    '../../../src/valdevra/auth.ts'
+  );
+  for (const bad of ['https:oauth.example/auth', 'http:localhost:3000/auth']) {
+    assert.throws(
+      () =>
+        createOAuth2Client(
+          createGenericOAuthConfig({
+            provider: 'test-oidc',
+            clientId: 'cid',
+            redirectUri: 'https://app.test/cb',
+            authorizationEndpoint: bad,
+            tokenEndpoint: 'https://oauth.example/token',
+            scopes: ['openid'],
+          }),
+          { allowInsecureLocalhost: true }
+        ),
+      /Invalid OAuth endpoint URL/i
+    );
+  }
+});

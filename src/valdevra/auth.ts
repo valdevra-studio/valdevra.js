@@ -2089,9 +2089,13 @@ export class ValdevraOAuthError extends Error {
 }
 
 function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean): URL {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${rawUrl}"`);
+  }
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(trimmed);
   } catch {
     throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${rawUrl}"`);
   }

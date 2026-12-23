@@ -46,6 +46,19 @@ test('@valdevra/ai-protocols: SSRF URL guards, header sanitization & prototype p
   });
   assert.equal(safeUrl.hostname, 'api.example.com');
 
+  assert.throws(
+    () => validateProtocolUrl('http:evil.example/mcp'),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_CONFIG'
+  );
+  assert.throws(
+    () => validateProtocolUrl('https:evil.example/mcp'),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_CONFIG'
+  );
+  assert.throws(
+    () => validateProtocolUrl('ftp://example.com/file'),
+    (err: unknown) => (err as { code?: string }).code === 'TOOL_PERMISSION_DENIED'
+  );
+
   const localAllowed = validateProtocolUrl('http://localhost:3000/mcp', {
     allowPrivateNetwork: true,
   });
