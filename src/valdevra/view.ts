@@ -1,5 +1,5 @@
 import { batch, effect, signal } from './signals.ts';
-import { escapeHtmlText, HTML_COMMENT_RE, scanTagEnd, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, escapeHtmlText, HTML_COMMENT_RE, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
 import type { Schema } from './validator.ts';
 
@@ -143,7 +143,6 @@ export interface DefineComponentOptions<TProps extends Record<string, any>> {
   island?: boolean;
 }
 
-const UNSAFE_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const hasOwnProp = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 const isNullishOrBool = (v: unknown): v is null | undefined | boolean =>
   v === null || v === undefined || typeof v === 'boolean';
@@ -689,10 +688,10 @@ function isSafeAttrUrl(attrName: string, value: string): boolean {
   const ok = (v: string): boolean => {
     // eslint-disable-next-line no-control-regex
     const c = v.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-    return /^(?:\/?\\|javascript:|vbscript:)/.test(c)
+    return /^(?:\/?\\|javascript:|vbscript:)/.test(c) || BAD_HTTP_RE.test(c)
       ? false
       : c.startsWith('data:')
-        ? c.startsWith('data:image/') && (lo === 'src' || !c.startsWith('data:image/svg+xml'))
+        ? c.startsWith('data:image/') && (lo === 'src' || !c.startsWith('data:image/svg'))
         : true;
   };
   if (lo !== 'srcset' && lo !== 'imagesrcset') return !URL_BEARING_ATTRS.has(lo) || ok(value);
@@ -988,6 +987,7 @@ function notifyErrorCaptured(frame: ActiveComponentFrame, err: unknown): boolean
 }
 
 const RAW_TMPL_SKIP_RE = /^(?:script|style|textarea|title|xmp|noembed|noframes|iframe)$/i;
+const RAW_TMPL_CLOSE_RES = new Map<string, RegExp>();
 const TMPL_TAG_RE = /(\/?)([a-zA-Z][\w.:-]*)/y;
 
 function neutralizeUnmatchedTemplateClose(html: string): string {
@@ -1029,7 +1029,11 @@ function neutralizeUnmatchedTemplateClose(html: string): string {
         } else depth++;
         i = end;
       } else if (!m[1] && RAW_TMPL_SKIP_RE.test(tag)) {
-        const cm = new RegExp(`</${tag}(?=[\\s/>]|$)`, 'gi');
+        let cm = RAW_TMPL_CLOSE_RES.get(tag);
+        if (!cm) {
+          cm = new RegExp(`</${tag}(?=[\\s/>]|$)`, 'gi');
+          RAW_TMPL_CLOSE_RES.set(tag, cm);
+        }
         cm.lastIndex = end;
         const hit = cm.exec(html);
         if (!hit) break;

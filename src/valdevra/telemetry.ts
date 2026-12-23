@@ -1,7 +1,6 @@
+import { UNSAFE_KEYS as UNSAFE_TELEMETRY_KEYS } from './htmlInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { ValdevraValidationError } from './validator.ts';
-
-const UNSAFE_TELEMETRY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
 function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {

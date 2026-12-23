@@ -1,4 +1,5 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
+import { UNSAFE_KEYS as UNSAFE_PATH_KEYS } from './htmlInternals.ts';
 import type { RouteActionResult } from './router.ts';
 import {
   batch,
@@ -358,7 +359,7 @@ export interface ValdevraForm<
 const hasOwn = Object.prototype.hasOwnProperty;
 const ownGet = <T>(rec: Record<string, T> | undefined, key: string): T | undefined =>
   rec && hasOwn.call(rec, key) ? rec[key] : undefined;
-const UNSAFE_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 let formCounter = 0;
 
 export function createMemoryFormDraftStorage(): FormDraftStorage {

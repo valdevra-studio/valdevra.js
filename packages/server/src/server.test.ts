@@ -9931,3 +9931,218 @@ test('ADR-191: S3 artifact backend and OAuth2 client reject malformed http:/http
     );
   }
 });
+
+test('ADR-192: RSC handler, edgeHttp CSRF, artifacts, and storage reject missing-// http(s): URLs', async () => {
+  // 1. RSC handler rejects authority-less Origin/Referer and falls back from empty Origin to Referer
+  const rscHandler = createRscHandler({
+    resolveRoot: () => rscElement('div', null, 'ok'),
+    allowedOrigins: ['https://app.valdevra.test'],
+  });
+  const badHeaders: Array<Record<string, string>> = [
+    { origin: 'https:app.valdevra.test' },
+    { referer: 'https:app.valdevra.test/page' },
+    { origin: '', referer: 'https://evil.example/page' },
+  ];
+  for (const headers of badHeaders) {
+    const res = await rscHandler(
+      new Request('https://app.valdevra.test/_rsc', { method: 'POST', headers })
+    );
+    assert.equal(res.status, 403, `Expected 403 for RSC headers ${JSON.stringify(headers)}`);
+  }
+
+  // 2. edgeHttp cookieCsrfGuard rejects malformed Origin lacking //
+  const { cookieCsrfGuard } = await import('../../../src/valdevra/edgeHttp.ts');
+  const csrf = cookieCsrfGuard();
+  let nextCalled = false;
+  const ctx = {
+    req: {
+      method: 'POST',
+      headers: { host: 'app.valdevra.test', origin: 'https:app.valdevra.test' },
+    },
+    res: { status: 200, headers: {}, body: null as unknown },
+  };
+  await csrf.handler(ctx as never, async () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(ctx.res.status, 403);
+
+  // 3. artifacts createSignedAccessUrl rejects missing-// http(s): baseUrl
+  const artifactStore = createArtifactStore({ signingSecret: 'adr-192-secret-key-123456' });
+  await assert.rejects(
+    () =>
+      artifactStore.createSignedAccessUrl({
+        baseUrl: 'https:cdn.valdevra.test/files',
+        key: 'reports/summary.txt',
+        actorId: 'tester',
+      }),
+    /http or https/i
+  );
+
+  // 4. storage disk createSignedUrl & verifySignedUrl reject missing-// http(s): and non-http(s) URLs
+  const disk = createStorageDisk({ name: 'adr192', signingSecret: 'adr-192-storage-secret-1234' });
+  for (const badBase of ['https:files.valdevra.test/dl', 'javascript:alert(1)']) {
+    await assert.rejects(
+      () => disk.createSignedUrl({ key: 'docs/a.txt', baseUrl: badBase }),
+      /http or https/i
+    );
+  }
+  const validSigned = await disk.createSignedUrl({
+    key: 'docs/a.txt',
+    baseUrl: 'https://files.valdevra.test/dl',
+  });
+  const malformedSigned = validSigned.url.replace('https://', 'https:');
+  assert.equal(await disk.verifySignedUrl(malformedSigned), null);
+  assert.ok(await disk.verifySignedUrl(validSigned.url));
+});
+
+test('ADR-194: OAuth redirectUri and SigV4 request/presign URLs reject protocol-relative, backslash, non-http(s), and missing-// schemes', async () => {
+  // 1. OAuth createAuthorizationUrl rejects //, /\, backslash, non-http(s), and missing-// http(s): redirectUri
+  const { createOAuth2Client, createGenericOAuthConfig, ValdevraOAuthError } = await import(
+    '../../../src/valdevra/auth.ts'
+  );
+  const oauth = createOAuth2Client(
+    createGenericOAuthConfig({
+      provider: 'adr194',
+      clientId: 'cid',
+      redirectUri: 'https://app.valdevra.test/cb',
+      authorizationEndpoint: 'https://idp.valdevra.test/auth',
+      tokenEndpoint: 'https://idp.valdevra.test/token',
+      scopes: ['openid'],
+    })
+  );
+  for (const badRedirect of [
+    '//evil.example/cb',
+    '/\\evil.example/cb',
+    '/cb\\evil',
+    'https:app.valdevra.test/cb',
+    'http:app.valdevra.test/cb',
+    'javascript:alert(1)',
+  ]) {
+    await assert.rejects(
+      () => oauth.createAuthorizationUrl({ redirectUri: badRedirect }),
+      (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_REDIRECT_URI',
+      `Expected INVALID_REDIRECT_URI for redirectUri "${badRedirect}"`
+    );
+  }
+  const okRel = await oauth.createAuthorizationUrl({ redirectUri: '/auth/callback' });
+  assert.ok(okRel.url.includes('redirect_uri=%2Fauth%2Fcallback'));
+  const okAbs = await oauth.createAuthorizationUrl({ redirectUri: 'https://app.valdevra.test/cb' });
+  assert.ok(okAbs.url.includes('redirect_uri=https%3A%2F%2Fapp.valdevra.test%2Fcb'));
+
+  // 2. signAwsV4Request & createAwsV4PresignedUrl reject missing-// http(s): and non-http(s) URLs
+  const { signAwsV4Request, createAwsV4PresignedUrl } = await import(
+    '../../../src/valdevra/cloudArtifacts.ts'
+  );
+  const creds = { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' };
+  for (const badUrl of [
+    'https:bucket.s3.us-east-1.amazonaws.com/key',
+    'http:bucket.s3.us-east-1.amazonaws.com/key',
+    'file:///etc/passwd',
+    'ftp://bucket.example/key',
+    new URL('file:///etc/passwd'),
+  ]) {
+    await assert.rejects(
+      () => signAwsV4Request({ method: 'GET', url: badUrl, region: 'us-east-1', credentials: creds }),
+      /http:\/\/ or https:\/\//i
+    );
+    await assert.rejects(
+      () => createAwsV4PresignedUrl({ url: badUrl, region: 'us-east-1', credentials: creds }),
+      /http:\/\/ or https:\/\//i
+    );
+  }
+  const okPresign = await createAwsV4PresignedUrl({
+    url: 'https://bucket.s3.us-east-1.amazonaws.com/key',
+    region: 'us-east-1',
+    credentials: creds,
+    now: new Date('2026-06-01T00:00:00Z'),
+  });
+  assert.ok(okPresign.startsWith('https://bucket.s3.us-east-1.amazonaws.com/key?'));
+});
+
+test('ADR-196: cookieCsrfGuard checks Referer when Origin is absent or empty before custom-header fallback', async () => {
+  const { cookieCsrfGuard } = await import('../../../src/valdevra/edgeHttp.ts');
+  const csrf = cookieCsrfGuard();
+  const runCheck = async (headers: Record<string, string>) => {
+    let nextCalled = false;
+    const ctx = {
+      req: { method: 'POST', headers },
+      res: { status: 200, headers: {}, body: null as unknown },
+    };
+    await csrf.handler(ctx as never, async () => {
+      nextCalled = true;
+    });
+    return { nextCalled, status: ctx.res.status };
+  };
+
+  const crossRef = await runCheck({
+    host: 'app.valdevra.test',
+    origin: '',
+    referer: 'https://evil.example/form',
+    'x-requested-with': 'XMLHttpRequest',
+  });
+  assert.equal(crossRef.nextCalled, false);
+  assert.equal(crossRef.status, 403);
+
+  const malformedRef = await runCheck({
+    host: 'app.valdevra.test',
+    referer: 'https:app.valdevra.test/form',
+    'x-requested-with': 'XMLHttpRequest',
+  });
+  assert.equal(malformedRef.nextCalled, false);
+  assert.equal(malformedRef.status, 403);
+
+  const sameRef = await runCheck({
+    host: 'app.valdevra.test',
+    origin: '',
+    referer: 'https://app.valdevra.test/settings',
+  });
+  assert.equal(sameRef.nextCalled, true);
+  assert.equal(sameRef.status, 200);
+});
+
+test('ADR-198: createRealtimeHub rejects frames exceeding max nesting depth', async () => {
+  const { createRealtimeHub } = await import('../../../src/valdevra/realtime.ts');
+  const hub = createRealtimeHub();
+  const sent: string[] = [];
+  const conn = hub.attachConnection({
+    readyState: 1,
+    send(raw: string) {
+      sent.push(raw);
+    },
+    close() {},
+  });
+
+  let deep: Record<string, unknown> = { __proto__: { polluted: true }, ok: true };
+  for (let i = 0; i < 28; i++) {
+    deep = { nested: deep };
+  }
+  await conn.handleMessage(
+    JSON.stringify({
+      type: 'channel:publish',
+      id: 'evt_deep',
+      room: 'sec',
+      event: 'msg',
+      payload: deep,
+      clientId: 'c1',
+      displayName: 'C1',
+    })
+  );
+  assert.equal(JSON.parse(sent.at(-1)!).code, 'INVALID_JSON');
+  assert.equal(hub.getRoomSnapshot('sec'), null);
+});
+
+test('ADR-199: createArtifactStore.verifySignedAccessToken rejects claims nested past depth 32', async () => {
+  const { createArtifactStore } = await import('../../../src/valdevra/artifacts.ts');
+  const { createHmac } = await import('node:crypto');
+  const secret = 'test-secret-adr199-32bytes-minimum!';
+  const store = createArtifactStore({ signingSecret: secret });
+  const deepJson = `{"key":"doc.txt","actorId":"u1","exp":${Math.floor(Date.now() / 1000) + 300},"meta":${'{"k":'.repeat(36)}1${'}'.repeat(36)}}`;
+  const payload = Buffer.from(deepJson, 'utf8').toString('base64url');
+  const sig = createHmac('sha256', secret).update(payload).digest('base64url');
+  assert.equal(await store.verifySignedAccessToken(`${payload}.${sig}`), null);
+});
+
+
+
+

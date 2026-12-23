@@ -1,4 +1,5 @@
 import type { CacheAdapter } from './adapters.ts';
+import { UNSAFE_KEYS as UNSAFE_STORE_KEYS } from './htmlInternals.ts';
 import { signal, type Signal } from './signals.ts';
 
 export interface StorageAdapter {
@@ -28,7 +29,7 @@ type BoundActions<
     : never;
 };
 
-const UNSAFE_STORE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const MAX_SAFE_TIMER_DELAY_MS = 2_147_483_647;
 const hasOwn = Object.prototype.hasOwnProperty;
 

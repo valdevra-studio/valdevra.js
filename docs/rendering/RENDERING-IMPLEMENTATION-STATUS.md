@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-188`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-199`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 143/143 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 154/154 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -151,4 +151,12 @@ This document reflects **actual implemented and verified** functionality in the 
 | HTML5-Aware `view.ts` `<template>` Close Scanner, `htmlInternals.ts` Extraction, `viewInterop.ts` `observedAttributes`/Hint URL Guards & `router.ts`/`data.ts` Dedup (`ADR-189`) | `VERIFIED` | `src/valdevra/{htmlInternals,view,viewInterop,security,seoA11y,router,data}.ts` + `core.test.ts` Phase 171 + `ADR-189` |
 | Strict HTTP(S) `//` Authority Guards Across Security, SEO, Streaming & ISR + `router.ts` `handleNavError`/`collectCacheTags` Dedup (`ADR-190`) | `VERIFIED` | `src/valdevra/{security,seoA11y,streaming,staticRender,router}.ts` + `core.test.ts` Phase 172 + `server.test.ts` + `ADR-190` |
 | Complete HTTP(S) `//` Authority Parity Across Router, Data CSRF, Avatar, RSC Client, S3/GCS, OAuth2 & AI Protocols (`ADR-191`) | `VERIFIED` | `src/valdevra/{router,data,viewProComponents,rscClient.tsx,cloudArtifacts,auth,ai/protocols/security}.ts` + `{core,react,server,ai-protocols}.test.*` + `ADR-191` |
+| Rendering, RSC, Edge CSRF, Artifact, Storage & Server URL/SVG Security Parity (`ADR-192`) | `VERIFIED` | `src/valdevra/{view,viewInterop,rsc,edgeHttp,artifacts,storage}.ts` + `server.ts` + `{core,server}.test.ts` + `ADR-192` |
+| Styles, SEO Canonical, Validator, SafeWire, Browser Router & Storage `verifySignedUrl()` URL/SVG Parity (`ADR-193`) | `VERIFIED` | `src/valdevra/{styles,seoA11y,router,validator,data,storage}.ts` + `{core,server}.test.ts` + `ADR-193` |
+| OAuth Redirect URI & SigV4 URL Authority Guards + `CHANGELOG.md`/`ROADMAP.md` Sync (`ADR-194`) | `VERIFIED` | `src/valdevra/{auth,cloudArtifacts}.ts` + `server.test.ts` + `ADR-194` |
+| Router CSRF `trustProxy` Fail-Closed Default & Custom-Header Guard + `COMPATIBILITY.md` Sync (`ADR-195`) | `VERIFIED` | `src/valdevra/router.ts` + `core.test.ts` + `COMPATIBILITY.md` + `ADR-195` |
+| CSRF `Referer`/Custom-Header Parity (`data.ts`/`edgeHttp.ts`) & 9-Module `UNSAFE_KEYS` Dedup (`ADR-196`) | `VERIFIED` | `src/valdevra/{data,edgeHttp,htmlInternals,form,i18n,store,env,telemetry,governance}.ts` + `{core,server}.test.ts` + `ADR-196` |
+| Hot-Path Unsafe-Key Allocation Hoisting & Core `htmlInternals.ts` Dedup (`ADR-197`) | `VERIFIED` | `src/valdevra/{security,viewInterop,realtime,streaming,middleware,repository,ai/toolExecutor,ai/protocols/mcp}.ts` + `ADR-197` |
+| Fail-Closed JSON Depth Guards & Cached Raw-Text Regexes (`ADR-198`) | `VERIFIED` | `src/valdevra/{realtime,view,ai/agents/llmAgent,ai/models/sse}.ts` + `{server,ai-models,ai-agents}.test.ts` + `ADR-198` |
+| Fail-Closed Router, Data & Artifact JSON Depth Guards (`ADR-199`) | `VERIFIED` | `src/valdevra/{router,data,artifacts}.ts` + `{core,server}.test.ts` + `ADR-199` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

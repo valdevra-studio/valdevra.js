@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -124,7 +125,7 @@ async function computeHmacSha256Hex(secret: string, payload: string): Promise<st
     .join('');
 }
 
-const UNSAFE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 
 function setSafeProp(target: Record<string, unknown>, k: string, value: unknown): void {
   Object.defineProperty(target, k, { value, enumerable: true, writable: true, configurable: true });

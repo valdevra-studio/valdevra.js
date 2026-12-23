@@ -2,7 +2,7 @@
 // Valdevra.js SEO, Metadata, Sitemap, Robots & Accessibility Diagnostics
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
-import { VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, HTTP_HIER_RE, VOID_HTML_TAGS } from './htmlInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -155,7 +155,7 @@ function isSafeHttpOrRelativeUrl(url: string): boolean {
 
 function isSafeAbsoluteHttpUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!/^https?:\/\//i.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) return false;
+  if (!HTTP_HIER_RE.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';
@@ -407,6 +407,9 @@ export function normalizeCanonicalUrl(
   options: CanonicalUrlOptions = {}
 ): string {
   const trimmed = rawUrl.trim();
+  if (BAD_HTTP_RE.test(trimmed)) {
+    throw new TypeError(`Invalid canonical URL: "${rawUrl}"`);
+  }
   const isRelative =
     trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
   const parsed = new URL(trimmed, 'https://valdevra.local');

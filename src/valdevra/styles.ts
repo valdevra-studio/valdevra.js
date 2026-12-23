@@ -1,3 +1,5 @@
+import { HTTP_HIER_RE } from './htmlInternals.ts';
+
 // ---------------------------------------------------------------------------
 // Valdevra.js Scoped CSS, CSS Modules & Content-Hashed Asset Infrastructure
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
@@ -1156,10 +1158,7 @@ function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
     return false;
   }
   if (/^data:/i.test(trimmed)) return allowedDataRe.test(trimmed);
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
-  if (!schemeMatch) return true;
-  const scheme = schemeMatch[1].toLowerCase();
-  return scheme === 'http' || scheme === 'https';
+  return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || HTTP_HIER_RE.test(trimmed);
 }
 
 function stripCssDescriptorDelimiters(raw: string | number): string {
@@ -1387,7 +1386,7 @@ export function renderFontFaceCss(fonts: readonly FontFaceDefinition[]): string 
 }
 
 export function renderResponsivePicture(options: ResponsivePictureOptions): string {
-  if (!isSafeAssetScheme(options.src, /^data:image\/(?!svg\+xml)/i)) {
+  if (!isSafeAssetScheme(options.src, /^data:image\/(?!svg(?:[+;,]|$))/i)) {
     throw new Error(`Unsafe image URL "${options.src}": disallowed scheme.`);
   }
   const fallbackSizes = options.sizes ?? '100vw';

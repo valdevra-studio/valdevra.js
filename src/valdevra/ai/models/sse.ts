@@ -8,7 +8,10 @@ export function sanitizeModelJson<T>(
   depth = 0,
   seen: WeakSet<object> = new WeakSet()
 ): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (depth > 32) {
+    throw new ValdevraAiError('MODEL_ERROR', 'Model JSON payload exceeds maximum nesting depth');
+  }
+  if (value === null || typeof value !== 'object') return value;
   const obj = value as object;
   if (seen.has(obj)) {
     throw new ValdevraAiError('MODEL_ERROR', 'Circular reference detected in model JSON payload');

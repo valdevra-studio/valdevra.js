@@ -1,5 +1,7 @@
 import { escapeHtml, isSafeCspNonce } from './ssr.ts';
 
+const UNSAFE_SSE_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface PreloadAsset {
   href: string;
   as: 'script' | 'style' | 'font' | 'fetch';
@@ -757,10 +759,9 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     },
     close,
     toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {
-      const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']);
       const mergedHeaders = new Headers(headers);
       for (const [k, v] of Object.entries(init.headers ?? {})) {
-        if (unsafeKeys.has(k.toLowerCase())) continue;
+        if (UNSAFE_SSE_HEADER_KEYS.has(k.toLowerCase())) continue;
         assertSafeHttpHeaderEntry(k, v);
         mergedHeaders.set(k, v);
       }

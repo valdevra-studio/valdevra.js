@@ -1102,5 +1102,40 @@ test('@valdevra/ai-agents ADR-132: orchestration NaN bounds, early-exit abort, _
   assert.ok(await checkpoints.get(ticket.ticketId));
 });
 
+test('@valdevra/ai-agents ADR-198: llmAgent rejects structured JSON output nested past depth 32', async () => {
+  const open = '{"a":'.repeat(36);
+  const close = '}'.repeat(36);
+  const model = createMockModel({
+    id: 'mock-adr198-deep',
+    responses: [`${open}1${close}`],
+  });
+  const models = createModelRegistry();
+  models.register(model);
+  const sessionService = createMemorySessionService();
+  const agent = createLlmAgent({
+    name: 'adr198_agent',
+    model: 'mock-adr198-deep',
+    instruction: 'respond',
+    outputSchema: v.unknown(),
+    outputKey: 'out',
+  });
+  const runner = createRunner({
+    appName: 'adr198-app',
+    agent,
+    models,
+    sessionService,
+  });
+  await assert.rejects(
+    () =>
+      runner.run({
+        userId: 'u1',
+        sessionId: 's_adr198',
+        message: 'go',
+      }),
+    /nesting depth/i
+  );
+});
+
+
 
 

@@ -29,6 +29,10 @@ export const VOID_HTML_TAGS = new Set([
 
 export const HTML_COMMENT_RE = /<!--(?:(-?>)|[\s\S]*?(?:(--!?>)|$))/y;
 
+export const HTTP_HIER_RE = /^https?:\/\//i;
+export const BAD_HTTP_RE = /^https?:(?!\/\/)/i;
+export const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function scanTagEnd(input: string, ltIndex: number): number {
   let quote: string | null = null;
   for (let i = ltIndex + 1; i < input.length; i++) {

@@ -326,17 +326,25 @@ export function cookieCsrfGuard(
         return undefined;
       };
       const origin = getHeaderCI('origin');
+      const referer = getHeaderCI('referer');
+      const csrfSrc = origin || referer;
       const forwardedHost = trustProxy ? getHeaderCI('x-forwarded-host')?.split(',')[0]?.trim() : undefined;
       const host = forwardedHost || getHeaderCI('host')?.trim();
       const customVal = getHeaderCI(customHeader);
       const hasCustomHeader = typeof customVal === 'string' && customVal.trim().length > 0 && !/[\r\n]/.test(customVal);
 
-      if (origin && host) {
+      if (csrfSrc && host) {
         try {
-          const parsedOrigin = new URL(origin);
+          const trimmedSrc = csrfSrc.trim();
+          if (!/^https?:\/\//i.test(trimmedSrc)) {
+            ctx.res.status = 403;
+            ctx.res.body = { error: 'Invalid Origin header' };
+            return;
+          }
+          const parsedSrc = new URL(trimmedSrc);
           if (
-            (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
-            parsedOrigin.host.toLowerCase() === host.toLowerCase()
+            (parsedSrc.protocol === 'http:' || parsedSrc.protocol === 'https:') &&
+            parsedSrc.host.toLowerCase() === host.toLowerCase()
           ) {
             await next();
             return;
@@ -348,7 +356,7 @@ export function cookieCsrfGuard(
         }
       }
 
-      if (!origin && hasCustomHeader) {
+      if (!csrfSrc && hasCustomHeader) {
         await next();
         return;
       }

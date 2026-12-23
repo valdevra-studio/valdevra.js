@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS } from './htmlInternals.ts';
 import { computed, signal, type ComputedSignal, type Signal } from './signals.ts';
 
 const hasOwn = Object.prototype.hasOwnProperty;
@@ -131,7 +132,7 @@ export const RTL_LANGUAGE_CODES = new Set([
   'yi',
 ]);
 
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 
 export function normalizeLocale(raw: string): string {
   const cleaned = raw.trim().replace(/_/g, '-');

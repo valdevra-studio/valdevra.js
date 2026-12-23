@@ -10,6 +10,8 @@ import {
   type SecurityHeadersConfig,
 } from './security.ts';
 
+const UNSAFE_QUERY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface ValdevraRequest {
   method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
   path: string;
@@ -340,9 +342,8 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
       if (!ctx.req.query && ctx.req.path.includes('?')) {
         const rawQuery = ctx.req.path.slice(ctx.req.path.indexOf('?') + 1);
         const parsedQuery: Record<string, string> = {};
-        const unsafeQueryKeys = new Set(['__proto__', 'constructor', 'prototype']);
         new URLSearchParams(rawQuery).forEach((v, k) => {
-          if (unsafeQueryKeys.has(k)) return;
+          if (UNSAFE_QUERY_KEYS.has(k)) return;
           Object.defineProperty(parsedQuery, k, {
             value: v,
             enumerable: true,

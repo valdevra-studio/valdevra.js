@@ -1,3 +1,5 @@
+import { BAD_HTTP_RE } from './htmlInternals.ts';
+
 const hasOwn = (obj: object, key: PropertyKey): boolean =>
   Object.prototype.hasOwnProperty.call(obj, key);
 const isObjRecord = (val: unknown): val is Record<string, unknown> =>
@@ -537,6 +539,9 @@ export class StringSchema extends BaseSchema<string> {
     const next = this.clone();
     next.meta.format = 'uri';
     next.checks.push((val) => {
+      if (BAD_HTTP_RE.test(val.trim())) {
+        return { path: '', message: message ?? 'Invalid URL format', code: 'invalid_url' };
+      }
       try {
         new URL(val);
         return null;

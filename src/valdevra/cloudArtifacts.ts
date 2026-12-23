@@ -165,6 +165,30 @@ export interface SignAwsV4Options {
   now?: Date;
 }
 
+function parseSigV4TargetUrl(raw: string | URL): URL {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must use http:// or https:// protocol');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must be a valid URL');
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must use http:// or https:// protocol');
+    }
+    return parsed;
+  }
+  const parsed = new URL(raw.toString());
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must use http:// or https:// protocol');
+  }
+  return parsed;
+}
+
 export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   url: string;
   headers: Record<string, string>;
@@ -172,7 +196,7 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   credentialScope: string;
   signature: string;
 }> {
-  const targetUrl = typeof options.url === 'string' ? new URL(options.url) : new URL(options.url.toString());
+  const targetUrl = parseSigV4TargetUrl(options.url);
   const method = assertSigV4Method(options.method);
   const service = assertSigV4ScopeSegment(options.service ?? 's3', 'service');
   const region = assertSigV4ScopeSegment(options.region, 'region');
@@ -252,7 +276,7 @@ export async function createAwsV4PresignedUrl(options: {
   headers?: Record<string, string>;
   now?: Date;
 }): Promise<string> {
-  const targetUrl = typeof options.url === 'string' ? new URL(options.url) : new URL(options.url.toString());
+  const targetUrl = parseSigV4TargetUrl(options.url);
   const method = assertSigV4Method(options.method ?? 'GET');
   const service = assertSigV4ScopeSegment(options.service ?? 's3', 'service');
   const region = assertSigV4ScopeSegment(options.region, 'region');

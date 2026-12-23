@@ -1,8 +1,8 @@
 # Valdevra.js Rendering Engine — Gap Analysis
 
 - **Date**: 2026-12-23
-- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-191`**)
-- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 146/146 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
+- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-199`**)
+- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 154/154 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
 - **Classification Legend**: `VERIFIED` | `PARTIAL` | `EXPERIMENTAL` | `DOCUMENTATION-ONLY` | `PLANNED` | `MISSING` | `UNKNOWN`
 
 > For the authoritative live implementation matrix, see [`docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md`](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md).
@@ -40,7 +40,7 @@
 4. **Non-destructive hydration**: `hydrateView()` adopts existing SSR nodes in-place across clean markerless HTML, explicit comment markers, and streamed `vwf-b-*` Suspense placeholders.
 5. **Defense-in-depth security**: Inline `on*` handlers, unsafe URL schemes (`javascript:`, `vbscript:`, non-image & SVG `data:`), protocol-relative `//` resource hints, HTTP `Link` delimiter injection, `\u2028`/`\u2029`/`</style>`/`</script>` breakouts, and `__proto__`/`constructor`/`prototype` prop keys are blocked consistently.
 
-## 3. Historical Gaps (Closed in `ADR-059`–`ADR-191`)
+## 3. Historical Gaps (Closed in `ADR-059`–`ADR-199`)
 1. **SVG & MathML namespace creation & reactive restoration** — Closed (`ADR-059`, `ADR-103` `withRestoredContexts()` preserving `namespaceStack` across all 5 reactive regions).
 2. **Form DOM property sync** — Closed (`ADR-059`, `ADR-060`, `ADR-078` draft exclusion & cleanup, `ADR-115` manual error preservation & non-integer `fieldArray` guards, `ADR-144` `useForm()` key-change cleanup closure, `ADR-147` `Date` equality, array async validator cancellation & `fromFormData` replace/touch semantics, `ADR-157` shared `hasOwn`/`ownGet` guards across plain-object form maps).
 3. **Event listener options (`capture`, `once`, `passive`)** — Closed (`ADR-059`, `ADR-060`).

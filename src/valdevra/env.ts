@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from './adapters.ts';
+import { UNSAFE_KEYS as UNSAFE_CONFIG_KEYS } from './htmlInternals.ts';
 import { sanitizeObjectKeys } from './security.ts';
 import type { JsonSchemaNode, Schema } from './validator.ts';
 
@@ -118,7 +119,7 @@ export type DeepPartial<T> = {
 
 export type AnyConfigSchema<T> = Schema<T> | StandardSchemaV1<unknown, T>;
 
-const UNSAFE_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const SENSITIVE_KEY_PATTERN =
   /(secret|password|passwd|pwd|private[-_]?key|signing[-_]?key|access[-_]?key|api[-_]?key|credential|connection[-_]?string|bearer|dsn|(?:^|[-_.])(?:jwt|auth|access|refresh|session|csrf|oauth|api)?[-_]?token$|Token$|token[-_]?(?:value|secret|hash|key)$)/i;
 const SENSITIVE_NON_SECRET_SUFFIX =

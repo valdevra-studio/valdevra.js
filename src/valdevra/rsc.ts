@@ -566,6 +566,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
       if (origin || referer) {
         let requestOrigin: string;
         try {
+          if (!/^https?:\/\//i.test(request.url.trim())) throw new TypeError('Invalid request URL');
           requestOrigin = new URL(request.url).origin.toLowerCase();
         } catch {
           return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
@@ -574,8 +575,10 @@ export function createRscHandler<TContext = Record<string, unknown>>(
           });
         }
         const parseOrigin = (raw: string): string | null => {
+          const trimmed = raw.trim();
+          if (!/^https?:\/\//i.test(trimmed)) return null;
           try {
-            const parsed = new URL(raw.trim());
+            const parsed = new URL(trimmed);
             return parsed.origin === 'null' ? null : parsed.origin.toLowerCase();
           } catch {
             return null;
@@ -586,7 +589,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             .map(parseOrigin)
             .filter((o): o is string => o !== null)
         );
-        const candidate = parseOrigin(origin ?? referer ?? '');
+        const candidate = parseOrigin(origin || referer || '');
         if (!candidate || (candidate !== requestOrigin && !allowedLower.has(candidate))) {
           return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
             status: 403,

@@ -1,4 +1,4 @@
-import { escapeHtmlText, HTML_COMMENT_RE, scanTagEnd, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { escapeHtmlText, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -591,7 +591,6 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
   return h === p;
 }
 
-const HTTP_HIER_RE = /^https?:\/\//i;
 
 export function validateOutboundUrl(
   rawUrl: string,
@@ -1505,8 +1504,6 @@ export function sanitizeHtmlSubset(html: string, options: HtmlSanitizeOptions = 
 // Prototype-Pollution-Safe JSON & Object Key Sanitizer
 // ---------------------------------------------------------------------------
 
-const DEFAULT_FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 export interface SanitizeObjectOptions {
   maxDepth?: number;
   stripKeys?: readonly string[];
@@ -1514,10 +1511,9 @@ export interface SanitizeObjectOptions {
 
 export function sanitizeObjectKeys<T>(value: T, options: SanitizeObjectOptions = {}): T {
   const maxDepth = clampInt(options.maxDepth, 32, 1, 1024);
-  const blockedKeys = new Set(DEFAULT_FORBIDDEN_OBJECT_KEYS);
-  for (const k of options.stripKeys ?? []) {
-    blockedKeys.add(k);
-  }
+  const blockedKeys = options.stripKeys?.length
+    ? new Set([...DEFAULT_FORBIDDEN_OBJECT_KEYS, ...options.stripKeys])
+    : DEFAULT_FORBIDDEN_OBJECT_KEYS;
   const ancestors = new WeakSet<object>();
 
   function cloneSafe(node: unknown, depth: number): unknown {

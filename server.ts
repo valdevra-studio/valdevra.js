@@ -143,8 +143,10 @@ function resolveSafeOrigin(req: express.Request, fallbackPort: number): string {
 }
 
 function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
   try {
-    const parsed = new URL(raw.trim());
+    const parsed = new URL(trimmed);
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0;
   } catch {
     return false;

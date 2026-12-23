@@ -1,6 +1,27 @@
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
 
+const UNSAFE_RT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeRealtimeJson<T>(val: T, depth = 0): T {
+  if (depth > 24) {
+    throw new RangeError('Realtime JSON exceeds maximum nesting depth');
+  }
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map((item) => sanitizeRealtimeJson(item, depth + 1)) as unknown as T;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (UNSAFE_RT_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: sanitizeRealtimeJson(v, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
+}
+
 export interface ChannelMember {
   clientId: string;
   displayName: string;
@@ -273,23 +294,7 @@ export function createChannelClient(options: ChannelClientOptions) {
     nextSocket.onmessage = (evt) => {
       if (socket !== nextSocket) return;
       try {
-        const sanitizeWsJson = <T>(val: T, depth = 0): T => {
-          if (depth > 24 || val === null || typeof val !== 'object') return val;
-          if (Array.isArray(val)) return val.map((item) => sanitizeWsJson(item, depth + 1)) as unknown as T;
-          const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
-          const out: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-            if (unsafe.has(k)) continue;
-            Object.defineProperty(out, k, {
-              value: sanitizeWsJson(v, depth + 1),
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
-          }
-          return out as T;
-        };
-        const msg = sanitizeWsJson(JSON.parse(String(evt.data))) as OutboundWsMessage;
+        const msg = sanitizeRealtimeJson(JSON.parse(String(evt.data))) as OutboundWsMessage;
         if (msg.type === 'channel:state') {
           seenEventIds.clear();
           for (const rec of msg.events) {
@@ -604,8 +609,6 @@ function makeInstanceId(): string {
   }
   return `hub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
-
-const UNSAFE_RT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function parseBearerToken(headerValue?: string): string | undefined {
   if (!headerValue) return undefined;
@@ -994,23 +997,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
 
     let data: unknown;
     try {
-      const sanitizeFrame = (val: unknown, depth = 0): unknown => {
-        if (depth > 24 || val === null || typeof val !== 'object') return val;
-        if (Array.isArray(val)) return val.map((item) => sanitizeFrame(item, depth + 1));
-        const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
-        const out: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-          if (unsafe.has(k)) continue;
-          Object.defineProperty(out, k, {
-            value: sanitizeFrame(v, depth + 1),
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
-        }
-        return out;
-      };
-      data = sanitizeFrame(JSON.parse(extracted.text));
+      data = sanitizeRealtimeJson(JSON.parse(extracted.text));
     } catch {
       messagesDropped += 1;
       sendSocketMessage(socket, {

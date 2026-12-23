@@ -922,4 +922,19 @@ test('@valdevra/ai-models ADR-140: Ollama JSON sanitization/usage clamp, router 
   assert.equal(retryCallbacks, 0);
 });
 
+test('@valdevra/ai-models ADR-198: sanitizeModelJson rejects nesting depth > 32 instead of returning raw objects', () => {
+  let deep: Record<string, unknown> = { ok: true };
+  for (let i = 0; i < 36; i++) {
+    deep = { nested: deep };
+  }
+  assert.throws(
+    () => sanitizeModelJson(deep),
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /nesting depth/i.test(err.message)
+  );
+});
+
+
 

@@ -2684,7 +2684,22 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payloadB64));
     const token = `${payloadB64}.${toBase64Url(new Uint8Array(sigBuf))}`;
 
-    const base = new URL(input.baseUrl ?? 'https://storage.local/objects');
+    const rawBaseUrl = (input.baseUrl ?? 'https://storage.local/objects').trim();
+    if (!/^https?:\/\//i.test(rawBaseUrl)) {
+      throw new ValdevraStorageError(
+        'VALIDATION_FAILED',
+        'Signed URL baseUrl must use http or https protocol',
+        400
+      );
+    }
+    const base = new URL(rawBaseUrl);
+    if (base.protocol !== 'http:' && base.protocol !== 'https:') {
+      throw new ValdevraStorageError(
+        'VALIDATION_FAILED',
+        'Signed URL baseUrl must use http or https protocol',
+        400
+      );
+    }
     base.searchParams.set('key', cleanKey);
     base.searchParams.set('token', token);
     ops.signedUrlsIssued += 1;
@@ -2786,7 +2801,13 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
   ): Promise<SignedStorageClaims | null> {
     let parsed: URL;
     try {
-      parsed = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+      if (typeof rawUrl === 'string') {
+        const trimmed = rawUrl.trim();
+        if (!/^https?:\/\//i.test(trimmed)) return null;
+        parsed = new URL(trimmed);
+      } else {
+        parsed = rawUrl;
+      }
     } catch {
       return null;
     }

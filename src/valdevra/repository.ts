@@ -744,15 +744,13 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     return found ? { ...found } : null;
   }
 
-  const UNSAFE_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
   function mergeSafeRecordPatch(
     existing: TRecord,
     patch: Partial<TRecord>
   ): Record<string, unknown> {
     const merged: Record<string, unknown> = { ...existing };
     for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
-      if (UNSAFE_PATCH_KEYS.has(k) || k === tableDef.primaryKey) continue;
+      if (UNSAFE_IDENTIFIER_NAMES.has(k) || k === tableDef.primaryKey) continue;
       Object.defineProperty(merged, k, {
         value: v,
         enumerable: true,

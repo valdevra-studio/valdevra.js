@@ -1,4 +1,5 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
+import { BAD_HTTP_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
 import type { ServiceScope } from './di.ts';
 import {
   isSafeRedirectTarget,
@@ -63,7 +64,6 @@ export class ValdevraDataError extends Error {
   }
 }
 
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
 function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
@@ -97,7 +97,8 @@ function sanitizeObjectKeys(raw: unknown): Record<string, unknown> {
 }
 
 function sanitizeJsonTree<T>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (depth > 32) throw new RangeError('JSON max depth');
+  if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((item) => sanitizeJsonTree(item, depth + 1)) as unknown as T;
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
@@ -496,7 +497,9 @@ export function deserializeWireData<T = unknown>(
       case '$URL':
         hydrated[idx] = 1;
         try {
-          resolved[idx] = new URL(String(raw[1]));
+          const rawUrl = String(raw[1]);
+          if (BAD_HTTP_RE.test(rawUrl.trim())) throw new TypeError('Missing //');
+          resolved[idx] = new URL(rawUrl);
         } catch {
           throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire URL value', 400);
         }
@@ -2550,7 +2553,6 @@ function appendFormValue(target: Record<string, unknown>, rawKey: string, val: u
   }
 }
 
-const HTTP_HIER_RE = /^https?:\/\//i;
 
 function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): boolean {
   if (!rawHeader) return false;
@@ -2793,7 +2795,8 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     if (requireCsrf && actionDef.csrf !== false) {
       const originHeader = request.headers.get('origin');
       const refererHeader = request.headers.get('referer');
-      const hasCustomFetchHeader = Boolean(request.headers.get('x-requested-with'));
+      const customFetchHeader = request.headers.get('x-requested-with')?.trim();
+      const hasCustomFetchHeader = Boolean(customFetchHeader && !/[\r\n]/.test(customFetchHeader));
       const normOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
       const allowedOrigins = new Set([normOrigin(url.origin), ...(options.allowedOrigins ?? []).map(normOrigin)]);
 
@@ -3162,7 +3165,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
     const optimisticUndo = callOpts.onOptimistic?.();
 
     const invokeOnce = async (): Promise<ActionExecutionResult<TOutput>> => {
-      const targetUrl = /^https?:\/\//i.test(ref.path)
+      const targetUrl = HTTP_HIER_RE.test(ref.path)
         ? ref.path
         : `${baseOrigin}${ref.path.startsWith('/') ? ref.path : `/${ref.path}`}`;
 

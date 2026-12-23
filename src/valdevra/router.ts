@@ -1,3 +1,4 @@
+import { BAD_HTTP_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_ROUTER_KEYS } from './htmlInternals.ts';
 import { signal, type Signal } from './signals.ts';
 import type { Schema } from './validator.ts';
 
@@ -504,6 +505,7 @@ export interface CreateRouteRequestHandlerOptions {
   basePath?: string;
   bypassRouterCache?: boolean;
   csrfProtect?: boolean;
+  trustProxy?: boolean;
   maxBodyBytes?: number;
   allowExternalRedirects?: boolean;
   allowedRedirectOrigins?: readonly string[];
@@ -632,7 +634,7 @@ export function isSafeRedirectTarget(
     return false;
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    if (!/^https?:\/\//i.test(trimmed)) return false;
+    if (!HTTP_HIER_RE.test(trimmed)) return false;
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -660,7 +662,6 @@ export function isSafeRedirectTarget(
   }
 }
 
-const UNSAFE_ROUTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
 function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
@@ -694,7 +695,8 @@ function sanitizeShallowRouterRecord(raw: unknown): Record<string, unknown> {
 }
 
 function sanitizeRouterPayload<T>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (depth > 32) throw new RangeError('JSON max depth');
+  if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((item) => sanitizeRouterPayload(item, depth + 1)) as unknown as T;
   const clean: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
@@ -3318,7 +3320,8 @@ export function bindBrowserRouter(
     let search = '';
     let hash: string | null = null;
 
-    if (/^https?:/i.test(rawHref) || rawHref.startsWith('//') || rawHref.startsWith('/\\')) {
+    if (BAD_HTTP_RE.test(rawHref) || /^\/?\\/.test(rawHref)) return null;
+    if (HTTP_HIER_RE.test(rawHref) || rawHref.startsWith('//')) {
       try {
         const currentOrigin = win!.location.origin ?? 'http://localhost';
         const parsed = new URL(rawHref, currentOrigin);
@@ -3633,21 +3636,22 @@ export function createRouteRequestHandler(
     try {
       if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
         if (csrfProtect) {
-          const origin = request.headers.get('origin');
-          const referer = request.headers.get('referer');
-          const rawHost = request.headers.get('x-forwarded-host') || request.headers.get('host');
+          const h = (k: string) => request.headers.get(k);
+          const origin = h('origin');
+          const referer = h('referer');
+          const rawHost = (options.trustProxy === true && h('x-forwarded-host')) || h('host');
           const host = rawHost ? rawHost.split(',')[0].trim().toLowerCase() : null;
-          const customHeader = request.headers.get('x-requested-with');
+          const customHeader = h('x-requested-with')?.trim();
           let csrfOk = false;
           const csrfSrc = origin || referer;
           if (csrfSrc && host) {
             try {
               const trimmedSrc = csrfSrc.trim();
-              csrfOk = /^https?:\/\//i.test(trimmedSrc) && new URL(trimmedSrc).host.toLowerCase() === host;
+              csrfOk = HTTP_HIER_RE.test(trimmedSrc) && new URL(trimmedSrc).host.toLowerCase() === host;
             } catch {
               csrfOk = false;
             }
-          } else if (!origin && !referer && customHeader) {
+          } else if (!origin && !referer && customHeader && !/[\r\n]/.test(customHeader)) {
             csrfOk = true;
           }
           if (!csrfOk) {
@@ -3794,7 +3798,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
 
   function buildTargetUrl(rawPath: string): string {
     const withBase = withBasePath(rawPath, basePath);
-    if (/^https?:\/\//i.test(withBase)) return withBase;
+    if (HTTP_HIER_RE.test(withBase)) return withBase;
     return `${baseUrl}${withBase.startsWith('/') ? withBase : `/${withBase}`}`;
   }
 

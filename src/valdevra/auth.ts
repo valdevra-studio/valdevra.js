@@ -2676,7 +2676,11 @@ export function createOAuth2Client(
     if (!redirectUri || /[\r\n\0]/.test(redirectUri)) {
       throw new ValdevraOAuthError('INVALID_REDIRECT_URI', 'OAuth redirectUri is missing or contains control characters');
     }
-    if (!redirectUri.startsWith('/')) {
+    if (redirectUri.startsWith('/')) {
+      if (redirectUri.startsWith('//') || redirectUri.startsWith('/\\') || redirectUri.includes('\\')) {
+        throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Invalid relative OAuth redirectUri: "${redirectUri}"`);
+      }
+    } else {
       let parsedRedirect: URL;
       try {
         parsedRedirect = new URL(redirectUri);
@@ -2685,6 +2689,9 @@ export function createOAuth2Client(
       }
       if (parsedRedirect.protocol !== 'https:' && parsedRedirect.protocol !== 'http:') {
         throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Disallowed OAuth redirectUri protocol: "${parsedRedirect.protocol}"`);
+      }
+      if (!/^https?:\/\//i.test(redirectUri)) {
+        throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Invalid OAuth redirectUri: "${redirectUri}"`);
       }
     }
     const scopes = authorizeOptions.scopes ?? config.scopes ?? [];

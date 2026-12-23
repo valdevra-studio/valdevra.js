@@ -91,7 +91,10 @@ export interface PendingResumeToolCall {
 const UNSAFE_AGENT_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeAgentJson<T>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (depth > 32) {
+    throw new RangeError('Agent JSON exceeds maximum nesting depth');
+  }
+  if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeAgentJson(item, depth + 1)) as unknown as T;
   }

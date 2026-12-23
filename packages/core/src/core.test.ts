@@ -9729,7 +9729,7 @@ test('Phase 88: router open-redirect, cache epoch, cycle guard, CSRF & data acti
   assert.equal(loopRes.status, 'error');
   assert.match(String(loopRes.error), /Redirect cycle/i);
 
-  // 4. createRouteRequestHandler normalizes x-forwarded-host and checks Referer before x-requested-with
+  // 4. createRouteRequestHandler fails closed on X-Forwarded-Host unless trustProxy: true, checks Referer before x-requested-with, and rejects blank custom headers
   const csrfRouteRouter = createRouter([
     {
       path: '/mutate',
@@ -9737,7 +9737,35 @@ test('Phase 88: router open-redirect, cache epoch, cycle guard, CSRF & data acti
     },
   ]);
   const routeHandler = createRouteRequestHandler(csrfRouteRouter);
-  const fwdHostOk = await routeHandler(
+  const trustedProxyHandler = createRouteRequestHandler(csrfRouteRouter, { trustProxy: true });
+  const spoofedFwdHostBlocked = await routeHandler(
+    new Request('http://internal/mutate', {
+      method: 'POST',
+      headers: {
+        origin: 'https://evil.example',
+        'x-forwarded-host': 'evil.example',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(spoofedFwdHostBlocked.status, 403);
+
+  const blankCustomBlocked = await routeHandler(
+    new Request('https://app.example.com/mutate', {
+      method: 'POST',
+      headers: {
+        'x-requested-with': '   ',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(blankCustomBlocked.status, 403);
+
+  const fwdHostOk = await trustedProxyHandler(
     new Request('http://internal/mutate', {
       method: 'POST',
       headers: {
@@ -17420,3 +17448,205 @@ test('Phase 173: router, Avatar, and action CSRF guards require explicit http(s)
     assert.equal(res.status, 403, `Expected 403 for malformed route ${hdrName}: ${hdrVal}`);
   }
 });
+
+test('Phase 174: view.ts and viewInterop.ts reject missing-// http(s): and bare data:image/svg URLs (ADR-192)', () => {
+  // 1. view.ts isSafeAttrUrl rejects http:/https: without // and bare data:image/svg on non-src attrs
+  const badHref = renderViewToString(h('a', { href: 'http:evil.example/a' }, 'bad')).html;
+  assert.equal(badHref.includes('evil.example'), false);
+  const badHrefHttps = renderViewToString(h('a', { href: 'https:evil.example/b' }, 'bad')).html;
+  assert.equal(badHrefHttps.includes('evil.example'), false);
+  const badSvgHref = renderViewToString(h('a', { href: 'data:image/svg,<svg/>' }, 'bad')).html;
+  assert.equal(badSvgHref.includes('data:image/svg'), false);
+  const badSvgSrcSet = renderViewToString(h('img', { srcset: 'data:image/svg,<svg/> 1x', alt: 'x' })).html;
+  assert.equal(badSvgSrcSet.includes('data:image/svg'), false);
+  const okHref = renderViewToString(h('a', { href: 'https://valdevra.dev/docs' }, 'ok')).html;
+  assert.ok(okHref.includes('https://valdevra.dev/docs'));
+  const okSvgImgSrc = renderViewToString(h('img', { src: 'data:image/svg+xml,<svg/>', alt: 'icon' })).html;
+  assert.ok(okSvgImgSrc.includes('data:image/svg+xml'));
+
+  // 2. viewInterop.ts dedupeRenderResources rejects bare data:image/svg preload hints
+  const hints = dedupeRenderResources([
+    { rel: 'preload', as: 'image', href: 'data:image/svg,<svg/>' },
+    { rel: 'preload', as: 'image', href: 'data:image/png;base64,iVBORw0KGgo=' },
+  ]);
+  assert.equal(hints.length, 1);
+  assert.equal(hints[0].href, 'data:image/png;base64,iVBORw0KGgo=');
+});
+
+test('Phase 175: styles, seoA11y, validator, and SafeWire reject missing-// http(s): and bare SVG data URLs (ADR-193)', async () => {
+  // 1. styles.ts isSafeAssetScheme + renderResponsivePicture reject missing-// http(s): and bare data:image/svg
+  for (const badSrc of [
+    'http:evil.example/hero.png',
+    'https:evil.example/hero.png',
+    'data:image/svg,<svg/>',
+    'data:image/svg+xml,<svg/>',
+  ]) {
+    assert.throws(
+      () => renderResponsivePicture({ src: badSrc, alt: 'bad', widths: [400] }),
+      /Unsafe image URL/i
+    );
+  }
+  const okPic = renderResponsivePicture({
+    src: 'HTTPS://cdn.example/hero.png',
+    alt: 'hero',
+    widths: [400],
+  });
+  assert.ok(okPic.includes('HTTPS://cdn.example/hero.png'));
+
+  // 2. seoA11y.ts normalizeCanonicalUrl rejects missing-// http(s):
+  assert.throws(() => normalizeCanonicalUrl('https:valdevra.dev/docs'), TypeError);
+  assert.throws(() => normalizeCanonicalUrl('http:valdevra.dev/docs'), TypeError);
+  assert.equal(normalizeCanonicalUrl('https://valdevra.dev/docs#sec'), 'https://valdevra.dev/docs');
+
+  // 3. validator.ts v.string().url() rejects missing-// http(s): while allowing other schemes
+  const urlSchema = v.string().url();
+  assert.equal(urlSchema.safeParse('http:evil.example/a').success, false);
+  assert.equal(urlSchema.safeParse('https:evil.example/b').success, false);
+  assert.equal(urlSchema.safeParse('https://valdevra.dev/docs').success, true);
+  assert.equal(urlSchema.safeParse('mailto:team@valdevra.dev').success, true);
+
+  // 4. data.ts deserializeWireData rejects missing-// http(s): in $URL frames
+  const { deserializeWireData, serializeWireData } = await import('../../../src/valdevra/data.ts');
+  assert.throws(
+    () => deserializeWireData(JSON.stringify({ $vwf: 1, root: 0, pool: [['$URL', 'https:evil.example/a']] })),
+    /Invalid wire URL value/i
+  );
+  const decoded = deserializeWireData<URL>(serializeWireData(new URL('https://valdevra.dev/docs')));
+  assert.equal(decoded.href, 'https://valdevra.dev/docs');
+
+  // 5. router.ts bindBrowserRouter ignores clicks on missing-// http(s): and backslash hrefs
+  const { createRouter, defineRoute, bindBrowserRouter } = await import('../../../src/valdevra/router.ts');
+  const navRouter = createRouter([defineRoute({ path: '/about', loader: () => 'about' })]);
+  let clickHandler: ((e: unknown) => void) | null = null;
+  const fakeWin = {
+    location: { origin: 'https://app.valdevra.test', pathname: '/', search: '', hash: '' },
+    history: {
+      length: 1,
+      state: null,
+      pushState() {},
+      replaceState() {},
+    },
+    document: {
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        if (type === 'click') clickHandler = fn;
+      },
+      removeEventListener() {},
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const binding = bindBrowserRouter(navRouter, {
+    window: fakeWin as unknown as NonNullable<Parameters<typeof bindBrowserRouter>[1]>['window'],
+  });
+  try {
+    assert.ok(clickHandler);
+    for (const href of ['https:app.valdevra.test/about', 'http:app.valdevra.test/about', '\\evil.example/about']) {
+      let prevented = false;
+      (clickHandler as (e: unknown) => void)({
+        button: 0,
+        defaultPrevented: false,
+        target: {
+          closest: () => ({
+            tagName: 'A',
+            getAttribute: (name: string) => (name === 'href' ? href : null),
+            hasAttribute: () => false,
+          }),
+        },
+        preventDefault() {
+          prevented = true;
+        },
+      });
+      assert.equal(prevented, false, `Router must not intercept malformed href: ${href}`);
+    }
+  } finally {
+    binding.unbind();
+  }
+});
+
+test('Phase 178: createActionHandler rejects whitespace-only x-requested-with CSRF fallback (ADR-196)', async () => {
+  const registry = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'items.ping',
+        handler: () => ({ $$typeof: 'valdevra.action.outcome' as const, ok: true, status: 200, data: { pong: true } }),
+      }),
+    ],
+  });
+  const handler = createActionHandler(registry);
+  const blankRes = await handler(
+    new Request('https://app.valdevra.test/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        'x-valdevra-action': 'items.ping',
+        'x-requested-with': '   ',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(blankRes.status, 403);
+
+  const okRes = await handler(
+    new Request('https://app.valdevra.test/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        'x-valdevra-action': 'items.ping',
+        'x-requested-with': 'ValdevraActionClient',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(okRes.status, 200);
+});
+
+test('Phase 181: router and data action handlers reject JSON nesting depth > 32 (ADR-199)', async () => {
+  const deepJson = `${'{"a":'.repeat(36)}1${'}'.repeat(36)}`;
+
+  const deepRouter = createRouter([
+    {
+      path: '/deep',
+      action: async () => ({ ok: true }),
+    },
+  ]);
+  const routeHandler = createRouteRequestHandler(deepRouter, { trustProxy: false });
+  const routeRes = await routeHandler(
+    new Request('https://app.valdevra.test/deep', {
+      method: 'POST',
+      headers: {
+        host: 'app.valdevra.test',
+        origin: 'https://app.valdevra.test',
+        'content-type': 'application/json',
+      },
+      body: deepJson,
+    })
+  );
+  assert.equal(routeRes.status, 400);
+
+  const registry = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'items.deep',
+        handler: () => ({ $$typeof: 'valdevra.action.outcome' as const, ok: true, status: 200, data: true }),
+      }),
+    ],
+  });
+  const actionHandler = createActionHandler(registry);
+  const actionRes = await actionHandler(
+    new Request('https://app.valdevra.test/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        'x-valdevra-action': 'items.deep',
+        'x-requested-with': 'ValdevraActionClient',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: deepJson,
+    })
+  );
+  assert.equal(actionRes.status, 400);
+});
+
+

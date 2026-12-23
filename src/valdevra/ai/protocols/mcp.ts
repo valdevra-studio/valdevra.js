@@ -18,6 +18,8 @@ import {
   type ProtocolUrlValidationOptions,
 } from './security.ts';
 
+const UNSAFE_PROMPT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 
 export type JsonRpcId = string | number | null;
@@ -488,7 +490,6 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             params.arguments && typeof params.arguments === 'object'
               ? (params.arguments as Record<string, unknown>)
               : {};
-          const UNSAFE_PROMPT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
           const stringArgs: Record<string, string> = {};
           for (const [k, v] of Object.entries(rawArgs)) {
             if (UNSAFE_PROMPT_KEYS.has(k)) continue;

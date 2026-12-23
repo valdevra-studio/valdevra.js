@@ -17,6 +17,8 @@ import {
 } from './tools.ts';
 import { createTextMessage, ValdevraAiError, type AiMessage } from './types.ts';
 
+const UNSAFE_DELTA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface CreateAgentToolOptions<TInput = { request: string; state?: Record<string, unknown> }> {
   agent: AiAgent;
   name?: string;
@@ -133,7 +135,6 @@ export function createAgentTool<
       const events: AiEvent[] = [];
       let lastText = '';
       const mergedDelta: Record<string, unknown> = {};
-      const UNSAFE_DELTA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
       const setSafeDelta = (key: string, value: unknown) => {
         if (UNSAFE_DELTA_KEYS.has(key)) return;
         Object.defineProperty(mergedDelta, key, {

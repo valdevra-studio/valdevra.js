@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -212,7 +213,6 @@ export interface CustomElementRegistration {
 }
 
 const CUSTOM_ELEMENT_TAG_RE = /^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/;
-const UNSAFE_ATTR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function isValidCustomElementTag(tagName: string): boolean {
   return CUSTOM_ELEMENT_TAG_RE.test(tagName);
@@ -1478,7 +1478,7 @@ function isSafeHintHref(href: string): boolean {
     const scheme = schemeMatch[1];
     if (scheme === 'http' || scheme === 'https') return cleaned.startsWith(`${scheme}://`);
     if (scheme === 'data') {
-      return cleaned.startsWith('data:image/') && !cleaned.startsWith('data:image/svg+xml');
+      return cleaned.startsWith('data:image/') && !cleaned.startsWith('data:image/svg');
     }
     return false;
   }

@@ -160,7 +160,8 @@ function assertValidArtifactVersion(version: number | undefined): void {
 const UNSAFE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeArtifactJson<T>(value: T, depth = 0): T {
-  if (depth > 32 || value === null || typeof value !== 'object') return value;
+  if (depth > 32) throw new RangeError('Artifact JSON exceeds maximum nesting depth');
+  if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeArtifactJson(item, depth + 1)) as unknown as T;
   }
@@ -476,7 +477,11 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   }): Promise<string> {
     const safeKey = assertSafeArtifactKey(input.key);
     const token = await createSignedAccessToken({ ...input, key: safeKey });
-    const url = new URL(input.baseUrl);
+    const trimmedBaseUrl = input.baseUrl.trim();
+    if (!/^https?:\/\//i.test(trimmedBaseUrl)) {
+      throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
+    }
+    const url = new URL(trimmedBaseUrl);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
     }
