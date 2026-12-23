@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-158`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-170`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 113/113 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 125/125 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -118,4 +118,16 @@ This document reflects **actual implemented and verified** functionality in the 
 | Style/SEO CSP Nonce Parity, CSS Module Prototype-Key Safety & Whitespace `img[alt]` A11y Fix (`ADR-156`) | `VERIFIED` | `src/valdevra/{styles,seoA11y}.ts` + `core.test.ts` Phase 150 + `ADR-156` |
 | Reactive Array Truncation Notification & Form Prototype-Key Safety (`ADR-157`) | `VERIFIED` | `src/valdevra/{signals,form}.ts` + `core.test.ts` Phase 151 + `ADR-157` |
 | Router & Data Byte Bounds, Abort Isolation, Epoch Fencing & Action Runner Concurrency (`ADR-158`) | `VERIFIED` | `src/valdevra/{router,data}.ts` + `core.test.ts` Phase 152 + `ADR-158` |
+| Dynamic/Suspense Node Order in Keyed `For`, Complete `RenderHostAdapter` Wiring, `rAF` ID `0` Guard, Sync Stream `onError`, Portal Fallback Hydration, A11y Slot/Context Scope & Benchmark Coalescing (`ADR-159`) | `VERIFIED` | `src/valdevra/{view,viewInterop}.ts` + `server.ts` + `core.test.ts` Phase 153 + `ADR-159` |
+| SSR/ISR Null-Body Status Parity, `compileAppRoutes()` 500 `lang`/`nonce` Forwarding, SSE Heartbeat Backpressure Guard & RSC Flight `$$` Prop Unescaping (`ADR-160`) | `VERIFIED` | `src/valdevra/{ssr,streaming,staticRender,rscClient.tsx}` + `server.test.ts` Phase 140 + `react.test.tsx` + `ADR-160` |
+| Compiler Hoist Call-Target Guards, Design Token Prototype Safety, Multi-Decode Asset Manifest Hardening, A11y Hidden/Nested Label Tracking & i18n Unsafe Locale Filtering (`ADR-161`) | `VERIFIED` | `src/valdevra/{compiler,styles,seoA11y,i18n}.ts` + `core.test.ts` Phase 154 + `ADR-161` |
+| Form Async-Sync Cancellation, Prototype-Key Safety, Safe `clearDraft()` & View Interop A11y Parity (`ADR-162`) | `VERIFIED` | `src/valdevra/{form,viewInterop}.ts` + `core.test.ts` Phase 155 + `ADR-162` |
+| Signals Listener/Length/Cleanup/Abort Guards & Router Hash/Query/History/Multipart Bounds (`ADR-163`) | `VERIFIED` | `src/valdevra/{signals,router}.ts` + `core.test.ts` Phase 156 + `ADR-163` |
+| Store Tiered SWR Backfill, Version Coercion, Revalidation Metrics & Data Refetch/Tag/413/Reset Fencing (`ADR-164`) | `VERIFIED` | `src/valdevra/{store,data}.ts` + `core.test.ts` Phase 157 + `ADR-164` |
+| RSC Reader Lock Release, URL Origin Validation & Dialog/Combobox Guards (`ADR-165`) | `VERIFIED` | `src/valdevra/{rsc,viewComponents}.ts` + `core.test.ts` Phase 158 + `server.test.ts` + `ADR-165` |
+| Security Trailing-Dot SSRF/Redirect Guards & DI Multi-Singleton/Scope Fencing (`ADR-166`) | `VERIFIED` | `src/valdevra/{security,di}.ts` + `core.test.ts` Phase 159 + `ADR-166` |
+| Validator JSON Schema/Prototype Guards & Runtime SemVer/Shutdown/Timeout Hardening (`ADR-167`) | `VERIFIED` | `src/valdevra/{validator,runtime}.ts` + `core.test.ts` Phase 160 + `ADR-167` |
+| Telemetry Tracestate/OTLP/Middleware & Config Bundle Validator Hardening (`ADR-168`) | `VERIFIED` | `src/valdevra/{telemetry,config}.ts` + `core.test.ts` Phase 161 + `ADR-168` |
+| Middleware Header/Q-Value/Reader-Lock & Env Cycle/Path Normalization Guards (`ADR-169`) | `VERIFIED` | `src/valdevra/{middleware,env}.ts` + `core.test.ts` Phase 162 + `server.test.ts` + `ADR-169` |
+| Tenancy Region Cloning/FQDN/Query Guards & Workflow Cancellation Propagation (`ADR-170`) | `VERIFIED` | `src/valdevra/{tenancy,workflow}.ts` + `server.test.ts` + `ADR-170` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

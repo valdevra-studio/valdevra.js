@@ -341,23 +341,13 @@ class RefineSchema<T> extends BaseSchema<T> {
   _parse(input: unknown, path: string): SafeParseResult<T> {
     const res = this.inner.safeParse(input, path);
     if (!res.success) return res;
-    if (!this.predicate(res.data)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: this.message, code: this.code }],
-      };
-    }
+    if (!this.predicate(res.data)) return errResult(path, this.message, this.code);
     return res;
   }
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<T>> {
     const res = await this.inner.safeParseAsync(input, path);
     if (!res.success) return res;
-    if (!this.predicate(res.data)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: this.message, code: this.code }],
-      };
-    }
+    if (!this.predicate(res.data)) return errResult(path, this.message, this.code);
     return res;
   }
 }
@@ -385,27 +375,12 @@ class RefineAsyncSchema<T> extends BaseSchema<T> {
     return this.inner.toJsonSchema();
   }
   _parse(_input: unknown, path: string): SafeParseResult<T> {
-    return {
-      success: false,
-      errors: [
-        {
-          path: path || 'root',
-          message: 'Schema contains async refinement and requires safeParseAsync()',
-          code: 'async_refinement_requires_async',
-        },
-      ],
-    };
+    return errResult(path, 'Schema contains async refinement and requires safeParseAsync()', 'async_refinement_requires_async');
   }
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<T>> {
     const res = await this.inner.safeParseAsync(input, path);
     if (!res.success) return res;
-    const passed = await this.predicate(res.data);
-    if (!passed) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: this.message, code: this.code }],
-      };
-    }
+    if (!(await this.predicate(res.data))) return errResult(path, this.message, this.code);
     return res;
   }
 }
@@ -605,12 +580,7 @@ export class StringSchema extends BaseSchema<string> {
   }
 
   _parse(input: unknown, path: string): SafeParseResult<string> {
-    if (typeof input !== 'string') {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected string', code: 'invalid_type' }],
-      };
-    }
+    if (typeof input !== 'string') return errResult(path, 'Expected string', 'invalid_type');
     let normalized = this.shouldTrim ? input.trim() : input;
     if (this.caseMode === 'lower') normalized = normalized.toLowerCase();
     else if (this.caseMode === 'upper') normalized = normalized.toUpperCase();
@@ -660,7 +630,7 @@ export class NumberSchema extends BaseSchema<number> {
 
   min(value: number, message?: string): NumberSchema {
     const next = this.clone();
-    next.minVal = value;
+    next.minVal = next.minVal !== undefined ? Math.max(next.minVal, value) : value;
     next.checks.push((val) =>
       val < value ? { path: '', message: message ?? `Must be >= ${value}`, code: 'too_small' } : null
     );
@@ -669,7 +639,7 @@ export class NumberSchema extends BaseSchema<number> {
 
   max(value: number, message?: string): NumberSchema {
     const next = this.clone();
-    next.maxVal = value;
+    next.maxVal = next.maxVal !== undefined ? Math.min(next.maxVal, value) : value;
     next.checks.push((val) =>
       val > value ? { path: '', message: message ?? `Must be <= ${value}`, code: 'too_big' } : null
     );
@@ -697,7 +667,7 @@ export class NumberSchema extends BaseSchema<number> {
 
   nonnegative(message?: string): NumberSchema {
     const next = this.clone();
-    next.minVal = 0;
+    next.minVal = next.minVal !== undefined ? Math.max(next.minVal, 0) : 0;
     next.checks.push((val) =>
       val < 0 ? { path: '', message: message ?? 'Must be >= 0', code: 'too_small' } : null
     );
@@ -732,12 +702,7 @@ export class NumberSchema extends BaseSchema<number> {
   }
 
   _parse(input: unknown, path: string): SafeParseResult<number> {
-    if (typeof input !== 'number' || Number.isNaN(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected valid number', code: 'invalid_type' }],
-      };
-    }
+    if (typeof input !== 'number' || Number.isNaN(input)) return errResult(path, 'Expected valid number', 'invalid_type');
     const errors: ValidationIssue[] = [];
     for (const check of this.checks) {
       const issue = check(input);
@@ -756,12 +721,7 @@ export class BooleanSchema extends BaseSchema<boolean> {
     return { type: 'boolean' };
   }
   _parse(input: unknown, path: string): SafeParseResult<boolean> {
-    if (typeof input !== 'boolean') {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected boolean', code: 'invalid_type' }],
-      };
-    }
+    if (typeof input !== 'boolean') return errResult(path, 'Expected boolean', 'invalid_type');
     return { success: true, data: input };
   }
 }
@@ -779,26 +739,13 @@ export class CoercedNumberSchema extends NumberSchema {
   override _parse(input: unknown, path: string): SafeParseResult<number> {
     if (typeof input === 'string') {
       const trimmed = input.trim();
-      if (trimmed.length === 0) {
-        return {
-          success: false,
-          errors: [{ path: path || 'root', message: 'Expected valid number', code: 'invalid_type' }],
-        };
-      }
+      if (trimmed.length === 0) return errResult(path, 'Expected valid number', 'invalid_type');
       const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) {
-        return {
-          success: false,
-          errors: [{ path: path || 'root', message: 'Expected valid finite number', code: 'invalid_type' }],
-        };
-      }
+      if (!Number.isFinite(parsed)) return errResult(path, 'Expected valid finite number', 'invalid_type');
       return super._parse(parsed, path);
     }
     if (typeof input === 'number' && !Number.isFinite(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected valid finite number', code: 'invalid_type' }],
-      };
+      return errResult(path, 'Expected valid finite number', 'invalid_type');
     }
     return super._parse(input, path);
   }
@@ -818,10 +765,7 @@ export class CoercedBooleanSchema extends BooleanSchema {
         return { success: true, data: false };
       }
     }
-    return {
-      success: false,
-      errors: [{ path: path || 'root', message: 'Expected boolean-like value', code: 'invalid_type' }],
-    };
+    return errResult(path, 'Expected boolean-like value', 'invalid_type');
   }
 }
 
@@ -869,22 +813,13 @@ export class DateSchema extends BaseSchema<Date> {
       candidate = new Date(input);
     }
     if (!candidate || Number.isNaN(candidate.getTime())) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected valid Date or date-time string', code: 'invalid_date' }],
-      };
+      return errResult(path, 'Expected valid Date or date-time string', 'invalid_date');
     }
     if (this.minDate && candidate.getTime() < this.minDate.getTime()) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: this.minMsg ?? `Date must be >= ${this.minDate.toISOString()}`, code: 'too_small' }],
-      };
+      return errResult(path, this.minMsg ?? `Date must be >= ${this.minDate.toISOString()}`, 'too_small');
     }
     if (this.maxDate && candidate.getTime() > this.maxDate.getTime()) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: this.maxMsg ?? `Date must be <= ${this.maxDate.toISOString()}`, code: 'too_big' }],
-      };
+      return errResult(path, this.maxMsg ?? `Date must be <= ${this.maxDate.toISOString()}`, 'too_big');
     }
     return { success: true, data: candidate };
   }
@@ -991,12 +926,7 @@ export class ArraySchema<T> extends BaseSchema<T[]> {
   }
 
   _parse(input: unknown, path: string): SafeParseResult<T[]> {
-    if (!Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected array', code: 'invalid_type' }],
-      };
-    }
+    if (!Array.isArray(input)) return errResult(path, 'Expected array', 'invalid_type');
     const errors: ValidationIssue[] = [];
     if (this.minLen !== undefined && input.length < this.minLen) {
       errors.push({
@@ -1028,12 +958,7 @@ export class ArraySchema<T> extends BaseSchema<T[]> {
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<T[]>> {
-    if (!Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected array', code: 'invalid_type' }],
-      };
-    }
+    if (!Array.isArray(input)) return errResult(path, 'Expected array', 'invalid_type');
     const errors: ValidationIssue[] = [];
     if (this.minLen !== undefined && input.length < this.minLen) {
       errors.push({
@@ -1094,6 +1019,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
     const properties: Record<string, JsonSchemaNode> = {};
     const required: string[] = [];
     for (const key of Object.keys(this.shape)) {
+      if (isUnsafeObjKey(key)) continue;
       const node = this.shape[key].toJsonSchema();
       const { optional: isOpt, ...rest } = node;
       properties[key] = rest;
@@ -1348,7 +1274,8 @@ export class DiscriminatedUnionSchema<
     this._isAsync = options.some((opt) => Boolean(opt._isAsync));
     this.variantMap = new Map();
     for (const option of options) {
-      const discSchema = option.getShape()[discriminator];
+      const shape = option.getShape();
+      const discSchema = hasOwn(shape, discriminator) ? shape[discriminator] : undefined;
       const json = discSchema?.toJsonSchema();
       if (json && 'const' in json && json.const !== undefined) {
         this.variantMap.set(json.const as string | number | boolean, option);
@@ -1446,12 +1373,7 @@ export class TupleSchema<T extends readonly Schema<any>[]> extends BaseSchema<Tu
   }
 
   _parse(input: unknown, path: string): SafeParseResult<TupleOutput<T>> {
-    if (!Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected tuple array', code: 'invalid_type' }],
-      };
-    }
+    if (!Array.isArray(input)) return errResult(path, 'Expected tuple array', 'invalid_type');
     const errors: ValidationIssue[] = [];
     if (input.length !== this.items.length) {
       errors.push({
@@ -1472,12 +1394,7 @@ export class TupleSchema<T extends readonly Schema<any>[]> extends BaseSchema<Tu
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<TupleOutput<T>>> {
-    if (!Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected tuple array', code: 'invalid_type' }],
-      };
-    }
+    if (!Array.isArray(input)) return errResult(path, 'Expected tuple array', 'invalid_type');
     const errors: ValidationIssue[] = [];
     if (input.length !== this.items.length) {
       errors.push({
@@ -1577,12 +1494,7 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     } as JsonSchemaNode & { additionalProperties: JsonSchemaNode };
   }
   _parse(input: unknown, path: string): SafeParseResult<Record<string, V>> {
-    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected record object', code: 'invalid_type' }],
-      };
-    }
+    if (!isObjRecord(input)) return errResult(path, 'Expected record object', 'invalid_type');
     const output: Record<string, V> = {};
     const errors: ValidationIssue[] = [];
     for (const [k, rawVal] of Object.entries(input as Record<string, unknown>)) {
@@ -1604,12 +1516,7 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     return { success: true, data: output };
   }
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<Record<string, V>>> {
-    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-      return {
-        success: false,
-        errors: [{ path: path || 'root', message: 'Expected record object', code: 'invalid_type' }],
-      };
-    }
+    if (!isObjRecord(input)) return errResult(path, 'Expected record object', 'invalid_type');
     const output: Record<string, V> = {};
     const errors: ValidationIssue[] = [];
     const safeEntries = Object.entries(input as Record<string, unknown>).filter(

@@ -138,7 +138,12 @@ export function createTenantRegistry(
 
     byId.set(id, record);
     slugToId.set(slug, id);
-    return { ...record, quotas: { ...record.quotas }, metadata: { ...record.metadata } };
+    return {
+      ...record,
+      allowedRegions: [...record.allowedRegions],
+      quotas: { ...record.quotas },
+      metadata: { ...record.metadata },
+    };
   }
 
   function getTenant(idOrSlug: string): TenantRecord | null {
@@ -311,11 +316,13 @@ export function resolveTenantFromRequest(
         url?.hostname ??
         '';
       const firstHost = hostRaw.split(',')[0]?.trim().toLowerCase() ?? '';
-      const hostname = firstHost.startsWith('[')
-        ? firstHost.replace(/:\d+$/, '')
-        : firstHost.split(':')[0] ?? '';
+      const hostname = (
+        firstHost.startsWith('[')
+          ? firstHost.replace(/:\d+$/, '')
+          : firstHost.split(':')[0] ?? ''
+      ).replace(/\.+$/, '');
       if (options.baseDomain) {
-        const suffix = `.${options.baseDomain.toLowerCase()}`;
+        const suffix = `.${options.baseDomain.toLowerCase().replace(/\.+$/, '')}`;
         if (hostname.endsWith(suffix) && hostname.length > suffix.length) {
           const sub = hostname.slice(0, hostname.length - suffix.length);
           if (sub && !sub.includes('.') && sub !== 'www' && sub !== 'api') {
@@ -349,7 +356,11 @@ export function resolveTenantFromRequest(
         }
       }
     } else if (strategy === 'query') {
-      const qValRaw = url ? url.searchParams.get(queryParam) : queryMap?.[queryParam] ?? null;
+      const qValRaw = url
+        ? url.searchParams.get(queryParam)
+        : queryMap && Object.prototype.hasOwnProperty.call(queryMap, queryParam)
+        ? queryMap[queryParam]
+        : null;
       const qVal = typeof qValRaw === 'string' ? qValRaw : null;
       if (qVal && qVal.trim()) {
         candidate = qVal.trim();

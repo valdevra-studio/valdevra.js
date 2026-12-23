@@ -542,6 +542,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
         }
         if (heartbeatMs !== undefined) {
           heartbeatTimer = setInterval(() => {
+            if (queue.length > 0) return;
             enqueueBytes(encoder.encode(': heartbeat\n\n'));
           }, heartbeatMs);
         }

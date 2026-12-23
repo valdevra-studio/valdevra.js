@@ -181,6 +181,16 @@ function assertCleanHttpHeaderValue(value: string, label: string): string {
   return value;
 }
 
+function readHeader(
+  headers: Record<string, string> | undefined,
+  lowerName: string
+): string | undefined {
+  if (!headers) return undefined;
+  if (Object.prototype.hasOwnProperty.call(headers, lowerName)) return headers[lowerName];
+  const key = Object.keys(headers).find((h) => h.toLowerCase() === lowerName);
+  return key ? headers[key] : undefined;
+}
+
 export function cors(options: CorsOptions = {}): NamedMiddleware {
   const allowMethods = assertCleanHttpHeaderValue(
     (options.methods ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', '),
@@ -198,7 +208,7 @@ export function cors(options: CorsOptions = {}): NamedMiddleware {
   return {
     name: 'cors',
     handler: async (ctx, next) => {
-      const rawReqOrigin = ctx.req.headers?.['origin'];
+      const rawReqOrigin = readHeader(ctx.req.headers, 'origin');
       const reqOrigin =
         typeof rawReqOrigin === 'string' && !/[\r\n\x00-\x1f\x7f]/.test(rawReqOrigin)
           ? rawReqOrigin
@@ -279,7 +289,7 @@ export function bearerAuth(options: {
   return {
     name: 'bearerAuth',
     handler: async (ctx, next) => {
-      const auth = ctx.req.headers?.['authorization'] ?? '';
+      const auth = readHeader(ctx.req.headers, 'authorization') ?? '';
       const match = auth.match(/^Bearer\s+/i);
       const token = match ? auth.slice(match[0].length).trim() : '';
       if (!token) {
@@ -363,7 +373,7 @@ export function requestId(headerName = 'x-request-id'): NamedMiddleware {
   return {
     name: 'requestId',
     handler: async (ctx, next) => {
-      const existing = ctx.req.headers?.[key]?.trim() ?? '';
+      const existing = readHeader(ctx.req.headers, key)?.trim() ?? '';
       const id =
         existing.length > 0 && safeIdRegex.test(existing)
           ? existing
@@ -499,10 +509,9 @@ function selectPreferredEncoding(
     for (const p of params) {
       const [k, v] = p.split('=');
       if (k?.trim().toLowerCase() === 'q' && v !== undefined) {
-        const parsed = Number.parseFloat(v.trim());
-        if (Number.isFinite(parsed)) {
-          q = Math.max(0, Math.min(1, parsed));
-        }
+        const rawQ = v.trim();
+        const parsed = rawQ === '' ? Number.NaN : Number(rawQ);
+        q = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0;
       }
     }
     specs.set(token, q);
@@ -537,13 +546,17 @@ async function compressBufferWithWebStream(
   const reader = cs.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      chunks.push(value);
-      total += value.byteLength;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
     }
+  } finally {
+    reader.releaseLock();
   }
   await writePromise;
   const out = new Uint8Array(total);
@@ -583,7 +596,7 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
         return;
       }
 
-      const reqCc = (ctx.req.headers?.['cache-control'] ?? '').toLowerCase();
+      const reqCc = (readHeader(ctx.req.headers, 'cache-control') ?? '').toLowerCase();
       const resCc = (ctx.res.headers['cache-control'] ?? '').toLowerCase();
       if (reqCc.includes('no-transform') || resCc.includes('no-transform')) {
         return;
@@ -594,7 +607,7 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
         return;
       }
 
-      const encoding = selectPreferredEncoding(ctx.req.headers?.['accept-encoding'], supported);
+      const encoding = selectPreferredEncoding(readHeader(ctx.req.headers, 'accept-encoding'), supported);
       if (!encoding) return;
 
       let rawBytes: Uint8Array;

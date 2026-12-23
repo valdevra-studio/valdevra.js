@@ -481,7 +481,9 @@ export function signal<T>(initialValue: T, options: SignalOptions<T> = {}): Sign
         const snapshotVal = value;
         for (const listener of Array.from(directListeners)) {
           if (batchDepth > 0) {
-            pendingDirectCallbacks.set(listener, () => listener(value));
+            pendingDirectCallbacks.set(listener, () => {
+              if (!disposed && directListeners.has(listener)) listener(value);
+            });
           } else {
             listener(snapshotVal);
           }
@@ -795,12 +797,16 @@ export function effect(
       node.disposed = true;
       pendingEffects.delete(node);
       cleanupDependencies(node);
-      if (typeof cleanupFn === 'function') {
-        cleanupFn();
-        cleanupFn = undefined;
-      }
-      if (ownerScope) {
-        ownerScope.effects.delete(node);
+      try {
+        if (typeof cleanupFn === 'function') {
+          const fnToRun = cleanupFn;
+          cleanupFn = undefined;
+          fnToRun();
+        }
+      } finally {
+        if (ownerScope) {
+          ownerScope.effects.delete(node);
+        }
       }
     },
   };
@@ -1365,6 +1371,8 @@ function createReactiveObjectInternal<T extends object>(
         return false;
       }
       const rawNext = toRaw(nextValue);
+      const isArr = Array.isArray(obj);
+      const prevLen = isArr ? obj.length : 0;
       const hadKey = hasOwn.call(obj, prop);
       const prevVal = untrack(() => Reflect.get(obj, prop, receiver));
       const ok = Reflect.set(obj, prop, rawNext, receiver);
@@ -1374,14 +1382,18 @@ function createReactiveObjectInternal<T extends object>(
       if (existingSignal) {
         existingSignal.set(wrapped);
       }
-      if (Array.isArray(obj) && prop === 'length') {
-        for (const [k, sig] of propSignals.entries()) {
-          if (typeof k === 'string' && /^\d+$/.test(k) && Number(k) >= obj.length) {
-            sig.set(undefined);
+      if (isArr) {
+        if (prop === 'length') {
+          for (const [k, sig] of propSignals.entries()) {
+            if (typeof k === 'string' && /^\d+$/.test(k) && Number(k) >= obj.length) {
+              sig.set(undefined);
+            }
           }
+        } else if (obj.length !== prevLen) {
+          propSignals.get('length')?.set(obj.length);
         }
       }
-      if (!hadKey || Array.isArray(obj)) {
+      if (!hadKey || isArr) {
         if (!Object.is(prevVal, rawNext) || !hadKey) {
           keysVersion.set((n) => n + 1);
         }
@@ -1826,6 +1838,7 @@ export function createAsyncResource<T, K = void>(
       });
     },
     abort: () => {
+      requestSeq += 1;
       abortCurrent();
       batch(() => {
         loading.set(false);

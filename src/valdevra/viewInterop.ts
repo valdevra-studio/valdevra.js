@@ -18,6 +18,7 @@ import {
   VWF_FOR,
   VWF_FRAGMENT,
   VWF_PORTAL,
+  withStaticComponentScope,
   type ComponentType,
   type DomDocumentAdapter,
   type DomElementLike,
@@ -1026,7 +1027,7 @@ function extractStaticAccessibleText(
       const parts: string[] = [];
       try {
         const eachRaw = typeof props.each === 'function' ? (props.each as () => unknown)() : props.each;
-        if (Array.isArray(eachRaw) && typeof props.children === 'function') {
+        if (Array.isArray(eachRaw) && eachRaw.length > 0 && typeof props.children === 'function') {
           const renderItem = props.children as (item: unknown, idx: number) => ViewChild;
           for (let i = 0; i < eachRaw.length; i++) {
             const text = extractStaticAccessibleText(renderItem(eachRaw[i], i), depth + 1, maxDepth, ancestors);
@@ -1051,8 +1052,10 @@ function extractStaticAccessibleText(
     }
     if (typeof node.type === 'function') {
       try {
-        const rendered = node.type(props);
-        return extractStaticAccessibleText(rendered, depth + 1, maxDepth, ancestors);
+        const compFn = node.type;
+        return withStaticComponentScope(compFn, props, () =>
+          extractStaticAccessibleText(compFn(props), depth + 1, maxDepth, ancestors)
+        );
       } catch {
         return '';
       }
@@ -1075,20 +1078,18 @@ function parseFiniteTabIndex(props: Record<string, unknown>): number | null {
 }
 
 function isFocusableElement(tag: string, props: Record<string, unknown>): boolean {
-  const disabled = readStaticProp(props, 'disabled');
-  if (disabled === true || disabled === '' || disabled === 'disabled') return false;
+  const isNative = tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea';
+  if (isNative) {
+    const d = readStaticProp(props, 'disabled');
+    if (d === true || d === '' || d === 'disabled') return false;
+  }
   const tabIndex = parseFiniteTabIndex(props);
   if (tabIndex !== null) return tabIndex >= 0;
   if (tag === 'a') {
     const href = readStaticProp(props, 'href');
     return typeof href === 'string' && href.trim().length > 0;
   }
-  if (tag === 'button' || tag === 'select' || tag === 'textarea') return true;
-  if (tag === 'input') {
-    const t = String(readStaticProp(props, 'type') ?? 'text').toLowerCase();
-    return t !== 'hidden';
-  }
-  return false;
+  return isNative && (tag !== 'input' || String(readStaticProp(props, 'type') ?? 'text').toLowerCase() !== 'hidden');
 }
 
 /**
@@ -1199,14 +1200,16 @@ export function auditRenderTreeA11y(
       }
       if (typeof node.type === 'function') {
         try {
-          const rendered = node.type(props);
-          walk(
-            rendered,
-            depth + 1,
-            `${path}.${node.type.displayName || node.type.name || 'Component'}`,
-            inAriaHidden,
-            inLabel
-          );
+          const compFn = node.type;
+          withStaticComponentScope(compFn, props, () => {
+            walk(
+              compFn(props),
+              depth + 1,
+              `${path}.${compFn.displayName || compFn.name || 'Component'}`,
+              inAriaHidden,
+              inLabel
+            );
+          });
         } catch {
           // Ignore component throw during static inspection
         }
@@ -1270,8 +1273,7 @@ export function auditRenderTreeA11y(
       // 4. <button> missing accessible name
       if (tag === 'button' && !hiddenHere) {
         const hasName =
-          hasNonEmptyStringProp(props, 'aria-label') ||
-          hasNonEmptyStringProp(props, 'aria-labelledby') ||
+          hasAriaLabel(props) ||
           hasNonEmptyStringProp(props, 'title') ||
           extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
         if (!hasName) {
@@ -1289,8 +1291,7 @@ export function auditRenderTreeA11y(
         const href = readStaticProp(props, 'href');
         if (typeof href === 'string' && href.trim().length > 0) {
           const hasName =
-            hasNonEmptyStringProp(props, 'aria-label') ||
-            hasNonEmptyStringProp(props, 'aria-labelledby') ||
+            hasAriaLabel(props) ||
             hasNonEmptyStringProp(props, 'title') ||
             extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
           if (!hasName) {
@@ -1315,10 +1316,7 @@ export function auditRenderTreeA11y(
             inputType === 'button' ||
             inputType === 'image');
         if (!exempt && !inLabel) {
-          const hasDirectLabel =
-            hasNonEmptyStringProp(props, 'aria-label') ||
-            hasNonEmptyStringProp(props, 'aria-labelledby') ||
-            hasNonEmptyStringProp(props, 'title');
+          const hasDirectLabel = hasAriaLabel(props) || hasNonEmptyStringProp(props, 'title');
           if (!hasDirectLabel) {
             pendingInputs.push({ id: idStr, path: nodePath, tag });
           }

@@ -7996,3 +7996,299 @@ test('Phase 139 (ADR-153): SSR/streaming cap CSP nonce at 256 chars and ISR clam
   assert.equal(hit.cacheStatus, 'HIT');
   assert.ok(Number.isFinite(hit.ageSeconds) && hit.ageSeconds >= 0 && hit.ageSeconds <= 60);
 });
+
+test('Phase 140 (ADR-160): RenderCache/ISR null-body statuses, SSR 500 lang/nonce parity & SSE heartbeat backpressure safety', async () => {
+  // 1. createRenderCache().toResponse() omits body and framing headers for 204 and 205 statuses
+  const renderCache = createRenderCache({ defaultTtlMs: 5_000 });
+  try {
+    const cached = await renderCache.getOrRenderHtml('null-body', () => '<p>cached</p>');
+    for (const status of [204, 205] as const) {
+      const res = renderCache.toResponse(
+        new Request('https://valdevra.test/null-body'),
+        cached,
+        { status }
+      );
+      assert.equal(res.status, status);
+      assert.equal(res.headers.get('content-length'), null);
+      assert.equal(res.headers.get('transfer-encoding'), null);
+      assert.equal(await res.text(), '');
+    }
+  } finally {
+    renderCache.dispose();
+  }
+
+  // 2. compileAppRoutes() preserves matched.lang and matched.nonce on 500 error documents
+  const routeNonce = 'ssr-err-nonce-160';
+  const app = compileAppRoutes(
+    [
+      definePage({
+        path: '/boom',
+        title: 'Boom Page',
+        lang: 'de',
+        nonce: routeNonce,
+        loader: (): { ok: boolean } => {
+          throw new Error('upstream down');
+        },
+        renderBody: () => '<main>never</main>',
+      }),
+    ],
+    []
+  );
+  const errRes = await app.renderPage('/boom');
+  assert.equal(errRes.status, 500);
+  assert.ok(errRes.html.includes('<html lang="de">'));
+  assert.ok(errRes.html.includes(`nonce="${routeNonce}"`));
+
+  // 3. createSseStream() heartbeat skips enqueue when data events are queued under backpressure
+  const sse = createSseStream({ maxQueueSize: 2, heartbeatMs: 10 });
+  sse.send({ id: '1', data: 'evt-1' });
+  sse.send({ id: '2', data: 'evt-2' });
+  sse.send({ id: '3', data: 'evt-3' });
+  await new Promise((r) => setTimeout(r, 45));
+  sse.close();
+  const reader = sse.stream.getReader();
+  const decoder = new TextDecoder();
+  let sseText = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    sseText += decoder.decode(value, { stream: true });
+  }
+  sseText += decoder.decode();
+  assert.ok(sseText.includes('data: evt-2'), 'queued event 2 must not be evicted by heartbeat');
+  assert.ok(sseText.includes('data: evt-3'), 'queued event 3 must not be evicted by heartbeat');
+  assert.ok(!sseText.includes(': heartbeat'), 'heartbeat must not emit while queue is non-empty');
+
+  // 4. createIsrEngine().toFetchResponse() strips framing headers and returns null body for 205
+  const isr = createIsrEngine({ routes: [] });
+  const res205 = isr.toFetchResponse(
+    {
+      status: 205,
+      cacheStatus: 'HIT',
+      path: '/reset',
+      html: '<p>ignored</p>',
+      tags: [],
+      ageSeconds: 0,
+      revalidationScheduled: false,
+      headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': '14',
+        'transfer-encoding': 'chunked',
+      },
+    }
+  );
+  assert.equal(res205.status, 205);
+  assert.equal(res205.headers.get('content-length'), null);
+  assert.equal(res205.headers.get('transfer-encoding'), null);
+  assert.equal(await res205.text(), '');
+});
+
+test('@valdevra/server ADR-165: RSC collectText() releases reader lock on error & createRscHandler() normalizes/rejects origins via URL', async () => {
+  // 1. collectText() releases reader lock even when reader.read() rejects
+  const flight = renderRscFlightStream({ root: 'ok' });
+  let released = false;
+  const origGetReader = flight.stream.getReader.bind(flight.stream);
+  (flight.stream as unknown as { getReader: () => unknown }).getReader = () => ({
+    read: () => Promise.reject(new Error('stream read boom')),
+    releaseLock() {
+      released = true;
+    },
+  });
+  await assert.rejects(() => flight.collectText(), /stream read boom/);
+  assert.equal(released, true, 'collectText() must release reader lock on error');
+  (flight.stream as unknown as { getReader: typeof origGetReader }).getReader = origGetReader;
+  await flight.stream.cancel();
+
+  // 2. createRscHandler() normalizes default ports and rejects malformed / opaque null origins
+  const handler = createRscHandler({
+    resolveRoot: () => 'ok',
+    allowedOrigins: ['https://trusted.example:443/'],
+    actions: [
+      {
+        id: 'ping',
+        handler: async () => ({ pong: true }),
+      },
+    ],
+  });
+
+  const makePost = (url: string, origin: string) =>
+    handler(
+      new Request(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-valdevra-action': 'ping',
+          origin,
+        },
+        body: '{}',
+      })
+    );
+
+  // Default port matches same origin
+  assert.equal((await makePost('https://app.example/rsc', 'https://app.example:443')).status, 200);
+  // Default port matches allowedOrigins entry
+  assert.equal((await makePost('https://app.example/rsc', 'https://trusted.example')).status, 200);
+  // Malformed Origin header is rejected
+  assert.equal((await makePost('https://app.example/rsc', 'not-a-valid-origin')).status, 403);
+  // Opaque Origin: null is rejected
+  assert.equal((await makePost('https://app.example/rsc', 'null')).status, 403);
+});
+
+test('@valdevra/server ADR-169: middleware mixed-case standalone headers & malformed Accept-Encoding q-value guard', async () => {
+  const { bearerAuth, requestId } = await import('./index.ts');
+
+  // 1. cors() matches mixed-case Origin header standalone
+  const corsMw = cors({ origin: ['https://allowed.example'] });
+  const corsCtx: any = {
+    req: { method: 'GET', path: '/api', headers: { Origin: 'https://allowed.example' } },
+    res: { status: 200, headers: {}, body: null },
+    state: {},
+  };
+  await corsMw.handler(corsCtx, async () => {});
+  assert.equal(corsCtx.res.headers['access-control-allow-origin'], 'https://allowed.example');
+
+  // 2. bearerAuth() reads mixed-case Authorization header standalone
+  const authMw = bearerAuth({ verify: (tok) => (tok === 'good-tok' ? { sub: 'u1' } : null) });
+  const authCtx: any = {
+    req: { method: 'GET', path: '/me', headers: { Authorization: 'Bearer good-tok' } },
+    res: { status: 200, headers: {}, body: null },
+    state: {},
+  };
+  await authMw.handler(authCtx, async () => {});
+  assert.deepEqual(authCtx.state.user, { sub: 'u1' });
+
+  // 3. requestId() reads mixed-case X-Request-Id header standalone
+  const reqIdMw = requestId();
+  const reqIdCtx: any = {
+    req: { method: 'GET', path: '/id', headers: { 'X-Request-Id': 'trace-abc-123' } },
+    res: { status: 200, headers: {}, body: null },
+    state: {},
+  };
+  await reqIdMw.handler(reqIdCtx, async () => {});
+  assert.equal(reqIdCtx.state.requestId, 'trace-abc-123');
+  assert.equal(reqIdCtx.res.headers['x-request-id'], 'trace-abc-123');
+
+  // 4. compress() treats malformed q-values as 0 and reads mixed-case Accept-Encoding standalone
+  const compressMw = compress({ thresholdBytes: 0 });
+  const badQCtx: any = {
+    req: { method: 'GET', path: '/data', headers: { 'Accept-Encoding': 'gzip;q=abc, deflate;q=1bad' } },
+    res: { status: 200, headers: { 'content-type': 'text/plain' }, body: 'hello world' },
+    state: {},
+  };
+  await compressMw.handler(badQCtx, async () => {});
+  assert.equal(badQCtx.res.headers['content-encoding'], undefined);
+
+  const okCtx: any = {
+    req: { method: 'GET', path: '/data', headers: { 'Accept-Encoding': 'gzip;q=0.8' } },
+    res: { status: 200, headers: { 'content-type': 'text/plain' }, body: 'hello world compressed' },
+    state: {},
+  };
+  await compressMw.handler(okCtx, async () => {});
+  assert.equal(okCtx.res.headers['content-encoding'], 'gzip');
+  assert.ok(okCtx.res.body instanceof Uint8Array);
+
+  const noTransformCtx: any = {
+    req: {
+      method: 'GET',
+      path: '/data',
+      headers: { 'Accept-Encoding': 'gzip', 'Cache-Control': 'no-transform' },
+    },
+    res: { status: 200, headers: { 'content-type': 'text/plain' }, body: 'hello world' },
+    state: {},
+  };
+  await compressMw.handler(noTransformCtx, async () => {});
+  assert.equal(noTransformCtx.res.headers['content-encoding'], undefined);
+});
+
+test('@valdevra/server ADR-170: tenancy allowedRegions/FQDN/query guards & workflow cancellation propagation', async () => {
+  // 1. registerTenant() returns a cloned allowedRegions array
+  const registry = createTenantRegistry();
+  const created = registry.registerTenant({
+    slug: 'acme-corp',
+    name: 'Acme Corp',
+    allowedRegions: ['eu-west'],
+  });
+  created.allowedRegions.push('ap-south');
+  assert.deepEqual(registry.getTenant('acme-corp')?.allowedRegions, ['eu-west']);
+
+  // 2. resolveTenantFromRequest() handles trailing FQDN dots on host & baseDomain
+  const sub = resolveTenantFromRequest(
+    { path: '/dashboard', headers: { host: 'acme-corp.app.example.' } },
+    { registry, strategies: ['subdomain'], baseDomain: 'app.example.' }
+  );
+  assert.equal(sub?.tenant.slug, 'acme-corp');
+  assert.equal(sub?.strategy, 'subdomain');
+
+  // 3. resolveTenantFromRequest() ignores inherited prototype keys in plain query object
+  const inheritedQuery = Object.create({ tenant: 'acme-corp' }) as Record<string, string>;
+  const fromProto = resolveTenantFromRequest(
+    { path: '/dashboard', query: inheritedQuery },
+    { registry, strategies: ['query'] }
+  );
+  assert.equal(fromProto, null);
+
+  // 4. runSequential() with empty steps and aborted signal reports cancelled
+  const ac = new AbortController();
+  ac.abort();
+  const emptySeq = await runSequential([], {}, { signal: ac.signal });
+  assert.equal(emptySeq.status, 'cancelled');
+
+  // 5. executeStepWithRetry() checks signal.aborted before invoking step.when()
+  let whenCalled = false;
+  const skippedSeq = await runSequential(
+    [
+      {
+        id: 'never-when',
+        when: () => {
+          whenCalled = true;
+          return true;
+        },
+        run: () => {},
+      },
+    ],
+    {},
+    { signal: ac.signal }
+  );
+  assert.equal(skippedSeq.status, 'cancelled');
+  assert.equal(whenCalled, false);
+
+  // 6. runParallel() with aborted signal reports cancelled instead of completed
+  const parRes = await runParallel(
+    [
+      { id: 'p1', run: () => {} },
+      { id: 'p2', run: () => {} },
+    ],
+    {},
+    { concurrency: 1, signal: ac.signal }
+  );
+  assert.equal(parRes.status, 'cancelled');
+
+  // 7. runBranch() aborts cleanly mid-predicate without evaluating later branches
+  const branchAc = new AbortController();
+  let secondWhenCalled = false;
+  const branchRes = await runBranch(
+    [
+      {
+        when: async () => {
+          branchAc.abort();
+          return false;
+        },
+        step: { id: 'b1', run: () => {} },
+      },
+      {
+        when: () => {
+          secondWhenCalled = true;
+          return true;
+        },
+        step: { id: 'b2', run: () => {} },
+      },
+    ],
+    {},
+    { signal: branchAc.signal }
+  );
+  assert.equal(branchRes.status, 'cancelled');
+  assert.equal(secondWhenCalled, false);
+});
+
+
+

@@ -460,13 +460,17 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       let out = '';
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        out += decoder.decode(value, { stream: true });
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          out += decoder.decode(value, { stream: true });
+        }
+        out += decoder.decode();
+        return out;
+      } finally {
+        reader.releaseLock();
       }
-      out += decoder.decode();
-      return out;
     },
   };
 }
@@ -569,32 +573,25 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             headers: { 'content-type': 'application/json; charset=utf-8' },
           });
         }
-        const normOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
-        const allowedLower = new Set((options.allowedOrigins ?? []).map(normOrigin));
-        if (origin) {
-          const originLower = normOrigin(origin);
-          if (originLower !== requestOrigin && !allowedLower.has(originLower)) {
-            return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
-              status: 403,
-              headers: { 'content-type': 'application/json; charset=utf-8' },
-            });
-          }
-        } else if (referer) {
-          let refererOrigin: string;
+        const parseOrigin = (raw: string): string | null => {
           try {
-            refererOrigin = new URL(referer).origin.toLowerCase();
+            const parsed = new URL(raw.trim());
+            return parsed.origin === 'null' ? null : parsed.origin.toLowerCase();
           } catch {
-            return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
-              status: 403,
-              headers: { 'content-type': 'application/json; charset=utf-8' },
-            });
+            return null;
           }
-          if (refererOrigin !== requestOrigin && !allowedLower.has(refererOrigin)) {
-            return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
-              status: 403,
-              headers: { 'content-type': 'application/json; charset=utf-8' },
-            });
-          }
+        };
+        const allowedLower = new Set(
+          (options.allowedOrigins ?? [])
+            .map(parseOrigin)
+            .filter((o): o is string => o !== null)
+        );
+        const candidate = parseOrigin(origin ?? referer ?? '');
+        if (!candidate || (candidate !== requestOrigin && !allowedLower.has(candidate))) {
+          return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
         }
       }
     }

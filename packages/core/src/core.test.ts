@@ -308,6 +308,7 @@ import {
   Combobox,
   computePaginationRange,
   createRenderDiagnosticsSession,
+  createRenderer,
   createToastStore,
   DataTable,
   type DataTableSortState,
@@ -15718,4 +15719,1025 @@ test('Phase 152 (ADR-158): router & data byte bounds, prototype-safe layout data
   const mpResp = await mpHandler(new Request('http://valdevra.local/_valdevra/actions/mp', { method: 'POST', body: fd }));
   assert.equal(mpResp.status, 413);
 });
+
+test('Phase 153 (ADR-159): Dynamic/Suspense node order in keyed For, host wiring, rAF ID 0, sync stream onError, Portal fallback hydration & a11y slot/context scope', async () => {
+  // 1. Keyed <For> reordering of reactive accessor items preserves [content, anchor] DOM order & updates in-place
+  const dom1 = createTestDom();
+  const listHost = dom1.document.createElement('div');
+  const aLabel = signal('alpha');
+  const bLabel = signal('beta');
+  const rows = signal([
+    { id: 'a', label: aLabel },
+    { id: 'b', label: bLabel },
+  ]);
+  const listHandle = mountView(
+    listHost as unknown as DomElementLike,
+    h(For<{ id: string; label: typeof aLabel }>, {
+      each: () => rows.get(),
+      keyFn: (r) => r.id,
+      children: (r) => (() => r.label.get()),
+    }),
+    { document: dom1.document as unknown as DomDocumentAdapter }
+  );
+  assert.equal(listHost.textContent, 'alphabeta');
+  // Reorder [a, b] -> [b, a] via keyed LIS reconciliation
+  rows.set([
+    { id: 'b', label: bLabel },
+    { id: 'a', label: aLabel },
+  ]);
+  await nextTick();
+  assert.equal(listHost.textContent, 'betaalpha');
+  // Verify anchor markers stay AFTER their corresponding content text nodes
+  const childTypes = Array.from(listHost.childNodes ?? []).map(
+    (n) => `${n.nodeType}:${(n as { data?: string }).data ?? ''}`
+  );
+  assert.equal(childTypes[0], '3:beta');
+  assert.equal(childTypes[1], '8:vwf-dyn');
+  assert.equal(childTypes[2], '3:alpha');
+  assert.equal(childTypes[3], '8:vwf-dyn');
+  // Subsequent reactive text updates remain correctly ordered
+  aLabel.set('ALPHA');
+  bLabel.set('BETA');
+  await nextTick();
+  assert.equal(listHost.textContent, 'BETAALPHA');
+  listHandle.unmount();
+
+  // 2. Custom RenderHostAdapter receives insertNode & removeNode for Show, text, element, dynamic & region disposal
+  const dom2 = createTestDom();
+  const baseHost = createRenderHost(dom2.document as unknown as DomDocumentAdapter);
+  let insertCount = 0;
+  let removeCount = 0;
+  const trackingHost = {
+    ...baseHost,
+    insertNode: (p: DomElementLike, n: any, ref: any) => {
+      insertCount += 1;
+      baseHost.insertNode(p, n, ref);
+    },
+    removeNode: (n: any, p?: DomElementLike | null) => {
+      removeCount += 1;
+      baseHost.removeNode(n, p);
+    },
+  };
+  const showFlag = signal(true);
+  const hostEl = dom2.document.createElement('div');
+  const hostHandle = mountView(
+    hostEl as unknown as DomElementLike,
+    h('div', null, 'static', () => (showFlag.get() ? 'dyn' : ''), h(Show, { when: () => showFlag.get(), children: h('span', null, 'shown') })),
+    { host: trackingHost }
+  );
+  assert.ok(insertCount >= 6, `expected >=6 insertNode calls, got ${insertCount}`);
+  hostHandle.unmount();
+  assert.ok(removeCount >= 3, `expected >=3 removeNode calls, got ${removeCount}`);
+
+  // 3. createRenderScheduler does not double-schedule when requestAnimationFrame returns numeric ID 0
+  const prevRaf = (globalThis as any).requestAnimationFrame;
+  const prevCaf = (globalThis as any).cancelAnimationFrame;
+  let rafCalls = 0;
+  const rafQueue: Array<() => void> = [];
+  (globalThis as any).requestAnimationFrame = (cb: () => void) => {
+    rafCalls += 1;
+    rafQueue.push(cb);
+    return 0; // spec-valid ID 0
+  };
+  (globalThis as any).cancelAnimationFrame = () => {};
+  try {
+    const sched = createRenderScheduler();
+    sched.schedule(() => {}, { key: 'a', priority: 'frame' });
+    sched.schedule(() => {}, { key: 'b', priority: 'frame' });
+    assert.equal(rafCalls, 1);
+    sched.dispose();
+  } finally {
+    (globalThis as any).requestAnimationFrame = prevRaf;
+    (globalThis as any).cancelAnimationFrame = prevCaf;
+  }
+
+  // 4. renderViewToStream calls onError on synchronous initial render throw & createRenderer records it
+  const streamErrs: Error[] = [];
+  const badStream = renderViewToStream(
+    h(() => {
+      throw new Error('sync-root-boom');
+    }),
+    { onError: (err) => streamErrs.push(err) }
+  );
+  await assert.rejects(async () => {
+    const reader = badStream.getReader();
+    await reader.read();
+  }, /sync-root-boom/);
+  assert.equal(streamErrs.length, 1);
+  assert.equal(streamErrs[0].message, 'sync-root-boom');
+
+  const renderer = createRenderer();
+  const badRendererStream = renderer.renderToStream(
+    h(() => {
+      throw new Error('renderer-sync-boom');
+    })
+  );
+  await assert.rejects(async () => {
+    const reader = badRendererStream.getReader();
+    await reader.read();
+  }, /renderer-sync-boom/);
+  assert.equal(renderer.getDiagnostics().errors, 1);
+  renderer.dispose();
+
+  // 5. Portal hydration skips component & reactive accessor ssrFallback without extra-nodes mismatch
+  const FallbackComp = defineComponent(() => h('p', null, h(Slot)), { name: 'PortalFallbackComp' });
+  const dom3 = createTestDom();
+  const portalContainer = dom3.document.createElement('div');
+  const portalTarget = dom3.document.createElement('div');
+  const ssrFallbackTree = h(FallbackComp, null, 'ssr-only-fallback');
+  const ssrP = dom3.document.createElement('p');
+  ssrP.appendChild(dom3.document.createTextNode('ssr-only-fallback'));
+  portalContainer.appendChild(ssrP);
+  const mismatches: string[] = [];
+  const pHandle = hydrateView(
+    portalContainer as unknown as DomElementLike,
+    h(Portal, {
+      target: portalTarget as unknown as DomElementLike,
+      ssrFallback: () => ssrFallbackTree,
+      children: h('div', null, 'live-portal'),
+    }),
+    {
+      document: dom3.document as unknown as DomDocumentAdapter,
+      onMismatch: (m) => mismatches.push(m.reason),
+    }
+  );
+  assert.deepEqual(mismatches, []);
+  assert.equal(portalContainer.textContent, '');
+  assert.equal(portalTarget.textContent, 'live-portal');
+  pHandle.unmount();
+
+  // 6. auditRenderTreeA11y preserves component slot & context scopes
+  const LabelCtx = createComponentContext<string>('', 'A11yLabelCtx');
+  const SlottedBtn = defineComponent(() => h('button', { type: 'button' }, h(Slot)), { name: 'SlottedBtn' });
+  const CtxProvider = defineComponent((props: { label: string; children?: any }) => {
+    provideContext(LabelCtx, props.label);
+    return props.children ?? null;
+  }, { name: 'CtxProvider' });
+  const CtxConsumerBtn = defineComponent(() => h('button', { type: 'button' }, useComponentContext(LabelCtx)), {
+    name: 'CtxConsumerBtn',
+  });
+
+  const slottedOk = auditRenderTreeA11y(h(SlottedBtn, null, 'Save changes'));
+  assert.equal(slottedOk.passed, true);
+
+  const slottedBadImg = auditRenderTreeA11y(h(SlottedBtn, null, h('img', { src: '/icon.png' })));
+  assert.equal(slottedBadImg.passed, false);
+  assert.ok(slottedBadImg.issues.some((i) => i.code === 'IMG_MISSING_ALT'));
+
+  const ctxOk = auditRenderTreeA11y(h(CtxProvider, { label: 'Apply' }, h(CtxConsumerBtn)));
+  assert.equal(ctxOk.passed, true);
+});
+
+test('Phase 154 (ADR-161): compiler hoist guards, styles prototype & multi-decode safety, a11y hidden/nested label tracking & i18n unsafe locale filtering', () => {
+  // 1. compiler.ts hoistStaticCalls ignores obj.h(...), obj?.h(...), function h(...), and new h(...) while hoisting standalone h(...)
+  const hoistSource = `import { h } from '@valdevra/core';
+export function Example(obj: { h: (...args: any[]) => any }) {
+  function h(tag: string, props: any, text: string) { return { tag, props, text }; }
+  const m1 = obj.h('div', null, 'member');
+  const m2 = obj?.h('span', null, 'optional');
+  const ctor = new h('div', null, 'constructed');
+  const pure = h('p', null, 'standalone');
+  return [m1, m2, ctor, pure];
+}`;
+  const hoistRes = compileValdevraSource({
+    file: 'src/HoistGuard.ts',
+    source: hoistSource,
+    target: 'client',
+    minify: false,
+    hoistStatic: true,
+  });
+  assert.equal(hoistRes.transforms.hoistedNodes, 1);
+  assert.ok(hoistRes.code.includes("obj.h('div', null, 'member')"));
+  assert.ok(hoistRes.code.includes("obj?.h('span', null, 'optional')"));
+  assert.ok(hoistRes.code.includes("new h('div', null, 'constructed')"));
+  assert.ok(hoistRes.code.includes("function h(tag: string, props: any, text: string)"));
+  assert.ok(hoistRes.code.includes("/*#__PURE__*/ h('p', null, 'standalone')"));
+
+  // 2. styles.ts defineDesignTokens uses hasOwn checks for cssVars in theme overrides and varRef()
+  const tokens = defineDesignTokens({
+    tokens: { accent: '#0055ff' },
+    themes: {
+      dark: {
+        accent: '#66aaff',
+        toString: '#112233',
+      } as Record<string, string>,
+    },
+  });
+  assert.ok(tokens.css.includes('--vwf-to-string: #112233;'));
+  assert.ok(!tokens.css.includes('function toString'));
+  assert.equal(tokens.varRef('toString' as never), 'var(--vwf-to-string)');
+
+  // 3. styles.ts buildAssetManifest rejects protocol-relative basePath, double-encoded traversal & non-converging multi-encoding
+  assert.throws(
+    () => buildAssetManifest([{ path: 'icons/logo.png', content: 'png' }], { basePath: '//evil.com' }),
+    /basePath/i
+  );
+  assert.throws(
+    () => buildAssetManifest([{ path: 'icons/%252e%252e/secret.png', content: 'x' }]),
+    /traversal/i
+  );
+  let deepEncoded = 'a b';
+  for (let i = 0; i < 10; i++) deepEncoded = encodeURIComponent(deepEncoded);
+  assert.throws(
+    () => buildAssetManifest([{ path: `icons/${deepEncoded}.png`, content: 'x' }]),
+    /traversal/i
+  );
+  const okManifest = buildAssetManifest(
+    [{ path: 'icons/logo.png', content: 'ok' }],
+    { basePath: '/assets' }
+  );
+  assert.ok(okManifest.entries['icons/logo.png']?.hashedPath.startsWith('/assets/icons/logo.'));
+
+  // 4. seoA11y.ts auditAccessibilityHtml skips hidden/aria-hidden form controls and tracks nested <label> via openTagStack
+  const hiddenAndNestedOk = auditAccessibilityHtml(
+    `<html lang="en"><head><title>Form</title></head><body><main>
+      <h1>Form</h1>
+      <input hidden name="h1" />
+      <div aria-hidden="true"><input name="h2" /><select name="s1"><option>A</option></select></div>
+      <label>Outer <label>Inner</label><input name="nested" /></label>
+    </main></body></html>`
+  );
+  assert.equal(
+    hiddenAndNestedOk.issues.filter((issue) => issue.code === 'A11Y_FORM_LABEL').length,
+    0
+  );
+  const trulyUnlabeled = auditAccessibilityHtml(
+    `<html lang="en"><head><title>Form</title></head><body><main>
+      <h1>Form</h1>
+      <label>Inner</label>
+      <input name="orphan" />
+    </main></body></html>`
+  );
+  assert.equal(
+    trulyUnlabeled.issues.filter((issue) => issue.code === 'A11Y_FORM_LABEL').length,
+    1
+  );
+
+  // 5. i18n.ts createI18n filters UNSAFE_KEYS from supportedLocales
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    supportedLocales: ['en', '__proto__', 'constructor', 'prototype', 'fr'],
+    messages: { en: { hello: 'Hello' }, fr: { hello: 'Bonjour' } },
+  });
+  assert.deepEqual(i18n.supportedLocales, ['en', 'fr']);
+});
+
+test('Phase 155 (ADR-162): form async cancellation on sync errors, prototype-key safety, clearDraft resilience & viewInterop a11y parity', async () => {
+  // 1. parseFormData handles file field named "toString" without hitting Object.prototype.toString
+  const parsed = parseFormData([
+    ['toString', { name: 'doc.txt', size: 12, type: 'text/plain', lastModified: 1 }],
+  ]);
+  const toStringFiles = Object.prototype.hasOwnProperty.call(parsed.files, 'toString')
+    ? (parsed.files as Record<string, Array<{ name: string }>>)['toString']
+    : undefined;
+  assert.equal(toStringFiles?.length, 1);
+  assert.equal(toStringFiles?.[0].name, 'doc.txt');
+
+  // 2. getFieldState('toString') reports touched=false and dirty=false on clean form
+  const cleanForm = createForm({ initialValues: { email: 'a@b.com' } });
+  const protoState = cleanForm.getFieldState('toString');
+  assert.equal(protoState.touched, false);
+  assert.equal(protoState.dirty, false);
+
+  // 3. Stale in-flight async validator is cancelled when sync validation fails (setValue / validateField / validateFields / validateAll)
+  let resolveAsync!: (val: string | null) => void;
+  let aborted = false;
+  const form = createForm({
+    initialValues: { username: 'valid' },
+    asyncValidators: {
+      username: {
+        validate: (_val, _vals, sig) =>
+          new Promise<string | null>((resolve) => {
+            sig.addEventListener('abort', () => {
+              aborted = true;
+              resolve(null);
+            });
+            resolveAsync = resolve;
+          }),
+      },
+    },
+  });
+  form.register('username', {
+    validate: (v) => (String(v ?? '').length < 3 ? 'Too short' : null),
+  });
+  const pendingAsync = form.validateField('username');
+  await Promise.resolve();
+  form.setValue('username', 'x'); // fails sync validation -> must cancel pending async
+  assert.equal(aborted, true);
+  assert.equal(form.getError('username'), 'Too short');
+  assert.equal(form.isValidating.get(), false);
+  resolveAsync(null);
+  await pendingAsync;
+  assert.equal(form.getError('username'), 'Too short');
+
+  // 4. Async schema error on prototype-named field "toString" is preserved via hasOwn check
+  const asyncSchemaForm = createForm({
+    initialValues: { name: 'ok' },
+    schema: {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: async () => ({
+          issues: [{ message: 'Reserved name error', path: ['toString'] }],
+        }),
+      },
+    },
+  });
+  const asyncRes = await asyncSchemaForm.validateAll();
+  assert.equal(asyncRes.valid, false);
+  assert.equal(asyncRes.fieldErrors.toString, 'Reserved name error');
+
+  // 5. clearDraft() swallows restricted storage removeItem errors
+  const throwingStorage = {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {
+      throw new Error('SecurityError');
+    },
+  };
+  const draftForm = createForm({
+    initialValues: { title: 'hi' },
+    persistDraft: { key: 'k', storage: throwingStorage, restoreOnInit: false },
+  });
+  assert.doesNotThrow(() => draftForm.clearDraft());
+  draftForm.destroy();
+
+  // 6. auditRenderTreeA11y() resolves <For each={[]} fallback="..."> accessible text for <button>
+  const emptyForBtn = auditRenderTreeA11y(
+    h(
+      'button',
+      { type: 'button' },
+      h(For<string>, {
+        each: () => [] as string[],
+        keyFn: (x) => x,
+        fallback: 'No items',
+        children: (x) => h('span', null, x),
+      })
+    )
+  );
+  assert.equal(emptyForBtn.passed, true);
+
+  // 7. isFocusableElement() still flags non-native <a href disabled> inside aria-hidden="true"
+  const hiddenDisabledLink = auditRenderTreeA11y(
+    h('div', { 'aria-hidden': 'true' }, h('a', { href: '/docs', disabled: true }, 'Docs'))
+  );
+  assert.ok(hiddenDisabledLink.issues.some((i) => i.code === 'INVALID_ARIA_HIDDEN_FOCUSABLE'));
+});
+
+test('@valdevra/core Phase 156 (ADR-163): signals listener/length/cleanup/abort & router basePath/query/history/entryId/multipart UTF-8 guards', async () => {
+  // 1. Reactive array sparse/append index assignment notifies length observers
+  const arr = reactive(['a', 'b']);
+  const lengths: number[] = [];
+  const stopLen = effect(() => {
+    lengths.push(arr.length);
+  });
+  arr[5] = 'f';
+  assert.deepEqual(lengths, [2, 6]);
+  stopLen();
+
+  // 2. effect() stop() still removes effect from ownerScope even when cleanup throws
+  const scope = effectScope();
+  let innerStop!: () => void;
+  scope.run(() => {
+    innerStop = effect(() => () => {
+      throw new Error('cleanup boom');
+    });
+  });
+  const scopeEffects = (scope as unknown as { effects: Set<unknown> }).effects;
+  assert.equal(scopeEffects.size, 1);
+  assert.throws(() => innerStop(), /cleanup boom/);
+  assert.equal(scopeEffects.size, 0);
+  scope.stop();
+
+  // 3. Queued direct listeners in batch() skip listeners unsubscribed or disposed before flush
+  const sig = signal(0);
+  const seen: number[] = [];
+  const unsub = sig.subscribe((v) => seen.push(v));
+  seen.length = 0;
+  batch(() => {
+    sig.set(1);
+    unsub();
+  });
+  assert.deepEqual(seen, []);
+
+  const sig2 = signal(0);
+  const seen2: number[] = [];
+  sig2.subscribe((v) => seen2.push(v));
+  seen2.length = 0;
+  batch(() => {
+    sig2.set(2);
+    sig2.dispose();
+  });
+  assert.deepEqual(seen2, []);
+
+  // 4. createAsyncResource().abort() bumps requestSeq so a late non-aborting promise cannot overwrite state
+  let resolveStale!: (v: string) => void;
+  const res = createAsyncResource<string, undefined>(
+    () =>
+      new Promise<string>((resolve) => {
+        resolveStale = resolve;
+      }),
+    { initialData: 'init', immediate: false }
+  );
+  const inflight = res.refetch();
+  res.abort();
+  resolveStale('stale');
+  await inflight;
+  assert.equal(res.data.peek(), 'init');
+  assert.equal(res.loading.peek(), false);
+  res.dispose();
+
+  // 5. withBasePath() preserves hash suffix without doubling basePath
+  assert.equal(withBasePath('/app#top', '/app'), '/app#top');
+  assert.equal(withBasePath('/app?a=1', '/app'), '/app?a=1');
+  assert.equal(withBasePath('/app/docs', '/app'), '/app/docs');
+
+  // 6. serializeSearchParams() skips unsafe prototype keys
+  const polluted: Record<string, string> = { safe: '1' };
+  Object.defineProperty(polluted, '__proto__', { value: 'bad', enumerable: true });
+  Object.defineProperty(polluted, 'constructor', { value: 'bad', enumerable: true });
+  Object.defineProperty(polluted, 'prototype', { value: 'bad', enumerable: true });
+  assert.equal(serializeSearchParams(polluted), 'safe=1');
+
+  // 7. router.back() / forward() restore historyIndex when beforeNavigate cancels
+  const router = createRouter([
+    defineTypedRoute({ path: '/', loader: () => 'home' }),
+    defineTypedRoute({ path: '/about', loader: () => 'about' }),
+  ]);
+  await router.navigate('/');
+  await router.navigate('/about');
+  assert.equal(router.canGoBack(), true);
+  assert.equal(router.canGoForward(), false);
+  let blockNav = true;
+  const offBefore = router.onBeforeNavigate(() => (blockNav ? { cancel: true, reason: 'blocked' } : undefined));
+  const cancelledBack = await router.back();
+  assert.equal(cancelledBack?.status, 'cancelled');
+  assert.equal(router.canGoBack(), true);
+  assert.equal(router.canGoForward(), false);
+  blockNav = false;
+  const realBack = await router.back();
+  assert.equal(realBack?.status, 'matched');
+  assert.equal(realBack?.path, '/');
+  assert.equal(router.canGoForward(), true);
+  blockNav = true;
+  const cancelledFwd = await router.forward();
+  assert.equal(cancelledFwd?.status, 'cancelled');
+  assert.equal(router.canGoForward(), true);
+  offBefore();
+
+  // 8. bindBrowserRouter() ignores non-integer / negative __vwfEntryId values
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  let stampedState: unknown = null;
+  const fakeWin: BrowserWindowLike = {
+    location: { pathname: '/', search: '', hash: '', origin: 'http://localhost' },
+    history: {
+      state: { __vwfEntryId: Number.NaN },
+      pushState(s) {
+        stampedState = s;
+      },
+      replaceState(s) {
+        stampedState = s;
+      },
+      back() {},
+      forward() {},
+    },
+    scrollX: 0,
+    scrollY: 0,
+    scrollTo() {},
+    addEventListener(type, fn) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn as (ev: unknown) => void);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn as (ev: unknown) => void);
+    },
+  };
+  const binding = bindBrowserRouter(router, { window: fakeWin });
+  assert.equal(typeof (stampedState as { __vwfEntryId?: unknown })?.__vwfEntryId, 'number');
+  assert.ok(Number.isInteger((stampedState as { __vwfEntryId: number }).__vwfEntryId));
+  assert.ok((stampedState as { __vwfEntryId: number }).__vwfEntryId >= 1);
+  const validInitialId = (stampedState as { __vwfEntryId: number }).__vwfEntryId;
+  for (const fn of winListeners.get('popstate') ?? []) {
+    fn({ state: { __vwfEntryId: Infinity } });
+    fn({ state: { __vwfEntryId: -3 } });
+  }
+  await router.navigate('/about', { replace: true });
+  assert.equal((stampedState as { __vwfEntryId: number }).__vwfEntryId, validInitialId);
+  binding.unbind();
+
+  // 9. Multipart route action enforces UTF-8 byte limit rather than UTF-16 code-unit length
+  const actionRouter = createRouter([
+    defineTypedRoute({
+      path: '/upload',
+      action: async ({ payload }) => ({ ok: true, payload }),
+    }),
+  ]);
+  const handler = createRouteRequestHandler(actionRouter, { maxBodyBytes: 1024, csrfProtect: false });
+  const fd = new FormData();
+  fd.set('note', '🚀'.repeat(300)); // 600 UTF-16 chars, 1200 UTF-8 bytes
+  const mpRes = await handler(new Request('http://localhost/upload', { method: 'POST', body: fd }));
+  assert.equal(mpRes.status, 413);
+});
+
+test('@valdevra/core Phase 157 (ADR-164): store stale L2 backfill/version coercion/revalidation metrics & data refetch/tag/413/reset guards', async () => {
+  // 1. TieredCache does not backfill stale L2 hits into L1 as fresh
+  let nowMs = 1_000;
+  const memMap = new Map<string, unknown>();
+  const rawAdapter = {
+    provider: 'mem-test',
+    async get<T = unknown>(k: string): Promise<T | null> {
+      return (memMap.has(k) ? (memMap.get(k) as T) : null);
+    },
+    async set<T = unknown>(k: string, v: T): Promise<void> {
+      memMap.set(k, v);
+    },
+    async del(k: string): Promise<boolean> {
+      return memMap.delete(k);
+    },
+    async has(k: string): Promise<boolean> {
+      return memMap.has(k);
+    },
+  };
+  const l1 = createTagCache({ now: () => nowMs, defaultTtlMs: 60_000 });
+  const l2 = createDistributedCache({ adapter: rawAdapter, now: () => nowMs, defaultTtlMs: 1_000, defaultSwrMs: 5_000 });
+  await l2.set('doc', 'old-val', { ttlMs: 1_000, swrMs: 5_000 });
+  nowMs = 2_500; // expired in L2, within SWR window
+  const tiered = createTieredCache({ l1, l2, l1TtlMs: 60_000 });
+  const staleRes = await tiered.get<string>('doc', { allowStale: true });
+  assert.equal(staleRes.hit, true);
+  assert.equal(staleRes.stale, true);
+  assert.equal(staleRes.tier, 'l2');
+  assert.equal(l1.get('doc').hit, false);
+
+  // 2. DistributedCache invalidateTag / invalidateNamespace coerce corrupt version strings to 0
+  memMap.set('__vwf_tag_ver__:users', 'corrupt');
+  memMap.set('__vwf_ns_ver__:default', Number.NaN);
+  assert.equal(await l2.invalidateTag('users'), 1);
+  assert.equal(await l2.invalidateNamespace('default'), 1);
+  assert.equal(memMap.get('__vwf_tag_ver__:users'), 1);
+  assert.equal(memMap.get('__vwf_ns_ver__:default'), 1);
+
+  // 3. TagCache & DistributedCache do not count discarded stale background revalidations
+  let resolveTagBg!: (v: string) => void;
+  const tagCache = createTagCache({ now: () => nowMs, defaultTtlMs: 100 });
+  tagCache.set('k', 'v1', { ttlMs: 100, swrMs: 500 });
+  nowMs += 200;
+  const tagSwr = await tagCache.getOrSet(
+    'k',
+    () => new Promise<string>((r) => { resolveTagBg = r; }),
+    { ttlMs: 100, swrMs: 500 }
+  );
+  assert.equal(tagSwr.source, 'swr');
+  tagCache.delete('k');
+  resolveTagBg('stale-write');
+  await tagCache.waitForRevalidations();
+  assert.equal(tagCache.get('k').hit, false);
+  assert.equal(tagCache.getStats().revalidations, 0);
+
+  let resolveDistBg!: (v: string) => void;
+  await l2.set('dk', 'v1', { ttlMs: 100, swrMs: 500 });
+  nowMs += 200;
+  const distSwr = await l2.getOrSet(
+    'dk',
+    () => new Promise<string>((r) => { resolveDistBg = r; }),
+    { ttlMs: 100, swrMs: 500 }
+  );
+  assert.equal(distSwr.source, 'swr');
+  await l2.delete('dk');
+  resolveDistBg('stale-write');
+  await l2.waitForRevalidations();
+  assert.equal(l2.getStats().revalidations, 0);
+
+  // 4. DataClient query().refetch() ignores stale rejections after mutate() bumps epoch
+  let rejectOld!: (e: Error) => void;
+  const loader = defineDataLoader<void, string>({
+    id: 'profile',
+    run: () => new Promise<string>((_res, rej) => { rejectOld = rej; }),
+  });
+  const dataClient = createDataClient({ now: () => nowMs });
+  const q = dataClient.query(loader, undefined, { immediate: false });
+  const p = q.refetch();
+  q.mutate('fresh-manual');
+  rejectOld(new Error('late boom'));
+  await p.catch(() => {});
+  assert.equal(q.data.peek(), 'fresh-manual');
+  assert.equal(q.status.peek(), 'success');
+  assert.equal(q.error.peek(), null);
+  q.dispose();
+
+  // 5. DataClient setQueryData() trims tags before indexing
+  dataClient.setQueryData('tagged-key', 'hello', { tags: ['  users  ', ''] });
+  assert.equal(await dataClient.invalidateTag('users'), 1);
+  assert.equal(dataClient.getQueryData('tagged-key'), undefined);
+
+  // 6. createDataLoaderHandler() surfaces ValdevraDataError.message on 413 payload overflow
+  const echoLoader = defineDataLoader({ id: 'echo', run: ({ input }) => input });
+  const loaderHandler = createDataLoaderHandler([echoLoader]);
+  const bigRes = await loaderHandler(
+    new Request('http://localhost/_valdevra/data/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': '2000000' },
+      body: '{}',
+    })
+  );
+  assert.equal(bigRes.status, 413);
+  const bigJson = (await bigRes.json()) as { error: string };
+  assert.match(bigJson.error, /maxBodyBytes/i);
+
+  // 7. ActionRunner.reset() fences in-flight run() rejections from overwriting idle state
+  let rejectAction!: (e: Error) => void;
+  const actClient = createActionClient({
+    fetch: () => new Promise<Response>((_res, rej) => { rejectAction = rej; }),
+  });
+  const runner = actClient.createRunner('save');
+  const runPromise = runner.run({ ok: true });
+  assert.equal(runner.status.peek(), 'pending');
+  runner.reset();
+  assert.equal(runner.status.peek(), 'idle');
+  rejectAction(new Error('aborted late'));
+  await runPromise;
+  assert.equal(runner.status.peek(), 'idle');
+  assert.equal(runner.error.peek(), null);
+  assert.equal(runner.pendingCount.peek(), 0);
+});
+
+test('Phase 158 (ADR-165): Dialog invalid portalTarget fallback & Combobox outside-click activeIdx reset', async () => {
+  const dom = createTestDom();
+  type TestDomEl = Omit<DomElementLike, 'querySelectorAll'> & {
+    querySelector: (selector: string) => TestDomEl | null;
+    querySelectorAll: (selector: string) => TestDomEl[];
+    dispatch: (type: string, event?: Record<string, unknown>) => void;
+    getAttribute: (name: string) => string | null;
+    contains?: (target: unknown) => boolean;
+  };
+  const docListeners = new Map<string, Set<(ev: any) => void>>();
+  const prevDoc = (globalThis as any).document;
+  const mockBody = {
+    nodeType: 1,
+    style: { overflow: 'auto' },
+    children: [] as unknown[],
+    appendChild(child: unknown) {
+      this.children.push(child);
+      return child;
+    },
+    insertBefore(child: unknown) {
+      this.children.push(child);
+      return child;
+    },
+    removeChild(child: unknown) {
+      const i = this.children.indexOf(child);
+      if (i >= 0) this.children.splice(i, 1);
+      return child;
+    },
+  };
+  (globalThis as any).document = {
+    body: mockBody,
+    documentElement: { nodeType: 1 },
+    activeElement: null,
+    querySelector(sel: string) {
+      if (sel.includes('[')) {
+        throw new SyntaxError(`Invalid selector: ${sel}`);
+      }
+      return null;
+    },
+    addEventListener(type: string, fn: (ev: any) => void) {
+      let s = docListeners.get(type);
+      if (!s) {
+        s = new Set();
+        docListeners.set(type, s);
+      }
+      s.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+    createElement: (tag: string) => dom.document.createElement(tag),
+    createTextNode: (text: string) => dom.document.createTextNode(text),
+    createComment: (text: string) => dom.document.createComment?.(text),
+  };
+
+  try {
+    // 1. Dialog with invalid CSS selector portalTarget falls back safely to document.body
+    const dlgHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const dlgMount = mountView(
+      dlgHost,
+      h(Dialog, { open: true, title: 'Fallback', portalTarget: 'div[[[invalid' }, h('p', null, 'Safe')),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    await nextTick();
+    assert.ok(mockBody.children.length > 0, 'Dialog must fall back to document.body on invalid selector');
+    dlgMount.unmount();
+
+    // 2. Combobox resets activeIdx on outside mousedown so ArrowUp selects the last option on reopen
+    const cbHost = dom.document.createElement('div') as unknown as TestDomEl;
+    const cbMount = mountView(
+      cbHost,
+      h(Combobox, {
+        ariaLabel: 'Regions',
+        options: [
+          { value: 'a', label: 'Alpha' },
+          { value: 'b', label: 'Beta' },
+          { value: 'c', label: 'Gamma' },
+        ],
+      }),
+      { document: dom.document as unknown as DomDocumentAdapter }
+    );
+    const wrap = cbHost.querySelector('div') as TestDomEl;
+    wrap.contains = (target: unknown) => target === wrap;
+    const input = cbHost.querySelector('input')!;
+    input.dispatch('focus', {});
+    await nextTick();
+    input.dispatch('keydown', { key: 'ArrowDown', preventDefault() {} });
+    await nextTick();
+    const firstId = input.getAttribute('aria-activedescendant');
+    assert.ok(firstId, 'First ArrowDown should highlight Alpha');
+
+    // Simulate outside click
+    for (const fn of Array.from(docListeners.get('mousedown') ?? [])) {
+      fn({ target: { nodeType: 1 } });
+    }
+    await nextTick();
+    assert.equal(input.getAttribute('aria-expanded'), 'false');
+
+    // Reopen with ArrowUp — must land on Gamma (last option), not wrap from stale index 0
+    input.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+    await nextTick();
+    const opts = cbHost.querySelectorAll('[role="option"]');
+    assert.equal(opts.length, 3);
+    assert.equal(
+      input.getAttribute('aria-activedescendant'),
+      opts[2]!.getAttribute('id'),
+      'ArrowUp after outside click must select the last option'
+    );
+    cbMount.unmount();
+  } finally {
+    (globalThis as any).document = prevDoc;
+  }
+});
+
+test('Phase 159 (ADR-166): trailing-dot SSRF host guard, malformed redirect Location & DI multi-singleton/scope fencing', async () => {
+  // 1. validateOutboundUrl() strips trailing FQDN dots before blockedHosts/allowedHosts matching
+  const blockedTrailing = validateOutboundUrl('https://evil.example./secret', {
+    blockedHosts: ['evil.example'],
+  });
+  assert.equal(blockedTrailing.ok, false);
+  assert.equal(blockedTrailing.code, 'HOST_NOT_ALLOWED');
+
+  const allowedTrailing = validateOutboundUrl('https://api.example./v1', {
+    allowedHosts: ['api.example'],
+  });
+  assert.equal(allowedTrailing.ok, true);
+  assert.equal(allowedTrailing.hostname, 'api.example');
+
+  // 2. createSafeFetch() converts malformed redirect Location into ValdevraSecurityError('INVALID_URL')
+  const safeFetch = createSafeFetch({
+    fetchImpl: async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'http://[bad-ipv6' },
+      }),
+  });
+  await assert.rejects(
+    () => safeFetch('https://api.example/start'),
+    (err: unknown) => err instanceof ValdevraSecurityError && err.code === 'INVALID_URL' && err.statusCode === 400
+  );
+
+  // 3. container.dispose({ keepAlive: true }) clears multi-singleton cache so fresh instances are created
+  let multiSeq = 0;
+  let multiDisposed = 0;
+  const PluginToken = createToken<{ id: number; dispose: () => void }>('Plugin');
+  const container = createContainer();
+  container.register(
+    PluginToken,
+    () => ({
+      id: ++multiSeq,
+      dispose() {
+        multiDisposed += 1;
+      },
+    }),
+    { lifetime: 'singleton', multi: true }
+  );
+  const firstPlugins = container.resolveAll(PluginToken);
+  assert.equal(firstPlugins.length, 1);
+  assert.equal(firstPlugins[0]!.id, 1);
+  await container.dispose({ keepAlive: true });
+  assert.equal(multiDisposed, 1);
+  const secondPlugins = container.resolveAll(PluginToken);
+  assert.equal(secondPlugins.length, 1);
+  assert.equal(secondPlugins[0]!.id, 2, 'resolveAll() after keepAlive dispose must construct a fresh multi-singleton');
+
+  // 4. scope.clear() fences in-flight async scoped resolution and disposes the late instance
+  let resolveScoped!: (v: { tag: string; dispose: () => void }) => void;
+  let staleDisposed = 0;
+  const ScopedToken = createToken<{ tag: string; dispose: () => void }>('ScopedAsync');
+  container.registerAsync(
+    ScopedToken,
+    () => new Promise<{ tag: string; dispose: () => void }>((r) => { resolveScoped = r; }),
+    { lifetime: 'scoped' }
+  );
+  const scope = container.createScope();
+  const pending = scope.resolveAsync(ScopedToken);
+  await Promise.resolve();
+  scope.clear();
+  resolveScoped({
+    tag: 'stale',
+    dispose() {
+      staleDisposed += 1;
+    },
+  });
+  await assert.rejects(
+    () => pending,
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CONTAINER_DISPOSED'
+  );
+  assert.equal(staleDisposed, 1, 'Late in-flight scoped instance after scope.clear() must be disposed');
+  await scope.dispose();
+  await container.dispose();
+});
+
+test('Phase 160 (ADR-167): validator JSON Schema bounds & proto guards, runtime SemVer prerelease, shutdown resource & probe timeout guards', async () => {
+  // 1. NumberSchema preserves strictest min/max/nonnegative bounds in toJsonSchema()
+  const numSchema = v.number().min(10).nonnegative().min(5).max(50).max(100);
+  const numJson = numSchema.toJsonSchema();
+  assert.equal(numJson.minimum, 10);
+  assert.equal(numJson.maximum, 50);
+
+  // 2. ObjectSchema.toJsonSchema() omits unsafe prototype keys & DiscriminatedUnion ignores inherited keys
+  const protoShape: Record<string, typeof numSchema> = { ok: numSchema };
+  Object.defineProperty(protoShape, '__proto__', { value: v.string(), enumerable: true });
+  const objJson = v.object(protoShape).toJsonSchema();
+  assert.ok(objJson.properties && !Object.prototype.hasOwnProperty.call(objJson.properties, '__proto__'));
+  assert.ok(objJson.required && !objJson.required.includes('__proto__'));
+  const badDisc = v.discriminatedUnion('toString', [v.object({ kind: v.literal('a') })]);
+  assert.equal(badDisc.safeParse({ kind: 'a' }).success, false);
+
+  // 3. satisfiesSemver() honors SemVer 2.0 prerelease precedence
+  assert.equal(satisfiesSemver('>=1.1.1', '1.1.1-alpha.1'), false);
+  assert.equal(satisfiesSemver('^1.1.1', '1.1.1-rc.1'), false);
+  assert.equal(satisfiesSemver('1.1.1', '1.1.1-alpha.1'), false);
+  assert.equal(satisfiesSemver('>=1.1.1-alpha.2', '1.1.1-alpha.10'), true);
+  assert.equal(satisfiesSemver('>=1.1.1-alpha.1', '1.1.1'), true);
+
+  // 4. registerResource() rejects registration during shutting_down
+  const app = createValdevraApp({ healthCheckTimeoutMs: 40 });
+  let shutdownEntered = false;
+  app.onHook('beforeStop', () => {
+    shutdownEntered = true;
+    assert.throws(
+      () => app.registerResource({ id: 'late', dispose() {} }),
+      (err: unknown) => err instanceof VwfLifecycleError && err.code === 'INVALID_PHASE'
+    );
+  });
+  // 5. executeSingleProbe() falls back to defaultHealthTimeoutMs on NaN/0 timeoutMs instead of hanging
+  app.registerHealthCheck(
+    'nan-timeout',
+    () => new Promise<boolean>(() => {}),
+    { timeoutMs: Number.NaN }
+  );
+  await app.start();
+  const health = await app.checkHealth({ timeoutMs: 0 });
+  assert.equal(health.checks['nan-timeout']?.ok, false);
+  assert.equal(health.checks['nan-timeout']?.timedOut, true);
+  await app.stop();
+  assert.equal(shutdownEntered, true);
+});
+
+test('Phase 161: telemetry tracestate/OTLP/middleware & config bundle validator hardening (ADR-168)', async () => {
+  // 1. parseTracestate() drops entries whose value contains CR/LF/NUL/comma/equals
+  const parsedState = parseTracestate('ok=v1,bad_cr=a\rb,bad_lf=a\nb,bad_nul=a\x00b,bad_eq=a=b,good=v2');
+  assert.deepEqual(parsedState, [
+    { key: 'ok', value: 'v1' },
+    { key: 'good', value: 'v2' },
+  ]);
+
+  // 2. toOtlpJson() encodes NaN/Infinity/-Infinity attributes as stringValue
+  const tracer = createTracer({ service: 'phase161' });
+  const t = tracer.startTrace('otlp-non-finite');
+  t.setAttribute('n_nan', Number.NaN);
+  t.setAttribute('n_pos_inf', Number.POSITIVE_INFINITY);
+  t.setAttribute('n_neg_inf', Number.NEGATIVE_INFINITY);
+  t.setAttribute('n_int', 7);
+  t.setAttribute('n_float', 1.5);
+  const otlp = tracer.toOtlpJson({ traces: [t.end()] });
+  const attrs = otlp.resourceSpans[0].scopeSpans[0].spans[0].attributes;
+  const byKey = Object.fromEntries(attrs.map((a) => [a.key, a.value]));
+  assert.deepEqual(byKey['n_nan'], { stringValue: 'NaN' });
+  assert.deepEqual(byKey['n_pos_inf'], { stringValue: 'Infinity' });
+  assert.deepEqual(byKey['n_neg_inf'], { stringValue: '-Infinity' });
+  assert.deepEqual(byKey['n_int'], { intValue: '7' });
+  assert.deepEqual(byKey['n_float'], { doubleValue: 1.5 });
+
+  // 3. tracingMiddleware() reads mixed-case Traceparent/Tracestate headers and records http.status_code on throw
+  const traceId = '0123456789abcdef0123456789abcdef';
+  const spanId = '0123456789abcdef';
+  const mw = tracingMiddleware(tracer);
+  const ctx: any = {
+    req: {
+      method: 'POST',
+      path: '/fail-trace',
+      headers: {
+        Traceparent: `00-${traceId}-${spanId}-01`,
+        Tracestate: 'vendor=abc',
+      },
+    },
+    res: { status: 200, headers: {} },
+    state: {},
+  };
+  await assert.rejects(
+    async () => {
+      await mw.handler(ctx, async () => {
+        throw new Error('downstream crash');
+      });
+    },
+    /downstream crash/
+  );
+  assert.equal(ctx.state.traceId, traceId);
+  assert.equal(ctx.res.headers['tracestate'], 'vendor=abc');
+  const recent = tracer.getTraces().find((r) => r.traceId === traceId)!;
+  assert.equal(recent.traceId, traceId);
+  assert.equal(recent.status, 'error');
+  assert.equal(recent.spans[0].attributes['http.status_code'], 500);
+
+  // 4. generateProjectFiles() embedded valdevra-core.ts preserves strictest chained min/max bounds & skips unsafe keys
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const coreFile = generateProjectFiles(defineConfig({ appName: 'p161-starter', target: 'edge' })).find(
+    (f) => f.path === 'src/lib/valdevra-core.ts'
+  )!;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-p161-'));
+  try {
+    const modPath = path.join(tmpDir, 'valdevra-core.ts');
+    fs.writeFileSync(modPath, coreFile.content, 'utf8');
+    const starterCore = (await import(pathToFileURL(modPath).href)) as {
+      v: {
+        string(): { min(n: number): any; max(n: number): any; safeParse(x: unknown): any };
+        number(): { min(n: number): any; max(n: number): any; safeParse(x: unknown): any };
+        object(shape: Record<string, any>): { safeParse(x: unknown): any };
+      };
+    };
+    const strSchema = starterCore.v.string().min(6).min(2).max(8).max(12);
+    assert.equal(strSchema.safeParse('abc').success, false);
+    assert.equal(strSchema.safeParse('abcdefghij').success, false);
+    assert.equal(strSchema.safeParse('abcdefg').success, true);
+
+    const numSchema = starterCore.v.number().min(10).min(2).max(20).max(50);
+    assert.equal(numSchema.safeParse(5).success, false);
+    assert.equal(numSchema.safeParse(30).success, false);
+    assert.equal(numSchema.safeParse(15).success, true);
+
+    const badShape: Record<string, any> = { safe: starterCore.v.string() };
+    Object.defineProperty(badShape, '__proto__', {
+      value: starterCore.v.string(),
+      enumerable: true,
+    });
+    const objRes = starterCore.v.object(badShape).safeParse({ safe: 'ok' });
+    assert.equal(objRes.success, true);
+    assert.deepEqual(Object.keys(objRes.data), ['safe']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 162: env cycle guards, pickClientEnv split-prefix & normalized secret dot paths (ADR-169)', () => {
+  // 1. pickClientEnv() checks full key so custom prefix cannot hide sensitive suffix
+  assert.throws(
+    () => pickClientEnv({ VALDEVRA_PUBLIC_API_KEY: 'sk-live' }, { prefix: 'VALDEVRA_PUBLIC_API_' }),
+    ValdevraEnvError
+  );
+
+  // 2. mergeConfigLayers() / createConfigStore() tolerate cyclic objects without stack overflow
+  const cyclic: Record<string, unknown> = { label: 'loop' };
+  cyclic.self = cyclic;
+  const merged = mergeConfigLayers({ base: cyclic });
+  const mergedBase = merged.base as Record<string, unknown>;
+  assert.equal(mergedBase.label, 'loop');
+  assert.equal(mergedBase.self, mergedBase);
+
+  // 3. createConfigStore() normalizes secretPaths, publicPaths & envBindings dot paths
+  const store = createConfigStore({
+    schema: v.object({ api: v.object({ secretKey: v.string() }), public: v.object({ title: v.string() }) }),
+    defaults: { api: { secretKey: 'fallback' }, public: { title: 'App' } },
+    envBindings: {
+      '..api..secretKey': { env: 'RAW_SECRET', secret: true },
+    },
+    envSource: { RAW_SECRET: 'super-secret-value' },
+    secretPaths: ['..api..secretKey'],
+    publicPaths: ['..public..title'],
+  });
+  assert.equal(store.getAt('api.secretKey'), 'super-secret-value');
+  assert.equal((store.toSafeJson().api as Record<string, unknown>).secretKey, '[REDACTED]');
+  assert.equal(store.explain('api.secretKey')?.secret, true);
+  assert.equal(store.explain('api.secretKey')?.value, '[REDACTED]');
+  assert.deepEqual(store.getPublicConfig(), { public: { title: 'App' } });
+});
+
+
+
+
+
 

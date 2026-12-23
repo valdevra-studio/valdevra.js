@@ -1211,7 +1211,13 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     typeof v === 'string' && v.trim().length > 0;
   const hasLabelAttr = (a: Record<string, string | true>): boolean =>
     hasStr(a['aria-label']) || hasStr(a['aria-labelledby']) || hasStr(a.title);
-  const openTagStack: Array<{ tag: string; ariaHidden: boolean; interactiveContainer: boolean }> = [];
+  const openTagStack: Array<{
+    tag: string;
+    ariaHidden: boolean;
+    hidden: boolean;
+    interactiveContainer: boolean;
+  }> = [];
+  const formElementMeta = new Map<number, number>();
 
   for (let i = 0; i < elements.length; i++) {
     const el = elements[i];
@@ -1226,8 +1232,14 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     }
     checkedElements += 1;
 
+    const elHasHidden = hasOwn.call(el.attrs, 'hidden');
     const insideAriaHidden =
       el.attrs['aria-hidden'] === 'true' || openTagStack.some((node) => node.ariaHidden);
+    const isHiddenHere = elHasHidden || openTagStack.some((node) => node.hidden);
+    if (el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea') {
+      const wrappedInLabel = openTagStack.some((node) => node.tag === 'label');
+      formElementMeta.set(i, ((insideAriaHidden || isHiddenHere) ? 1 : 0) | (wrappedInLabel ? 2 : 0));
+    }
     const insideInteractiveContainer = openTagStack.some((node) => node.interactiveContainer);
     const elRoleLower = typeof el.attrs.role === 'string' ? el.attrs.role.trim().toLowerCase() : '';
     const isInteractiveContainer =
@@ -1241,6 +1253,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       openTagStack.push({
         tag: el.tag,
         ariaHidden: el.attrs['aria-hidden'] === 'true',
+        hidden: elHasHidden,
         interactiveContainer: isInteractiveContainer,
       });
     }
@@ -1586,10 +1599,7 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       el.attrs.type.trim().toLowerCase() === 'image';
     if (el.tag === 'img' || isImageInput) {
       const hasAlt = isImageInput
-        ? (typeof el.attrs.alt === 'string' && el.attrs.alt.trim().length > 0) ||
-          (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-          (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-          (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0)
+        ? hasStr(el.attrs.alt) || hasLabelAttr(el.attrs)
         : hasOwn.call(el.attrs, 'alt');
       const decorative =
         el.attrs['aria-hidden'] === 'true' ||
@@ -1856,26 +1866,11 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
       ) {
         continue;
       }
+      const meta = formElementMeta.get(i) ?? 0;
+      if (meta & 1) continue;
       const id = typeof el.attrs.id === 'string' ? el.attrs.id.trim() : '';
-      const hasExplicitLabel =
-        (id && labelForIds.has(id)) ||
-        (typeof el.attrs['aria-label'] === 'string' && el.attrs['aria-label'].trim().length > 0) ||
-        (typeof el.attrs['aria-labelledby'] === 'string' && el.attrs['aria-labelledby'].trim().length > 0) ||
-        (typeof el.attrs.title === 'string' && el.attrs.title.trim().length > 0);
-
-      // Also check immediate ancestor <label>
-      let wrappedInLabel = false;
-      for (let k = i - 1; k >= 0; k--) {
-        if (elements[k].tag === 'label' && !elements[k].closing && !elements[k].selfClosing) {
-          wrappedInLabel = true;
-          break;
-        }
-        if (elements[k].tag === 'label' && elements[k].closing) {
-          break;
-        }
-      }
-
-      if (!hasExplicitLabel && !wrappedInLabel) {
+      const hasExplicitLabel = (id && labelForIds.has(id)) || hasLabelAttr(el.attrs);
+      if (!hasExplicitLabel && !(meta & 2)) {
         issues.push({
           level: 'error',
           code: 'A11Y_FORM_LABEL',

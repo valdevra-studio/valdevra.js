@@ -223,6 +223,9 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
   ctx: WorkflowStepContext<TState>,
   emit: (type: WorkflowEventRecord['type'], extra?: Partial<WorkflowEventRecord>) => void
 ): Promise<'completed' | 'skipped'> {
+  if (ctx.signal.aborted) {
+    throw new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Workflow cancelled before "${step.id}"`, step.id);
+  }
   if (step.when) {
     const shouldRun = await step.when(ctx);
     if (!shouldRun) {
@@ -354,6 +357,9 @@ export async function runSequential<TState extends Record<string, unknown>>(
       if (outcome === 'skipped') skippedStepIds.push(step.id);
       else completedStepIds.push(step.id);
     }
+    if (!isStopped() && controller.signal.aborted) {
+      throw new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow execution cancelled');
+    }
     emit('workflow:complete');
     return {
       runId,
@@ -426,6 +432,10 @@ export async function runParallel<TState extends Record<string, unknown>>(
 
   try {
     await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, steps.length)) }, () => worker()));
+
+    if (!firstError && controller.signal.aborted) {
+      firstError = new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow execution cancelled');
+    }
 
     if (firstError) {
       const cancelled =
@@ -538,31 +548,38 @@ export async function runBranch<TState extends Record<string, unknown>>(
   options: { fallback?: WorkflowStepDefinition<TState>; runId?: string; signal?: AbortSignal } = {}
 ): Promise<WorkflowCheckpoint<TState>> {
   const runId = options.runId ?? `wf_br_${Date.now().toString(36)}`;
+  const buildCancelled = (detail: string): WorkflowCheckpoint<TState> => ({
+    runId,
+    workflowName: 'branch',
+    status: 'cancelled',
+    completedStepIds: [],
+    skippedStepIds: [],
+    state: structuredClone(initialState),
+    events: [
+      {
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        runId,
+        type: 'workflow:cancelled',
+        detail,
+      },
+    ],
+    updatedAt: new Date().toISOString(),
+    error: detail,
+  });
   if (options.signal?.aborted) {
-    const err = new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow branch cancelled before evaluation');
-    return {
-      runId,
-      workflowName: 'branch',
-      status: 'cancelled',
-      completedStepIds: [],
-      skippedStepIds: [],
-      state: structuredClone(initialState),
-      events: [
-        {
-          seq: 1,
-          timestamp: new Date().toISOString(),
-          runId,
-          type: 'workflow:cancelled',
-          detail: err.message,
-        },
-      ],
-      updatedAt: new Date().toISOString(),
-      error: err.message,
-    };
+    return buildCancelled('Workflow branch cancelled before evaluation');
   }
   try {
     for (const branch of branches) {
-      if (await branch.when(initialState)) {
+      if (options.signal?.aborted) {
+        return buildCancelled('Workflow branch cancelled during evaluation');
+      }
+      const matched = await branch.when(initialState);
+      if (options.signal?.aborted) {
+        return buildCancelled('Workflow branch cancelled during evaluation');
+      }
+      if (matched) {
         return await runSequential([branch.step], initialState, { ...options, runId });
       }
     }
@@ -571,7 +588,9 @@ export async function runBranch<TState extends Record<string, unknown>>(
     }
     return await runSequential([], initialState, { ...options, runId });
   } catch (err) {
+    const cancelled = err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED';
     const msg = err instanceof Error ? err.message : String(err);
+    if (cancelled) return buildCancelled(msg);
     return {
       runId,
       workflowName: 'branch',

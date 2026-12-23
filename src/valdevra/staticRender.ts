@@ -945,7 +945,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
   function toFetchResponse(res: IsrResolveResult, options: { method?: string } = {}): Response {
     const headers = { ...res.headers };
     const isHead = options.method?.toUpperCase() === 'HEAD';
-    if (res.status === 304 || res.status === 204 || isHead) {
+    if (res.status === 101 || res.status === 204 || res.status === 205 || res.status === 304 || isHead) {
       delete headers['content-length'];
       delete headers['transfer-encoding'];
       return new Response(null, { status: res.status, headers });

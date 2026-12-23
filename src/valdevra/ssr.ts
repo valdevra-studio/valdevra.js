@@ -377,6 +377,8 @@ export function compileAppRoutes(
     } catch {
       const errorHtml = renderSsrDocument({
         title: '500 — Server Render Error',
+        lang: matched.lang,
+        nonce: matched.nonce,
         bodyHtml: `<main><h1>500 Server Render Error</h1><p>Failed to render route <code>${escapeHtml(rawPath)}</code>.</p></main>`,
         state: { status: 500, path: rawPath },
       });
@@ -665,12 +667,14 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
       headers.delete('transfer-encoding');
       return new Response(null, { status: 304, headers });
     }
-    if (request.method.toUpperCase() === 'HEAD') {
+    const status = optionsOut.status ?? 200;
+    const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
+    if (request.method.toUpperCase() === 'HEAD' || isNullBodyStatus) {
       headers.delete('content-length');
       headers.delete('transfer-encoding');
-      return new Response(null, { status: optionsOut.status ?? 200, headers });
+      return new Response(null, { status, headers });
     }
-    return new Response(result.artifact.html, { status: optionsOut.status ?? 200, headers });
+    return new Response(result.artifact.html, { status, headers });
   }
 
   return {

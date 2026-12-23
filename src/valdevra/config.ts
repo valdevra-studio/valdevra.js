@@ -95,72 +95,58 @@ function wrapSchema<T>(fn: (input: unknown, path: string) => ParseResult<T>): Sc
   return api;
 }
 
+const fail = (path: string, message: string): ParseResult<never> => ({ success: false, errors: [{ path: path || 'root', message }] });
+
 function makeStringSchema(opts: { shouldTrim?: boolean; minLen?: number; maxLen?: number } = {}): StringSchema {
   const base = wrapSchema<string>((input, path) => {
-    if (typeof input !== 'string') {
-      return { success: false, errors: [{ path: path || 'root', message: 'Expected string' }] };
-    }
+    if (typeof input !== 'string') return fail(path, 'Expected string');
     const val = opts.shouldTrim ? input.trim() : input;
-    if (opts.minLen !== undefined && val.length < opts.minLen) {
-      return { success: false, errors: [{ path: path || 'root', message: \`Min length \${opts.minLen}\` }] };
-    }
-    if (opts.maxLen !== undefined && val.length > opts.maxLen) {
-      return { success: false, errors: [{ path: path || 'root', message: \`Max length \${opts.maxLen}\` }] };
-    }
+    if (opts.minLen !== undefined && val.length < opts.minLen) return fail(path, \`Min length \${opts.minLen}\`);
+    if (opts.maxLen !== undefined && val.length > opts.maxLen) return fail(path, \`Max length \${opts.maxLen}\`);
     return { success: true, data: val };
   });
   return {
     ...base,
     trim: () => makeStringSchema({ ...opts, shouldTrim: true }),
-    min: (minLen) => makeStringSchema({ ...opts, minLen }),
-    max: (maxLen) => makeStringSchema({ ...opts, maxLen }),
+    min: (minLen) => makeStringSchema({ ...opts, minLen: opts.minLen !== undefined ? Math.max(opts.minLen, minLen) : minLen }),
+    max: (maxLen) => makeStringSchema({ ...opts, maxLen: opts.maxLen !== undefined ? Math.min(opts.maxLen, maxLen) : maxLen }),
   };
 }
 
 function makeNumberSchema(opts: { isInt?: boolean; minVal?: number; maxVal?: number } = {}): NumberSchema {
   const base = wrapSchema<number>((input, path) => {
-    if (typeof input !== 'number' || Number.isNaN(input)) {
-      return { success: false, errors: [{ path: path || 'root', message: 'Expected number' }] };
-    }
-    if (opts.isInt && !Number.isInteger(input)) {
-      return { success: false, errors: [{ path: path || 'root', message: 'Expected integer' }] };
-    }
-    if (opts.minVal !== undefined && input < opts.minVal) {
-      return { success: false, errors: [{ path: path || 'root', message: \`Min value \${opts.minVal}\` }] };
-    }
-    if (opts.maxVal !== undefined && input > opts.maxVal) {
-      return { success: false, errors: [{ path: path || 'root', message: \`Max value \${opts.maxVal}\` }] };
-    }
+    if (typeof input !== 'number' || Number.isNaN(input)) return fail(path, 'Expected number');
+    if (opts.isInt && !Number.isInteger(input)) return fail(path, 'Expected integer');
+    if (opts.minVal !== undefined && input < opts.minVal) return fail(path, \`Min value \${opts.minVal}\`);
+    if (opts.maxVal !== undefined && input > opts.maxVal) return fail(path, \`Max value \${opts.maxVal}\`);
     return { success: true, data: input };
   });
   return {
     ...base,
     int: () => makeNumberSchema({ ...opts, isInt: true }),
-    min: (minVal) => makeNumberSchema({ ...opts, minVal }),
-    max: (maxVal) => makeNumberSchema({ ...opts, maxVal }),
+    min: (minVal) => makeNumberSchema({ ...opts, minVal: opts.minVal !== undefined ? Math.max(opts.minVal, minVal) : minVal }),
+    max: (maxVal) => makeNumberSchema({ ...opts, maxVal: opts.maxVal !== undefined ? Math.min(opts.maxVal, maxVal) : maxVal }),
   };
 }
+
+const isUnsafeKey = (key: string) => key === '__proto__' || key === 'constructor' || key === 'prototype';
 
 export const v = {
   string: () => makeStringSchema(),
   number: () => makeNumberSchema(),
   boolean: () =>
     wrapSchema<boolean>((input, path) =>
-      typeof input === 'boolean'
-        ? { success: true, data: input }
-        : { success: false, errors: [{ path: path || 'root', message: 'Expected boolean' }] }
+      typeof input === 'boolean' ? { success: true, data: input } : fail(path, 'Expected boolean')
     ),
   enum: <const T extends readonly [string, ...string[]]>(values: T) =>
     wrapSchema<T[number]>((input, path) =>
       typeof input === 'string' && values.includes(input)
         ? { success: true, data: input as T[number] }
-        : { success: false, errors: [{ path: path || 'root', message: \`Expected one of \${values.join(', ')}\` }] }
+        : fail(path, \`Expected one of \${values.join(', ')}\`)
     ),
   array: <T>(itemSchema: Schema<T>) =>
     wrapSchema<T[]>((input, path) => {
-      if (!Array.isArray(input)) {
-        return { success: false, errors: [{ path: path || 'root', message: 'Expected array' }] };
-      }
+      if (!Array.isArray(input)) return fail(path, 'Expected array');
       const out: T[] = [];
       const errors: ValidatorIssue[] = [];
       for (let i = 0; i < input.length; i++) {
@@ -172,13 +158,12 @@ export const v = {
     }),
   object: <S extends Record<string, Schema<any>>>(shape: S) =>
     wrapSchema<{ [K in keyof S]: S[K] extends Schema<infer U> ? U : never }>((input, path) => {
-      if (typeof input !== 'object' || input === null || Array.isArray(input)) {
-        return { success: false, errors: [{ path: path || 'root', message: 'Expected object' }] };
-      }
+      if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail(path, 'Expected object');
       const record = input as Record<string, unknown>;
       const out: Record<string, unknown> = {};
       const errors: ValidatorIssue[] = [];
       for (const [k, schema] of Object.entries(shape)) {
+        if (isUnsafeKey(k)) continue;
         const res = schema.safeParse(Object.prototype.hasOwnProperty.call(record, k) ? record[k] : undefined, path ? \`\${path}.\${k}\` : k);
         if (!res.success) errors.push(...res.errors);
         else if (res.data !== undefined) out[k] = res.data;
@@ -244,7 +229,6 @@ export function createRouter(routes: Array<{ path: string; meta?: { title?: stri
   };
 }
 
-const isUnsafeKey = (key: string) => key === '__proto__' || key === 'constructor' || key === 'prototype';
 export function createFetchHandler(options: {
   endpoints: Array<ReturnType<typeof defineEndpoint<any, any>>>;
 }) {

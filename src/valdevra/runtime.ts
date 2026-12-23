@@ -20,16 +20,43 @@ import {
 export const VALDEVRA_SDK_VERSION = '1.1.1';
 export const VALDEVRA_RELEASE = '1.1.1';
 
-function parseSemverTuple(raw: string): [number, number, number] | null {
-  const match = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/);
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+interface ParsedSemver {
+  core: [number, number, number];
+  prerelease: string | null;
 }
 
-function compareSemver(a: [number, number, number], b: [number, number, number]): number {
-  if (a[0] !== b[0]) return a[0] - b[0];
-  if (a[1] !== b[1]) return a[1] - b[1];
-  return a[2] - b[2];
+function parseSemverTuple(raw: string): ParsedSemver | null {
+  const match = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!match) return null;
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] ?? null,
+  };
+}
+
+function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
+  for (let i = 0; i < 3; i++) {
+    if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+  }
+  if (a.prerelease === b.prerelease) return 0;
+  if (a.prerelease === null) return 1;
+  if (b.prerelease === null) return -1;
+  const ap = a.prerelease.split('.');
+  const bp = b.prerelease.split('.');
+  const len = Math.max(ap.length, bp.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= ap.length) return -1;
+    if (i >= bp.length) return 1;
+    const ai = ap[i];
+    const bi = bp[i];
+    if (ai === bi) continue;
+    const an = /^\d+$/.test(ai);
+    const bn = /^\d+$/.test(bi);
+    if (an && bn) return Number(ai) - Number(bi);
+    if (an !== bn) return an ? -1 : 1;
+    return ai < bi ? -1 : 1;
+  }
+  return 0;
 }
 
 export function satisfiesSemver(range: string, version: string = VALDEVRA_SDK_VERSION): boolean {
@@ -41,20 +68,22 @@ export function satisfiesSemver(range: string, version: string = VALDEVRA_SDK_VE
   if (trimmed.startsWith('^')) {
     const base = parseSemverTuple(trimmed.slice(1));
     if (!base) return false;
-    const upper: [number, number, number] =
-      base[0] > 0
-        ? [base[0] + 1, 0, 0]
-        : base[1] > 0
-        ? [0, base[1] + 1, 0]
-        : [0, 0, base[2] + 1];
-    return compareSemver(actual, base) >= 0 && compareSemver(actual, upper) < 0;
+    const upperCore: [number, number, number] =
+      base.core[0] > 0
+        ? [base.core[0] + 1, 0, 0]
+        : base.core[1] > 0
+        ? [0, base.core[1] + 1, 0]
+        : [0, 0, base.core[2] + 1];
+    return compareSemver(actual, base) >= 0 && compareSemver(actual, { core: upperCore, prerelease: null }) < 0;
   }
 
   if (trimmed.startsWith('~')) {
     const base = parseSemverTuple(trimmed.slice(1));
     if (!base) return false;
-    const upper: [number, number, number] = [base[0], base[1] + 1, 0];
-    return compareSemver(actual, base) >= 0 && compareSemver(actual, upper) < 0;
+    return (
+      compareSemver(actual, base) >= 0 &&
+      compareSemver(actual, { core: [base.core[0], base.core[1] + 1, 0], prerelease: null }) < 0
+    );
   }
 
   if (trimmed.startsWith('>=')) {
@@ -649,7 +678,11 @@ export function createValdevraApp(options: {
     globalTimeoutMs?: number
   ): Promise<VwfHealthCheckResult> {
     const start = performance.now();
-    const timeoutMs = globalTimeoutMs ?? entry.timeoutMs ?? defaultHealthTimeoutMs;
+    const rawTimeout = globalTimeoutMs ?? entry.timeoutMs;
+    const timeoutMs =
+      rawTimeout !== undefined && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? rawTimeout
+        : defaultHealthTimeoutMs;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
@@ -736,8 +769,11 @@ export function createValdevraApp(options: {
     if (!resource.id.trim()) {
       throw new VwfLifecycleError('INVALID_RESOURCE', 'Disposable resource id must be non-empty');
     }
-    if (phase === 'stopped') {
-      throw new VwfLifecycleError('INVALID_PHASE', 'Cannot register an application resource after shutdown');
+    if (phase === 'shutting_down' || phase === 'stopped') {
+      throw new VwfLifecycleError(
+        'INVALID_PHASE',
+        `Cannot register an application resource while application is in phase "${phase}"`
+      );
     }
     resources.push(resource);
     return app;

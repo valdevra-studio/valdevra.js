@@ -1069,12 +1069,23 @@ async function startServer() {
     const warmup = req.query.warmup !== '0' && req.query.warmup !== 'false';
     let pending = benchmarkInFlight.get(warmup);
     if (!pending) {
-      pending = new Promise<void>((resolve) => setImmediate(resolve))
+      let current!: Promise<Awaited<ReturnType<typeof captureBenchmarkSnapshot>>>;
+      current = new Promise<void>((resolve) => {
+        const startTimer = setTimeout(resolve, 15);
+        startTimer.unref?.();
+      })
         .then(() => captureBenchmarkSnapshot({ warmup }))
         .finally(() => {
-          benchmarkInFlight.delete(warmup);
+          // Keep the settled promise briefly so requests buffered during the sync CPU loop reuse it.
+          const clearTimer = setTimeout(() => {
+            if (benchmarkInFlight.get(warmup) === current) {
+              benchmarkInFlight.delete(warmup);
+            }
+          }, 0);
+          clearTimer.unref?.();
         });
-      benchmarkInFlight.set(warmup, pending);
+      pending = current;
+      benchmarkInFlight.set(warmup, current);
     }
     const snapshot = await pending;
     res.setHeader('cache-control', 'no-store');

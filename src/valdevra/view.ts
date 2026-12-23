@@ -996,6 +996,21 @@ function pushComponentScope(compFn: ComponentType<any>, props: Record<string, un
   return frame;
 }
 
+/** @internal Runs a static tree-inspection callback with component context and slot scope active. */
+export function withStaticComponentScope<T>(
+  compFn: ComponentType<any>,
+  props: Record<string, unknown>,
+  fn: () => T
+): T {
+  pushComponentScope(compFn, props);
+  try {
+    return fn();
+  } finally {
+    componentFrameStack.pop();
+    contextStack.pop();
+  }
+}
+
 function notifyErrorCaptured(frame: ActiveComponentFrame, err: unknown): boolean {
   if (isThenable(err)) return false;
   const errObj = toErrObj(err);
@@ -1234,7 +1249,13 @@ export function renderViewToStream(
         closeSafe();
         return;
       }
-      const halted = withRootRenderScope(options.idPrefix, () => !enqueueSafe(renderStreamingNode(root, 0)));
+      let halted = false;
+      try {
+        halted = withRootRenderScope(options.idPrefix, () => !enqueueSafe(renderStreamingNode(root, 0)));
+      } catch (err) {
+        options.onError?.(toErrObj(err));
+        throw err;
+      }
       if (halted) {
         closeSafe();
         return;
@@ -1953,7 +1974,7 @@ function createCoreDomEngine(
       const p = endAnchor.parentNode ?? parent;
       clearRegion(fallbackDisposers, fallbackNodes, p);
       for (const entry of currentEntries) clearRegion(entry.disposers, entry.nodes, p);
-      if (endAnchor.parentNode) endAnchor.parentNode.removeChild(endAnchor);
+      if (endAnchor.parentNode) host.removeNode(endAnchor, endAnchor.parentNode);
     });
 
     const outNodes: Array<DomElementLike | DomTextLike> = [];
@@ -2009,7 +2030,7 @@ function createCoreDomEngine(
       extra?.();
       stop();
       clearRegion(innerDisposers, currentNodes, anchor.parentNode ?? parent);
-      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+      if (anchor.parentNode) host.removeNode(anchor, anchor.parentNode);
     });
   }
 
@@ -2080,7 +2101,7 @@ function createCoreDomEngine(
     });
 
     bindRegionDispose(disposers, stop, innerDisposers, currentNodes, anchor, parent);
-    return [anchor, ...currentNodes];
+    return [...currentNodes, anchor];
   }
 
   function mountPortalRegion(
@@ -2115,7 +2136,7 @@ function createCoreDomEngine(
       stopTarget?.();
       clearRegion(pDisposers, pNodes, activeTarget);
       activeTarget = null;
-      if (anchor.parentNode) anchor.parentNode.removeChild(anchor);
+      if (anchor.parentNode) host.removeNode(anchor, anchor.parentNode);
     });
     return [anchor];
   }
@@ -2132,7 +2153,7 @@ function createCoreDomEngine(
     }
   ): Array<DomElementLike | DomTextLike> {
     const anchor = hydrationSlice ? hydrationSlice.anchor : makeMarker('vwf-show');
-    if (!hydrationSlice) parent.appendChild(anchor);
+    if (!hydrationSlice) insertNode(parent, anchor, null);
     const currentNodes: Array<DomElementLike | DomTextLike> = [];
     const innerDisposers: Array<() => void> = [];
     let isFirstRun = true;
@@ -2270,7 +2291,7 @@ function createCoreDomEngine(
       pendingEpoch += 1;
       clearTimer();
     });
-    return [anchor, ...currentNodes];
+    return [...currentNodes, anchor];
   }
 
   function mountErrorBoundary(
@@ -2410,14 +2431,14 @@ function createCoreDomEngine(
     if (isTextOrNum(child)) {
       const txt = host.createTextNode(String(child));
       stats.nodesCreated += 1;
-      parent.appendChild(txt);
+      insertNode(parent, txt, null);
       return [txt];
     }
 
     // Reactive accessor (fine-grained O(1) slot update!)
     if (typeof child === 'function') {
       const anchor = makeMarker('vwf-dyn');
-      parent.appendChild(anchor);
+      insertNode(parent, anchor, null);
       return mountDynamicSlot(parent, child as ViewAccessor, disposers, errSink, anchor);
     }
 
@@ -2432,7 +2453,7 @@ function createCoreDomEngine(
     if (!isValdevraElement(child)) {
       const txt = host.createTextNode(String(child));
       stats.nodesCreated += 1;
-      parent.appendChild(txt);
+      insertNode(parent, txt, null);
       return [txt];
     }
 
@@ -2490,7 +2511,7 @@ function createCoreDomEngine(
       }
     }
 
-    parent.appendChild(el);
+    insertNode(parent, el, null);
     return [el];
   }
 
@@ -2687,8 +2708,17 @@ function createCoreDomEngine(
 
       if (vNode.type === VWF_PORTAL || vNode.type === Portal) {
         const portalProps = vNode.props as unknown as PortalProps;
+        const seenFallback = new WeakSet<object>();
         const skipSsr = (fNode: ViewChild): void => {
           if (isNullishOrBool(fNode)) return;
+          if (typeof fNode === 'function') {
+            try {
+              skipSsr((fNode as ViewAccessor)());
+            } catch {
+              // Ignore fallback accessor errors during hydration skip
+            }
+            return;
+          }
           if (Array.isArray(fNode)) {
             fNode.forEach(skipSsr);
             return;
@@ -2697,8 +2727,19 @@ function createCoreDomEngine(
           if (isTextOrNum(fNode)) {
             if (cur?.nodeType === 3) dropCur(cur);
           } else if (isValdevraElement(fNode)) {
+            if (seenFallback.has(fNode)) return;
+            seenFallback.add(fNode);
             if (fNode.type === VWF_FRAGMENT || fNode.type === Fragment) skipSsr(fNode.props.children ?? null);
-            else if (typeof fNode.type === 'string' && cur?.nodeType === 1 && (cur as DomElementLike).tagName.toLowerCase() === fNode.type.toLowerCase()) dropCur(cur);
+            else if (typeof fNode.type === 'function') {
+              try {
+                const next = withStaticComponentScope(fNode.type, fNode.props as Record<string, unknown>, () =>
+                  (fNode.type as ComponentType<any>)(fNode.props)
+                );
+                skipSsr(next);
+              } catch {
+                // Ignore fallback component errors during hydration skip
+              }
+            } else if (typeof fNode.type === 'string' && cur?.nodeType === 1 && (cur as DomElementLike).tagName.toLowerCase() === fNode.type.toLowerCase()) dropCur(cur);
           }
         };
         if (portalProps.ssrFallback !== undefined) skipSsr(portalProps.ssrFallback);
@@ -3247,7 +3288,7 @@ export function createRenderScheduler(): RenderScheduler {
     return n;
   };
   const trigger = (p: AsyncPrio) => {
-    if (timers[p]) return;
+    if (timers[p] !== null && timers[p] !== false) return;
     const cb = () => {
       timers[p] = p === 'microtask' ? false : null;
       if (!disposed) runQueue(p);

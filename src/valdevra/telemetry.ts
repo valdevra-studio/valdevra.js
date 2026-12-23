@@ -126,6 +126,7 @@ export function parseTracestate(
     const key = item.slice(0, eqIdx).trim();
     const value = item.slice(eqIdx + 1).trim();
     if (!/^[a-z0-9_*/-]{1,256}(@[a-z0-9_*/-]{1,14})?$/.test(key)) continue;
+    if (/[\r\n\x00,=]/.test(value)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ key, value });
@@ -281,6 +282,9 @@ function toOtlpAttributes(attrs: Record<string, TraceAttributeValue>): OtlpKeyVa
       return { key, value: { boolValue: val } };
     }
     if (typeof val === 'number') {
+      if (!Number.isFinite(val)) {
+        return { key, value: { stringValue: String(val) } };
+      }
       return Number.isInteger(val)
         ? { key, value: { intValue: String(val) } }
         : { key, value: { doubleValue: val } };
@@ -1142,8 +1146,15 @@ export function tracingMiddleware(
         return;
       }
 
-      const incoming = ctx.req.headers?.['traceparent'];
-      const incomingState = ctx.req.headers?.['tracestate'];
+      const readHeader = (name: string): string | undefined => {
+        const headers = ctx.req.headers;
+        if (!headers) return undefined;
+        if (Object.prototype.hasOwnProperty.call(headers, name)) return headers[name];
+        const key = Object.keys(headers).find((h) => h.toLowerCase() === name);
+        return key ? headers[key] : undefined;
+      };
+      const incoming = readHeader('traceparent');
+      const incomingState = readHeader('tracestate');
       const trace = tracer.startTrace(
         `${ctx.req.method} ${ctx.req.path}`,
         incoming,
@@ -1166,7 +1177,6 @@ export function tracingMiddleware(
 
       try {
         await next();
-        trace.setAttribute('http.status_code', ctx.res.status);
         if (ctx.res.status >= 500) {
           failed = true;
           errMsg = `HTTP ${ctx.res.status}`;
@@ -1178,6 +1188,7 @@ export function tracingMiddleware(
       } finally {
         const elapsed = Number((performance.now() - start).toFixed(3));
         const effectiveStatus = failed && ctx.res.status < 400 ? 500 : ctx.res.status;
+        trace.setAttribute('http.status_code', effectiveStatus);
         trace.end(failed ? 'error' : 'ok', errMsg);
         metrics?.increment(`http.requests`);
         metrics?.increment(`http.status.${Math.floor(effectiveStatus / 100)}xx`);

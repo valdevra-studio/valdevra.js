@@ -1222,7 +1222,9 @@ export function defineDesignTokens<T extends DesignTokenScale>(
       const decls: string[] = [];
       for (const [k, v] of Object.entries(overrides)) {
         if (v === undefined) continue;
-        const varName = cssVars[k as keyof T & string] ?? normalizeCssVarName(prefix, k);
+        const varName = hasOwn.call(cssVars, k)
+          ? cssVars[k as keyof T & string]
+          : normalizeCssVarName(prefix, k);
         decls.push(`  ${varName}: ${sanitizeCssDeclValue(v, `${themeName}.${varName}`)};`);
       }
       if (decls.length > 0) {
@@ -1246,7 +1248,9 @@ export function defineDesignTokens<T extends DesignTokenScale>(
     css,
     cssVars,
     varRef: (name, fallback) => {
-      const varName = cssVars[name] ?? normalizeCssVarName(prefix, String(name));
+      const varName = hasOwn.call(cssVars, name)
+        ? cssVars[name]
+        : normalizeCssVarName(prefix, String(name));
       return fallback !== undefined
         ? `var(${varName}, ${sanitizeCssDeclValue(fallback, `${varName} fallback`)})`
         : `var(${varName})`;
@@ -1479,31 +1483,35 @@ export function buildAssetManifest(
 ): AssetManifest {
   const basePathRaw = (options.basePath ?? '/assets').replace(/\/+$/, '');
   const basePath = basePathRaw.startsWith('/') ? basePathRaw : `/${basePathRaw}`;
+  if (basePath.startsWith('//') || /[\u0000-\u001f\u007f\\]/.test(basePath)) {
+    throw new Error(`Invalid asset basePath "${options.basePath ?? ''}": disallowed scheme or characters.`);
+  }
   const entries: Record<string, AssetManifestEntry> = {};
   let totalBytes = 0;
 
+  const isBadAssetPath = (s: string): boolean =>
+    /[\u0000-\u001f\u007f\\]/.test(s) || s.split('/').includes('..');
+
   for (const input of inputs) {
     const cleanLogical = input.path.replace(/^\/+/, '');
-    let decoded = cleanLogical;
-    let invalidDecode = false;
-    try {
-      decoded = decodeURIComponent(cleanLogical);
-    } catch {
-      invalidDecode = true;
+    let cur = cleanLogical;
+    let bad = !cleanLogical || isBadAssetPath(cleanLogical) || cleanLogical === '__proto__' || cleanLogical === 'constructor' || cleanLogical === 'prototype';
+    for (let pass = 0; pass <= 8 && !bad; pass++) {
+      let next: string;
+      try {
+        next = decodeURIComponent(cur);
+      } catch {
+        bad = true;
+        break;
+      }
+      if (next === cur) break;
+      if (pass === 8 || isBadAssetPath(next)) {
+        bad = true;
+        break;
+      }
+      cur = next;
     }
-    if (
-      !cleanLogical ||
-      invalidDecode ||
-      cleanLogical === '__proto__' ||
-      cleanLogical === 'constructor' ||
-      cleanLogical === 'prototype' ||
-      /[\u0000-\u001f\u007f]/.test(cleanLogical) ||
-      /[\u0000-\u001f\u007f]/.test(decoded) ||
-      cleanLogical.includes('\\') ||
-      decoded.includes('\\') ||
-      cleanLogical.split('/').includes('..') ||
-      decoded.split('/').includes('..')
-    ) {
+    if (bad) {
       throw new Error(`Invalid asset path "${input.path}": path traversal is disallowed.`);
     }
     const bytes = byteLengthOf(input.content);

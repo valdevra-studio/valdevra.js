@@ -849,8 +849,8 @@ export function createTagCache(options: TagCacheOptions = {}) {
         .then((val) => {
           if (fence.ok(epoch, fullKey)) {
             writeEntry(key, val, opts);
+            if (isBackground) revalidations += 1;
           }
-          if (isBackground) revalidations += 1;
           if (inflight.get(fullKey) === promise) {
             inflight.delete(fullKey);
           }
@@ -1143,14 +1143,15 @@ export function createDistributedCache(options: DistributedCacheOptions) {
   const tagVerKey = (tag: string) => `__vwf_tag_ver__:${tag}`;
   const nsVerKey = (namespace: string) => `__vwf_ns_ver__:${namespace}`;
 
+  const toVersionNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
   async function readVersionNumbers(keys: string[]): Promise<number[]> {
     if (keys.length === 0) return [];
-    if (typeof adapter.mget === 'function') {
-      const vals = await adapter.mget<number>(keys);
-      return vals.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
-    }
-    const vals = await Promise.all(keys.map((k) => adapter.get<number>(k)));
-    return vals.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+    const vals =
+      typeof adapter.mget === 'function'
+        ? await adapter.mget<number>(keys)
+        : await Promise.all(keys.map((k) => adapter.get<number>(k)));
+    return vals.map(toVersionNum);
   }
 
   async function writeEnvelope<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): Promise<void> {
@@ -1273,8 +1274,8 @@ export function createDistributedCache(options: DistributedCacheOptions) {
         .then(async (val) => {
           if (fence.ok(epoch, fullKey, namespace)) {
             await writeEnvelope(key, val, opts);
+            if (isBackground) revalidations += 1;
           }
-          if (isBackground) revalidations += 1;
           if (inflight.get(fullKey) === promise) inflight.delete(fullKey);
           return val;
         })
@@ -1318,7 +1319,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     if (!clean) return 0;
     fence.bumpAll(false);
     const vk = tagVerKey(clean);
-    const cur = (await adapter.get<number>(vk)) ?? 0;
+    const cur = toVersionNum(await adapter.get<number>(vk));
     await adapter.set(vk, cur + 1);
     tagInvalidations += 1;
     return cur + 1;
@@ -1328,7 +1329,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const nsPrefix = `entry:${namespace}:`;
     fence.bumpNs(namespace, nsPrefix);
     const nvk = nsVerKey(namespace);
-    const cur = (await adapter.get<number>(nvk)) ?? 0;
+    const cur = toVersionNum(await adapter.get<number>(nvk));
     await adapter.set(nvk, cur + 1);
     if (typeof adapter.delByPrefix === 'function') {
       return await adapter.delByPrefix(nsPrefix);
@@ -1523,7 +1524,7 @@ export function createTieredCache(options: TieredCacheOptions) {
     const res2 = await l2.get<T>(key, { namespace, allowStale: opts.allowStale });
     if (res2.hit) {
       l2Hits += 1;
-      if (fence.ok(readEpoch, flightKey, namespace)) {
+      if (!res2.stale && fence.ok(readEpoch, flightKey, namespace)) {
         l1.set(key, res2.value, {
           namespace,
           tags: res2.tags,

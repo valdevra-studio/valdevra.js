@@ -606,7 +606,10 @@ export function withBasePath(rawPath: string, basePath?: string): string {
     return rawPath;
   }
   const clean = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-  if (clean === normalizedBase || clean.startsWith(`${normalizedBase}/`) || clean.startsWith(`${normalizedBase}?`)) {
+  if (
+    clean.startsWith(normalizedBase) &&
+    (clean.length === normalizedBase.length || '/?#'.includes(clean[normalizedBase.length]))
+  ) {
     return clean;
   }
   if (clean === '/') return normalizedBase;
@@ -762,6 +765,7 @@ export function serializeSearchParams(
 
   const parts: string[] = [];
   for (const key of keys) {
+    if (UNSAFE_ROUTER_KEYS.has(key)) continue;
     const val = params[key];
     if (val === undefined || val === null) continue;
     if (Array.isArray(val)) {
@@ -1410,6 +1414,23 @@ export function createRouter(
         // Isolate observer hook failures
       }
     }
+  }
+
+  function setNavPhase(
+    phase: NavigationTransitionState['phase'],
+    fromPath: string,
+    targetPath: string,
+    freshStart = false
+  ) {
+    const cur = transition.peek();
+    setTransition({
+      isNavigating: true,
+      isSubmitting: cur.isSubmitting,
+      phase,
+      fromPath,
+      targetPath,
+      startedAt: freshStart ? getNow() : (cur.startedAt ?? getNow()),
+    });
   }
 
   function resetTransitionToIdle(fromPath: string) {
@@ -2336,14 +2357,7 @@ export function createRouter(
       error,
     });
 
-    setTransition({
-      isNavigating: true,
-      isSubmitting: transition.peek().isSubmitting,
-      phase: 'resolving',
-      fromPath: prevPath,
-      targetPath: pathname,
-      startedAt: getNow(),
-    });
+    setNavPhase('resolving', prevPath, pathname, true);
 
     // Before-navigate hooks
     for (const hook of beforeHooks) {
@@ -2610,14 +2624,7 @@ export function createRouter(
     }
 
     // Route-level middleware chain
-    setTransition({
-      isNavigating: true,
-      isSubmitting: transition.peek().isSubmitting,
-      phase: 'middleware',
-      fromPath: prevPath,
-      targetPath: pathname,
-      startedAt: transition.peek().startedAt ?? getNow(),
-    });
+    setNavPhase('middleware', prevPath, pathname);
 
     const mwDecision = await runChainMiddleware(
       matched,
@@ -2708,14 +2715,7 @@ export function createRouter(
     }
 
     // Route guards
-    setTransition({
-      isNavigating: true,
-      isSubmitting: transition.peek().isSubmitting,
-      phase: 'guards',
-      fromPath: prevPath,
-      targetPath: pathname,
-      startedAt: transition.peek().startedAt ?? getNow(),
-    });
+    setNavPhase('guards', prevPath, pathname);
 
     const ctx: RouteContext = {
       path: pathname,
@@ -2815,14 +2815,7 @@ export function createRouter(
     }
 
     // Loaders & cache / SWR / deduped loading
-    setTransition({
-      isNavigating: true,
-      isSubmitting: transition.peek().isSubmitting,
-      phase: 'loading',
-      fromPath: prevPath,
-      targetPath: pathname,
-      startedAt: transition.peek().startedAt ?? getNow(),
-    });
+    setNavPhase('loading', prevPath, pathname);
 
     const cacheKey = computeRouteCacheKey(matched, cleanRaw, ctx);
     const cachePolicy = resolveCachePolicy(matched);
@@ -2983,14 +2976,7 @@ export function createRouter(
       historyIndex = historyStack.length - 1;
     }
 
-    setTransition({
-      isNavigating: true,
-      isSubmitting: transition.peek().isSubmitting,
-      phase: 'rendering',
-      fromPath: prevPath,
-      targetPath: pathname,
-      startedAt: transition.peek().startedAt ?? getNow(),
-    });
+    setNavPhase('rendering', prevPath, pathname);
 
     const renderedHtml = composeRenderedHtml(matched, loaderDataByRoute, leafData, locals);
     const nextState: RouterState = {
@@ -3281,17 +3267,21 @@ export function createRouter(
     return navigate(active, { replace: true, bypassCache: true, source: 'revalidate' });
   }
 
-  async function back(): Promise<RouterState | null> {
-    if (historyIndex <= 0) return null;
-    historyIndex -= 1;
-    return navigate(historyStack[historyIndex], { replace: true, source: 'back' });
+  async function stepHistory(delta: -1 | 1, source: 'back' | 'forward'): Promise<RouterState | null> {
+    const nextIdx = historyIndex + delta;
+    if (nextIdx < 0 || nextIdx >= historyStack.length) return null;
+    const prevIdx = historyIndex;
+    const seqBefore = navSequence;
+    historyIndex = nextIdx;
+    const res = await navigate(historyStack[nextIdx], { replace: true, source });
+    if (res.status === 'cancelled' && navSequence === seqBefore + 1 && historyIndex === nextIdx) {
+      historyIndex = prevIdx;
+    }
+    return res;
   }
 
-  async function forward(): Promise<RouterState | null> {
-    if (historyIndex >= historyStack.length - 1) return null;
-    historyIndex += 1;
-    return navigate(historyStack[historyIndex], { replace: true, source: 'forward' });
-  }
+  const back = () => stepHistory(-1, 'back');
+  const forward = () => stepHistory(1, 'forward');
 
   async function setQuery(
     nextQuery: QueryInput,
@@ -3499,9 +3489,11 @@ export function bindBrowserRouter(
     return stripped.matchedBasePath ? stripped.path : raw;
   }
 
+  const isEntryId = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+
   // Stamp initial history entry ID safely
   const initialRawState = win.history.state as { __vwfEntryId?: number } | null | undefined;
-  if (typeof initialRawState?.__vwfEntryId === 'number') {
+  if (isEntryId(initialRawState?.__vwfEntryId)) {
     activeEntryId = initialRawState.__vwfEntryId;
     entrySeq = Math.max(entrySeq, activeEntryId);
   } else {
@@ -3551,7 +3543,7 @@ export function bindBrowserRouter(
     stats.popstates += 1;
 
     const popState = ev?.state as { __vwfEntryId?: number } | null | undefined;
-    if (typeof popState?.__vwfEntryId === 'number') {
+    if (isEntryId(popState?.__vwfEntryId)) {
       activeEntryId = popState.__vwfEntryId;
     }
     const targetPath = currentLocationRoutePath();
@@ -3717,6 +3709,12 @@ export function bindBrowserRouter(
 // Server Web Fetch Route Dispatcher & Client Remote Route Protocol
 // ---------------------------------------------------------------------------
 
+const payloadTooLarge = (limit: number) => ({
+  ok: false as const,
+  status: 413,
+  error: `Request payload exceeds ${limit} byte limit`,
+});
+
 async function readLimitedActionBytes(
   request: Request,
   maxBodyBytes: number
@@ -3733,7 +3731,7 @@ async function readLimitedActionBytes(
           totalBytes += value.byteLength;
           if (totalBytes > maxBodyBytes) {
             await reader.cancel().catch(() => {});
-            return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+            return payloadTooLarge(maxBodyBytes);
           }
           chunks.push(value);
         }
@@ -3751,7 +3749,7 @@ async function readLimitedActionBytes(
   }
   const rawBuf = new Uint8Array(await request.arrayBuffer());
   if (rawBuf.byteLength > maxBodyBytes) {
-    return { ok: false, status: 413, error: `Request payload exceeds ${maxBodyBytes} byte limit` };
+    return payloadTooLarge(maxBodyBytes);
   }
   return { ok: true, bytes: rawBuf };
 }
@@ -3765,7 +3763,7 @@ async function parseActionRequestPayload(
   if (contentLengthHeader) {
     const declaredLen = Number(contentLengthHeader);
     if (Number.isFinite(declaredLen) && declaredLen > safeLimit) {
-      return { ok: false, status: 413, error: `Request payload exceeds ${safeLimit} byte limit` };
+      return payloadTooLarge(safeLimit);
     }
   }
 
@@ -3782,11 +3780,14 @@ async function parseActionRequestPayload(
       return { ok: false, status: 400, error: 'Invalid multipart/form-data request payload' };
     }
     const out: Record<string, unknown> = {};
+    const encoder = new TextEncoder();
     let totalSize = 0;
     for (const [key, val] of fd.entries()) {
-      totalSize += key.length + (typeof val === 'string' ? val.length : val.size);
+      totalSize +=
+        encoder.encode(key).byteLength +
+        (typeof val === 'string' ? encoder.encode(val).byteLength : val.size);
       if (totalSize > safeLimit) {
-        return { ok: false, status: 413, error: `Request payload exceeds ${safeLimit} byte limit` };
+        return payloadTooLarge(safeLimit);
       }
       if (UNSAFE_ROUTER_KEYS.has(key)) continue;
       if (Object.prototype.hasOwnProperty.call(out, key)) {

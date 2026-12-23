@@ -579,8 +579,8 @@ function isPrivateOrReservedHostname(rawHostname: string): boolean {
 }
 
 function matchesHostPattern(hostname: string, pattern: string): boolean {
-  const h = hostname.toLowerCase();
-  const p = pattern.trim().toLowerCase();
+  const h = hostname.toLowerCase().replace(/\.+$/g, '');
+  const p = pattern.trim().toLowerCase().replace(/\.+$/g, '');
   if (!p) return false;
   if (p.startsWith('*.')) {
     const suffix = p.slice(1);
@@ -640,7 +640,7 @@ export function validateOutboundUrl(
     };
   }
 
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/g, '');
   if (!policy.allowPrivateIps && isPrivateOrReservedHostname(hostname)) {
     return {
       ok: false,
@@ -814,7 +814,15 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
             400
           );
         }
-        currentUrl = new URL(location, check.normalizedUrl).toString();
+        try {
+          currentUrl = new URL(location, check.normalizedUrl).toString();
+        } catch {
+          throw new ValdevraSecurityError(
+            'INVALID_URL',
+            `Malformed redirect Location header: "${location}"`,
+            400
+          );
+        }
         continue;
       }
 

@@ -1,10 +1,10 @@
 # Valdevra.js Rendering Engine — Implementation Roadmap (`R1–R14`)
 
-- **Date**: 2026-12-22
+- **Date**: 2026-12-23
 - **Source Spec**: Complete Professional Rendering Engine Master Specification
 - **Companion Audit**: [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](./VALDEVRA-RENDERING-GAP-ANALYSIS.md)
 - **Implementation Completion**: **100%** (14/14 phases `R1–R14` `VERIFIED`)
-- **ADRs**: [`VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md`](./VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md), [`VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md`](./VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md), through [`VALDEVRA-DECISIONS/ADR-158-router-and-data-byte-bounds-abort-isolation-and-epoch-fencing.md`](./VALDEVRA-DECISIONS/ADR-158-router-and-data-byte-bounds-abort-isolation-and-epoch-fencing.md)
+- **ADRs**: [`VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md`](./VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md), [`VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md`](./VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md), through [`VALDEVRA-DECISIONS/ADR-170-tenancy-fqdn-query-and-workflow-cancellation-guards.md`](./VALDEVRA-DECISIONS/ADR-170-tenancy-fqdn-query-and-workflow-cancellation-guards.md)
 
 | Phase | Scope | Key Steps | Current Status |
 | --- | --- | --- | --- |

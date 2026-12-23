@@ -1617,7 +1617,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         }
         return res.data;
       } catch (err) {
-        if (!disposed && !callSignal.aborted) {
+        if (!disposed && !callSignal.aborted && isFreshEpoch(cacheKey, startClearEpoch, startKeyEpoch)) {
           const normalized = err instanceof Error ? err : new Error(String(err));
           batch(() => {
             errorSig.set(normalized);
@@ -1726,7 +1726,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         ...(prev?.tags ?? []),
         ...loaderTags,
         ...(setOpts.tags ?? []),
-      ].filter(Boolean))
+      ].map((t) => t.trim()).filter(Boolean))
     );
     fenceKey(key);
     writeRecord({
@@ -2945,8 +2945,11 @@ export function createDataLoaderHandler(
         const ct = (request.headers.get('content-type') ?? '').toLowerCase();
         rawInput = text.trim() ? decodeBodyPayload(text, ct) : undefined;
       } catch (err) {
-        const status = err instanceof ValdevraDataError ? err.status : 400;
-        return jsonResponse({ ok: false, error: 'Invalid JSON loader input' }, status);
+        const isDataErr = err instanceof ValdevraDataError;
+        return jsonResponse(
+          { ok: false, error: isDataErr ? err.message : 'Invalid JSON loader input' },
+          isDataErr ? err.status : 400
+        );
       }
     }
 
@@ -3261,6 +3264,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
     const issuesSig = signal<ValidationIssue[]>([], { name: `action:${ref.id}.issues` });
     const listeners = new Set<(snap: ActionRunnerSnapshot<TOutput>) => void>();
     const activeAborts = new Set<AbortController>();
+    let resetEpoch = 0;
 
     const snapshot = (): ActionRunnerSnapshot<TOutput> => ({
       actionId: ref.id,
@@ -3304,11 +3308,13 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       });
       emitSnap();
 
+      const callEpoch = resetEpoch;
       try {
         const res = await call<TInput, TOutput>(action, input, {
           ...mergedOpts,
           signal: controller.signal,
         });
+        if (callEpoch !== resetEpoch) return res;
         batch(() => {
           const nextPending = Math.max(0, pendingCountSig.peek() - 1);
           pendingCountSig.set(nextPending);
@@ -3329,13 +3335,15 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         return res;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        batch(() => {
-          const nextPending = Math.max(0, pendingCountSig.peek() - 1);
-          pendingCountSig.set(nextPending);
-          statusSig.set(nextPending > 0 ? 'pending' : 'error');
-          errorSig.set(msg);
-        });
-        emitSnap();
+        if (callEpoch === resetEpoch) {
+          batch(() => {
+            const nextPending = Math.max(0, pendingCountSig.peek() - 1);
+            pendingCountSig.set(nextPending);
+            statusSig.set(nextPending > 0 ? 'pending' : 'error');
+            errorSig.set(msg);
+          });
+          emitSnap();
+        }
         return {
           ok: false,
           actionId: ref.id,
@@ -3367,6 +3375,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         }
       },
       reset() {
+        resetEpoch += 1;
         for (const ac of activeAborts) {
           if (!ac.signal.aborted) ac.abort();
         }

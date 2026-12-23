@@ -185,7 +185,8 @@ interface InternalContainerHooks {
     scopedAsyncInFlight: Map<symbol, Promise<unknown>>,
     scopedTransientDisposables: unknown[],
     idStack: symbol[],
-    nameStack: string[]
+    nameStack: string[],
+    isScopeStale?: () => boolean
   ): Promise<T>;
   isDisposed(): boolean;
 }
@@ -197,9 +198,9 @@ function createInternalContainer(
   const registry = new Map<symbol, ServiceDescriptor<unknown>>();
   const multiRegistry = new Map<symbol, ServiceDescriptor<unknown>[]>();
   const singletons = new Map<symbol, unknown>();
-  const multiSingletons = new WeakMap<ServiceDescriptor<unknown>, unknown>();
+  let multiSingletons = new WeakMap<ServiceDescriptor<unknown>, unknown>();
   const singletonPromises = new Map<symbol, Promise<unknown>>();
-  const multiSingletonPromises = new WeakMap<ServiceDescriptor<unknown>, Promise<unknown>>();
+  let multiSingletonPromises = new WeakMap<ServiceDescriptor<unknown>, Promise<unknown>>();
   const rootTransientDisposables: unknown[] = [];
   const strictCaptiveDefault = Boolean(options.strict || options.checkCaptiveDependencies);
   let disposed = false;
@@ -494,7 +495,8 @@ function createInternalContainer(
       scopedAsyncInFlight: Map<symbol, Promise<unknown>>,
       scopedTransientDisposables: unknown[],
       idStack: symbol[],
-      nameStack: string[]
+      nameStack: string[],
+      isScopeStale?: () => boolean
     ): Promise<T> {
       assertActive(`resolve service "${token.name}"`);
 
@@ -563,7 +565,8 @@ function createInternalContainer(
               scopedAsyncInFlight,
               scopedTransientDisposables,
               nextIds,
-              nextNames
+              nextNames,
+              isScopeStale
             )
           )
         );
@@ -571,7 +574,12 @@ function createInternalContainer(
         const isStillRegistered = descriptor.multi
           ? (multiRegistry.get(token.id)?.includes(descriptor) ?? false)
           : registry.get(token.id) === descriptor;
-        if (disposed || disposeEpoch !== startEpoch || parentHooks?.isDisposed()) {
+        if (
+          disposed ||
+          disposeEpoch !== startEpoch ||
+          parentHooks?.isDisposed() ||
+          (descriptor.lifetime !== 'singleton' && isScopeStale?.())
+        ) {
           deleteInFlight();
           try {
             await disposeInstance(instance);
@@ -663,7 +671,8 @@ function createInternalContainer(
     scopedAsyncInFlight: Map<symbol, Promise<unknown>>,
     scopedTransientDisposables: unknown[],
     idStack: symbol[],
-    nameStack: string[]
+    nameStack: string[],
+    isScopeStale?: () => boolean
   ): Promise<T> {
     assertActive(`resolve service "${token.name}"`);
     if (idStack.includes(token.id)) {
@@ -688,7 +697,8 @@ function createInternalContainer(
       scopedAsyncInFlight,
       scopedTransientDisposables,
       idStack,
-      nameStack
+      nameStack,
+      isScopeStale
     );
   }
 
@@ -726,7 +736,8 @@ function createInternalContainer(
     token: InjectionToken<T>,
     scopedCache: Map<symbol, unknown>,
     scopedAsyncInFlight: Map<symbol, Promise<unknown>>,
-    scopedTransientDisposables: unknown[]
+    scopedTransientDisposables: unknown[],
+    isScopeStale?: () => boolean
   ): Promise<T[]> {
     assertActive(`resolveAllAsync "${token.name}"`);
     const descriptors = hooks.getMultiDescriptors(token.id);
@@ -739,7 +750,8 @@ function createInternalContainer(
           scopedAsyncInFlight,
           scopedTransientDisposables,
           [],
-          []
+          [],
+          isScopeStale
         )
       )
     );
@@ -757,8 +769,9 @@ function createInternalContainer(
     assertActive('create scope');
     let scopedInstances = new Map<symbol, unknown>();
     let scopedAsyncInFlight = new Map<symbol, Promise<unknown>>();
-    const scopedTransientDisposables: unknown[] = [];
+    let scopedTransientDisposables: unknown[] = [];
     let scopeDisposed = false;
+    let scopeEpoch = 0;
 
     function assertScopeActive(action: string): void {
       if (scopeDisposed || disposed || parentHooks?.isDisposed()) {
@@ -776,13 +789,15 @@ function createInternalContainer(
       },
       resolveAsync: <T>(token: InjectionToken<T>) => {
         assertScopeActive(`resolveAsync "${token.name}"`);
+        const startScopeEpoch = scopeEpoch;
         return resolveAsyncByToken(
           token,
           scopedInstances,
           scopedAsyncInFlight,
           scopedTransientDisposables,
           [],
-          []
+          [],
+          () => scopeDisposed || scopeEpoch !== startScopeEpoch
         );
       },
       tryResolve: <T>(token: InjectionToken<T>) => {
@@ -803,11 +818,13 @@ function createInternalContainer(
       },
       resolveAllAsync: <T>(token: InjectionToken<T>) => {
         assertScopeActive(`resolveAllAsync "${token.name}"`);
+        const startScopeEpoch = scopeEpoch;
         return resolveAllAsyncWithScope(
           token,
           scopedInstances,
           scopedAsyncInFlight,
-          scopedTransientDisposables
+          scopedTransientDisposables,
+          () => scopeDisposed || scopeEpoch !== startScopeEpoch
         );
       },
       isDisposed: () => scopeDisposed || disposed || Boolean(parentHooks?.isDisposed()),
@@ -841,9 +858,10 @@ function createInternalContainer(
         }
       },
       clear: () => {
+        scopeEpoch += 1;
         scopedInstances = new Map();
         scopedAsyncInFlight = new Map();
-        scopedTransientDisposables.length = 0;
+        scopedTransientDisposables = [];
       },
     };
   }
@@ -981,7 +999,9 @@ function createInternalContainer(
     const singletonEntries = Array.from(singletons.values()).reverse();
     const transientEntries = rootTransientDisposables.slice().reverse();
     singletons.clear();
+    multiSingletons = new WeakMap();
     singletonPromises.clear();
+    multiSingletonPromises = new WeakMap();
     rootTransientDisposables.length = 0;
 
     const errors: unknown[] = [];

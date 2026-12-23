@@ -89,6 +89,45 @@ function sanitizeFlightJson<T = unknown>(
   }
 }
 
+function unescapeFlightPropValue(
+  value: unknown,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet()
+): unknown {
+  if (typeof value === 'string') {
+    return value.startsWith('$$') ? value.slice(1) : value;
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (depth > MAX_FLIGHT_RECONSTRUCT_DEPTH || ancestors.has(value)) {
+    return null;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => unescapeFlightPropValue(item, depth + 1, ancestors));
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_FLIGHT_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: unescapeFlightPropValue(v, depth + 1, ancestors),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return clean;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 const DISALLOWED_INTRINSIC_TAGS = new Set(['script', 'object', 'embed', 'base', 'link', 'meta']);
 const VALID_INTRINSIC_TAG_RE = /^[a-zA-Z][a-zA-Z0-9-]*$/;
 
@@ -510,18 +549,23 @@ function reconstructFlightNode(
         ) {
           continue;
         }
+        const resolvedPropValue = unescapeFlightPropValue(v);
         if (!isClientRef) {
           const lowerK = k.toLowerCase();
           if (UNSAFE_INTRINSIC_PROPS.has(lowerK)) continue;
           if (/^on(?:$|[A-Za-z])/i.test(k) && typeof v !== 'function') continue;
           if (lowerK === 'ref' && v !== undefined && v !== null && typeof v !== 'function') continue;
           if (lowerK === 'style' && v !== undefined && v !== null && !isPlainRecord(v)) continue;
-          if (URL_BEARING_PROPS.has(lowerK) && typeof v === 'string' && !isSafeFlightUrl(v)) {
+          if (
+            URL_BEARING_PROPS.has(lowerK) &&
+            typeof resolvedPropValue === 'string' &&
+            !isSafeFlightUrl(resolvedPropValue)
+          ) {
             continue;
           }
         }
         Object.defineProperty(cleanProps, k, {
-          value: v,
+          value: resolvedPropValue,
           writable: true,
           enumerable: true,
           configurable: true,

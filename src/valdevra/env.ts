@@ -138,9 +138,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function cloneConfigValue<T>(value: T): T {
+function cloneConfigValue<T>(value: T, seen = new WeakMap<object, unknown>()): T {
   if (Array.isArray(value)) {
-    return value.map((item) => cloneConfigValue(item)) as unknown as T;
+    if (seen.has(value)) return seen.get(value) as T;
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (const item of value) out.push(cloneConfigValue(item, seen));
+    return out as unknown as T;
   }
   if (value instanceof Date) {
     return new Date(value.getTime()) as unknown as T;
@@ -149,27 +153,28 @@ function cloneConfigValue<T>(value: T): T {
     return new RegExp(value.source, value.flags) as unknown as T;
   }
   if (isPlainRecord(value)) {
+    if (seen.has(value)) return seen.get(value) as T;
     const out: Record<string, unknown> = {};
+    seen.set(value, out);
     for (const [k, v] of Object.entries(value)) {
       if (UNSAFE_CONFIG_KEYS.has(k)) continue;
-      out[k] = cloneConfigValue(v);
+      out[k] = cloneConfigValue(v, seen);
     }
     return out as T;
   }
   return value;
 }
 
-function deepFreezeValue<T>(value: T): T {
+function deepFreezeValue<T>(value: T, seen = new WeakSet<object>()): T {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return value;
   if (Array.isArray(value)) {
-    for (const item of value) {
-      deepFreezeValue(item);
-    }
+    seen.add(value);
+    for (const item of value) deepFreezeValue(item, seen);
     return Object.freeze(value);
   }
   if (isPlainRecord(value)) {
-    for (const val of Object.values(value)) {
-      deepFreezeValue(val);
-    }
+    seen.add(value);
+    for (const val of Object.values(value)) deepFreezeValue(val, seen);
     return Object.freeze(value);
   }
   return value;
@@ -348,7 +353,7 @@ export function parseDotEnvDetailed(
       i = lineEnd;
     }
 
-    if (overrideDuplicates || !Object.prototype.hasOwnProperty.call(values, key)) {
+    if (overrideDuplicates || !hasOwn(values, key)) {
       values[key] = parsedValue;
       meta[key] = { key, value: parsedValue, quoted, line: entryLine };
     }
@@ -616,7 +621,7 @@ export function pickClientEnv(
   for (const [key, val] of Object.entries(source)) {
     if (val === undefined || !key.startsWith(prefix)) continue;
     const remainder = key.slice(prefix.length);
-    if (!allowSet.has(key) && isSensitiveEnvKey(remainder)) {
+    if (!allowSet.has(key) && (isSensitiveEnvKey(remainder) || isSensitiveEnvKey(key))) {
       throw new ValdevraEnvError(
         `Refusing to expose sensitive environment variable "${key}" to client/public runtime.`
       );
@@ -849,15 +854,24 @@ export function mergeConfigLayers<T extends Record<string, any>>(
 ): T {
   const target: Record<string, unknown> = {};
 
-  const applyMerge = (dest: Record<string, unknown>, src: Record<string, unknown>) => {
+  const applyMerge = (
+    dest: Record<string, unknown>,
+    src: Record<string, unknown>,
+    seen: WeakMap<object, Record<string, unknown>>
+  ) => {
+    seen.set(src, dest);
     for (const [key, val] of Object.entries(src)) {
       if (UNSAFE_CONFIG_KEYS.has(key) || val === undefined) continue;
-      if (isPlainRecord(val) && isPlainRecord(dest[key])) {
-        applyMerge(dest[key] as Record<string, unknown>, val);
-      } else if (isPlainRecord(val)) {
-        const fresh: Record<string, unknown> = {};
-        applyMerge(fresh, val);
-        dest[key] = fresh;
+      if (isPlainRecord(val)) {
+        if (seen.has(val)) {
+          dest[key] = seen.get(val);
+        } else if (isPlainRecord(dest[key])) {
+          applyMerge(dest[key] as Record<string, unknown>, val, seen);
+        } else {
+          const fresh: Record<string, unknown> = {};
+          dest[key] = fresh;
+          applyMerge(fresh, val, seen);
+        }
       } else {
         dest[key] = cloneConfigValue(val);
       }
@@ -866,7 +880,7 @@ export function mergeConfigLayers<T extends Record<string, any>>(
 
   for (const layer of layers) {
     if (layer && isPlainRecord(layer)) {
-      applyMerge(target, layer as Record<string, unknown>);
+      applyMerge(target, layer as Record<string, unknown>, new WeakMap());
     }
   }
 
@@ -1089,12 +1103,17 @@ export function createConfigStore<TConfig extends Record<string, any>>(
 ): ConfigStore<TConfig> {
   const envSourceInit = options.envSource ?? readRuntimeEnv();
   const environment = detectAppEnvironment(envSourceInit, options.environment);
-  const secretSet = new Set<string>(options.secretPaths ?? []);
-  const publicSet = new Set<string>(options.publicPaths ?? []);
+  const normDotPath = (p: string) => p.split('.').filter(Boolean).join('.');
+  const cleanBindingPath = (raw: string) => {
+    const p = normDotPath(raw);
+    return p && !p.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg)) ? p : '';
+  };
+  const secretSet = new Set<string>((options.secretPaths ?? []).map(normDotPath).filter(Boolean));
+  const publicSet = new Set<string>((options.publicPaths ?? []).map(normDotPath).filter(Boolean));
 
-  for (const [dotPath, binding] of Object.entries(options.envBindings ?? {})) {
-    if (dotPath.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg))) continue;
-    if (binding.secret) secretSet.add(dotPath);
+  for (const [rawDotPath, binding] of Object.entries(options.envBindings ?? {})) {
+    const dotPath = cleanBindingPath(rawDotPath);
+    if (dotPath && binding.secret) secretSet.add(dotPath);
   }
 
   let activeEnvSource: Record<string, string | undefined> = { ...envSourceInit };
@@ -1163,8 +1182,9 @@ export function createConfigStore<TConfig extends Record<string, any>>(
     const buildLayerFinal = cloneConfigValue(buildLayer);
     const envBindingsApplied: ConfigDiagnosticReport['envBindingsApplied'] = [];
 
-    for (const [dotPath, binding] of Object.entries(options.envBindings ?? {})) {
-      if (dotPath.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg))) continue;
+    for (const [rawDotPath, binding] of Object.entries(options.envBindings ?? {})) {
+      const dotPath = cleanBindingPath(rawDotPath);
+      if (!dotPath) continue;
       const rawVal = hasOwn(envMap, binding.env) ? envMap[binding.env] : undefined;
       const secret = Boolean(binding.secret) || isSecretPath(dotPath, secretSet);
       if (rawVal !== undefined) {

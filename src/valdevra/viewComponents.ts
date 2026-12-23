@@ -760,11 +760,13 @@ export const Dialog = defineComponent<DialogProps>(
       if (typeof raw === 'string') {
         if (typeof document === 'undefined') return null;
         if (raw === 'body') return (document.body as unknown as DomElementLike) ?? null;
-        return (
-          (document.querySelector(raw) as unknown as DomElementLike | null) ??
-          (document.body as unknown as DomElementLike | null) ??
-          null
-        );
+        let found: DomElementLike | null = null;
+        try {
+          found = document.querySelector(raw) as unknown as DomElementLike | null;
+        } catch {
+          found = null;
+        }
+        return found ?? (document.body as unknown as DomElementLike | null) ?? null;
       }
       return (raw as unknown as DomElementLike) ?? null;
     };
@@ -1947,6 +1949,11 @@ export const Combobox = defineComponent<ComboboxProps>(
 
     const getFiltered = () =>
       filtering.get() ? filterComboboxOptions(allOptions, query.get()) : allOptions;
+    const closePopup = () => {
+      open.set(false);
+      filtering.set(false);
+      activeIdx.set(-1);
+    };
     const selectOption = (opt: ComboboxOption) => {
       if (opt.disabled) return;
       if (props.value && isReadableSignal(props.value)) {
@@ -1955,9 +1962,7 @@ export const Combobox = defineComponent<ComboboxProps>(
         internalVal.set(opt.value);
       }
       query.set(opt.label);
-      filtering.set(false);
-      open.set(false);
-      activeIdx.set(-1);
+      closePopup();
       props.onSelect?.(opt);
     };
 
@@ -1977,8 +1982,7 @@ export const Combobox = defineComponent<ComboboxProps>(
       const onDocClick = (ev: MouseEvent) => {
         const target = ev.target as Node | null;
         if (wrapRef.current && target && !containsSafe(wrapRef.current, target)) {
-          open.set(false);
-          filtering.set(false);
+          closePopup();
         }
       };
       document.addEventListener('mousedown', onDocClick, true);
@@ -1992,9 +1996,7 @@ export const Combobox = defineComponent<ComboboxProps>(
           ev.preventDefault?.();
           ev.stopPropagation?.();
         }
-        open.set(false);
-        filtering.set(false);
-        activeIdx.set(-1);
+        closePopup();
         return;
       }
       if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Home' || ev.key === 'End') {

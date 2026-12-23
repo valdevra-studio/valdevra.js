@@ -1171,3 +1171,63 @@ test('@valdevra/react ADR-154: ValdevraRscOutlet blocks unsafe cite URLs, strips
   assert.ok(safeHtml.includes('cite="https://valdevra.dev/spec"'));
   assert.ok(safeHtml.includes('safe-cite'));
 });
+
+test('@valdevra/react ADR-160: RSC Flight round-trip unescapes $$ string props on intrinsic elements and client components', async () => {
+  const PriceBadge = defineClientReference<{
+    amount: string;
+    literalRef: string;
+    meta: { label: string; tags: string[] };
+  }>({
+    id: 'valdevra.client.PriceBadge',
+    name: 'PriceBadge',
+    chunks: ['price-badge.js'],
+  });
+
+  const flight = renderRscFlightStream({
+    root: rscElement(
+      'div',
+      { title: '$100', 'data-raw': '$$raw', 'data-ref': '$@9' },
+      rscElement(PriceBadge, {
+        amount: '$49.99',
+        literalRef: '$@0',
+        meta: { label: '$USD', tags: ['$sale', '$$vip'] },
+      })
+    ),
+  });
+  const text = await flight.collectText();
+  const decoded = decodeRscFlightText(text);
+
+  function PriceBadgeClient({
+    amount,
+    literalRef,
+    meta,
+  }: {
+    amount: string;
+    literalRef: string;
+    meta: { label: string; tags: string[] };
+  }) {
+    return (
+      <span
+        data-amount={amount}
+        data-literal-ref={literalRef}
+        data-label={meta.label}
+        data-tags={meta.tags.join('|')}
+      />
+    );
+  }
+
+  const html = renderToStaticMarkup(
+    <ValdevraRscOutlet
+      payload={decoded}
+      clientRegistry={{ 'valdevra.client.PriceBadge': PriceBadgeClient }}
+    />
+  );
+  assert.ok(html.includes('title="$100"'));
+  assert.ok(html.includes('data-raw="$$raw"'));
+  assert.ok(html.includes('data-ref="$@9"'));
+  assert.ok(html.includes('data-amount="$49.99"'));
+  assert.ok(html.includes('data-literal-ref="$@0"'));
+  assert.ok(html.includes('data-label="$USD"'));
+  assert.ok(html.includes('data-tags="$sale|$$vip"'));
+});
+

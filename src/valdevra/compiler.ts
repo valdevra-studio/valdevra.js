@@ -1252,6 +1252,20 @@ function hoistStaticCalls(source: string): {
     }
     const startIdx = match.index;
     const openParenIdx = startIdx + 1;
+    let prevNonWs = startIdx - 1;
+    while (prevNonWs >= 0 && /\s/.test(masked[prevNonWs])) prevNonWs--;
+    const prevWord = /\b([A-Za-z_$][\w$]*)\s*$/.exec(
+      masked.slice(Math.max(0, startIdx - 24), startIdx)
+    )?.[1];
+    if (
+      (prevNonWs >= 0 && masked[prevNonWs] === '.') ||
+      prevWord === 'function' ||
+      prevWord === 'new'
+    ) {
+      out += source.slice(cursor, startIdx + 2);
+      cursor = startIdx + 2;
+      continue;
+    }
     const endIdx = findBalancedEnd(source, openParenIdx, masked);
     if (endIdx < 0) {
       out += source.slice(cursor);

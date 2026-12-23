@@ -624,7 +624,7 @@ export function parseFormData<TValues extends Record<string, unknown> = Record<s
 
     if (isFileEntryLike(rawValue)) {
       if (rawValue.name === '' && rawValue.size === 0) continue;
-      if (!files[canonPath]) files[canonPath] = [];
+      if (!hasOwn.call(files, canonPath)) files[canonPath] = [];
       const rawSize = Number(rawValue.size);
       const rawLastMod = Number(rawValue.lastModified ?? 0);
       files[canonPath].push({
@@ -964,6 +964,17 @@ export function createForm<
     }
   }
 
+  function cancelAsyncField(key: string): void {
+    clearAsyncFieldTimerAndAbort(key);
+    asyncSeq.set(key, (asyncSeq.get(key) ?? 0) + 1);
+    const cur = validatingFields.peek();
+    if (hasOwn.call(cur, key)) {
+      const next = { ...cur };
+      delete next[key];
+      validatingFields.set(next);
+    }
+  }
+
   function setSingleFieldError(name: string, msg: string | undefined | null, fromSync = false): void {
     const key = canon(name);
     const prev = fieldErrors.peek();
@@ -1090,7 +1101,7 @@ export function createForm<
         const p = normalizeSchemaErrorPath(issue.path);
         if (!p) {
           if (!schemaFormError) schemaFormError = issue.message;
-        } else if (!(p in schemaFieldErrors)) {
+        } else if (!hasOwn.call(schemaFieldErrors, p)) {
           schemaFieldErrors[p] = issue.message;
         }
       }
@@ -1249,7 +1260,10 @@ export function createForm<
       formError.set(asyncTop);
     });
 
-    if (syncErr) return syncErr;
+    if (syncErr) {
+      if (getAsyncValidator(key)) cancelAsyncField(key);
+      return syncErr;
+    }
     if (opts.includeAsync !== false && getAsyncValidator(key)) {
       return runAsyncFieldValidator(key);
     }
@@ -1272,13 +1286,17 @@ export function createForm<
       reconcileSyncErrors({ ...sync, topError }, scopedSet);
     });
 
-    if (opts.includeAsync !== false) {
-      const asyncTargets = targetKeys.filter(
-        (key) => Boolean(getAsyncValidator(key)) && !hasOwn.call(sync.errors, key)
-      );
-      if (asyncTargets.length > 0) {
-        await Promise.all(asyncTargets.map((key) => runAsyncFieldValidator(key)));
+    const asyncTargets: string[] = [];
+    for (const key of targetKeys) {
+      if (!getAsyncValidator(key)) continue;
+      if (hasOwn.call(sync.errors, key)) {
+        cancelAsyncField(key);
+      } else if (opts.includeAsync !== false) {
+        asyncTargets.push(key);
       }
+    }
+    if (asyncTargets.length > 0) {
+      await Promise.all(asyncTargets.map((key) => runAsyncFieldValidator(key)));
     }
 
     const currentErrors = fieldErrors.peek();
@@ -1314,20 +1332,25 @@ export function createForm<
       formError.set(topError);
     });
 
-    if (opts.includeAsync !== false) {
-      const asyncNames = new Set<string>();
-      for (const [k, v] of registeredOptions.entries()) {
-        if (v.asyncValidator) asyncNames.add(k);
+    const asyncNames = new Set<string>();
+    for (const [k, v] of registeredOptions.entries()) {
+      if (v.asyncValidator) asyncNames.add(k);
+    }
+    if (options.asyncValidators) {
+      for (const k of Object.keys(options.asyncValidators)) {
+        asyncNames.add(canon(k));
       }
-      if (options.asyncValidators) {
-        for (const k of Object.keys(options.asyncValidators)) {
-          asyncNames.add(canon(k));
-        }
+    }
+    const candidates: string[] = [];
+    for (const name of asyncNames) {
+      if (hasOwn.call(sync.errors, name)) {
+        cancelAsyncField(name);
+      } else if (opts.includeAsync !== false) {
+        candidates.push(name);
       }
-      const candidates = Array.from(asyncNames).filter((name) => !hasOwn.call(sync.errors, name));
-      if (candidates.length > 0) {
-        await Promise.all(candidates.map((name) => runAsyncFieldValidator(name)));
-      }
+    }
+    if (candidates.length > 0) {
+      await Promise.all(candidates.map((name) => runAsyncFieldValidator(name)));
     }
 
     const finalFieldErrors = { ...fieldErrors.peek() };
@@ -1387,8 +1410,12 @@ export function createForm<
           formError.set(sync.topError);
         }
       });
-      if (!hasOwn.call(sync.errors, key) && getAsyncValidator(key)) {
-        scheduleAsyncValidation(key);
+      if (getAsyncValidator(key)) {
+        if (hasOwn.call(sync.errors, key)) {
+          cancelAsyncField(key);
+        } else {
+          scheduleAsyncValidation(key);
+        }
       }
     }
   }
@@ -1461,7 +1488,7 @@ export function createForm<
       if (dirtySnapshot && currentSnapshot) {
         for (const leafPath of collectLeafPaths(currentSnapshot)) {
           const ck = canon(leafPath);
-          if (dirtySnapshot[ck]) {
+          if (ownGet(dirtySnapshot, ck)) {
             mergedValues = setFormPathValue(
               mergedValues,
               ck,
@@ -1601,8 +1628,8 @@ export function createForm<
       value: getFormPathValue(values.get(), key) as TField,
       initialValue: getFormPathValue(initialBaseline, key) as TField,
       error: err,
-      touched: Boolean(touchedFields.get()[key]),
-      dirty: Boolean(dirtyFields.get()[key]),
+      touched: Boolean(ownGet(touchedFields.get(), key)),
+      dirty: Boolean(ownGet(dirtyFields.get(), key)),
       validating,
       a11y,
     };
@@ -1694,7 +1721,7 @@ export function createForm<
     opts: { defaultValue?: unknown; keepError?: boolean; keepTouched?: boolean; keepDirty?: boolean } = {}
   ): void {
     const key = canon(name);
-    clearAsyncFieldTimerAndAbort(key);
+    cancelAsyncField(key);
 
     batch(() => {
       if (opts.defaultValue !== undefined) {
@@ -1720,11 +1747,6 @@ export function createForm<
       if (hasOwn.call(nextFiles, key)) {
         delete nextFiles[key];
         fileMetadata.set(nextFiles);
-      }
-      const curVal = { ...validatingFields.peek() };
-      if (hasOwn.call(curVal, key)) {
-        delete curVal[key];
-        validatingFields.set(curVal);
       }
     });
   }
@@ -1850,10 +1872,7 @@ export function createForm<
     };
 
     for (const k of new Set([...asyncTimers.keys(), ...asyncAbortControllers.keys()])) {
-      if (re.test(k)) {
-        clearAsyncFieldTimerAndAbort(k);
-        asyncSeq.set(k, (asyncSeq.get(k) ?? 0) + 1);
-      }
+      if (re.test(k)) cancelAsyncField(k);
     }
     const nextSyncOwned = new Set<string>();
     for (const k of syncOwnedErrors) {
@@ -2269,7 +2288,11 @@ export function createForm<
       draftTimer = null;
     }
     if (draftConfig && draftStorage) {
-      draftStorage.removeItem(draftConfig.key);
+      try {
+        draftStorage.removeItem(draftConfig.key);
+      } catch {
+        // Ignore restricted storage environments
+      }
     }
   }
 

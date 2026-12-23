@@ -508,14 +508,18 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     initialMessages[norm] = msgs;
   }
 
-  const supportedLocales = Array.from(
-    new Set(
-      (options.supportedLocales && options.supportedLocales.length > 0
-        ? options.supportedLocales
-        : Object.keys(initialMessages)
-      ).map(normalizeLocale)
-    )
-  );
+  const rawSupported =
+    options.supportedLocales && options.supportedLocales.length > 0
+      ? options.supportedLocales
+      : Object.keys(initialMessages);
+  const supportedSet = new Set<string>();
+  for (const loc of rawSupported) {
+    const raw = loc.trim();
+    if (!raw || UNSAFE_KEYS.has(raw)) continue;
+    const norm = normalizeLocale(raw);
+    if (norm && !UNSAFE_KEYS.has(norm)) supportedSet.add(norm);
+  }
+  const supportedLocales = Array.from(supportedSet);
 
   const catalogsSignal = signal<TranslationCatalogs>(initialMessages);
   const loadingLocalesSignal = signal<string[]>([]);
