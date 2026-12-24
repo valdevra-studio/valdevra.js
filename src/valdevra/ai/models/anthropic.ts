@@ -15,9 +15,12 @@ import {
   type AiUsage,
 } from '../types.ts';
 import {
+  assertNotModelRedirect,
   isRetryableHttpStatus,
+  normalizeModelBaseUrl,
   readHttpErrorDetail,
   resolveApiKey,
+  sanitizeModelHeaders,
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
@@ -175,7 +178,11 @@ function buildPayload(
 export function createAnthropicModel(options: AnthropicModelOptions): AiModelAdapter {
   const provider = 'anthropic';
   const id = options.id ?? `anthropic:${options.model}`;
-  const baseUrl = (options.baseUrl ?? 'https://api.anthropic.com/v1').replace(/\/+$/, '');
+  const baseUrl = normalizeModelBaseUrl(
+    options.baseUrl,
+    'https://api.anthropic.com/v1',
+    provider
+  );
   const version = options.anthropicVersion ?? '2023-06-01';
   const fetchFn: FetchLike = options.fetch ?? globalThis.fetch;
 
@@ -183,15 +190,20 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
     const apiKey = await resolveApiKey(options.apiKey, provider, true);
     const res = await fetchFn(`${baseUrl}/messages`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': version,
-        ...(options.headers ?? {}),
-      },
+      headers: sanitizeModelHeaders(
+        {
+          'content-type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': version,
+        },
+        options.headers,
+        provider
+      ),
       body: JSON.stringify(buildPayload(options, request, stream)),
       signal: request.signal,
+      redirect: 'manual',
     });
+    await assertNotModelRedirect(res, provider);
     if (!res.ok) {
       const detail = await readHttpErrorDetail(res);
       throw new ValdevraAiError(

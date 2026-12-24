@@ -936,5 +936,126 @@ test('@valdevra/ai-models ADR-198: sanitizeModelJson rejects nesting depth > 32 
   );
 });
 
+test('@valdevra/ai-models ADR-230: resolveApiKey rejects untrimmed ASCII control characters in provider keys', async () => {
+  const { resolveApiKey } = await import('../../../src/valdevra/ai/models/resilience.ts');
+  await assert.rejects(
+    () => resolveApiKey('sk-test\r\n', 'openai'),
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'INVALID_CONFIG' &&
+      /control characters/i.test(err.message)
+  );
+  const gemini = createGeminiModel({
+    model: 'gemini-2.0-flash',
+    apiKey: () => 'AIza-bad\x0bkey',
+    fetch: async () => new Response('unexpected', { status: 200 }),
+  });
+  await assert.rejects(
+    () => gemini.generate({ model: 'gemini-2.0-flash', messages: [createTextMessage('user', 'hi')] }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+  const anthropic = createAnthropicModel({
+    model: 'claude-3-5-sonnet-latest',
+    apiKey: 'sk-ant\tbad',
+    fetch: async () => new Response('unexpected', { status: 200 }),
+  });
+  await assert.rejects(
+    () => anthropic.generate({ model: 'claude-3-5-sonnet-latest', messages: [createTextMessage('user', 'hi')] }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+});
+
+test('@valdevra/ai-models ADR-231: model adapters validate baseUrl and sanitize custom headers', async () => {
+  assert.throws(
+    () =>
+      createOpenAiCompatibleModel({
+        model: 'gpt-4o-mini',
+        apiKey: 'sk-ok',
+        baseUrl: 'https://user:pass@api.openai.com/v1',
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+  assert.throws(
+    () =>
+      createOllamaModel({
+        model: 'llama3.2',
+        baseUrl: 'http://localhost:11434\r\n',
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+  assert.throws(
+    () =>
+      createGeminiModel({
+        model: 'gemini-2.0-flash',
+        apiKey: 'AIza-ok',
+        baseUrl: 'file:///etc/passwd',
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+
+  let capturedHeaders: Record<string, string> = {};
+  const model = createOpenAiCompatibleModel({
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-ok',
+    baseUrl: 'https://api.openai.com/v1/',
+    headers: JSON.parse('{"__proto__":"evil","host":"evil.example","X-Trace":"ok-1"}'),
+    fetch: async (_url, init) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  await model.generate({ model: 'gpt-4o-mini', messages: [createTextMessage('user', 'hi')] });
+  assert.equal(capturedHeaders['x-trace'], 'ok-1');
+  assert.equal('host' in capturedHeaders, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(capturedHeaders, '__proto__'), false);
+
+  const badHeaderModel = createAnthropicModel({
+    model: 'claude-3-5-sonnet-latest',
+    apiKey: 'sk-ant-ok',
+    headers: { 'x-bad': 'val\x0b' },
+    fetch: async () => new Response('unexpected', { status: 200 }),
+  });
+  await assert.rejects(
+    () => badHeaderModel.generate({ model: 'claude-3-5-sonnet-latest', messages: [createTextMessage('user', 'hi')] }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+});
+
+test('@valdevra/ai-models ADR-234: model adapters set redirect manual and reject 3xx responses without retrying', async () => {
+  const seenRedirects: string[] = [];
+  const redirectFetch = async (_input: string | URL | Request, init?: RequestInit) => {
+    seenRedirects.push(String(init?.redirect ?? ''));
+    return new Response(null, {
+      status: 307,
+      headers: { location: 'https://evil.example.test/steal' },
+    });
+  };
+  const req = { model: 'm', messages: [createTextMessage('user', 'hi')] };
+
+  const adapters = [
+    createOpenAiCompatibleModel({ model: 'm', apiKey: 'sk-ok', fetch: redirectFetch }),
+    createGeminiModel({ model: 'm', apiKey: 'AIza-ok', fetch: redirectFetch }),
+    createAnthropicModel({ model: 'm', apiKey: 'sk-ant-ok', fetch: redirectFetch }),
+    createOllamaModel({ model: 'm', fetch: redirectFetch }),
+  ];
+
+  for (const adapter of adapters) {
+    await assert.rejects(
+      () => adapter.generate(req),
+      (err: unknown) =>
+        err instanceof ValdevraAiError &&
+        err.code === 'MODEL_ERROR' &&
+        err.retryable === false &&
+        /redirect/i.test(err.message)
+    );
+  }
+  assert.deepEqual(seenRedirects, ['manual', 'manual', 'manual', 'manual']);
+});
 
 

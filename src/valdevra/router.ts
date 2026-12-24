@@ -3800,9 +3800,21 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
   const inflightGets = new Map<string, Promise<RemoteRoutePayload<unknown>>>();
 
   function buildTargetUrl(rawPath: string): string {
+    if (CONTROL_CHAR_RE.test(baseUrl) || CONTROL_CHAR_RE.test(rawPath)) {
+      throw new Error('Control characters in route URL');
+    }
     const withBase = withBasePath(rawPath, basePath);
     if (HTTP_HIER_RE.test(withBase)) return withBase;
     return `${baseUrl}${withBase.startsWith('/') ? withBase : `/${withBase}`}`;
+  }
+
+  async function parseJson<T>(res: Response, kind: string, url: string): Promise<T> {
+    const jsonText = await res.text();
+    try {
+      return sanitizeRouterPayload(JSON.parse(jsonText)) as T;
+    } catch {
+      throw new Error(`Invalid JSON ${kind} response from "${url}" (HTTP ${res.status})`);
+    }
   }
 
   async function load<TData = unknown>(
@@ -3826,12 +3838,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
           ...(reqOptions.headers ?? {}),
         },
       });
-      const jsonText = await res.text();
-      try {
-        return sanitizeRouterPayload(JSON.parse(jsonText)) as RemoteRoutePayload<TData>;
-      } catch {
-        throw new Error(`Invalid JSON route response from "${url}" (HTTP ${res.status})`);
-      }
+      return parseJson<RemoteRoutePayload<TData>>(res, 'route', url);
     })().finally(() => {
       if (inflightGets.get(url) === task) {
         inflightGets.delete(url);
@@ -3853,6 +3860,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
     const res = await fetchImpl(url, {
       method: reqOptions.method ?? 'POST',
       signal: reqOptions.signal,
+      redirect: 'manual',
       headers: {
         accept: 'application/json',
         'content-type': 'application/json',
@@ -3862,12 +3870,10 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
       },
       body: JSON.stringify(payload ?? {}),
     });
-    const jsonText = await res.text();
-    try {
-      return sanitizeRouterPayload(JSON.parse(jsonText)) as RouteActionResult<TResult>;
-    } catch {
-      throw new Error(`Invalid JSON action response from "${url}" (HTTP ${res.status})`);
+    if (res.status >= 300 && res.status < 400) {
+      throw new Error(`Route action redirect (${res.status}) from "${url}"`);
     }
+    return parseJson<RouteActionResult<TResult>>(res, 'action', url);
   }
 
   return {

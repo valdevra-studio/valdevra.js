@@ -15,9 +15,12 @@ import {
   type AiUsage,
 } from '../types.ts';
 import {
+  assertNotModelRedirect,
   isRetryableHttpStatus,
+  normalizeModelBaseUrl,
   readHttpErrorDetail,
   resolveApiKey,
+  sanitizeModelHeaders,
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
@@ -215,9 +218,11 @@ function extractParts(rawParts: Array<Record<string, unknown>> | undefined): AiP
 export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
   const provider = 'gemini';
   const id = options.id ?? `gemini:${options.model}`;
-  const baseUrl = (
-    options.baseUrl ?? 'https://generativelanguage.googleapis.com/v1beta'
-  ).replace(/\/+$/, '');
+  const baseUrl = normalizeModelBaseUrl(
+    options.baseUrl,
+    'https://generativelanguage.googleapis.com/v1beta',
+    provider
+  );
   const fetchFn: FetchLike = options.fetch ?? globalThis.fetch;
 
   async function postGemini(request: AiModelRequest, stream: boolean): Promise<Response> {
@@ -228,14 +233,19 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
 
     const res = await fetchFn(endpoint, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-goog-api-key': apiKey,
-        ...(options.headers ?? {}),
-      },
+      headers: sanitizeModelHeaders(
+        {
+          'content-type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        options.headers,
+        provider
+      ),
       body: JSON.stringify(buildPayload(request)),
       signal: request.signal,
+      redirect: 'manual',
     });
+    await assertNotModelRedirect(res, provider);
     if (!res.ok) {
       const detail = await readHttpErrorDetail(res);
       throw new ValdevraAiError(

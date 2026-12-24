@@ -304,7 +304,7 @@ function decodePathFully(input: string): string {
   let converged = false;
   for (let i = 0; i < maxPasses; i++) {
     if (/%00/i.test(current) || CONTROL_CHAR_RE.test(current)) {
-      throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters', 400);
+      throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
     }
     try {
       const next = decodeURIComponent(current);
@@ -314,14 +314,14 @@ function decodePathFully(input: string): string {
       }
       current = next;
     } catch {
-      throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Malformed URL encoding in path', 400);
+      throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Malformed URL encoding in path');
     }
   }
   if (!converged) {
-    throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded', 400);
+    throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded');
   }
   if (CONTROL_CHAR_RE.test(current)) {
-    throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters', 400);
+    throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
   }
   return current;
 }
@@ -333,10 +333,10 @@ export interface SafePathResolution {
 
 export function resolveSafePath(rootDir: string, untrustedPath: string): SafePathResolution {
   if (!rootDir || !rootDir.trim()) {
-    throw new ValdevraSecurityError('PATH_INVALID_ROOT', 'Root directory must not be empty', 400);
+    throw new ValdevraSecurityError('PATH_INVALID_ROOT', 'Root directory must not be empty');
   }
   if (typeof untrustedPath !== 'string' || !untrustedPath.trim()) {
-    throw new ValdevraSecurityError('PATH_EMPTY', 'Target path must not be empty', 400);
+    throw new ValdevraSecurityError('PATH_EMPTY', 'Target path must not be empty');
   }
 
   const decoded = decodePathFully(untrustedPath).replace(/\\/g, '/');
@@ -344,8 +344,7 @@ export function resolveSafePath(rootDir: string, untrustedPath: string): SafePat
   if (/^[a-zA-Z]:/.test(decoded) || decoded.startsWith('//') || decoded.startsWith('/')) {
     throw new ValdevraSecurityError(
       'PATH_TRAVERSAL',
-      `Absolute, UNC, or drive-qualified path is forbidden: "${untrustedPath}"`,
-      400
+      `Absolute, UNC, or drive-qualified path is forbidden: "${untrustedPath}"`
     );
   }
 
@@ -738,14 +737,20 @@ export interface SafeFetchOptions extends OutboundUrlPolicy {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   maxRedirects?: number;
+  /** Additional header names (case-insensitive) to strip on cross-origin redirects. */
+  sensitiveRedirectHeaders?: readonly string[];
 }
 
-function stripSensitiveRedirectHeaders(headersInit: HeadersInit | undefined): Headers | undefined {
+function stripSensitiveRedirectHeaders(
+  headersInit: HeadersInit | undefined,
+  extra?: readonly string[]
+): Headers | undefined {
   if (!headersInit) return undefined;
   const next = new Headers(headersInit);
   next.delete('authorization');
   next.delete('proxy-authorization');
   next.delete('cookie');
+  if (extra) for (const h of extra) { const c = h.trim().toLowerCase(); if (c) next.delete(c); }
   return next;
 }
 
@@ -774,7 +779,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
       if (initialOrigin === null) {
         initialOrigin = targetOrigin;
       } else if (targetOrigin !== initialOrigin) {
-        const stripped = stripSensitiveRedirectHeaders(currentInit.headers);
+        const stripped = stripSensitiveRedirectHeaders(currentInit.headers, options.sensitiveRedirectHeaders);
         currentInit = { ...currentInit, ...(stripped ? { headers: stripped } : {}) };
       }
 
@@ -812,11 +817,11 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location');
         if (!location) return response;
+        sanitizeHeaderValue('location', location);
         if (hop === maxRedirects) {
           throw new ValdevraSecurityError(
             'TOO_MANY_REDIRECTS',
-            `Exceeded maximum safe redirect hops (${maxRedirects})`,
-            400
+            `Exceeded maximum safe redirect hops (${maxRedirects})`
           );
         }
         try {
@@ -824,8 +829,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         } catch {
           throw new ValdevraSecurityError(
             'INVALID_URL',
-            `Malformed redirect Location header: "${location}"`,
-            400
+            `Malformed redirect Location header: "${location}"`
           );
         }
         continue;
@@ -834,7 +838,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
       return response;
     }
 
-    throw new ValdevraSecurityError('SSRF_BLOCKED', 'Safe fetch redirect loop exhausted', 400);
+    throw new ValdevraSecurityError('SSRF_BLOCKED', 'Safe fetch redirect loop exhausted');
   };
 }
 
@@ -859,85 +863,17 @@ export function sanitizeFilename(rawName: string, maxLength = 120): string {
 
 export function detectMimeFromMagicBytes(bytes: Uint8Array): string | null {
   if (!bytes || bytes.length === 0) return null;
+  const match = (off: number, ...seq: number[]) =>
+    bytes.length >= off + seq.length && seq.every((b, i) => bytes[off + i] === b);
 
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-
-  if (
-    bytes.length >= 6 &&
-    bytes[0] === 0x47 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x38 &&
-    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
-    bytes[5] === 0x61
-  ) {
-    return 'image/gif';
-  }
-
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-
-  if (
-    bytes.length >= 5 &&
-    bytes[0] === 0x25 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x44 &&
-    bytes[3] === 0x46 &&
-    bytes[4] === 0x2d
-  ) {
-    return 'application/pdf';
-  }
-
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    (bytes[2] === 0x03 || bytes[2] === 0x05) &&
-    (bytes[3] === 0x04 || bytes[3] === 0x06)
-  ) {
-    return 'application/zip';
-  }
-
-  if (bytes.length >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) {
-    return 'application/x-msdownload';
-  }
-
-  if (
-    bytes.length >= 4 &&
-    bytes[0] === 0x7f &&
-    bytes[1] === 0x45 &&
-    bytes[2] === 0x4c &&
-    bytes[3] === 0x46
-  ) {
-    return 'application/x-elf';
-  }
+  if (match(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  if (match(0, 0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (match(0, 0x47, 0x49, 0x46, 0x38) && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif';
+  if (match(0, 0x52, 0x49, 0x46, 0x46) && match(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp';
+  if (match(0, 0x25, 0x50, 0x44, 0x46, 0x2d)) return 'application/pdf';
+  if (match(0, 0x50, 0x4b) && (bytes[2] === 0x03 || bytes[2] === 0x05) && (bytes[3] === 0x04 || bytes[3] === 0x06)) return 'application/zip';
+  if (match(0, 0x4d, 0x5a)) return 'application/x-msdownload';
+  if (match(0, 0x7f, 0x45, 0x4c, 0x46)) return 'application/x-elf';
 
   const startOffset =
     bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;

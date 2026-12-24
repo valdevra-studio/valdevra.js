@@ -1178,3 +1178,251 @@ test('@valdevra/ai-protocols ADR-227: validateProtocolUrl rejects control charac
   assert.equal(ok.href, 'https://api.example.com/mcp');
 });
 
+test('@valdevra/ai-protocols ADR-230: MCP server and client reject control-char and oversized mcp-session-id headers', async () => {
+  const mcpSrv = createMcpServer({ name: 'adr230-mcp', tools: [] });
+  const handler = mcpSrv.createFetchHandler();
+
+  const makeMockReq = (method: string, sid: string, body?: string) =>
+    ({
+      method,
+      url: 'https://mcp.example.test/mcp',
+      headers: {
+        get: (k: string) => {
+          const lower = k.toLowerCase();
+          if (lower === 'mcp-session-id') return sid;
+          if (lower === 'content-type') return 'application/json';
+          return null;
+        },
+      },
+      text: async () => body ?? '',
+      body: null,
+    }) as unknown as Request;
+
+  const badDelete = await handler(makeMockReq('DELETE', 'sid\x0bbad'));
+  assert.equal(badDelete.status, 400);
+
+  const badPost = await handler(
+    makeMockReq('POST', 's'.repeat(257), JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }))
+  );
+  assert.equal(badPost.status, 400);
+
+  const badClient = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/mcp',
+    fetchImpl: async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (k: string) => {
+            const lower = k.toLowerCase();
+            if (lower === 'mcp-session-id') return 'bad\tsid';
+            if (lower === 'content-type') return 'application/json';
+            return null;
+          },
+        },
+        text: async () => JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }),
+        body: null,
+      }) as unknown as Response,
+  });
+  await assert.rejects(
+    () => badClient.send({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    /invalid mcp-session-id/i
+  );
+});
+
+test('@valdevra/ai-protocols ADR-232: redirect SSRF/origin guards, sensitive header stripping, allowedHosts control chars, and RFC 9110 header tokens', async () => {
+  const {
+    createOpenApiToolset,
+    fetchProtocolWithRedirects,
+  } = await import('./index.ts');
+
+  // 1. Control chars rejected in allowedHosts entries
+  assert.throws(
+    () => validateProtocolUrl('https://api.example.com/mcp', { allowedHosts: ['api.example.com\r\n'] }),
+    /control characters/i
+  );
+
+  // 2. Non-RFC-9110 header names rejected
+  assert.throws(
+    () => sanitizeProtocolHeaders({ 'x-bad header': 'ok' }),
+    /Invalid HTTP header name/i
+  );
+  assert.throws(
+    () => sanitizeProtocolHeaders({ 'x-bad:name': 'ok' }),
+    /Invalid HTTP header name/i
+  );
+
+  // 3. Cross-origin redirect strips sensitive headers and converts 303 POST -> GET
+  const seen: Array<{ url: string; method: string; headers: Record<string, string>; redirect?: string }> = [];
+  const res = await fetchProtocolWithRedirects(
+    async (input, init) => {
+      const url = String(input);
+      seen.push({
+        url,
+        method: String(init?.method ?? 'GET'),
+        headers: { ...(init?.headers as Record<string, string>) },
+        redirect: init?.redirect,
+      });
+      if (url === 'https://a.example.test/start') {
+        return new Response(null, {
+          status: 303,
+          headers: { location: 'https://b.example.test/final' },
+        });
+      }
+      return new Response('ok', { status: 200 });
+    },
+    'https://a.example.test/start',
+    {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer secret',
+        'x-api-key': 'k-123',
+        'x-custom-secret': 'cs-999',
+        'mcp-session-id': 'sid-1',
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ hello: 'world' }),
+    },
+    {
+      allowedHosts: ['a.example.test', 'b.example.test'],
+      sensitiveHeaders: ['x-custom-secret'],
+    }
+  );
+  assert.equal(res.status, 200);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0]?.redirect, 'manual');
+  assert.equal(seen[1]?.method, 'GET');
+  assert.equal(seen[1]?.headers.authorization, undefined);
+  assert.equal(seen[1]?.headers['x-api-key'], undefined);
+  assert.equal(seen[1]?.headers['x-custom-secret'], undefined);
+  assert.equal(seen[1]?.headers['mcp-session-id'], undefined);
+  assert.equal(seen[1]?.headers['content-type'], undefined);
+  assert.equal(seen[1]?.headers.accept, 'application/json');
+
+  // 4. Redirect to loopback/private host is blocked
+  await assert.rejects(
+    () =>
+      fetchProtocolWithRedirects(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://127.0.0.1:9000/internal' },
+          }),
+        'https://a.example.test/start',
+        { method: 'GET' }
+      ),
+    /private or loopback/i
+  );
+
+  // 5. Redirect Location with control characters is blocked
+  await assert.rejects(
+    () =>
+      fetchProtocolWithRedirects(
+        async () =>
+          ({
+            status: 302,
+            headers: {
+              get: (k: string) => (k.toLowerCase() === 'location' ? 'https://b.example.test/x\t' : null),
+            },
+            body: null,
+          }) as unknown as Response,
+        'https://a.example.test/start',
+        { method: 'GET' }
+      ),
+    /control characters/i
+  );
+
+  // 6. MCP HTTP transport blocks SSRF redirect on POST and supplies AbortSignal on DELETE close()
+  let deleteSignalPresent = false;
+  const mcpTransport = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/mcp',
+    fetchImpl: async (_url, init) => {
+      if (init?.method === 'DELETE') {
+        deleteSignalPresent = Boolean(init.signal);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, {
+        status: 307,
+        headers: { location: 'http://169.254.169.254/latest/meta-data' },
+      });
+    },
+  });
+  await assert.rejects(
+    () => mcpTransport.send({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    /private or loopback/i
+  );
+  // Establish session then verify close() sends signal
+  const mcpTransport2 = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/mcp',
+    fetchImpl: async (_url, init) => {
+      if (init?.method === 'DELETE') {
+        deleteSignalPresent = Boolean(init.signal);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'mcp-session-id': 'sid-ok' },
+      });
+    },
+  });
+  await mcpTransport2.send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+  await mcpTransport2.close?.();
+  assert.equal(deleteSignalPresent, true);
+
+  // 7. A2A card discovery blocks SSRF redirect
+  await assert.rejects(
+    () =>
+      fetchA2aAgentCard('https://a2a.example.test/.well-known/agent.json', {
+        fetchImpl: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://localhost:8080/internal' },
+          }),
+      }),
+    /private or loopback/i
+  );
+
+  // 8. OpenAPI toolset blocks cross-origin redirect even when both hosts are allowed
+  const toolset = createOpenApiToolset({
+    baseUrl: 'https://api.example.test',
+    allowedHosts: ['api.example.test', 'other.example.test'],
+    apiKey: { header: 'x-tenant-key', value: 'secret' },
+    spec: {
+      paths: {
+        '/items': {
+          get: { operationId: 'listItems', responses: { '200': { description: 'ok' } } },
+        },
+      },
+    },
+    fetchImpl: async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://other.example.test/items' },
+      }),
+  });
+  const tools = await toolset.getTools();
+  const tool = tools[0]!;
+  await assert.rejects(
+    () =>
+      tool.run(
+        {},
+        {
+          invocationId: 'inv-232',
+          callId: 'call-232',
+          agentName: 'adr232-agent',
+          grantedPermissions: new Set(),
+          signal: new AbortController().signal,
+          assertPermission: () => {},
+          getState: () => undefined,
+          setState: () => {},
+          reportProgress: () => {},
+          requestApproval: () => {
+            throw new Error('Approval not expected');
+          },
+        }
+      ),
+    /escaped allowed origin/i
+  );
+});
+

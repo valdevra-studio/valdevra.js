@@ -63,3 +63,24 @@ export function fnv1aHex(input: string): string {
   }
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
+
+export const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa === 'function') {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const t = (a << 16) | (b << 8) | c;
+    out += B64_ALPHA[(t >> 18) & 63] + B64_ALPHA[(t >> 12) & 63];
+    out += i + 1 < bytes.length ? B64_ALPHA[(t >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? B64_ALPHA[t & 63] : '=';
+  }
+  return out;
+}

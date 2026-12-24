@@ -73,7 +73,11 @@ function sanitizeCloudMeta<T>(
 }
 
 function assertSafeBucketName(raw: string, provider: 'S3' | 'GCS'): string {
-  const bucket = String(raw ?? '').trim();
+  const rawStr = String(raw ?? '');
+  if (CONTROL_CHAR_RE.test(rawStr)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} bucket name must be non-empty and free of spaces, slashes, or control characters`);
+  }
+  const bucket = rawStr.trim();
   if (!bucket || /[\x00-\x1f\x7f\s/\\?#]/.test(bucket)) {
     throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} bucket name must be non-empty and free of spaces, slashes, or control characters`);
   }
@@ -118,7 +122,11 @@ function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
 }
 
 function assertSigV4Method(raw: string): string {
-  const method = String(raw ?? '').trim().toUpperCase();
+  const rawStr = String(raw ?? '');
+  if (CONTROL_CHAR_RE.test(rawStr)) {
+    throw new ValdevraArtifactError('INVALID_METHOD', `SigV4 HTTP method is invalid: "${raw}"`);
+  }
+  const method = rawStr.trim().toUpperCase();
   if (!method || !/^[A-Z]+$/.test(method)) {
     throw new ValdevraArtifactError('INVALID_METHOD', `SigV4 HTTP method is invalid: "${raw}"`);
   }
@@ -383,7 +391,11 @@ export interface S3ArtifactBackend extends ArtifactStorageBackend {
 const META_HEADER_B64 = 'valdevra-meta';
 
 function sanitizeSigV4HeaderName(rawKey: string): string {
-  const key = String(rawKey ?? '').toLowerCase().trim();
+  const rawStr = String(rawKey ?? '');
+  if (CONTROL_CHAR_RE.test(rawStr)) {
+    throw new ValdevraArtifactError('INVALID_HEADER', `SigV4 header name contains unsafe characters: "${rawKey}"`);
+  }
+  const key = rawStr.toLowerCase().trim();
   if (/[\x00-\x1f\x7f\r\n:]/.test(key)) {
     throw new ValdevraArtifactError('INVALID_HEADER', `SigV4 header name contains unsafe characters: "${rawKey}"`);
   }
@@ -391,7 +403,11 @@ function sanitizeSigV4HeaderName(rawKey: string): string {
 }
 
 function assertSigV4ScopeSegment(raw: string, label: 'region' | 'service'): string {
-  const value = String(raw ?? '').trim();
+  const rawStr = String(raw ?? '');
+  if (CONTROL_CHAR_RE.test(rawStr)) {
+    throw new ValdevraArtifactError('INVALID_SCOPE', `SigV4 ${label} must be non-empty and free of slashes or control characters`);
+  }
+  const value = rawStr.trim();
   if (!value || /[\x00-\x1f\x7f\r\n/\\]/.test(value)) {
     throw new ValdevraArtifactError('INVALID_SCOPE', `SigV4 ${label} must be non-empty and free of slashes or control characters`);
   }
@@ -399,11 +415,11 @@ function assertSigV4ScopeSegment(raw: string, label: 'region' | 'service'): stri
 }
 
 function sanitizeSigV4HeaderValue(rawValue: string): string {
-  const value = String(rawValue ?? '').trim();
-  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
+  const rawStr = String(rawValue ?? '');
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(rawStr)) {
     throw new ValdevraArtifactError('INVALID_HEADER', 'SigV4 header value contains control or newline characters');
   }
-  return value;
+  return rawStr.trim();
 }
 
 function assertSafeCloudVersion(version: number | undefined): void {
@@ -413,7 +429,11 @@ function assertSafeCloudVersion(version: number | undefined): void {
 }
 
 function assertSafeCloudKey(rawKey: string): string {
-  const value = String(rawKey ?? '').trim();
+  const rawStr = String(rawKey ?? '');
+  if (CONTROL_CHAR_RE.test(rawStr)) {
+    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
+  }
+  const value = rawStr.trim();
   if (
     !value ||
     /[\x00-\x1f\x7f\\]/.test(value) ||
@@ -497,7 +517,7 @@ function extractXmlTags(xml: string, tag: string): string[] {
 
 export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3ArtifactBackend {
   const bucket = assertSafeBucketName(config.bucket, 'S3');
-  const region = assertSigV4ScopeSegment(config.region.trim() || 'us-east-1', 'region');
+  const region = assertSigV4ScopeSegment(config.region || 'us-east-1', 'region');
   const validatedEndpoint = config.endpoint?.trim()
     ? assertSafeEndpointUrl(config.endpoint, 'S3')
     : undefined;
@@ -551,11 +571,24 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
       headers: options.headers,
       body: options.body,
     });
-    return fetchFn(signed.url, {
+    const res = await fetchFn(signed.url, {
       method,
       headers: signed.headers,
       ...(options.body !== undefined ? { body: options.body as BodyInit } : {}),
+      redirect: 'manual',
     });
+    if (res.status >= 300 && res.status < 400) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Best-effort cancellation
+      }
+      throw new ValdevraArtifactError(
+        'S3_REDIRECT_BLOCKED',
+        `S3 request received unexpected redirect (${res.status}); redirects are disabled to protect signed credentials`
+      );
+    }
+    return res;
   }
 
 
@@ -822,6 +855,22 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     return tok;
   }
 
+  async function gcsFetch(url: string, init: RequestInit): Promise<Response> {
+    const res = await fetchFn(url, { ...init, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Best-effort cancellation
+      }
+      throw new ValdevraArtifactError(
+        'GCS_REDIRECT_BLOCKED',
+        `GCS request received unexpected redirect (${res.status}); redirects are disabled to protect bearer tokens`
+      );
+    }
+    return res;
+  }
+
   function objectApiUrl(objectName: string, query?: Record<string, string>): string {
     const u = new URL(`${baseEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(objectName)}`);
     if (query) {
@@ -863,7 +912,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       if (fullPrefix) u.searchParams.set('prefix', fullPrefix);
       if (pageToken) u.searchParams.set('pageToken', pageToken);
 
-      const res = await fetchFn(u.toString(), {
+      const res = await gcsFetch(u.toString(), {
         method: 'GET',
         headers: { authorization: `Bearer ${tok}` },
       });
@@ -933,7 +982,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     const { data, ...metaOnly } = record;
     const objectName = buildVersionedObjectKey(prefix, record.key, record.version);
 
-    const uploadRes = await fetchFn(uploadApiUrl(objectName), {
+    const uploadRes = await gcsFetch(uploadApiUrl(objectName), {
       method: 'POST',
       headers: {
         authorization: `Bearer ${tok}`,
@@ -945,7 +994,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       throw new ValdevraArtifactError('GCS_PUT_FAILED', `GCS media upload failed for "${record.key}" (HTTP ${uploadRes.status})`);
     }
 
-    const patchRes = await fetchFn(objectApiUrl(objectName), {
+    const patchRes = await gcsFetch(objectApiUrl(objectName), {
       method: 'PATCH',
       headers: {
         authorization: `Bearer ${tok}`,
@@ -993,7 +1042,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     }
 
     const objectName = buildVersionedObjectKey(prefix, key, targetVersion);
-    const metaRes = await fetchFn(objectApiUrl(objectName), {
+    const metaRes = await gcsFetch(objectApiUrl(objectName), {
       method: 'GET',
       headers: { authorization: `Bearer ${tok}` },
     });
@@ -1013,7 +1062,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       metadata?: Record<string, string>;
     };
 
-    const mediaRes = await fetchFn(objectApiUrl(objectName, { alt: 'media' }), {
+    const mediaRes = await gcsFetch(objectApiUrl(objectName, { alt: 'media' }), {
       method: 'GET',
       headers: { authorization: `Bearer ${tok}` },
     });
@@ -1050,7 +1099,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     let removed = 0;
     for (const vNum of versions) {
       const objectName = buildVersionedObjectKey(prefix, key, vNum);
-      const res = await fetchFn(objectApiUrl(objectName), {
+      const res = await gcsFetch(objectApiUrl(objectName), {
         method: 'DELETE',
         headers: { authorization: `Bearer ${tok}` },
       });

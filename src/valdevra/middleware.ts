@@ -351,6 +351,9 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
 }
 
 export function requestId(headerName = 'x-request-id'): NamedMiddleware {
+  if (typeof headerName !== 'string' || CONTROL_CHAR_RE.test(headerName)) {
+    throw new Error(`Invalid requestId header name "${headerName}"`);
+  }
   const key = headerName.trim().toLowerCase();
   if (!/^[a-z0-9-]+$/.test(key)) {
     throw new Error(`Invalid requestId header name "${headerName}"`);
@@ -359,7 +362,11 @@ export function requestId(headerName = 'x-request-id'): NamedMiddleware {
   return {
     name: 'requestId',
     handler: async (ctx, next) => {
-      const existing = readHeader(ctx.req.headers, key)?.trim() ?? '';
+      const rawExisting = readHeader(ctx.req.headers, key);
+      const existing =
+        typeof rawExisting === 'string' && !CONTROL_CHAR_RE.test(rawExisting)
+          ? rawExisting.trim()
+          : '';
       const id =
         existing.length > 0 && safeIdRegex.test(existing)
           ? existing

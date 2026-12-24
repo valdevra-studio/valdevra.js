@@ -7,6 +7,8 @@ import {
   UNSAFE_KEYS as UNSAFE_OBJECT_KEYS,
 } from './htmlInternals.ts';
 import {
+  B64_ALPHA,
+  encodeBytesToBase64,
   MAX_SAFE_TIMER_MS,
   own,
   sanitizeFiniteInt,
@@ -79,8 +81,6 @@ export class ValdevraDataError extends Error {
   }
 }
 
-
-
 function sanitizeObjectKeys(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, unknown> = {};
@@ -125,7 +125,7 @@ function parseNdjsonFrame(line: string): DeferredStreamChunkFrame {
 }
 
 function decodeBodyPayload(rawText: string, contentType: string): unknown {
-  if (contentType.includes('application/vnd.valdevra.wire+json')) {
+  if (contentType.includes(WIRE_MIME)) {
     return deserializeWireData(rawText);
   }
   const parsed = sanitizeJsonTree(JSON.parse(rawText)) as unknown;
@@ -142,35 +142,13 @@ function decodeBodyPayload(rawText: string, contentType: string): unknown {
 }
 
 const JSON_CT = 'application/json; charset=utf-8';
-const WIRE_CT = 'application/vnd.valdevra.wire+json; charset=utf-8';
+const WIRE_MIME = 'application/vnd.valdevra.wire+json';
+const WIRE_CT = `${WIRE_MIME}; charset=utf-8`;
 function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': JSON_CT, ...extraHeaders },
   });
-}
-
-function encodeBytesToBase64(bytes: Uint8Array): string {
-  if (typeof btoa === 'function') {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
-  }
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i];
-    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    const triple = (a << 16) | (b << 8) | c;
-    out += alphabet[(triple >> 18) & 63];
-    out += alphabet[(triple >> 12) & 63];
-    out += i + 1 < bytes.length ? alphabet[(triple >> 6) & 63] : '=';
-    out += i + 2 < bytes.length ? alphabet[triple & 63] : '=';
-  }
-  return out;
 }
 
 function decodeBase64ToBytes(input: string): Uint8Array {
@@ -183,7 +161,7 @@ function decodeBase64ToBytes(input: string): Uint8Array {
     return out;
   }
   const cleaned = input.replace(/=+$/, '');
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const alphabet = B64_ALPHA;
   const lookup = new Map<string, number>();
   for (let i = 0; i < alphabet.length; i++) lookup.set(alphabet[i], i);
   const bytes: number[] = [];
@@ -2630,7 +2608,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     }
     const method = request.method.toUpperCase();
     const accept = (request.headers.get('accept') ?? '').toLowerCase();
-    const isWireAccept = accept.includes('application/vnd.valdevra.wire+json');
+    const isWireAccept = accept.includes(WIRE_MIME);
     const isJsonAccept =
       isWireAccept ||
       accept.includes('application/json') ||
@@ -2718,7 +2696,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       } else if (
         contentType === '' ||
         contentType.includes('application/json') ||
-        contentType.includes('application/vnd.valdevra.wire+json')
+        contentType.includes(WIRE_MIME)
       ) {
         const rawText = await readLimitedText(request, maxBodyBytes);
         if (rawText.trim()) {
@@ -2984,7 +2962,7 @@ export function createDataLoaderHandler(
       }
 
       const accept = (request.headers.get('accept') ?? '').toLowerCase();
-      if (accept.includes('application/vnd.valdevra.wire+json')) {
+      if (accept.includes(WIRE_MIME)) {
         return new Response(serializeWireData({ ok: true, loaderId: loader.id, data: output }), {
           status: 200,
           headers: {
@@ -3157,16 +3135,18 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       const targetUrl = HTTP_HIER_RE.test(ref.path)
         ? ref.path
         : `${baseOrigin}${ref.path.startsWith('/') ? ref.path : `/${ref.path}`}`;
+      const csrf = callOpts.csrfToken ?? defaultCsrf;
+      if (CONTROL_CHAR_RE.test(targetUrl) || CONTROL_CHAR_RE.test(ref.id) || (csrf != null && CONTROL_CHAR_RE.test(String(csrf)))) {
+        throw new ValdevraDataError('ACTION_VALIDATION_ERROR', 'Control characters in action request', 400);
+      }
 
       const isFormDataBody = typeof FormData !== 'undefined' && input instanceof FormData;
       const headers: Record<string, string> = {
-        accept: useWire ? 'application/vnd.valdevra.wire+json' : 'application/json',
+        accept: useWire ? WIRE_MIME : 'application/json',
         'x-requested-with': 'ValdevraActionClient',
         'x-valdevra-action-mode': 'fetch',
         'x-valdevra-action': ref.id,
-        ...(callOpts.csrfToken ?? defaultCsrf
-          ? { 'x-valdevra-csrf': String(callOpts.csrfToken ?? defaultCsrf) }
-          : {}),
+        ...(csrf ? { 'x-valdevra-csrf': String(csrf) } : {}),
       };
 
       let body: BodyInit | undefined;
@@ -3185,11 +3165,15 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         headers,
         body,
         signal: callOpts.signal,
+        redirect: 'manual',
       });
+      if (response.status >= 300 && response.status < 400) {
+        throw new ValdevraDataError('ACTION_EXECUTION_ERROR', `Action redirect (${response.status})`, response.status);
+      }
 
       const respCt = (response.headers.get('content-type') ?? '').toLowerCase();
       const rawText = await response.text();
-      if (respCt.includes('application/vnd.valdevra.wire+json')) {
+      if (respCt.includes(WIRE_MIME)) {
         return deserializeWireData<ActionExecutionResult<TOutput>>(rawText);
       }
       try {

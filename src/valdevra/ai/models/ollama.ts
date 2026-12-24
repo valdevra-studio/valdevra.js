@@ -13,8 +13,11 @@ import {
   type AiUsage,
 } from '../types.ts';
 import {
+  assertNotModelRedirect,
   isRetryableHttpStatus,
+  normalizeModelBaseUrl,
   readHttpErrorDetail,
+  sanitizeModelHeaders,
   type FetchLike,
 } from './resilience.ts';
 import { parseNdjsonStream, sanitizeModelJson } from './sse.ts';
@@ -125,19 +128,26 @@ function mapUsage(raw: { prompt_eval_count?: unknown; eval_count?: unknown }): A
 export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
   const provider = 'ollama';
   const id = options.id ?? `ollama:${options.model}`;
-  const baseUrl = (options.baseUrl ?? 'http://localhost:11434').replace(/\/+$/, '');
+  const baseUrl = normalizeModelBaseUrl(
+    options.baseUrl,
+    'http://localhost:11434',
+    provider
+  );
   const fetchFn: FetchLike = options.fetch ?? globalThis.fetch;
 
   async function postChat(request: AiModelRequest, stream: boolean): Promise<Response> {
     const res = await fetchFn(`${baseUrl}/api/chat`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(options.headers ?? {}),
-      },
+      headers: sanitizeModelHeaders(
+        { 'content-type': 'application/json' },
+        options.headers,
+        provider
+      ),
       body: JSON.stringify(buildPayload(options.model, request, stream)),
       signal: request.signal,
+      redirect: 'manual',
     });
+    await assertNotModelRedirect(res, provider);
     if (!res.ok) {
       const detail = await readHttpErrorDetail(res);
       throw new ValdevraAiError(

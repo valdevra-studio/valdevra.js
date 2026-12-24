@@ -760,14 +760,33 @@ export interface ${pascal}Options {
   headerValue?: string;
 }
 
+const HEADER_NAME_RE = /^[!#$%&'*+\\-.^_\`|~0-9A-Za-z]+$/;
+const CONTROL_CHAR_RE = /[\\x00-\\x1f\\x7f]/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'host']);
+
 export function ${camel}Middleware(options: ${pascal}Options = {}): NamedMiddleware {
-  const headerName = (options.headerName ?? 'x-valdevra-${slug}').toLowerCase();
+  const rawName = options.headerName ?? 'x-valdevra-${slug}';
+  if (typeof rawName !== 'string' || CONTROL_CHAR_RE.test(rawName)) {
+    throw new Error('${camel}Middleware: headerName must not contain control characters');
+  }
+  const headerName = rawName.trim().toLowerCase();
+  if (!headerName || UNSAFE_KEYS.has(headerName) || !HEADER_NAME_RE.test(headerName)) {
+    throw new Error(\`${camel}Middleware: invalid headerName "\${headerName}"\`);
+  }
   const headerValue = options.headerValue ?? 'active';
+  if (typeof headerValue !== 'string' || CONTROL_CHAR_RE.test(headerValue)) {
+    throw new Error('${camel}Middleware: headerValue must not contain control characters');
+  }
 
   return {
     name: '${camel}',
     handler: async (ctx, next) => {
-      ctx.res.headers[headerName] = headerValue;
+      Object.defineProperty(ctx.res.headers, headerName, {
+        value: headerValue,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
       await next();
     },
   };

@@ -12102,3 +12102,408 @@ test('ADR-228: sessionMiddleware uses own-property readHeaderCI and integrations
     /control characters/i
   );
 });
+
+test('ADR-229: integrations validate authHeaderName/authQueryParam, block SSRF redirects, strip custom auth headers cross-origin, guard secret keys, and handle :: in cleanup', async () => {
+  const { createIntegrationRegistry, defineIntegration, secretRef } = await import(
+    '../../../src/valdevra/integrations.ts'
+  );
+  const cleanedScopes: Array<{ projectId: string; environment: string; integrationId: string }> = [];
+  const customDef = defineIntegration({
+    id: 'ext::custom',
+    name: 'Custom :: API',
+    category: 'external-api',
+    provider: 'custom',
+    description: 'Test integration with :: in id',
+    credentialFields: [{ key: 'apiKey', label: 'API Key', required: true, authType: 'api-key' }],
+    cleanup: (ctx) => {
+      cleanedScopes.push(ctx);
+    },
+  });
+
+  const vault = createEncryptedSecretStore({ name: 'adr-229-vault' });
+  const registry = createIntegrationRegistry({
+    manifests: [...STANDARD_INTEGRATION_MANIFESTS, customDef],
+    secretStore: vault,
+  });
+
+  await registry.configure({
+    integrationId: 'ext::custom',
+    projectId: 'proj::one',
+    environment: 'staging',
+    credentials: { apiKey: 'super-secret-api-key' },
+  });
+
+  // 1. Invalid authHeaderName values rejected
+  for (const badHeader of ['host', '__proto__', 'x-api-key\r\n', 'bad header name']) {
+    await assert.rejects(
+      () =>
+        registry.executeExternalApi({
+          integrationId: 'ext::custom',
+          projectId: 'proj::one',
+          environment: 'staging',
+          url: 'https://api.example.com/v1',
+          allowedHosts: ['api.example.com'],
+          authType: 'api-key',
+          credentialKey: 'apiKey',
+          authHeaderName: badHeader,
+          fetch: async () => new Response('ok'),
+        }),
+      (err: unknown) => (err as { code?: string }).code === 'INVALID_HEADER'
+    );
+  }
+
+  // 2. Invalid authQueryParam values rejected
+  for (const badParam of ['__proto__', 'api_key\x0b']) {
+    await assert.rejects(
+      () =>
+        registry.executeExternalApi({
+          integrationId: 'ext::custom',
+          projectId: 'proj::one',
+          environment: 'staging',
+          url: 'https://api.example.com/v1',
+          allowedHosts: ['api.example.com'],
+          authType: 'api-key',
+          credentialKey: 'apiKey',
+          authQueryParam: badParam,
+          fetch: async () => new Response('ok'),
+        }),
+      (err: unknown) => (err as { code?: string }).code === 'INVALID_HEADER'
+    );
+  }
+
+  // 3. SSRF redirect to link-local metadata IP blocked as SSRF_BLOCKED
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        integrationId: 'ext::custom',
+        projectId: 'proj::one',
+        environment: 'staging',
+        url: 'https://api.example.com/start',
+        allowedHosts: ['api.example.com'],
+        authType: 'api-key',
+        credentialKey: 'apiKey',
+        fetch: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+          }),
+      }),
+    (err: unknown) => (err as { code?: string }).code === 'SSRF_BLOCKED'
+  );
+
+  // 4. Cross-origin redirect to allowed host strips custom authHeaderName & redacts echoed secret headers
+  const hops: Array<{ url: string; customKey: string | null }> = [];
+  const apiRes = await registry.executeExternalApi({
+    integrationId: 'ext::custom',
+    projectId: 'proj::one',
+    environment: 'staging',
+    url: 'https://api.example.com/start',
+    allowedHosts: ['api.example.com', 'partner.example.com'],
+    authType: 'custom-header',
+    credentialKey: 'apiKey',
+    authHeaderName: 'x-tenant-token',
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const hdrs = new Headers(init?.headers);
+      hops.push({ url, customKey: hdrs.get('x-tenant-token') });
+      if (url.startsWith('https://api.example.com/')) {
+        return new Response(null, { status: 302, headers: { location: 'https://partner.example.com/final' } });
+      }
+      return new Response('ok', {
+        status: 200,
+        headers: { 'x-echo': 'leaked super-secret-api-key', 'proxy-authorization': 'Basic secret' },
+      });
+    },
+  });
+  assert.equal(hops.length, 2);
+  assert.equal(hops[0].customKey, 'super-secret-api-key');
+  assert.equal(hops[1].customKey, null);
+  assert.equal(apiRes.headers['x-echo'], 'leaked [REDACTED]');
+  assert.equal('proxy-authorization' in apiRes.headers, false);
+
+  // 5. Untrimmed control chars rejected in keys/identifiers; lookups return null/false
+  assert.throws(() => secretRef('my_key\x0b'), { code: 'INVALID_SECRET_KEY' });
+  assert.throws(
+    () =>
+      defineIntegration({
+        id: 'bad\tid',
+        name: 'Bad',
+        category: 'custom',
+        provider: 'test',
+        description: 'bad',
+        credentialFields: [],
+      }),
+    { code: 'INVALID_INTEGRATION' }
+  );
+  await assert.rejects(() => vault.setSecret('bad\x0bkey', 'value'), { code: 'INVALID_SECRET_KEY' });
+  assert.equal(await vault.getSecret('bad\x0bkey'), null);
+  assert.equal(vault.hasSecret?.('bad\x0bkey'), false);
+  assert.equal(vault.getMetadata('bad\x0bkey'), null);
+  assert.equal(vault.deleteSecret('bad\x0bkey'), false);
+  assert.equal(vault.revokeSecret('bad\x0bkey'), false);
+
+  // 6. cleanup() preserves :: in projectId and integrationId
+  await registry.cleanup();
+  assert.deepEqual(cleanedScopes, [
+    { projectId: 'proj::one', environment: 'staging', integrationId: 'ext::custom' },
+  ]);
+});
+
+test('ADR-230: tenancy uses own-property readHeaderCI and rejects control-char host/headerName/queryParam; requestId rejects untrimmed control chars', async () => {
+  const { createTenantRegistry, resolveTenantFromRequest } = await import('../../../src/valdevra/tenancy.ts');
+  const { requestId } = await import('../../../src/valdevra/middleware.ts');
+
+  const tenants = createTenantRegistry();
+  tenants.registerTenant({ id: 't_acme', slug: 'acme', name: 'Acme', status: 'active' });
+
+  // Inherited prototype header must not resolve a tenant
+  const inheritedHeaders = Object.create({ 'x-tenant-id': 'acme' }) as Record<string, string>;
+  assert.equal(
+    resolveTenantFromRequest(
+      { path: '/dashboard', headers: inheritedHeaders, query: {} },
+      { registry: tenants, strategies: ['header'] }
+    ),
+    null
+  );
+
+  // Control characters in headerName, queryParam, Host, and X-Forwarded-Host rejected
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/dashboard', headers: {}, query: {} },
+        { registry: tenants, strategies: ['header'], headerName: 'x-tenant-id\r\n' }
+      ),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/dashboard', headers: {}, query: {} },
+        { registry: tenants, strategies: ['query'], queryParam: 'tenant\t' }
+      ),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/dashboard', headers: { host: 'acme.example.com\x0b' }, query: {} },
+        { registry: tenants, strategies: ['subdomain'], baseDomain: 'example.com' }
+      ),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/dashboard', headers: { 'x-forwarded-host': 'acme.example.com\n' }, query: {} },
+        { registry: tenants, strategies: ['subdomain'], baseDomain: 'example.com', trustProxy: true }
+      ),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_TENANT'
+  );
+
+  // requestId rejects control characters in configured headerName and regenerates on poisoned incoming value
+  assert.throws(() => requestId('x-request-id\r\n'), /Invalid requestId header name/i);
+  const mw = requestId('x-request-id');
+  const ctx = {
+    req: { method: 'GET' as const, path: '/ok', headers: { 'x-request-id': 'abc123\x0b' } },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await mw.handler(ctx, async () => {});
+  assert.ok(String(ctx.state.requestId).startsWith('req_'));
+  assert.equal(ctx.res.headers['x-request-id'], ctx.state.requestId);
+});
+
+test('ADR-231: cloudArtifacts rejects untrimmed control characters in bucket, region, and object keys', async () => {
+  const { createS3ArtifactBackend, createGcsArtifactBackend } = await import(
+    '../../../src/valdevra/cloudArtifacts.ts'
+  );
+
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'my-bucket\r\n',
+        region: 'us-east-1',
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'secret',
+      }),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_CONFIG'
+  );
+
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'my-bucket',
+        region: 'us-east-1\x0b',
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'secret',
+      }),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_SCOPE'
+  );
+
+  const gcs = createGcsArtifactBackend({
+    bucket: 'my-gcs-bucket',
+    accessToken: 'tok-ok',
+    fetch: async () => new Response('unexpected', { status: 200 }),
+  });
+  await assert.rejects(
+    async () =>
+      gcs.put({
+        key: 'reports/file.txt\t',
+        version: 1,
+        ownerId: 'owner-1',
+        contentType: 'text/plain',
+        sizeBytes: 3,
+        digestSha256: 'abc',
+        metadata: {},
+        createdAt: new Date().toISOString(),
+        expiresAt: null,
+        data: new Uint8Array([1, 2, 3]),
+      }),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_KEY'
+  );
+});
+
+test('ADR-232: generateMiddlewareScaffold emits control-char, unsafe-key, and RFC 9110 header validation', async () => {
+  const { generateMiddlewareScaffold } = await import('../../../src/valdevra/codegen.ts');
+  const files = generateMiddlewareScaffold({ middlewareName: 'trace-tag' });
+  const mw = files.find((f) => f.path.endsWith('trace-tag.ts'))?.content ?? '';
+  assert.match(mw, /CONTROL_CHAR_RE\.test\(rawName\)/);
+  assert.match(mw, /HEADER_NAME_RE\.test\(headerName\)/);
+  assert.match(mw, /UNSAFE_KEYS\.has\(headerName\)/);
+  assert.match(mw, /CONTROL_CHAR_RE\.test\(headerValue\)/);
+  assert.match(mw, /Object\.defineProperty\(ctx\.res\.headers, headerName/);
+});
+
+test('ADR-233: OAuth2/OIDC/JWKS outbound fetches enforce manual redirect validation, origin fencing, and accessToken hygiene', async () => {
+  const { createOAuth2Client, fetchOidcDiscovery, verifyJwtWithJwks, ValdevraOAuthError } = await import(
+    '../../../src/valdevra/auth.ts'
+  );
+
+  // 1. OIDC discovery blocks redirect to http:// scheme
+  await assert.rejects(
+    () =>
+      fetchOidcDiscovery('https://idp.example.test', {
+        fetchFn: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://evil.example.test/.well-known/openid-configuration' },
+          }),
+      }),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_PROVIDER_URL'
+  );
+
+  // 2. OIDC discovery rejects Location with control characters
+  await assert.rejects(
+    () =>
+      fetchOidcDiscovery('https://idp.example.test', {
+        fetchFn: async () =>
+          ({
+            status: 302,
+            headers: {
+              get: (k: string) => (k.toLowerCase() === 'location' ? 'https://b.example.test/cfg\t' : null),
+            },
+            body: null,
+          }) as unknown as Response,
+      }),
+    /control characters/i
+  );
+
+  // 3. JWKS fetch blocks redirect to insecure scheme
+  const b64u = (v: string) => Buffer.from(v, 'utf8').toString('base64url');
+  const fakeJwt = `${b64u(JSON.stringify({ alg: 'RS256', kid: 'k1' }))}.${b64u(JSON.stringify({ sub: 'u1' }))}.${b64u('sig')}`;
+  await assert.rejects(
+    () =>
+      verifyJwtWithJwks(fakeJwt, {
+        jwksUri: 'https://idp.example.test/jwks.json',
+        fetchFn: async () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://127.0.0.1:9000/jwks.json' },
+          }),
+      }),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_PROVIDER_URL'
+  );
+
+  // 4. OAuth2 token, userinfo, and revocation block cross-origin redirects; userinfo rejects control-char token
+  const client = createOAuth2Client(
+    {
+      provider: 'custom',
+      clientId: 'cid',
+      clientSecret: 'csec',
+      authorizationEndpoint: 'https://idp.example.test/auth',
+      tokenEndpoint: 'https://idp.example.test/token',
+      userInfoEndpoint: 'https://idp.example.test/userinfo',
+      revocationEndpoint: 'https://idp.example.test/revoke',
+      redirectUri: 'https://app.example.test/cb',
+    },
+    {
+      fetchFn: async (_url, init) => {
+        assert.equal(init?.redirect, 'manual');
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://other.example.test/steal' },
+        });
+      },
+    }
+  );
+
+  await assert.rejects(
+    () => client.refreshAccessToken('rt-1'),
+    /escaped allowed origin/i
+  );
+  await assert.rejects(
+    () => client.fetchUserProfile('bad\r\ntoken'),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'USERINFO_FAILED'
+  );
+  await assert.rejects(
+    () => client.fetchUserProfile('valid-access-token'),
+    /escaped allowed origin/i
+  );
+  await assert.rejects(
+    () => client.revokeToken('tok-1', 'refresh_token'),
+    /escaped allowed origin/i
+  );
+});
+
+test('ADR-234: cloudArtifacts S3 and GCS backends set redirect manual and block 3xx responses', async () => {
+  const { createS3ArtifactBackend, createGcsArtifactBackend } = await import(
+    '../../../src/valdevra/cloudArtifacts.ts'
+  );
+
+  const redirects: string[] = [];
+  const redirectFetch = async (_input: string | URL | Request, init?: RequestInit) => {
+    redirects.push(String(init?.redirect ?? ''));
+    return new Response(null, {
+      status: 302,
+      headers: { location: 'https://evil.example.test/steal' },
+    });
+  };
+
+  const s3 = createS3ArtifactBackend({
+    bucket: 'my-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'secret',
+    fetch: redirectFetch,
+  });
+  await assert.rejects(
+    async () => s3.listVersions('reports/a.txt'),
+    (err: unknown) => (err as { code?: string }).code === 'S3_REDIRECT_BLOCKED'
+  );
+
+  const gcs = createGcsArtifactBackend({
+    bucket: 'my-gcs-bucket',
+    accessToken: 'tok-ok',
+    fetch: redirectFetch,
+  });
+  await assert.rejects(
+    async () => gcs.listVersions('reports/a.txt'),
+    (err: unknown) => (err as { code?: string }).code === 'GCS_REDIRECT_BLOCKED'
+  );
+
+  assert.deepEqual(redirects, ['manual', 'manual']);
+});
+
+
+
+

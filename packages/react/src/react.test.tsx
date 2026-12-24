@@ -1408,4 +1408,41 @@ test('@valdevra/react ADR-216: callRscAction rejects untrimmed control character
   assert.match(badRes.error ?? '', /control characters/i);
 });
 
+test('@valdevra/react ADR-235: callRscAction validates endpoint/actionId/headers and blocks 3xx redirects', async () => {
+  const nonStrRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 123 as unknown as string,
+  });
+  assert.equal(nonStrRes.ok, false);
+
+  const badEndpoint = await callRscAction({
+    endpoint: 'https://user:pass@example.test/_rsc',
+    actionId: 'saveItem',
+  });
+  assert.equal(badEndpoint.ok, false);
+  assert.match(badEndpoint.error ?? '', /endpoint/i);
+
+  const badHeader = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'saveItem',
+    headers: { 'x-trace': 'ok\r\n' },
+  });
+  assert.equal(badHeader.ok, false);
+  assert.match(badHeader.error ?? '', /control characters/i);
+
+  let seenRedirect = '';
+  const redirectRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'saveItem',
+    fetchImpl: async (_url, init) => {
+      seenRedirect = String(init?.redirect ?? '');
+      return new Response(null, { status: 307, headers: { location: 'https://evil.example.test/_rsc' } });
+    },
+  });
+  assert.equal(seenRedirect, 'manual');
+  assert.equal(redirectRes.ok, false);
+  assert.match(redirectRes.error ?? '', /redirect/i);
+});
+
+
 

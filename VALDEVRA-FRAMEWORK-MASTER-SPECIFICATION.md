@@ -1,7 +1,7 @@
 # Valdevra.js (`VWF`) — Framework Master Specification
 
 **Version:** `1.1.1` (prepared workspace source release; not yet published to npm)  
-**Last synchronized:** `2026-12-24` (`ADR-223`)
+**Last synchronized:** `2026-12-24` (`ADR-235`)
 
 ## 1. Mission
 
@@ -20,11 +20,11 @@ Valdevra.js is an independent, TypeScript-first, full-stack web framework suppor
 
 ## 3. Taxonomy & Authoritative Records
 
-`FRAMEWORK → CATEGORY (01–36) → SUBCATEGORY → MODULE → FEATURE → TASK → TEST → VERIFICATION`
+`FRAMEWORK → DOMAIN (01–36 canonical categories + 37 AI Platform Engine + 38 Integration & Secret Management Engine) → SUBCATEGORY → MODULE → FEATURE → TASK → TEST → VERIFICATION`
 
 - Category & subsystem maps: [VALDEVRA-FRAMEWORK-CATEGORY-MAP.md](./VALDEVRA-FRAMEWORK-CATEGORY-MAP.md), [VALDEVRA-FRAMEWORK-SUBSYSTEM-MAP.md](./VALDEVRA-FRAMEWORK-SUBSYSTEM-MAP.md)
 - Architecture & packages: [VALDEVRA-ARCHITECTURE.md](./VALDEVRA-ARCHITECTURE.md), [VALDEVRA-PACKAGE-MAP.md](./VALDEVRA-PACKAGE-MAP.md)
 - Dependencies: [VALDEVRA-DEPENDENCY-MAP.md](./VALDEVRA-DEPENDENCY-MAP.md), [VALDEVRA-DEPENDENCY-POLICY.md](./VALDEVRA-DEPENDENCY-POLICY.md)
 - Gaps, roadmap, status & gates: [VALDEVRA-GAP-ANALYSIS.md](./VALDEVRA-GAP-ANALYSIS.md), [VALDEVRA-IMPLEMENTATION-ROADMAP.md](./VALDEVRA-IMPLEMENTATION-ROADMAP.md), [VALDEVRA-IMPLEMENTATION-STATUS.md](./VALDEVRA-IMPLEMENTATION-STATUS.md), [VALDEVRA-IMPLEMENTATION-QUALITY-GATES.md](./VALDEVRA-IMPLEMENTATION-QUALITY-GATES.md)
 - Quality & operations: [VALDEVRA-TESTING.md](./VALDEVRA-TESTING.md), [VALDEVRA-PERFORMANCE.md](./VALDEVRA-PERFORMANCE.md), [VALDEVRA-SECURITY.md](./VALDEVRA-SECURITY.md), [VALDEVRA-COMPATIBILITY.md](./VALDEVRA-COMPATIBILITY.md), [VALDEVRA-STABILITY.md](./VALDEVRA-STABILITY.md)
-- Architecture decisions: [VALDEVRA-DECISIONS/](./VALDEVRA-DECISIONS/) (`ADR-001`–`ADR-223`)
+- Architecture decisions: [VALDEVRA-DECISIONS/](./VALDEVRA-DECISIONS/) (`ADR-001`–`ADR-235`)

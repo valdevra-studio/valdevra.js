@@ -426,28 +426,64 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   headers?: Record<string, string>;
   fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; actionId: string; result?: TResult; error?: string }> {
-  const actionId = options.actionId.trim();
-  if (!actionId || CONTROL_CHAR_RE.test(options.actionId)) {
+  const rawActionId = options.actionId;
+  if (typeof rawActionId !== 'string' || CONTROL_CHAR_RE.test(rawActionId) || !rawActionId.trim()) {
     return {
       ok: false,
-      actionId: options.actionId,
-      error: !actionId
-        ? 'Invalid RSC actionId: must be non-empty'
-        : 'Invalid RSC actionId containing control characters',
+      actionId: typeof rawActionId === 'string' ? rawActionId : '',
+      error:
+        typeof rawActionId !== 'string' || !rawActionId.trim()
+          ? 'Invalid RSC actionId: must be non-empty'
+          : 'Invalid RSC actionId containing control characters',
     };
   }
-  const headers = new Headers(options.headers);
+  const actionId = rawActionId.trim();
+  if (
+    typeof options.endpoint !== 'string' ||
+    !options.endpoint.trim() ||
+    CONTROL_CHAR_RE.test(options.endpoint) ||
+    !isSafeFlightUrl(options.endpoint)
+  ) {
+    return {
+      ok: false,
+      actionId,
+      error: 'Invalid RSC action endpoint URL',
+    };
+  }
+  const headers = new Headers();
+  if (options.headers) {
+    for (const [rawKey, rawVal] of Object.entries(options.headers)) {
+      if (CONTROL_CHAR_RE.test(rawKey) || typeof rawVal !== 'string' || CONTROL_CHAR_RE.test(rawVal)) {
+        return {
+          ok: false,
+          actionId,
+          error: 'Invalid control characters in RSC action header',
+        };
+      }
+      const cleanKey = rawKey.trim();
+      if (!cleanKey || UNSAFE_FLIGHT_KEYS.has(cleanKey.toLowerCase())) continue;
+      headers.set(cleanKey, rawVal);
+    }
+  }
   headers.set('content-type', 'application/json');
   headers.set('x-valdevra-action', actionId);
   const f = options.fetchImpl ?? globalThis.fetch;
   const res = await f(options.endpoint, {
     method: 'POST',
     headers,
+    redirect: 'manual',
     body: JSON.stringify({
       actionId,
       args: options.args !== undefined ? options.args : {},
     }),
   });
+  if (res.status >= 300 && res.status < 400) {
+    return {
+      ok: false,
+      actionId,
+      error: `RSC action endpoint returned unexpected redirect (${res.status})`,
+    };
+  }
   const rawText = await res.text();
   try {
     const parsed = sanitizeFlightJson(JSON.parse(rawText)) as {

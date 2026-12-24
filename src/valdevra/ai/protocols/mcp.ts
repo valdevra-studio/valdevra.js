@@ -1,4 +1,5 @@
 import type { JsonSchemaNode } from '../../validator.ts';
+import { CONTROL_CHAR_RE } from '../../htmlInternals.ts';
 import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
@@ -11,6 +12,7 @@ import { ValdevraAiError } from '../types.ts';
 import {
   ProtocolBodyLimitError,
   combineAbortSignals,
+  fetchProtocolWithRedirects,
   readBoundedText,
   sanitizeJsonValue,
   sanitizeProtocolHeaders,
@@ -19,6 +21,9 @@ import {
 } from './security.ts';
 
 const UNSAFE_PROMPT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_MCP_SESSION_ID_LEN = 256;
+const isSafeMcpSessionId = (sid: string): boolean =>
+  sid.length > 0 && sid.length <= MAX_MCP_SESSION_ID_LEN && !CONTROL_CHAR_RE.test(sid);
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 
@@ -564,6 +569,12 @@ export function createMcpServer(config: McpServerConfig): McpServer {
       const method = request.method.toUpperCase();
       if (method === 'DELETE') {
         const sid = request.headers.get('mcp-session-id');
+        if (sid !== null && !isSafeMcpSessionId(sid)) {
+          return new Response(JSON.stringify(makeRpcError(null, -32600, 'Invalid mcp-session-id header')), {
+            status: 400,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          });
+        }
         if (sid) activeSessions.delete(sid);
         return new Response(null, { status: 204 });
       }
@@ -604,7 +615,14 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         });
       }
 
-      let sessionId = request.headers.get('mcp-session-id') ?? undefined;
+      const incomingSessionId = request.headers.get('mcp-session-id');
+      if (incomingSessionId !== null && !isSafeMcpSessionId(incomingSessionId)) {
+        return new Response(JSON.stringify(makeRpcError(null, -32600, 'Invalid mcp-session-id header')), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      let sessionId = incomingSessionId ?? undefined;
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
@@ -744,15 +762,26 @@ export function createStreamableHttpMcpTransport(
       );
 
       try {
-        const res = await fetchFn(validatedUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(request),
-          signal,
-        });
+        const res = await fetchProtocolWithRedirects(
+          fetchFn,
+          validatedUrl,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(request),
+            signal,
+          },
+          options
+        );
 
         const returnedSid = res.headers.get('mcp-session-id');
-        if (returnedSid) {
+        if (returnedSid !== null) {
+          if (!isSafeMcpSessionId(returnedSid)) {
+            throw new ValdevraAiError(
+              'TOOL_EXECUTION_ERROR',
+              'MCP server returned invalid mcp-session-id header'
+            );
+          }
           sessionId = returnedSid;
         }
 
@@ -810,18 +839,30 @@ export function createStreamableHttpMcpTransport(
       if (closed) return;
       closed = true;
       if (sessionId) {
+        const { signal, dispose } = combineAbortSignals(
+          undefined,
+          Math.min(options.timeoutMs ?? 30_000, 10_000)
+        );
         try {
           const dynamicHeaders = options.getHeaders ? await options.getHeaders() : {};
-          await fetchFn(validatedUrl, {
-            method: 'DELETE',
-            headers: sanitizeProtocolHeaders({
-              ...options.headers,
-              ...dynamicHeaders,
-              'mcp-session-id': sessionId,
-            }),
-          });
+          await fetchProtocolWithRedirects(
+            fetchFn,
+            validatedUrl,
+            {
+              method: 'DELETE',
+              headers: sanitizeProtocolHeaders({
+                ...options.headers,
+                ...dynamicHeaders,
+                'mcp-session-id': sessionId,
+              }),
+              signal,
+            },
+            options
+          );
         } catch {
           // Best-effort session termination
+        } finally {
+          dispose();
         }
       }
     },

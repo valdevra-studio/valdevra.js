@@ -11,8 +11,39 @@ import {
 } from './governance.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 import { own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
-import { validateOutboundUrl } from './security.ts';
+import { createSafeFetch, ValdevraSecurityError, validateOutboundUrl } from './security.ts';
 import type { Schema } from './validator.ts';
+
+const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function normalizeAuthHeaderName(raw: string | undefined, fallback: string): string {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) {
+    throw new ValdevraSecretError(
+      'INVALID_HEADER',
+      'Authentication header name contains illegal control characters'
+    );
+  }
+  const clean = raw.trim().toLowerCase();
+  if (!clean || clean === 'host' || UNSAFE_KEYS.has(clean) || !HTTP_HEADER_TOKEN_RE.test(clean)) {
+    throw new ValdevraSecretError(
+      'INVALID_HEADER',
+      `Invalid authentication header name "${clean}"`
+    );
+  }
+  return clean;
+}
+
+function normalizeIdentifier(raw: string, code: string, label: string): string {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) {
+    throw new ValdevraSecretError(code, `${label} contains illegal control characters`);
+  }
+  const clean = raw.trim();
+  if (!clean) {
+    throw new ValdevraSecretError(code, `${label} must be non-empty`);
+  }
+  return clean;
+}
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Integration Registry, Credential Ownership & Encrypted Store
@@ -66,15 +97,20 @@ export interface SecretRefOptions {
 }
 
 export function secretRef(key: string, options: SecretRefOptions = {}): CredentialRef {
-  const cleanKey = key.trim();
-  if (!cleanKey) {
-    throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential reference key must be non-empty');
-  }
+  const cleanKey = normalizeIdentifier(key, 'INVALID_SECRET_KEY', 'Credential reference key');
+  const integrationId =
+    options.integrationId !== undefined
+      ? normalizeIdentifier(options.integrationId, 'INVALID_SCOPE', 'Integration id')
+      : undefined;
+  const projectId =
+    options.projectId !== undefined
+      ? normalizeIdentifier(options.projectId, 'INVALID_SCOPE', 'Project id')
+      : undefined;
   return Object.freeze({
     __type: 'valdevra.secret_ref',
     key: cleanKey,
-    ...(options.integrationId ? { integrationId: options.integrationId.trim() } : {}),
-    ...(options.projectId ? { projectId: options.projectId.trim() } : {}),
+    ...(integrationId ? { integrationId } : {}),
+    ...(projectId ? { projectId } : {}),
     ...(options.environment ? { environment: options.environment } : {}),
     required: options.required ?? true,
   });
@@ -143,12 +179,8 @@ export interface IntegrationDefinition<TOptions extends Record<string, unknown> 
 export function defineIntegration<TOptions extends Record<string, unknown> = Record<string, unknown>>(
   def: IntegrationDefinition<TOptions>
 ): IntegrationDefinition<TOptions> {
-  if (!def.id.trim()) {
-    throw new ValdevraSecretError('INVALID_INTEGRATION', 'Integration id must be non-empty');
-  }
-  if (!def.name.trim()) {
-    throw new ValdevraSecretError('INVALID_INTEGRATION', 'Integration name must be non-empty');
-  }
+  normalizeIdentifier(def.id, 'INVALID_INTEGRATION', 'Integration id');
+  normalizeIdentifier(def.name, 'INVALID_INTEGRATION', 'Integration name');
   return def;
 }
 
@@ -185,9 +217,12 @@ function nowIso(): string {
 }
 
 function normalizeScopePart(value: string, fallback: string): string {
+  if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) {
+    throw new ValdevraSecretError('INVALID_SCOPE', `Invalid secret scope identifier`);
+  }
   const cleaned = value.trim();
   if (!cleaned) return fallback;
-  if (cleaned.length > 128 || CONTROL_CHAR_RE.test(cleaned)) {
+  if (cleaned.length > 128) {
     throw new ValdevraSecretError('INVALID_SCOPE', `Invalid secret scope identifier`);
   }
   return cleaned;
@@ -302,10 +337,7 @@ export function createEncryptedSecretStore(
     plaintext: string,
     isRotation: boolean
   ): Promise<EncryptedSecretMetadata> {
-    const cleanKey = rawKey.trim();
-    if (!cleanKey) {
-      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key must be non-empty');
-    }
+    const cleanKey = normalizeIdentifier(rawKey, 'INVALID_SECRET_KEY', 'Secret key');
     if (typeof plaintext !== 'string' || plaintext.length === 0) {
       throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Secret value must be non-empty');
     }
@@ -346,8 +378,15 @@ export function createEncryptedSecretStore(
     return toMeta(cleanKey, entry);
   }
 
+  function lookupKey(rawKey: string): string | null {
+    if (typeof rawKey !== 'string' || CONTROL_CHAR_RE.test(rawKey)) return null;
+    const clean = rawKey.trim();
+    return clean || null;
+  }
+
   async function getSecret(rawKey: string): Promise<string | null> {
-    const cleanKey = rawKey.trim();
+    const cleanKey = lookupKey(rawKey);
+    if (!cleanKey) return null;
     const entry = entries.get(cleanKey);
     if (!entry || entry.revoked) return null;
 
@@ -365,14 +404,20 @@ export function createEncryptedSecretStore(
     name,
     getSecret,
     hasSecret: (rawKey: string) => {
-      const entry = entries.get(rawKey.trim());
+      const cleanKey = lookupKey(rawKey);
+      if (!cleanKey) return false;
+      const entry = entries.get(cleanKey);
       return Boolean(entry && !entry.revoked);
     },
     setSecret: (key, value) => encryptAndStore(key, value, false),
     rotateSecret: (key, newValue) => encryptAndStore(key, newValue, true),
-    deleteSecret: (rawKey: string) => entries.delete(rawKey.trim()),
+    deleteSecret: (rawKey: string) => {
+      const cleanKey = lookupKey(rawKey);
+      return cleanKey ? entries.delete(cleanKey) : false;
+    },
     revokeSecret: (rawKey: string) => {
-      const cleanKey = rawKey.trim();
+      const cleanKey = lookupKey(rawKey);
+      if (!cleanKey) return false;
       const entry = entries.get(cleanKey);
       if (!entry) return false;
       // Zero ciphertext buffer before marking revoked
@@ -392,7 +437,8 @@ export function createEncryptedSecretStore(
       return true;
     },
     getMetadata: (rawKey: string) => {
-      const cleanKey = rawKey.trim();
+      const cleanKey = lookupKey(rawKey);
+      if (!cleanKey) return null;
       const entry = entries.get(cleanKey);
       return entry ? toMeta(cleanKey, entry) : null;
     },
@@ -606,6 +652,9 @@ export interface IntegrationStatus {
 }
 
 interface StoredIntegrationState {
+  projectId: string;
+  environment: IntegrationEnvironment;
+  integrationId: string;
   enabled: boolean;
   endpoint: string | null;
   options: Record<string, unknown>;
@@ -693,7 +742,7 @@ function buildStateKey(
   environment: IntegrationEnvironment,
   integrationId: string
 ): string {
-  return `${projectId}::${environment}::${integrationId}`;
+  return JSON.stringify([projectId, environment, integrationId]);
 }
 
 export function createIntegrationRegistry(options: CreateIntegrationRegistryOptions = {}) {
@@ -715,10 +764,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   function register<TOptions extends Record<string, unknown>>(
     def: IntegrationDefinition<TOptions>
   ): void {
-    const cleanId = def.id.trim();
-    if (!cleanId) {
-      throw new ValdevraSecretError('INVALID_INTEGRATION', 'Integration id must be non-empty');
-    }
+    const cleanId = normalizeIdentifier(def.id, 'INVALID_INTEGRATION', 'Integration id');
     manifests.set(cleanId, def as unknown as IntegrationDefinition);
   }
 
@@ -727,6 +773,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   }
 
   function requireManifest(integrationId: string): IntegrationDefinition {
+    if (typeof integrationId !== 'string' || CONTROL_CHAR_RE.test(integrationId)) {
+      throw new ValdevraSecretError('INTEGRATION_NOT_FOUND', 'Integration id contains illegal control characters');
+    }
     const cleanId = integrationId.trim();
     const manifest = manifests.get(cleanId);
     if (!manifest) {
@@ -833,6 +882,12 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
 
   function assertSafeEndpoint(raw: string | null | undefined): string | null {
     if (!raw) return null;
+    if (CONTROL_CHAR_RE.test(raw)) {
+      throw new ValdevraSecretError(
+        'INVALID_ENDPOINT',
+        'Rejected integration endpoint URL: contains illegal control characters'
+      );
+    }
     const trimmed = raw.trim();
     if (!trimmed) return null;
     const check = validateOutboundUrl(trimmed, {
@@ -875,8 +930,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     if (input.credentials) {
       for (const [rawKey, rawVal] of Object.entries(input.credentials)) {
         if (UNSAFE_KEYS.has(rawKey)) continue;
+        if (CONTROL_CHAR_RE.test(rawKey)) {
+          throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
+        }
         const cleanKey = rawKey.trim();
-        if (!cleanKey) continue;
+        if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
         if (typeof rawVal !== 'string' || rawVal.trim().length === 0) continue;
         const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
         await secretStore.setSecret(vaultKey, rawVal.trim());
@@ -886,6 +944,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
 
     const now = nowIso();
     states.set(stateKey, {
+      projectId,
+      environment,
+      integrationId: manifest.id,
       enabled: input.enabled ?? prev?.enabled ?? true,
       endpoint: nextEndpoint,
       options: nextOptions,
@@ -928,8 +989,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     let rotatedCount = 0;
     for (const [rawKey, rawVal] of Object.entries(input.credentials)) {
       if (UNSAFE_KEYS.has(rawKey)) continue;
+      if (CONTROL_CHAR_RE.test(rawKey)) {
+        throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
+      }
       const cleanKey = rawKey.trim();
-      if (!cleanKey || typeof rawVal !== 'string' || !rawVal.trim()) continue;
+      if (!cleanKey || UNSAFE_KEYS.has(cleanKey) || typeof rawVal !== 'string' || !rawVal.trim()) continue;
       const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
       await secretStore.rotateSecret(vaultKey, rawVal.trim());
       secretManager.invalidate(vaultKey);
@@ -947,6 +1011,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const prev = states.get(stateKey);
     const now = nowIso();
     states.set(stateKey, {
+      projectId,
+      environment,
+      integrationId: manifest.id,
       enabled: prev?.enabled ?? true,
       endpoint: prev?.endpoint ?? null,
       options: prev ? sanitizePlainOptions(prev.options) : {},
@@ -1030,6 +1097,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const stateKey = buildStateKey(projectId, environment, manifest.id);
     const prev = states.get(stateKey);
     states.set(stateKey, {
+      projectId,
+      environment,
+      integrationId: manifest.id,
       enabled: input.enabled,
       endpoint: prev?.endpoint ?? null,
       options: prev ? sanitizePlainOptions(prev.options) : {},
@@ -1254,13 +1324,15 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const parsedUrl = new URL(req.url);
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers ?? {})) {
+      if (typeof v !== 'string') continue;
       const lower = k.trim().toLowerCase();
       if (
         !lower ||
         lower === 'host' ||
         UNSAFE_KEYS.has(lower) ||
+        !HTTP_HEADER_TOKEN_RE.test(lower) ||
         CONTROL_CHAR_RE.test(k) ||
-        CONTROL_CHAR_RE.test(String(v))
+        CONTROL_CHAR_RE.test(v)
       ) {
         continue;
       }
@@ -1271,6 +1343,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const integrationId = req.integrationId ?? 'api:external';
     const credKey = req.credentialKey ?? (authType === 'api-key' ? 'apiKey' : 'token');
     let secretValue: string | null = null;
+    let activeAuthHeader: string | undefined;
 
     if (authType !== 'none') {
       secretValue = await resolveCredential(integrationId, credKey, {
@@ -1289,16 +1362,38 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
         }
         if (authType === 'bearer' || authType === 'oauth') {
           headers.authorization = `Bearer ${secretValue}`;
+          activeAuthHeader = 'authorization';
         } else if (authType === 'api-key') {
-          if (req.authQueryParam?.trim()) {
-            parsedUrl.searchParams.set(req.authQueryParam.trim(), secretValue);
+          if (req.authQueryParam !== undefined) {
+            if (typeof req.authQueryParam !== 'string' || CONTROL_CHAR_RE.test(req.authQueryParam)) {
+              throw new ValdevraSecretError(
+                'INVALID_HEADER',
+                'Authentication query parameter contains illegal control characters'
+              );
+            }
+            const cleanParam = req.authQueryParam.trim();
+            if (cleanParam) {
+              if (UNSAFE_KEYS.has(cleanParam.toLowerCase())) {
+                throw new ValdevraSecretError(
+                  'INVALID_HEADER',
+                  `Invalid authentication query parameter "${cleanParam}"`
+                );
+              }
+              parsedUrl.searchParams.set(cleanParam, secretValue);
+            } else {
+              const headerName = normalizeAuthHeaderName(req.authHeaderName, 'x-api-key');
+              setOwn(headers, headerName, secretValue);
+              activeAuthHeader = headerName;
+            }
           } else {
-            const headerName = (req.authHeaderName ?? 'x-api-key').trim().toLowerCase();
+            const headerName = normalizeAuthHeaderName(req.authHeaderName, 'x-api-key');
             setOwn(headers, headerName, secretValue);
+            activeAuthHeader = headerName;
           }
         } else if (authType === 'custom-header') {
-          const headerName = (req.authHeaderName ?? 'x-integration-key').trim().toLowerCase();
+          const headerName = normalizeAuthHeaderName(req.authHeaderName, 'x-integration-key');
           setOwn(headers, headerName, secretValue);
+          activeAuthHeader = headerName;
         }
       }
     }
@@ -1314,28 +1409,35 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       }
     }
 
-    const controller = new AbortController();
     const timeoutMs =
       typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs)
         ? Math.max(100, Math.min(30_000, Math.floor(req.timeoutMs)))
         : 10_000;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    init.signal = controller.signal;
 
-    const fetchFn = req.fetch ?? globalThis.fetch;
+    const safeFetch = createSafeFetch({
+      fetchImpl: req.fetch ?? globalThis.fetch,
+      allowedHosts: req.allowedHosts,
+      allowHttp: req.allowHttp ?? false,
+      allowPrivateIps: req.allowPrivateIps ?? false,
+      timeoutMs,
+      maxRedirects: 3,
+      ...(activeAuthHeader ? { sensitiveRedirectHeaders: [activeAuthHeader] } : {}),
+    });
+
+    const redact = (value: string): string =>
+      secretManager.redactText(secretValue ? value.split(secretValue).join('[REDACTED]') : value);
+
     const started = performance.now();
     try {
-      const response = await fetchFn(parsedUrl.toString(), init);
+      const response = await safeFetch(parsedUrl.toString(), init);
       const durationMs = Number((performance.now() - started).toFixed(2));
       const rawText = await response.text();
-      const safeText = secretManager.redactText(
-        secretValue ? rawText.split(secretValue).join('[REDACTED]') : rawText
-      );
+      const safeText = redact(rawText);
       const safeHeaders: Record<string, string> = {};
       response.headers.forEach((v, k) => {
         const lower = k.toLowerCase();
-        if (lower === 'set-cookie' || lower === 'authorization') return;
-        setOwn(safeHeaders, lower, secretManager.redactText(v));
+        if (lower === 'set-cookie' || lower === 'authorization' || lower === 'proxy-authorization') return;
+        setOwn(safeHeaders, lower, redact(v));
       });
       let bodyJson: unknown;
       if (safeHeaders['content-type']?.includes('json')) {
@@ -1367,12 +1469,14 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       };
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
-      const redactedMsg = secretManager.redactText(
-        secretValue ? rawMsg.split(secretValue).join('[REDACTED]') : rawMsg
-      );
+      const redactedMsg = redact(rawMsg);
+      if (err instanceof ValdevraSecurityError) {
+        throw new ValdevraSecretError(
+          'SSRF_BLOCKED',
+          `Outbound API request rejected: ${redactedMsg}`
+        );
+      }
       throw new ValdevraSecretError('EXTERNAL_API_ERROR', `External API request failed: ${redactedMsg}`);
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -1400,14 +1504,13 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   }
 
   async function cleanup(): Promise<void> {
-    for (const [stateKey] of states) {
-      const [projectId, environment, integrationId] = stateKey.split('::');
-      const manifest = manifests.get(integrationId);
+    for (const state of states.values()) {
+      const manifest = manifests.get(state.integrationId);
       if (manifest?.cleanup) {
         await manifest.cleanup({
-          integrationId,
-          projectId,
-          environment: environment as IntegrationEnvironment,
+          integrationId: state.integrationId,
+          projectId: state.projectId,
+          environment: state.environment,
         });
       }
     }

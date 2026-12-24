@@ -1,4 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
+import { readHeaderCI } from './runtimeInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
 import type { WhereFilter } from './repository.ts';
@@ -287,11 +288,7 @@ function getHeaderCaseInsensitive(headers: Record<string, string> | Headers | un
   if (typeof Headers !== 'undefined' && headers instanceof Headers) {
     return headers.get(name);
   }
-  const target = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === target && v) return v;
-  }
-  return null;
+  return readHeaderCI(headers as Record<string, string>, name.toLowerCase()) ?? null;
 }
 
 export function resolveTenantFromRequest(
@@ -299,9 +296,16 @@ export function resolveTenantFromRequest(
   options: ResolveTenantOptions
 ): TenantResolution | null {
   const strategies = options.strategies ?? ['header', 'subdomain', 'path', 'query'];
-  const headerName = (options.headerName ?? 'x-tenant-id').toLowerCase();
+  const rawHeaderName = options.headerName ?? 'x-tenant-id';
+  if (CONTROL_CHAR_RE.test(rawHeaderName)) {
+    throw new ValdevraTenantError('INVALID_TENANT', 'Tenant header name contains invalid control characters', 400);
+  }
+  const headerName = rawHeaderName.toLowerCase();
   const pathPrefix = options.pathPrefix ?? '/t/';
   const queryParam = options.queryParam ?? 'tenant';
+  if (CONTROL_CHAR_RE.test(queryParam)) {
+    throw new ValdevraTenantError('INVALID_TENANT', 'Tenant query parameter name contains invalid control characters', 400);
+  }
 
   const isWebRequest = typeof Request !== 'undefined' && req instanceof Request;
   let url: URL | null = null;
@@ -337,6 +341,9 @@ export function resolveTenantFromRequest(
         getHeaderCaseInsensitive(headers, 'host') ??
         url?.hostname ??
         '';
+      if (hostRaw && CONTROL_CHAR_RE.test(hostRaw)) {
+        throw new ValdevraTenantError('INVALID_TENANT', 'Tenant host header contains invalid control characters', 400);
+      }
       const firstHost = hostRaw.split(',')[0]?.trim().toLowerCase() ?? '';
       const hostname = (
         firstHost.startsWith('[')

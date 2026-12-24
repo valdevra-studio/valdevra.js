@@ -10,6 +10,7 @@ import {
 import {
   ProtocolBodyLimitError,
   combineAbortSignals,
+  fetchProtocolWithRedirects,
   readBoundedText,
   sanitizeJsonValue,
   sanitizeProtocolHeaders,
@@ -876,11 +877,16 @@ export async function fetchA2aAgentCard(
   }
   const { signal, dispose } = combineAbortSignals(undefined, options.timeoutMs ?? 15_000);
   try {
-    const res = await fetchFn(validated, {
-      method: 'GET',
-      headers: sanitizeProtocolHeaders({ accept: 'application/json', ...options.headers }),
-      signal,
-    });
+    const res = await fetchProtocolWithRedirects(
+      fetchFn,
+      validated,
+      {
+        method: 'GET',
+        headers: sanitizeProtocolHeaders({ accept: 'application/json', ...options.headers }),
+        signal,
+      },
+      options
+    );
     if (!res.ok) {
       throw new ValdevraAiError(
         'AGENT_ERROR',
@@ -1037,12 +1043,17 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
 
       const { signal, dispose } = combineAbortSignals(ctx.signal, config.timeoutMs ?? 60_000);
       try {
-        const res = await fetchFn(validatedEndpoint!, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(rpcReq),
-          signal,
-        });
+        const res = await fetchProtocolWithRedirects(
+          fetchFn,
+          validatedEndpoint!,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(rpcReq),
+            signal,
+          },
+          config
+        );
         if (!res.ok) {
           const text = await readBoundedText(res, config.maxResponseBytes).catch(() => '');
           throw new ValdevraAiError(

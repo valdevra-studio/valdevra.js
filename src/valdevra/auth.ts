@@ -2101,8 +2101,11 @@ export class ValdevraOAuthError extends Error {
 }
 
 function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean): URL {
+  if (typeof rawUrl !== 'string' || CONTROL_CHAR_RE.test(rawUrl)) {
+    throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${String(rawUrl)}"`);
+  }
   const trimmed = rawUrl.trim();
-  if (CONTROL_CHAR_RE.test(rawUrl) || !HTTP_HIER_RE.test(trimmed)) {
+  if (!HTTP_HIER_RE.test(trimmed)) {
     throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${rawUrl}"`);
   }
   let parsed: URL;
@@ -2127,6 +2130,121 @@ function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean):
     'INVALID_PROVIDER_URL',
     `Unsafe OAuth endpoint scheme "${parsed.protocol}" for "${rawUrl}"`
   );
+}
+
+const OAUTH_REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+const OAUTH_SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie']);
+
+async function fetchOAuthWithRedirects(
+  fetchFn: OAuthFetchFn,
+  initialUrl: string,
+  init: RequestInit & { headers?: Record<string, string> },
+  options: { allowInsecureLocalhost: boolean; sameOriginOnly: boolean; maxRedirects?: number }
+): Promise<Response> {
+  const initialValidated = assertSafeEndpointUrl(initialUrl, options.allowInsecureLocalhost);
+  const rawMax = options.maxRedirects;
+  const maxRedirects =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.max(0, Math.min(10, Math.floor(rawMax)))
+      : 3;
+
+  let currentUrl = initialValidated;
+  let method = (init.method ?? 'GET').toUpperCase();
+  let body = init.body;
+  let headers: Record<string, string> = {};
+  if (init.headers) {
+    for (const [k, v] of Object.entries(init.headers)) {
+      if (UNSAFE_AUTH_KEYS.has(k.toLowerCase())) continue;
+      Object.defineProperty(headers, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+
+  for (let hop = 0; ; hop++) {
+    const res = await fetchFn(currentUrl.toString(), {
+      ...init,
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'manual',
+    });
+
+    if (!OAUTH_REDIRECT_STATUS_CODES.has(res.status)) {
+      return res;
+    }
+
+    const location = res.headers.get('location');
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Best-effort cancellation of redirect response body
+    }
+
+    if (hop >= maxRedirects) {
+      throw new ValdevraOAuthError(
+        'INVALID_PROVIDER_URL',
+        `OAuth endpoint exceeded redirect limit (${maxRedirects})`
+      );
+    }
+    if (typeof location !== 'string' || !location.trim()) {
+      throw new ValdevraOAuthError(
+        'INVALID_PROVIDER_URL',
+        `OAuth endpoint redirect (${res.status}) missing Location header`
+      );
+    }
+    if (CONTROL_CHAR_RE.test(location)) {
+      throw new ValdevraOAuthError(
+        'INVALID_PROVIDER_URL',
+        'OAuth endpoint redirect Location header contains control characters'
+      );
+    }
+
+    let resolved: URL;
+    try {
+      resolved = new URL(location, currentUrl);
+    } catch {
+      throw new ValdevraOAuthError(
+        'INVALID_PROVIDER_URL',
+        `OAuth endpoint redirect (${res.status}) contained invalid Location URL`
+      );
+    }
+    const nextUrl = assertSafeEndpointUrl(resolved.toString(), options.allowInsecureLocalhost);
+    if (options.sameOriginOnly && nextUrl.origin !== initialValidated.origin) {
+      throw new ValdevraOAuthError(
+        'INVALID_PROVIDER_URL',
+        `OAuth endpoint redirect escaped allowed origin "${initialValidated.origin}"`
+      );
+    }
+
+    const crossOrigin = nextUrl.origin !== currentUrl.origin;
+    const dropBody =
+      res.status === 303 ||
+      ((res.status === 301 || res.status === 302) && method !== 'GET' && method !== 'HEAD');
+
+    const nextHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = k.toLowerCase();
+      if (crossOrigin && OAUTH_SENSITIVE_REDIRECT_HEADERS.has(lower)) continue;
+      if (dropBody && (lower === 'content-type' || lower === 'content-length')) continue;
+      Object.defineProperty(nextHeaders, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    if (dropBody) {
+      method = 'GET';
+      body = undefined;
+    }
+    headers = nextHeaders;
+    currentUrl = nextUrl;
+  }
 }
 
 export type SupportedJwksAlg = 'RS256' | 'RS384' | 'RS512' | 'ES256' | 'ES384';
@@ -2248,11 +2366,17 @@ export async function verifyJwtWithJwks<
   let keySet = options.jwks;
   if (!keySet && options.jwksUri) {
     const fetchFn = options.fetchFn ?? globalThis.fetch;
-    const safeUrl = assertSafeEndpointUrl(options.jwksUri, options.allowInsecureLocalhost ?? false);
-    const res = await fetchFn(safeUrl.toString(), {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-    });
+    const allowInsecure = options.allowInsecureLocalhost ?? false;
+    const safeUrl = assertSafeEndpointUrl(options.jwksUri, allowInsecure);
+    const res = await fetchOAuthWithRedirects(
+      fetchFn,
+      safeUrl.toString(),
+      {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+      },
+      { allowInsecureLocalhost: allowInsecure, sameOriginOnly: false }
+    );
     if (!res.ok) {
       return { valid: false, header, reason: `JWKS fetch failed (${res.status})` };
     }
@@ -2334,10 +2458,15 @@ export async function fetchOidcDiscovery(
   assertSafeEndpointUrl(wellKnownUrl.toString(), allowInsecure);
 
   const fetchFn = options.fetchFn ?? globalThis.fetch;
-  const res = await fetchFn(wellKnownUrl.toString(), {
-    method: 'GET',
-    headers: { accept: 'application/json' },
-  });
+  const res = await fetchOAuthWithRedirects(
+    fetchFn,
+    wellKnownUrl.toString(),
+    {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    },
+    { allowInsecureLocalhost: allowInsecure, sameOriginOnly: false }
+  );
   if (!res.ok) {
     throw new ValdevraOAuthError(
       'INVALID_PROVIDER_URL',
@@ -2814,11 +2943,16 @@ export function createOAuth2Client(
       params.set('client_id', config.clientId);
     }
 
-    const res = await fetchFn(endpoint, {
-      method: 'POST',
-      headers,
-      body: params.toString(),
-    });
+    const res = await fetchOAuthWithRedirects(
+      fetchFn,
+      endpoint,
+      {
+        method: 'POST',
+        headers,
+        body: params.toString(),
+      },
+      { allowInsecureLocalhost, sameOriginOnly: true }
+    );
     const text = await res.text();
     let parsed: Record<string, unknown>;
     try {
@@ -2953,14 +3087,22 @@ export function createOAuth2Client(
   ): Promise<ExternalIdentityProfile> {
     let rawProfile: Record<string, unknown> = {};
     if (config.userInfoEndpoint) {
+      if (typeof accessToken !== 'string' || !accessToken || CONTROL_CHAR_RE.test(accessToken)) {
+        throw new ValdevraOAuthError('USERINFO_FAILED', 'Invalid OAuth access token');
+      }
       const url = assertSafeEndpointUrl(config.userInfoEndpoint, allowInsecureLocalhost).toString();
-      const res = await fetchFn(url, {
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          accept: 'application/json',
+      const res = await fetchOAuthWithRedirects(
+        fetchFn,
+        url,
+        {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            accept: 'application/json',
+          },
         },
-      });
+        { allowInsecureLocalhost, sameOriginOnly: true }
+      );
       if (!res.ok) {
         throw new ValdevraOAuthError(
           'USERINFO_FAILED',
@@ -3153,11 +3295,16 @@ export function createOAuth2Client(
     if (tokenTypeHint) params.set('token_type_hint', tokenTypeHint);
     if (config.clientId) params.set('client_id', config.clientId);
     if (config.clientSecret) params.set('client_secret', config.clientSecret);
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: params.toString(),
-    });
+    const res = await fetchOAuthWithRedirects(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      },
+      { allowInsecureLocalhost, sameOriginOnly: true }
+    );
     return res.ok;
   }
 

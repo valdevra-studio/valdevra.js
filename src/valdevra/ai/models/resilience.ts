@@ -1,4 +1,6 @@
 import { adaptSchema } from '../../adapters.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS } from '../../htmlInternals.ts';
+import { setOwn } from '../../runtimeInternals.ts';
 import type { Schema } from '../../validator.ts';
 import {
   extractToolJsonSchema,
@@ -32,6 +34,12 @@ export async function resolveApiKey(
   required = true
 ): Promise<string> {
   const raw = typeof source === 'function' ? await source() : source;
+  if (typeof raw === 'string' && CONTROL_CHAR_RE.test(raw)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `API key for AI model provider "${providerName}" contains illegal control characters`
+    );
+  }
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (required && !trimmed) {
     throw new ValdevraAiError(
@@ -42,8 +50,105 @@ export async function resolveApiKey(
   return trimmed;
 }
 
+const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+export function normalizeModelBaseUrl(
+  rawUrl: string | undefined,
+  defaultUrl: string,
+  providerName: string
+): string {
+  const input = rawUrl ?? defaultUrl;
+  if (typeof input !== 'string' || CONTROL_CHAR_RE.test(input)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Base URL for AI model provider "${providerName}" contains illegal control characters`
+    );
+  }
+  const trimmed = input.trim();
+  if (!HTTP_HIER_RE.test(trimmed)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Base URL for AI model provider "${providerName}" must use http:// or https://`
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Base URL for AI model provider "${providerName}" is not a valid URL`
+    );
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Base URL for AI model provider "${providerName}" must use http:// or https://`
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `Base URL for AI model provider "${providerName}" must not contain embedded credentials`
+    );
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+export function sanitizeModelHeaders(
+  base: Record<string, string>,
+  extra?: Record<string, string>,
+  providerName = 'model'
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const apply = (source: Record<string, string> | undefined, isExtra: boolean) => {
+    if (!source) return;
+    for (const [rawKey, rawVal] of Object.entries(source)) {
+      if (CONTROL_CHAR_RE.test(rawKey)) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `HTTP header name for AI model provider "${providerName}" contains illegal control characters`
+        );
+      }
+      const lower = rawKey.trim().toLowerCase();
+      if (!lower || UNSAFE_KEYS.has(lower) || (isExtra && lower === 'host')) continue;
+      if (!HTTP_HEADER_TOKEN_RE.test(lower)) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `Invalid HTTP header name "${lower}" for AI model provider "${providerName}"`
+        );
+      }
+      if (typeof rawVal !== 'string' || CONTROL_CHAR_RE.test(rawVal)) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `HTTP header "${lower}" for AI model provider "${providerName}" contains illegal control characters`
+        );
+      }
+      setOwn(out, lower, rawVal);
+    }
+  };
+  apply(base, false);
+  apply(extra, true);
+  return out;
+}
+
 export function isRetryableHttpStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 425 || status === 429 || status >= 500;
+}
+
+export async function assertNotModelRedirect(res: Response, providerName: string): Promise<void> {
+  if (res.status >= 300 && res.status < 400) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Best-effort cancellation
+    }
+    throw new ValdevraAiError(
+      'MODEL_ERROR',
+      `${providerName} unexpected redirect (${res.status}); redirects are disabled to protect credentials`,
+      { retryable: false }
+    );
+  }
 }
 
 const MAX_ERROR_BODY_READ_BYTES = 65_536;

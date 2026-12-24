@@ -3,6 +3,7 @@ import { defineTool, type AiTool, type AiToolset } from '../tools.ts';
 import { ValdevraAiError } from '../types.ts';
 import {
   combineAbortSignals,
+  fetchProtocolWithRedirects,
   readBoundedText,
   sanitizeJsonValue,
   sanitizeProtocolHeaders,
@@ -437,14 +438,23 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
           );
 
           try {
-            const response = await fetchFn(targetUrl.toString(), {
-              method: methodUpper,
-              headers: mergedHeaders,
-              ...(hasBody && args.body !== undefined
-                ? { body: JSON.stringify(args.body) }
-                : {}),
-              signal,
-            });
+            const response = await fetchProtocolWithRedirects(
+              fetchFn,
+              targetUrl.toString(),
+              {
+                method: methodUpper,
+                headers: mergedHeaders,
+                ...(hasBody && args.body !== undefined
+                  ? { body: JSON.stringify(args.body) }
+                  : {}),
+                signal,
+              },
+              {
+                ...options,
+                sameOriginOnly: true,
+                ...(options.apiKey ? { sensitiveHeaders: [options.apiKey.header] } : {}),
+              }
+            );
 
             const bodyText = await readBoundedText(response, options.maxResponseBytes);
             let parsedBody: unknown = bodyText;

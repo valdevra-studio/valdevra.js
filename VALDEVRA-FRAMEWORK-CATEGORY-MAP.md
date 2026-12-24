@@ -1,9 +1,9 @@
-# Valdevra.js (`VWF`) — 36-Category Framework Map
+# Valdevra.js (`VWF`) — 38-Domain Framework Map (36 Canonical Categories + 2 Explicit Domains)
 
-**Last synchronized:** `2026-12-24` (`ADR-223`)  
+**Last synchronized:** `2026-12-24` (`ADR-235`)  
 **Status legend:** `VERIFIED` = passing local automated verification gates & regression suites; `PARTIAL` = implemented and locally tested, with explicit external/manual evidence gates still open. Full evidence details live in [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) and [VALDEVRA-IMPLEMENTATION-STATUS.md](./VALDEVRA-IMPLEMENTATION-STATUS.md).
 
-| # | Category | Primary Modules / Packages | Status |
+| # | Category / Domain | Primary Modules / Packages | Status |
 | ---: | --- | --- | --- |
 | 01 | Project Foundation & Governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `VALDEVRA-DECISIONS/`, `.github/` | `VERIFIED` |
 | 02 | Monorepo & Package Infrastructure | 11 `@valdevra/*` packages, `scripts/{build-packages,verify-pack,check-declarations}.mjs` | `VERIFIED` |
@@ -41,3 +41,5 @@
 | 34 | Performance Engineering | `src/valdevra/benchmarks.ts`, `scripts/benchmark-*.mjs`, `docs/PERFORMANCE.md` | `PARTIAL` (sustained DB load & multi-hour soak open) |
 | 35 | Deployment & Production Operations | `src/valdevra/deployers.ts`, `server.ts`, `scripts/test-production-server.mjs` | `PARTIAL` (hosted Ubuntu CI & live provider deploys open) |
 | 36 | Documentation & Developer Ecosystem | `README.md`, `docs/`, `packages/*/README.md`, `VALDEVRA-*.md` | `PARTIAL` (npm publication & external consumer feedback open) |
+| 37 | AI Platform Engine *(explicit opt-in domain)* | `@valdevra/ai-{core,models,agents,memory,protocols,evals}`, `src/valdevra/ai/` | `VERIFIED` (local suites; live provider APIs remain unverified) |
+| 38 | Integration & Secret Management Engine *(explicit domain)* | `src/valdevra/{integrations,governance,security}.ts`, `@valdevra/core/integrations` | `VERIFIED` (local suites; live provider credentials remain external) |

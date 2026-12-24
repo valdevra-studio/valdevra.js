@@ -110,7 +110,14 @@ export function validateProtocolUrl(
   }
 
   if (options.allowedHosts && options.allowedHosts.length > 0) {
-    const allowed = new Set(options.allowedHosts.map((h) => h.toLowerCase().replace(/\.+$/, '')));
+    const allowed = new Set(
+      options.allowedHosts.map((h) => {
+        if (typeof h !== 'string' || CONTROL_CHAR_RE.test(h)) {
+          throw new ValdevraAiError('INVALID_CONFIG', 'Invalid control characters in allowedHosts entry');
+        }
+        return h.trim().toLowerCase().replace(/\.+$/, '');
+      })
+    );
     const normalizedHostWithPort = parsed.port
       ? `${normalizedHostname}:${parsed.port}`
       : normalizedHostname;
@@ -140,6 +147,8 @@ export function validateProtocolUrl(
   return parsed;
 }
 
+const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
 const RESTRICTED_HEADER_NAMES = new Set([
   'host',
   'content-length',
@@ -147,6 +156,17 @@ const RESTRICTED_HEADER_NAMES = new Set([
   'transfer-encoding',
   'upgrade',
 ]);
+
+const DEFAULT_SENSITIVE_REDIRECT_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'api-key',
+  'mcp-session-id',
+]);
+
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
 export function sanitizeProtocolHeaders(
   headers: Record<string, string> | undefined,
@@ -164,6 +184,12 @@ export function sanitizeProtocolHeaders(
     }
     const key = rawKey.trim();
     if (!key || DANGEROUS_KEYS.has(key.toLowerCase())) continue;
+    if (!HTTP_HEADER_TOKEN_RE.test(key)) {
+      throw new ValdevraAiError(
+        'TOOL_VALIDATION_ERROR',
+        `Invalid HTTP header name "${key}"`
+      );
+    }
     if (!options.allowRestricted && RESTRICTED_HEADER_NAMES.has(key.toLowerCase())) {
       continue;
     }
@@ -175,6 +201,139 @@ export function sanitizeProtocolHeaders(
     });
   }
   return out;
+}
+
+export interface ProtocolRedirectFetchOptions extends ProtocolUrlValidationOptions {
+  maxRedirects?: number;
+  sameOriginOnly?: boolean;
+  sensitiveHeaders?: readonly string[];
+}
+
+/**
+ * Executes an outbound protocol fetch with manual redirect handling so every
+ * redirect hop is re-validated against SSRF/origin rules and sensitive auth
+ * headers are stripped before crossing origins.
+ */
+export async function fetchProtocolWithRedirects(
+  fetchFn: typeof fetch,
+  initialUrl: string,
+  init: RequestInit & { headers?: Record<string, string> },
+  options: ProtocolRedirectFetchOptions = {}
+): Promise<Response> {
+  const initialValidated = validateProtocolUrl(initialUrl, options);
+  const rawMax = options.maxRedirects;
+  const maxRedirects =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.max(0, Math.min(10, Math.floor(rawMax)))
+      : 3;
+
+  const sensitive = new Set(DEFAULT_SENSITIVE_REDIRECT_HEADERS);
+  if (options.sensitiveHeaders) {
+    for (const h of options.sensitiveHeaders) {
+      if (typeof h === 'string') {
+        const clean = h.trim().toLowerCase();
+        if (clean) sensitive.add(clean);
+      }
+    }
+  }
+
+  let currentUrl = initialValidated;
+  let method = (init.method ?? 'GET').toUpperCase();
+  let body = init.body;
+  let headers: Record<string, string> = {};
+  if (init.headers) {
+    for (const [k, v] of Object.entries(init.headers)) {
+      if (DANGEROUS_KEYS.has(k.toLowerCase())) continue;
+      Object.defineProperty(headers, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+
+  for (let hop = 0; ; hop++) {
+    const res = await fetchFn(currentUrl.toString(), {
+      ...init,
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'manual',
+    });
+
+    if (!REDIRECT_STATUS_CODES.has(res.status)) {
+      return res;
+    }
+
+    const location = res.headers.get('location');
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Best-effort cancellation of redirect body
+    }
+
+    if (hop >= maxRedirects) {
+      throw new ValdevraAiError(
+        'TOOL_EXECUTION_ERROR',
+        `Protocol redirect limit exceeded (${maxRedirects})`
+      );
+    }
+    if (typeof location !== 'string' || !location.trim()) {
+      throw new ValdevraAiError(
+        'TOOL_EXECUTION_ERROR',
+        `Protocol redirect (${res.status}) missing Location header`
+      );
+    }
+    if (CONTROL_CHAR_RE.test(location)) {
+      throw new ValdevraAiError(
+        'TOOL_PERMISSION_DENIED',
+        'Protocol redirect Location header contains control characters'
+      );
+    }
+
+    let resolved: URL;
+    try {
+      resolved = new URL(location, currentUrl);
+    } catch {
+      throw new ValdevraAiError(
+        'TOOL_EXECUTION_ERROR',
+        `Protocol redirect (${res.status}) contained invalid Location URL`
+      );
+    }
+    const nextUrl = validateProtocolUrl(resolved.toString(), options);
+    if (options.sameOriginOnly && nextUrl.origin !== initialValidated.origin) {
+      throw new ValdevraAiError(
+        'TOOL_PERMISSION_DENIED',
+        `Protocol redirect escaped allowed origin "${initialValidated.origin}"`
+      );
+    }
+
+    const crossOrigin = nextUrl.origin !== currentUrl.origin;
+    const dropBody =
+      res.status === 303 ||
+      ((res.status === 301 || res.status === 302) && method !== 'GET' && method !== 'HEAD');
+
+    const nextHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = k.toLowerCase();
+      if (crossOrigin && sensitive.has(lower)) continue;
+      if (dropBody && (lower === 'content-type' || lower === 'content-length')) continue;
+      Object.defineProperty(nextHeaders, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    if (dropBody) {
+      method = 'GET';
+      body = undefined;
+    }
+    headers = nextHeaders;
+    currentUrl = nextUrl;
+  }
 }
 
 export function sanitizeJsonValue<T = unknown>(

@@ -15,9 +15,12 @@ import {
   type AiUsage,
 } from '../types.ts';
 import {
+  assertNotModelRedirect,
   isRetryableHttpStatus,
+  normalizeModelBaseUrl,
   readHttpErrorDetail,
   resolveApiKey,
+  sanitizeModelHeaders,
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
@@ -222,7 +225,11 @@ export function createOpenAiCompatibleModel(
 ): AiModelAdapter {
   const provider = options.provider ?? 'openai';
   const id = options.id ?? `${provider}:${options.model}`;
-  const baseUrl = (options.baseUrl ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const baseUrl = normalizeModelBaseUrl(
+    options.baseUrl,
+    'https://api.openai.com/v1',
+    provider
+  );
   const fetchFn: FetchLike = options.fetch ?? globalThis.fetch;
 
   async function postChat(
@@ -234,19 +241,24 @@ export function createOpenAiCompatibleModel(
       provider,
       options.requireApiKey ?? true
     );
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
-      ...(options.organization ? { 'openai-organization': options.organization } : {}),
-      ...(options.headers ?? {}),
-    };
+    const headers = sanitizeModelHeaders(
+      {
+        'content-type': 'application/json',
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(options.organization ? { 'openai-organization': options.organization } : {}),
+      },
+      options.headers,
+      provider
+    );
 
     const res = await fetchFn(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
       body: JSON.stringify(buildPayload(options.model, request, stream)),
       signal: request.signal,
+      redirect: 'manual',
     });
+    await assertNotModelRedirect(res, provider);
 
     if (!res.ok) {
       const detail = await readHttpErrorDetail(res);

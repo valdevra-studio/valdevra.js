@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
+import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
 const STATIC_IMPORT_BODY_RE =
@@ -245,27 +245,7 @@ function utf8Bytes(text: string): number {
 }
 
 function encodeUtf8Base64(text: string): string {
-  const bytes = utf8.encode(text);
-  if (typeof btoa === 'function') {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
-  }
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i];
-    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
-    const triple = (a << 16) | (b << 8) | c;
-    out += alphabet[(triple >> 18) & 63];
-    out += alphabet[(triple >> 12) & 63];
-    out += i + 1 < bytes.length ? alphabet[(triple >> 6) & 63] : '=';
-    out += i + 2 < bytes.length ? alphabet[triple & 63] : '=';
-  }
-  return out;
+  return encodeBytesToBase64(utf8.encode(text));
 }
 
 
@@ -553,7 +533,7 @@ function findBalancedBraceEnd(source: string, openBraceIdx: number, masked?: str
 // Source Map v3 VLQ Generator (Monotonic Multi-Segment + Names Symbol Index)
 // ---------------------------------------------------------------------------
 
-const VLQ_BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+// VLQ_BASE64 imported from runtimeInternals.ts
 
 function encodeVlqNumber(num: number): string {
   let vlq = num < 0 ? ((-num) << 1) + 1 : num << 1;

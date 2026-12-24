@@ -18822,3 +18822,90 @@ test('ADR-228: createActionHandler rejects untrimmed Referer control characters 
   assert.equal(res.headers.get('location'), '/fallback');
 });
 
+test('ADR-229: createSafeFetch strips sensitiveRedirectHeaders on cross-origin redirects and rejects control-char Location', async () => {
+  const seen: { url: string; apiKey: string | null; auth: string | null }[] = [];
+  const safeFetch = createSafeFetch({
+    allowedHosts: ['a.example.com', 'b.example.com'],
+    sensitiveRedirectHeaders: ['x-api-key'],
+    fetchImpl: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const hdrs = new Headers(init?.headers);
+      seen.push({ url, apiKey: hdrs.get('x-api-key'), auth: hdrs.get('authorization') });
+      if (url.startsWith('https://a.example.com/')) {
+        return new Response(null, { status: 302, headers: { location: 'https://b.example.com/next' } });
+      }
+      return new Response('done', { status: 200 });
+    },
+  });
+  const res = await safeFetch('https://a.example.com/start', {
+    headers: { authorization: 'Bearer tok', 'x-api-key': 'secret-key' },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].apiKey, 'secret-key');
+  assert.equal(seen[1].apiKey, null);
+  assert.equal(seen[1].auth, null);
+
+  const badRedirectFetch = createSafeFetch({
+    allowedHosts: ['a.example.com'],
+    fetchImpl: async () =>
+      ({
+        status: 302,
+        headers: { get: (k: string) => (k.toLowerCase() === 'location' ? 'https://a.example.com/next\t' : null) },
+        text: async () => '',
+      }) as unknown as Response,
+  });
+  await assert.rejects(
+    () => badRedirectFetch('https://a.example.com/start'),
+    /control characters/i
+  );
+});
+
+test('ADR-235: createActionClient and createRemoteRouteClient reject control characters and block 3xx redirects', async () => {
+  const actionRedirects: string[] = [];
+  const actionClient = createActionClient({
+    baseOrigin: 'https://app.example.test',
+    fetch: async (_url, init) => {
+      actionRedirects.push(String(init?.redirect ?? ''));
+      return new Response(null, {
+        status: 307,
+        headers: { location: 'https://evil.example.test/action' },
+      });
+    },
+  });
+  await assert.rejects(
+    () => actionClient.call('saveItem', { ok: true }, { csrfToken: 'tok\r\n' }),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => actionClient.call('saveItem\x0b', { ok: true }),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => actionClient.call('saveItem', { ok: true }),
+    /redirect/i
+  );
+  assert.deepEqual(actionRedirects, ['manual']);
+
+  const routeRedirects: string[] = [];
+  const routeClient = createRemoteRouteClient({
+    baseUrl: 'https://app.example.test',
+    fetch: async (_url, init) => {
+      routeRedirects.push(String(init?.redirect ?? ''));
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.example.test/route' },
+      });
+    },
+  });
+  await assert.rejects(
+    () => routeClient.load('/dashboard\r\n'),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => routeClient.submitAction('/items', { name: 'a' }),
+    /redirect/i
+  );
+  assert.deepEqual(routeRedirects, ['manual']);
+});
+
