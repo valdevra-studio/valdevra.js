@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { utf8 } from './runtimeInternals.ts';
+import { isIsoExpired, utf8 } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -246,7 +246,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   }
 
   function assertNotExpired(meta: ArtifactRecordMetadata): boolean {
-    return meta.expiresAt !== null && Date.now() >= Date.parse(meta.expiresAt);
+    return isIsoExpired(meta.expiresAt);
   }
 
   async function save(input: {

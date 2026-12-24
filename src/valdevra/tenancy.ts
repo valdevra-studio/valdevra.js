@@ -487,13 +487,13 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
   if (!cleanTenant || CONTROL_CHAR_RE.test(tenantId)) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Cannot scope repository query without a non-empty tenantId', 400);
   }
-  if (tenantField === '__proto__' || tenantField === 'constructor' || tenantField === 'prototype') {
+  if (UNSAFE_TENANT_KEYS.has(tenantField)) {
     throw new ValdevraTenantError('INVALID_TENANT', `Unsafe tenant field "${tenantField}"`, 400);
   }
   const scoped: Record<string, unknown> = {};
   if (where && typeof where === 'object') {
     for (const [k, v] of Object.entries(where as Record<string, unknown>)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (UNSAFE_TENANT_KEYS.has(k)) continue;
       Object.defineProperty(scoped, k, {
         value: v,
         enumerable: true,
@@ -565,8 +565,7 @@ export function scopeCacheKeyForTenant(tenantId: string, cacheKey: string): stri
     !cleanKey ||
     CONTROL_CHAR_RE.test(tenantId) ||
     CONTROL_CHAR_RE.test(cacheKey) ||
-    /[\x00-\x1f\x7f\s:]/.test(cleanTenant) ||
-    /[\x00-\x1f\x7f]/.test(cleanKey)
+    /[\x00-\x1f\x7f\s:]/.test(cleanTenant)
   ) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Tenant ID and cache key must be valid and non-empty', 400);
   }

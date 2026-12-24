@@ -1,4 +1,6 @@
 import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
+import { isIsoExpired } from './runtimeInternals.ts';
+import { matchesIfNoneMatch } from './ssr.ts';
 import type {
   ArtifactRecordMetadata,
   ArtifactStorageBackend,
@@ -606,35 +608,6 @@ function normalizeStorageListLimit(value: number | undefined): number {
   return Math.max(1, Math.min(1000, Math.floor(value)));
 }
 
-function matchesIfNoneMatchHeader(ifNoneMatch: string | null | undefined, etag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const trimmed = ifNoneMatch.trim();
-  if (!trimmed) return false;
-  if (trimmed === '*') return true;
-  const normalizeWeak = (value: string): string => {
-    const v = value.trim();
-    return v.startsWith('W/') ? v.slice(2).trim() : v;
-  };
-  const target = normalizeWeak(etag);
-  const candidates: string[] = [];
-  let inQuotes = false;
-  let start = 0;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (ch === '"' && trimmed[i - 1] !== '\\') {
-      inQuotes = !inQuotes;
-    } else if (ch === ',' && !inQuotes) {
-      candidates.push(trimmed.slice(start, i));
-      start = i + 1;
-    }
-  }
-  candidates.push(trimmed.slice(start));
-  return candidates.some((candidate) => {
-    const token = candidate.trim();
-    if (!token) return false;
-    return token === '*' || normalizeWeak(token) === target;
-  });
-}
 
 function cloneMeta(meta: StorageObjectMetadata): StorageObjectMetadata {
   return {
@@ -645,9 +618,7 @@ function cloneMeta(meta: StorageObjectMetadata): StorageObjectMetadata {
 }
 
 function isObjectExpired(meta: Pick<StorageObjectMetadata, 'expiresAt'>, nowMs = Date.now()): boolean {
-  if (!meta.expiresAt) return false;
-  const expMs = Date.parse(meta.expiresAt);
-  return Number.isFinite(expMs) && nowMs >= expMs;
+  return isIsoExpired(meta.expiresAt, nowMs);
 }
 
 function normalizeMime(raw: string | undefined | null): string {
@@ -2890,7 +2861,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     }
 
     const ifNoneMatch = request.headers.get('if-none-match');
-    if (matchesIfNoneMatchHeader(ifNoneMatch, meta.etag)) {
+    if (matchesIfNoneMatch(ifNoneMatch, meta.etag)) {
       return new Response(null, {
         status: 304,
         headers: {

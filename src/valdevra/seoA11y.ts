@@ -2,7 +2,7 @@
 // Valdevra.js SEO, Metadata, Sitemap, Robots & Accessibility Diagnostics
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
-import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, escapeJsonForScript, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { own as hasOwn } from './runtimeInternals.ts';
 
 export interface SeoAlternateLink {
@@ -199,12 +199,7 @@ export function buildJsonLdScript(
   if (serialized === undefined) {
     throw new TypeError('Failed to serialize JSON-LD payload: value is undefined.');
   }
-  const safeJson = serialized
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+  const safeJson = escapeJsonForScript(serialized);
   const nonceAttr = safeNonceAttr(options.nonce);
   return `<script type="application/ld+json"${nonceAttr}>${safeJson}</script>`;
 }

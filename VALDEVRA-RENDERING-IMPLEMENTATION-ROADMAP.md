@@ -4,7 +4,7 @@
 - **Source Spec**: Complete Professional Rendering Engine Master Specification
 - **Companion Audit**: [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](./VALDEVRA-RENDERING-GAP-ANALYSIS.md)
 - **Implementation Completion**: **100%** (14/14 phases `R1–R14` `VERIFIED`)
-- **ADRs**: [`VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md`](./VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md), [`VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md`](./VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md), through [`VALDEVRA-DECISIONS/ADR-218-untrimmed-control-char-and-credential-guards-in-server-modules.md`](./VALDEVRA-DECISIONS/ADR-218-untrimmed-control-char-and-credential-guards-in-server-modules.md)
+- **ADRs**: [`VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md`](./VALDEVRA-DECISIONS/ADR-059-rendering-engine-architecture-and-contracts.md), [`VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md`](./VALDEVRA-DECISIONS/ADR-060-rendering-interop-transitions-and-browser-verification.md), through [`VALDEVRA-DECISIONS/ADR-222-rendering-parity-scheduler-clear-and-rsc-error-escaping.md`](./VALDEVRA-DECISIONS/ADR-222-rendering-parity-scheduler-clear-and-rsc-error-escaping.md)
 
 | Phase | Scope | Key Steps | Current Status |
 | --- | --- | --- | --- |

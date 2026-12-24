@@ -12,6 +12,12 @@ export const toSafeIso = (ms: number | null): string | null =>
     ? new Date(ms).toISOString()
     : null;
 
+export function isIsoExpired(expiresAt: string | null | undefined, nowMs = Date.now()): boolean {
+  if (!expiresAt) return false;
+  const expMs = Date.parse(expiresAt);
+  return !Number.isFinite(expMs) || nowMs >= expMs;
+}
+
 export function setOwn(target: object, key: string, value: unknown): void {
   Object.defineProperty(target, key, {
     value,

@@ -1,4 +1,10 @@
-import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_SSR_KEYS } from './htmlInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  escapeHtmlAttr,
+  isSafeCspNonce,
+  safeNonceAttr,
+  UNSAFE_KEYS as UNSAFE_SSR_KEYS,
+} from './htmlInternals.ts';
 import { ValdevraValidationError, type Schema } from './validator.ts';
 import {
   adaptSchema,
@@ -85,14 +91,8 @@ export interface CompiledRouteManifest {
   }>;
 }
 
-export function escapeHtml(input: string): string {
-  return input
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+export const escapeHtml = escapeHtmlAttr;
+export { isSafeCspNonce };
 
 export function defineEndpoint<
   TReq = unknown,
@@ -161,16 +161,6 @@ function serializeSsrStateJson(state: unknown): string {
   }
 }
 
-export function isSafeCspNonce(value: string | undefined): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 256 &&
-    // eslint-disable-next-line no-control-regex
-    !/[\s\u0000-\u001f\u007f]/.test(value)
-  );
-}
-
 export function renderSsrDocument(options: {
   title: string;
   description?: string;
@@ -184,7 +174,7 @@ export function renderSsrDocument(options: {
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
   const rawLang = options.lang ?? '';
   const safeLang = escapeHtml((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
-  const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
+  const nonceAttr = safeNonceAttr(options.nonce);
   const serializedState = serializeSsrStateJson(options.state);
 
   return `<!doctype html>

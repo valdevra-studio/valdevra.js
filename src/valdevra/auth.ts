@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
-import { utf8 } from './runtimeInternals.ts';
+import { isIsoExpired, readHeaderCI, utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import {
   parseCookies,
@@ -475,7 +475,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     if (stored.revokedAt) {
       return { valid: false, reason: 'API key revoked' };
     }
-    if (stored.expiresAt && safeNowMs >= Date.parse(stored.expiresAt)) {
+    if (isIsoExpired(stored.expiresAt, safeNowMs)) {
       return { valid: false, reason: 'API key expired' };
     }
 
@@ -1974,18 +1974,10 @@ export interface SessionMiddlewareOptions {
   requireAuth?: boolean;
 }
 
-function readHeaderCaseInsensitive(
+const readHeaderCaseInsensitive = (
   headers: Record<string, string> | undefined,
   targetName: string
-): string | undefined {
-  if (!headers) return undefined;
-  const lower = targetName.toLowerCase();
-  if (headers[lower] !== undefined) return headers[lower];
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === lower) return v;
-  }
-  return undefined;
-}
+): string | undefined => readHeaderCI(headers, targetName.toLowerCase());
 
 export function sessionMiddleware<
   TData extends Record<string, unknown> = Record<string, unknown>,

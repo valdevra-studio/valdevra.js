@@ -315,3 +315,19 @@ test('@valdevra/ai-memory ADR-137: createMemoryService normalizes NaN maxEntries
   assert.equal(Number.isFinite(hits[0].score), true);
   assert.ok(hits[0].score > 0);
 });
+
+test('@valdevra/ai-memory ADR-225: addEntry rejects invalid or out-of-range ttlSeconds cleanly', async () => {
+  const svc = createMemoryService();
+  for (const badTtl of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1e16]) {
+    await assert.rejects(
+      () =>
+        svc.addEntry({
+          appName: 'app',
+          userId: 'u1',
+          content: 'ttl validation',
+          ttlSeconds: badTtl,
+        }),
+      /ttlSeconds/i
+    );
+  }
+});

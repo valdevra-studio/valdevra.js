@@ -4,8 +4,8 @@ import {
   type StandardSchemaV1,
   type ZodLikeSchema,
 } from './adapters.ts';
-import { UNSAFE_KEYS as UNSAFE_QUERY_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_QUERY_KEYS } from './htmlInternals.ts';
+import { readHeaderCI as readHeader, setOwn } from './runtimeInternals.ts';
 import {
   buildSecurityHeaders,
   createRateLimiter,
@@ -177,20 +177,10 @@ export interface CorsOptions {
 }
 
 function assertCleanHttpHeaderValue(value: string, label: string): string {
-  if (/[\r\n\x00-\x1f\x7f]/.test(value)) {
+  if (CONTROL_CHAR_RE.test(value)) {
     throw new Error(`Invalid CORS ${label}: control characters are forbidden`);
   }
   return value;
-}
-
-function readHeader(
-  headers: Record<string, string> | undefined,
-  lowerName: string
-): string | undefined {
-  if (!headers) return undefined;
-  if (Object.prototype.hasOwnProperty.call(headers, lowerName)) return headers[lowerName];
-  const key = Object.keys(headers).find((h) => h.toLowerCase() === lowerName);
-  return key ? headers[key] : undefined;
 }
 
 export function cors(options: CorsOptions = {}): NamedMiddleware {
@@ -212,7 +202,7 @@ export function cors(options: CorsOptions = {}): NamedMiddleware {
     handler: async (ctx, next) => {
       const rawReqOrigin = readHeader(ctx.req.headers, 'origin');
       const reqOrigin =
-        typeof rawReqOrigin === 'string' && !/[\r\n\x00-\x1f\x7f]/.test(rawReqOrigin)
+        typeof rawReqOrigin === 'string' && !CONTROL_CHAR_RE.test(rawReqOrigin)
           ? rawReqOrigin
           : undefined;
 
@@ -292,7 +282,7 @@ export function bearerAuth(options: {
     name: 'bearerAuth',
     handler: async (ctx, next) => {
       const auth = readHeader(ctx.req.headers, 'authorization') ?? '';
-      const match = auth.match(/^Bearer\s+/i);
+      const match = !CONTROL_CHAR_RE.test(auth) ? auth.match(/^Bearer\s+/i) : null;
       const token = match ? auth.slice(match[0].length).trim() : '';
       if (!token) {
         ctx.res.status = 401;

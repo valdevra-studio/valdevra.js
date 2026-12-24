@@ -1,5 +1,5 @@
 import { batch, effect, signal } from './signals.ts';
-import { BAD_HTTP_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
 import type { Schema } from './validator.ts';
 
@@ -787,8 +787,7 @@ function formatSafeStyle(style: unknown): string {
     return out.join(';');
   }
   const raw = String(style ?? '');
-  // eslint-disable-next-line no-control-regex
-  if (!raw || /[\u0000-\u001f\u007f]|<\/?style/i.test(raw)) return '';
+  if (!raw || CONTROL_CHAR_RE.test(raw) || /<\/?style/i.test(raw)) return '';
   for (const decl of splitCssDecls(raw)) {
     const i = decl.indexOf(':');
     if (i > 0) {
@@ -936,12 +935,17 @@ function wrapIslandHtml(
   };
 }
 
+function sanitizeTagName(rawType: unknown): string | null {
+  const tag = String(rawType).replace(/[^a-zA-Z0-9:-]/g, '');
+  return /^[a-zA-Z]/.test(tag) ? tag : null;
+}
+
 function renderOpeningTag(
   rawType: unknown,
   props: Record<string, unknown>
 ): { tag: string; open: string; isVoid: boolean; trustedHtml: string | null } | null {
-  const tag = String(rawType).replace(/[^a-zA-Z0-9:-]/g, '');
-  if (!/^[a-zA-Z]/.test(tag)) return null;
+  const tag = sanitizeTagName(rawType);
+  if (!tag) return null;
   const { attrs, trustedHtml } = renderIntrinsicAttrsToString(props);
   return {
     tag,
@@ -1368,7 +1372,8 @@ export function renderValdevraPage(options: {
   });
   const safeTitle = escapeHtmlText(options.title);
   const safeDesc = escapeHtmlAttr(options.description ?? 'Rendered natively by Valdevra.js View Engine');
-  const lang = escapeHtmlAttr(options.lang?.trim() || 'en');
+  const rawLang = options.lang ?? '';
+  const lang = escapeHtmlAttr((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
   const safeState = safeSerializeJsonState(options.state);
   const safeStyles = options.styles ? options.styles.replace(/<\/style/gi, '<\\/style') : '';
   const nonceAttr = safeNonceAttr(options.nonce);
@@ -2516,7 +2521,7 @@ function createCoreDomEngine(
     }
 
     // Intrinsic DOM Element (HTML / SVG / MathML namespace-aware)
-    const tag = String(child.type).replace(/[^a-zA-Z0-9:-]/g, '');
+    const tag = sanitizeTagName(child.type);
     if (!tag) return [];
     const nextNs = resolveElementNamespace(tag, currentNamespace());
     const el = host.createElement(tag, nextNs);
@@ -3367,6 +3372,8 @@ export function createRenderScheduler(): RenderScheduler {
     if (typeof fn === 'function') fn();
   };
   const clearAll = (countCancel: boolean) => {
+    cancelTimer('frame');
+    cancelTimer('idle');
     for (const q of Object.values(queues)) {
       if (countCancel) stats.cancelled += q.size;
       q.clear();
@@ -3406,8 +3413,6 @@ export function createRenderScheduler(): RenderScheduler {
     dispose() {
       if (disposed) return;
       disposed = true;
-      cancelTimer('frame');
-      cancelTimer('idle');
       clearAll(false);
     },
     getStats: () => ({ ...stats }),

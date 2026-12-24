@@ -2,6 +2,7 @@ import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapte
 import {
   BAD_HTTP_RE,
   CONTROL_CHAR_RE,
+  escapeJsonForScript,
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_OBJECT_KEYS,
 } from './htmlInternals.ts';
@@ -374,13 +375,7 @@ export function serializeWireDataForHtml(
   value: unknown,
   options: SerializeWireOptions = {}
 ): string {
-  return serializeWireData(value, options)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/\//g, '\\u002f')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+  return escapeJsonForScript(serializeWireData(value, options)).replace(/\//g, '\\u002f');
 }
 
 export function deserializeWireData<T = unknown>(
@@ -2840,7 +2835,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       let target = result.redirectTo;
       if (!target) {
         const ref = request.headers.get('referer');
-        if (ref && HTTP_HIER_RE.test(ref.trim())) {
+        if (ref && !CONTROL_CHAR_RE.test(ref) && HTTP_HIER_RE.test(ref.trim())) {
           try {
             const refUrl = new URL(ref.trim());
             if (refUrl.origin === url.origin) {

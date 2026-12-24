@@ -1,6 +1,7 @@
 import {
   BAD_HTTP_RE,
   CONTROL_CHAR_RE,
+  escapeJsonForScript,
   hasHttpUserinfo,
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_ROUTER_KEYS,
@@ -3564,18 +3565,16 @@ function defaultRouteDocumentHtml(state: RouterState, status: number): string {
       : state.status === 'error'
       ? `<main><h1>${status} Error</h1><p>${escapeRouteHtml(state.error ?? 'Route error')}</p></main>`
       : `<main>${escapeRouteHtml(JSON.stringify(state.data ?? null))}</main>`);
-  const safeState = JSON.stringify({
-    path: state.path,
-    params: state.params,
-    query: state.query,
-    data: state.data,
-    meta: state.meta,
-    status: state.status,
-  })
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+  const safeState = escapeJsonForScript(
+    JSON.stringify({
+      path: state.path,
+      params: state.params,
+      query: state.query,
+      data: state.data,
+      meta: state.meta,
+      status: state.status,
+    })
+  );
 
   return `<!doctype html>
 <html lang="en">

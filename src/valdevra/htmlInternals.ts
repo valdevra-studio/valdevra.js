@@ -14,14 +14,27 @@ export function escapeHtmlAttr(str: string): string {
   return escapeHtmlText(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-export function safeNonceAttr(nonce?: string): string {
-  return typeof nonce === 'string' &&
-    nonce.length > 0 &&
-    nonce.length <= 256 &&
+export function escapeJsonForScript(raw: string): string {
+  return raw
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function isSafeCspNonce(value: string | undefined): value is string {
+  return (
+    typeof value === 'string' &&
+    !!value &&
+    value.length <= 256 &&
     // eslint-disable-next-line no-control-regex
-    !/[\s\u0000-\u001f\u007f]/.test(nonce)
-    ? ` nonce="${escapeHtmlAttr(nonce)}"`
-    : '';
+    !/[\s\u0000-\u001f\u007f]/.test(value)
+  );
+}
+
+export function safeNonceAttr(nonce?: string): string {
+  return isSafeCspNonce(nonce) ? ` nonce="${escapeHtmlAttr(nonce)}"` : '';
 }
 
 export const VOID_HTML_TAGS = new Set([

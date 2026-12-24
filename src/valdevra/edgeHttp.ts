@@ -8,7 +8,7 @@ import {
   type ValdevraRequest,
 } from './middleware.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
-import { setOwn, toSafeIso } from './runtimeInternals.ts';
+import { readHeaderCI, setOwn, toSafeIso } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -44,7 +44,7 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
     if (idx <= 0) continue;
     const key = rawPair.slice(0, idx).trim();
     const val = rawPair.slice(idx + 1).trim();
-    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (!key || UNSAFE_OBJECT_KEYS.has(key)) continue;
     let decoded = val;
     try {
       decoded = decodeURIComponent(val);
@@ -77,7 +77,7 @@ function normalizeNonNegativeEdgeInt(value: number | undefined, fallback: number
 }
 
 function assertCleanCookieAttr(value: string, label: string): string {
-  if (/[\r\n\x00-\x1f\x7f;]/.test(value)) {
+  if (CONTROL_CHAR_RE.test(value) || value.includes(';')) {
     throw new Error(`Invalid cookie ${label}: forbidden control characters or semicolon`);
   }
   return value;
@@ -319,19 +319,20 @@ export function cookieCsrfGuard(
       }
 
       const headers = ctx.req.headers ?? {};
-      const getHeaderCI = (name: string): string | undefined => {
-        const lower = name.toLowerCase();
-        if (headers[lower] !== undefined) return headers[lower];
-        for (const [k, v] of Object.entries(headers)) {
-          if (k.toLowerCase() === lower) return v;
-        }
-        return undefined;
-      };
+      const getHeaderCI = (name: string): string | undefined =>
+        readHeaderCI(headers, name.toLowerCase());
       const origin = getHeaderCI('origin');
       const referer = getHeaderCI('referer');
       const csrfSrc = origin || referer;
-      const forwardedHost = trustProxy ? getHeaderCI('x-forwarded-host')?.split(',')[0]?.trim() : undefined;
-      const host = forwardedHost || getHeaderCI('host')?.trim();
+      const rawForwardedHost = trustProxy ? getHeaderCI('x-forwarded-host') : undefined;
+      const rawHostHeader = getHeaderCI('host');
+      const forwardedHost =
+        rawForwardedHost && !CONTROL_CHAR_RE.test(rawForwardedHost)
+          ? rawForwardedHost.split(',')[0]?.trim()
+          : undefined;
+      const host =
+        forwardedHost ||
+        (rawHostHeader && !CONTROL_CHAR_RE.test(rawHostHeader) ? rawHostHeader.trim() : undefined);
       const customVal = getHeaderCI(customHeader);
       const hasCustomHeader =
         typeof customVal === 'string' && customVal.trim().length > 0 && !CONTROL_CHAR_RE.test(customVal);

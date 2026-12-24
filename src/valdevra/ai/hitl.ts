@@ -1,4 +1,5 @@
 import type { AuditLog } from '../governance.ts';
+import { isIsoExpired } from '../runtimeInternals.ts';
 import type { AiTool, AiToolContext, AiToolDefinition } from './tools.ts';
 import { defineTool } from './tools.ts';
 import { ValdevraAiError } from './types.ts';
@@ -84,11 +85,7 @@ export function createApprovalManager(
   }
 
   function refreshExpiry(ticket: AiApprovalTicket): AiApprovalTicket {
-    if (
-      ticket.status === 'pending' &&
-      ticket.expiresAt !== null &&
-      Date.now() >= Date.parse(ticket.expiresAt)
-    ) {
+    if (ticket.status === 'pending' && isIsoExpired(ticket.expiresAt)) {
       const expired: AiApprovalTicket = { ...ticket, status: 'expired' };
       tickets.set(ticket.ticketId, expired);
       return expired;

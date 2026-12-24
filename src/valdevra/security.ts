@@ -122,7 +122,7 @@ function toKebabCase(key: string): string {
 }
 
 function sanitizeCspToken(token: string): string {
-  if (/[\r\n;\x00]/.test(token)) {
+  if (CONTROL_CHAR_RE.test(token) || token.includes(';')) {
     throw new ValdevraSecurityError(
       'CSP_INJECTION',
       `Invalid CSP directive token containing control or delimiter characters: "${token}"`,
@@ -133,10 +133,10 @@ function sanitizeCspToken(token: string): string {
 }
 
 function sanitizeHeaderValue(name: string, value: string): string {
-  if (/[\r\n\x00]/.test(value)) {
+  if (CONTROL_CHAR_RE.test(value)) {
     throw new ValdevraSecurityError(
       'HEADER_INJECTION',
-      `Header "${name}" contains illegal CR/LF or null-byte characters`,
+      `Header "${name}" contains illegal control characters`,
       400
     );
   }

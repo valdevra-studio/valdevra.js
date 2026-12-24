@@ -18663,6 +18663,162 @@ test('ADR-221: createIntegrationRegistry isolates environments/projects, enforce
   assert.equal(registry.getVaultStats().secretCount, 0);
 });
 
+test('ADR-222: renderValdevraPage lang control-char fallback, CSR/SSR invalid tag parity & scheduler clear() timer cancellation', () => {
+  // 1. renderValdevraPage rejects ASCII control characters in lang (matching ssr.ts and streaming.ts)
+  const badLangHtml = renderValdevraPage({
+    title: 'Control Lang',
+    lang: 'fr\n',
+    body: h('p', null, 'hello'),
+  });
+  assert.ok(badLangHtml.includes('<html lang="en">'));
+  const nulLangHtml = renderValdevraPage({
+    title: 'NUL Lang',
+    lang: 'de\u0000',
+    body: h('p', null, 'hello'),
+  });
+  assert.ok(nulLangHtml.includes('<html lang="en">'));
+  const goodLangHtml = renderValdevraPage({
+    title: 'Valid Lang',
+    lang: ' fr-CA ',
+    body: h('p', null, 'bonjour'),
+  });
+  assert.ok(goodLangHtml.includes('<html lang="fr-CA">'));
 
+  // 2. CSR appendChildView skips non-letter-leading tag names identically to SSR renderOpeningTag
+  const invalidTags = ['123div', '-bad', ':colon'];
+  const dom = createTestDom();
+  for (const tag of invalidTags) {
+    assert.equal(renderViewToString(h(tag, null, 'nope')).html, '');
+    const host = dom.document.createElement('div');
+    const handle = mountView(host, h(tag, null, 'nope'), {
+      document: dom.document as unknown as DomDocumentAdapter,
+    });
+    assert.equal(host.childNodes?.length ?? 0, 0, `CSR must skip invalid tag "${tag}" matching SSR`);
+    handle.unmount();
+  }
 
+  // 3. createRenderScheduler().clear() cancels pending frame and idle timers while staying reusable
+  const g = globalThis as {
+    requestAnimationFrame?: (cb: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+    requestIdleCallback?: (cb: () => void) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  const origRaf = g.requestAnimationFrame;
+  const origCaf = g.cancelAnimationFrame;
+  const origRic = g.requestIdleCallback;
+  const origCic = g.cancelIdleCallback;
+  const rafCancelled: number[] = [];
+  const ricCancelled: number[] = [];
+  let nextId = 1;
+  g.requestAnimationFrame = () => nextId++;
+  g.cancelAnimationFrame = (id) => { rafCancelled.push(id); };
+  g.requestIdleCallback = () => nextId++;
+  g.cancelIdleCallback = (id) => { ricCancelled.push(id); };
+  try {
+    const scheduler = createRenderScheduler();
+    let ran = 0;
+    scheduler.schedule(() => { ran += 1; }, { priority: 'frame', key: 'f1' });
+    scheduler.schedule(() => { ran += 1; }, { priority: 'idle', key: 'i1' });
+    assert.equal(scheduler.getStats().pending, 2);
+    scheduler.clear();
+    assert.equal(scheduler.getStats().pending, 0);
+    assert.equal(scheduler.getStats().cancelled, 2);
+    assert.equal(rafCancelled.length, 1);
+    assert.equal(ricCancelled.length, 1);
+    // Scheduler remains usable after clear()
+    scheduler.schedule(() => { ran += 1; }, { priority: 'frame', key: 'f2' });
+    assert.equal(scheduler.flush('frame'), 1);
+    assert.equal(ran, 1);
+    scheduler.dispose();
+  } finally {
+    g.requestAnimationFrame = origRaf;
+    g.cancelAnimationFrame = origCaf;
+    g.requestIdleCallback = origRic;
+    g.cancelIdleCallback = origCic;
+  }
+});
+
+test('ADR-224: router defaultRouteDocumentHtml escapes <, >, &, U+2028, and U+2029 via shared escapeJsonForScript', async () => {
+  const { createRouter, createRouteRequestHandler } = await import('../../../src/valdevra/router.ts');
+  const router = createRouter([
+    {
+      path: '/safe',
+      loader: () => ({ text: '<script>&\u2028\u2029</script>' }),
+    },
+  ]);
+  const handler = createRouteRequestHandler(router);
+  const res = await handler(new Request('https://app.example.test/safe', { headers: { accept: 'text/html' } }));
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const scriptMatch = html.match(/<script id="__VALDEVRA_ROUTE_STATE__" type="application\/json">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Expected __VALDEVRA_ROUTE_STATE__ script tag');
+  const scriptJson = scriptMatch[1];
+  assert.equal(scriptJson.includes('\u2028'), false);
+  assert.equal(scriptJson.includes('\u2029'), false);
+  assert.ok(scriptJson.includes('\\u003cscript\\u003e\\u0026\\u2028\\u2029\\u003c/script\\u003e'));
+});
+
+test('ADR-226: TimeAgo guards out-of-range finite timestamps against RangeError', async () => {
+  const { TimeAgo } = await import('../../../src/valdevra/viewProComponents.ts');
+  const { html } = renderViewToString(h(TimeAgo, { value: 1e16, now: 1_700_000_000_000 }));
+  assert.ok(html.includes('data-vwf-time-ago'));
+  assert.equal(html.includes('datetime='), false);
+  assert.equal(html.includes('title='), false);
+});
+
+test('ADR-227: bearerAuth and buildSecurityHeaders reject ASCII control characters', async () => {
+  const { bearerAuth } = await import('../../../src/valdevra/middleware.ts');
+  let called = false;
+  const mw = bearerAuth({
+    verify: () => {
+      called = true;
+      return { id: 'u1' };
+    },
+  });
+  const ctx = {
+    req: { method: 'GET' as const, path: '/me', headers: { authorization: 'Bearer tok\x0b' } },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await mw.handler(ctx, async () => {});
+  assert.equal(ctx.res.status, 401);
+  assert.equal(called, false);
+
+  assert.throws(
+    () => buildSecurityHeaders({ referrerPolicy: 'no-referrer\x0b' }),
+    { code: 'HEADER_INJECTION' }
+  );
+  assert.throws(
+    () => buildSecurityHeaders({ contentSecurityPolicy: { directives: { defaultSrc: ["'self'\x0c"] } } }),
+    { code: 'CSP_INJECTION' }
+  );
+});
+
+test('ADR-228: createActionHandler rejects untrimmed Referer control characters before redirect fallback', async () => {
+  const { createActionRegistry, createActionHandler, defineAction } = await import('../../../src/valdevra/data.ts');
+  const registry = createActionRegistry();
+  registry.register(
+    defineAction({
+      id: 'items.save',
+      handler: () => ({ saved: true }),
+    })
+  );
+  const handler = createActionHandler(registry, { defaultRedirectPath: '/fallback' });
+  const res = await handler(
+    new Request('https://app.valdevra.test/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        accept: 'text/html',
+        'content-type': 'application/json',
+        origin: 'https://app.valdevra.test',
+        referer: 'https://app.valdevra.test/from-ref\x0b',
+        'x-valdevra-action': 'items.save',
+      },
+      body: JSON.stringify({}),
+    })
+  );
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('location'), '/fallback');
+});
 

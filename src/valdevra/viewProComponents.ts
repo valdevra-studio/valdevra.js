@@ -4738,7 +4738,9 @@ export const TimeAgo = defineComponent<TimeAgoProps>(
     const readMs = () => toTimestampMs(readSource(props.value));
     const iso = () => {
       const ms = readMs();
-      return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+      return Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000
+        ? new Date(ms).toISOString()
+        : undefined;
     };
     return h(
       'time',

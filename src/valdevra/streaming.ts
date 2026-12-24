@@ -1,5 +1,13 @@
-import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS } from './htmlInternals.ts';
-import { escapeHtml, isSafeCspNonce } from './ssr.ts';
+import {
+  CONTROL_CHAR_RE,
+  escapeHtmlAttr as escapeHtml,
+  hasHttpUserinfo,
+  HTML_COMMENT_RE,
+  HTTP_HIER_RE,
+  safeNonceAttr,
+  scanTagEnd,
+  UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS,
+} from './htmlInternals.ts';
 
 
 export interface PreloadAsset {
@@ -15,13 +23,7 @@ function isSafeAssetHref(href: string): boolean {
   const pathPart = trimmed.split('?')[0].split('#')[0];
   if (/[;,\\]/.test(pathPart)) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
-  if (!HTTP_HIER_RE.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password;
-  } catch {
-    return false;
-  }
+  return HTTP_HIER_RE.test(trimmed) && !hasHttpUserinfo(trimmed);
 }
 
 const ALLOWED_PRELOAD_AS = new Set<PreloadAsset['as']>(['script', 'style', 'font', 'fetch']);
@@ -36,7 +38,7 @@ export function buildPreloadLinks(
   const safeAssets = assets
     .filter((a) => typeof a?.href === 'string' && ALLOWED_PRELOAD_AS.has(a.as) && isSafeAssetHref(a.href))
     .map((a) => ({ ...a, href: a.href.trim() }));
-  const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
+  const nonceAttr = safeNonceAttr(options.nonce);
   const linkHeader = safeAssets
     .map((a) => {
       const rel = a.as === 'script' ? 'modulepreload' : 'preload';
@@ -105,23 +107,6 @@ function isHtmlTagNameChar(code: number): boolean {
   );
 }
 
-function scanHtmlTagEnd(html: string, start: number): number {
-  let i = start;
-  let quote = 0;
-  while (i < html.length) {
-    const ch = html.charCodeAt(i);
-    if (quote !== 0) {
-      if (ch === quote) quote = 0;
-    } else if (ch === 34 || ch === 39) {
-      quote = ch;
-    } else if (ch === 62) {
-      return i + 1;
-    }
-    i += 1;
-  }
-  return html.length;
-}
-
 function findRawTextCloseEnd(html: string, from: number, tagName: string): number {
   const len = html.length;
   const tagLen = tagName.length;
@@ -138,7 +123,8 @@ function findRawTextCloseEnd(html: string, from: number, tagName: string): numbe
       if (nextPos >= len) return len;
       const nextCh = html.charCodeAt(nextPos);
       if (nextCh === 62 || nextCh === 47 || nextCh <= 32) {
-        return scanHtmlTagEnd(html, nextPos);
+        const gt = scanTagEnd(html, nextPos - 1);
+        return gt < 0 ? len : gt + 1;
       }
     }
     i = lt + 1;
@@ -163,22 +149,9 @@ function neutralizeUnmatchedTemplateClose(html: string): string {
     }
 
     if (html.startsWith('<!--', lt)) {
-      let next: number;
-      if (html.startsWith('<!-->', lt)) {
-        next = lt + 5;
-      } else if (html.startsWith('<!--->', lt)) {
-        next = lt + 6;
-      } else {
-        const endStd = html.indexOf('-->', lt + 4);
-        const endBang = html.indexOf('--!>', lt + 4);
-        if (endStd >= 0 && (endBang < 0 || endStd < endBang)) {
-          next = endStd + 3;
-        } else if (endBang >= 0) {
-          next = endBang + 4;
-        } else {
-          next = len;
-        }
-      }
+      HTML_COMMENT_RE.lastIndex = lt;
+      const cm = HTML_COMMENT_RE.exec(html);
+      const next = cm ? lt + cm[0].length : len;
       out += html.slice(lt, next);
       i = next;
       continue;
@@ -217,7 +190,8 @@ function neutralizeUnmatchedTemplateClose(html: string): string {
       nameEnd += 1;
     }
     const tagName = html.slice(nameStart, nameEnd).toLowerCase();
-    const tagEnd = scanHtmlTagEnd(html, nameEnd);
+    const gt = scanTagEnd(html, nameEnd - 1);
+    const tagEnd = gt < 0 ? len : gt + 1;
 
     if (tagName === 'template') {
       if (isClose) {
@@ -415,9 +389,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         return;
       }
 
-      const scriptNonceAttr = isSafeCspNonce(options.nonce)
-        ? ` nonce="${escapeHtml(options.nonce)}"`
-        : '';
+      const scriptNonceAttr = safeNonceAttr(options.nonce);
 
       if (islands.length > 0 && !cancelled && !closed) {
         let abortSlotTimer: (() => void) | undefined;

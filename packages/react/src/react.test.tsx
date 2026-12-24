@@ -166,10 +166,11 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
     studioHtml,
     /id="inspector-panel-signals" role="tabpanel" aria-labelledby="inspector-tab-signals" tabindex="0" hidden=""/
   );
-  assert.ok(studioHtml.includes('Output &amp; Logs'));
+  assert.ok(studioHtml.includes('>Output<'));
   assert.ok(studioHtml.includes('Live App'));
   assert.ok(studioHtml.includes('>Runtime<'));
   assert.ok(studioHtml.includes('>AI Agents<'));
+  assert.ok(studioHtml.includes('>Integrations<'));
   assert.match(studioHtml, /aria-label="Switch to dark theme"/);
   assert.match(studioHtml, /aria-pressed="false"/);
   assert.match(studioHtml, /aria-label="Framework code editor"/);

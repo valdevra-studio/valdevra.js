@@ -2,7 +2,7 @@
 // Valdevra.js Standalone Compiler & Bundle Pipeline (0 external deps, 0 node:*)
 // ---------------------------------------------------------------------------
 
-import { escapeHtmlAttr as escapeScriptAttr, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
+import { escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
 import { fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
@@ -2891,12 +2891,7 @@ export interface LiveReloadScriptOptions {
 }
 
 function serializeInlineScriptJson(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
+  return escapeJsonForScript(JSON.stringify(value));
 }
 
 export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): string {

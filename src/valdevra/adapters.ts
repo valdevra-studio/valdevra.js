@@ -889,11 +889,13 @@ export function createNodeHttpRequestListener(
   return async (req, res) => {
     const method = (req.method ?? 'GET').toUpperCase();
     const hostHeader = getHeaderCI(req.headers, 'host');
-    const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader)?.trim() || 'localhost';
+    const untrimmedHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader) ?? '';
+    const rawHost = untrimmedHost.trim() || 'localhost';
     let url: URL;
     const target = req.url ?? '/';
     try {
       if (
+        CONTROL_CHAR_RE.test(untrimmedHost) ||
         CONTROL_CHAR_RE.test(rawHost) ||
         rawHost.includes('@') ||
         CONTROL_CHAR_RE.test(target) ||

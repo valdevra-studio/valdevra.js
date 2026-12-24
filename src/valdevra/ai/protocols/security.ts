@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as DANGEROUS_KEYS } from '../../htmlInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -66,6 +67,9 @@ export function validateProtocolUrl(
   rawUrl: string,
   options: ProtocolUrlValidationOptions = {}
 ): URL {
+  if (typeof rawUrl !== 'string' || CONTROL_CHAR_RE.test(rawUrl)) {
+    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${rawUrl}"`);
+  }
   const trimmed = rawUrl.trim();
   let parsed: URL;
   try {
@@ -144,8 +148,6 @@ const RESTRICTED_HEADER_NAMES = new Set([
   'upgrade',
 ]);
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 export function sanitizeProtocolHeaders(
   headers: Record<string, string> | undefined,
   options: { allowRestricted?: boolean } = {}
@@ -153,15 +155,15 @@ export function sanitizeProtocolHeaders(
   const out: Record<string, string> = {};
   if (!headers) return out;
   for (const [rawKey, rawVal] of Object.entries(headers)) {
-    const key = rawKey.trim();
-    if (!key || DANGEROUS_KEYS.has(key.toLowerCase())) continue;
     const valueStr = String(rawVal);
-    if (/[\x00-\x1f\x7f]/.test(key) || /[\x00-\x1f\x7f]/.test(valueStr)) {
+    if (CONTROL_CHAR_RE.test(rawKey) || CONTROL_CHAR_RE.test(valueStr)) {
       throw new ValdevraAiError(
         'TOOL_VALIDATION_ERROR',
-        `Invalid control characters in header "${key}"`
+        `Invalid control characters in header "${rawKey.trim()}"`
       );
     }
+    const key = rawKey.trim();
+    if (!key || DANGEROUS_KEYS.has(key.toLowerCase())) continue;
     if (!options.allowRestricted && RESTRICTED_HEADER_NAMES.has(key.toLowerCase())) {
       continue;
     }

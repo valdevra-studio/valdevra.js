@@ -246,7 +246,9 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
           json = JSON.stringify({
             message: exposeErrors ? rawMsg : 'RSC frame serialization error',
             digest: digestErrorMessage(rawMsg),
-          });
+          })
+            .replace(/\u2028/g, '\\u2028')
+            .replace(/\u2029/g, '\\u2029');
         }
         const line = `${chunkId}:${frameTag === 'J' ? '' : frameTag}${json}\n`;
         const bytes = encoder.encode(line);

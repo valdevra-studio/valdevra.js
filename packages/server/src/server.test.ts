@@ -11764,4 +11764,341 @@ test('ADR-221: backend .env.example contains zero third-party API keys and serve
   await registry.cleanup();
 });
 
+test('ADR-222: renderRscFlightStream escapes U+2028/U+2029 in fallback E-frames & streaming uses shared HTML5 comment scanner', async () => {
+  // 1. Trigger emitFrame() JSON.stringify catch fallback via a client-ref chunk whose toJSON() throws U+2028/U+2029
+  const badChunk = {
+    toJSON(): never {
+      throw new Error('line\u2028sep\u2029msg');
+    },
+  };
+  const badRef = defineClientReference({
+    id: 'bad-mod-222',
+    name: 'BadMod222',
+    chunks: [badChunk as unknown as string],
+  });
+  const flight = renderRscFlightStream({
+    root: rscElement(badRef, {}),
+    exposeErrors: true,
+  });
+  const text = await flight.collectText();
+  assert.equal(text.includes('\u2028'), false, 'Flight E-frame must not contain raw U+2028');
+  assert.equal(text.includes('\u2029'), false, 'Flight E-frame must not contain raw U+2029');
+  assert.match(text, /^1:E\{/m);
+  assert.ok(text.includes('\\u2028') && text.includes('\\u2029'));
 
+  // 2. renderStreamingSsr neutralizes unmatched </template> after HTML5 abrupt/bang comments while preserving </template> inside comments
+  const ssr = renderStreamingSsr({
+    title: 'Template Comment Parity',
+    shellHtml: '<!--island:s1-->',
+    islands: [
+      {
+        id: 's1',
+        fallbackHtml: 'loading',
+        resolve: async () => ({
+          html: '<!--></template><!---></template><!----></template><!--ok--!></template><!--</template>--><script>var x="</template>";</script><template><p>in</p></template></template>',
+        }),
+      },
+    ],
+  });
+  const html = await ssr.collectText();
+  assert.ok(html.includes('<!-->&lt;/template>'));
+  assert.ok(html.includes('<!--->&lt;/template>'));
+  assert.ok(html.includes('<!---->&lt;/template>'));
+  assert.ok(html.includes('<!--ok--!>&lt;/template>'));
+  assert.ok(html.includes('<!--</template>-->'));
+  assert.ok(html.includes('<template><p>in</p></template>&lt;/template>'));
+  assert.ok(html.includes('<script>var x="</template>";</script>'));
+});
+
+test('ADR-223: ssr.ts and streaming.ts share htmlInternals escapeHtmlAttr, isSafeCspNonce, safeNonceAttr, and hasHttpUserinfo', async () => {
+  const ssrMod = await import('../../../src/valdevra/ssr.ts');
+  const htmlMod = await import('../../../src/valdevra/htmlInternals.ts');
+  const { buildPreloadLinks } = await import('../../../src/valdevra/streaming.ts');
+
+  assert.equal(ssrMod.escapeHtml, htmlMod.escapeHtmlAttr);
+  assert.equal(ssrMod.isSafeCspNonce, htmlMod.isSafeCspNonce);
+  assert.equal(ssrMod.escapeHtml(`<a href="x" title='y'>&</a>`), `&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;`);
+
+  assert.equal(ssrMod.isSafeCspNonce(''), false);
+  assert.equal(ssrMod.isSafeCspNonce('bad nonce'), false);
+  assert.equal(ssrMod.isSafeCspNonce('bad\nnonce'), false);
+  assert.equal(ssrMod.isSafeCspNonce('a'.repeat(257)), false);
+  assert.equal(ssrMod.isSafeCspNonce('valid-nonce_123'), true);
+
+  const doc = ssrMod.renderSsrDocument({
+    title: 'Shared Primitives',
+    nonce: 'abc"def',
+    bodyHtml: '<main>ok</main>',
+    state: { ok: true },
+  });
+  assert.ok(doc.includes('nonce="abc&quot;def"'));
+
+  const badDoc = ssrMod.renderSsrDocument({
+    title: 'Bad Nonce',
+    nonce: 'bad\r\nnonce',
+    bodyHtml: '<main>ok</main>',
+    state: { ok: true },
+  });
+  assert.equal(badDoc.includes('nonce='), false);
+
+  const links = buildPreloadLinks(
+    [
+      { href: '/assets/app.js', as: 'script' },
+      { href: 'https://user:pass@cdn.example.com/a.js', as: 'script' },
+      { href: '/\\evil.example.com/a.js', as: 'script' },
+    ],
+    { nonce: 'stream-nonce-1' }
+  );
+  assert.equal(links.linkHeader, '</assets/app.js>; rel=modulepreload; as=script');
+  assert.ok(links.headTagsHtml.includes('nonce="stream-nonce-1"'));
+  assert.equal(links.headTagsHtml.includes('user:pass'), false);
+  assert.equal(links.headTagsHtml.includes('evil.example.com'), false);
+});
+
+test('ADR-224: storage serveDownloadResponse reuses RFC 9110 matchesIfNoneMatch for backslash & control-char parity', async () => {
+  const disk = createStorageDisk({
+    name: 'etag-test-disk',
+    adapter: createMemoryStorageAdapter(),
+    signingSecret: 'etag-secret-224',
+  });
+  const stored = await disk.put({
+    key: 'public/etag-test.txt',
+    data: 'hello-etag',
+    contentType: 'text/plain',
+    acl: 'public-read',
+  });
+  const evenBackslash = await disk.serveDownloadResponse(
+    new Request('https://cdn.example.test/etag-test.txt', {
+      headers: { 'if-none-match': `"a\\\\", ${stored.etag}` },
+    }),
+    'public/etag-test.txt',
+    { skipAuth: true }
+  );
+  assert.equal(evenBackslash.status, 304);
+
+  const oddBackslash = await disk.serveDownloadResponse(
+    new Request('https://cdn.example.test/etag-test.txt', {
+      headers: { 'if-none-match': `"a\\", ${stored.etag}` },
+    }),
+    'public/etag-test.txt',
+    { skipAuth: true }
+  );
+  assert.equal(oddBackslash.status, 200);
+
+  const ctrlChar = await disk.serveDownloadResponse(
+    new Request('https://cdn.example.test/etag-test.txt', {
+      headers: { 'if-none-match': '\x0b*' },
+    }),
+    'public/etag-test.txt',
+    { skipAuth: true }
+  );
+  assert.equal(ctrlChar.status, 200);
+});
+
+test('ADR-225: isIsoExpired fails closed on corrupt expiry timestamps across artifacts, storage, and edgeHttp cookie helpers', async () => {
+  const { isIsoExpired } = await import('../../../src/valdevra/runtimeInternals.ts');
+  assert.equal(isIsoExpired(null), false);
+  assert.equal(isIsoExpired(undefined), false);
+  assert.equal(isIsoExpired(new Date(Date.now() + 60_000).toISOString()), false);
+  assert.equal(isIsoExpired(new Date(Date.now() - 1_000).toISOString()), true);
+  assert.equal(isIsoExpired('not-a-valid-date'), true);
+  assert.equal(isIsoExpired('NaN'), true);
+
+  // Artifact store fails closed on corrupt expiresAt returned by backend
+  let deleted = 0;
+  const corruptRecord = {
+    key: 'reports/corrupt.txt',
+    version: 1,
+    ownerId: 'u-225',
+    contentType: 'text/plain',
+    sizeBytes: 4,
+    digestSha256: '0'.repeat(64),
+    metadata: {},
+    createdAt: new Date().toISOString(),
+    expiresAt: 'corrupt-iso-value',
+    data: new TextEncoder().encode('data'),
+  };
+  const store = createArtifactStore({
+    backend: {
+      put() {},
+      get(key) {
+        return key === corruptRecord.key ? corruptRecord : null;
+      },
+      listVersions() {
+        return [corruptRecord];
+      },
+      listAll() {
+        return [corruptRecord];
+      },
+      delete() {
+        deleted += 1;
+        return 1;
+      },
+    },
+  });
+  assert.deepEqual(await store.listByOwner('u-225'), []);
+  assert.equal(await store.load('reports/corrupt.txt'), null);
+  assert.equal(deleted, 1);
+
+  // Storage disk fails closed on corrupt expiresAt
+  const baseAdapter = createMemoryStorageAdapter();
+  await baseAdapter.put({
+    key: 'docs/corrupt.txt',
+    data: new TextEncoder().encode('hi'),
+    contentType: 'text/plain',
+    etag: '"v1"',
+    sha256: '0'.repeat(64),
+    acl: 'public-read',
+    ownerId: 'u-225',
+    expiresAt: 'not-a-date',
+    customMetadata: {},
+  });
+  const corruptDisk = createStorageDisk({
+    name: 'corrupt-expiry-disk',
+    adapter: baseAdapter,
+    signingSecret: 'secret-225',
+  });
+  assert.equal(await corruptDisk.get('docs/corrupt.txt'), null);
+  assert.equal(await baseAdapter.head('docs/corrupt.txt'), null);
+
+  // edgeHttp parseCookies & serializeCookie reuse shared UNSAFE_KEYS & CONTROL_CHAR_RE
+  const { serializeCookie: serializeEdgeCookie } = await import('../../../src/valdevra/edgeHttp.ts');
+  const parsed = parseCookies('__proto__=bad; constructor=bad; prototype=bad; ok=1');
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'prototype'), false);
+  assert.equal(parsed.ok, '1');
+  assert.throws(() => serializeEdgeCookie('sid', 'v', { path: '/\x0b' }), /control characters/i);
+  assert.throws(() => serializeEdgeCookie('sid', 'v', { domain: 'a.test; Secure' }), /control characters/i);
+});
+
+test('ADR-226: GCS resolveToken rejects untrimmed control characters and tenancy scopeWhereByTenant uses shared UNSAFE_KEYS', async () => {
+  const { createGcsArtifactBackend } = await import('../../../src/valdevra/cloudArtifacts.ts');
+  const gcs = createGcsArtifactBackend({
+    bucket: 'valdevra-test-bucket',
+    getAccessToken: () => 'valid-token\r\n',
+    fetch: async () => new Response('unexpected', { status: 200 }),
+  });
+  await assert.rejects(async () => gcs.listAll(), /control or newline characters/i);
+
+  const gcsTab = createGcsArtifactBackend({
+    bucket: 'valdevra-test-bucket',
+    getAccessToken: () => '\x0btoken',
+    fetch: async () => new Response('unexpected', { status: 200 }),
+  });
+  await assert.rejects(async () => gcsTab.listAll(), /control or newline characters/i);
+
+  const { scopeWhereByTenant } = await import('../../../src/valdevra/tenancy.ts');
+  assert.throws(
+    () => scopeWhereByTenant('acme', {}, '__proto__' as never),
+    /Unsafe tenant field/i
+  );
+  const scoped = scopeWhereByTenant('acme', JSON.parse('{"__proto__":{"polluted":true},"status":"open"}'));
+  assert.equal(Object.prototype.hasOwnProperty.call(scoped, '__proto__'), false);
+  assert.equal((scoped as Record<string, unknown>).tenantId, 'acme');
+  assert.equal((scoped as Record<string, unknown>).status, 'open');
+});
+
+test('ADR-227: createNodeHttpRequestListener and cookieCsrfGuard reject untrimmed Host control characters', async () => {
+  const { createNodeHttpRequestListener } = await import('../../../src/valdevra/adapters.ts');
+  let invoked = false;
+  const listener = createNodeHttpRequestListener(async () => {
+    invoked = true;
+    return new Response('ok');
+  });
+  let statusCode = 200;
+  let body = '';
+  await listener(
+    {
+      method: 'GET',
+      url: '/hello',
+      headers: { host: 'app.example.test\r\n' },
+      async *[Symbol.asyncIterator]() {},
+    },
+    {
+      set statusCode(code: number) {
+        statusCode = code;
+      },
+      get statusCode() {
+        return statusCode;
+      },
+      setHeader() {},
+      end(chunk?: Uint8Array | string) {
+        body = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+      },
+    }
+  );
+  assert.equal(statusCode, 400);
+  assert.equal(invoked, false);
+  assert.ok(body.includes('Invalid request URL or Host header'));
+
+  const { cookieCsrfGuard } = await import('../../../src/valdevra/edgeHttp.ts');
+  const guard = cookieCsrfGuard();
+  const ctx = {
+    req: {
+      method: 'POST' as const,
+      path: '/api/save',
+      headers: {
+        origin: 'https://app.example.test',
+        host: 'app.example.test\x0b',
+      },
+    },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  let nextCalled = false;
+  await guard.handler(ctx, async () => {
+    nextCalled = true;
+  });
+  assert.equal(ctx.res.status, 403);
+  assert.equal(nextCalled, false);
+});
+
+test('ADR-228: sessionMiddleware uses own-property readHeaderCI and integrations executeExternalApi blocks control-char/unsafe headers and credentials', async () => {
+  const { createServerSessionStore, sessionMiddleware } = await import('../../../src/valdevra/auth.ts');
+  const store = createServerSessionStore({ cookieName: 'sid' });
+  const mw = sessionMiddleware(store, { requireAuth: true });
+  const protoHeaders = Object.create({ authorization: 'Bearer vses_inherited', cookie: 'sid=inherited' });
+  const ctx = {
+    req: { method: 'GET' as const, path: '/private', headers: protoHeaders },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {} as Record<string, unknown>,
+  };
+  await mw.handler(ctx, async () => {});
+  assert.equal(ctx.res.status, 401);
+
+  const { createIntegrationRegistry } = await import('../../../src/valdevra/integrations.ts');
+  let capturedHeaders: Record<string, string> = {};
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    secretStore: createEncryptedSecretStore({ name: 'adr-228-vault' }),
+  });
+  await registry.configure({
+    integrationId: 'api:external',
+    credentials: { token: 'tok\x0bval' },
+  });
+  await registry.executeExternalApi({
+    url: 'https://api.example.com/ok',
+    allowedHosts: ['api.example.com'],
+    headers: JSON.parse('{"x-bad":"a\\u000bb","__proto__":"evil","x-good":"ok"}'),
+    fetch: async (_url, init) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response('ok', { status: 200 });
+    },
+  });
+  assert.equal(capturedHeaders['x-good'], 'ok');
+  assert.equal('x-bad' in capturedHeaders, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(capturedHeaders, '__proto__'), false);
+
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/auth',
+        allowedHosts: ['api.example.com'],
+        authType: 'bearer',
+        integrationId: 'api:external',
+        fetch: async () => new Response('unexpected', { status: 200 }),
+      }),
+    /control characters/i
+  );
+});

@@ -1145,3 +1145,36 @@ test('@valdevra/ai-protocols ADR-138: A2A validates string taskId/contextId and 
   assert.ok(streamFrames[0]?.error);
 });
 
+test('@valdevra/ai-protocols ADR-226: sanitizeProtocolHeaders rejects untrimmed control characters in header names and drops unsafe keys', async () => {
+  const { sanitizeProtocolHeaders } = await import('../../../src/valdevra/ai/protocols/security.ts');
+  assert.throws(
+    () => sanitizeProtocolHeaders({ 'x-test\r\n': 'ok' }),
+    /Invalid control characters/i
+  );
+  assert.throws(
+    () => sanitizeProtocolHeaders({ '\tx-test': 'ok' }),
+    /Invalid control characters/i
+  );
+  const clean = sanitizeProtocolHeaders(
+    JSON.parse('{"__proto__":"bad","constructor":"bad","prototype":"bad","x-ok":"yes"}')
+  );
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, 'prototype'), false);
+  assert.equal(clean['x-ok'], 'yes');
+});
+
+test('@valdevra/ai-protocols ADR-227: validateProtocolUrl rejects control characters before trimming', async () => {
+  const { validateProtocolUrl } = await import('../../../src/valdevra/ai/protocols/security.ts');
+  assert.throws(
+    () => validateProtocolUrl('https://api.example.com/mcp\r\n'),
+    /Invalid protocol URL/i
+  );
+  assert.throws(
+    () => validateProtocolUrl('https://api.\texample.com/mcp'),
+    /Invalid protocol URL/i
+  );
+  const ok = validateProtocolUrl('  https://api.example.com/mcp  ');
+  assert.equal(ok.href, 'https://api.example.com/mcp');
+});
+

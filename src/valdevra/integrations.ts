@@ -9,7 +9,7 @@ import {
   type AuditLog,
   type SecretProvider,
 } from './governance.ts';
-import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 import { own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import { validateOutboundUrl } from './security.ts';
 import type { Schema } from './validator.ts';
@@ -187,7 +187,7 @@ function nowIso(): string {
 function normalizeScopePart(value: string, fallback: string): string {
   const cleaned = value.trim();
   if (!cleaned) return fallback;
-  if (cleaned.length > 128 || /[\u0000-\u001f\u007f]/.test(cleaned)) {
+  if (cleaned.length > 128 || CONTROL_CHAR_RE.test(cleaned)) {
     throw new ValdevraSecretError('INVALID_SCOPE', `Invalid secret scope identifier`);
   }
   return cleaned;
@@ -1255,7 +1255,15 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers ?? {})) {
       const lower = k.trim().toLowerCase();
-      if (!lower || lower === 'host' || /[\r\n\0]/.test(k) || /[\r\n\0]/.test(v)) continue;
+      if (
+        !lower ||
+        lower === 'host' ||
+        UNSAFE_KEYS.has(lower) ||
+        CONTROL_CHAR_RE.test(k) ||
+        CONTROL_CHAR_RE.test(String(v))
+      ) {
+        continue;
+      }
       setOwn(headers, lower, v);
     }
 
@@ -1273,6 +1281,12 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
         grantedPermissions: req.grantedPermissions,
       });
       if (secretValue) {
+        if (CONTROL_CHAR_RE.test(secretValue)) {
+          throw new ValdevraSecretError(
+            'INVALID_HEADER',
+            'Resolved integration credential contains illegal control characters'
+          );
+        }
         if (authType === 'bearer' || authType === 'oauth') {
           headers.authorization = `Bearer ${secretValue}`;
         } else if (authType === 'api-key') {

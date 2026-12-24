@@ -4,7 +4,7 @@ import type {
   StoredArtifact,
 } from './artifacts.ts';
 import { ValdevraArtifactError } from './artifacts.ts';
-import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
 import { setOwn } from './runtimeInternals.ts';
 
 function toHex(bytes: Uint8Array): string {
@@ -39,8 +39,6 @@ async function hmacSha256Raw(key: Uint8Array | string, data: string): Promise<Ui
 function encodeRfc3986(str: string): string {
   return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
-
-const UNSAFE_CLOUD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function setSafeCloudHeader(target: Record<string, string>, key: string, value: string): void {
   if (!key || UNSAFE_CLOUD_KEYS.has(key)) return;
@@ -814,12 +812,12 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
 
   async function resolveToken(): Promise<string> {
     const raw = config.getAccessToken ? await config.getAccessToken() : config.accessToken ?? '';
+    if (typeof raw === 'string' && CONTROL_CHAR_RE.test(raw)) {
+      throw new ValdevraArtifactError('INVALID_HEADER', 'GCS access token contains control or newline characters');
+    }
     const tok = typeof raw === 'string' ? raw.trim() : '';
     if (!tok) {
       throw new ValdevraArtifactError('GCS_AUTH_REQUIRED', 'GCS backend requires accessToken or getAccessToken()');
-    }
-    if (/[\x00-\x1f\x7f]/.test(tok)) {
-      throw new ValdevraArtifactError('INVALID_HEADER', 'GCS access token contains control or newline characters');
     }
     return tok;
   }
