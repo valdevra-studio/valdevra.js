@@ -1,5 +1,11 @@
 import type { CacheAdapter } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_STORE_KEYS } from './htmlInternals.ts';
+import {
+  sanitizeFiniteInt,
+  sanitizeFiniteNumber,
+  sanitizeSafeTimeoutMs as sanitizeSafeTimerDelay,
+  setOwn,
+} from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 
 export interface StorageAdapter {
@@ -30,33 +36,10 @@ type BoundActions<
 };
 
 
-const MAX_SAFE_TIMER_DELAY_MS = 2_147_483_647;
 const hasOwn = Object.prototype.hasOwnProperty;
 
-function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, Math.floor(value))
-    : fallback;
-}
-
-function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, value)
-    : fallback;
-}
-
-function sanitizeSafeTimerDelay(value: unknown, fallback: number, min = 10): number {
-  return Math.min(MAX_SAFE_TIMER_DELAY_MS, sanitizeFiniteInt(value, fallback, min));
-}
-
 function safeDefineStoreProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (UNSAFE_STORE_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  if (!UNSAFE_STORE_KEYS.has(key)) setOwn(target, key, value);
 }
 
 function sanitizeStorePatch<T extends Record<string, unknown>>(raw: unknown): Partial<T> {
@@ -412,12 +395,7 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
       }
       const fieldKey = k.slice(prefix.length);
       if (UNSAFE_STORE_KEYS.has(fieldKey)) continue;
-      Object.defineProperty(out, fieldKey, {
-        value: structuredClone(cell.value),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(out, fieldKey, structuredClone(cell.value));
     }
     return out;
   }

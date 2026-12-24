@@ -1,0 +1,53 @@
+/**
+ * Internal shared object, header, timer, numeric, and hash helpers for Valdevra core modules.
+ * Kept separate from `htmlInternals.ts` so `@valdevra/core/view` stays minimal, and kept out
+ * of public package barrels.
+ */
+
+export const utf8 = new TextEncoder();
+
+export function setOwn(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+export function readHeaderCI(
+  headers: Record<string, string | undefined> | undefined,
+  lowerName: string
+): string | undefined {
+  if (!headers) return undefined;
+  if (Object.prototype.hasOwnProperty.call(headers, lowerName)) return headers[lowerName];
+  const key = Object.keys(headers).find((h) => h.toLowerCase() === lowerName);
+  return key ? headers[key] : undefined;
+}
+
+export const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+export function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.floor(value))
+    : fallback;
+}
+
+export function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, value)
+    : fallback;
+}
+
+export function sanitizeSafeTimeoutMs(value: unknown, fallback: number, min = 10): number {
+  return Math.min(MAX_SAFE_TIMER_MS, sanitizeFiniteInt(value, fallback, min));
+}
+
+export function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}

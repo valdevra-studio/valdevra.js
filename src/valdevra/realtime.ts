@@ -1,7 +1,7 @@
+import { UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
+import { setOwn } from './runtimeInternals.ts';
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
-
-const UNSAFE_RT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeRealtimeJson<T>(val: T, depth = 0): T {
   if (depth > 24) {
@@ -12,12 +12,7 @@ function sanitizeRealtimeJson<T>(val: T, depth = 0): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
     if (UNSAFE_RT_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: sanitizeRealtimeJson(v, depth + 1),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(out, k, sanitizeRealtimeJson(v, depth + 1));
   }
   return out as T;
 }

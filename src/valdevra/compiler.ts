@@ -2,7 +2,12 @@
 // Valdevra.js Standalone Compiler & Bundle Pipeline (0 external deps, 0 node:*)
 // ---------------------------------------------------------------------------
 
+import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
+
+const STATIC_IMPORT_BODY_RE =
+  'import\\s+(type\\s+)?(?:(\\*\\s+as\\s+[A-Za-z_$][\\w$]*|\\{[\\s\\S]*?\\}|[A-Za-z_$][\\w$]*(?:\\s*,\\s*(?:\\{[\\s\\S]*?\\}|\\*\\s+as\\s+[A-Za-z_$][\\w$]*))?)\\s+from\\s+)?([\'"][^\'"]*[\'"])\\s*;?';
 
 export interface CompilerDiagnostic {
   code: string;
@@ -236,11 +241,11 @@ export interface CompilerCache {
 }
 
 function utf8Bytes(text: string): number {
-  return new TextEncoder().encode(text).length;
+  return utf8.encode(text).length;
 }
 
 function encodeUtf8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  const bytes = utf8.encode(text);
   if (typeof btoa === 'function') {
     let binary = '';
     for (let i = 0; i < bytes.length; i++) {
@@ -263,14 +268,7 @@ function encodeUtf8Base64(text: string): string {
   return out;
 }
 
-function fnv1aHex(text: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
+
 
 function offsetToLineCol(source: string, offset: number): { line: number; column: number } {
   let line = 1;
@@ -788,8 +786,7 @@ export function analyzeValdevraSource(
   }
 
   // Static imports (matched against masked code, sliced against source for specifiers)
-  const staticImportRe =
-    /(?:^|[\n;])\s*import\s+(type\s+)?(?:(\*\s+as\s+[A-Za-z_$][\w$]*|\{[\s\S]*?\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[\s\S]*?\}|\*\s+as\s+[A-Za-z_$][\w$]*))?)\s+from\s+)?(['"][^'"]*['"])\s*;?/gm;
+  const staticImportRe = new RegExp(`(?:^|[\\n;])\\s*${STATIC_IMPORT_BODY_RE}`, 'gm');
 
   for (const m of masked.matchAll(staticImportRe)) {
     const fullMatchIdx = m.index ?? 0;
@@ -1174,16 +1171,10 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
             continue;
           }
           const attrName = attrMatch[1];
-          const isUnsafeAttr =
-            attrName === '__proto__' || attrName === 'constructor' || attrName === 'prototype';
+          const isUnsafeAttr = UNSAFE_KEYS.has(attrName);
           const setAttr = (val: { value: string; dynamic: boolean; shorthand?: boolean }) => {
             if (isUnsafeAttr) return;
-            Object.defineProperty(attrs, attrName, {
-              value: val,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setOwn(attrs, attrName, val);
           };
           cursor += attrName.length;
           while (cursor < markup.length && /\s/.test(markup[cursor])) cursor++;
@@ -1370,11 +1361,27 @@ function hoistStaticCalls(source: string): {
   }
 
   const outMasked = scanLexicalMask(out).masked;
-  const importOrDirectiveRe =
-    /(?:^|\n)\s*(?:import\s+[\s\S]*?['"][^'"]*['"]\s*;?|['"]use (?:server|client)['"]\s*;?)/gm;
   let insertAt = 0;
-  for (const m of outMasked.matchAll(importOrDirectiveRe)) {
-    insertAt = Math.max(insertAt, (m.index ?? 0) + m[0].length);
+  let pos = 0;
+  const directiveRe = /^\s*['"]use (?:server|client)['"]\s*;?/;
+  const topImportRe = new RegExp(`^\\s*${STATIC_IMPORT_BODY_RE}`);
+  while (pos < out.length) {
+    const ws = /^\s*/.exec(outMasked.slice(pos))?.[0].length ?? 0;
+    const start = pos + ws;
+    if (start >= out.length) break;
+    const dm = directiveRe.exec(out.slice(start));
+    if (dm) {
+      pos = start + dm[0].length;
+      insertAt = pos;
+      continue;
+    }
+    const im = topImportRe.exec(outMasked.slice(start));
+    if (im) {
+      pos = start + im[0].length;
+      insertAt = pos;
+      continue;
+    }
+    break;
   }
   const hoistBanner = `\n${declarations.join('\n')}\n`;
   const finalCode =

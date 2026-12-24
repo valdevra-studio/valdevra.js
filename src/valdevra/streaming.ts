@@ -19,7 +19,7 @@ function isSafeAssetHref(href: string): boolean {
   if (!/^https?:\/\//i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password;
   } catch {
     return false;
   }
@@ -580,7 +580,7 @@ export function formatSseFrame(payload: SseEventPayload): string {
       );
     }
   }
-  const dataLines = serialized.split(/\r?\n/);
+  const dataLines = serialized.split(/\r\n|\r|\n/);
   for (const line of dataLines) {
     lines.push(`data: ${line}`);
   }

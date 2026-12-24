@@ -1,4 +1,4 @@
-import { UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
+import { escapeHtmlText, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -1129,14 +1129,10 @@ export function auditRenderTreeA11y(
   root: ViewChild,
   options: RenderA11yOptions = {}
 ): RenderA11yReport {
-  const maxDepth =
-    typeof options.maxDepth === 'number' && Number.isFinite(options.maxDepth)
-      ? Math.max(1, Math.min(256, Math.floor(options.maxDepth)))
-      : 64;
-  const maxNodes =
-    typeof options.maxNodes === 'number' && Number.isFinite(options.maxNodes)
-      ? Math.max(1, Math.min(50_000, Math.floor(options.maxNodes)))
-      : 10_000;
+  const clampOpt = (v: number | undefined, fb: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.min(max, Math.floor(v))) : fb;
+  const maxDepth = clampOpt(options.maxDepth, 64, 256);
+  const maxNodes = clampOpt(options.maxNodes, 10_000, 50_000);
 
   const issues: RenderA11yIssue[] = [];
   const seenIds = new Map<string, string>();
@@ -1251,86 +1247,52 @@ export function auditRenderTreeA11y(
       const hiddenHere = inAriaHidden || isAriaHidden(props);
       const role = String(readStaticProp(props, 'role') ?? '').toLowerCase();
 
+      const addIssue = (code: RenderA11yIssueCode, message: string) => {
+        issues.push({ code, path: nodePath, tag, message });
+      };
+      const hasElemName = () =>
+        hasAriaLabel(props) ||
+        hasNonEmptyStringProp(props, 'title') ||
+        extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
+
       // 1. Duplicate ID check
       const rawId = readStaticProp(props, 'id');
       const idStr = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : null;
       if (idStr) {
         const prev = seenIds.get(idStr);
-        if (prev) {
-          issues.push({
-            code: 'DUPLICATE_ID',
-            path: nodePath,
-            tag,
-            message: `Duplicate id "${idStr}" also used at ${prev}.`,
-          });
-        } else {
-          seenIds.set(idStr, nodePath);
-        }
+        if (prev) addIssue('DUPLICATE_ID', `Duplicate id "${idStr}" also used at ${prev}.`);
+        else seenIds.set(idStr, nodePath);
       }
 
       // Track visible <label for/htmlFor> references
       if (tag === 'label' && !hiddenHere) {
         const forVal = readStaticProp(props, 'htmlFor') ?? readStaticProp(props, 'for');
-        if (typeof forVal === 'string' && forVal.trim().length > 0) {
-          labelForIds.add(forVal.trim());
-        }
+        if (typeof forVal === 'string' && forVal.trim().length > 0) labelForIds.add(forVal.trim());
       }
 
       // 2. Focusable inside aria-hidden
       if (hiddenHere && isFocusableElement(tag, props)) {
-        issues.push({
-          code: 'INVALID_ARIA_HIDDEN_FOCUSABLE',
-          path: nodePath,
-          tag,
-          message: `Focusable <${tag}> is inside or marked with aria-hidden="true".`,
-        });
+        addIssue('INVALID_ARIA_HIDDEN_FOCUSABLE', `Focusable <${tag}> is inside aria-hidden="true".`);
       }
 
       // 3. <img> missing alt
       if (tag === 'img' && !hiddenHere && role !== 'presentation' && role !== 'none') {
         const altVal = readStaticProp(props, 'alt');
         if (altVal === undefined || altVal === null) {
-          issues.push({
-            code: 'IMG_MISSING_ALT',
-            path: nodePath,
-            tag,
-            message: '<img> element is missing an alt attribute (use alt="" for decorative images).',
-          });
+          addIssue('IMG_MISSING_ALT', '<img> is missing an alt attribute.');
         }
       }
 
       // 4. <button> missing accessible name
-      if (tag === 'button' && !hiddenHere) {
-        const hasName =
-          hasAriaLabel(props) ||
-          hasNonEmptyStringProp(props, 'title') ||
-          extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
-        if (!hasName) {
-          issues.push({
-            code: 'BUTTON_MISSING_NAME',
-            path: nodePath,
-            tag,
-            message: '<button> has no accessible name (text content, aria-label, aria-labelledby, or title).',
-          });
-        }
+      if (tag === 'button' && !hiddenHere && !hasElemName()) {
+        addIssue('BUTTON_MISSING_NAME', '<button> has no accessible name.');
       }
 
       // 5. <a href> missing accessible name
       if (tag === 'a' && !hiddenHere) {
         const href = readStaticProp(props, 'href');
-        if (typeof href === 'string' && href.trim().length > 0) {
-          const hasName =
-            hasAriaLabel(props) ||
-            hasNonEmptyStringProp(props, 'title') ||
-            extractStaticAccessibleText(props.children as ViewChild, depth + 1, maxDepth, new Set(ancestors)).length > 0;
-          if (!hasName) {
-            issues.push({
-              code: 'LINK_MISSING_NAME',
-              path: nodePath,
-              tag,
-              message: '<a href="..."> has no accessible name.',
-            });
-          }
+        if (typeof href === 'string' && href.trim().length > 0 && !hasElemName()) {
+          addIssue('LINK_MISSING_NAME', '<a href="..."> has no accessible name.');
         }
       }
 
@@ -1344,36 +1306,26 @@ export function auditRenderTreeA11y(
             inputType === 'reset' ||
             inputType === 'button' ||
             inputType === 'image');
-        if (!exempt && !inLabel) {
-          const hasDirectLabel = hasAriaLabel(props) || hasNonEmptyStringProp(props, 'title');
-          if (!hasDirectLabel) {
-            pendingInputs.push({ id: idStr, path: nodePath, tag });
-          }
+        if (!exempt && !inLabel && !hasAriaLabel(props) && !hasNonEmptyStringProp(props, 'title')) {
+          pendingInputs.push({ id: idStr, path: nodePath, tag });
         }
       }
-
-      const addIssue = (code: RenderA11yIssueCode, message: string) => {
-        issues.push({ code, path: nodePath, tag, message });
-      };
 
       // 7–14, 17. Roles requiring aria-label or aria-labelledby
       if (!hiddenHere) {
         const reqLabelCode = ROLE_LABEL_ISSUE_CODES[role];
         if (reqLabelCode && !hasAriaLabel(props)) {
-          addIssue(reqLabelCode, `Element with role="${role}" must specify aria-label or aria-labelledby.`);
+          addIssue(reqLabelCode, `role="${role}" needs aria-label or aria-labelledby.`);
         }
-        // 9. Combobox missing aria-controls
         if (role === 'combobox' && !hasNonEmptyStringProp(props, 'aria-controls')) {
-          addIssue('COMBOBOX_MISSING_CONTROLS', 'Element with role="combobox" must specify aria-controls referencing its popup.');
+          addIssue('COMBOBOX_MISSING_CONTROLS', 'role="combobox" needs aria-controls.');
         }
-        // 11 & 15. Switch / Treeitem boolean ARIA state
         if (role === 'switch' && !isBoolAriaProp(props, 'aria-checked')) {
-          addIssue('SWITCH_MISSING_CHECKED', 'Element with role="switch" must specify aria-checked ("true" or "false").');
+          addIssue('SWITCH_MISSING_CHECKED', 'role="switch" needs aria-checked.');
         }
         if (role === 'treeitem' && !isBoolAriaProp(props, 'aria-selected')) {
-          addIssue('TREEITEM_MISSING_SELECTED', 'Element with role="treeitem" must specify aria-selected ("true" or "false").');
+          addIssue('TREEITEM_MISSING_SELECTED', 'role="treeitem" needs aria-selected.');
         }
-        // 16. Focusable separator missing aria-valuenow/aria-valuetext
         if (role === 'separator') {
           const numTab = parseFiniteTabIndex(props);
           if (numTab !== null && numTab >= 0) {
@@ -1382,7 +1334,7 @@ export function auditRenderTreeA11y(
               (typeof valNow === 'number' && Number.isFinite(valNow)) ||
               (typeof valNow === 'string' && valNow.trim().length > 0);
             if (!hasNow && !hasNonEmptyStringProp(props, 'aria-valuetext')) {
-              addIssue('SEPARATOR_MISSING_VALUENOW', 'Focusable element with role="separator" must specify aria-valuenow or aria-valuetext.');
+              addIssue('SEPARATOR_MISSING_VALUENOW', 'Focusable role="separator" needs aria-valuenow or aria-valuetext.');
             }
           }
         }
@@ -1470,12 +1422,7 @@ const ALLOWED_PRELOAD_AS = new Set([
 ]);
 
 function escapeHintAttr(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return escapeHtmlText(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 const SRI_TOKEN_RE = /^(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2}(?:\s+(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2})*$/;
@@ -1488,7 +1435,15 @@ function isSafeHintHref(href: string): boolean {
   const schemeMatch = /^([a-z][a-z0-9+.-]*):/.exec(cleaned);
   if (schemeMatch) {
     const scheme = schemeMatch[1];
-    if (scheme === 'http' || scheme === 'https') return cleaned.startsWith(`${scheme}://`);
+    if (scheme === 'http' || scheme === 'https') {
+      try {
+        if (!cleaned.startsWith(`${scheme}://`)) return false;
+        const u = new URL(href);
+        return !u.username && !u.password;
+      } catch {
+        return false;
+      }
+    }
     if (scheme === 'data') {
       return cleaned.startsWith('data:image/') && !cleaned.startsWith('data:image/svg');
     }
@@ -1518,22 +1473,21 @@ function isSafeNonce(nonce: string): boolean {
 export function dedupeRenderResources(resources: RenderResourceHint[]): RenderResourceHint[] {
   const seen = new Set<string>();
   const out: RenderResourceHint[] = [];
+  const norm = (val: unknown, lc = false): string | undefined => {
+    if (typeof val !== 'string') return undefined;
+    const t = val.trim();
+    return lc ? t.toLowerCase() : t;
+  };
   for (const res of resources) {
     if (!res || !ALLOWED_RESOURCE_RELS.has(res.rel)) continue;
-    const href = typeof res.href === 'string' ? res.href.trim() : '';
+    const href = norm(res.href) ?? '';
     if (!isSafeHintHref(href)) continue;
-    const asNorm = typeof res.as === 'string' ? res.as.trim().toLowerCase() : undefined;
+    const asNorm = norm(res.as, true);
     if (res.rel === 'preload' && (!asNorm || !ALLOWED_PRELOAD_AS.has(asNorm))) continue;
-    const typeNorm = typeof res.type === 'string' ? res.type.trim() : undefined;
-    const priorityNorm =
-      typeof res.fetchpriority === 'string'
-        ? (res.fetchpriority.trim().toLowerCase() as RenderResourceHint['fetchpriority'])
-        : undefined;
-    const mediaNorm = typeof res.media === 'string' ? res.media.trim() : undefined;
-    const crossNorm =
-      typeof res.crossorigin === 'string'
-        ? (res.crossorigin.trim().toLowerCase() as RenderResourceHint['crossorigin'])
-        : undefined;
+    const typeNorm = norm(res.type);
+    const priorityNorm = norm(res.fetchpriority, true) as RenderResourceHint['fetchpriority'];
+    const mediaNorm = norm(res.media);
+    const crossNorm = norm(res.crossorigin, true) as RenderResourceHint['crossorigin'];
     const key = [res.rel, href, asNorm, typeNorm?.toLowerCase(), mediaNorm, crossNorm].join('\0');
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1581,13 +1535,12 @@ export function renderResourceHintTags(
       attrs.push(`integrity="${escapeHintAttr(res.integrity.trim())}"`);
     }
     const rawNonce = res.nonce ?? options.nonce;
-    const nonceVal = typeof rawNonce === 'string' ? rawNonce.trim() : '';
     if (
-      nonceVal &&
-      isSafeNonce(nonceVal) &&
+      typeof rawNonce === 'string' &&
+      isSafeNonce(rawNonce) &&
       (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')
     ) {
-      attrs.push(`nonce="${escapeHintAttr(nonceVal)}"`);
+      attrs.push(`nonce="${escapeHintAttr(rawNonce)}"`);
     }
     tags.push(`<link ${attrs.join(' ')} />`);
   }

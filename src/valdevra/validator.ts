@@ -1,11 +1,11 @@
-import { BAD_HTTP_RE } from './htmlInternals.ts';
+import { BAD_HTTP_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { setOwn } from './runtimeInternals.ts';
 
 const hasOwn = (obj: object, key: PropertyKey): boolean =>
   Object.prototype.hasOwnProperty.call(obj, key);
 const isObjRecord = (val: unknown): val is Record<string, unknown> =>
   typeof val === 'object' && val !== null && !Array.isArray(val);
-const isUnsafeObjKey = (key: string): boolean =>
-  key === '__proto__' || key === 'constructor' || key === 'prototype';
+const isUnsafeObjKey = (key: string): boolean => UNSAFE_KEYS.has(key);
 const errResult = (path: string, message: string, code: string) => ({
   success: false as const,
   errors: [{ path: path || 'root', message, code }],
@@ -1510,18 +1510,13 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     const output: Record<string, V> = {};
     const errors: ValidationIssue[] = [];
     for (const [k, rawVal] of Object.entries(input as Record<string, unknown>)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (isUnsafeObjKey(k)) continue;
       const keyPath = path ? `${path}.${k}` : k;
       const parsed = this.valueSchema.safeParse(rawVal, keyPath);
       if (!parsed.success) {
         errors.push(...parsed.errors);
       } else {
-        Object.defineProperty(output, k, {
-          value: parsed.data,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+        setOwn(output, k, parsed.data);
       }
     }
     if (errors.length > 0) return { success: false, errors };
@@ -1532,7 +1527,7 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     const output: Record<string, V> = {};
     const errors: ValidationIssue[] = [];
     const safeEntries = Object.entries(input as Record<string, unknown>).filter(
-      ([k]) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype'
+      ([k]) => !isUnsafeObjKey(k)
     );
     const entries = await Promise.all(
       safeEntries.map(async ([k, rawVal]) => ({
@@ -1542,14 +1537,7 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
     );
     for (const { k, parsed } of entries) {
       if (!parsed.success) errors.push(...parsed.errors);
-      else {
-        Object.defineProperty(output, k, {
-          value: parsed.data,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      }
+      else setOwn(output, k, parsed.data);
     }
     if (errors.length > 0) return { success: false, errors };
     return { success: true, data: output };

@@ -1,4 +1,6 @@
 import type { LogLevel } from './env.ts';
+import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { sanitizeObjectKeys } from './security.ts';
 import type { SafeParseResult, Schema, ValidationIssue } from './validator.ts';
@@ -85,9 +87,10 @@ export function adaptLogger(
 
 export function createConsoleLoggerAdapter(minLevel: LogLevel = 'info'): ValdevraLoggerAdapter {
   const rank: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+  const minRank = rank[minLevel] ?? rank.info;
   const make = (base: Record<string, unknown> = {}): ValdevraLoggerAdapter => {
     const emit = (level: LogLevel, msg: string, ctx?: Record<string, unknown>) => {
-      if (rank[level] >= rank[minLevel]) console[level](msg, { ...base, ...ctx });
+      if (rank[level] >= minRank) console[level](msg, { ...base, ...ctx });
     };
     return {
       debug: (msg, ctx) => emit('debug', msg, ctx),
@@ -588,7 +591,11 @@ export function adaptRedisLikeCache(
   }
 
   async function delByPrefix(keyPrefix: string): Promise<number> {
-    const matched = await scanKeysByPattern(`${qualify(keyPrefix)}*`);
+    const qualifiedPrefix = qualify(keyPrefix);
+    const hasGlob = /[\\*?[\]]/.test(qualifiedPrefix);
+    const escapedPrefix = hasGlob ? qualifiedPrefix.replace(/[\\*?[\]]/g, '\\$&') : qualifiedPrefix;
+    const rawMatched = await scanKeysByPattern(`${escapedPrefix}*`);
+    const matched = hasGlob ? rawMatched.filter((k) => k.startsWith(qualifiedPrefix)) : rawMatched;
     if (matched.length === 0) return 0;
     const chunkSize = 500;
     let deleted = 0;
@@ -774,6 +781,7 @@ export function adaptSqlPool(
       const client = await connectFn();
       const txAdapter = wrapQueryExecutor(client, dialect);
       let begun = false;
+      let failed = false;
       try {
         await client.query('BEGIN');
         begun = true;
@@ -781,6 +789,7 @@ export function adaptSqlPool(
         await client.query('COMMIT');
         return result;
       } catch (err) {
+        failed = true;
         if (begun) {
           try {
             await client.query('ROLLBACK');
@@ -790,7 +799,11 @@ export function adaptSqlPool(
         }
         throw err;
       } finally {
-        await client.release?.();
+        try {
+          await client.release?.();
+        } catch (releaseErr) {
+          if (!failed) throw releaseErr;
+        }
       }
     },
   };
@@ -821,6 +834,9 @@ export function authenticateWithProvider<TPrincipal = Record<string, unknown>>(
   options: { stateKey?: string } = {}
 ): NamedMiddleware {
   const stateKey = options.stateKey ?? 'user';
+  if (UNSAFE_KEYS.has(stateKey)) {
+    throw new RangeError(`Unsafe auth stateKey "${stateKey}"`);
+  }
   return {
     name: `auth:${provider.name}`,
     handler: async (ctx, next) => {
@@ -875,11 +891,20 @@ export function createNodeHttpRequestListener(
     const hostHeader = getHeaderCI(req.headers, 'host');
     const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader)?.trim() || 'localhost';
     let url: URL;
+    const target = req.url ?? '/';
     try {
-      if (/[\r\n\0]/.test(rawHost) || /[\r\n\0]/.test(req.url ?? '')) {
+      // eslint-disable-next-line no-control-regex
+      if (
+        /[\u0000-\u001f\u007f]/.test(rawHost) ||
+        rawHost.includes('@') ||
+        /[\u0000-\u001f\u007f]/.test(target) ||
+        target.startsWith('//') ||
+        target.startsWith('/\\') ||
+        target.startsWith('\\')
+      ) {
         throw new TypeError('Invalid request target');
       }
-      url = new URL(req.url ?? '/', `http://${rawHost}`);
+      url = new URL(target, `http://${rawHost}`);
     } catch {
       res.statusCode = 400;
       res.setHeader('content-type', 'application/json; charset=utf-8');
@@ -900,9 +925,8 @@ export function createNodeHttpRequestListener(
     let body: BodyInit | undefined = undefined;
     if (method !== 'GET' && method !== 'HEAD') {
       const chunks: Uint8Array[] = [];
-      const encoder = new TextEncoder();
       for await (const chunk of req) {
-        chunks.push(typeof chunk === 'string' ? encoder.encode(chunk) : chunk);
+        chunks.push(typeof chunk === 'string' ? utf8.encode(chunk) : chunk);
       }
       if (chunks.length > 0) {
         const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
@@ -923,8 +947,18 @@ export function createNodeHttpRequestListener(
     webResponse.headers.forEach((value, key) => {
       res.setHeader(key, value);
     });
+    if (
+      method === 'HEAD' ||
+      webResponse.status === 204 ||
+      webResponse.status === 205 ||
+      webResponse.status === 304
+    ) {
+      res.end();
+      return;
+    }
     const outBytes = new Uint8Array(await webResponse.arrayBuffer());
-    res.end(outBytes);
+    if (outBytes.byteLength === 0) res.end();
+    else res.end(outBytes);
   };
 }
 

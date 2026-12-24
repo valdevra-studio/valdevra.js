@@ -65,6 +65,36 @@ function normalizeTenantSlug(raw: string): string {
     .replace(/^-|-$/g, '');
 }
 
+const UNSAFE_TENANT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// eslint-disable-next-line no-control-regex
+const TENANT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function sanitizeTenantMetadata(
+  raw: Record<string, string | number | boolean> | undefined
+): Record<string, string | number | boolean> {
+  const clean: Record<string, string | number | boolean> = {};
+  if (!raw || typeof raw !== 'object') return clean;
+  for (const [k, v] of Object.entries(raw)) {
+    if (UNSAFE_TENANT_KEYS.has(k)) continue;
+    Object.defineProperty(clean, k, {
+      value: v,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return clean;
+}
+
+function cloneTenantRecord(record: TenantRecord): TenantRecord {
+  return {
+    ...record,
+    allowedRegions: [...record.allowedRegions],
+    quotas: { ...record.quotas },
+    metadata: sanitizeTenantMetadata(record.metadata),
+  };
+}
+
 export interface RegisterTenantInput {
   id?: string;
   slug: string;
@@ -127,7 +157,7 @@ export function createTenantRegistry(
         maxStorageBytes: input.quotas?.maxStorageBytes ?? 50 * 1024 * 1024,
         maxMembers: input.quotas?.maxMembers ?? 25,
       },
-      metadata: { ...(input.metadata ?? {}) },
+      metadata: sanitizeTenantMetadata(input.metadata),
       createdAt: new Date().toISOString(),
     };
 
@@ -138,15 +168,11 @@ export function createTenantRegistry(
 
     byId.set(id, record);
     slugToId.set(slug, id);
-    return {
-      ...record,
-      allowedRegions: [...record.allowedRegions],
-      quotas: { ...record.quotas },
-      metadata: { ...record.metadata },
-    };
+    return cloneTenantRecord(record);
   }
 
   function getTenant(idOrSlug: string): TenantRecord | null {
+    if (typeof idOrSlug !== 'string') return null;
     const key = idOrSlug.trim();
     if (!key) return null;
     const direct = byId.get(key);
@@ -161,7 +187,7 @@ export function createTenantRegistry(
       throw new ValdevraTenantError('TENANT_NOT_FOUND', `Tenant "${idOrSlug}" not found`, 404);
     }
     tenant.status = status;
-    return tenant;
+    return cloneTenantRecord(tenant);
   }
 
   function checkAndConsumeRequestQuota(idOrSlug: string, nowMs = Date.now()): {
@@ -225,12 +251,7 @@ export function createTenantRegistry(
   }
 
   function listTenants(): TenantRecord[] {
-    return Array.from(byId.values()).map((t) => ({
-      ...t,
-      allowedRegions: [...t.allowedRegions],
-      quotas: { ...t.quotas },
-      metadata: { ...t.metadata },
-    }));
+    return Array.from(byId.values()).map(cloneTenantRecord);
   }
 
   for (const seed of initialTenants) {
@@ -304,6 +325,9 @@ export function resolveTenantFromRequest(
   for (const strategy of strategies) {
     if (strategy === 'header') {
       const val = getHeaderCaseInsensitive(headers, headerName);
+      if (val && TENANT_CONTROL_CHAR_RE.test(val)) {
+        throw new ValdevraTenantError('INVALID_TENANT', 'Tenant header contains invalid control characters', 400);
+      }
       if (val && val.trim()) {
         candidate = val.trim();
         matchedStrategy = 'header';
@@ -318,7 +342,7 @@ export function resolveTenantFromRequest(
       const firstHost = hostRaw.split(',')[0]?.trim().toLowerCase() ?? '';
       const hostname = (
         firstHost.startsWith('[')
-          ? firstHost.replace(/:\d+$/, '')
+          ? firstHost.replace(/\]:\d+$/, ']')
           : firstHost.split(':')[0] ?? ''
       ).replace(/\.+$/, '');
       if (options.baseDomain) {
@@ -340,8 +364,13 @@ export function resolveTenantFromRequest(
         }
       }
     } else if (strategy === 'path') {
-      if (pathname.startsWith(pathPrefix)) {
-        const rest = pathname.slice(pathPrefix.length);
+      const hasPrefixBoundary =
+        pathPrefix.endsWith('/') ||
+        pathname.length === pathPrefix.length ||
+        pathname[pathPrefix.length] === '/';
+      if (pathname.startsWith(pathPrefix) && hasPrefixBoundary) {
+        const rawRest = pathname.slice(pathPrefix.length);
+        const rest = rawRest.startsWith('/') ? rawRest.slice(1) : rawRest;
         const slashIdx = rest.indexOf('/');
         const slug = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
         if (slug) {
@@ -362,6 +391,9 @@ export function resolveTenantFromRequest(
         ? queryMap[queryParam]
         : null;
       const qVal = typeof qValRaw === 'string' ? qValRaw : null;
+      if (qVal && TENANT_CONTROL_CHAR_RE.test(qVal)) {
+        throw new ValdevraTenantError('INVALID_TENANT', 'Tenant query parameter contains invalid control characters', 400);
+      }
       if (qVal && qVal.trim()) {
         candidate = qVal.trim();
         matchedStrategy = 'query';
@@ -371,6 +403,9 @@ export function resolveTenantFromRequest(
   }
 
   if (!candidate || !matchedStrategy) return null;
+  if (TENANT_CONTROL_CHAR_RE.test(candidate)) {
+    throw new ValdevraTenantError('INVALID_TENANT', 'Tenant identifier contains invalid control characters', 400);
+  }
   const tenant = options.registry.getTenant(candidate);
   if (!tenant) {
     throw new ValdevraTenantError('TENANT_NOT_FOUND', `Tenant "${candidate}" is not registered`, 404);

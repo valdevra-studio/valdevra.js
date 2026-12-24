@@ -118,8 +118,10 @@ function splitIfNoneMatchTokens(header: string): string[] {
   let inQuotes = false;
   for (let i = 0; i < header.length; i++) {
     const ch = header[i];
-    if (ch === '"' && (i === 0 || header[i - 1] !== '\\')) {
-      inQuotes = !inQuotes;
+    if (ch === '"') {
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && header[j] === '\\'; j--) backslashes += 1;
+      if (backslashes % 2 === 0) inQuotes = !inQuotes;
     } else if (ch === ',' && !inQuotes) {
       const part = header.slice(start, i).trim();
       if (part) tokens.push(part);
@@ -226,6 +228,19 @@ function setSafeStringProp(target: Record<string, unknown>, key: string, value: 
   });
 }
 
+function mergeSafeStringProps(
+  ...sources: Array<Record<string, string> | undefined>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const src of sources) {
+    if (!src) continue;
+    for (const [k, v] of Object.entries(src)) {
+      if (typeof v === 'string') setSafeStringProp(out, k, v);
+    }
+  }
+  return out;
+}
+
 function matchPagePattern(
   pattern: string,
   rawUrl: string
@@ -317,16 +332,16 @@ export function compileAppRoutes(
     const start = performance.now();
     let matched: PageDefinition<any> | undefined;
     let bestScore = -1;
-    let resolvedParams: Record<string, string> = { ...explicitParams };
-    let resolvedQuery: Record<string, string> = { ...explicitQuery };
+    let resolvedParams: Record<string, string> = mergeSafeStringProps(explicitParams);
+    let resolvedQuery: Record<string, string> = mergeSafeStringProps(explicitQuery);
 
     for (const candidate of pages) {
       const matchResult = matchPagePattern(candidate.path, rawPath);
       if (matchResult && matchResult.score > bestScore) {
         bestScore = matchResult.score;
         matched = candidate;
-        resolvedParams = { ...matchResult.params, ...explicitParams };
-        resolvedQuery = { ...matchResult.query, ...explicitQuery };
+        resolvedParams = mergeSafeStringProps(matchResult.params, explicitParams);
+        resolvedQuery = mergeSafeStringProps(matchResult.query, explicitQuery);
       }
     }
 
@@ -520,7 +535,7 @@ export function mountEndpoints(
         });
 
         const statusCode = ep.statusCode ?? (ep.method === 'POST' ? 201 : 200);
-        if (statusCode === 204 || statusCode === 205 || statusCode === 304) {
+        if (statusCode === 101 || statusCode === 204 || statusCode === 205 || statusCode === 304) {
           const target = res.status(statusCode);
           if (typeof target?.end === 'function') {
             target.end();
@@ -590,7 +605,8 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
   const cache = createTagCache(options);
   const encoder = new TextEncoder();
 
-  const normalizeRenderTag = (t: unknown) => String(t).replace(/[\r\n\0]/g, '').trim();
+  // eslint-disable-next-line no-control-regex
+  const normalizeRenderTag = (t: unknown) => String(t).replace(/[\u0000-\u001f\u007f]/g, '').trim();
 
   async function getOrRenderHtml(
     key: string,
@@ -643,10 +659,12 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     optionsOut: { status?: number; cacheControl?: string; contentType?: string } = {}
   ): Response {
     const contentType = optionsOut.contentType ?? 'text/html; charset=utf-8';
-    if (/[\r\n\0]/.test(contentType)) {
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(contentType)) {
       throw new Error('Invalid render cache content-type header value');
     }
-    if (optionsOut.cacheControl !== undefined && /[\r\n\0]/.test(optionsOut.cacheControl)) {
+    // eslint-disable-next-line no-control-regex
+    if (optionsOut.cacheControl !== undefined && /[\u0000-\u001f\u007f]/.test(optionsOut.cacheControl)) {
       throw new Error('Invalid render cache cache-control header value');
     }
 

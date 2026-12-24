@@ -645,7 +645,7 @@ return {
 function stripImportsForSandbox(source: string): string {
   return source
     .replace(
-      /^\s*import\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]@valdevra\/(?:core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?\s*$/gm,
+      /^\s*import\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]@valdevra\/(?:core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+)?['"];?(?:[ \t]*\/\/[^\r\n]*)?\s*$/gm,
       ''
     )
     .trim();

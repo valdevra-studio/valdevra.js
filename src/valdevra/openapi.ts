@@ -1,3 +1,5 @@
+import { UNSAFE_KEYS as UNSAFE_OPENAPI_KEYS } from './htmlInternals.ts';
+import { setOwn } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointSchema } from './ssr.ts';
 import type { JsonSchemaNode } from './validator.ts';
 
@@ -70,16 +72,9 @@ function extractStructuredParams(
   }));
 }
 
-const UNSAFE_OPENAPI_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 function setSafeOpenApiProp<T>(target: Record<string, T>, key: string, value: T): boolean {
   if (UNSAFE_OPENAPI_KEYS.has(key)) return false;
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  setOwn(target, key, value);
   return true;
 }
 

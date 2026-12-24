@@ -18091,3 +18091,122 @@ test('Phase 187: action post-commit rollback guard, DateSchema bounds, ObjectSch
     (err: unknown) => err instanceof ValdevraDIError && err.code === 'CAPTIVE_DEPENDENCY'
   );
 });
+
+test('Phase 190 (ADR-208): SemVer build metadata, runtime health/request-id, tracestate/Prometheus/health guards, and ZIP/starter handler hardening', async () => {
+  // 1. runtime.ts: SemVer 2.0.0 build metadata, strict health probe ok, mixed-case x-request-id
+  assert.equal(satisfiesSemver('^1.0.0', '1.2.3+build.42'), true);
+  assert.equal(satisfiesSemver('^1.0.0', '1.2.3-alpha.1+exp.sha.5114f85'), true);
+
+  const rtApp = createValdevraApp({ config: { appName: 'adr208-runtime' } });
+  rtApp.registerHealthCheck('bad-string-ok', () => ({ ok: 'yes' }) as unknown as { ok: boolean });
+  rtApp.registerHealthCheck('null-probe', () => null as unknown as boolean);
+  const rtHealth = await rtApp.checkHealth();
+  assert.equal(rtHealth.checks['bad-string-ok'].ok, false);
+  assert.equal(rtHealth.checks['null-probe'].ok, false);
+
+  const scopeMw = rtApp.createRequestScopeMiddleware();
+  const scopeCtx = {
+    req: {
+      method: 'GET',
+      url: '/ping',
+      path: '/ping',
+      query: {},
+      params: {},
+      headers: { 'X-Request-Id': 'MixedCase-Req-42' },
+    },
+    res: { status: 200, headers: {} as Record<string, string>, body: null },
+    state: {} as Record<string, unknown>,
+  };
+  await scopeMw.handler(scopeCtx as Parameters<typeof scopeMw.handler>[0], async () => {});
+  assert.equal(scopeCtx.state.requestId, 'MixedCase-Req-42');
+  assert.equal(scopeCtx.res.headers['x-request-id'], 'MixedCase-Req-42');
+
+  // 2. telemetry.ts: tracestate control chars & 32-member cap, Prometheus sanitized series aggregation, health guards
+  const manyEntries = Array.from({ length: 40 }, (_, i) => `v${i}=val${i}`).join(',');
+  const parsedMany = parseTracestate(
+    `badtab=a\tb,badesc=a\x1b[31m,${manyEntries}`
+  );
+  assert.equal(parsedMany.length, 32);
+  assert.equal(parsedMany.some((e) => e.key === 'badtab' || e.key === 'badesc'), false);
+  const formattedState = formatTracestate([
+    { key: 'ok1', value: 'v1' },
+    { key: 'ctrl\tkey', value: 'v2' },
+    { key: 'ok2', value: 'bad\x1bval' },
+  ]);
+  assert.equal(formattedState, 'ok1=v1');
+
+  const metrics = createMetricsRegistry();
+  metrics.increment('http.requests', 2, { method: 'GET' });
+  metrics.increment('http_requests', 5, { method: 'GET' });
+  const promText = metrics.toPrometheusText();
+  const matchedLines = promText
+    .split('\n')
+    .filter((l) => l.startsWith('valdevra_http_requests_total{method="GET"}'));
+  assert.equal(matchedLines.length, 1);
+  assert.equal(matchedLines[0], 'valdevra_http_requests_total{method="GET"} 7');
+
+  const health = createHealthRegistry({ defaultTimeoutMs: 200 });
+  assert.throws(() => health.register('   ', () => true));
+  health.register('contradictory-crit', () => ({ ok: false, status: 'healthy' }), { critical: true });
+  health.register('contradictory-soft', () => ({ ok: false, status: 'healthy' }), { critical: false });
+  const report = await health.runAll();
+  const critCheck = report.checks.find((c) => c.name === 'contradictory-crit');
+  const softCheck = report.checks.find((c) => c.name === 'contradictory-soft');
+  assert.equal(critCheck?.status, 'unhealthy');
+  assert.equal(softCheck?.status, 'degraded');
+
+  // 3. config.ts: ZIP zip-slip rejection & starter createFetchHandler HEAD/OPTIONS/depth-32 guards
+  assert.throws(() => buildZipArchive([{ path: '../evil.txt', content: 'x' }]));
+  assert.throws(() => buildZipArchive([{ path: '/abs.txt', content: 'x' }]));
+  assert.throws(() => buildZipArchive([{ path: 'a\\b.txt', content: 'x' }]));
+  assert.throws(() => buildZipArchive([{ path: 'a\0b.txt', content: 'x' }]));
+
+  const starterFiles = generateProjectFiles(
+    defineConfig({ appName: 'adr208-starter', target: 'edge' })
+  );
+  const coreSource = starterFiles.find((f) => f.path.endsWith('valdevra-core.ts'))?.content ?? '';
+  assert.match(coreSource, /if\(d>32\)throw new RangeError\('Max JSON depth'\)/);
+  assert.match(coreSource, /method!=='HEAD'&&method!=='DELETE'&&method!=='OPTIONS'/);
+  const fsMod = await import('node:fs');
+  const osMod = await import('node:os');
+  const pathMod = await import('node:path');
+  const urlMod = await import('node:url');
+  const tmpDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'valdevra-adr208-'));
+  try {
+    const tmpFile = pathMod.join(tmpDir, 'valdevra-core.ts');
+    fsMod.writeFileSync(tmpFile, coreSource, 'utf8');
+    const mod = (await import(urlMod.pathToFileURL(tmpFile).href)) as {
+      createFetchHandler: (opts: {
+        endpoints: Array<{
+          method: string;
+          path: string;
+          handler: (ctx: { params: Record<string, string>; query: Record<string, string>; body: unknown }) => unknown;
+        }>;
+      }) => (req: Request) => Promise<Response>;
+    };
+    const starterHandler = mod.createFetchHandler({
+      endpoints: [
+        { method: 'HEAD', path: '/h', handler: () => ({ ok: true }) },
+        { method: 'OPTIONS', path: '/o', handler: () => ({ ok: true }) },
+        { method: 'POST', path: '/p', handler: ({ body }) => ({ body }) },
+      ],
+    });
+    const headRes = await starterHandler(new Request('http://localhost/h', { method: 'HEAD' }));
+    assert.equal(headRes.status, 200);
+    const optRes = await starterHandler(new Request('http://localhost/o', { method: 'OPTIONS' }));
+    assert.equal(optRes.status, 200);
+    let deepJson = '{"a":1}';
+    for (let i = 0; i < 34; i++) deepJson = `{"n":${deepJson}}`;
+    const deepRes = await starterHandler(
+      new Request('http://localhost/p', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: deepJson,
+      })
+    );
+    assert.equal(deepRes.status, 400);
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

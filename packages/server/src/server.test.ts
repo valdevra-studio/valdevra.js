@@ -10772,4 +10772,463 @@ test('ADR-207: artifact versions/URLs, GraphQL escapes/media-type, OpenAPI HEAD/
   assert.equal(repo.query().aggregate({ fn: 'max', field: 'val', alias: 'hi' })[0].hi, 888_888);
 });
 
+test('Phase 190 (ADR-208): formatSseFrame splits bare CR and buildPreloadLinks drops credentialed URLs', async () => {
+  const { buildPreloadLinks } = await import('../../../src/valdevra/streaming.ts');
+  const frame = formatSseFrame({ data: 'a\revent: evil\rdata: b' });
+  const dataLines = frame
+    .trimEnd()
+    .split('\n')
+    .filter((line) => line.length > 0);
+  assert.deepEqual(dataLines, ['data: a', 'data: event: evil', 'data: data: b']);
+
+  const links = buildPreloadLinks([
+    { href: 'https://user:pass@cdn.example.com/app.js', as: 'script' },
+    { href: 'https://cdn.example.com/safe.js', as: 'script' },
+  ]);
+  assert.equal(links.linkHeader.includes('user:pass'), false);
+  assert.equal(links.headTagsHtml.includes('user:pass'), false);
+  assert.equal(links.linkHeader.includes('https://cdn.example.com/safe.js'), true);
+  assert.equal(links.headTagsHtml.includes('https://cdn.example.com/safe.js'), true);
+});
+
+test('Phase 191 (ADR-209): SSR ETag backslash/unsafe-keys/101/control-chars, ISR userinfo/tag/pruneExpired, RSC action-id/origin-trim, and tenancy guards', async () => {
+  const { createRenderCache } = await import('../../../src/valdevra/ssr.ts');
+  const { ValdevraTenantError } = await import('../../../src/valdevra/tenancy.ts');
+
+  // 1. ssr.ts: even backslash run before closing quote does not swallow next ETag token
+  assert.equal(matchesIfNoneMatch('"a\\\\", "target"', '"target"'), true);
+  assert.equal(matchesIfNoneMatch('"a\\", "target"', '"target"'), false);
+
+  // ssr.ts: compileAppRoutes().renderPage() filters unsafe own keys from explicit params/query
+  let seenParams: Record<string, string> = {};
+  let seenQuery: Record<string, string> = {};
+  const compiled = compileAppRoutes(
+    [
+      definePage({
+        path: '/users/:id',
+        title: 'User',
+        loader: ({ params, query }) => {
+          seenParams = params;
+          seenQuery = query;
+          return { ok: true };
+        },
+        renderBody: () => '<p>ok</p>',
+      }),
+    ],
+    []
+  );
+  const unsafeMap = JSON.parse('{"__proto__":{"p":1},"constructor":"c","prototype":"pr","ok":"1"}') as Record<string, string>;
+  const rendered = await compiled.renderPage('/users/42', unsafeMap, unsafeMap);
+  assert.equal(rendered.status, 200);
+  assert.equal(Object.prototype.hasOwnProperty.call(seenParams, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(seenParams, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(seenQuery, 'prototype'), false);
+  assert.equal(seenParams.id, '42');
+  assert.equal(seenParams.ok, '1');
+  assert.equal(seenQuery.ok, '1');
+
+  // ssr.ts: mountEndpoints() skips json() body on HTTP 101
+  let jsonCalled = false;
+  let endedStatus = 0;
+  let registeredHandler: ((req: Record<string, unknown>, res: Record<string, unknown>) => Promise<void>) | null = null;
+  mountEndpoints(
+    {
+      get(_p, h) {
+        registeredHandler = h as unknown as typeof registeredHandler;
+      },
+      post() {},
+      put() {},
+      patch() {},
+      delete() {},
+    },
+    [
+      defineEndpoint({
+        id: 'upgrade',
+        method: 'GET',
+        path: '/ws',
+        summary: 'Upgrade',
+        statusCode: 101,
+        handler: () => ({ ignored: true }),
+      }),
+    ]
+  );
+  assert.ok(registeredHandler);
+  await (registeredHandler as (req: Record<string, unknown>, res: Record<string, unknown>) => Promise<void>)(
+    { headers: {}, query: {}, params: {} },
+    {
+      status(code: number) {
+        endedStatus = code;
+        return this;
+      },
+      json() {
+        jsonCalled = true;
+      },
+      end() {},
+    }
+  );
+  assert.equal(endedStatus, 101);
+  assert.equal(jsonCalled, false);
+
+  // ssr.ts: createRenderCache() strips/rejects all ASCII control chars
+  const rc = createRenderCache();
+  const entry = await rc.getOrRenderHtml('ctrl', () => '<p>hi</p>', {
+    tags: ['news\t\x1b\r\nfeed'],
+  });
+  assert.deepEqual(entry.artifact.tags, ['newsfeed']);
+  assert.throws(
+    () =>
+      rc.toResponse(new Request('https://example.test/'), entry, {
+        contentType: 'text/html\x0b; charset=utf-8',
+      }),
+    /content-type/
+  );
+  assert.throws(
+    () =>
+      rc.toResponse(new Request('https://example.test/'), entry, {
+        cacheControl: 'public\t, max-age=60',
+      }),
+    /cache-control/
+  );
+  rc.close();
+
+  // 2. staticRender.ts: credentialed URL 400, normalized tags, normalized revalidateTag return, NaN pruneExpired
+  let clockMs = 1_000;
+  const isr = createIsrEngine({
+    now: () => clockMs,
+    routes: [
+      defineStaticRoute({
+        path: '/item',
+        mode: 'isr',
+        revalidateSeconds: 10,
+        staleWhileRevalidateSeconds: 10,
+        title: 'Item',
+        tags: ['items\t\x1b'],
+        render: () => '<p>item</p>',
+      }),
+    ],
+  });
+  const credRes = await isr.resolve('https://user:pass@example.test/item');
+  assert.equal(credRes.status, 400);
+  const okRes = await isr.resolve('/item');
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(okRes.tags, ['items']);
+  assert.equal(isr.pruneExpired(Number.NaN), 0);
+  clockMs = 25_000;
+  assert.equal(isr.pruneExpired(Number.POSITIVE_INFINITY), 1);
+  await isr.resolve('/item');
+  const revRes = await isr.revalidateTag('  items\t\x1b  ');
+  assert.equal(revRes.tag, 'items');
+  assert.deepEqual(revRes.invalidatedPaths, ['/item']);
+
+  // 3. rsc.ts: control-char action ID rejected on registration; whitespace Origin falls back to Referer
+  assert.throws(
+    () =>
+      createRscHandler({
+        resolveRoot: () => 'ok',
+        actions: [defineServerAction({ id: 'bad\x1bid', handler: async () => 'x' })],
+      }),
+    /control characters/
+  );
+  const rscHandler = createRscHandler({
+    resolveRoot: () => 'ok',
+    actions: [defineServerAction({ id: 'ping', handler: async () => 'pong' })],
+  });
+  const emptyChunkStream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(new Uint8Array(0));
+      ctrl.enqueue(new TextEncoder().encode(JSON.stringify({ actionId: 'ping' })));
+      ctrl.close();
+    },
+  });
+  const rscRes = await rscHandler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        origin: '   ',
+        referer: 'https://example.test/dashboard',
+        'content-type': 'application/json',
+      },
+      body: emptyChunkStream,
+      duplex: 'half',
+    } as RequestInit)
+  );
+  assert.equal(rscRes.status, 200);
+  const rscBody = (await rscRes.json()) as { ok: boolean; result: string };
+  assert.equal(rscBody.ok, true);
+  assert.equal(rscBody.result, 'pong');
+
+  // 4. tenancy.ts: metadata sanitization, cloned setStatus, non-string getTenant, IPv6 host, path boundary, control chars
+  const registry = createTenantRegistry();
+  const unsafeMeta = JSON.parse('{"__proto__":{"x":1},"tier":"gold"}') as Record<string, string>;
+  const created = registry.registerTenant({
+    slug: 'acme',
+    name: 'Acme',
+    metadata: unsafeMeta,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(created.metadata, '__proto__'), false);
+  assert.equal(created.metadata.tier, 'gold');
+
+  const suspended = registry.suspendTenant('acme');
+  suspended.status = 'active';
+  assert.equal(registry.getTenant('acme')?.status, 'suspended');
+  registry.activateTenant('acme');
+  assert.equal(registry.getTenant(null as unknown as string), null);
+
+  // Path prefix without trailing slash must not match /tenants/acme
+  const noBoundary = resolveTenantFromRequest(
+    { path: '/tenants/acme/home', headers: {}, query: {} },
+    { registry, strategies: ['path'], pathPrefix: '/t' }
+  );
+  assert.equal(noBoundary, null);
+  const exactBoundary = resolveTenantFromRequest(
+    { path: '/t/acme/home', headers: {}, query: {} },
+    { registry, strategies: ['path'], pathPrefix: '/t' }
+  );
+  assert.equal(exactBoundary?.tenant.slug, 'acme');
+  assert.equal(exactBoundary?.strippedPath, '/home');
+
+  // Unported IPv6 host does not throw or corrupt
+  const ipv6Res = resolveTenantFromRequest(
+    { path: '/', headers: { host: '[2001:db8::1]' }, query: {} },
+    { registry, strategies: ['subdomain'], baseDomain: 'example.test' }
+  );
+  assert.equal(ipv6Res, null);
+
+  // Control char in tenant header throws INVALID_TENANT
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/', headers: { 'x-tenant-id': 'acme\x0b' }, query: {} },
+        { registry, strategies: ['header'] }
+      ),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+});
+
+test('Phase 192 (ADR-210): cloudArtifacts URL/query/cycle/token guards, deploy platform validation, sandbox comment imports, and codegen parity', async () => {
+  const { signAwsV4Request, createS3ArtifactBackend, createGcsArtifactBackend } = await import(
+    '../../../src/valdevra/cloudArtifacts.ts'
+  );
+  const { executeValdevraSnippet } = await import('../../../src/valdevra/sandbox.ts');
+  const { generateFormScaffold, generateI18nScaffold } = await import(
+    '../../../src/valdevra/codegen.ts'
+  );
+  const { defineConfig } = await import('../../../src/valdevra/config.ts');
+
+  // 1. cloudArtifacts.ts: reject credentialed URLs, query/hash in endpoints, empty logical keys, non-string GCS token
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        method: 'GET',
+        url: 'https://user:pass@bucket.s3.us-east-1.amazonaws.com/key',
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'SECRET' },
+      }),
+    /embedded credentials/
+  );
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'my-bucket',
+        region: 'us-east-1',
+        endpoint: 'https://s3.example.test?foo=bar',
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+      }),
+    /query or fragment/
+  );
+  const gcsBadTok = createGcsArtifactBackend({
+    bucket: 'my-bucket',
+    getAccessToken: () => null as unknown as string,
+  });
+  await assert.rejects(async () => gcsBadTok.listAll(), /requires accessToken/);
+  const s3EmptyKey = createS3ArtifactBackend({
+    bucket: 'my-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    fetch: async () =>
+      new Response(
+        '<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>.v1</Key><Size>1</Size></Contents></ListBucketResult>',
+        { status: 200 }
+      ),
+  });
+  assert.deepEqual(await s3EmptyKey.listAll(), []);
+
+  // 2. deployers.ts: reject unsupported platform, collapse consecutive dots in slugs
+  assert.throws(
+    () =>
+      generateDeployBundle({
+        platform: 'unknown-host' as unknown as 'docker-node',
+        config: defineConfig({ appName: 'demo' }),
+      }),
+    RangeError
+  );
+  const cfFiles = generateDeployBundle({
+    platform: 'cloudflare-workers',
+    config: { ...defineConfig({ appName: 'demo' }), appName: 'my..service' },
+  });
+  assert.ok(cfFiles[0].content.includes('name = "my.service"'));
+  assert.equal(cfFiles[0].content.includes('..'), false);
+
+  // 3. sandbox.ts: strips @valdevra imports with trailing single-line comments
+  const runOut = await executeValdevraSnippet(`
+    import { signal } from '@valdevra/core'; // reactive state
+    const count = signal(7);
+    return count.get();
+  `);
+  assert.equal(runOut.ok, true);
+  assert.equal(runOut.returnValue, 7);
+
+  // 4. codegen.ts: form defaults honor number min and empty enumValues; string sample respects min/max; i18n test matches defaultLocale
+  const formFiles = generateFormScaffold({
+    formName: 'Settings',
+    fields: [
+      { name: 'code', type: 'string', min: 16, max: 20 },
+      { name: 'retries', type: 'number', min: 5, max: 8 },
+      { name: 'mode', type: 'enum' },
+    ],
+  });
+  assert.ok(formFiles[0].content.includes('retries: 5,'));
+  assert.ok(formFiles[0].content.includes("mode: 'active',"));
+  const firstInputMatch = /firstField\.onInput\('([^']*)'\);/.exec(formFiles[1].content);
+  assert.ok(firstInputMatch && firstInputMatch[1].length >= 16 && firstInputMatch[1].length <= 20);
+
+  const arI18n = generateI18nScaffold({ catalogName: 'Portal', locales: ['ar', 'en'] });
+  assert.ok(arI18n[1].content.includes("'rtl'"));
+  assert.ok(arI18n[1].content.includes('مرحباً بك في Valdevra'));
+  const esI18n = generateI18nScaffold({ catalogName: 'Portal', locales: ['es', 'en'] });
+  assert.ok(esI18n[1].content.includes("'ltr'"));
+  assert.ok(esI18n[1].content.includes('Bienvenido a Valdevra'));
+});
+
+test('Phase 193 (ADR-211): resource hint credential/nonce guards, adapter isolation, recursive critical CSS, and hoist prologue safety', async () => {
+  const { dedupeRenderResources, renderResourceHintTags } = await import(
+    '../../../src/valdevra/viewInterop.ts'
+  );
+  const {
+    adaptRedisLikeCache,
+    adaptSqlPool,
+    authenticateWithProvider,
+    createNodeHttpRequestListener,
+  } = await import('../../../src/valdevra/adapters.ts');
+  const {
+    extractCriticalCss,
+    inferAssetMimeType,
+    defineDesignTokens,
+    renderFontFaceCss,
+    renderResponsivePicture,
+  } = await import('../../../src/valdevra/styles.ts');
+  const { compileValdevraSource } = await import('../../../src/valdevra/compiler.ts');
+
+  // 1. viewInterop.ts: drop credentialed hint URLs and reject nonces with control characters/whitespace
+  const hints = dedupeRenderResources([
+    { rel: 'preload', as: 'script', href: 'https://user:pass@cdn.example.test/app.js' },
+    { rel: 'stylesheet', href: 'https://cdn.example.test/app.css', nonce: 'abc\r\n' },
+    { rel: 'stylesheet', href: 'https://cdn.example.test/ok.css', nonce: 'safe-nonce' },
+  ]);
+  assert.equal(hints.length, 2);
+  const hintHtml = renderResourceHintTags(hints);
+  assert.equal(hintHtml.includes('user:pass'), false);
+  assert.equal(hintHtml.includes('nonce="abc'), false);
+  assert.ok(hintHtml.includes('nonce="safe-nonce"'));
+
+  // 2. adapters.ts: Redis delByPrefix glob escaping, SQL release error preservation, auth stateKey guard, HTTP listener target/host/null-body
+  const scanned: string[] = [];
+  const deleted: string[] = [];
+  const redisCache = adaptRedisLikeCache({
+    async get() { return null; },
+    async set() { return 'OK'; },
+    async del(...keys) { deleted.push(...keys); return keys.length; },
+    async scan(_cursor, ...args) {
+      scanned.push(String(args[1] ?? ''));
+      return ['0', ['valdevra:user:*:1', 'valdevra:user:other']];
+    },
+  });
+  const delCount = await redisCache.delByPrefix!('user:*:');
+  assert.equal(delCount, 1);
+  assert.equal(scanned[0], 'valdevra:user:\\*:*');
+  assert.deepEqual(deleted, ['valdevra:user:*:1']);
+
+  const sqlAdapter = adaptSqlPool({
+    async query() { return { rows: [], rowCount: 0 }; },
+    async connect() {
+      return {
+        async query() { return { rows: [], rowCount: 0 }; },
+        release() { throw new Error('release boom'); },
+      };
+    },
+  });
+  await assert.rejects(
+    () => sqlAdapter.transaction(async () => { throw new Error('tx root error'); }),
+    /tx root error/
+  );
+
+  assert.throws(
+    () => authenticateWithProvider({ name: 'test', async verifyToken() { return { id: '1' }; } }, { stateKey: '__proto__' }),
+    RangeError
+  );
+
+  const listener = createNodeHttpRequestListener(async () => new Response(null, { status: 204 }));
+  const makeMockReq = (url: string, host: string) => ({
+    method: 'GET',
+    url,
+    headers: { host },
+    async *[Symbol.asyncIterator]() {},
+  });
+  for (const [badUrl, badHost] of [
+    ['//evil.example/path', 'localhost'],
+    ['/\\evil.example', 'localhost'],
+    ['/ok', 'user@evil.example'],
+    ['/ok\x0b', 'localhost'],
+  ]) {
+    let status = 0;
+    let body = '';
+    await listener(makeMockReq(badUrl, badHost), {
+      setHeader() {},
+      end(chunk) { body = typeof chunk === 'string' ? chunk : ''; },
+      set statusCode(v: number) { status = v; },
+      get statusCode() { return status; },
+    });
+    assert.equal(status, 400);
+    assert.ok(body.includes('Invalid request'));
+  }
+  let noContentStatus = 0;
+  let endArg: unknown = 'sentinel';
+  await listener(makeMockReq('/empty', 'localhost'), {
+    setHeader() {},
+    end(chunk) { endArg = chunk; },
+    set statusCode(v: number) { noContentStatus = v; },
+    get statusCode() { return noContentStatus; },
+  });
+  assert.equal(noContentStatus, 204);
+  assert.equal(endArg, undefined);
+
+  // 3. styles.ts: query-safe MIME, recursive at-rules, full control-char & credentialed URL guards
+  assert.equal(inferAssetMimeType('/assets/app.css?v=2#top'), 'text/css; charset=utf-8');
+  assert.equal(inferAssetMimeType('/dir.v1/README'), 'application/octet-stream');
+  const nestedCss = '@supports (display: grid) { @media (min-width: 600px) { .hero { display: grid; } .footer { color: red; } } }';
+  const crit = extractCriticalCss(nestedCss, ['.hero']);
+  assert.ok(crit.css.includes('.hero'));
+  assert.equal(crit.css.includes('.footer'), false);
+  assert.throws(() => defineDesignTokens({ tokens: { bad: 'red\x00' } }), /Unsafe CSS value/);
+  assert.equal(
+    renderFontFaceCss([{ family: 'Test', sources: [{ url: 'https://u:p@cdn.test/f.woff2', format: 'woff2' }] }]),
+    ''
+  );
+  assert.throws(() => renderResponsivePicture({ src: 'https://u:p@cdn.test/a.png', alt: 'x', widths: [400] }), /Unsafe image URL/);
+
+  // 4. compiler.ts: keep hoisted nodes strictly after 'use client' prologue even with no static imports
+  const compiled = compileValdevraSource({
+    file: 'Badge.ts',
+    source: `'use client';\nexport function Badge() { return h('span', null, 'Live'); }\n`,
+    hoistStatic: true,
+  });
+  assert.ok(compiled.transforms.hoistedNodes >= 1);
+  assert.ok(compiled.code.trimStart().startsWith("'use client';"));
+  const directiveIdx = compiled.code.indexOf("'use client';");
+  const hoistIdx = compiled.code.indexOf('const _vwf_hoist_0');
+  assert.ok(directiveIdx >= 0 && hoistIdx > directiveIdx);
+});
+
 

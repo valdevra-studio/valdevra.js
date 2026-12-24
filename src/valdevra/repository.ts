@@ -1,9 +1,9 @@
+import { UNSAFE_KEYS as UNSAFE_IDENTIFIER_NAMES } from './htmlInternals.ts';
+import { MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
 const SAFE_SQL_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-const UNSAFE_IDENTIFIER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
-const MAX_SAFE_DB_TIMER_MS = 2_147_483_647;
 
 function assertSafeIdentifier(identifier: string, label: string): string {
   if (UNSAFE_IDENTIFIER_NAMES.has(identifier) || !SAFE_SQL_IDENTIFIER.test(identifier)) {

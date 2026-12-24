@@ -4,13 +4,13 @@ import {
   type StandardSchemaV1,
   type ZodLikeSchema,
 } from './adapters.ts';
+import { UNSAFE_KEYS as UNSAFE_QUERY_KEYS } from './htmlInternals.ts';
+import { setOwn } from './runtimeInternals.ts';
 import {
   buildSecurityHeaders,
   createRateLimiter,
   type SecurityHeadersConfig,
 } from './security.ts';
-
-const UNSAFE_QUERY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface ValdevraRequest {
   method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -344,12 +344,7 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
         const parsedQuery: Record<string, string> = {};
         new URLSearchParams(rawQuery).forEach((v, k) => {
           if (UNSAFE_QUERY_KEYS.has(k)) return;
-          Object.defineProperty(parsedQuery, k, {
-            value: v,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setOwn(parsedQuery, k, v);
         });
         queryObj = parsedQuery;
       }

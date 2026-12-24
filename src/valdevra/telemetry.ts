@@ -1,17 +1,12 @@
 import { UNSAFE_KEYS as UNSAFE_TELEMETRY_KEYS } from './htmlInternals.ts';
+import {
+  readHeaderCI,
+  sanitizeFiniteInt,
+  sanitizeSafeTimeoutMs,
+  setOwn,
+} from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { ValdevraValidationError } from './validator.ts';
-const MAX_SAFE_TIMER_MS = 2_147_483_647;
-
-function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, Math.floor(value))
-    : fallback;
-}
-
-function sanitizeSafeTimeoutMs(value: unknown, fallback: number, min = 10): number {
-  return Math.min(MAX_SAFE_TIMER_MS, sanitizeFiniteInt(value, fallback, min));
-}
 
 function sanitizeAttributes(
   attrs?: Record<string, TraceAttributeValue>
@@ -20,12 +15,7 @@ function sanitizeAttributes(
   if (!attrs) return out;
   for (const [k, v] of Object.entries(attrs)) {
     if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: v,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(out, k, v);
   }
   return out;
 }
@@ -125,10 +115,11 @@ export function parseTracestate(
     const key = item.slice(0, eqIdx).trim();
     const value = item.slice(eqIdx + 1).trim();
     if (!/^[a-z0-9_*/-]{1,256}(@[a-z0-9_*/-]{1,14})?$/.test(key)) continue;
-    if (/[\r\n\x00,=]/.test(value)) continue;
+    if (/[\x00-\x1f\x7f,=]/.test(value)) continue;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ key, value });
+    if (out.length >= 32) break;
   }
   return out;
 }
@@ -145,8 +136,8 @@ export function formatTracestate(
       (entry) =>
         entry.key.length > 0 &&
         entry.value.length > 0 &&
-        !/[\r\n\x00,=]/.test(entry.key) &&
-        !/[\r\n\x00,=]/.test(entry.value)
+        !/[\x00-\x1f\x7f,=]/.test(entry.key) &&
+        !/[\x00-\x1f\x7f,=]/.test(entry.value)
     )
     .slice(0, 32)
     .map((entry) => `${entry.key}=${entry.value}`)
@@ -337,12 +328,7 @@ export function createTracer(options: TracerOptions = {}) {
         traceparent: createTraceparent(traceId, spanId, sampled),
         setAttribute(key, value) {
           if (!spanClosed && !UNSAFE_TELEMETRY_KEYS.has(key)) {
-            Object.defineProperty(spanAttrs, key, {
-              value,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setOwn(spanAttrs, key, value);
           }
         },
         addEvent(eventName, eventAttrs) {
@@ -425,12 +411,7 @@ export function createTracer(options: TracerOptions = {}) {
       ...(tracestate ? { tracestate } : {}),
       setAttribute(key, value) {
         if (!ended && !UNSAFE_TELEMETRY_KEYS.has(key)) {
-          Object.defineProperty(rootAttributes, key, {
-            value,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setOwn(rootAttributes, key, value);
         }
       },
       addEvent(eventName, eventAttrs) {
@@ -572,12 +553,7 @@ function normalizeLabels(labels?: MetricLabels): Record<string, string> | null {
   for (const key of keys) {
     const cleanName = sanitizeMetricName(key);
     if (UNSAFE_TELEMETRY_KEYS.has(cleanName)) continue;
-    Object.defineProperty(out, cleanName, {
-      value: String(labels[key]),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(out, cleanName, String(labels[key]));
   }
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -686,22 +662,12 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
     const counterObj: Record<string, number> = {};
     for (const [k, v] of counters.entries()) {
       if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
-      Object.defineProperty(counterObj, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(counterObj, k, v);
     }
     const gaugeObj: Record<string, number> = {};
     for (const [k, v] of gauges.entries()) {
       if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
-      Object.defineProperty(gaugeObj, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(gaugeObj, k, v);
     }
     const histograms = Array.from(samples.keys()).map((k) => getHistogram(k));
     return {
@@ -724,45 +690,48 @@ export function createMetricsRegistry(options: { maxSamplesPerMetric?: number } 
   function toPrometheusText(): string {
     const lines: string[] = [];
 
-    const counterGroups = new Map<string, Array<{ labelsStr: string; value: number }>>();
+    const pushGroup = (
+      groups: Map<string, Map<string, number>>,
+      rawName: string,
+      suffix: string,
+      labelsStr: string,
+      value: number
+    ) => {
+      const name = `valdevra_${sanitizeMetricName(rawName)}${suffix}`;
+      let series = groups.get(name);
+      if (!series) {
+        series = new Map<string, number>();
+        groups.set(name, series);
+      }
+      series.set(labelsStr, (series.get(labelsStr) ?? 0) + value);
+    };
+
+    const emitGroups = (groups: Map<string, Map<string, number>>, type: 'counter' | 'gauge') => {
+      for (const [metricName, series] of groups.entries()) {
+        lines.push(`# TYPE ${metricName} ${type}`);
+        for (const [labelsStr, value] of series.entries()) {
+          lines.push(`${metricName}${labelsStr} ${value}`);
+        }
+      }
+    };
+
+    const counterGroups = new Map<string, Map<string, number>>();
     for (const [key, value] of counters.entries()) {
-      const name = `valdevra_${sanitizeMetricName(key)}_total`;
-      const group = counterGroups.get(name) ?? [];
-      group.push({ labelsStr: '', value });
-      counterGroups.set(name, group);
+      pushGroup(counterGroups, key, '_total', '', value);
     }
     for (const entry of labeledCounters.values()) {
-      const name = `valdevra_${sanitizeMetricName(entry.name)}_total`;
-      const group = counterGroups.get(name) ?? [];
-      group.push({ labelsStr: formatPromLabels(entry.labels), value: entry.value });
-      counterGroups.set(name, group);
+      pushGroup(counterGroups, entry.name, '_total', formatPromLabels(entry.labels), entry.value);
     }
-    for (const [metricName, series] of counterGroups.entries()) {
-      lines.push(`# TYPE ${metricName} counter`);
-      for (const s of series) {
-        lines.push(`${metricName}${s.labelsStr} ${s.value}`);
-      }
-    }
+    emitGroups(counterGroups, 'counter');
 
-    const gaugeGroups = new Map<string, Array<{ labelsStr: string; value: number }>>();
+    const gaugeGroups = new Map<string, Map<string, number>>();
     for (const [key, value] of gauges.entries()) {
-      const name = `valdevra_${sanitizeMetricName(key)}`;
-      const group = gaugeGroups.get(name) ?? [];
-      group.push({ labelsStr: '', value });
-      gaugeGroups.set(name, group);
+      pushGroup(gaugeGroups, key, '', '', value);
     }
     for (const entry of labeledGauges.values()) {
-      const name = `valdevra_${sanitizeMetricName(entry.name)}`;
-      const group = gaugeGroups.get(name) ?? [];
-      group.push({ labelsStr: formatPromLabels(entry.labels), value: entry.value });
-      gaugeGroups.set(name, group);
+      pushGroup(gaugeGroups, entry.name, '', formatPromLabels(entry.labels), entry.value);
     }
-    for (const [metricName, series] of gaugeGroups.entries()) {
-      lines.push(`# TYPE ${metricName} gauge`);
-      for (const s of series) {
-        lines.push(`${metricName}${s.labelsStr} ${s.value}`);
-      }
-    }
+    emitGroups(gaugeGroups, 'gauge');
 
     if (samples.size > 0) {
       lines.push('# TYPE valdevra_http_request_duration_ms summary');
@@ -875,8 +844,12 @@ export function createHealthRegistry(options: HealthRegistryOptions = {}) {
     check: HealthProbeFn,
     regOpts: HealthCheckRegistrationOptions = {}
   ) {
-    probes.set(name, {
-      name,
+    const normalized = name.trim();
+    if (!normalized) {
+      throw new Error('Health probe name must be non-empty');
+    }
+    probes.set(normalized, {
+      name: normalized,
       check,
       critical: regOpts.critical ?? true,
       timeoutMs: regOpts.timeoutMs,
@@ -942,13 +915,19 @@ export function createHealthRegistry(options: HealthRegistryOptions = {}) {
         };
       }
 
+      const ok = Boolean(raw && typeof raw === 'object' && raw.ok === true);
+      const fallbackStatus: HealthProbeStatus = ok
+        ? 'healthy'
+        : probe.critical
+          ? 'unhealthy'
+          : 'degraded';
       const resolvedStatus: HealthProbeStatus =
-        raw.status ?? (raw.ok ? 'healthy' : probe.critical ? 'unhealthy' : 'degraded');
+        !ok && raw.status === 'healthy' ? fallbackStatus : (raw.status ?? fallbackStatus);
 
       return {
         name: probe.name,
         status: resolvedStatus,
-        ok: raw.ok,
+        ok,
         critical: probe.critical,
         durationMs,
         ...(includeDetails && raw.detail ? { detail: raw.detail } : {}),
@@ -1145,15 +1124,8 @@ export function tracingMiddleware(
         return;
       }
 
-      const readHeader = (name: string): string | undefined => {
-        const headers = ctx.req.headers;
-        if (!headers) return undefined;
-        if (Object.prototype.hasOwnProperty.call(headers, name)) return headers[name];
-        const key = Object.keys(headers).find((h) => h.toLowerCase() === name);
-        return key ? headers[key] : undefined;
-      };
-      const incoming = readHeader('traceparent');
-      const incomingState = readHeader('tracestate');
+      const incoming = readHeaderCI(ctx.req.headers, 'traceparent');
+      const incomingState = readHeaderCI(ctx.req.headers, 'tracestate');
       const trace = tracer.startTrace(
         `${ctx.req.method} ${ctx.req.path}`,
         incoming,

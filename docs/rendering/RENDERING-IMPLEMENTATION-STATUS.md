@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-207`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-211`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 162/162 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 166/166 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -167,4 +167,8 @@ This document reflects **actual implemented and verified** functionality in the 
 | Strict RFC 9110 Q-Values, `compress()` Slashless Type Guard, Action Post-Commit Rollback Guard, `DateSchema`/`ObjectSchema` Hardening, Upload `maxBytes` Bounds & DI Multi-Inheritance Validation (`ADR-205`) | `VERIFIED` | `src/valdevra/{middleware,edgeHttp,data,validator,security,di}.ts` + `{core,server}.test.ts` Phase 187 + `ADR-205` |
 | Auth Recovery/Preview Cookies, Storage Metadata/Sidecar/List/URL Guards, Realtime Send/Rejoin Safety, Job Drain Bounds & Workflow Cancellation Parity (`ADR-206`) | `VERIFIED` | `src/valdevra/{auth,storage,realtime,jobs,workflow}.ts` + `server.test.ts` Phase 188 + `ADR-206` |
 | Artifact Versions/URLs, GraphQL Escapes/Media-Type, OpenAPI Body/Summary Safety, `Vary: *`/ISR Error Guards & Iterative Repo Aggregates (`ADR-207`) | `VERIFIED` | `src/valdevra/{artifacts,graphql,openapi,edgeHttp,repository}.ts` + `server.test.ts` Phase 189 + `ADR-207` |
+| SSE Bare-CR Framing, Preload Userinfo Filtering, SemVer Build Metadata, Tracestate/Prometheus Series Aggregation & ZIP/Starter Guards (`ADR-208`) | `VERIFIED` | `src/valdevra/{streaming,runtime,telemetry,config}.ts` + `{core,server}.test.ts` Phase 190 + `ADR-208` |
+| SSR ETag Backslash Parity, ISR Credential/Timestamp Guards, RSC Action ID/Origin Trimming & Tenancy Hardening (`ADR-209`) | `VERIFIED` | `src/valdevra/{ssr,staticRender,rsc,tenancy}.ts` + `server.test.ts` Phase 191 + `ADR-209` |
+| Cloud Artifact URL/Cycle/Token Guards, Deploy Platform Validation, Sandbox Import Comments & Codegen Test Parity (`ADR-210`) | `VERIFIED` | `src/valdevra/{cloudArtifacts,deployers,sandbox,codegen}.ts` + `server.test.ts` Phase 192 + `ADR-210` |
+| Resource Hint Credential/Nonce Guards, Adapter Isolation, Recursive Critical CSS & Hoist Prologue Safety (`ADR-211`) | `VERIFIED` | `src/valdevra/{viewInterop,adapters,styles,compiler}.ts` + `server.test.ts` Phase 193 + `ADR-211` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

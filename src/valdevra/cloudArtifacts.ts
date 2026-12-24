@@ -4,6 +4,7 @@ import type {
   StoredArtifact,
 } from './artifacts.ts';
 import { ValdevraArtifactError } from './artifacts.ts';
+import { setOwn } from './runtimeInternals.ts';
 
 function toHex(bytes: Uint8Array): string {
   let out = '';
@@ -42,31 +43,34 @@ const UNSAFE_CLOUD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function setSafeCloudHeader(target: Record<string, string>, key: string, value: string): void {
   if (!key || UNSAFE_CLOUD_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  setOwn(target, key, value);
 }
 
-function sanitizeCloudMeta<T>(value: T, depth = 0): T {
+function sanitizeCloudMeta<T>(
+  value: T,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet()
+): T {
   if (depth > 16) {
     throw new ValdevraArtifactError('INVALID_METADATA', 'Cloud artifact metadata exceeded maximum nesting depth');
   }
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => sanitizeCloudMeta(item, depth + 1)) as unknown as T;
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_CLOUD_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeCloudMeta(v, depth + 1),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+  if (ancestors.has(value)) {
+    throw new ValdevraArtifactError('INVALID_METADATA', 'Cloud artifact metadata contains cyclic reference');
   }
-  return clean as T;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeCloudMeta(item, depth + 1, ancestors)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (!UNSAFE_CLOUD_KEYS.has(k)) setOwn(clean, k, sanitizeCloudMeta(v, depth + 1, ancestors));
+    }
+    return clean as T;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 function assertSafeBucketName(raw: string, provider: 'S3' | 'GCS'): string {
@@ -77,19 +81,36 @@ function assertSafeBucketName(raw: string, provider: 'S3' | 'GCS'): string {
   return bucket;
 }
 
-function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(trimmed)) {
-    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must use http or https protocol (missing //)`);
+function parseHttpUrlStrict(raw: string | URL, label: string, protocolLabel = 'http or https'): URL {
+  let trimmed: string;
+  if (typeof raw === 'string') {
+    trimmed = raw.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new ValdevraArtifactError('INVALID_CONFIG', `${label} must use ${protocolLabel}`);
+    }
+  } else {
+    trimmed = raw.toString();
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must be a valid URL`);
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${label} must be a valid URL`);
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must use http or https protocol`);
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${label} must use ${protocolLabel}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${label} must not contain embedded credentials`);
+  }
+  return parsed;
+}
+
+function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  const parsed = parseHttpUrlStrict(trimmed, `${provider} endpoint`);
+  if (parsed.search || parsed.hash) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must not include query or fragment`);
   }
   return trimmed;
 }
@@ -165,28 +186,33 @@ export interface SignAwsV4Options {
   now?: Date;
 }
 
-function parseSigV4TargetUrl(raw: string | URL): URL {
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!/^https?:\/\//i.test(trimmed)) {
-      throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must use http:// or https:// protocol');
-    }
-    let parsed: URL;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must be a valid URL');
-    }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must use http:// or https:// protocol');
-    }
-    return parsed;
-  }
-  const parsed = new URL(raw.toString());
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new ValdevraArtifactError('INVALID_CONFIG', 'SigV4 URL must use http:// or https:// protocol');
-  }
-  return parsed;
+function buildCanonicalQuery(url: URL): string {
+  return Array.from(url.searchParams.entries())
+    .sort(([a, av], [b, bv]) => (a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1))
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join('&');
+}
+
+async function computeSigV4Signature(
+  secretAccessKey: string,
+  shortDate: string,
+  amzDate: string,
+  region: string,
+  service: string,
+  canonicalRequest: string
+): Promise<{ credentialScope: string; signature: string }> {
+  const credentialScope = `${shortDate}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join('\n');
+  const kDate = await hmacSha256Raw(`AWS4${secretAccessKey}`, shortDate);
+  const kRegion = await hmacSha256Raw(kDate, region);
+  const kService = await hmacSha256Raw(kRegion, service);
+  const kSigning = await hmacSha256Raw(kService, 'aws4_request');
+  return { credentialScope, signature: toHex(await hmacSha256Raw(kSigning, stringToSign)) };
 }
 
 export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
@@ -196,13 +222,12 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   credentialScope: string;
   signature: string;
 }> {
-  const targetUrl = parseSigV4TargetUrl(options.url);
+  const targetUrl = parseHttpUrlStrict(options.url, 'SigV4 URL', 'http:// or https://');
   const method = assertSigV4Method(options.method);
   const service = assertSigV4ScopeSegment(options.service ?? 's3', 'service');
   const region = assertSigV4ScopeSegment(options.region, 'region');
   assertSigV4Credentials(options.credentials);
-  const now = options.now ?? new Date();
-  const { amzDate, shortDate } = formatAmzDate(now);
+  const { amzDate, shortDate } = formatAmzDate(options.now ?? new Date());
   const payloadHash = await sha256Hex(options.body ?? new Uint8Array(0));
 
   const mergedHeaders: Record<string, string> = {};
@@ -221,37 +246,23 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   const sortedHeaderKeys = Object.keys(mergedHeaders).sort();
   const canonicalHeaders = sortedHeaderKeys.map((k) => `${k}:${mergedHeaders[k]}\n`).join('');
   const signedHeaders = sortedHeaderKeys.join(';');
-
-  const queryEntries = Array.from(targetUrl.searchParams.entries()).sort(([a, av], [b, bv]) =>
-    a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1
-  );
-  const canonicalQuery = queryEntries
-    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
-    .join('&');
-
-  const canonicalPath = targetUrl.pathname || '/';
   const canonicalRequest = [
     method,
-    canonicalPath,
-    canonicalQuery,
+    targetUrl.pathname || '/',
+    buildCanonicalQuery(targetUrl),
     canonicalHeaders,
     signedHeaders,
     payloadHash,
   ].join('\n');
 
-  const credentialScope = `${shortDate}/${region}/${service}/aws4_request`;
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
+  const { credentialScope, signature } = await computeSigV4Signature(
+    options.credentials.secretAccessKey,
+    shortDate,
     amzDate,
-    credentialScope,
-    await sha256Hex(canonicalRequest),
-  ].join('\n');
-
-  const kDate = await hmacSha256Raw(`AWS4${options.credentials.secretAccessKey}`, shortDate);
-  const kRegion = await hmacSha256Raw(kDate, region);
-  const kService = await hmacSha256Raw(kRegion, service);
-  const kSigning = await hmacSha256Raw(kService, 'aws4_request');
-  const signature = toHex(await hmacSha256Raw(kSigning, stringToSign));
+    region,
+    service,
+    canonicalRequest
+  );
 
   mergedHeaders['authorization'] =
     `AWS4-HMAC-SHA256 Credential=${options.credentials.accessKeyId}/${credentialScope}, ` +
@@ -276,13 +287,12 @@ export async function createAwsV4PresignedUrl(options: {
   headers?: Record<string, string>;
   now?: Date;
 }): Promise<string> {
-  const targetUrl = parseSigV4TargetUrl(options.url);
+  const targetUrl = parseHttpUrlStrict(options.url, 'SigV4 URL', 'http:// or https://');
   const method = assertSigV4Method(options.method ?? 'GET');
   const service = assertSigV4ScopeSegment(options.service ?? 's3', 'service');
   const region = assertSigV4ScopeSegment(options.region, 'region');
   assertSigV4Credentials(options.credentials);
-  const now = options.now ?? new Date();
-  const { amzDate, shortDate } = formatAmzDate(now);
+  const { amzDate, shortDate } = formatAmzDate(options.now ?? new Date());
   const rawExpires =
     options.expiresSeconds !== undefined &&
     Number.isFinite(options.expiresSeconds) &&
@@ -314,34 +324,23 @@ export async function createAwsV4PresignedUrl(options: {
     );
   }
 
-  const queryEntries = Array.from(targetUrl.searchParams.entries()).sort(([a, av], [b, bv]) =>
-    a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1
-  );
-  const canonicalQuery = queryEntries
-    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
-    .join('&');
-
   const canonicalRequest = [
     method,
     targetUrl.pathname || '/',
-    canonicalQuery,
+    buildCanonicalQuery(targetUrl),
     canonicalHeaders,
     signedHeaders,
     'UNSIGNED-PAYLOAD',
   ].join('\n');
 
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
+  const { signature } = await computeSigV4Signature(
+    options.credentials.secretAccessKey,
+    shortDate,
     amzDate,
-    credentialScope,
-    await sha256Hex(canonicalRequest),
-  ].join('\n');
-
-  const kDate = await hmacSha256Raw(`AWS4${options.credentials.secretAccessKey}`, shortDate);
-  const kRegion = await hmacSha256Raw(kDate, region);
-  const kService = await hmacSha256Raw(kRegion, service);
-  const kSigning = await hmacSha256Raw(kService, 'aws4_request');
-  const signature = toHex(await hmacSha256Raw(kSigning, stringToSign));
+    region,
+    service,
+    canonicalRequest
+  );
 
   targetUrl.searchParams.set('X-Amz-Signature', signature);
   return targetUrl.toString();
@@ -471,7 +470,7 @@ function parseVersionedObjectKey(
     trimmed = trimmed.slice(expected.length);
   }
   const match = trimmed.match(/^(.*)\.v(\d+)$/);
-  if (!match) return null;
+  if (!match || !match[1]) return null;
   const version = Number(match[2]);
   if (!Number.isSafeInteger(version) || version < 1) return null;
   return { logicalKey: match[1], version };
@@ -693,7 +692,7 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
       return { ...meta, data: buf };
     }
     return {
-      key,
+      key: assertSafeCloudKey(key),
       version: targetVersion,
       ownerId: res.headers.get('x-amz-meta-owner-id') ?? 'unknown',
       contentType: res.headers.get('content-type') ?? 'application/octet-stream',
@@ -811,7 +810,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
 
   async function resolveToken(): Promise<string> {
     const raw = config.getAccessToken ? await config.getAccessToken() : config.accessToken ?? '';
-    const tok = raw.trim();
+    const tok = typeof raw === 'string' ? raw.trim() : '';
     if (!tok) {
       throw new ValdevraArtifactError('GCS_AUTH_REQUIRED', 'GCS backend requires accessToken or getAccessToken()');
     }
@@ -1025,7 +1024,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     if (meta) return { ...meta, data: bytes };
 
     return {
-      key,
+      key: assertSafeCloudKey(key),
       version: targetVersion,
       ownerId: 'unknown',
       contentType: itemJson.contentType ?? 'application/octet-stream',

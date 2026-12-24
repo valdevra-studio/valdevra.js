@@ -120,7 +120,8 @@ const MAX_STATIC_DATE_MS = 8_640_000_000_000_000;
 const CACHE_BYPASS_DIRECTIVE_RE = /(?:^|,)\s*(?:no-cache|no-store)\s*(?:=|,|$)/i;
 
 function normalizeStaticTag(raw: unknown): string {
-  return String(raw).replace(/[\r\n\0]/g, '').trim();
+  // eslint-disable-next-line no-control-regex
+  return String(raw).replace(/[\u0000-\u001f\u007f]/g, '').trim();
 }
 
 function isValidStaticTimestamp(ms: number): boolean {
@@ -627,6 +628,9 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
         throw new TypeError('Unsupported request URL protocol');
       }
+      if (urlObj.username || urlObj.password) {
+        throw new TypeError('Credentialed request URLs are not allowed');
+      }
     } catch {
       const badUrlHtml = renderSsrDocument({
         title: '400 — Invalid Request URL',
@@ -960,7 +964,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
     }
 
     return {
-      tag,
+      tag: normalizedTag,
       invalidatedPaths: targetPaths.map((t) => t.path),
       rebuiltCount,
     };
@@ -1013,10 +1017,11 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
   }
 
   function pruneExpired(nowMs = getNow()): number {
+    const safeNowMs = isValidStaticTimestamp(nowMs) ? nowMs : getNow();
     let removed = 0;
     for (const [p, entry] of Array.from(cache.entries())) {
       if (entry.revalidateSeconds === null) continue;
-      const ageSec = (nowMs - entry.generatedAt) / 1000;
+      const ageSec = (safeNowMs - entry.generatedAt) / 1000;
       if (ageSec > entry.revalidateSeconds + entry.staleWhileRevalidateSeconds) {
         if (deleteCachedPage(p)) removed += 1;
       }

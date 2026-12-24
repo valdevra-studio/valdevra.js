@@ -1,4 +1,14 @@
-import { BAD_HTTP_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_ROUTER_KEYS } from './htmlInternals.ts';
+import {
+  BAD_HTTP_RE,
+  HTTP_HIER_RE,
+  UNSAFE_KEYS as UNSAFE_ROUTER_KEYS,
+} from './htmlInternals.ts';
+import {
+  MAX_SAFE_TIMER_MS,
+  sanitizeFiniteInt,
+  sanitizeFiniteNumber,
+  setOwn as setRouterProp,
+} from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 import type { Schema } from './validator.ts';
 
@@ -662,28 +672,7 @@ export function isSafeRedirectTarget(
   }
 }
 
-const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
-function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, Math.floor(value))
-    : fallback;
-}
-
-function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, value)
-    : fallback;
-}
-
-function setRouterProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
 
 function sanitizeShallowRouterRecord(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};

@@ -1,5 +1,15 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
-import { BAD_HTTP_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
+import {
+  BAD_HTTP_RE,
+  HTTP_HIER_RE,
+  UNSAFE_KEYS as UNSAFE_OBJECT_KEYS,
+} from './htmlInternals.ts';
+import {
+  MAX_SAFE_TIMER_MS,
+  sanitizeFiniteInt,
+  sanitizeFiniteNumber,
+  setOwn as defineSafeProp,
+} from './runtimeInternals.ts';
 import type { ServiceScope } from './di.ts';
 import {
   isSafeRedirectTarget,
@@ -64,28 +74,7 @@ export class ValdevraDataError extends Error {
   }
 }
 
-const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
-function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, Math.floor(value))
-    : fallback;
-}
-
-function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, value)
-    : fallback;
-}
-
-function defineSafeProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
 
 function sanitizeObjectKeys(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};

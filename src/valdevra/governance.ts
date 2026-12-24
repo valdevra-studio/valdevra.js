@@ -1,4 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
+import { fnv1aHex, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -62,14 +63,7 @@ export interface AuditChainStatus {
 
 const GENESIS_HASH = '0000000000000000';
 
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
+
 
 function canonicalAuditPayload(
   seq: number,
@@ -111,24 +105,17 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
-  const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
-    enc.encode(secret),
+    utf8.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
   );
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
+  const sig = await crypto.subtle.sign('HMAC', key, utf8.encode(payload));
   return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-
-
-function setSafeProp(target: Record<string, unknown>, k: string, value: unknown): void {
-  Object.defineProperty(target, k, { value, enumerable: true, writable: true, configurable: true });
 }
 
 function clampMinInt(val: unknown, min: number, fallback: number): number {

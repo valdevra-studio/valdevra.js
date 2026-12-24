@@ -1,4 +1,5 @@
-import { HTTP_HIER_RE } from './htmlInternals.ts';
+import { escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Scoped CSS, CSS Modules & Content-Hashed Asset Infrastructure
@@ -204,7 +205,6 @@ export interface AssetManifest {
   entries: Record<string, AssetManifestEntry>;
 }
 
-const textEnc = new TextEncoder();
 
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -248,11 +248,7 @@ function byteLengthOf(input: string | Uint8Array): number {
 }
 
 function escapeAttrValue(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+  return escapeHtmlText(value).replace(/"/g, '&quot;');
 }
 
 function stripCssComments(css: string): string {
@@ -822,7 +818,6 @@ function rewriteModuleClassSelector(
   let i = 0;
   let bracketDepth = 0;
   let quote: string | null = null;
-  let inGlobalDepth = 0;
 
   while (i < selector.length) {
     const ch = selector[i];
@@ -876,7 +871,7 @@ function rewriteModuleClassSelector(
         continue;
       }
     }
-    if (bracketDepth === 0 && inGlobalDepth === 0 && ch === '.') {
+    if (bracketDepth === 0 && ch === '.') {
       const match = /^\.([a-zA-Z_][a-zA-Z0-9_-]*)/.exec(selector.slice(i));
       if (match) {
         const clsName = match[1];
@@ -1077,37 +1072,37 @@ export function extractCriticalCss(
     });
   };
 
-  const kept: string[] = [];
-  for (const block of blocks) {
-    if (block.kind === 'atrule') {
-      if (/^@(?:font-face|property|charset)\b/i.test(block.prelude)) {
-        kept.push(block.body ? `${block.prelude} {\n  ${block.body}\n}` : block.prelude);
+  const filterBlocks = (blockList: ParsedCssBlock[], indent: string): string[] => {
+    const out: string[] = [];
+    for (const block of blockList) {
+      if (block.kind === 'atrule') {
+        if (/^@(?:font-face|property|charset)\b/i.test(block.prelude)) {
+          out.push(
+            block.body
+              ? `${indent}${block.prelude} {\n${indent}  ${block.body}\n${indent}}`
+              : `${indent}${block.prelude}`
+          );
+          continue;
+        }
+        if (!block.body) continue;
+        const inner = parseTopLevelCssBlocks(block.body);
+        const innerKept = filterBlocks(inner.blocks, `${indent}  `);
+        if (innerKept.length > 0) {
+          out.push(`${indent}${block.prelude} {\n${innerKept.join('\n')}\n${indent}}`);
+        }
         continue;
       }
-      if (!block.body) continue;
-      const inner = parseTopLevelCssBlocks(block.body);
-      const innerKept: string[] = [];
-      for (const item of inner.blocks) {
-        if (item.kind === 'rule') {
-          totalRules += 1;
-          if (matchesSelector(item.prelude)) {
-            matchedRules += 1;
-            innerKept.push(`  ${item.prelude} {\n    ${item.body}\n  }`);
-          }
-        }
-      }
-      if (innerKept.length > 0) {
-        kept.push(`${block.prelude} {\n${innerKept.join('\n')}\n}`);
-      }
-      continue;
-    }
 
-    totalRules += 1;
-    if (matchesSelector(block.prelude)) {
-      matchedRules += 1;
-      kept.push(`${block.prelude} {\n  ${block.body}\n}`);
+      totalRules += 1;
+      if (matchesSelector(block.prelude)) {
+        matchedRules += 1;
+        out.push(`${indent}${block.prelude} {\n${indent}  ${block.body}\n${indent}}`);
+      }
     }
-  }
+    return out;
+  };
+
+  const kept = filterBlocks(blocks, '');
 
   const out = kept.join('\n\n');
   const criticalBytes = byteLengthOf(out);
@@ -1138,9 +1133,11 @@ export function orderStyleLayers(layers: readonly OrderedStyleLayer[]): string {
 }
 
 export function inferAssetMimeType(filePath: string): string {
-  const idx = filePath.lastIndexOf('.');
-  if (idx === -1) return 'application/octet-stream';
-  const ext = filePath.slice(idx).toLowerCase();
+  const clean = filePath.split(/[?#]/, 1)[0];
+  const slashIdx = clean.lastIndexOf('/');
+  const idx = clean.lastIndexOf('.');
+  if (idx <= slashIdx) return 'application/octet-stream';
+  const ext = clean.slice(idx).toLowerCase();
   return MIME_BY_EXT[ext] ?? 'application/octet-stream';
 }
 
@@ -1156,7 +1153,8 @@ function normalizeCssVarName(prefix: string, key: string): string {
 
 function sanitizeCssDeclValue(raw: unknown, label: string): string {
   const str = String(raw);
-  if (/[\r\n;{}]|<\/style/i.test(str)) {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f;{}]|<\/style/i.test(str)) {
     throw new Error(`Unsafe CSS value for ${label}: contains forbidden delimiter.`);
   }
   return str;
@@ -1164,7 +1162,8 @@ function sanitizeCssDeclValue(raw: unknown, label: string): string {
 
 function escapeCssStringLiteral(raw: string): string {
   return raw
-    .replace(/[\r\n]/g, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '')
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
     .replace(/<\/style/gi, '<\\/style');
@@ -1174,6 +1173,7 @@ function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
   const trimmed = url.trim();
   if (
     !trimmed ||
+    // eslint-disable-next-line no-control-regex
     /[\u0000-\u001f\u007f]/.test(trimmed) ||
     trimmed.startsWith('//') ||
     trimmed.startsWith('/\\') ||
@@ -1182,11 +1182,20 @@ function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
     return false;
   }
   if (/^data:/i.test(trimmed)) return allowedDataRe.test(trimmed);
-  return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || HTTP_HIER_RE.test(trimmed);
+  if (HTTP_HIER_RE.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      return !u.username && !u.password;
+    } catch {
+      return false;
+    }
+  }
+  return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
 }
 
 function stripCssDescriptorDelimiters(raw: string | number): string {
-  return String(raw).replace(/[\r\n;{}]/g, '').replace(/<\/style/gi, '<\\/style');
+  // eslint-disable-next-line no-control-regex
+  return String(raw).replace(/[\u0000-\u001f\u007f;{}]/g, '').replace(/<\/style/gi, '<\\/style');
 }
 
 export function defineDesignTokens<T extends DesignTokenScale>(
@@ -1489,7 +1498,7 @@ export function buildAssetManifest(
   for (const input of inputs) {
     const cleanLogical = input.path.replace(/^\/+/, '');
     let cur = cleanLogical;
-    let bad = !cleanLogical || isBadAssetPath(cleanLogical) || /^(?:__proto__|constructor|prototype)$/.test(cleanLogical);
+    let bad = !cleanLogical || isBadAssetPath(cleanLogical) || UNSAFE_KEYS.has(cleanLogical);
     for (let pass = 0; pass <= 8 && !bad; pass++) {
       let next: string;
       try {

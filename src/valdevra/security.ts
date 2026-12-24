@@ -1,4 +1,5 @@
 import { escapeHtmlText, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { setOwn, utf8 as textEncoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -12,7 +13,6 @@ export class ValdevraSecurityError extends Error {
   }
 }
 
-const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 const hasOwn = Object.prototype.hasOwnProperty;
 
@@ -1548,12 +1548,7 @@ export function sanitizeObjectKeys<T>(value: T, options: SanitizeObjectOptions =
       const clean: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
         if (blockedKeys.has(k)) continue;
-        Object.defineProperty(clean, k, {
-          value: cloneSafe(v, depth + 1),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(clean, k, cloneSafe(v, depth + 1));
       }
       return clean;
     } finally {

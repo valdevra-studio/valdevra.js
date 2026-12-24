@@ -534,6 +534,7 @@ async function readActionBody(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!value || value.byteLength === 0) continue;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => undefined);
@@ -568,6 +569,9 @@ export function createRscHandler<TContext = Record<string, unknown>>(
     if (!normalizedId) {
       throw new Error('RSC server action id must be a non-empty string');
     }
+    if (RSC_CONTROL_CHAR_RE.test(normalizedId)) {
+      throw new Error('RSC server action id must not contain control characters');
+    }
     if (actionMap.has(normalizedId)) {
       throw new Error(`Duplicate RSC server action id "${normalizedId}"`);
     }
@@ -576,8 +580,8 @@ export function createRscHandler<TContext = Record<string, unknown>>(
 
   return async (request: Request): Promise<Response> => {
     if (request.method.toUpperCase() === 'POST') {
-      const origin = request.headers.get('origin');
-      const referer = request.headers.get('referer');
+      const origin = request.headers.get('origin')?.trim() || '';
+      const referer = request.headers.get('referer')?.trim() || '';
       if (origin || referer) {
         let requestOrigin: string;
         try {
@@ -604,7 +608,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             .map(parseOrigin)
             .filter((o): o is string => o !== null)
         );
-        const candidate = parseOrigin(origin || referer || '');
+        const candidate = parseOrigin(origin || referer);
         if (!candidate || (candidate !== requestOrigin && !allowedLower.has(candidate))) {
           return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
             status: 403,

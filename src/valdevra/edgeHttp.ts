@@ -7,6 +7,8 @@ import {
   type SupportedCompressionEncoding,
   type ValdevraRequest,
 } from './middleware.ts';
+import { UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
+import { setOwn } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -1171,16 +1173,9 @@ export interface ParsedRequestBodyResult {
   byteLength: number;
 }
 
-const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 function setSafeEdgeProperty(target: Record<string, unknown>, key: string, value: unknown): void {
   if (!key || UNSAFE_OBJECT_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  setOwn(target, key, value);
 }
 
 function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {

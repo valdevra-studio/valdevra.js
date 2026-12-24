@@ -1,3 +1,4 @@
+import { readHeaderCI } from './runtimeInternals.ts';
 import {
   createContainer,
   type CaptiveDependencyIssue,
@@ -26,7 +27,7 @@ interface ParsedSemver {
 }
 
 function parseSemverTuple(raw: string): ParsedSemver | null {
-  const match = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  const match = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
   if (!match) return null;
   return {
     core: [Number(match[1]), Number(match[2]), Number(match[3])],
@@ -702,7 +703,7 @@ export function createValdevraApp(options: {
       });
 
       const raw = await racePromise;
-      const ok = typeof raw === 'boolean' ? raw : raw.ok;
+      const ok = typeof raw === 'boolean' ? raw : raw !== null && typeof raw === 'object' && raw.ok === true;
       const detail = typeof raw === 'object' && raw !== null ? raw.detail : undefined;
       return {
         ok,
@@ -906,7 +907,7 @@ export function createValdevraApp(options: {
     return {
       name: 'vwfRequestScope',
       handler: async (ctx, next) => {
-        const rawReqId = ctx.req.headers?.['x-request-id'];
+        const rawReqId = readHeaderCI(ctx.req.headers, 'x-request-id');
         const reqId =
           typeof rawReqId === 'string' &&
           rawReqId.length <= 128 &&

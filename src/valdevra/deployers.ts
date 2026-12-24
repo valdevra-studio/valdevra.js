@@ -36,6 +36,7 @@ function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/-+/g, '-')
+    .replace(/\.{2,}/g, '.')
     .replace(/^[.-]+|[.-]+$/g, '');
   if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '__proto__' || cleaned === 'constructor' || cleaned === 'prototype') {
     return fallback;
@@ -60,7 +61,8 @@ function sanitizeDeployPort(raw: number | undefined): number {
 function sanitizeHealthPath(raw: string | undefined, fallback = '/api/health'): string {
   if (raw === undefined) return fallback;
   const trimmed = String(raw).trim();
-  if (!trimmed || /[\r\n"'`\\$\s?#]/.test(trimmed)) return fallback;
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || /[\u0000-\u001f\u007f"'`\\$\s?#]/.test(trimmed)) return fallback;
   const normalized = trimmed.replace(/\/+/g, '/');
   if (!normalized.startsWith('/')) return fallback;
   if (normalized === '/') return '/';
@@ -75,8 +77,19 @@ function sanitizeHealthPath(raw: string | undefined, fallback = '/api/health'): 
   return `/${segments.join('/')}`;
 }
 
+const VALID_DEPLOY_PLATFORMS = new Set<DeployPlatform>([
+  'cloudflare-workers',
+  'vercel-edge',
+  'deno-deploy',
+  'fly-io',
+  'docker-node',
+]);
+
 export function generateDeployBundle(options: GenerateDeployBundleOptions): DeployManifestFile[] {
   const { platform, config } = options;
+  if (!VALID_DEPLOY_PLATFORMS.has(platform)) {
+    throw new RangeError(`Unsupported deploy platform "${String(platform)}"`);
+  }
   const appSlug = sanitizeDeploySlug(config.appName, 'valdevra-app');
   const routingSafe = sanitizeDeploySlug(config.routing, 'file-based');
   const port = sanitizeDeployPort(config.port);

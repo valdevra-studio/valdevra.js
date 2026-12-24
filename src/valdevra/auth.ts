@@ -1,3 +1,5 @@
+import { UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
+import { utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import {
   parseCookies,
@@ -48,7 +50,7 @@ function generateRandomSecret(byteCount = 32): string {
 async function sha256Hex(input: string): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(input)
+    utf8.encode(input)
   );
   const bytes = new Uint8Array(digest);
   let hex = '';
@@ -58,7 +60,6 @@ async function sha256Hex(input: string): Promise<string> {
   return hex;
 }
 
-const UNSAFE_AUTH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SAFE_TTL_SEC = 100 * 365 * 86_400; // 100 years (well below JS Date max 8.64e15 ms)
 
 function normalizeAuthInt(
@@ -206,7 +207,7 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
   async function importKey(rawSecret = secret): Promise<CryptoKey> {
     return globalThis.crypto.subtle.importKey(
       'raw',
-      new TextEncoder().encode(rawSecret),
+      utf8.encode(rawSecret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign']
@@ -235,15 +236,15 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       ...(options.issuer ? { iss: options.issuer } : {}),
       ...(options.audience ? { aud: options.audience } : {}),
     };
-    const encodedHeader = toBase64Url(new TextEncoder().encode(headerJson));
-    const encodedPayload = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+    const encodedHeader = toBase64Url(utf8.encode(headerJson));
+    const encodedPayload = toBase64Url(utf8.encode(JSON.stringify(payload)));
     const signingInput = `${encodedHeader}.${encodedPayload}`;
 
     const key = await importKey();
     const sigBuf = await globalThis.crypto.subtle.sign(
       'HMAC',
       key,
-      new TextEncoder().encode(signingInput)
+      utf8.encode(signingInput)
     );
     return `${signingInput}.${toBase64Url(new Uint8Array(sigBuf))}`;
   }
@@ -304,7 +305,7 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
     }
 
-    const signingBytes = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+    const signingBytes = utf8.encode(`${encodedHeader}.${encodedPayload}`);
     let sigValid = false;
     for (const candidateSecret of verifySecrets) {
       const key = await importKey(candidateSecret);
@@ -479,8 +480,8 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     }
 
     const candidateHash = await sha256Hex(rawKey);
-    const a = new TextEncoder().encode(candidateHash);
-    const b = new TextEncoder().encode(stored.keyHash);
+    const a = utf8.encode(candidateHash);
+    const b = utf8.encode(stored.keyHash);
     if (!timingSafeEqualBytes(a, b)) {
       return { valid: false, reason: 'API key digest mismatch' };
     }
@@ -718,7 +719,7 @@ export function createPasswordHasher(options: PasswordHasherOptions = {}) {
   async function derive(password: string, salt: Uint8Array, iterations: number, dkLen: number): Promise<Uint8Array> {
     const keyMaterial = await globalThis.crypto.subtle.importKey(
       'raw',
-      new TextEncoder().encode(password),
+      utf8.encode(password),
       'PBKDF2',
       false,
       ['deriveBits']
@@ -1091,7 +1092,7 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     const nowMs = normalizeFiniteNowMs(verifyOptions.nowMs);
     const win = normalizeAuthInt(verifyOptions.window, defaultWindow, 0, 5);
     const baseCounter = Math.floor(nowMs / 1000 / periodSec);
-    const providedBytes = new TextEncoder().encode(normalizedCode);
+    const providedBytes = utf8.encode(normalizedCode);
 
     const deltas: number[] = [0];
     for (let d = 1; d <= win; d++) {
@@ -1105,7 +1106,7 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
       const candidateCounter = baseCounter + delta;
       if (candidateCounter < 0) continue;
       const expected = await hotpAtCounter(decoded, candidateCounter);
-      const expectedBytes = new TextEncoder().encode(expected);
+      const expectedBytes = utf8.encode(expected);
       if (timingSafeEqualBytes(providedBytes, expectedBytes) && matchedDelta === null) {
         matchedDelta = delta;
         matchedCounter = candidateCounter;
@@ -1364,8 +1365,8 @@ export function createOneTimeTokenStore<
     }
     if (
       !timingSafeEqualBytes(
-        new TextEncoder().encode(candidateHash),
-        new TextEncoder().encode(stored.tokenHash)
+        utf8.encode(candidateHash),
+        utf8.encode(stored.tokenHash)
       )
     ) {
       return { ok: false, code: 'TOKEN_NOT_FOUND', reason: 'Verification token digest mismatch' };
@@ -2274,7 +2275,7 @@ export async function verifyJwtWithJwks<
     };
   }
 
-  const signingBytes = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+  const signingBytes = utf8.encode(`${encodedHeader}.${encodedPayload}`);
   for (const jwk of candidates) {
     const mapped = mapJwksAlgToWebCrypto(alg, jwk);
     if (!mapped) continue;
@@ -2718,7 +2719,7 @@ export function createOAuth2Client(
     if (codeVerifier) {
       const challengeBuf = await globalThis.crypto.subtle.digest(
         'SHA-256',
-        new TextEncoder().encode(codeVerifier)
+        utf8.encode(codeVerifier)
       );
       url.searchParams.set('code_challenge', toBase64Url(new Uint8Array(challengeBuf)));
       url.searchParams.set('code_challenge_method', 'S256');

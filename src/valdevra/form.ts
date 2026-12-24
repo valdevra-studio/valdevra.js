@@ -1,5 +1,6 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_PATH_KEYS } from './htmlInternals.ts';
+import { setOwn as setCleanProp } from './runtimeInternals.ts';
 import type { RouteActionResult } from './router.ts';
 import {
   batch,
@@ -379,9 +380,6 @@ function sanitizeDomId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
-function setCleanProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
-}
 
 function sanitizeClonedTree<T>(val: T): T {
   if (val === null || typeof val !== 'object') return val;

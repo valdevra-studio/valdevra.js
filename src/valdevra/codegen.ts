@@ -193,6 +193,17 @@ function sampleValueForField(field: ScaffoldFieldSpec): string {
   return `'${escapeSingleQuoted(firstEnum)}'`;
 }
 
+function tsTypeForField(field: ScaffoldFieldSpec): string {
+  if (field.type === 'number') return 'number';
+  if (field.type === 'boolean') return 'boolean';
+  if (field.type === 'enum') {
+    return (field.enumValues?.length ? field.enumValues : ['active', 'archived'])
+      .map((x) => `'${escapeSingleQuoted(x)}'`)
+      .join(' | ');
+  }
+  return 'string';
+}
+
 export function generateResourceScaffold(spec: ResourceScaffoldSpec): GeneratedScaffoldFile[] {
   const slug = toKebabCase(spec.resourceName);
   const tableName = sanitizeIdentifier(slug.replace(/-/g, '_'), 'items');
@@ -211,19 +222,7 @@ export function generateResourceScaffold(spec: ResourceScaffoldSpec): GeneratedS
     .join('\n');
 
   const tsInterfaceFields = normalizedFields
-    .map((f) => {
-      const tsType =
-        f.type === 'number'
-          ? 'number'
-          : f.type === 'boolean'
-          ? 'boolean'
-          : f.type === 'enum'
-          ? (f.enumValues?.length ? f.enumValues : ['active', 'archived'])
-              .map((x) => `'${escapeSingleQuoted(x)}'`)
-              .join(' | ')
-          : 'string';
-      return `  ${f.name}${f.required === false ? '?' : ''}: ${tsType};`;
-    })
+    .map((f) => `  ${f.name}${f.required === false ? '?' : ''}: ${tsTypeForField(f)};`)
     .join('\n');
 
   const schemaFileContent = `import { v } from '${coreImport}';
@@ -706,19 +705,7 @@ export function generateSchemaScaffold(spec: SchemaScaffoldSpec): GeneratedScaff
     .join('\n');
 
   const tsFields = normalizedFields
-    .map((f) => {
-      const t =
-        f.type === 'number'
-          ? 'number'
-          : f.type === 'boolean'
-          ? 'boolean'
-          : f.type === 'enum'
-          ? (f.enumValues?.length ? f.enumValues : ['active', 'archived'])
-              .map((x) => `'${escapeSingleQuoted(x)}'`)
-              .join(' | ')
-          : 'string';
-      return `  ${f.name}${f.required === false ? '?' : ''}: ${t};`;
-    })
+    .map((f) => `  ${f.name}${f.required === false ? '?' : ''}: ${tsTypeForField(f)};`)
     .join('\n');
 
   const sampleFields = normalizedFields
@@ -1477,9 +1464,8 @@ export function generateFormScaffold(spec: FormScaffoldSpec): GeneratedScaffoldF
 
   const initialDefaults = fields
     .map((f) => {
-      if (f.type === 'number') return `  ${f.name}: 1,`;
+      if (f.type === 'number' || f.type === 'enum') return `  ${f.name}: ${sampleValueForField(f)},`;
       if (f.type === 'boolean') return `  ${f.name}: true,`;
-      if (f.type === 'enum') return `  ${f.name}: ${JSON.stringify(f.enumValues?.[0] ?? 'edge')},`;
       return `  ${f.name}: '',`;
     })
     .join('\n');
@@ -1492,20 +1478,7 @@ ${schemaFields}
 
 export type ${pascal}Values = {
 ${fields
-  .map((f) => {
-    const key = sanitizeIdentifier(f.name, 'field');
-    const tsType =
-      f.type === 'number'
-        ? 'number'
-        : f.type === 'boolean'
-        ? 'boolean'
-        : f.type === 'enum'
-        ? (f.enumValues?.length ? f.enumValues : ['active', 'archived'])
-            .map((x) => `'${escapeSingleQuoted(x)}'`)
-            .join(' | ')
-        : 'string';
-    return `  ${key}${f.required === false ? '?' : ''}: ${tsType};`;
-  })
+  .map((f) => `  ${sanitizeIdentifier(f.name, 'field')}${f.required === false ? '?' : ''}: ${tsTypeForField(f)};`)
   .join('\n')}
   tags: Array<{ label: string }>;
 };
@@ -1543,15 +1516,7 @@ test('${pascal} form validates fields, manages arrays, and submits cleanly', asy
   assert.equal(tags.fields.get().length, 2);
 
   const firstField = form.register(${JSON.stringify(sanitizeIdentifier(fields[0].name, 'field'))});
-  ${
-    fields[0].type === 'number'
-      ? `firstField.onInput(${sampleValueForField(fields[0])});`
-      : fields[0].type === 'boolean'
-        ? 'firstField.onInput(true);'
-        : fields[0].type === 'enum'
-          ? `firstField.onInput(${sampleValueForField(fields[0])});`
-          : "firstField.onInput('valdevra-app');"
-  }
+  firstField.onInput(${sampleValueForField(fields[0])});
 
   const res = await form.handleSubmit();
   assert.equal(res.ok, true);
@@ -1627,15 +1592,27 @@ export function negotiate${pascal}Locale(requestOrHeaders: Parameters<typeof det
 }
 `;
 
+  const expectedGreeting = defaultLocale.startsWith('es')
+    ? 'Bienvenido a Valdevra'
+    : defaultLocale.startsWith('ar')
+      ? 'مرحباً بك في Valdevra'
+      : 'Welcome to Valdevra';
+  const expectedPlural = defaultLocale.startsWith('es')
+    ? '3 despliegues activos'
+    : defaultLocale.startsWith('ar')
+      ? '3 عمليات نشر'
+      : '3 active deployments';
+  const expectedDir = /^(?:ar|he|fa|ur)(?:[-_]|$)/i.test(defaultLocale) ? 'rtl' : 'ltr';
+
   const testFile = `import test from 'node:test';
 import assert from 'node:assert/strict';
 import { create${pascal}I18n, negotiate${pascal}Locale } from '../i18n/${slug}.i18n.ts';
 
 test('${pascal} i18n translates, pluralizes, detects RTL, and validates catalog parity', () => {
   const ${camel} = create${pascal}I18n();
-  assert.equal(${camel}.t('hero.title', { app: 'Valdevra' }), 'Welcome to Valdevra');
-  assert.equal(${camel}.t('deployments', { count: 3 }), '3 active deployments');
-  assert.equal(${camel}.direction.get(), 'ltr');
+  assert.equal(${camel}.t('hero.title', { app: 'Valdevra' }), '${expectedGreeting}');
+  assert.equal(${camel}.t('deployments', { count: 3 }), '${expectedPlural}');
+  assert.equal(${camel}.direction.get(), '${expectedDir}');
 
   const audit = ${camel}.validateCatalogCompleteness();
   assert.equal(audit.defaultLocale, '${safeDefaultLocale}');

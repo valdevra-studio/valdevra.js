@@ -1,3 +1,6 @@
+import { UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
+import { utf8 } from './runtimeInternals.ts';
+
 export interface ArtifactRecordMetadata {
   key: string;
   version: number;
@@ -123,7 +126,7 @@ function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
 async function importArtifactHmacKey(secret: string): Promise<CryptoKey> {
   return globalThis.crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(secret),
+    utf8.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign', 'verify']
@@ -156,8 +159,6 @@ function assertValidArtifactVersion(version: number | undefined): void {
     throw new ValdevraArtifactError('INVALID_VERSION', 'Artifact version must be a positive integer');
   }
 }
-
-const UNSAFE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeArtifactJson<T>(value: T, depth = 0): T {
   if (depth > 32) throw new RangeError('Artifact JSON exceeds maximum nesting depth');
@@ -269,7 +270,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     }
 
     const bytes =
-      typeof input.data === 'string' ? new TextEncoder().encode(input.data) : input.data;
+      typeof input.data === 'string' ? utf8.encode(input.data) : input.data;
 
     if (bytes.byteLength > maxBytesPerArtifact) {
       throw new ValdevraArtifactError(
@@ -413,9 +414,9 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
       ...(input.version !== undefined ? { version: input.version } : {}),
       exp,
     };
-    const payload = toBase64UrlBytes(new TextEncoder().encode(JSON.stringify(claims)));
+    const payload = toBase64UrlBytes(utf8.encode(JSON.stringify(claims)));
     const cryptoKey = await importArtifactHmacKey(secret);
-    const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payload));
+    const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, utf8.encode(payload));
     return `${payload}.${toBase64UrlBytes(new Uint8Array(sigBuf))}`;
   }
 
@@ -432,7 +433,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     if (!providedSig) return null;
 
     const cryptoKey = await importArtifactHmacKey(secret);
-    const expectedBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payload));
+    const expectedBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, utf8.encode(payload));
     if (!timingSafeEqual(providedSig, new Uint8Array(expectedBuf))) return null;
 
     const payloadBytes = fromBase64UrlBytes(payload);

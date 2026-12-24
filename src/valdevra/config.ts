@@ -58,394 +58,86 @@ export default defineConfig({
 
 function buildLocalCoreBundleSource(): string {
   return `// Valdevra.js Pro Core Runtime (zero external deps)
-
-export type ValidatorIssue = { path: string; message: string };
-export type ParseResult<T> = { success: true; data: T } | { success: false; errors: ValidatorIssue[] };
-
-export interface Schema<T> {
-  safeParse(input: unknown, path?: string): ParseResult<T>;
-  optional(): Schema<T | undefined>;
-  default(fallback: T): Schema<T>;
+export type ValidatorIssue={path:string;message:string};
+export type ParseResult<T>={success:true;data:T}|{success:false;errors:ValidatorIssue[]};
+export interface Schema<T>{safeParse(input:unknown,path?:string):ParseResult<T>;optional():Schema<T|undefined>;default(fallback:T):Schema<T>;}
+export interface StringSchema extends Schema<string>{trim():StringSchema;min(len:number):StringSchema;max(len:number):StringSchema;}
+export interface NumberSchema extends Schema<number>{int():NumberSchema;min(val:number):NumberSchema;max(val:number):NumberSchema;}
+const wrap=<T>(fn:(i:unknown,p:string)=>ParseResult<T>):Schema<T>=>{const api:Schema<T>={safeParse:(i,p='')=>fn(i,p),optional:()=>wrap<T|undefined>((i,p)=>i===undefined?{success:true,data:undefined}:api.safeParse(i,p)),default:(fb)=>wrap((i,p)=>i===undefined?{success:true,data:fb}:api.safeParse(i,p))};return api;};
+const fail=(p:string,message:string):ParseResult<never>=>({success:false,errors:[{path:p||'root',message}]});
+function mkStr(o:{t?:boolean;a?:number;b?:number}={}):StringSchema{
+  const base=wrap<string>((i,p)=>{if(typeof i!=='string')return fail(p,'Expected string');const s=o.t?i.trim():i;if(o.a!==undefined&&s.length<o.a)return fail(p,\`Min length \${o.a}\`);if(o.b!==undefined&&s.length>o.b)return fail(p,\`Max length \${o.b}\`);return {success:true,data:s};});
+  return {...base,trim:()=>mkStr({...o,t:true}),min:(a)=>mkStr({...o,a:o.a!==undefined?Math.max(o.a,a):a}),max:(b)=>mkStr({...o,b:o.b!==undefined?Math.min(o.b,b):b})};
 }
-
-export interface StringSchema extends Schema<string> {
-  trim(): StringSchema;
-  min(len: number): StringSchema;
-  max(len: number): StringSchema;
+function mkNum(o:{i?:boolean;a?:number;b?:number}={}):NumberSchema{
+  const base=wrap<number>((i,p)=>{if(typeof i!=='number'||Number.isNaN(i))return fail(p,'Expected number');if(o.i&&!Number.isInteger(i))return fail(p,'Expected integer');if(o.a!==undefined&&i<o.a)return fail(p,\`Min value \${o.a}\`);if(o.b!==undefined&&i>o.b)return fail(p,\`Max value \${o.b}\`);return {success:true,data:i};});
+  return {...base,int:()=>mkNum({...o,i:true}),min:(a)=>mkNum({...o,a:o.a!==undefined?Math.max(o.a,a):a}),max:(b)=>mkNum({...o,b:o.b!==undefined?Math.min(o.b,b):b})};
 }
-
-export interface NumberSchema extends Schema<number> {
-  int(): NumberSchema;
-  min(val: number): NumberSchema;
-  max(val: number): NumberSchema;
-}
-
-function wrapSchema<T>(fn: (input: unknown, path: string) => ParseResult<T>): Schema<T> {
-  const api: Schema<T> = {
-    safeParse: (input, path = '') => fn(input, path),
-    optional: () =>
-      wrapSchema<T | undefined>((input, path) =>
-        input === undefined ? { success: true, data: undefined } : api.safeParse(input, path)
-      ),
-    default: (fallback) =>
-      wrapSchema((input, path) =>
-        input === undefined ? { success: true, data: fallback } : api.safeParse(input, path)
-      ),
-  };
-  return api;
-}
-
-const fail = (path: string, message: string): ParseResult<never> => ({ success: false, errors: [{ path: path || 'root', message }] });
-
-function makeStringSchema(opts: { shouldTrim?: boolean; minLen?: number; maxLen?: number } = {}): StringSchema {
-  const base = wrapSchema<string>((input, path) => {
-    if (typeof input !== 'string') return fail(path, 'Expected string');
-    const val = opts.shouldTrim ? input.trim() : input;
-    if (opts.minLen !== undefined && val.length < opts.minLen) return fail(path, \`Min length \${opts.minLen}\`);
-    if (opts.maxLen !== undefined && val.length > opts.maxLen) return fail(path, \`Max length \${opts.maxLen}\`);
-    return { success: true, data: val };
-  });
-  return {
-    ...base,
-    trim: () => makeStringSchema({ ...opts, shouldTrim: true }),
-    min: (minLen) => makeStringSchema({ ...opts, minLen: opts.minLen !== undefined ? Math.max(opts.minLen, minLen) : minLen }),
-    max: (maxLen) => makeStringSchema({ ...opts, maxLen: opts.maxLen !== undefined ? Math.min(opts.maxLen, maxLen) : maxLen }),
-  };
-}
-
-function makeNumberSchema(opts: { isInt?: boolean; minVal?: number; maxVal?: number } = {}): NumberSchema {
-  const base = wrapSchema<number>((input, path) => {
-    if (typeof input !== 'number' || Number.isNaN(input)) return fail(path, 'Expected number');
-    if (opts.isInt && !Number.isInteger(input)) return fail(path, 'Expected integer');
-    if (opts.minVal !== undefined && input < opts.minVal) return fail(path, \`Min value \${opts.minVal}\`);
-    if (opts.maxVal !== undefined && input > opts.maxVal) return fail(path, \`Max value \${opts.maxVal}\`);
-    return { success: true, data: input };
-  });
-  return {
-    ...base,
-    int: () => makeNumberSchema({ ...opts, isInt: true }),
-    min: (minVal) => makeNumberSchema({ ...opts, minVal: opts.minVal !== undefined ? Math.max(opts.minVal, minVal) : minVal }),
-    max: (maxVal) => makeNumberSchema({ ...opts, maxVal: opts.maxVal !== undefined ? Math.min(opts.maxVal, maxVal) : maxVal }),
-  };
-}
-
 const isUnsafeKey = (key: string) => key === '__proto__' || key === 'constructor' || key === 'prototype';
-
-export const v = {
-  string: () => makeStringSchema(),
-  number: () => makeNumberSchema(),
-  boolean: () =>
-    wrapSchema<boolean>((input, path) =>
-      typeof input === 'boolean' ? { success: true, data: input } : fail(path, 'Expected boolean')
-    ),
-  enum: <const T extends readonly [string, ...string[]]>(values: T) =>
-    wrapSchema<T[number]>((input, path) =>
-      typeof input === 'string' && values.includes(input)
-        ? { success: true, data: input as T[number] }
-        : fail(path, \`Expected one of \${values.join(', ')}\`)
-    ),
-  array: <T>(itemSchema: Schema<T>) =>
-    wrapSchema<T[]>((input, path) => {
-      if (!Array.isArray(input)) return fail(path, 'Expected array');
-      const out: T[] = [];
-      const errors: ValidatorIssue[] = [];
-      for (let i = 0; i < input.length; i++) {
-        const res = itemSchema.safeParse(input[i], \`\${path || 'root'}[\${i}]\`);
-        if (!res.success) errors.push(...res.errors);
-        else out.push(res.data);
-      }
-      return errors.length > 0 ? { success: false, errors } : { success: true, data: out };
-    }),
-  object: <S extends Record<string, Schema<any>>>(shape: S) =>
-    wrapSchema<{ [K in keyof S]: S[K] extends Schema<infer U> ? U : never }>((input, path) => {
-      if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail(path, 'Expected object');
-      const record = input as Record<string, unknown>;
-      const out: Record<string, unknown> = {};
-      const errors: ValidatorIssue[] = [];
-      for (const [k, schema] of Object.entries(shape)) {
-        if (isUnsafeKey(k)) continue;
-        const res = schema.safeParse(Object.prototype.hasOwnProperty.call(record, k) ? record[k] : undefined, path ? \`\${path}.\${k}\` : k);
-        if (!res.success) errors.push(...res.errors);
-        else if (res.data !== undefined) out[k] = res.data;
-      }
-      return errors.length > 0 ? { success: false, errors } : { success: true, data: out as any };
-    }),
+export const v={
+  string:()=>mkStr(),
+  number:()=>mkNum(),
+  boolean:()=>wrap<boolean>((i,p)=>typeof i==='boolean'?{success:true,data:i}:fail(p,'Expected boolean')),
+  enum:<const T extends readonly [string,...string[]]>(vs:T)=>wrap<T[number]>((i,p)=>typeof i==='string'&&vs.includes(i)?{success:true,data:i as T[number]}:fail(p,\`Expected one of \${vs.join(', ')}\`)),
+  array:<T>(s:Schema<T>)=>wrap<T[]>((i,p)=>{if(!Array.isArray(i))return fail(p,'Expected array');const out:T[]=[],errors:ValidatorIssue[]=[];for(let x=0;x<i.length;x++){const r=s.safeParse(i[x],\`\${p||'root'}[\${x}]\`);if(!r.success)errors.push(...r.errors);else out.push(r.data);}return errors.length?{success:false,errors}:{success:true,data:out};}),
+  object:<S extends Record<string,Schema<any>>>(shape:S)=>wrap<{[K in keyof S]:S[K] extends Schema<infer U>?U:never}>((input,path)=>{
+    if(typeof input!=='object'||input===null||Array.isArray(input))return fail(path,'Expected object');
+    const record=input as Record<string,unknown>,out:Record<string,unknown>={},errors:ValidatorIssue[]=[];
+    for(const [k,s] of Object.entries(shape)){if(isUnsafeKey(k))continue;const r=s.safeParse(Object.prototype.hasOwnProperty.call(record, k)?record[k]:undefined,path?\`\${path}.\${k}\`:k);if(!r.success)errors.push(...r.errors);else if(r.data!==undefined)out[k]=r.data;}
+    return errors.length?{success:false,errors}:{success:true,data:out as any};
+  }),
 };
-
-export function signal<T>(initial: T) {
-  let value = initial;
-  const subs = new Set<(next: T) => void>();
-  return {
-    get: () => value,
-    peek: () => value,
-    set: (next: T | ((prev: T) => T)) => {
-      const resolved = typeof next === 'function' ? (next as (p: T) => T)(value) : next;
-      if (!Object.is(value, resolved)) {
-        value = resolved;
-        subs.forEach((fn) => fn(value));
-      }
-    },
-    subscribe: (fn: (val: T) => void) => {
-      subs.add(fn);
-      return () => subs.delete(fn);
-    },
-  };
-}
-
-export function computed<T>(fn: () => T) {
-  return { get: () => fn(), peek: () => fn() };
-}
-
-export function defineConfig<T>(cfg: T): T {
-  return cfg;
-}
-
-export function defineRoute<T>(route: T): T {
-  return route;
-}
-
-export function defineEndpoint<TReq = unknown, TRes = unknown>(def: {
-  id: string;
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-  path: string;
-  summary: string;
-  authRequired?: boolean;
-  requestSchema?: Schema<TReq>;
-  responseSchema?: Schema<TRes>;
-  handler: (ctx: { params: Record<string, string>; query: Record<string, string>; body: TReq }) => Promise<TRes> | TRes;
-}) {
-  return def;
-}
-
-export function createRouter(routes: Array<{ path: string; meta?: { title?: string }; loader?: (ctx: { params: Record<string, string>; query: Record<string, string> }) => unknown }>) {
-  return {
-    async navigate(rawPath: string) {
-      const [pathname] = rawPath.split(/[?#]/, 1);
-      const matched = routes.find((r) => r.path === pathname);
-      if (!matched) return { path: pathname, status: 'not_found', data: null };
-      const data = matched.loader ? await matched.loader({ params: {}, query: {} }) : null;
-      return { path: pathname, status: 'matched', data, meta: matched.meta };
-    },
-  };
-}
-
-export function createFetchHandler(options: {
-  endpoints: Array<ReturnType<typeof defineEndpoint<any, any>>>;
-}) {
+export function signal<T>(initial:T){let value=initial;const subs=new Set<(n:T)=>void>();return{get:()=>value,peek:()=>value,set:(next:T|((p:T)=>T))=>{const r=typeof next==='function'?(next as(p:T)=>T)(value):next;if(!Object.is(value,r)){value=r;subs.forEach(fn=>fn(value));}},subscribe:(fn:(v:T)=>void)=>{subs.add(fn);return()=>subs.delete(fn);}};}
+export const computed=<T>(fn:()=>T)=>({get:()=>fn(),peek:()=>fn()});
+export const defineConfig=<T>(cfg:T):T=>cfg;
+export const defineRoute=<T>(route:T):T=>route;
+export function defineEndpoint<TReq=unknown,TRes=unknown>(def:{id:string;method:'GET'|'POST'|'PUT'|'PATCH'|'DELETE';path:string;summary:string;authRequired?:boolean;requestSchema?:Schema<TReq>;responseSchema?:Schema<TRes>;handler:(ctx:{params:Record<string,string>;query:Record<string,string>;body:TReq})=>Promise<TRes>|TRes;}){return def;}
+export const createRouter=(routes:Array<{path:string;meta?:{title?:string};loader?:(ctx:{params:Record<string,string>;query:Record<string,string>})=>unknown}>)=>({async navigate(rawPath:string){const [pathname]=rawPath.split(/[?#]/, 1),matched=routes.find(r=>r.path===pathname);return !matched?{path:pathname,status:'not_found',data:null}:{path:pathname,status:'matched',data:matched.loader?await matched.loader({params:{},query:{}}):null,meta:matched.meta};}});
+export function createFetchHandler(options:{endpoints:Array<ReturnType<typeof defineEndpoint<any,any>>>;}){
   const jr=(d:unknown,s=200,h?:Record<string,string>)=>new Response(JSON.stringify(d),{status:s,headers:{'content-type':'application/json; charset=utf-8',...h}});
-  const strip=(v:unknown,d=0):unknown=>d>32||!v||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>strip(x,d+1)):Object.fromEntries(Object.entries(v).filter(([k])=>!isUnsafeKey(k)).map(([k,x])=>[k,strip(x,d+1)]));
-  return async function handleFetch(request: Request): Promise<Response> {
+  const strip=(v:unknown,d=0):unknown=>{if(d>32)throw new RangeError('Max JSON depth');return !v||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>strip(x,d+1)):Object.fromEntries(Object.entries(v).filter(([k])=>!isUnsafeKey(k)).map(([k,x])=>[k,strip(x,d+1)]));};
+  return async function handleFetch(request:Request):Promise<Response>{
     const url=new URL(request.url,'http://localhost'),method=request.method.toUpperCase();
     const ep=options.endpoints.find(e=>e.method===method&&e.path===url.pathname);
     if(!ep)return jr({error:'Not Found',path:url.pathname},404);
     let body:unknown;
-    if(method!=='GET'&&method!=='DELETE'&&request.body!==null){
+    if(method!=='GET'&&method!=='HEAD'&&method!=='DELETE'&&method!=='OPTIONS'&&request.body!==null){
       const t=await request.text();
       if(t.length>1048576||(t.length>262144&&new TextEncoder().encode(t).byteLength>1048576))return jr({error:'Payload too large'},413);
       try{body=t?strip(JSON.parse(t)):undefined;}catch{return jr({error:'Invalid JSON'},400);}
     }
     if(ep.requestSchema){const p=ep.requestSchema.safeParse(body);if(!p.success)return jr({error:'Validation failed',issues:p.errors},400);body=p.data;}
-    const query:Record<string,string>={};
-    url.searchParams.forEach((v,k)=>{if(!isUnsafeKey(k))query[k]=v;});
+    const query:Record<string,string>={};url.searchParams.forEach((v,k)=>{if(!isUnsafeKey(k))query[k]=v;});
     return jr(await ep.handler({params:{},query,body}),method==='POST'?201:200,{'x-powered-by':'Valdevra.js Edge'});
   };
 }
-
-export function parseCookies(header: string | null | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const i = part.indexOf('=');
-    if (i <= 0) continue;
-    const key = part.slice(0, i).trim();
-    if (!key || isUnsafeKey(key)) continue;
-    const rawVal = part.slice(i + 1).trim();
-    let decoded = rawVal;
-    try {
-      decoded = decodeURIComponent(rawVal);
-    } catch {
-      decoded = rawVal;
-    }
-    Object.defineProperty(out, key, {
-      value: decoded,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-  }
+export function parseCookies(header:string|null|undefined):Record<string,string>{
+  const out:Record<string,string>={};if(!header)return out;
+  for(const part of header.split(';')){const i=part.indexOf('=');if(i<=0)continue;const k=part.slice(0,i).trim();if(!k||isUnsafeKey(k))continue;const r=part.slice(i+1).trim();let v=r;try{v=decodeURIComponent(r);}catch{}Object.defineProperty(out,k,{value:v,enumerable:true,configurable:true,writable:true});}
   return out;
 }
-
-export function attachGracefulShutdown(
-  server: {
-    close: (cb: () => void) => void;
-    closeIdleConnections?: () => void;
-    closeAllConnections?: () => void;
-  },
-  hooks: Array<() => Promise<void> | void> = []
-) {
-  let closing = false;
-  const shutdown = async () => {
-    if (closing) return;
-    closing = true;
-    for (const hook of hooks) {
-      try { await hook(); } catch {}
-    }
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        try { server.closeAllConnections?.(); } catch {}
-        finish();
-      }, 5000);
-      server.close(() => finish());
-      try { server.closeIdleConnections?.(); } catch {}
-    });
-  };
-  if (typeof process !== 'undefined' && typeof process.on === 'function') {
-    process.on('SIGTERM', () => void shutdown());
-    process.on('SIGINT', () => void shutdown());
-  }
-  return { shutdown, isShuttingDown: () => closing };
+export function attachGracefulShutdown(server:{close:(cb:()=>void)=>void;closeIdleConnections?:()=>void;closeAllConnections?:()=>void;},hooks:Array<()=>Promise<void>|void>=[]){
+  let closing=false;
+  const shutdown=async()=>{if(closing)return;closing=true;for(const h of hooks){try{await h();}catch{}}await new Promise<void>(res=>{let done=false;const fin=()=>{if(!done){done=true;clearTimeout(t);res();}};const t=setTimeout(()=>{try{server.closeAllConnections?.();}catch{}fin();},5000);server.close(fin);try{server.closeIdleConnections?.();}catch{}});};
+  if(typeof process!=='undefined'&&typeof process.on==='function'){process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());}
+  return{shutdown,isShuttingDown: () => closing};
 }
-
-export function defineTable<TRecord extends Record<string, any>>(def: {
-  name: string;
-  primaryKey: keyof TRecord & string;
-  schema: Schema<TRecord>;
-  uniqueFields?: Array<keyof TRecord & string>;
-}) {
-  return def;
+export const defineTable=<TRecord extends Record<string,any>>(def:{name:string;primaryKey:keyof TRecord&string;schema:Schema<TRecord>;uniqueFields?:Array<keyof TRecord&string>;})=>def;
+export function createRepository<TRecord extends Record<string,any>>(table:ReturnType<typeof defineTable<TRecord>>,options:{dialect?:'postgres'|'sqlite'}={}){
+  const dialect=options.dialect??'postgres',rows=new Map<string,TRecord>();
+  const q=(s:{f?:string;d?:'asc'|'desc';l?:number;o?:number}={})=>({
+    orderBy:(f:keyof TRecord&string,d:'asc'|'desc'='asc')=>q({...s,f,d}),limit:(l:number)=>q({...s,l}),offset:(o:number)=>q({...s,o}),
+    execute:()=>{let list=Array.from(rows.values());if(s.f){const m=s.d==='desc'?-1:1;list=[...list].sort((a,b)=>String(a[s.f!]??'').localeCompare(String(b[s.f!]??''))*m);}const st=s.o??0;return{rows:list.slice(st,s.l!==undefined?st+s.l:list.length),totalCount:list.length,dialect};},
+  });
+  return{table,insert:(input:unknown)=>{const p=table.schema.safeParse(input);if(!p.success)throw new Error(p.errors.map(e=>\`\${e.path}: \${e.message}\`).join('; '));const pk=String(p.data[table.primaryKey]);if(rows.has(pk))throw new Error(\`Duplicate key "\${pk}" in \${table.name}\`);rows.set(pk,{...p.data});return{...p.data};},findById:(id:string)=>rows.get(String(id))??null,count:()=>rows.size,clear:()=>rows.clear(),query:()=>q()};
 }
-
-export function createRepository<TRecord extends Record<string, any>>(
-  table: ReturnType<typeof defineTable<TRecord>>,
-  options: { dialect?: 'postgres' | 'sqlite' } = {}
-) {
-  const dialect = options.dialect ?? 'postgres';
-  const rows = new Map<string, TRecord>();
-
-  function insert(input: unknown): TRecord {
-    const parsed = table.schema.safeParse(input);
-    if (!parsed.success) {
-      throw new Error(parsed.errors.map((e) => \`\${e.path}: \${e.message}\`).join('; '));
-    }
-    const pk = String(parsed.data[table.primaryKey]);
-    if (rows.has(pk)) throw new Error(\`Duplicate key "\${pk}" in \${table.name}\`);
-    const copy = { ...parsed.data };
-    rows.set(pk, copy);
-    return { ...copy };
-  }
-
-  function buildQuery(state: { orderField?: string; direction?: 'asc' | 'desc'; limitN?: number; offsetN?: number } = {}) {
-    return {
-      orderBy: (field: keyof TRecord & string, direction: 'asc' | 'desc' = 'asc') =>
-        buildQuery({ ...state, orderField: field, direction }),
-      limit: (n: number) => buildQuery({ ...state, limitN: n }),
-      offset: (n: number) => buildQuery({ ...state, offsetN: n }),
-      execute: () => {
-        let list = Array.from(rows.values());
-        if (state.orderField) {
-          const mult = state.direction === 'desc' ? -1 : 1;
-          list = [...list].sort((a, b) => String(a[state.orderField!] ?? '').localeCompare(String(b[state.orderField!] ?? '')) * mult);
-        }
-        const totalCount = list.length;
-        const start = state.offsetN ?? 0;
-        const end = state.limitN !== undefined ? start + state.limitN : list.length;
-        return { rows: list.slice(start, end), totalCount, dialect };
-      },
-    };
-  }
-
-  return {
-    table,
-    insert,
-    findById: (id: string) => rows.get(String(id)) ?? null,
-    count: () => rows.size,
-    clear: () => rows.clear(),
-    query: () => buildQuery(),
-  };
+export function createMigrationRunner<TContext=unknown>(ms:Array<{version:number;name:string;sqlUp:string;sqlDown:string;up:(ctx:TContext)=>Promise<void>|void;down:(ctx:TContext)=>Promise<void>|void;}>){
+  const ord=[...ms].sort((a,b)=>a.version-b.version),app=new Set<number>();
+  return{async migrateUp(ctx:TContext){for(const m of ord)if(!app.has(m.version)){await m.up(ctx);app.add(m.version);}return Array.from(app);},async rollback(steps=1,ctx?:TContext){const rev=[...ord].reverse().filter(m=>app.has(m.version)).slice(0,steps);for(const m of rev){await m.down(ctx as TContext);app.delete(m.version);}return rev.length;}};
 }
-
-export function createMigrationRunner<TContext = unknown>(
-  migrations: Array<{ version: number; name: string; sqlUp: string; sqlDown: string; up: (ctx: TContext) => Promise<void> | void; down: (ctx: TContext) => Promise<void> | void }>
-) {
-  const ordered = [...migrations].sort((a, b) => a.version - b.version);
-  const applied = new Set<number>();
-  return {
-    async migrateUp(ctx: TContext) {
-      for (const m of ordered) {
-        if (!applied.has(m.version)) {
-          await m.up(ctx);
-          applied.add(m.version);
-        }
-      }
-      return Array.from(applied);
-    },
-    async rollback(steps = 1, ctx?: TContext) {
-      const rev = [...ordered].reverse().filter((m) => applied.has(m.version)).slice(0, steps);
-      for (const m of rev) {
-        await m.down(ctx as TContext);
-        applied.delete(m.version);
-      }
-      return rev.length;
-    },
-  };
-}
-
-export function definePolicy(
-  rules: Array<{ id: string; role: string | '*'; action: string | '*'; resource: string | '*'; effect?: 'allow' | 'deny' }>
-) {
-  return {
-    can(subject: { roles: string[] } | null, action: string, resource: string) {
-      if (!subject) return { allowed: false, reason: 'Unauthenticated' };
-      const matches = rules.filter(
-        (r) =>
-          (r.role === '*' || subject.roles.includes(r.role)) &&
-          (r.action === '*' || r.action === action) &&
-          (r.resource === '*' || r.resource === resource)
-      );
-      if (matches.some((r) => r.effect === 'deny')) return { allowed: false, reason: 'Denied' };
-      return { allowed: matches.length > 0, reason: matches.length > 0 ? 'Allowed' : 'No matching policy' };
-    },
-  };
-}
-
-export function createTestSuite(suiteName: string) {
-  const cases: Array<{ name: string; fn: () => Promise<void> | void }> = [];
-  return {
-    it: (name: string, fn: () => Promise<void> | void) => cases.push({ name, fn }),
-    async run() {
-      let passed = 0;
-      let failed = 0;
-      for (const c of cases) {
-        try {
-          await c.fn();
-          passed += 1;
-        } catch (err) {
-          failed += 1;
-          console.error(\`FAIL [\${suiteName}] \${c.name}:\`, err);
-        }
-      }
-      return { suiteName, passed, failed, total: cases.length };
-    },
-  };
-}
-
-export function expect<T>(actual: T) {
-  return {
-    toBe(expected: T) {
-      if (!Object.is(actual, expected)) {
-        throw new Error(\`Expected \${JSON.stringify(expected)}, received \${JSON.stringify(actual)}\`);
-      }
-    },
-  };
-}
+export const definePolicy=(rules:Array<{id:string;role:string|'*';action:string|'*';resource:string|'*';effect?:'allow'|'deny';}>)=>({can(sub:{roles:string[]}|null,a:string,r:string){if(!sub)return{allowed:false,reason:'Unauthenticated'};const m=rules.filter(x=>(x.role==='*'||sub.roles.includes(x.role))&&(x.action==='*'||x.action===a)&&(x.resource==='*'||x.resource===r));if(m.some(x=>x.effect==='deny'))return{allowed:false,reason:'Denied'};return{allowed:m.length>0,reason:m.length>0?'Allowed':'No matching policy'};}});
+export function createTestSuite(suiteName:string){const cases:Array<{name:string;fn:()=>Promise<void>|void}>=[];return{it:(name:string,fn:()=>Promise<void>|void)=>cases.push({name,fn}),async run(){let passed=0,failed=0;for(const c of cases){try{await c.fn();passed++;}catch(e){failed++;console.error(\`FAIL [\${suiteName}] \${c.name}:\`,e);}}return{suiteName,passed,failed,total:cases.length};}};}
+export const expect=<T>(actual:T)=>({toBe(expected:T){if(!Object.is(actual,expected))throw new Error(\`Expected \${JSON.stringify(expected)}, received \${JSON.stringify(actual)}\`);}});
 `;
 }
 
@@ -707,53 +399,55 @@ export function crc32(bytes: Uint8Array): number {
 }
 
 export function buildZipArchive(files: Array<{ path: string; content: string }>): Uint8Array {
+  if (files.length > 0xffff) {
+    throw new RangeError('ZIP archive exceeds 65535 entry limit');
+  }
   const encoder = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
 
   for (const file of files) {
+    if (
+      !file.path ||
+      file.path.startsWith('/') ||
+      /[\x00\\]/.test(file.path) ||
+      file.path.split('/').some((seg) => seg === '..')
+    ) {
+      throw new Error(`Unsafe ZIP entry path: "${file.path}"`);
+    }
     const nameBytes = encoder.encode(file.path);
     const dataBytes = encoder.encode(file.content);
+    if (offset > 0xffffffff || dataBytes.length > 0xffffffff || nameBytes.length > 0xffff) {
+      throw new RangeError(`ZIP entry "${file.path}" exceeds 32-bit archive limits`);
+    }
     const crc = crc32(dataBytes);
 
-    // Local file header (30 bytes + filename)
+    // Local file header (30 bytes + filename; Uint8Array is zero-initialized)
     const localHeader = new Uint8Array(30 + nameBytes.length);
     const lv = new DataView(localHeader.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
     lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
-    lv.setUint16(8, 0, true); // store (uncompressed)
-    lv.setUint16(10, 0, true);
-    lv.setUint16(12, 0, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, dataBytes.length, true);
     lv.setUint32(22, dataBytes.length, true);
     lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
     localHeader.set(nameBytes, 30);
 
     localParts.push(localHeader, dataBytes);
 
-    // Central directory header (46 bytes + filename)
+    // Central directory header (46 bytes + filename; Uint8Array is zero-initialized)
     const centralHeader = new Uint8Array(46 + nameBytes.length);
     const cv = new DataView(centralHeader.buffer);
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
-    cv.setUint16(10, 0, true);
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, dataBytes.length, true);
     cv.setUint32(24, dataBytes.length, true);
     cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
     cv.setUint32(42, offset, true);
     centralHeader.set(nameBytes, 46);
 
@@ -765,13 +459,10 @@ export function buildZipArchive(files: Array<{ path: string; content: string }>)
   const endRecord = new Uint8Array(22);
   const ev = new DataView(endRecord.buffer);
   ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
   ev.setUint16(8, files.length, true);
   ev.setUint16(10, files.length, true);
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
 
   const totalLength = offset + centralSize + endRecord.length;
   const archive = new Uint8Array(totalLength);
