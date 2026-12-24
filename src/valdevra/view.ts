@@ -1,6 +1,7 @@
 import { batch, effect, signal } from './signals.ts';
 import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
+import { own, setOwn } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -143,7 +144,7 @@ export interface DefineComponentOptions<TProps extends Record<string, any>> {
   island?: boolean;
 }
 
-const hasOwnProp = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const hasOwnProp = (o: object, k: string) => own.call(o, k);
 const isNullishOrBool = (v: unknown): v is null | undefined | boolean =>
   v === null || v === undefined || typeof v === 'boolean';
 const isTextOrNum = (v: unknown): v is string | number =>
@@ -157,12 +158,7 @@ function assignSafeProps(
   if (!source || typeof source !== 'object') return;
   for (const key of Object.keys(source)) {
     if (UNSAFE_PROP_KEYS.has(key)) continue;
-    Object.defineProperty(target, key, {
-      value: source[key],
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(target, key, source[key]);
   }
 }
 
@@ -3125,12 +3121,7 @@ function sanitizeIslandPropsValue(
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (UNSAFE_PROP_KEYS.has(k)) continue;
-      Object.defineProperty(clean, k, {
-        value: sanitizeIslandPropsValue(v, depth + 1, ancestors),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(clean, k, sanitizeIslandPropsValue(v, depth + 1, ancestors));
     }
     return clean;
   } finally {

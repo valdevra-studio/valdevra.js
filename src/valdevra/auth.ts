@@ -112,6 +112,103 @@ function sanitizeAuthValue<T>(value: T, depth = 0): T {
   return out as T;
 }
 
+const MAX_JWT_PART_BYTES = 64 * 1024;
+const MAX_OAUTH_RESPONSE_BYTES = 1_048_576;
+
+function parseJwtJsonObject<T extends Record<string, unknown>>(
+  bytes: Uint8Array
+):
+  | { ok: true; value: T }
+  | { ok: false; kind: 'too_large' | 'corrupt' | 'non_object' | 'depth' } {
+  if (bytes.byteLength > MAX_JWT_PART_BYTES) {
+    return { ok: false, kind: 'too_large' };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return { ok: false, kind: 'corrupt' };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, kind: 'non_object' };
+  }
+  try {
+    return { ok: true, value: sanitizeAuthValue(raw as T) };
+  } catch {
+    return { ok: false, kind: 'depth' };
+  }
+}
+
+async function readOAuthTextWithLimit(
+  res: Response,
+  maxBytes: number,
+  errorCode: OAuthErrorCode,
+  label: string
+): Promise<string> {
+  const clHeader = res.headers?.get?.('content-length');
+  if (clHeader) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Ignore cancellation errors on oversized responses
+      }
+      throw new ValdevraOAuthError(
+        errorCode,
+        `${label} exceeded maximum size (${maxBytes} bytes)`,
+        res.status
+      );
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new ValdevraOAuthError(
+              errorCode,
+              `${label} exceeded maximum size (${maxBytes} bytes)`,
+              res.status
+            );
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  let text: string;
+  if (typeof res.text === 'function') {
+    text = await res.text();
+  } else {
+    text = JSON.stringify(await res.json());
+  }
+  if (utf8.encode(text).byteLength > maxBytes) {
+    throw new ValdevraOAuthError(
+      errorCode,
+      `${label} exceeded maximum size (${maxBytes} bytes)`,
+      res.status
+    );
+  }
+  return text;
+}
+
 export interface JwtClaims extends Record<string, unknown> {
   sub: string;
   jti?: string;
@@ -181,25 +278,24 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     if (trimmed.split('.').length === 3) {
       const payloadBytes = fromBase64Url(trimmed.split('.')[1]);
       if (!payloadBytes) return null;
-      try {
-        const claims = JSON.parse(new TextDecoder().decode(payloadBytes)) as Partial<JwtClaims>;
-        if (!claims || typeof claims !== 'object' || Array.isArray(claims) || typeof claims.jti !== 'string' || !claims.jti) {
-          return null;
-        }
-        const rawExpMs =
-          typeof claims.exp === 'number' && Number.isFinite(claims.exp)
-            ? claims.exp * 1000
-            : Number.NaN;
-        const expMs =
-          Number.isFinite(rawExpMs) && rawExpMs <= 8_640_000_000_000_000
-            ? rawExpMs
-            : safeNow + safeTtlSec * 1000;
-        recordRevokedJti(claims.jti, Math.max(expMs, safeNow + 1000));
-        return claims.jti;
-      } catch {
+      const parsedPayload = parseJwtJsonObject<Partial<JwtClaims>>(payloadBytes);
+      if (!parsedPayload.ok) return null;
+      const claims = parsedPayload.value;
+      if (typeof claims.jti !== 'string' || !claims.jti || CONTROL_CHAR_RE.test(claims.jti)) {
         return null;
       }
+      const rawExpMs =
+        typeof claims.exp === 'number' && Number.isFinite(claims.exp)
+          ? claims.exp * 1000
+          : Number.NaN;
+      const expMs =
+        Number.isFinite(rawExpMs) && rawExpMs <= 8_640_000_000_000_000
+          ? rawExpMs
+          : safeNow + safeTtlSec * 1000;
+      recordRevokedJti(claims.jti, Math.max(expMs, safeNow + 1000));
+      return claims.jti;
     }
+    if (CONTROL_CHAR_RE.test(trimmed)) return null;
     recordRevokedJti(trimmed, safeNow + safeTtlSec * 1000);
     return trimmed;
   }
@@ -272,34 +368,32 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       return { valid: false, reason: 'Invalid Base64URL encoding' };
     }
 
-    let rawHeader: unknown;
-    let rawClaims: unknown;
-    try {
-      rawHeader = JSON.parse(new TextDecoder().decode(headerBytes));
-      rawClaims = JSON.parse(new TextDecoder().decode(payloadBytes));
-    } catch {
-      return { valid: false, reason: 'Corrupt JWT JSON payload' };
+    const parsedHeader = parseJwtJsonObject<{ alg: string; typ: string }>(headerBytes);
+    if (!parsedHeader.ok) {
+      const reason =
+        parsedHeader.kind === 'too_large'
+          ? 'JWT payload exceeds maximum byte size'
+          : parsedHeader.kind === 'depth'
+            ? 'JWT payload exceeds maximum nesting depth'
+            : parsedHeader.kind === 'non_object'
+              ? 'Malformed JWT JSON object'
+              : 'Corrupt JWT JSON payload';
+      return { valid: false, reason };
     }
-
-    if (
-      !rawHeader ||
-      typeof rawHeader !== 'object' ||
-      Array.isArray(rawHeader) ||
-      !rawClaims ||
-      typeof rawClaims !== 'object' ||
-      Array.isArray(rawClaims)
-    ) {
-      return { valid: false, reason: 'Malformed JWT JSON object' };
+    const parsedClaims = parseJwtJsonObject<TClaims>(payloadBytes);
+    if (!parsedClaims.ok) {
+      const reason =
+        parsedClaims.kind === 'too_large'
+          ? 'JWT payload exceeds maximum byte size'
+          : parsedClaims.kind === 'depth'
+            ? 'JWT payload exceeds maximum nesting depth'
+            : parsedClaims.kind === 'non_object'
+              ? 'Malformed JWT JSON object'
+              : 'Corrupt JWT JSON payload';
+      return { valid: false, reason };
     }
-
-    let header: { alg: string; typ: string };
-    let claims: TClaims;
-    try {
-      header = sanitizeAuthValue(rawHeader as { alg: string; typ: string });
-      claims = sanitizeAuthValue(rawClaims as TClaims);
-    } catch {
-      return { valid: false, reason: 'JWT payload exceeds maximum nesting depth' };
-    }
+    const header = parsedHeader.value;
+    const claims = parsedClaims.value;
 
     if (header.alg !== 'HS256') {
       return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
@@ -2324,34 +2418,32 @@ export async function verifyJwtWithJwks<
     return { valid: false, reason: 'Invalid JWT Base64URL encoding' };
   }
 
-  let rawHeader: unknown;
-  let rawClaims: unknown;
-  try {
-    rawHeader = JSON.parse(new TextDecoder().decode(headerBytes));
-    rawClaims = JSON.parse(new TextDecoder().decode(payloadBytes));
-  } catch {
-    return { valid: false, reason: 'Corrupt JWT JSON payload' };
+  const parsedHeader = parseJwtJsonObject<{ alg?: string; kid?: string; typ?: string }>(headerBytes);
+  if (!parsedHeader.ok) {
+    const reason =
+      parsedHeader.kind === 'too_large'
+        ? 'JWT payload exceeds maximum byte size'
+        : parsedHeader.kind === 'depth'
+          ? 'JWT payload exceeds maximum nesting depth'
+          : parsedHeader.kind === 'non_object'
+            ? 'Malformed JWT JSON object'
+            : 'Corrupt JWT JSON payload';
+    return { valid: false, reason };
   }
-
-  if (
-    !rawHeader ||
-    typeof rawHeader !== 'object' ||
-    Array.isArray(rawHeader) ||
-    !rawClaims ||
-    typeof rawClaims !== 'object' ||
-    Array.isArray(rawClaims)
-  ) {
-    return { valid: false, reason: 'Malformed JWT JSON object' };
+  const parsedClaims = parseJwtJsonObject<TClaims>(payloadBytes);
+  if (!parsedClaims.ok) {
+    const reason =
+      parsedClaims.kind === 'too_large'
+        ? 'JWT payload exceeds maximum byte size'
+        : parsedClaims.kind === 'depth'
+          ? 'JWT payload exceeds maximum nesting depth'
+          : parsedClaims.kind === 'non_object'
+            ? 'Malformed JWT JSON object'
+            : 'Corrupt JWT JSON payload';
+    return { valid: false, reason };
   }
-
-  let header: { alg?: string; kid?: string; typ?: string };
-  let claims: TClaims;
-  try {
-    header = sanitizeAuthValue(rawHeader as { alg?: string; kid?: string; typ?: string });
-    claims = sanitizeAuthValue(rawClaims as TClaims);
-  } catch {
-    return { valid: false, reason: 'JWT payload exceeds maximum nesting depth' };
-  }
+  const header = parsedHeader.value;
+  const claims = parsedClaims.value;
 
   const alg = header.alg;
   const allowedAlgs = options.allowedAlgs ?? DEFAULT_ALLOWED_JWKS_ALGS;
@@ -2380,7 +2472,25 @@ export async function verifyJwtWithJwks<
     if (!res.ok) {
       return { valid: false, header, reason: `JWKS fetch failed (${res.status})` };
     }
-    keySet = (await res.json()) as JsonWebKeySetLike;
+    let jwksText: string;
+    try {
+      jwksText = await readOAuthTextWithLimit(res, MAX_OAUTH_RESPONSE_BYTES, 'INVALID_PROVIDER_URL', 'JWKS response');
+    } catch (err) {
+      return {
+        valid: false,
+        header,
+        reason: err instanceof Error ? err.message : 'JWKS response exceeded maximum size',
+      };
+    }
+    try {
+      const parsedJwks = JSON.parse(jwksText) as unknown;
+      if (!parsedJwks || typeof parsedJwks !== 'object' || Array.isArray(parsedJwks)) {
+        return { valid: false, header, reason: 'JWKS response must be a JSON object' };
+      }
+      keySet = sanitizeAuthValue(parsedJwks) as JsonWebKeySetLike;
+    } catch {
+      return { valid: false, header, reason: 'Invalid JWKS JSON payload' };
+    }
   }
 
   if (!keySet || !Array.isArray(keySet.keys) || keySet.keys.length === 0) {
@@ -2474,14 +2584,36 @@ export async function fetchOidcDiscovery(
       res.status
     );
   }
-  const rawJson = (await res.json()) as unknown;
+  const discoveryText = await readOAuthTextWithLimit(
+    res,
+    MAX_OAUTH_RESPONSE_BYTES,
+    'INVALID_PROVIDER_URL',
+    'OIDC discovery document'
+  );
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(discoveryText) as unknown;
+  } catch {
+    throw new ValdevraOAuthError(
+      'INVALID_PROVIDER_URL',
+      'OIDC discovery document contained invalid JSON'
+    );
+  }
   if (!rawJson || typeof rawJson !== 'object' || Array.isArray(rawJson)) {
     throw new ValdevraOAuthError(
       'INVALID_PROVIDER_URL',
       'OIDC discovery document must be a JSON object'
     );
   }
-  const raw = sanitizeAuthValue(rawJson as Record<string, unknown>);
+  let raw: Record<string, unknown>;
+  try {
+    raw = sanitizeAuthValue(rawJson as Record<string, unknown>);
+  } catch {
+    throw new ValdevraOAuthError(
+      'INVALID_PROVIDER_URL',
+      'OIDC discovery document exceeds maximum nesting depth'
+    );
+  }
   const issuer = typeof raw.issuer === 'string' ? raw.issuer : '';
   const authorizationEndpoint =
     typeof raw.authorization_endpoint === 'string' ? raw.authorization_endpoint : '';
@@ -2953,7 +3085,12 @@ export function createOAuth2Client(
       },
       { allowInsecureLocalhost, sameOriginOnly: true }
     );
-    const text = await res.text();
+    const text = await readOAuthTextWithLimit(
+      res,
+      MAX_OAUTH_RESPONSE_BYTES,
+      errorCode,
+      'OAuth token response'
+    );
     let parsed: Record<string, unknown>;
     try {
       const raw = JSON.parse(text) as unknown;
@@ -2996,21 +3133,19 @@ export function createOAuth2Client(
     if (!payloadBytes) {
       throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Invalid Base64URL encoding in id_token');
     }
-    let rawClaims: unknown;
-    try {
-      rawClaims = JSON.parse(new TextDecoder().decode(payloadBytes));
-    } catch {
-      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Corrupt OIDC id_token JSON payload');
+    const parsedClaims = parseJwtJsonObject<OidcIdTokenClaims>(payloadBytes);
+    if (!parsedClaims.ok) {
+      const msg =
+        parsedClaims.kind === 'too_large'
+          ? 'OIDC id_token exceeds maximum byte size'
+          : parsedClaims.kind === 'depth'
+            ? 'OIDC id_token exceeds maximum nesting depth'
+            : parsedClaims.kind === 'non_object'
+              ? 'Malformed OIDC id_token claims object'
+              : 'Corrupt OIDC id_token JSON payload';
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', msg);
     }
-    if (!rawClaims || typeof rawClaims !== 'object' || Array.isArray(rawClaims)) {
-      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'Malformed OIDC id_token claims object');
-    }
-    let claims: OidcIdTokenClaims;
-    try {
-      claims = sanitizeAuthValue(rawClaims as OidcIdTokenClaims);
-    } catch {
-      throw new ValdevraOAuthError('INVALID_ID_TOKEN', 'OIDC id_token exceeds maximum nesting depth');
-    }
+    const claims = parsedClaims.value;
 
     if (options.verifyIdTokenSignature) {
       const sigOk = await options.verifyIdTokenSignature(idToken, config);
@@ -3110,9 +3245,28 @@ export function createOAuth2Client(
           res.status
         );
       }
-      const fetched = (await res.json()) as unknown;
+      const profileText = await readOAuthTextWithLimit(
+        res,
+        MAX_OAUTH_RESPONSE_BYTES,
+        'USERINFO_FAILED',
+        'OAuth userinfo response'
+      );
+      let fetched: unknown;
+      try {
+        fetched = JSON.parse(profileText) as unknown;
+      } catch {
+        throw new ValdevraOAuthError('USERINFO_FAILED', 'OAuth userinfo endpoint returned invalid JSON', res.status);
+      }
       if (fetched && typeof fetched === 'object' && !Array.isArray(fetched)) {
-        rawProfile = sanitizeAuthValue(fetched as Record<string, unknown>);
+        try {
+          rawProfile = sanitizeAuthValue(fetched as Record<string, unknown>);
+        } catch {
+          throw new ValdevraOAuthError(
+            'USERINFO_FAILED',
+            'OAuth userinfo payload exceeds maximum nesting depth',
+            res.status
+          );
+        }
       }
     }
 

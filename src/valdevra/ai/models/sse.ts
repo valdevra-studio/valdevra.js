@@ -99,6 +99,17 @@ export async function* parseSseStream(
   let currentEvent: string | undefined;
   let currentId: string | undefined;
   let dataLines: string[] = [];
+  let frameBytes = 0;
+
+  const addFrameBytes = (chunk: string) => {
+    frameBytes += encoder.encode(chunk).byteLength;
+    if (frameBytes > maxBufferBytes) {
+      throw new ValdevraAiError(
+        'MODEL_ERROR',
+        `SSE stream buffer exceeded maxBufferBytes (${maxBufferBytes})`
+      );
+    }
+  };
 
   const applySseLine = (rawLine: string): boolean => {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
@@ -111,15 +122,23 @@ export async function* parseSseStream(
       const rawVal = colon === -1 ? '' : line.slice(colon + 1);
       const val = rawVal.startsWith(' ') ? rawVal.slice(1) : rawVal;
 
-      if (field === 'event') currentEvent = val;
-      else if (field === 'id') currentId = val;
-      else if (field === 'data') dataLines.push(val);
+      if (field === 'event') {
+        addFrameBytes(val);
+        currentEvent = val;
+      } else if (field === 'id') {
+        addFrameBytes(val);
+        currentId = val;
+      } else if (field === 'data') {
+        addFrameBytes(dataLines.length > 0 ? `\n${val}` : val);
+        dataLines.push(val);
+      }
     }
     return false;
   };
 
   const flushFrame = (): SseFrame | null => {
     if (dataLines.length === 0 && currentEvent === undefined && currentId === undefined) {
+      frameBytes = 0;
       return null;
     }
     const frame: SseFrame = {
@@ -130,6 +149,7 @@ export async function* parseSseStream(
     currentEvent = undefined;
     currentId = undefined;
     dataLines = [];
+    frameBytes = 0;
     return frame;
   };
 
@@ -146,6 +166,7 @@ export async function* parseSseStream(
       while (nlIndex !== -1) {
         const rawLine = buffer.slice(0, nlIndex);
         buffer = buffer.slice(nlIndex + 1);
+        assertStreamBufferWithinLimit(rawLine, maxBufferBytes, encoder, 'SSE');
         if (applySseLine(rawLine)) {
           const frame = flushFrame();
           if (frame) {
@@ -204,10 +225,11 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
 
       let nlIndex = buffer.indexOf('\n');
       while (nlIndex !== -1) {
-        const line = buffer.slice(0, nlIndex).trim();
+        const rawLine = buffer.slice(0, nlIndex);
         buffer = buffer.slice(nlIndex + 1);
+        assertStreamBufferWithinLimit(rawLine, maxBufferBytes, encoder, 'NDJSON');
+        const line = rawLine.trim();
         if (line.length > 0) {
-          assertStreamBufferWithinLimit(line, maxBufferBytes, encoder, 'NDJSON');
           let parsed: T;
           try {
             parsed = JSON.parse(line) as T;

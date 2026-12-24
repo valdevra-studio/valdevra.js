@@ -1426,3 +1426,67 @@ test('@valdevra/ai-protocols ADR-232: redirect SSRF/origin guards, sensitive hea
   );
 });
 
+test('@valdevra/ai-protocols ADR-243: A2A and MCP forward maxResponseBytes to SSE parsing and reject non-object JSON-RPC payloads', async () => {
+  // 1. A2A agent card rejects array JSON
+  await assert.rejects(
+    () =>
+      fetchA2aAgentCard('https://agent.example.test/.well-known/agent.json', {
+        fetchImpl: async () => new Response('[]', { status: 200 }),
+      }),
+    /Invalid A2A agent card payload/i
+  );
+
+  // 2. Remote A2A streaming enforces maxResponseBytes on SSE frames
+  const encoder = new TextEncoder();
+  const sseBody = (text: string) =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(encoder.encode(text));
+        c.close();
+      },
+    });
+  const a2aStreamAgent = createRemoteA2aAgent({
+    name: 'adr243-a2a',
+    url: 'https://agent.example.test/a2a',
+    streaming: true,
+    maxResponseBytes: 32,
+    fetchImpl: async () =>
+      new Response(sseBody(`data: ${JSON.stringify({ jsonrpc: '2.0', id: '1', result: { pad: 'x'.repeat(64) } })}\n\n`), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+  });
+  const runner = createRunner({ agent: a2aStreamAgent, appName: 'adr243-app' });
+  await assert.rejects(
+    () => runner.run({ userId: 'u1', sessionId: 's1', message: 'hi' }),
+    /maxBufferBytes/i
+  );
+
+  // 3. MCP HTTP transport forwards maxResponseBytes to SSE parsing and rejects non-object JSON-RPC
+  const mcpBigSse = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/rpc',
+    maxResponseBytes: 32,
+    fetchImpl: async () =>
+      new Response(sseBody(`data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { pad: 'x'.repeat(64) } })}\n\n`), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+  });
+  await assert.rejects(
+    () => mcpBigSse.send({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    /maxBufferBytes/i
+  );
+
+  const mcpArrayRes = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/rpc',
+    fetchImpl: async () =>
+      new Response('[]', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  await assert.rejects(
+    () => mcpArrayRes.send({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    /Expected JSON-RPC object/i
+  );
+});

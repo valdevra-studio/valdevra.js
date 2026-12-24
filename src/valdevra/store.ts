@@ -112,7 +112,7 @@ export function createStore<
   if (options.persistKey && storage) {
     try {
       const raw = storage.getItem(options.persistKey);
-      if (raw) {
+      if (raw && raw.length <= 1_048_576) {
         const parsed = JSON.parse(raw) as unknown;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           hydrated = { ...options.initialState, ...sanitizeStorePatch<TState>(parsed) };

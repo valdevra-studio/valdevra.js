@@ -12504,6 +12504,174 @@ test('ADR-234: cloudArtifacts S3 and GCS backends set redirect manual and block 
   assert.deepEqual(redirects, ['manual', 'manual']);
 });
 
+test('ADR-240: JWT parsing enforces byte cap and revokeToken rejects control chars/oversized payloads; OAuth/OIDC/JWKS cap streamed responses', async () => {
+  const { createJwtManager, createOAuth2Client, fetchOidcDiscovery, verifyJwtWithJwks, ValdevraOAuthError } =
+    await import('../../../src/valdevra/auth.ts');
 
+  const b64u = (v: string) => Buffer.from(v, 'utf8').toString('base64url');
+  const jwt = createJwtManager({ secret: 'adr-240-secret-key' });
 
+  // 1. revokeToken rejects raw JTI and JWT claim JTI containing control characters
+  assert.equal(jwt.revokeToken('jti\r\nbad'), null);
+  const ctrlJwt = `${b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64u(JSON.stringify({ sub: 'u', jti: 'bad\njti' }))}.${b64u('sig')}`;
+  assert.equal(jwt.revokeToken(ctrlJwt), null);
 
+  // 2. Oversized JWT payload (> 64 KiB) rejected by verify, revokeToken, and verifyJwtWithJwks
+  const hugePayload = JSON.stringify({ sub: 'u', jti: 'ok', pad: 'x'.repeat(70_000) });
+  const hugeJwt = `${b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64u(hugePayload)}.${b64u('sig')}`;
+  assert.equal(jwt.revokeToken(hugeJwt), null);
+  const verifyRes = await jwt.verify(hugeJwt);
+  assert.equal(verifyRes.valid, false);
+  if (!verifyRes.valid) assert.match(verifyRes.reason, /maximum byte size/i);
+
+  const rsJwt = `${b64u(JSON.stringify({ alg: 'RS256', kid: 'k1' }))}.${b64u(JSON.stringify({ sub: 'u1' }))}.${b64u('sig')}`;
+  const hugeRsJwt = `${b64u(JSON.stringify({ alg: 'RS256', kid: 'k1' }))}.${b64u(hugePayload)}.${b64u('sig')}`;
+  const jwksHugeJwtRes = await verifyJwtWithJwks(hugeRsJwt, { jwks: { keys: [] } });
+  assert.equal(jwksHugeJwtRes.valid, false);
+  assert.match(jwksHugeJwtRes.reason ?? '', /maximum byte size/i);
+
+  // 3. Oversized streamed JWKS response cancels stream and returns structured failure
+  let jwksCancelled = false;
+  const oversizedStream = () =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(600_000));
+      },
+      cancel() {
+        jwksCancelled = true;
+      },
+    });
+  const jwksOverRes = await verifyJwtWithJwks(rsJwt, {
+    jwksUri: 'https://idp.example.test/jwks.json',
+    fetchFn: async () => new Response(oversizedStream(), { status: 200 }),
+  });
+  assert.equal(jwksOverRes.valid, false);
+  assert.equal(jwksCancelled, true);
+  assert.match(jwksOverRes.reason ?? '', /exceeded maximum size/i);
+
+  // 4. Malformed JWKS JSON returns structured failure
+  const jwksBadJson = await verifyJwtWithJwks(rsJwt, {
+    jwksUri: 'https://idp.example.test/jwks.json',
+    fetchFn: async () => new Response('{not-json', { status: 200 }),
+  });
+  assert.equal(jwksBadJson.valid, false);
+  assert.match(jwksBadJson.reason ?? '', /Invalid JWKS JSON/i);
+
+  // 5. OIDC discovery rejects malformed JSON and oversized body with ValdevraOAuthError
+  await assert.rejects(
+    () =>
+      fetchOidcDiscovery('https://idp.example.test', {
+        fetchFn: async () => new Response('not-json', { status: 200 }),
+      }),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_PROVIDER_URL'
+  );
+  await assert.rejects(
+    () =>
+      fetchOidcDiscovery('https://idp.example.test', {
+        fetchFn: async () =>
+          new Response('{}', {
+            status: 200,
+            headers: { 'content-length': String(2 * 1024 * 1024) },
+          }),
+      }),
+    (err: unknown) => err instanceof ValdevraOAuthError && /exceeded maximum size/i.test(err.message)
+  );
+
+  // 6. OAuth2 userinfo rejects malformed JSON and token endpoint rejects oversized body
+  const oauth = createOAuth2Client(
+    {
+      provider: 'custom',
+      clientId: 'cid',
+      clientSecret: 'csec',
+      authorizationEndpoint: 'https://idp.example.test/auth',
+      tokenEndpoint: 'https://idp.example.test/token',
+      userInfoEndpoint: 'https://idp.example.test/userinfo',
+      redirectUri: 'https://app.example.test/cb',
+    },
+    {
+      fetchFn: async (url) => {
+        if (String(url).includes('/userinfo')) {
+          return new Response('{bad', { status: 200 });
+        }
+        return new Response('a'.repeat(1_100_000), { status: 200 });
+      },
+    }
+  );
+  await assert.rejects(
+    () => oauth.fetchUserProfile('tok-ok'),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'USERINFO_FAILED'
+  );
+  await assert.rejects(
+    () => oauth.refreshAccessToken('rt-ok'),
+    (err: unknown) => err instanceof ValdevraOAuthError && /exceeded maximum size/i.test(err.message)
+  );
+});
+
+test('ADR-241: GraphQL GET variables respect maxBodyBytes and S3/GCS listing responses enforce size and JSON guards', async () => {
+  const { defineGraphqlSchema, graphqlQuery, createGraphqlHandler } = await import('../../../src/valdevra/graphql.ts');
+  const { createS3ArtifactBackend, createGcsArtifactBackend } = await import(
+    '../../../src/valdevra/cloudArtifacts.ts'
+  );
+
+  const schema = defineGraphqlSchema({
+    query: {
+      ping: graphqlQuery({
+        type: 'String!',
+        resolve: () => 'pong',
+      }),
+    },
+  });
+  const handler = createGraphqlHandler({ schema, maxBodyBytes: 64 });
+  const bigVars = JSON.stringify({ pad: 'x'.repeat(120) });
+  const getRes = await handler(
+    new Request(`https://app.example.test/graphql?query=${encodeURIComponent('{ ping }')}&variables=${encodeURIComponent(bigVars)}`)
+  );
+  assert.equal(getRes.status, 413);
+
+  const s3 = createS3ArtifactBackend({
+    bucket: 'my-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'secret',
+    fetch: async () =>
+      new Response('<ListBucketResult/>', {
+        status: 200,
+        headers: { 'content-length': String(20 * 1024 * 1024) },
+      }),
+  });
+  await assert.rejects(
+    async () => s3.listVersions('reports/a.txt'),
+    (err: unknown) => (err as { code?: string }).code === 'S3_LIST_FAILED'
+  );
+
+  const gcsBadJson = createGcsArtifactBackend({
+    bucket: 'my-gcs-bucket',
+    accessToken: 'tok-ok',
+    fetch: async () => new Response('{invalid', { status: 200 }),
+  });
+  await assert.rejects(
+    async () => gcsBadJson.listVersions('reports/a.txt'),
+    (err: unknown) => (err as { code?: string }).code === 'GCS_LIST_FAILED' && /invalid JSON/i.test((err as Error).message)
+  );
+});
+
+test('ADR-243: generateTypeScriptClient emits redirect manual guard, 3xx rejection, and header/token sanitization', async () => {
+  const { defineEndpoint } = await import('../../../src/valdevra/ssr.ts');
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import('../../../src/valdevra/openapi.ts');
+  const { v } = await import('../../../src/valdevra/validator.ts');
+
+  const ep = defineEndpoint({
+    id: 'listItems',
+    method: 'GET',
+    path: '/v1/items',
+    summary: 'List items',
+    responseSchema: v.array(v.string()),
+    handler: async () => [],
+  });
+  const spec = generateOpenApiSpec({ title: 'Items API', version: '1.0.0', servers: [{ url: 'https://api.example.test' }], endpoints: [ep] });
+  const sdk = generateTypeScriptClient(spec, [ep]);
+  assert.ok(sdk.includes("redirect: 'manual'"));
+  assert.ok(sdk.includes('Redirects are blocked'));
+  assert.ok(sdk.includes('Invalid authorization token'));
+  assert.ok(sdk.includes("k === '__proto__'"));
+});

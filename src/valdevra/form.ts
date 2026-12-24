@@ -2307,7 +2307,7 @@ export function createForm<
   function restoreDraft(): boolean {
     if (!draftConfig || !draftStorage) return false;
     const raw = draftStorage.getItem(draftConfig.key);
-    if (!raw) return false;
+    if (!raw || raw.length > 1_048_576) return false;
     try {
       const parsed = JSON.parse(raw) as { values?: Record<string, unknown> };
       if (!parsed || typeof parsed.values !== 'object' || parsed.values === null || Array.isArray(parsed.values)) {

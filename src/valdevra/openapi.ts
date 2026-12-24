@@ -388,8 +388,8 @@ export function generateTypeScriptClient(
       : `this.headers(options?.headers as Record<string, string> | undefined)`;
 
     const fetchOptions = reqType
-      ? `{ method: ${JSON.stringify(ep.method)}, headers: ${headersExpr}, body: JSON.stringify(body), signal: options?.signal }`
-      : `{ method: ${JSON.stringify(ep.method)}, headers: ${headersExpr}, signal: options?.signal }`;
+      ? `{ method: ${JSON.stringify(ep.method)}, headers: ${headersExpr}, body: JSON.stringify(body), signal: options?.signal, redirect: 'manual' }`
+      : `{ method: ${JSON.stringify(ep.method)}, headers: ${headersExpr}, signal: options?.signal, redirect: 'manual' }`;
 
     const docText = escapeJsDoc(ep.summary);
     const deprecatedTag = ep.deprecated ? ' @deprecated' : '';
@@ -397,6 +397,10 @@ export function generateTypeScriptClient(
     return `  /** ${docText}${deprecatedTag} */
   async ${safeMethodName}(${args.join(', ')}): Promise<${resType}> {
     const res = await fetch(\`\${this.baseUrl}${interpolatedPath}${querySuffix}\`, ${fetchOptions});
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new ValdevraClientError(res.status, 'Redirects are blocked');
+    }
     if (!res.ok) throw new ValdevraClientError(res.status, await res.text());
     ${
       isNoContent
@@ -435,10 +439,17 @@ export class ValdevraApiClient {
   ) {}
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
-    return {
-      ...(this.token ? { authorization: \`Bearer \${this.token}\` } : {}),
-      ...extra,
-    };
+    const out: Record<string, string> = {};
+    if (this.token) {
+      if (/[\\r\\n\\0]/.test(this.token)) throw new Error('Invalid authorization token');
+      out.authorization = \`Bearer \${this.token}\`;
+    }
+    for (const [k, v] of Object.entries(extra)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (/[\\r\\n\\0]/.test(k) || /[\\r\\n\\0]/.test(String(v))) continue;
+      Object.defineProperty(out, k, { value: String(v), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
   }
 
   private serializeQuery(query?: Record<string, unknown>): string {

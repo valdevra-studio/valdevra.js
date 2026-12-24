@@ -1058,4 +1058,136 @@ test('@valdevra/ai-models ADR-234: model adapters set redirect manual and reject
   assert.deepEqual(seenRedirects, ['manual', 'manual', 'manual', 'manual']);
 });
 
+test('@valdevra/ai-models ADR-239: parseSseStream enforces maxBufferBytes on newline-terminated lines and cumulative multi-line frames', async () => {
+  // 1. Oversized single line terminated by newline (remaining buffer is empty)
+  const longLineSse = sseResponse([`data: ${'x'.repeat(40)}\n\n`]);
+  await assert.rejects(
+    async () => {
+      for await (const _frame of parseSseStream(longLineSse.body, { maxBufferBytes: 32 })) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /maxBufferBytes/i.test(err.message)
+  );
 
+  // 2. Many tiny data lines whose cumulative frame size exceeds maxBufferBytes
+  const multiLineSse = sseResponse([
+    'data: 1234567890\n',
+    'data: 1234567890\n',
+    'data: 1234567890\n',
+    'data: 1234567890\n\n',
+  ]);
+  await assert.rejects(
+    async () => {
+      for await (const _frame of parseSseStream(multiLineSse.body, { maxBufferBytes: 32 })) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /maxBufferBytes/i.test(err.message)
+  );
+
+  // 3. Separate valid frames reset cumulative frame byte counter
+  const multiFrameSse = sseResponse([
+    'data: 12345678901234567890\n\n',
+    'data: 12345678901234567890\n\n',
+  ]);
+  const frames: string[] = [];
+  for await (const frame of parseSseStream(multiFrameSse.body, { maxBufferBytes: 32 })) {
+    frames.push(frame.data);
+  }
+  assert.deepEqual(frames, ['12345678901234567890', '12345678901234567890']);
+});
+
+test('@valdevra/ai-models ADR-242: model adapters enforce safe bounded JSON parsing and parseNdjsonStream checks raw untrimmed line size', async () => {
+  const req = { model: 'test-model', messages: [createTextMessage('user', 'hi')] };
+
+  // 1. Anthropic strips prototype keys from tool input and rejects malformed/oversized JSON
+  const anthropicPolluted = createAnthropicModel({
+    model: 'claude-test',
+    apiKey: 'sk-ant-test',
+    fetch: async () =>
+      new Response(
+        '{"content":[{"type":"tool_use","id":"c1","name":"fn","input":{"ok":true,"__proto__":{"polluted":true}}}]}',
+        { status: 200 }
+      ),
+  });
+  const antRes = await anthropicPolluted.generate(req);
+  const antTool = antRes.message.parts[0];
+  assert.equal(antTool.type, 'toolCall');
+  if (antTool.type === 'toolCall') {
+    assert.equal(Object.prototype.hasOwnProperty.call(antTool.args, '__proto__'), false);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  }
+
+  const anthropicBad = createAnthropicModel({
+    model: 'claude-test',
+    apiKey: 'sk-ant-test',
+    fetch: async () => new Response('{broken', { status: 200 }),
+  });
+  await assert.rejects(
+    () => anthropicBad.generate(req),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'MODEL_ERROR'
+  );
+
+  // 2. OpenAI rejects oversized Content-Length and non-object JSON
+  const openaiHuge = createOpenAiCompatibleModel({
+    model: 'gpt-test',
+    apiKey: 'sk-test',
+    fetch: async () =>
+      new Response('{}', {
+        status: 200,
+        headers: { 'content-length': String(20 * 1024 * 1024) },
+      }),
+  });
+  await assert.rejects(
+    () => openaiHuge.generate(req),
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /exceeded maximum size/i.test(err.message)
+  );
+
+  // 3. Gemini rejects malformed JSON with MODEL_ERROR and sanitizes functionCall args
+  const geminiBad = createGeminiModel({
+    model: 'gemini-test',
+    apiKey: 'gem-test',
+    fetch: async () => new Response('[]', { status: 200 }),
+  });
+  await assert.rejects(
+    () => geminiBad.generate(req),
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /non-null object/i.test(err.message)
+  );
+
+  // 4. Ollama reuses readSafeModelJson and reports malformed JSON as MODEL_ERROR
+  const ollamaBad = createOllamaModel({
+    model: 'llama3-test',
+    fetch: async () => new Response('not-json', { status: 200 }),
+  });
+  await assert.rejects(
+    () => ollamaBad.generate(req),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'MODEL_ERROR'
+  );
+
+  // 5. parseNdjsonStream rejects oversized whitespace-padded line terminated by newline
+  const wsLineStream = sseResponse([`${' '.repeat(48)}\n`]);
+  await assert.rejects(
+    async () => {
+      for await (const _item of parseNdjsonStream(wsLineStream.body, { maxBufferBytes: 32 })) {
+        // consume
+      }
+    },
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /maxBufferBytes/i.test(err.message)
+  );
+});

@@ -1659,6 +1659,15 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
         operationName = url.searchParams.get('operationName') ?? undefined;
         const rawVars = url.searchParams.get('variables');
         if (rawVars !== null && rawVars.trim() !== '') {
+          if (new TextEncoder().encode(rawVars).byteLength > maxBodyBytes) {
+            return new Response(
+              JSON.stringify({ errors: [{ message: 'GraphQL variables payload too large' }] }),
+              {
+                status: 413,
+                headers: { 'content-type': 'application/json; charset=utf-8' },
+              }
+            );
+          }
           const parsedVars = JSON.parse(rawVars) as unknown;
           if (parsedVars !== null) {
             if (!isPlainGraphqlRecord(parsedVars)) {

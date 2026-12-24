@@ -19,6 +19,7 @@ import {
   isRetryableHttpStatus,
   normalizeModelBaseUrl,
   readHttpErrorDetail,
+  readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
   type ApiKeySource,
@@ -273,14 +274,14 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
       const res = await postGemini(request, false);
-      const json = (await res.json()) as {
+      const json = await readSafeModelJson<{
         modelVersion?: string;
         candidates?: Array<{
           finishReason?: string;
           content?: { parts?: Array<Record<string, unknown>> };
         }>;
         usageMetadata?: Record<string, unknown>;
-      };
+      }>(res, provider);
 
       const candidate = json.candidates?.[0];
       const parts = extractParts(candidate?.content?.parts);

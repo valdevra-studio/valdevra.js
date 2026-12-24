@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createEncryptedSecretStore,
   createIntegrationRegistry,
+  defineIntegration,
   isSecretRef,
   maskSecretValue,
   secretRef,
@@ -18907,5 +18908,420 @@ test('ADR-235: createActionClient and createRemoteRouteClient reject control cha
     /redirect/i
   );
   assert.deepEqual(routeRedirects, ['manual']);
+});
+
+test('ADR-236: integration vault isolates delimiter collisions, runs full cleanup on hook throw, strips echoed auth headers, redacts encoded secrets, and parses JSON safely', async () => {
+  const shortVault = createEncryptedSecretStore({ masterKey: new Uint8Array(16) });
+  await assert.rejects(() => shortVault.setSecret('k', 'v'), /32 bytes/i);
+
+  const vault = createEncryptedSecretStore();
+  await vault.setSecret('k', 'v1');
+  await vault.rotateSecret('k', 'v2');
+  assert.equal(await vault.getSecret('k'), 'v2');
+  assert.equal(vault.deleteSecret('k'), true);
+  assert.equal(vault.deleteSecret('k'), false);
+  assert.equal(await vault.getSecret('k'), null);
+
+  const cleaned: string[] = [];
+  const registry = createIntegrationRegistry({
+    manifests: [
+      defineIntegration({
+        id: 'b:c',
+        name: 'Colon Integration',
+        category: 'custom',
+        provider: 'test',
+        description: 'Colon integration test fixture',
+        credentialFields: [
+          { key: 'd', label: 'D', required: true },
+          { key: '__proto__', label: 'Unsafe', required: false },
+        ],
+        cleanup: () => {
+          cleaned.push('b:c');
+          throw new Error('hook boom');
+        },
+        validate: (_opts, present) => {
+          assert.equal(Object.prototype.hasOwnProperty.call(present, '__proto__'), false);
+          return { ok: true, errors: [] };
+        },
+      }),
+      defineIntegration({
+        id: 'c',
+        name: 'Plain Integration',
+        category: 'custom',
+        provider: 'test',
+        description: 'Plain integration test fixture',
+        credentialFields: [{ key: 'd', label: 'D', required: true }],
+        cleanup: () => {
+          cleaned.push('c');
+        },
+      }),
+      defineIntegration({
+        id: 'api:query',
+        name: 'Query Auth API',
+        category: 'external-api',
+        provider: 'test',
+        description: 'Query auth API test fixture',
+        credentialFields: [{ key: 'apiKey', label: 'API Key', required: true }],
+      }),
+    ],
+  });
+
+  await registry.configure({
+    integrationId: 'b:c',
+    projectId: 'a',
+    environment: 'production',
+    credentials: { d: 'secret-one' },
+  });
+  await registry.configure({
+    integrationId: 'c',
+    projectId: 'a:b',
+    environment: 'production',
+    credentials: { d: 'secret-two' },
+  });
+  assert.equal(
+    await registry.resolveCredential('b:c', 'd', { projectId: 'a', environment: 'production' }),
+    'secret-one'
+  );
+  assert.equal(
+    await registry.resolveCredential('c', 'd', { projectId: 'a:b', environment: 'production' }),
+    'secret-two'
+  );
+
+  await assert.rejects(
+    () =>
+      registry.configure({
+        integrationId: 'c',
+        projectId: 'a:b',
+        environment: 'production',
+        permissions: ['integrations:read\r\n'],
+      }),
+    /control characters/i
+  );
+  assert.throws(
+    () =>
+      registry.revokeCredentials({
+        integrationId: 'c',
+        projectId: 'a:b',
+        environment: 'production',
+        keys: ['d\x00'],
+      }),
+    /control characters/i
+  );
+  const testRes = await registry.testConnection({
+    integrationId: 'b:c',
+    projectId: 'a',
+    environment: 'production',
+  });
+  assert.equal(testRes.ok, true);
+
+  const rawSecret = 'tok+/=secret&value';
+  const encodedSecret = encodeURIComponent(rawSecret);
+  await registry.configure({
+    integrationId: 'api:query',
+    projectId: 'a',
+    environment: 'production',
+    credentials: { apiKey: rawSecret },
+  });
+  const apiRes = await registry.executeExternalApi({
+    integrationId: 'api:query',
+    projectId: 'a',
+    environment: 'production',
+    url: 'https://api.example.test/data',
+    allowedHosts: ['api.example.test'],
+    authType: 'api-key',
+    authQueryParam: 'key',
+    fetch: async () =>
+      new Response(
+        `{"echo":"${encodedSecret}","__proto__":{"polluted":true},"nested":{"ok":true}}`,
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'Application/JSON; charset=utf-8',
+            Cookie: 'sid=abc',
+            'X-Api-Key': rawSecret,
+            'X-Echo': encodedSecret,
+            'X-Custom-Auth': 'keep-me',
+          },
+        }
+      ),
+  });
+  assert.equal(apiRes.bodyText.includes(encodedSecret), false);
+  assert.equal(apiRes.bodyText.includes(rawSecret), false);
+  assert.equal(apiRes.headers.cookie, undefined);
+  assert.equal(apiRes.headers['x-api-key'], undefined);
+  assert.equal(apiRes.headers['x-echo'], '[REDACTED]');
+  assert.equal(apiRes.headers['x-custom-auth'], 'keep-me');
+  assert.equal(Object.prototype.hasOwnProperty.call(apiRes.bodyJson as object, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.deepEqual((apiRes.bodyJson as { nested: { ok: boolean } }).nested, { ok: true });
+
+  await assert.rejects(() => registry.cleanup(), /hook boom/i);
+  assert.deepEqual(cleaned.sort(), ['b:c', 'c']);
+  assert.equal(registry.getVaultStats().secretCount, 0);
+  assert.equal(registry.getVaultStats().configuredScopes, 0);
+});
+
+test('ADR-237: governance isolates audit listeners, enforces TTL=0 no-cache & invalidate(""), rejects control-char secret keys, isolates capability rate-limit buckets, and prevents async quota race', async () => {
+  // 1. Audit listener mutation cannot corrupt the retained tamper-evident chain
+  const audit = createAuditLog({ maxEvents: 10, signingSecret: 'adr237-hmac-secret' });
+  audit.onEvent((ev) => {
+    ev.action = 'tampered';
+    if (ev.metadata) ev.metadata.role = 'evil';
+  });
+  audit.record({
+    category: 'auth',
+    action: 'login',
+    outcome: 'allowed',
+    metadata: { role: 'user' },
+  });
+  const asyncEv = await audit.recordAsync({
+    category: 'auth',
+    action: 'token',
+    outcome: 'allowed',
+    metadata: { role: 'user' },
+  });
+  assert.equal(audit.verifyIntegrity().valid, true);
+  const cryptoRes = await audit.verifyCryptographicIntegrity({ requireSignatures: false });
+  assert.equal(cryptoRes.valid, true);
+  assert.equal(cryptoRes.signedCount, 1);
+  const retained = audit.query();
+  assert.equal(retained[0].action, 'login');
+  assert.equal(retained[0].metadata?.role, 'user');
+  assert.equal(asyncEv.action, 'token');
+
+  // 2. defaultTtlSeconds: 0 never caches plaintext secrets; invalidate('') preserves cache; control chars rejected
+  let reads = 0;
+  const noCacheSecrets = createSecretManager({
+    defaultTtlSeconds: 0,
+    providers: [
+      {
+        name: 'counting',
+        getSecret: () => {
+          reads += 1;
+          return `secret-v${reads}`;
+        },
+      },
+    ],
+  });
+  assert.equal((await noCacheSecrets.resolveSecret('API_KEY'))?.reveal(), 'secret-v1');
+  assert.equal((await noCacheSecrets.resolveSecret('API_KEY'))?.reveal(), 'secret-v2');
+  assert.equal(noCacheSecrets.getStats().cachedCount, 0);
+  assert.equal(noCacheSecrets.redactText('leaked secret-v1 and secret-v2'), 'leaked [REDACTED] and [REDACTED]');
+  await assert.rejects(() => noCacheSecrets.resolveSecret('API_KEY\r\n'), /control characters/i);
+
+  const cachedSecrets = createSecretManager({
+    defaultTtlSeconds: 60,
+    providers: [
+      {
+        name: 'static',
+        getSecret: (k) => `val-${k}`,
+      },
+    ],
+  });
+  await cachedSecrets.resolveSecret('A');
+  assert.equal(cachedSecrets.getStats().cachedCount, 1);
+  cachedSecrets.invalidate('');
+  assert.equal(cachedSecrets.getStats().cachedCount, 1);
+  cachedSecrets.invalidate('   ');
+  assert.equal(cachedSecrets.getStats().cachedCount, 1);
+  cachedSecrets.invalidate();
+  assert.equal(cachedSecrets.getStats().cachedCount, 0);
+
+  // 3. Capability rate-limit key collision isolation & exact unregister bucket cleanup
+  const caps = createCapabilityRegistry();
+  caps.register({
+    id: 'a',
+    rateLimit: { maxCalls: 1, windowMs: 60_000 },
+    execute: async () => 'a-ok',
+  });
+  caps.register({
+    id: 'a:b',
+    rateLimit: { maxCalls: 1, windowMs: 60_000 },
+    execute: async () => 'ab-ok',
+  });
+  assert.equal((await caps.invoke('a', null, { actorId: 'b:c' })).output, 'a-ok');
+  assert.equal((await caps.invoke('a:b', null, { actorId: 'c' })).output, 'ab-ok');
+  await assert.rejects(() => caps.invoke('a:b', null, { actorId: 'c' }), /rate limit/i);
+  caps.unregister('a');
+  await assert.rejects(() => caps.invoke('a:b', null, { actorId: 'c' }), /rate limit/i);
+
+  // 4. Async inputSchema validation cannot bypass maxConcurrent quota
+  const asyncSchema = {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'test',
+      validate: async (value: unknown) => {
+        await new Promise((r) => setTimeout(r, 15));
+        return { value };
+      },
+    },
+  };
+  let releaseExec!: () => void;
+  const execGate = new Promise<void>((r) => {
+    releaseExec = r;
+  });
+  caps.register({
+    id: 'async:limited',
+    maxConcurrent: 1,
+    inputSchema: asyncSchema,
+    execute: async () => {
+      await execGate;
+      return 'done';
+    },
+  });
+  const p1 = caps.invoke('async:limited', { n: 1 });
+  const p2 = caps.invoke('async:limited', { n: 2 });
+  const settledPromise = Promise.allSettled([p1, p2]);
+  await new Promise((r) => setTimeout(r, 40));
+  releaseExec();
+  const settled = await settledPromise;
+  const fulfilled = settled.filter((s) => s.status === 'fulfilled');
+  const rejected = settled.filter((s) => s.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.match(String((rejected[0] as PromiseRejectedResult).reason), /concurrency quota/i);
+});
+
+test('ADR-238: env/config normalizes secret paths in explain() & diffConfig(), guards UNSAFE_KEYS in interpolateEnv(), and enforces bounded safeJsonParse()', () => {
+  // 1. explain() cannot bypass secretPaths redaction via leading/trailing/repeated dots
+  const store = createConfigStore({
+    schema: v.object({
+      custom: v.object({ value: v.string() }),
+      meta: v.object({}).passthrough().optional(),
+    }),
+    defaults: { custom: { value: 'super-secret-value' } },
+    secretPaths: ['custom.value'],
+    envBindings: {
+      meta: { env: 'META_JSON', parser: 'json' },
+    },
+  });
+  for (const variant of ['custom.value', '.custom.value', 'custom..value', 'custom.value.']) {
+    const info = store.explain(variant);
+    assert.ok(info, `expected explain entry for ${variant}`);
+    assert.equal(info.path, 'custom.value');
+    assert.equal(info.secret, true);
+    assert.equal(info.value, '[REDACTED]');
+    assert.equal(info.source, 'default');
+  }
+  assert.equal(store.explain('custom.__proto__'), null);
+
+  // 2. diffConfig() normalizes secretPaths so '.custom..value' still redacts
+  const diffs = diffConfig(
+    { custom: { value: 'old-secret' } },
+    { custom: { value: 'new-secret' } },
+    ['.custom..value']
+  );
+  assert.equal(diffs.length, 1);
+  assert.equal(diffs[0].secret, true);
+  assert.equal(diffs[0].before, '[REDACTED]');
+  assert.equal(diffs[0].after, '[REDACTED]');
+
+  // 3. interpolateEnv() skips unsafe keys and does not resolve __proto__ references
+  const unsafeInput = JSON.parse('{"__proto__":{"polluted":true},"SAFE":"ok-${__proto__}"}') as Record<string, string>;
+  const interpolated = interpolateEnv(unsafeInput);
+  assert.equal(Object.prototype.hasOwnProperty.call(interpolated, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(interpolated.SAFE, 'ok-');
+
+  // 4. Deeply nested JSON env payloads are rejected fail-closed by safeJsonParse()
+  const deepJson = `${'{"a":'.repeat(80)}1${'}'.repeat(80)}`;
+  assert.throws(() => store.reload({ META_JSON: deepJson }), /invalid JSON/i);
+  assert.throws(
+    () => defineEnv({ META: v.object({}) }, { META: deepJson }),
+    /Invalid environment configuration/i
+  );
+});
+
+test('ADR-239: adaptRedisLikeCache uses bounded safeJsonParse and strips prototype keys', async () => {
+  const store = new Map<string, string>();
+  const cache = adaptRedisLikeCache({
+    get: async (k) => store.get(k) ?? null,
+    set: async (k, v) => {
+      store.set(k, v);
+    },
+    del: async (...keys) => {
+      let n = 0;
+      for (const k of keys) if (store.delete(k)) n += 1;
+      return n;
+    },
+  });
+  store.set('valdevra:safe', '{"ok":true,"__proto__":{"polluted":true}}');
+  const parsed = await cache.get<Record<string, unknown>>('safe');
+  assert.equal(parsed?.ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed ?? {}, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  const deepJson = `${'{"a":'.repeat(80)}1${'}'.repeat(80)}`;
+  store.set('valdevra:deep', deepJson);
+  assert.equal(await cache.get('deep'), deepJson);
+});
+
+test('ADR-240: registerHealthCheck rejects control characters and restoreDraft ignores oversized payloads', () => {
+  const app = createValdevraApp({ config: { appName: 'adr-240-app' } });
+  assert.throws(
+    () => app.registerHealthCheck('db\r\nprobe', async () => ({ ok: true })),
+    /non-empty and safe/i
+  );
+
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+  };
+  mem.set('big-draft', JSON.stringify({ values: { note: 'x'.repeat(1_100_000) } }));
+  const form = createForm<{ note: string }>({
+    initialValues: { note: 'initial' },
+    persistDraft: { key: 'big-draft', storage },
+  });
+  assert.equal(form.restoreDraft(), false);
+  assert.equal(form.getValue('note'), 'initial');
+});
+
+test('ADR-241: createRemoteRouteClient().load() blocks 3xx redirects and createStore() caps persisted hydration size', async () => {
+  let seenRedirect: RequestRedirect | undefined;
+  let cancelled = false;
+  const remote = createRemoteRouteClient({
+    baseUrl: 'https://app.example.test',
+    fetch: async (_url, init) => {
+      seenRedirect = init?.redirect;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 302, headers: { location: 'https://evil.example.test/steal' } }
+      );
+    },
+  });
+  await assert.rejects(() => remote.load('/secret'), /Route data redirect \(302\)/i);
+  assert.equal(seenRedirect, 'manual');
+  assert.equal(cancelled, true);
+
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+  };
+  mem.set('big-store', JSON.stringify({ note: 'x'.repeat(1_100_000) }));
+  const store = createStore({
+    initialState: { note: 'baseline' },
+    persistKey: 'big-store',
+    storage,
+    actions: {
+      setNote: (_state, note: string) => ({ note }),
+    },
+  });
+  assert.equal(store.getState().note, 'baseline');
 });
 

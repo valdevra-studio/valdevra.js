@@ -17,10 +17,11 @@ import {
   isRetryableHttpStatus,
   normalizeModelBaseUrl,
   readHttpErrorDetail,
+  readSafeModelJson,
   sanitizeModelHeaders,
   type FetchLike,
 } from './resilience.ts';
-import { parseNdjsonStream, sanitizeModelJson } from './sse.ts';
+import { parseNdjsonStream } from './sse.ts';
 
 export interface OllamaModelOptions {
   model: string;
@@ -172,7 +173,7 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
       const res = await postChat(request, false);
-      let json: {
+      const json = await readSafeModelJson<{
         model?: string;
         done_reason?: string;
         message?: {
@@ -181,16 +182,7 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
         };
         prompt_eval_count?: unknown;
         eval_count?: unknown;
-      };
-      try {
-        json = sanitizeModelJson(await res.json()) as typeof json;
-      } catch (err) {
-        if (err instanceof ValdevraAiError) throw err;
-        throw new ValdevraAiError(
-          'MODEL_ERROR',
-          `Malformed ollama JSON response: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
+      }>(res, provider);
 
       const parts: AiPart[] = [];
       if (json.message?.content) parts.push({ type: 'text', text: json.message.content });

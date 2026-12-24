@@ -801,11 +801,18 @@ export function createStreamableHttpMcpTransport(
         const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
         if (contentType.includes('text/event-stream')) {
           let lastMatching: McpJsonRpcResponse | undefined;
-          for await (const frame of parseSseStream(res.body, { signal })) {
+          for await (const frame of parseSseStream(res.body, {
+            signal,
+            ...(options.maxResponseBytes !== undefined ? { maxBufferBytes: options.maxResponseBytes } : {}),
+          })) {
             if (!frame.data.trim()) continue;
             let parsed: McpJsonRpcResponse;
             try {
-              parsed = sanitizeJsonValue(JSON.parse(frame.data)) as McpJsonRpcResponse;
+              const raw = JSON.parse(frame.data) as unknown;
+              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                throw new Error('Expected JSON-RPC object');
+              }
+              parsed = sanitizeJsonValue(raw) as McpJsonRpcResponse;
             } catch (err) {
               throw new ValdevraAiError(
                 'TOOL_EXECUTION_ERROR',
@@ -823,7 +830,11 @@ export function createStreamableHttpMcpTransport(
         const text = await readBoundedText(res, options.maxResponseBytes);
         if (!text.trim()) return undefined;
         try {
-          return sanitizeJsonValue(JSON.parse(text)) as McpJsonRpcResponse;
+          const raw = JSON.parse(text) as unknown;
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Expected JSON-RPC object');
+          }
+          return sanitizeJsonValue(raw) as McpJsonRpcResponse;
         } catch (err) {
           throw new ValdevraAiError(
             'TOOL_EXECUTION_ERROR',

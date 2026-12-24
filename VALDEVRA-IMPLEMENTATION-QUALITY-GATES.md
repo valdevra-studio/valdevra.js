@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Implementation Quality Gates
 
-**Last synchronized:** `2026-12-24` (`ADR-223`)
+**Last synchronized:** `2026-12-24` (`ADR-243`)
 
 No feature may be marked `VERIFIED` based on file existence or compilation alone. Every change must pass the applicable gates below:
 

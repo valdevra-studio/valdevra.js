@@ -657,6 +657,7 @@ export function createValdevraApp(options: {
     const normalized = name.trim();
     if (
       !normalized ||
+      CONTROL_CHAR_RE.test(normalized) ||
       normalized === '__proto__' ||
       normalized === 'constructor' ||
       normalized === 'prototype'

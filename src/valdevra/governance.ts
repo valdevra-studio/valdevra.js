@@ -1,4 +1,4 @@
-import { UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
 import { fnv1aHex, own, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
@@ -105,13 +105,19 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    utf8.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
+  const keyBytes = utf8.encode(secret);
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      'raw',
+      keyBytes,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+  } finally {
+    keyBytes.fill(0);
+  }
   const sig = await crypto.subtle.sign('HMAC', key, utf8.encode(payload));
   return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -199,7 +205,7 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
 
     for (const listener of listeners) {
       try {
-        listener(entry);
+        listener(cloneAuditRecord(entry));
       } catch {
         // Sink listeners must never break audit recording
       }
@@ -525,12 +531,19 @@ export function createSecretManager(options: {
   function cacheSecret(cleanKey: string, value: string, provider: string, now: number, ttlOpt?: number): void {
     const rawTtl = ttlOpt ?? defaultTtlSeconds;
     const ttl = Number.isFinite(rawTtl) && rawTtl > 0 ? rawTtl : 0;
-    const exp = now + ttl * 1000;
-    cache.set(cleanKey, { value, provider, expiresAt: ttl > 0 && Number.isFinite(exp) ? exp : null });
+    if (ttl > 0) {
+      const exp = now + ttl * 1000;
+      cache.set(cleanKey, { value, provider, expiresAt: Number.isFinite(exp) ? exp : null });
+    } else {
+      cache.delete(cleanKey);
+    }
     if (value.length >= 4) knownSecrets.add(value);
   }
 
   function requireSecretKey(key: string): string {
+    if (typeof key !== 'string' || CONTROL_CHAR_RE.test(key)) {
+      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key contains illegal control characters');
+    }
     const cleanKey = key.trim();
     if (!cleanKey) {
       throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key must be non-empty');
@@ -621,8 +634,12 @@ export function createSecretManager(options: {
   }
 
   function invalidate(key?: string): void {
-    if (key) cache.delete(key.trim());
-    else cache.clear();
+    if (key !== undefined) {
+      const clean = key.trim();
+      if (clean) cache.delete(clean);
+    } else {
+      cache.clear();
+    }
   }
 
   function clearKnownSecrets(): void {
@@ -846,7 +863,7 @@ export function createCapabilityRegistry(options: {
       totalDurationMs: number;
     }
   >();
-  const rateBuckets = new Map<string, { stamps: number[]; expiresAt: number }>();
+  const rateBuckets = new Map<string, { cleanId: string; stamps: number[]; expiresAt: number }>();
   let totalActive = 0;
 
   function register<TInput, TOutput>(def: CapabilityDefinition<TInput, TOutput>) {
@@ -874,8 +891,8 @@ export function createCapabilityRegistry(options: {
 
   function unregister(id: string): boolean {
     const cleanId = id.trim();
-    for (const key of Array.from(rateBuckets.keys())) {
-      if (key.startsWith(`${cleanId}:`)) rateBuckets.delete(key);
+    for (const [key, bucket] of rateBuckets) {
+      if (bucket.cleanId === cleanId) rateBuckets.delete(key);
     }
     return entries.delete(cleanId);
   }
@@ -937,7 +954,7 @@ export function createCapabilityRegistry(options: {
   function checkRateLimit(cleanId: string, policy: CapabilityRateLimitPolicy, actorId?: string): void {
     const safeWindowMs = Number.isFinite(policy.windowMs) ? Math.max(1, policy.windowMs) : 60_000;
     const safeMaxCalls = clampMinInt(policy.maxCalls, 1, 1);
-    const key = `${cleanId}:${actorId ?? 'anonymous'}`;
+    const key = JSON.stringify([cleanId, actorId ?? 'anonymous']);
     const now = Date.now();
     if (rateBuckets.size > 1024) {
       for (const [bKey, b] of rateBuckets) {
@@ -947,7 +964,7 @@ export function createCapabilityRegistry(options: {
     const cutoff = now - safeWindowMs;
     const stamps = (rateBuckets.get(key)?.stamps ?? []).filter((ts) => ts > cutoff);
     if (stamps.length >= safeMaxCalls) {
-      rateBuckets.set(key, { stamps, expiresAt: stamps[stamps.length - 1] + safeWindowMs });
+      rateBuckets.set(key, { cleanId, stamps, expiresAt: stamps[stamps.length - 1] + safeWindowMs });
       denyCap(
         cleanId,
         'RATE_LIMIT_EXCEEDED',
@@ -957,7 +974,7 @@ export function createCapabilityRegistry(options: {
       );
     }
     stamps.push(now);
-    rateBuckets.set(key, { stamps, expiresAt: now + safeWindowMs });
+    rateBuckets.set(key, { cleanId, stamps, expiresAt: now + safeWindowMs });
   }
 
   async function invoke<TInput = unknown, TOutput = unknown>(
@@ -1000,6 +1017,13 @@ export function createCapabilityRegistry(options: {
         denyCap(cleanId, 'INVALID_INPUT', `Capability "${cleanId}" input invalid: ${msg}`, `Input validation failed: ${msg}`, invokeOpts.actorId, 'capability', 'error');
       }
       validatedInput = parsed.data;
+    }
+
+    if (totalActive >= maxConcurrentTotal) {
+      denyCap(cleanId, 'QUOTA_EXCEEDED', `Global capability concurrency quota (${maxConcurrentTotal}) exceeded`, `Global concurrency quota (${maxConcurrentTotal}) exceeded`, invokeOpts.actorId);
+    }
+    if (capMaxConcurrent !== undefined && record.active >= capMaxConcurrent) {
+      denyCap(cleanId, 'QUOTA_EXCEEDED', `Capability "${cleanId}" concurrency quota (${capMaxConcurrent}) exceeded`, `Capability concurrency quota (${capMaxConcurrent}) exceeded`, invokeOpts.actorId);
     }
 
     const invocationId = `cap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;

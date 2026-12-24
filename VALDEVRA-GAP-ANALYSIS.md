@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Gap Analysis
 
-**Last synchronized:** `2026-12-24` (`ADR-235`)  
+**Last synchronized:** `2026-12-24` (`ADR-243`)  
 Rendering-specific gap analysis: [VALDEVRA-RENDERING-GAP-ANALYSIS.md](./VALDEVRA-RENDERING-GAP-ANALYSIS.md).  
 Full 36-category audit details: [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md).
 

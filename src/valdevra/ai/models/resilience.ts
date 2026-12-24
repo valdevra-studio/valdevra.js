@@ -196,6 +196,91 @@ export async function readHttpErrorDetail(res: Response): Promise<string> {
   }
 }
 
+const MAX_MODEL_JSON_BYTES = 16 * 1024 * 1024;
+
+export async function readSafeModelJson<T = Record<string, unknown>>(
+  res: Response,
+  providerName: string,
+  maxBytes = MAX_MODEL_JSON_BYTES
+): Promise<T> {
+  const safeMax =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 1
+      ? Math.floor(maxBytes)
+      : MAX_MODEL_JSON_BYTES;
+  const clHeader = res.headers?.get?.('content-length');
+  if (clHeader) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > safeMax) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new ValdevraAiError(
+        'MODEL_ERROR',
+        `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,
+        { retryable: false }
+      );
+    }
+  }
+  let text: string;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > safeMax) {
+            await reader.cancel().catch(() => {});
+            throw new ValdevraAiError(
+              'MODEL_ERROR',
+              `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,
+              { retryable: false }
+            );
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    text = new TextDecoder().decode(merged);
+  } else {
+    text = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+    if (new TextEncoder().encode(text).byteLength > safeMax) {
+      throw new ValdevraAiError(
+        'MODEL_ERROR',
+        `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,
+        { retryable: false }
+      );
+    }
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch (err) {
+    throw new ValdevraAiError(
+      'MODEL_ERROR',
+      `Malformed ${providerName} JSON response: ${err instanceof Error ? err.message : String(err)}`,
+      { retryable: false, cause: err }
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ValdevraAiError(
+      'MODEL_ERROR',
+      `${providerName} JSON response must be a non-null object`,
+      { retryable: false }
+    );
+  }
+  return sanitizeModelJson(parsed) as T;
+}
+
 export interface RetryPolicyOptions {
   maxRetries?: number;
   baseDelayMs?: number;

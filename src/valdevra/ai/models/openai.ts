@@ -19,6 +19,7 @@ import {
   isRetryableHttpStatus,
   normalizeModelBaseUrl,
   readHttpErrorDetail,
+  readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
   type ApiKeySource,
@@ -286,7 +287,7 @@ export function createOpenAiCompatibleModel(
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
       const res = await postChat(request, false);
-      const json = (await res.json()) as {
+      const json = await readSafeModelJson<{
         model?: string;
         choices?: Array<{
           finish_reason?: string | null;
@@ -300,7 +301,7 @@ export function createOpenAiCompatibleModel(
           };
         }>;
         usage?: Record<string, unknown>;
-      };
+      }>(res, provider);
 
       const choice = json.choices?.[0];
       const msg = choice?.message;

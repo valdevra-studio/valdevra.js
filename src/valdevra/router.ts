@@ -3817,6 +3817,13 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
     }
   }
 
+  async function assertNoRedirect(res: Response, kind: string, url: string): Promise<void> {
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel?.().catch(() => {});
+      throw new Error(`Route ${kind} redirect (${res.status}) from "${url}"`);
+    }
+  }
+
   async function load<TData = unknown>(
     rawPath: string,
     reqOptions: { signal?: AbortSignal; headers?: Record<string, string> } = {}
@@ -3831,6 +3838,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
       const res = await fetchImpl(url, {
         method: 'GET',
         signal: reqOptions.signal,
+        redirect: 'manual',
         headers: {
           accept: 'application/json',
           'x-valdevra-route-data': '1',
@@ -3838,6 +3846,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
           ...(reqOptions.headers ?? {}),
         },
       });
+      await assertNoRedirect(res, 'data', url);
       return parseJson<RemoteRoutePayload<TData>>(res, 'route', url);
     })().finally(() => {
       if (inflightGets.get(url) === task) {
@@ -3870,9 +3879,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
       },
       body: JSON.stringify(payload ?? {}),
     });
-    if (res.status >= 300 && res.status < 400) {
-      throw new Error(`Route action redirect (${res.status}) from "${url}"`);
-    }
+    await assertNoRedirect(res, 'action', url);
     return parseJson<RouteActionResult<TResult>>(res, 'action', url);
   }
 

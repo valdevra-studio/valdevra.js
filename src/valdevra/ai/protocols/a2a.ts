@@ -903,7 +903,7 @@ export async function fetchA2aAgentCard(
         `Malformed A2A agent card JSON: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-    if (!parsed || typeof parsed.name !== 'string' || typeof parsed.url !== 'string') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.name !== 'string' || typeof parsed.url !== 'string') {
       throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A agent card payload');
     }
     return parsed;
@@ -1067,11 +1067,18 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         if (config.streaming && ctype.includes('text/event-stream')) {
           let accumulated = '';
           let emittedFinal = false;
-          for await (const frame of parseSseStream(res.body, { signal })) {
+          for await (const frame of parseSseStream(res.body, {
+            signal,
+            ...(config.maxResponseBytes !== undefined ? { maxBufferBytes: config.maxResponseBytes } : {}),
+          })) {
             if (!frame.data.trim()) continue;
             let parsed: A2aJsonRpcResponse;
             try {
-              parsed = sanitizeJsonValue(JSON.parse(frame.data)) as A2aJsonRpcResponse;
+              const raw = JSON.parse(frame.data) as unknown;
+              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                throw new Error('Expected JSON-RPC object');
+              }
+              parsed = sanitizeJsonValue(raw) as A2aJsonRpcResponse;
             } catch (err) {
               throw new ValdevraAiError(
                 'AGENT_ERROR',
@@ -1131,7 +1138,11 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         const text = await readBoundedText(res, config.maxResponseBytes);
         let rpcRes: A2aJsonRpcResponse;
         try {
-          rpcRes = sanitizeJsonValue(JSON.parse(text)) as A2aJsonRpcResponse;
+          const raw = JSON.parse(text) as unknown;
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            throw new Error('Expected JSON-RPC object');
+          }
+          rpcRes = sanitizeJsonValue(raw) as A2aJsonRpcResponse;
         } catch (err) {
           throw new ValdevraAiError(
             'AGENT_ERROR',

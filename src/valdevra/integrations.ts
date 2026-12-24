@@ -11,7 +11,12 @@ import {
 } from './governance.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 import { own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
-import { createSafeFetch, ValdevraSecurityError, validateOutboundUrl } from './security.ts';
+import {
+  createSafeFetch,
+  safeJsonParse,
+  ValdevraSecurityError,
+  validateOutboundUrl,
+} from './security.ts';
 import type { Schema } from './validator.ts';
 
 const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -287,7 +292,7 @@ export function createEncryptedSecretStore(
 
   function getMasterKey(): Promise<CryptoKey> {
     if (keyPromise) return keyPromise;
-    keyPromise = (async () => {
+    const pending = (async () => {
       const subtle = getCryptoSubtle();
       if (options.masterKey instanceof Uint8Array) {
         if (options.masterKey.byteLength !== 32) {
@@ -308,15 +313,23 @@ export function createEncryptedSecretStore(
         return options.masterKey;
       }
       const generatedBytes = new Uint8Array(32);
-      globalThis.crypto.getRandomValues(generatedBytes);
-      return subtle.importKey(
-        'raw',
-        toArrayBuffer(generatedBytes),
-        { name: 'AES-GCM' },
-        false,
-        ['encrypt', 'decrypt']
-      );
-    })();
+      try {
+        globalThis.crypto.getRandomValues(generatedBytes);
+        return await subtle.importKey(
+          'raw',
+          toArrayBuffer(generatedBytes),
+          { name: 'AES-GCM' },
+          false,
+          ['encrypt', 'decrypt']
+        );
+      } finally {
+        generatedBytes.fill(0);
+      }
+    })().catch((err) => {
+      if (keyPromise === pending) keyPromise = null;
+      throw err;
+    });
+    keyPromise = pending;
     return keyPromise;
   }
 
@@ -347,14 +360,23 @@ export function createEncryptedSecretStore(
     globalThis.crypto.getRandomValues(iv);
     const encoded = utf8.encode(plaintext);
     const aad = utf8.encode(cleanKey);
-    const cipherBuf = await getCryptoSubtle().encrypt(
-      { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aad) },
-      cryptoKey,
-      toArrayBuffer(encoded)
-    );
+    let cipherBuf: ArrayBuffer;
+    try {
+      cipherBuf = await getCryptoSubtle().encrypt(
+        { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aad) },
+        cryptoKey,
+        toArrayBuffer(encoded)
+      );
+    } finally {
+      encoded.fill(0);
+    }
 
     const now = nowIso();
     const prev = entries.get(cleanKey);
+    if (prev) {
+      prev.ciphertext.fill(0);
+      prev.iv.fill(0);
+    }
     const entry: EncryptedSecretEntry = {
       iv,
       ciphertext: new Uint8Array(cipherBuf),
@@ -413,7 +435,12 @@ export function createEncryptedSecretStore(
     rotateSecret: (key, newValue) => encryptAndStore(key, newValue, true),
     deleteSecret: (rawKey: string) => {
       const cleanKey = lookupKey(rawKey);
-      return cleanKey ? entries.delete(cleanKey) : false;
+      if (!cleanKey) return false;
+      const entry = entries.get(cleanKey);
+      if (!entry) return false;
+      entry.ciphertext.fill(0);
+      entry.iv.fill(0);
+      return entries.delete(cleanKey);
     },
     revokeSecret: (rawKey: string) => {
       const cleanKey = lookupKey(rawKey);
@@ -734,7 +761,7 @@ function buildVaultKey(
   integrationId: string,
   credKey: string
 ): string {
-  return `int:${projectId}:${environment}:${integrationId}:${credKey}`;
+  return `int:${JSON.stringify([projectId, environment, integrationId, credKey])}`;
 }
 
 function buildStateKey(
@@ -951,7 +978,21 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       endpoint: nextEndpoint,
       options: nextOptions,
       permissions: input.permissions
-        ? [...new Set(input.permissions.map((p) => p.trim()).filter(Boolean))]
+        ? [
+            ...new Set(
+              input.permissions
+                .map((p) => {
+                  if (typeof p !== 'string' || CONTROL_CHAR_RE.test(p)) {
+                    throw new ValdevraSecretError(
+                      'INVALID_PERMISSION',
+                      'Integration permission contains illegal control characters'
+                    );
+                  }
+                  return p.trim();
+                })
+                .filter(Boolean)
+            ),
+          ]
         : prev?.permissions ?? [...(manifest.permissions ?? [])],
       lastTest: prev?.lastTest ?? null,
       updatedAt: now,
@@ -1051,7 +1092,14 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
         ? input.keys
         : manifest.credentialFields.map((f) => f.key);
     let revokedCount = 0;
-    for (const k of targetKeys) {
+    for (const rawKey of targetKeys) {
+      if (typeof rawKey !== 'string') continue;
+      if (UNSAFE_KEYS.has(rawKey)) continue;
+      if (CONTROL_CHAR_RE.test(rawKey)) {
+        throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
+      }
+      const k = rawKey.trim();
+      if (!k || UNSAFE_KEYS.has(k)) continue;
       const vaultKey = buildVaultKey(projectId, environment, manifest.id, k);
       if (secretStore.revokeSecret(vaultKey)) {
         secretManager.invalidate(vaultKey);
@@ -1219,7 +1267,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const started = performance.now();
     const status = buildStatus(manifest, projectId, environment);
     const present: Record<string, boolean> = {};
-    for (const c of status.credentials) present[c.key] = c.configured;
+    for (const c of status.credentials) {
+      if (!UNSAFE_KEYS.has(c.key)) setOwn(present, c.key, c.configured);
+    }
 
     let result: IntegrationTestResult;
     if (manifest.validate) {
@@ -1424,8 +1474,14 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       ...(activeAuthHeader ? { sensitiveRedirectHeaders: [activeAuthHeader] } : {}),
     });
 
-    const redact = (value: string): string =>
-      secretManager.redactText(secretValue ? value.split(secretValue).join('[REDACTED]') : value);
+    const encodedSecret = secretValue ? encodeURIComponent(secretValue) : '';
+    const redact = (value: string): string => {
+      let out = secretValue ? value.split(secretValue).join('[REDACTED]') : value;
+      if (encodedSecret && encodedSecret !== secretValue) {
+        out = out.split(encodedSecret).join('[REDACTED]');
+      }
+      return secretManager.redactText(out);
+    };
 
     const started = performance.now();
     try {
@@ -1436,13 +1492,22 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       const safeHeaders: Record<string, string> = {};
       response.headers.forEach((v, k) => {
         const lower = k.toLowerCase();
-        if (lower === 'set-cookie' || lower === 'authorization' || lower === 'proxy-authorization') return;
+        if (
+          lower === 'set-cookie' ||
+          lower === 'cookie' ||
+          lower === 'authorization' ||
+          lower === 'proxy-authorization' ||
+          lower === 'x-api-key' ||
+          (activeAuthHeader && lower === activeAuthHeader)
+        ) {
+          return;
+        }
         setOwn(safeHeaders, lower, redact(v));
       });
       let bodyJson: unknown;
-      if (safeHeaders['content-type']?.includes('json')) {
+      if (safeHeaders['content-type']?.toLowerCase().includes('json')) {
         try {
-          bodyJson = JSON.parse(safeText);
+          bodyJson = safeJsonParse(safeText);
         } catch {
           bodyJson = undefined;
         }
@@ -1504,20 +1569,32 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   }
 
   async function cleanup(): Promise<void> {
-    for (const state of states.values()) {
-      const manifest = manifests.get(state.integrationId);
-      if (manifest?.cleanup) {
-        await manifest.cleanup({
-          integrationId: state.integrationId,
-          projectId: state.projectId,
-          environment: state.environment,
-        });
+    const errors: unknown[] = [];
+    try {
+      for (const state of states.values()) {
+        const manifest = manifests.get(state.integrationId);
+        if (manifest?.cleanup) {
+          try {
+            await manifest.cleanup({
+              integrationId: state.integrationId,
+              projectId: state.projectId,
+              environment: state.environment,
+            });
+          } catch (err) {
+            errors.push(err);
+          }
+        }
       }
+    } finally {
+      states.clear();
+      secretStore.clear();
+      secretManager.invalidate();
+      secretManager.clearKnownSecrets();
     }
-    states.clear();
-    secretStore.clear();
-    secretManager.invalidate();
-    secretManager.clearKnownSecrets();
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) {
+      throw new AggregateError(errors, `Integration registry cleanup failed for ${errors.length} hooks`);
+    }
   }
 
   return {

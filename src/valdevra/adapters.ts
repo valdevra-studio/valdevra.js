@@ -2,7 +2,7 @@ import type { LogLevel } from './env.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 import { utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
-import { sanitizeObjectKeys } from './security.ts';
+import { safeJsonParse } from './security.ts';
 import type { SafeParseResult, Schema, ValidationIssue } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -543,7 +543,7 @@ export function adaptRedisLikeCache(
   const parseRaw = <T>(raw: string | null): T | null => {
     if (raw === null || raw === undefined) return null;
     try {
-      return sanitizeObjectKeys(JSON.parse(raw)) as T;
+      return safeJsonParse<T>(raw);
     } catch {
       return raw as unknown as T;
     }

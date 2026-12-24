@@ -72,6 +72,61 @@ function sanitizeCloudMeta<T>(
   }
 }
 
+const MAX_CLOUD_LIST_BYTES = 16 * 1024 * 1024;
+
+async function readCloudTextWithLimit(
+  res: Response,
+  maxBytes: number,
+  errorCode: string,
+  label: string
+): Promise<string> {
+  const clHeader = res.headers?.get?.('content-length');
+  if (clHeader) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Ignore cancellation errors on oversized responses
+      }
+      throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+  }
+  const text = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
+  }
+  return text;
+}
+
 function assertSafeBucketName(raw: string, provider: 'S3' | 'GCS'): string {
   const rawStr = String(raw ?? '');
   if (CONTROL_CHAR_RE.test(rawStr)) {
@@ -622,7 +677,12 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
       if (!res.ok) {
         throw new ValdevraArtifactError('S3_LIST_FAILED', `S3 ListObjectsV2 failed with HTTP ${res.status}`);
       }
-      const xml = await res.text();
+      const xml = await readCloudTextWithLimit(
+        res,
+        MAX_CLOUD_LIST_BYTES,
+        'S3_LIST_FAILED',
+        'S3 ListObjectsV2 response'
+      );
       const contentsBlocks = extractXmlTags(xml, 'Contents');
       for (const block of contentsBlocks) {
         const objectKey = extractXmlTags(block, 'Key')[0] ?? '';
@@ -919,8 +979,23 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       if (!res.ok) {
         throw new ValdevraArtifactError('GCS_LIST_FAILED', `GCS object list failed with HTTP ${res.status}`);
       }
-      const rawJson: unknown = await res.json();
-      const json = (rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson) ? rawJson : {}) as {
+      const rawText = await readCloudTextWithLimit(
+        res,
+        MAX_CLOUD_LIST_BYTES,
+        'GCS_LIST_FAILED',
+        'GCS object list response'
+      );
+      let rawJson: unknown;
+      try {
+        rawJson = JSON.parse(rawText) as unknown;
+      } catch {
+        throw new ValdevraArtifactError('GCS_LIST_FAILED', 'GCS object list returned invalid JSON');
+      }
+      const safeJson =
+        rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson)
+          ? sanitizeCloudMeta(rawJson)
+          : {};
+      const json = safeJson as {
         nextPageToken?: string;
         items?: Array<{
           name: string;

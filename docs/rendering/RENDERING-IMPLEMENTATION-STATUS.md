@@ -1,6 +1,6 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-222`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-236`).
 
 **Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 176/176 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 

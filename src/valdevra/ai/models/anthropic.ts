@@ -19,6 +19,7 @@ import {
   isRetryableHttpStatus,
   normalizeModelBaseUrl,
   readHttpErrorDetail,
+  readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
   type ApiKeySource,
@@ -230,7 +231,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
       const res = await postMessages(request, false);
-      const json = (await res.json()) as {
+      const json = await readSafeModelJson<{
         model?: string;
         stop_reason?: string | null;
         content?: Array<{
@@ -242,7 +243,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
           input?: Record<string, unknown>;
         }>;
         usage?: Record<string, unknown>;
-      };
+      }>(res, provider);
 
       const parts: AiPart[] = [];
       for (const block of json.content ?? []) {

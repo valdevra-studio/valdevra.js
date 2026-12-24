@@ -1,7 +1,7 @@
 import type { StandardSchemaV1 } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_CONFIG_KEYS } from './htmlInternals.ts';
 import { own } from './runtimeInternals.ts';
-import { sanitizeObjectKeys } from './security.ts';
+import { safeJsonParse } from './security.ts';
 import type { JsonSchemaNode, Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -385,6 +385,7 @@ export function interpolateEnv(
   const visiting = new Set<string>();
 
   const resolveKey = (key: string, stack: string[]): string | undefined => {
+    if (UNSAFE_CONFIG_KEYS.has(key)) return undefined;
     if (resolved.has(key)) return resolved.get(key);
     if (visiting.has(key)) {
       throw new ValdevraEnvError(
@@ -493,6 +494,7 @@ export function interpolateEnv(
 
   const out: Record<string, string> = {};
   for (const key of Object.keys(values)) {
+    if (UNSAFE_CONFIG_KEYS.has(key)) continue;
     const val = resolveKey(key, []);
     out[key] = val ?? '';
   }
@@ -701,7 +703,7 @@ function coerceEnvValueForSchema(raw: string, schema: Schema<unknown>): unknown 
     const trimmed = raw.trim();
     if (trimmed.startsWith('[')) {
       try {
-        const parsed = sanitizeObjectKeys(JSON.parse(trimmed));
+        const parsed = safeJsonParse(trimmed);
         if (Array.isArray(parsed)) return parsed;
       } catch {
         // fallback to CSV
@@ -718,7 +720,7 @@ function coerceEnvValueForSchema(raw: string, schema: Schema<unknown>): unknown 
     const trimmed = raw.trim();
     if (trimmed.startsWith('{')) {
       try {
-        return sanitizeObjectKeys(JSON.parse(trimmed));
+        return safeJsonParse(trimmed);
       } catch {
         return raw;
       }
@@ -1019,7 +1021,7 @@ function parseEnvBindingValue(raw: string, binding: EnvConfigBinding, dotPath: s
   }
   if (parser === 'json') {
     try {
-      return sanitizeObjectKeys(JSON.parse(raw));
+      return safeJsonParse(raw);
     } catch {
       throw new ValdevraConfigError(
         `Environment binding "${binding.env}" for "${dotPath}" contained invalid JSON.`,
@@ -1068,12 +1070,16 @@ function safeSerializeForCompare(value: unknown): string {
   }
 }
 
+function normDotPath(p: string): string {
+  return p.split('.').filter(Boolean).join('.');
+}
+
 export function diffConfig(
   prev: Record<string, unknown>,
   next: Record<string, unknown>,
   secretPaths: readonly string[] = []
 ): ConfigDiffItem[] {
-  const secretSet = new Set(secretPaths);
+  const secretSet = new Set(secretPaths.map(normDotPath).filter(Boolean));
   const prevMap = new Map(flattenLeafPaths(prev).map((item) => [item.path, item.value]));
   const nextMap = new Map(flattenLeafPaths(next).map((item) => [item.path, item.value]));
   const allPaths = Array.from(new Set([...prevMap.keys(), ...nextMap.keys()])).sort();
@@ -1105,7 +1111,6 @@ export function createConfigStore<TConfig extends Record<string, any>>(
 ): ConfigStore<TConfig> {
   const envSourceInit = options.envSource ?? readRuntimeEnv();
   const environment = detectAppEnvironment(envSourceInit, options.environment);
-  const normDotPath = (p: string) => p.split('.').filter(Boolean).join('.');
   const cleanBindingPath = (raw: string) => {
     const p = normDotPath(raw);
     return p && !p.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg)) ? p : '';
@@ -1373,12 +1378,16 @@ export function createConfigStore<TConfig extends Record<string, any>>(
     toSafeJson: () => redactObject(current.config) as Record<string, unknown>,
 
     explain: (dotPath: string): ConfigExplainEntry | null => {
-      const val = getAtPath(current.config, dotPath);
-      const prov = current.provenance.get(dotPath);
+      const normalizedPath = normDotPath(dotPath);
+      if (normalizedPath && normalizedPath.split('.').some((seg) => UNSAFE_CONFIG_KEYS.has(seg))) {
+        return null;
+      }
+      const val = getAtPath(current.config, normalizedPath);
+      const prov = current.provenance.get(normalizedPath);
       if (val === undefined && !prov) return null;
-      const secret = isSecretPath(dotPath, secretSet);
+      const secret = isSecretPath(normalizedPath, secretSet);
       return {
-        path: dotPath,
+        path: normalizedPath,
         value: secret && val !== undefined ? REDACTED_MARKER : cloneConfigValue(val),
         source: prov?.source ?? 'default',
         secret,
