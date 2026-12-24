@@ -1704,11 +1704,15 @@ export function createForm<
     const unsubWatcher = watcher.subscribe(() => {
       syncElementDomState(el, key);
     });
-    watchCleanups.add(unsubWatcher);
+    const stopWatcher = () => {
+      unsubWatcher();
+      watcher.dispose();
+    };
+    watchCleanups.add(stopWatcher);
 
     const cleanup = () => {
-      unsubWatcher();
-      watchCleanups.delete(unsubWatcher);
+      stopWatcher();
+      watchCleanups.delete(stopWatcher);
       el.removeEventListener?.('input', onInputOrChange);
       el.removeEventListener?.('change', onInputOrChange);
       el.removeEventListener?.('blur', onBlur);
@@ -2190,10 +2194,14 @@ export function createForm<
         listener(cloneValue(nextSlice), oldSlice);
       }
     });
-    watchCleanups.add(unsub);
-    return () => {
+    const stopSliceWatch = () => {
       unsub();
-      watchCleanups.delete(unsub);
+      sliceComp.dispose();
+    };
+    watchCleanups.add(stopSliceWatch);
+    return () => {
+      stopSliceWatch();
+      watchCleanups.delete(stopSliceWatch);
     };
   }
 
@@ -2553,10 +2561,14 @@ export function createForm<
   function subscribe(listener: (snap: FormSnapshot<TValues, TResult>) => void): () => void {
     const watcher = computed(() => snapshot(), { name: `${id}.watcher` });
     const unsub = watcher.subscribe((snap) => listener(snap));
-    watchCleanups.add(unsub);
-    return () => {
+    const stopSub = () => {
       unsub();
-      watchCleanups.delete(unsub);
+      watcher.dispose();
+    };
+    watchCleanups.add(stopSub);
+    return () => {
+      stopSub();
+      watchCleanups.delete(stopSub);
     };
   }
 

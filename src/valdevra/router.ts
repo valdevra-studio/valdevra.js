@@ -1022,6 +1022,7 @@ export function buildHref(
           ...String(val)
             .replace(/^\/+/, '')
             .split('/')
+            .filter(Boolean)
             .map((s) => encodeURIComponent(s))
         );
       }

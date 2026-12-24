@@ -453,7 +453,12 @@ export function createJobQueue(options: JobQueueOptions = {}) {
         (j) => j.status === 'queued' || j.status === 'retrying'
       );
       if (pending.length === 0) break;
-      const earliest = Math.min(...pending.map((j) => j.availableAt));
+      let earliest = pending[0].availableAt;
+      for (let i = 1; i < pending.length; i++) {
+        if (pending[i].availableAt < earliest) {
+          earliest = pending[i].availableAt;
+        }
+      }
       simulatedClock = Math.max(simulatedClock, earliest);
       const count = await processReady(simulatedClock);
       totalProcessed += count;

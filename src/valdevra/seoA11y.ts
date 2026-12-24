@@ -1456,14 +1456,19 @@ export function auditAccessibilityHtml(html: string): A11yAuditReport {
     const isDisabledControl =
       hasOwn.call(el.attrs, 'disabled') &&
       (el.tag === 'button' || el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea');
+    const rawTabIndex =
+      typeof el.attrs.tabindex === 'string' && el.attrs.tabindex.trim() !== ''
+        ? Number(el.attrs.tabindex)
+        : Number.NaN;
+    const hasFiniteTabIndex = Number.isFinite(rawTabIndex);
     const isNativelyFocusable =
       !isDisabledControl &&
       (el.tag === 'button' ||
         (el.tag === 'a' && typeof el.attrs.href === 'string') ||
         ((el.tag === 'input' || el.tag === 'select' || el.tag === 'textarea') &&
           (typeof el.attrs.type !== 'string' || el.attrs.type.toLowerCase() !== 'hidden')) ||
-        el.attrs.tabindex === '0');
-    if (insideAriaHidden && isNativelyFocusable && el.attrs.tabindex !== '-1') {
+        (hasFiniteTabIndex && rawTabIndex >= 0));
+    if (insideAriaHidden && isNativelyFocusable && !(hasFiniteTabIndex && rawTabIndex < 0)) {
       pushIssue(
         'error',
         'A11Y_ARIA_HIDDEN_FOCUSABLE',

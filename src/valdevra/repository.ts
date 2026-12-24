@@ -1069,9 +1069,17 @@ export function createRepository<TRecord extends Record<string, unknown>>(
             } else if (aggOpts.fn === 'avg') {
               val = nums.reduce((a, b) => a + b, 0) / nums.length;
             } else if (aggOpts.fn === 'min') {
-              val = Math.min(...nums);
+              let minVal = nums[0];
+              for (let i = 1; i < nums.length; i++) {
+                if (nums[i] < minVal) minVal = nums[i];
+              }
+              val = minVal;
             } else if (aggOpts.fn === 'max') {
-              val = Math.max(...nums);
+              let maxVal = nums[0];
+              for (let i = 1; i < nums.length; i++) {
+                if (nums[i] > maxVal) maxVal = nums[i];
+              }
+              val = maxVal;
             }
           }
           const rowOut: Record<string, unknown> = { ...keys };

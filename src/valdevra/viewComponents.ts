@@ -1836,8 +1836,8 @@ export const Tooltip = defineComponent<TooltipProps>(
         onFocusIn: show,
         onFocusOut: hide,
         onKeyDown: (ev: KeyboardEvent) => {
-          if (ev.key === 'Escape' && open.get()) {
-            ev.stopPropagation();
+          if (ev.key === 'Escape' && (open.get() || timer !== null)) {
+            ev.stopPropagation?.();
             hide();
           }
         },

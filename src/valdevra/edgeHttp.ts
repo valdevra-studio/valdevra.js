@@ -1518,17 +1518,21 @@ function parseQualityHeader(header: string): QualityRange[] {
     let q = 1;
     let paramCount = 0;
     for (let j = 1; j < segments.length; j++) {
-      const eq = segments[j].indexOf('=');
-      if (eq <= 0) continue;
-      const k = segments[j].slice(0, eq).trim().toLowerCase();
-      const v = segments[j].slice(eq + 1).trim();
-      if (k === 'q') {
-        const parsed = Number.parseFloat(v);
-        if (Number.isFinite(parsed)) {
-          q = Math.max(0, Math.min(1, parsed));
+      const trimmedSeg = segments[j].trim();
+      const qMatch = /^q\s*=(.*)$/i.exec(trimmedSeg);
+      if (qMatch) {
+        const rawQ = qMatch[1].trim();
+        if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(rawQ)) {
+          q = 0;
+          break;
         }
+        const parsed = Number(rawQ);
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
       } else {
-        paramCount += 1;
+        const eq = trimmedSeg.indexOf('=');
+        if (eq > 0) {
+          paramCount += 1;
+        }
       }
     }
     ranges.push({ token, q, order: idx, paramCount });
@@ -1696,7 +1700,8 @@ export function negotiateResponse(
   const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === 'vary');
   if (varyKey) {
     const existing = headers[varyKey];
-    const hasAccept = existing.split(',').some((v) => v.trim().toLowerCase() === 'accept');
+    const hasWildcard = existing.trim() === '*';
+    const hasAccept = hasWildcard || existing.split(',').some((v) => v.trim().toLowerCase() === 'accept');
     headers[varyKey] = hasAccept ? existing : `${existing}, Accept`;
   } else {
     headers['vary'] = 'Accept';
@@ -1746,7 +1751,10 @@ export async function compressWebResponse(
   const existingVary = headers.get('vary');
   if (!existingVary) {
     headers.set('vary', 'Accept-Encoding');
-  } else if (!existingVary.split(',').some((v) => v.trim().toLowerCase() === 'accept-encoding')) {
+  } else if (
+    existingVary.trim() !== '*' &&
+    !existingVary.split(',').some((v) => v.trim().toLowerCase() === 'accept-encoding')
+  ) {
     headers.set('vary', `${existingVary}, Accept-Encoding`);
   }
 
@@ -2068,7 +2076,22 @@ export function createFetchHandler(options: FetchHandlerOptions) {
 
     // Check SSG / ISR engine before SSR pages for GET / HEAD
     if ((upperMethod === 'GET' || upperMethod === 'HEAD') && options.isr) {
-      const isrOut = await options.isr.resolve(request);
+      let isrOut: Awaited<ReturnType<IsrEngineAdapter['resolve']>>;
+      try {
+        isrOut = await options.isr.resolve(request);
+      } catch (err) {
+        return new Response(
+          isHead
+            ? null
+            : JSON.stringify({
+                error: exposeErrors && err instanceof Error ? err.message : 'Internal Server Error',
+              }),
+          {
+            status: 500,
+            headers: { ...baseHeaders, 'content-type': 'application/json; charset=utf-8' },
+          }
+        );
+      }
       if (isrOut.status !== 404) {
         const resState = await runMiddlewares(rawReq, async (res) => {
           res.status = isrOut.status;

@@ -10143,6 +10143,633 @@ test('ADR-199: createArtifactStore.verifySignedAccessToken rejects claims nested
   assert.equal(await store.verifySignedAccessToken(`${payload}.${sig}`), null);
 });
 
+test('ADR-201: createRenderCache().toResponse() limits 304 to GET/HEAD and renderRscFlightStream() downgrades throwing toJSON to E frame', async () => {
+  const { createRenderCache } = await import('../../../src/valdevra/ssr.ts');
+  const { defineClientReference, rscElement, renderRscFlightStream } = await import('../../../src/valdevra/rsc.ts');
 
+  const cache = createRenderCache();
+  const entry = await cache.getOrRenderHtml('home', () => '<p>cached</p>');
+  const getRes = cache.toResponse(
+    new Request('https://example.test/', {
+      method: 'GET',
+      headers: { 'if-none-match': entry.artifact.etag },
+    }),
+    entry
+  );
+  assert.equal(getRes.status, 304);
+
+  const headRes = cache.toResponse(
+    new Request('https://example.test/', {
+      method: 'HEAD',
+      headers: { 'if-none-match': entry.artifact.etag },
+    }),
+    entry
+  );
+  assert.equal(headRes.status, 304);
+
+  const postRes = cache.toResponse(
+    new Request('https://example.test/', {
+      method: 'POST',
+      headers: { 'if-none-match': entry.artifact.etag },
+    }),
+    entry
+  );
+  assert.equal(postRes.status, 200);
+  assert.equal(await postRes.text(), '<p>cached</p>');
+  cache.close();
+
+  const badChunk = {
+    toJSON() {
+      throw new Error('sensitive-toJSON-boom');
+    },
+  };
+  const badRef = defineClientReference({
+    id: 'bad-mod-201',
+    name: 'BadMod',
+    chunks: [badChunk as unknown as string],
+  });
+  const redactedFlight = renderRscFlightStream({
+    root: rscElement(badRef, {}),
+    exposeErrors: false,
+  });
+  const redactedText = await redactedFlight.collectText();
+  assert.match(redactedText, /^1:E\{/m);
+  assert.equal(redactedText.includes('sensitive-toJSON-boom'), false);
+  assert.ok(redactedText.includes('RSC frame serialization error'));
+
+  const exposedFlight = renderRscFlightStream({
+    root: rscElement(badRef, {}),
+    exposeErrors: true,
+  });
+  const exposedText = await exposedFlight.collectText();
+  assert.match(exposedText, /^1:E\{/m);
+  assert.ok(exposedText.includes('sensitive-toJSON-boom'));
+});
+
+test('ADR-202: createRscHandler trims and validates server action IDs on registration', async () => {
+  assert.throws(
+    () =>
+      createRscHandler({
+        resolveRoot: () => 'ok',
+        actions: [
+          defineServerAction({
+            id: '   ',
+            handler: async () => 'bad',
+          }),
+        ],
+      }),
+    /non-empty string/
+  );
+
+  assert.throws(
+    () =>
+      createRscHandler({
+        resolveRoot: () => 'ok',
+        actions: [
+          defineServerAction({ id: 'save', handler: async () => 1 }),
+          defineServerAction({ id: ' save ', handler: async () => 2 }),
+        ],
+      }),
+    /Duplicate RSC server action id "save"/
+  );
+
+  const handler = createRscHandler({
+    resolveRoot: () => 'ok',
+    actions: [
+      defineServerAction<{ value: string }, { echoed: string }>({
+        id: ' ping ',
+        handler: async (input) => ({ echoed: input.value }),
+      }),
+    ],
+  });
+  const res = await handler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'ping',
+      },
+      body: JSON.stringify({ value: 'pong' }),
+    })
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { ok: boolean; actionId: string; result: { echoed: string } };
+  assert.equal(body.ok, true);
+  assert.equal(body.actionId, 'ping');
+  assert.deepEqual(body.result, { echoed: 'pong' });
+});
+
+test('ADR-204: buildStaticSite filters empty wildcard segments and createIsrEngine isolates shared cache from request query strings', async () => {
+  // 1. Wildcard empty segments collapse cleanly
+  const built = await buildStaticSite({
+    routes: [
+      defineStaticRoute({
+        path: '/docs/*slug',
+        title: 'Docs',
+        getStaticPaths: () => [
+          { slug: '/' },
+          { slug: 'guides/start/' },
+          { slug: 'api//router' },
+        ],
+        render: (_data, ctx) => `<main>${ctx.path}</main>`,
+      }),
+    ],
+  });
+  assert.deepEqual(
+    built.artifacts.map((a) => a.routePath),
+    ['/docs', '/docs/guides/start', '/docs/api/router']
+  );
+
+  // 2. ISR MISS and STALE regenerations pass empty query {} so attacker/tracking query params cannot poison shared cache
+  const seenQueries: Array<Record<string, string>> = [];
+  let nowMs = 1_000;
+  const isr = createIsrEngine({
+    now: () => nowMs,
+    routes: [
+      defineStaticRoute({
+        path: '/news',
+        mode: 'isr',
+        revalidateSeconds: 10,
+        staleWhileRevalidateSeconds: 30,
+        title: 'News',
+        loader: ({ query }) => {
+          seenQueries.push({ ...query });
+          return { q: query.q ?? 'none' };
+        },
+        render: (data: { q: string }) => `<main>${data.q}</main>`,
+      }),
+    ],
+  });
+
+  const miss = await isr.resolve('/news?q=poison1');
+  assert.equal(miss.cacheStatus, 'MISS');
+  assert.ok(miss.html.includes('<main>none</main>'));
+
+  nowMs = 15_000; // within SWR window (10..40s)
+  const stale = await isr.resolve('/news?q=poison2');
+  assert.equal(stale.cacheStatus, 'STALE');
+  await isr.waitForPendingRevalidations();
+
+  const hit = await isr.resolve('/news');
+  assert.equal(hit.cacheStatus, 'HIT');
+  assert.ok(hit.html.includes('<main>none</main>'));
+  assert.deepEqual(seenQueries, [{}, {}]);
+});
+
+test('ADR-205: strict RFC 9110 q-value parsing in edgeHttp and middleware compress plus custom compressibleTypes safety', async () => {
+  // 1. edgeHttp.ts: parseQualityHeader rejects malformed/out-of-range q-values as q=0
+  assert.equal(
+    negotiateEncoding('gzip;q=1.5, deflate;q=0.5.5, br;q=abc'),
+    null
+  );
+  assert.equal(
+    negotiateEncoding('gzip;q=0.9=bad, deflate;q=0.4'),
+    'deflate'
+  );
+  assert.equal(
+    negotiateAccept('text/html;q=1.5, application/json;q=0.5', ['text/html', 'application/json']),
+    'application/json'
+  );
+  assert.equal(
+    negotiateLanguage('fr;q=abc, de;q=0.5.5, es;q=1.5, en;q=0.8', ['fr', 'de', 'es', 'en']),
+    'en'
+  );
+
+  // 2. middleware.ts: compress() rejects out-of-range/malformed q-values and avoids +undefined suffix matching
+  const pipe = createPipeline().use(
+    compress({ thresholdBytes: 16, compressibleTypes: ['json'] })
+  );
+  const badQRes = await pipe.handle(
+    { method: 'GET', path: '/data', headers: { 'accept-encoding': 'gzip;q=1.5, deflate;q=0.8=bad' } },
+    (ctx) => {
+      ctx.res.headers['content-type'] = 'application/json';
+      ctx.res.body = { message: 'x'.repeat(128) };
+    }
+  );
+  assert.equal(badQRes.response.headers['content-encoding'], undefined);
+
+  const slashlessRes = await pipe.handle(
+    { method: 'GET', path: '/raw', headers: { 'accept-encoding': 'gzip' } },
+    (ctx) => {
+      ctx.res.headers['content-type'] = 'application/foo+undefined';
+      ctx.res.body = 'y'.repeat(128);
+    }
+  );
+  assert.equal(slashlessRes.response.headers['content-encoding'], undefined);
+});
+
+test('ADR-206: auth recovery/cookie preview, storage metadata/cleanup/list/URL, realtime send/rejoin, jobs drain, and workflow cancellation', async () => {
+  // 1. auth.ts: non-string recovery code returns invalid without throwing
+  const totp = createTotpManager();
+  const { hashedCodes } = await totp.generateRecoveryCodes(2);
+  const badRecovery = await totp.verifyRecoveryCode(null as unknown as string, hashedCodes);
+  assert.equal(badRecovery.valid, false);
+  assert.equal(badRecovery.matchedIndex, -1);
+  assert.equal(badRecovery.remainingHashes.length, 2);
+
+  // 2. auth.ts: crossOriginPreview enforces Secure/SameSite=None/Partitioned over cookieOptions defaults
+  const sessions = createServerSessionStore({
+    crossOriginPreview: true,
+    cookieOptions: { secure: false, sameSite: 'Lax', partitioned: false },
+  });
+  const setCookie = sessions.buildSetCookieHeader('vses_test_token', 60);
+  assert.match(setCookie, /;\s*Secure(?:;|$)/i);
+  assert.match(setCookie, /;\s*SameSite=None(?:;|$)/i);
+  assert.match(setCookie, /;\s*Partitioned(?:;|$)/i);
+  const clearCookie = sessions.buildClearCookieHeader();
+  assert.match(clearCookie, /;\s*Secure(?:;|$)/i);
+  assert.match(clearCookie, /;\s*SameSite=None(?:;|$)/i);
+  assert.match(clearCookie, /;\s*Partitioned(?:;|$)/i);
+
+  // 3. storage.ts: sanitizeCustomMetadata on memory/local put & artifact bridge, cleanup temp sidecar on error,
+  //    list() respects allowedActors without ownerId, and createSignedUrl wraps malformed URL
+  const memAdapter = createMemoryStorageAdapter();
+  const unsafeMeta = JSON.parse('{"__proto__":{"polluted":true},"ok":"yes"}') as Record<string, string | number | boolean>;
+  const savedMem = await memAdapter.put({
+    key: 'meta/test.txt',
+    data: new TextEncoder().encode('hello'),
+    contentType: 'text/plain',
+    etag: '"abc"',
+    sha256: 'abc',
+    acl: 'private',
+    customMetadata: unsafeMeta,
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(savedMem.customMetadata, '__proto__'), false);
+  assert.equal(savedMem.customMetadata.ok, 'yes');
+
+  const unlinked: string[] = [];
+  const fakeFiles = new Map<string, Uint8Array | string>();
+  const localAdapter = createLocalStorageAdapter({
+    rootDir: '/virtual-root',
+    fs: {
+      async mkdir() {},
+      async readFile(p) {
+        const hit = fakeFiles.get(p);
+        if (!hit) throw new Error('ENOENT');
+        return typeof hit === 'string' ? new TextEncoder().encode(hit) : hit;
+      },
+      async writeFile(p, d) {
+        fakeFiles.set(p, d);
+      },
+      async rename(oldP, newP) {
+        if (oldP.includes('.meta.json.part.')) {
+          throw new Error('simulated sidecar rename error');
+        }
+        const hit = fakeFiles.get(oldP);
+        if (hit !== undefined) {
+          fakeFiles.set(newP, hit);
+          fakeFiles.delete(oldP);
+        }
+      },
+      async unlink(p) {
+        unlinked.push(p);
+        fakeFiles.delete(p);
+      },
+      async stat(p) {
+        const hit = fakeFiles.get(p);
+        if (!hit) throw new Error('ENOENT');
+        const size = typeof hit === 'string' ? hit.length : hit.byteLength;
+        return { size, isFile: () => true, isDirectory: () => false, mtimeMs: Date.now() };
+      },
+      async readdir() {
+        return [];
+      },
+    },
+  });
+  await assert.rejects(
+    () =>
+      localAdapter.put({
+        key: 'a/b.txt',
+        data: new TextEncoder().encode('hi'),
+        contentType: 'text/plain',
+        etag: '"1"',
+        sha256: '1',
+        acl: 'private',
+      }),
+    /simulated sidecar rename error/
+  );
+  assert.ok(unlinked.some((p) => p.includes('.meta.json.part.')));
+
+  const artBackend = createArtifactBackendFromStorage(memAdapter);
+  await artBackend.put({
+    key: 'art/item',
+    version: 1,
+    ownerId: 'system',
+    contentType: 'text/plain',
+    sizeBytes: 2,
+    digestSha256: 'ab',
+    metadata: unsafeMeta,
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+    data: new Uint8Array([1, 2]),
+  });
+  const gotArt = await artBackend.get('art/item', 1);
+  assert.ok(gotArt);
+  assert.equal(Object.prototype.hasOwnProperty.call(gotArt.metadata, '__proto__'), false);
+  assert.equal(gotArt.metadata.ok, 'yes');
+
+  const disk = createStorageDisk({ signingSecret: 'secret-123' });
+  await disk.put({
+    key: 'shared/doc.txt',
+    data: 'restricted',
+    contentType: 'text/plain',
+    acl: 'private',
+    tenantId: 't1',
+    allowedActors: ['alice'],
+  });
+  const anonList = await disk.list({ context: { tenantId: 't1' } });
+  assert.equal(anonList.objects.length, 0);
+  const aliceList = await disk.list({ context: { tenantId: 't1', actorId: 'alice' } });
+  assert.equal(aliceList.objects.length, 1);
+  await assert.rejects(
+    () => disk.createSignedUrl({ key: 'shared/doc.txt', tenantId: 't1', actorId: 'alice', baseUrl: 'https://' }),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'VALIDATION_FAILED'
+  );
+
+  // 4. realtime.ts: same room/clientId rejoin avoids spurious leave-then-join presence flicker
+  const hub = createRealtimeHub();
+  const sentFrames: Array<{ type: string; members?: Array<{ clientId: string }> }> = [];
+  const sock = {
+    readyState: 1,
+    send(raw: string) {
+      sentFrames.push(JSON.parse(raw));
+    },
+  };
+  await hub.handleMessage(
+    sock,
+    JSON.stringify({ type: 'channel:join', room: 'r1', clientId: 'u1', displayName: 'Alice' })
+  );
+  sentFrames.length = 0;
+  await hub.handleMessage(
+    sock,
+    JSON.stringify({ type: 'channel:join', room: 'r1', clientId: 'u1', displayName: 'Alice 2' })
+  );
+  const presenceFrames = sentFrames.filter((f) => f.type === 'channel:presence');
+  assert.equal(presenceFrames.length, 1);
+  assert.equal(presenceFrames[0].members?.length, 1);
+
+  // realtime.ts: transient send failure queues message once instead of throwing/dropping
+  const origWs = globalThis.WebSocket;
+  let sendAttempts = 0;
+  class MockWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 1;
+    bufferedAmount = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((evt: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    send() {
+      sendAttempts += 1;
+      throw new Error('socket closing');
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+  try {
+    const client = createChannelClient({
+      url: 'wss://example.com/ws',
+      room: 'r1',
+      clientId: 'c1',
+      displayName: 'Bob',
+    });
+    client.connect();
+    client.publish('ping', { ok: true });
+    assert.equal(sendAttempts, 1);
+    assert.equal(client.getStats().pendingQueueSize, 1);
+    client.disconnect();
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+
+  // 5. jobs.ts: drain() handles queued jobs without spread stack issues
+  const queue = createJobQueue({ concurrency: 50 });
+  queue.register('noop', () => 'ok');
+  for (let i = 0; i < 200; i++) {
+    queue.enqueue('noop', i, { delayMs: Math.floor(i / 50) });
+  }
+  const drained = await queue.drain();
+  assert.equal(drained, 200);
+
+  // 6. workflow.ts: runLoop reports cancelled when aborted during until(); DAG checkpoint marks cancelled
+  const acLoop = new AbortController();
+  const loopRes = await runLoop(
+    {
+      name: 'loop-cancel',
+      signal: acLoop.signal,
+      step: defineWorkflowStep<{ count: number }>({
+        id: 'inc',
+        run: ({ state }) => ({ count: state.count + 1 }),
+      }),
+      until: () => {
+        acLoop.abort();
+        return true;
+      },
+    },
+    { count: 0 }
+  );
+  assert.equal(loopRes.status, 'cancelled');
+
+  const savedStatuses: string[] = [];
+  const acDag = new AbortController();
+  const wf = createWorkflowEngine<{ ok?: boolean }>({
+    name: 'dag-cancel',
+    checkpointStore: {
+      get: () => null,
+      save: (cp) => {
+        savedStatuses.push(cp.status);
+      },
+    },
+    steps: [
+      defineWorkflowStep<{ ok?: boolean }>({
+        id: 'first',
+        run: () => {
+          acDag.abort();
+          return { ok: true };
+        },
+      }),
+      defineWorkflowStep<{ ok?: boolean }>({
+        id: 'second',
+        dependsOn: ['first'],
+        run: () => ({ ok: true }),
+      }),
+    ],
+  });
+  const dagRes = await wf.run({}, { signal: acDag.signal });
+  assert.equal(dagRes.status, 'cancelled');
+  assert.equal(savedStatuses.includes('paused'), false);
+});
+
+test('ADR-207: artifact versions/URLs, GraphQL escapes/media-type, OpenAPI HEAD/OPTIONS, Vary wildcard/ISR errors, and repo min/max aggregates', async () => {
+  // 1. artifacts.ts: unsorted backend version max + invalid base64url length + malformed/non-string baseUrl
+  const unsortedRecords = new Map<string, Array<{
+    key: string;
+    version: number;
+    ownerId: string;
+    contentType: string;
+    sizeBytes: number;
+    digestSha256: string;
+    metadata: Record<string, string | number | boolean>;
+    createdAt: string;
+    expiresAt: string | null;
+    data: Uint8Array;
+  }>>();
+  const unsortedStore = createArtifactStore({
+    signingSecret: 'secret-adr-207',
+    backend: {
+      put(rec) {
+        const list = unsortedRecords.get(rec.key) ?? [];
+        list.push(rec);
+        unsortedRecords.set(rec.key, list);
+      },
+      get(key, version) {
+        const list = unsortedRecords.get(key) ?? [];
+        return (version ? list.find((r) => r.version === version) : list[list.length - 1]) ?? null;
+      },
+      listVersions(key) {
+        const list = [...(unsortedRecords.get(key) ?? [])];
+        // Intentionally return descending order to verify max-version calculation
+        return list.sort((a, b) => b.version - a.version);
+      },
+      listAll() {
+        return Array.from(unsortedRecords.values()).flat();
+      },
+      delete(key) {
+        const count = (unsortedRecords.get(key) ?? []).length;
+        unsortedRecords.delete(key);
+        return count;
+      },
+    },
+  });
+  const saved1 = await unsortedStore.save({ key: 'doc/a.txt', ownerId: 'u1', data: 'v1' });
+  const saved2 = await unsortedStore.save({ key: 'doc/a.txt', ownerId: 'u1', data: 'v2' });
+  const saved3 = await unsortedStore.save({ key: 'doc/a.txt', ownerId: 'u1', data: 'v3' });
+  assert.deepEqual([saved1.version, saved2.version, saved3.version], [1, 2, 3]);
+  assert.equal(await unsortedStore.verifySignedAccessToken('abc.x'), null);
+  await assert.rejects(
+    () =>
+      unsortedStore.createSignedAccessUrl({
+        baseUrl: 'https://',
+        key: 'doc/a.txt',
+        actorId: 'u1',
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_URL'
+  );
+  await assert.rejects(
+    () =>
+      unsortedStore.createSignedAccessUrl({
+        baseUrl: null as unknown as string,
+        key: 'doc/a.txt',
+        actorId: 'u1',
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_URL'
+  );
+
+  // 2. graphql.ts: \b, \f, \uXXXX escapes, invalid \u escape, exact application/graphql media type
+  const gqlSchema = defineGraphqlSchema({
+    query: {
+      echo: graphqlQuery({
+        type: 'String!',
+        args: { msg: { type: 'String!' } },
+        resolve: (_src, args) => String(args.msg),
+      }),
+    },
+  });
+  const gqlHandler = createGraphqlHandler({ schema: gqlSchema });
+  const resJsonMedia = await gqlHandler(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/graphql-response+json; charset=utf-8' },
+      body: JSON.stringify({ query: '{ echo(msg: "A\\u0042\\b\\f") }' }),
+    })
+  );
+  assert.equal(resJsonMedia.status, 200);
+  const bodyJsonMedia = (await resJsonMedia.json()) as { data?: { echo?: string } };
+  assert.equal(bodyJsonMedia.data?.echo, 'AB\b\f');
+
+  const resRawMedia = await gqlHandler(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/graphql; charset=utf-8' },
+      body: '{ echo(msg: "\\u0041") }',
+    })
+  );
+  assert.equal(resRawMedia.status, 200);
+  const bodyRawMedia = (await resRawMedia.json()) as { data?: { echo?: string } };
+  assert.equal(bodyRawMedia.data?.echo, 'A');
+
+  const resBadUnicode = await gqlHandler(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/graphql' },
+      body: '{ echo(msg: "\\u12ZZ") }',
+    })
+  );
+  assert.equal(resBadUnicode.status, 400);
+
+  // 3. openapi.ts: skip requestBody / body params on HEAD/OPTIONS and tolerate undefined summary
+  const headEp = defineEndpoint({
+    id: 'headStatus',
+    method: 'HEAD' as unknown as 'GET',
+    path: '/api/status',
+    summary: undefined as unknown as string,
+    requestSchema: v.object({ ignored: v.string() }),
+    responseSchema: v.object({ ok: v.boolean() }),
+    handler: () => ({ ok: true }),
+  });
+  const spec = generateOpenApiSpec({
+    title: 'ADR-207 API',
+    version: '1.0.0',
+    endpoints: [headEp],
+  });
+  const headOp = spec.paths['/api/status']?.head as Record<string, unknown>;
+  assert.equal(headOp.requestBody, undefined);
+  const clientCode = generateTypeScriptClient(spec, [headEp]);
+  assert.equal(clientCode.includes('body:'), false);
+
+  // 4. edgeHttp.ts: preserve standalone Vary: * and catch ISR resolve() rejections
+  const negRes = negotiateResponse(new Request('http://localhost/data', { headers: { accept: 'application/json' } }), { ok: true }, {
+    headers: { Vary: '*' },
+  });
+  assert.equal(negRes.headers.get('vary'), '*');
+  const compRes = await compressWebResponse(
+    new Request('http://localhost/data', { headers: { 'accept-encoding': 'gzip' } }),
+    new Response('x'.repeat(2048), { status: 200, headers: { vary: '*', 'content-type': 'text/plain' } })
+  );
+  assert.equal(compRes.headers.get('vary'), '*');
+
+  const isrFailHandler = createFetchHandler({
+    exposeErrors: false,
+    isr: {
+      resolve: async () => {
+        throw new Error('secret-isr-boom');
+      },
+    },
+  });
+  const isrFailRes = await isrFailHandler(new Request('http://localhost/about'));
+  assert.equal(isrFailRes.status, 500);
+  const isrFailJson = (await isrFailRes.json()) as { error?: string };
+  assert.equal(isrFailJson.error, 'Internal Server Error');
+
+  // 5. repository.ts: iterative min/max aggregates handle large row sets without stack overflow
+  const metricTable = defineTable({
+    name: 'adr207_metrics',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), val: v.number() }),
+  });
+  const repo = createRepository(metricTable);
+  const bulk: Array<{ id: string; val: number }> = [];
+  for (let i = 0; i < 130_000; i++) {
+    bulk.push({ id: `m${i}`, val: i === 42 ? -999 : i === 99_999 ? 888_888 : i });
+  }
+  repo.insertMany(bulk);
+  assert.equal(repo.query().aggregate({ fn: 'min', field: 'val', alias: 'lo' })[0].lo, -999);
+  assert.equal(repo.query().aggregate({ fn: 'max', field: 'val', alias: 'hi' })[0].hi, 888_888);
+});
 
 

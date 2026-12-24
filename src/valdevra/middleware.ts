@@ -508,12 +508,15 @@ function selectPreferredEncoding(
     const token = tokenRaw.trim().toLowerCase();
     let q = 1;
     for (const p of params) {
-      const [k, v] = p.split('=');
-      if (k?.trim().toLowerCase() === 'q' && v !== undefined) {
-        const rawQ = v.trim();
-        const parsed = rawQ === '' ? Number.NaN : Number(rawQ);
-        q = Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : 0;
+      const qMatch = /^q\s*=(.*)$/i.exec(p.trim());
+      if (!qMatch) continue;
+      const rawQ = qMatch[1].trim();
+      if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(rawQ)) {
+        q = 0;
+        break;
       }
+      const parsed = Number(rawQ);
+      q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
     }
     specs.set(token, q);
   }
@@ -638,7 +641,10 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
       if (
         effectiveType &&
         !compressibleTypes.some((prefix) =>
-          prefix.endsWith('/') ? effectiveType.startsWith(prefix) : effectiveType === prefix || effectiveType.endsWith(`+${prefix.split('/')[1]}`)
+          prefix.endsWith('/')
+            ? effectiveType.startsWith(prefix)
+            : effectiveType === prefix ||
+              (prefix.includes('/') && effectiveType.endsWith(`+${prefix.split('/')[1]}`))
         )
       ) {
         return;

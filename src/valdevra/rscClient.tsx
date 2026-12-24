@@ -317,6 +317,10 @@ export async function consumeRscFlightStream(
   };
   options.signal?.addEventListener('abort', onAbort, { once: true });
 
+  const exceedsBufferLimit = (text: string): boolean =>
+    text.length > maxBufferBytes ||
+    (text.length * 3 > maxBufferBytes && encoder.encode(text).byteLength > maxBufferBytes);
+
   try {
     if (aborted) {
       await reader.cancel().catch(() => undefined);
@@ -326,17 +330,14 @@ export async function consumeRscFlightStream(
       const { done, value } = await reader.read();
       if (done || aborted) break;
       buffer += decoder.decode(value, { stream: true });
-      if (
-        buffer.length > maxBufferBytes ||
-        (buffer.length * 3 > maxBufferBytes && encoder.encode(buffer).byteLength > maxBufferBytes)
-      ) {
-        await reader.cancel().catch(() => undefined);
-        throw new RangeError(`RSC Flight stream line buffer exceeded ${maxBufferBytes} bytes`);
-      }
       let nl = buffer.indexOf('\n');
       while (nl >= 0) {
         const line = buffer.slice(0, nl);
         buffer = buffer.slice(nl + 1);
+        if (exceedsBufferLimit(line)) {
+          await reader.cancel().catch(() => undefined);
+          throw new RangeError(`RSC Flight stream line buffer exceeded ${maxBufferBytes} bytes`);
+        }
         const frame = parseRscFlightLine(line);
         if (frame) {
           if (++frameCount > maxFrames) {
@@ -348,10 +349,17 @@ export async function consumeRscFlightStream(
         }
         nl = buffer.indexOf('\n');
       }
+      if (exceedsBufferLimit(buffer)) {
+        await reader.cancel().catch(() => undefined);
+        throw new RangeError(`RSC Flight stream line buffer exceeded ${maxBufferBytes} bytes`);
+      }
     }
     if (!aborted) {
       buffer += decoder.decode();
       if (buffer.trim()) {
+        if (exceedsBufferLimit(buffer)) {
+          throw new RangeError(`RSC Flight stream line buffer exceeded ${maxBufferBytes} bytes`);
+        }
         const frame = parseRscFlightLine(buffer);
         if (frame) {
           if (++frameCount > maxFrames) {

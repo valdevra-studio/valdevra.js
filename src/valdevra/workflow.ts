@@ -505,6 +505,9 @@ export async function runLoop<TState extends Record<string, unknown>>(
       else completedStepIds.push(`${options.step.id}#${i}`);
       if (await options.until(state, i)) break;
     }
+    if (!isStopped() && controller.signal.aborted) {
+      throw new ValdevraWorkflowError('WORKFLOW_CANCELLED', 'Workflow execution cancelled');
+    }
     emit('workflow:complete');
     return {
       runId,
@@ -700,11 +703,18 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
 
         emit('workflow:checkpoint', { detail: `completed=${completedStepIds.length}` });
         const batchCancelled =
-          failedErr instanceof ValdevraWorkflowError && failedErr.code === 'WORKFLOW_CANCELLED';
+          (failedErr instanceof ValdevraWorkflowError && failedErr.code === 'WORKFLOW_CANCELLED') ||
+          (!failedErr && controller.signal.aborted);
         await checkpointStore.save({
           runId,
           workflowName: options.name,
-          status: failedErr ? (batchCancelled ? 'cancelled' : 'failed') : isStopped() ? 'completed' : 'paused',
+          status: batchCancelled
+            ? 'cancelled'
+            : failedErr
+              ? 'failed'
+              : isStopped()
+                ? 'completed'
+                : 'paused',
           completedStepIds: [...completedStepIds],
           skippedStepIds: [...skippedStepIds],
           state: structuredClone(state),

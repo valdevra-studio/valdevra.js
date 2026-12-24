@@ -233,14 +233,25 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
 
       const emitFrame = (chunkId: number, tag: 'M' | 'S' | 'J' | 'E', payload: unknown) => {
         if (cancelled || closed) return;
-        const json = (JSON.stringify(payload) ?? 'null')
-          .replace(/\u2028/g, '\\u2028')
-          .replace(/\u2029/g, '\\u2029');
-        const line = `${chunkId}:${tag === 'J' ? '' : tag}${json}\n`;
+        let frameTag = tag;
+        let json: string;
+        try {
+          json = (JSON.stringify(payload) ?? 'null')
+            .replace(/\u2028/g, '\\u2028')
+            .replace(/\u2029/g, '\\u2029');
+        } catch (err) {
+          const rawMsg = err instanceof Error ? err.message : 'RSC frame serialization failed';
+          frameTag = 'E';
+          json = JSON.stringify({
+            message: exposeErrors ? rawMsg : 'RSC frame serialization error',
+            digest: digestErrorMessage(rawMsg),
+          });
+        }
+        const line = `${chunkId}:${frameTag === 'J' ? '' : frameTag}${json}\n`;
         const bytes = encoder.encode(line);
         traces.push({
           chunkId,
-          tag,
+          tag: frameTag,
           bytes: bytes.byteLength,
           elapsedMs: Number((performance.now() - startMs).toFixed(2)),
           line: line.trimEnd(),
@@ -553,10 +564,14 @@ export function createRscHandler<TContext = Record<string, unknown>>(
 
   const actionMap = new Map<string, RscServerActionDefinition<any, any, TContext>>();
   for (const action of options.actions ?? []) {
-    if (actionMap.has(action.id)) {
-      throw new Error(`Duplicate RSC server action id "${action.id}"`);
+    const normalizedId = typeof action.id === 'string' ? action.id.trim() : '';
+    if (!normalizedId) {
+      throw new Error('RSC server action id must be a non-empty string');
     }
-    actionMap.set(action.id, action);
+    if (actionMap.has(normalizedId)) {
+      throw new Error(`Duplicate RSC server action id "${normalizedId}"`);
+    }
+    actionMap.set(normalizedId, action);
   }
 
   return async (request: Request): Promise<Response> => {

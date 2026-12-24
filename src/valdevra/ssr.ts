@@ -668,15 +668,19 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
       headers.set('x-valdevra-tags', result.artifact.tags.join(','));
     }
 
+    const method = request.method.toUpperCase();
     const ifNoneMatch = request.headers.get('if-none-match');
-    if (matchesIfNoneMatch(ifNoneMatch, result.artifact.etag)) {
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      matchesIfNoneMatch(ifNoneMatch, result.artifact.etag)
+    ) {
       headers.delete('content-length');
       headers.delete('transfer-encoding');
       return new Response(null, { status: 304, headers });
     }
     const status = optionsOut.status ?? 200;
     const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
-    if (request.method.toUpperCase() === 'HEAD' || isNullBodyStatus) {
+    if (method === 'HEAD' || isNullBodyStatus) {
       headers.delete('content-length');
       headers.delete('transfer-encoding');
       return new Response(null, { status, headers });

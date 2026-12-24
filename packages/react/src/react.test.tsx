@@ -1318,3 +1318,29 @@ test('@valdevra/react ADR-191: ValdevraRscOutlet rejects malformed http:/https: 
   assert.ok(html.includes('href="https://cdn.example/ok"'));
 });
 
+test('@valdevra/react ADR-201: consumeRscFlightStream drains valid multi-line chunks exceeding maxBufferBytes while rejecting oversized single lines', async () => {
+  const encoder = new TextEncoder();
+  const lines = Array.from({ length: 12 }, (_, i) => `${i}:{"idx":${i},"msg":"short"}`).join('\n') + '\n';
+  assert.ok(encoder.encode(lines).byteLength > 200);
+  const multiLineStream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(encoder.encode(lines));
+      c.close();
+    },
+  });
+  const decoded = await consumeRscFlightStream(multiLineStream, undefined, { maxBufferBytes: 128 });
+  assert.equal(decoded.frames.length, 12);
+  assert.deepEqual(decoded.root, { idx: 0, msg: 'short' });
+
+  const oversizedTrailing = `0:{"msg":"${'a'.repeat(180)}"}`;
+  const badStream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(encoder.encode(oversizedTrailing));
+      c.close();
+    },
+  });
+  await assert.rejects(
+    consumeRscFlightStream(badStream, undefined, { maxBufferBytes: 128 }),
+    /exceeded 128 bytes/
+  );
+});

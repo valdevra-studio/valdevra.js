@@ -271,22 +271,34 @@ export function defineCustomElement<
 
     #mountHandle: MountedViewHandle | null = null;
     #attrSignals = new Map<string, Signal<unknown>>();
+    #attrRaw = new Map<string, string | null>();
     #mountTarget: DomElementLike | null = null;
 
     #getOrCreateSignal(name: string, hasExplicit = false, explicitRaw: string | null = null): Signal<unknown> {
-      let sig = this.#attrSignals.get(name);
-      if (!sig) {
-        const raw = hasExplicit
+      const readCurrent = () =>
+        hasExplicit
           ? explicitRaw
           : typeof this.getAttribute === 'function'
             ? this.getAttribute(name)
             : null;
+      let sig = this.#attrSignals.get(name);
+      if (!sig) {
+        const raw = readCurrent();
         const initial = options.parseAttribute ? options.parseAttribute(name, raw) : raw;
         sig = signal<unknown>(initial);
         this.#attrSignals.set(name, sig);
+        this.#attrRaw.set(name, raw);
       } else if (hasExplicit) {
         const next = options.parseAttribute ? options.parseAttribute(name, explicitRaw) : explicitRaw;
+        this.#attrRaw.set(name, explicitRaw);
         sig.set(next);
+      } else if (typeof this.getAttribute === 'function') {
+        const current = this.getAttribute(name);
+        if (current !== this.#attrRaw.get(name)) {
+          const next = options.parseAttribute ? options.parseAttribute(name, current) : current;
+          this.#attrRaw.set(name, current);
+          sig.set(next);
+        }
       }
       return sig;
     }

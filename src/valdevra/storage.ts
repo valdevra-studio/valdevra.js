@@ -861,7 +861,7 @@ export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBy
         ...(input.ownerId ? { ownerId: input.ownerId } : {}),
         ...(input.tenantId ? { tenantId: input.tenantId } : {}),
         ...(input.allowedActors ? { allowedActors: [...input.allowedActors] } : {}),
-        customMetadata: { ...(input.customMetadata ?? {}) },
+        customMetadata: sanitizeCustomMetadata(input.customMetadata),
         createdAt: input.createdAt ?? existing?.createdAt ?? now,
         updatedAt: input.updatedAt ?? now,
         expiresAt: input.expiresAt ?? null,
@@ -1157,8 +1157,13 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
   ): Promise<void> {
     await io.fs.mkdir(io.dirname(metaPath), { recursive: true });
     const tmpMetaPath = `${metaPath}.part.${randomTokenHex(6)}`;
-    await io.fs.writeFile(tmpMetaPath, JSON.stringify(meta));
-    await io.fs.rename(tmpMetaPath, metaPath);
+    try {
+      await io.fs.writeFile(tmpMetaPath, JSON.stringify(meta));
+      await io.fs.rename(tmpMetaPath, metaPath);
+    } catch (err) {
+      await io.fs.unlink(tmpMetaPath).catch(() => undefined);
+      throw err;
+    }
   }
 
   async function walkDataFiles(
@@ -1203,7 +1208,7 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
         ...(input.ownerId ? { ownerId: input.ownerId } : {}),
         ...(input.tenantId ? { tenantId: input.tenantId } : {}),
         ...(input.allowedActors ? { allowedActors: [...input.allowedActors] } : {}),
-        customMetadata: { ...(input.customMetadata ?? {}) },
+        customMetadata: sanitizeCustomMetadata(input.customMetadata),
         createdAt: input.createdAt ?? existing?.createdAt ?? now,
         updatedAt: input.updatedAt ?? now,
         expiresAt: input.expiresAt ?? null,
@@ -1289,7 +1294,7 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
           ...(input.ownerId ? { ownerId: input.ownerId } : {}),
           ...(input.tenantId ? { tenantId: input.tenantId } : {}),
           ...(input.allowedActors ? { allowedActors: [...input.allowedActors] } : {}),
-          customMetadata: { ...(input.customMetadata ?? {}) },
+          customMetadata: sanitizeCustomMetadata(input.customMetadata),
           createdAt: input.createdAt ?? existing?.createdAt ?? now,
           updatedAt: input.updatedAt ?? now,
           expiresAt: input.expiresAt ?? null,
@@ -1396,7 +1401,6 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
       return {
         metadata: meta,
         stream,
-        ...(range && total > 0 ? { resolvedRange: { start, end, total } } : {}),
         ...(range && total > 0 ? { range: { start, end, total } } : {}),
       };
     },
@@ -1812,8 +1816,9 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
     const custom: Record<string, string | number | boolean> = {};
     let sessionId: string | undefined;
     for (const [k, v] of Object.entries(meta.customMetadata)) {
+      if (UNSAFE_STORAGE_META_KEYS.has(k)) continue;
       if (k === '__vwf_sessionId') sessionId = String(v);
-      else custom[k] = v;
+      else defineSafeProp(custom, k, v);
     }
     return {
       key: parsed.logicalKey,
@@ -1845,8 +1850,8 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
     async put(record) {
       const custom: Record<string, string | number | boolean> = {};
       for (const [k, v] of Object.entries(record.metadata ?? {})) {
-        if (k === '__vwf_sessionId') continue;
-        custom[k] = v;
+        if (UNSAFE_STORAGE_META_KEYS.has(k) || k === '__vwf_sessionId') continue;
+        defineSafeProp(custom, k, v);
       }
       if (record.sessionId) custom['__vwf_sessionId'] = record.sessionId;
       await adapter.put({
@@ -2435,7 +2440,12 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
         if (m.tenantId && ctx.tenantId !== m.tenantId) return false;
         if (m.acl === 'public-read') return true;
         if (m.acl === 'authenticated') return Boolean(ctx.actorId);
-        if (!m.ownerId) return true;
+        if (!m.ownerId) {
+          if (m.allowedActors?.length) {
+            return Boolean(ctx.actorId && m.allowedActors.includes(ctx.actorId));
+          }
+          return true;
+        }
         return m.ownerId === ctx.actorId || Boolean(ctx.actorId && m.allowedActors?.includes(ctx.actorId));
       });
       return {
@@ -2692,7 +2702,16 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
         400
       );
     }
-    const base = new URL(rawBaseUrl);
+    let base: URL;
+    try {
+      base = new URL(rawBaseUrl);
+    } catch {
+      throw new ValdevraStorageError(
+        'VALIDATION_FAILED',
+        'Signed URL baseUrl must be a valid http or https URL',
+        400
+      );
+    }
     if (base.protocol !== 'http:' && base.protocol !== 'https:') {
       throw new ValdevraStorageError(
         'VALIDATION_FAILED',

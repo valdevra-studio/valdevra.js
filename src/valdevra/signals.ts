@@ -644,7 +644,11 @@ export function computed<T>(
     kind: 'computed',
     getValue: () => {
       if (!node.disposed && node.state !== STATE_CLEAN) {
-        untrack(() => node.update());
+        try {
+          untrack(() => node.update());
+        } catch {
+          return cachedValue;
+        }
       }
       return cachedValue;
     },

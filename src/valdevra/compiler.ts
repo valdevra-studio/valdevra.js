@@ -1032,9 +1032,97 @@ export function analyzeValdevraSource(
 interface ParsedTemplateNode {
   kind: 'element' | 'text' | 'expr';
   tag?: string;
-  attrs?: Record<string, { value: string; dynamic: boolean }>;
+  attrs?: Record<string, { value: string; dynamic: boolean; shorthand?: boolean }>;
   children?: ParsedTemplateNode[];
   value?: string;
+}
+
+function readBalancedTemplateExpr(markup: string, startCursor: number): { expr: string; nextCursor: number } {
+  let cursor = startCursor;
+  let depth = 1;
+  const templateStack: number[] = [];
+  const len = markup.length;
+
+  while (cursor < len && depth > 0) {
+    const ch = markup[cursor];
+    const next = cursor + 1 < len ? markup[cursor + 1] : '';
+
+    if (ch === '/' && next === '/') {
+      cursor += 2;
+      while (cursor < len && markup[cursor] !== '\n') cursor++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      cursor += 2;
+      while (cursor < len && !(markup[cursor] === '*' && markup[cursor + 1] === '/')) cursor++;
+      if (cursor < len) cursor += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      cursor += 1;
+      while (cursor < len) {
+        if (markup[cursor] === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (markup[cursor] === quote) {
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      continue;
+    }
+
+    const resumeTemplate =
+      ch === '}' &&
+      templateStack.length > 0 &&
+      depth === templateStack[templateStack.length - 1];
+
+    if (ch === '`' || resumeTemplate) {
+      if (resumeTemplate) {
+        templateStack.pop();
+        depth -= 1;
+      }
+      cursor += 1;
+      while (cursor < len) {
+        if (markup[cursor] === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (markup[cursor] === '$' && markup[cursor + 1] === '{') {
+          depth += 1;
+          templateStack.push(depth);
+          cursor += 2;
+          break;
+        }
+        if (markup[cursor] === '`') {
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      continue;
+    }
+
+    if (ch === '{') {
+      depth += 1;
+      cursor += 1;
+      continue;
+    }
+    if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) break;
+      cursor += 1;
+      continue;
+    }
+    cursor += 1;
+  }
+
+  const expr = markup.slice(startCursor, cursor).trim();
+  const nextCursor = markup[cursor] === '}' ? cursor + 1 : cursor;
+  return { expr, nextCursor };
 }
 
 function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
@@ -1064,7 +1152,7 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
         }
         const tag = tagMatch[1];
         cursor += tagMatch[0].length;
-        const attrs: Record<string, { value: string; dynamic: boolean }> = {};
+        const attrs: Record<string, { value: string; dynamic: boolean; shorthand?: boolean }> = {};
 
         while (cursor < markup.length) {
           while (cursor < markup.length && /\s/.test(markup[cursor])) cursor++;
@@ -1088,7 +1176,7 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
           const attrName = attrMatch[1];
           const isUnsafeAttr =
             attrName === '__proto__' || attrName === 'constructor' || attrName === 'prototype';
-          const setAttr = (val: { value: string; dynamic: boolean }) => {
+          const setAttr = (val: { value: string; dynamic: boolean; shorthand?: boolean }) => {
             if (isUnsafeAttr) return;
             Object.defineProperty(attrs, attrName, {
               value: val,
@@ -1100,7 +1188,7 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
           cursor += attrName.length;
           while (cursor < markup.length && /\s/.test(markup[cursor])) cursor++;
           if (markup[cursor] !== '=') {
-            setAttr({ value: 'true', dynamic: false });
+            setAttr({ value: 'true', dynamic: false, shorthand: true });
             continue;
           }
           cursor += 1;
@@ -1114,35 +1202,19 @@ function parseTemplateMarkup(markup: string): ParsedTemplateNode[] {
             cursor = end >= 0 ? end + 1 : markup.length;
             setAttr({ value: rawVal, dynamic: false });
           } else if (markup[cursor] === '{') {
-            cursor += 1;
-            let depth = 1;
-            const startExpr = cursor;
-            while (cursor < markup.length && depth > 0) {
-              if (markup[cursor] === '{') depth++;
-              else if (markup[cursor] === '}') depth--;
-              if (depth > 0) cursor++;
-            }
-            const expr = markup.slice(startExpr, cursor).trim();
-            if (markup[cursor] === '}') cursor++;
-            setAttr({ value: expr, dynamic: true });
+            const parsed = readBalancedTemplateExpr(markup, cursor + 1);
+            cursor = parsed.nextCursor;
+            setAttr({ value: parsed.expr, dynamic: true });
           }
         }
         continue;
       }
 
       if (markup[cursor] === '{') {
-        cursor += 1;
-        let depth = 1;
-        const startExpr = cursor;
-        while (cursor < markup.length && depth > 0) {
-          if (markup[cursor] === '{') depth++;
-          else if (markup[cursor] === '}') depth--;
-          if (depth > 0) cursor++;
-        }
-        const expr = markup.slice(startExpr, cursor).trim();
-        if (markup[cursor] === '}') cursor++;
-        if (expr) {
-          nodes.push({ kind: 'expr', value: expr });
+        const parsed = readBalancedTemplateExpr(markup, cursor + 1);
+        cursor = parsed.nextCursor;
+        if (parsed.expr) {
+          nodes.push({ kind: 'expr', value: parsed.expr });
         }
         continue;
       }
@@ -1184,7 +1256,7 @@ function templateNodesToHCode(nodes: ParsedTemplateNode[]): string {
             .map(([k, info]) => {
               const safeKey = /^[a-zA-Z_$][\w$]*$/.test(k) ? k : JSON.stringify(k);
               if (!info.dynamic) {
-                return `${safeKey}: ${info.value === 'true' ? 'true' : JSON.stringify(info.value)}`;
+                return `${safeKey}: ${info.shorthand === true ? 'true' : JSON.stringify(info.value)}`;
               }
               if (/^on[A-Z]/.test(k)) {
                 return `${safeKey}: ${info.value}`;

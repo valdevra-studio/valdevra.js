@@ -801,13 +801,12 @@ async function consumeNdjsonStream(
       }
       let nl = buf.indexOf('\n');
       while (nl !== -1) {
-        const rawSeg = buf.slice(0, nl + 1);
-        const line = rawSeg.trim();
+        const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        bufBytes = buf ? Math.max(0, bufBytes - UTF8_ENCODER.encode(rawSeg).byteLength) : 0;
         if (line) onLine(line);
         nl = buf.indexOf('\n');
       }
+      bufBytes = buf ? UTF8_ENCODER.encode(buf).byteLength : 0;
     }
     buf += decoder.decode();
     if (bufBytes > maxBufferBytes || UTF8_ENCODER.encode(buf).byteLength > maxBufferBytes) {
@@ -3214,6 +3213,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       }
     };
 
+    let committed = false;
     try {
       const result = await runWithRetry(
         () => invokeOnce(),
@@ -3226,6 +3226,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         callOpts.onRollback?.(new Error(result.error ?? 'Action failed'));
         return result;
       }
+      committed = true;
 
       const tagsToSync = Array.from(
         new Set([...(result.revalidatedTags ?? []), ...(callOpts.revalidateTags ?? [])])
@@ -3243,8 +3244,10 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
 
       return result;
     } catch (err) {
-      if (typeof optimisticUndo === 'function') optimisticUndo();
-      callOpts.onRollback?.(err);
+      if (!committed) {
+        if (typeof optimisticUndo === 'function') optimisticUndo();
+        callOpts.onRollback?.(err);
+      }
       throw err;
     }
   }

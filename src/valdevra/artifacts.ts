@@ -101,7 +101,7 @@ function toBase64UrlBytes(bytes: Uint8Array): string {
 }
 
 function fromBase64UrlBytes(input: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]*$/.test(input)) return null;
+  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) return null;
   try {
     const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
     const binary = atob(padded);
@@ -290,7 +290,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     }
 
     const versions = await backend.listVersions(key);
-    const nextVersion = versions.length > 0 ? versions[versions.length - 1].version + 1 : 1;
+    const nextVersion = versions.reduce((max, item) => (item.version > max ? item.version : max), 0) + 1;
     const digestSha256 = await computeSha256Hex(bytes);
     let expiresAt: string | null = null;
     if (input.ttlSeconds !== undefined && input.ttlSeconds > 0) {
@@ -477,11 +477,16 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   }): Promise<string> {
     const safeKey = assertSafeArtifactKey(input.key);
     const token = await createSignedAccessToken({ ...input, key: safeKey });
-    const trimmedBaseUrl = input.baseUrl.trim();
+    const trimmedBaseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '';
     if (!/^https?:\/\//i.test(trimmedBaseUrl)) {
       throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
     }
-    const url = new URL(trimmedBaseUrl);
+    let url: URL;
+    try {
+      url = new URL(trimmedBaseUrl);
+    } catch {
+      throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must be a valid URL');
+    }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
     }

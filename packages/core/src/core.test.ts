@@ -53,6 +53,7 @@ import {
   createScopedStateManager,
   createSecretManager,
   createSelector,
+  createStore,
   createTagCache,
   createTieredCache,
   createToken,
@@ -17649,4 +17650,444 @@ test('Phase 181: router and data action handlers reject JSON nesting depth > 32 
   assert.equal(actionRes.status, 400);
 });
 
+test('Phase 182: hydrateIslands deep/depth sanitization, lazyComponent retry cancel/reset guard, stream timeout onError & custom element reconnect sync (ADR-200)', async () => {
+  // 1. hydrateIslands recursively strips nested unsafe keys and fails closed past depth 32
+  const receivedProps: Array<Record<string, unknown>> = [];
+  const IslandTarget = defineComponent<Record<string, unknown>>((props) => {
+    receivedProps.push(props);
+    return h('span', null, String((props.nested as { label?: string } | undefined)?.label ?? 'empty'));
+  }, { name: 'IslandTarget', island: true });
 
+  const nestedUnsafeJson = '{"nested":{"label":"ok","__proto__":{"pollutedNested":1},"constructor":{"x":2}}}';
+  const deepUnsafeJson = `${'{"a":'.repeat(36)}1${'}'.repeat(36)}`;
+  const dom = createMockDom();
+  const makeIslandNode = (propsJson: string) => {
+    const el = dom.adapter.createElement('div');
+    el.setAttribute('data-vwf-island', 'IslandTarget');
+    el.setAttribute('data-vwf-props', propsJson);
+    return el;
+  };
+  const root = dom.adapter.createElement('section');
+  const elNested = makeIslandNode(nestedUnsafeJson);
+  const elDeep = makeIslandNode(deepUnsafeJson);
+  root.appendChild(elNested);
+  root.appendChild(elDeep);
+  (root as unknown as { querySelectorAll: (s: string) => unknown[] }).querySelectorAll = () => [elNested, elDeep];
+
+  const handles = hydrateIslands(root, { IslandTarget }, { document: dom.adapter, mode: 'remount' });
+  assert.equal(handles.length, 2);
+  const nested = receivedProps[0].nested as Record<string, unknown>;
+  assert.equal(nested.label, 'ok');
+  assert.equal(Object.prototype.hasOwnProperty.call(nested, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(nested, 'constructor'), false);
+  assert.equal(({} as { pollutedNested?: number }).pollutedNested, undefined);
+  assert.deepEqual(Object.keys(receivedProps[1]), []);
+  for (const hd of handles) hd.unmount();
+
+  // 2. lazyComponent.reset() cancels pending retryDelay timer immediately and guards preload()
+  let tries = 0;
+  const CancelLazy = lazyComponent(
+    async () => {
+      tries += 1;
+      throw new Error(`fail-${tries}`);
+    },
+    { name: 'CancelLazy', retries: 3, retryDelayMs: 60_000 }
+  );
+  const startMs = Date.now();
+  const pendingPreload = CancelLazy.preload();
+  await new Promise((r) => setTimeout(r, 10));
+  CancelLazy.reset();
+  await assert.rejects(
+    () => pendingPreload,
+    (err: unknown) => err instanceof ValdevraViewError && err.code === 'LAZY_COMPONENT_RESET'
+  );
+  assert.ok(Date.now() - startMs < 2000, 'reset() must cancel long retryDelay timer immediately');
+
+  // 3. renderViewToStream notifies onError when a Suspense boundary hits timeoutMs
+  const streamErrors: Error[] = [];
+  const ForeverLazy = lazyComponent(() => new Promise<never>(() => {}), { name: 'ForeverLazy' });
+  const stream = renderViewToStream(
+    h(Suspense, { fallback: h('span', null, 'loading'), children: h(ForeverLazy, null) }),
+    { timeoutMs: 15, onError: (err) => streamErrors.push(err) }
+  );
+  const reader = stream.getReader();
+  const dec = new TextDecoder();
+  let html = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    html += dec.decode(value, { stream: true });
+  }
+  assert.ok(html.includes('data-vwf-stream-timeout="true"'));
+  assert.equal(streamErrors.length, 1);
+  assert.equal((streamErrors[0] as ValdevraViewError).code, 'STREAM_TIMEOUT');
+
+  // 4. defineCustomElement re-syncs observed attributes mutated while disconnected
+  const regMap = new Map<string, CustomElementConstructor>();
+  const parseCalls: Array<string | null> = [];
+  class MockEl {
+    attrs = new Map<string, string>();
+    childNodes: unknown[] = [];
+    textContent: string | null = '';
+    getAttribute(name: string) { return this.attrs.get(name) ?? null; }
+    setAttribute(name: string, val: string) { this.attrs.set(name, val); }
+    removeAttribute(name: string) { this.attrs.delete(name); }
+    appendChild(node: unknown) { this.childNodes.push(node); return node; }
+    removeChild(node: unknown) {
+      const idx = this.childNodes.indexOf(node);
+      if (idx >= 0) this.childNodes.splice(idx, 1);
+    }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+  const ceReg = defineCustomElement(
+    'vwf-phase182-reconnect',
+    (props: { label?: string }) => h('span', null, String(props.label ?? '')),
+    {
+      observedAttributes: ['label'],
+      shadow: false,
+      document: dom.adapter,
+      registry: { get: (n) => regMap.get(n), define: (n, c) => { regMap.set(n, c); } },
+      baseClass: MockEl as unknown as new (...args: unknown[]) => HTMLElement,
+      parseAttribute: (_name, val) => {
+        parseCalls.push(val);
+        return val ?? '';
+      },
+    }
+  );
+  const el = new (ceReg.elementClass as unknown as new () => MockEl & {
+    connectedCallback(): void;
+    disconnectedCallback(): void;
+  })();
+  el.attrs.set('label', 'first');
+  el.connectedCallback();
+  assert.deepEqual(parseCalls, ['first']);
+  el.disconnectedCallback();
+  // Mutate attribute directly without attributeChangedCallback, then reconnect
+  el.attrs.set('label', 'second');
+  el.connectedCallback();
+  assert.deepEqual(parseCalls, ['first', 'second']);
+  // Reconnecting again with unchanged attribute does not re-parse
+  el.disconnectedCallback();
+  el.connectedCallback();
+  assert.deepEqual(parseCalls, ['first', 'second']);
+  el.disconnectedCallback();
+});
+
+test('Phase 183: Tooltip cancels pending delayMs reveal timer on Escape in headless DOM (ADR-201)', async () => {
+  const dom = createTestDom();
+  type DispatchableEl = DomElementLike & {
+    querySelector(sel: string): DispatchableEl | null;
+    dispatch(event: string, init?: { key?: string }): void;
+  };
+  const host = dom.document.createElement('div') as unknown as DispatchableEl;
+  const handle = mountView(
+    host,
+    h(
+      Tooltip,
+      { content: 'Delayed tip', delayMs: 40, idPrefix: 'tip183' },
+      h('button', { type: 'button' }, 'Hover me')
+    ),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  const tipWrap = host.querySelector('span')!;
+  tipWrap.dispatch('focusin');
+  // Press Escape without stopPropagation while reveal timer is still pending
+  tipWrap.dispatch('keydown', { key: 'Escape' });
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(host.textContent?.includes('Delayed tip'), false);
+  handle.unmount();
+});
+
+test('Phase 184: compiler <vwf-template> quoted "true" attrs, string/template braces, and MultiSelect options guard (ADR-202)', () => {
+  const compiled = compileValdevraSource({
+    file: 'tpl184.ts',
+    target: 'client',
+    hoistStatic: false,
+    source: `export function Tpl() { return <vwf-template><div value="true" disabled title={label ?? '}'} onClick={() => emit(\`ok-\${a ? '}' : '{'}\`)}>{val ?? 'fallback }'}</div></vwf-template>; }`,
+  });
+  assert.ok(compiled.code.includes('value: "true"'), `expected string "true" value, got: ${compiled.code}`);
+  assert.ok(compiled.code.includes('disabled: true'), `expected boolean shorthand disabled: true, got: ${compiled.code}`);
+  assert.ok(compiled.code.includes(`title: () => (label ?? '}')`), `expected balanced title expr, got: ${compiled.code}`);
+  assert.ok(
+    compiled.code.includes(`onClick: () => emit(\`ok-\${a ? '}' : '{'}\`)`),
+    `expected balanced template-literal onClick expr, got: ${compiled.code}`
+  );
+  assert.ok(
+    compiled.code.includes(`() => (val ?? 'fallback }')`),
+    `expected balanced child expr with closing brace in string, got: ${compiled.code}`
+  );
+
+  const dom = createTestDom();
+  type DispatchableEl = DomElementLike & {
+    querySelector(sel: string): DispatchableEl | null;
+    dispatch(event: string): void;
+  };
+  const host = dom.document.createElement('div') as unknown as DispatchableEl;
+  const handle = mountView(
+    host,
+    h(MultiSelect, {
+      label: 'Tags',
+      options: null as unknown as ReadonlyArray<{ value: string; label: string }>,
+      defaultSelected: ['alpha'],
+    }),
+    { document: dom.document as unknown as DomDocumentAdapter }
+  );
+  assert.ok(host.textContent?.includes('alpha'));
+  const trigger = host.querySelector('button')!;
+  trigger.dispatch('click');
+  assert.equal(trigger.getAttribute?.('aria-expanded'), 'true');
+  handle.unmount();
+});
+
+test('Phase 185: seoA11y numeric aria-hidden tabindex, i18n malformed q-values, CSS Module quoted semicolons & token empty slug (ADR-203)', () => {
+  // 1. seoA11y: positive and padded tabindex inside aria-hidden are flagged; padded negative tabindex is excluded
+  const report = auditAccessibilityHtml(
+    `<html lang="en"><body><main><h1>Title</h1><div aria-hidden="true"><div tabindex="2">a</div><div tabindex=" 0 ">b</div><button tabindex=" -1 ">c</button></div></main></body></html>`
+  );
+  const focusableIssues = report.issues.filter((i) => i.code === 'A11Y_ARIA_HIDDEN_FOCUSABLE');
+  assert.equal(focusableIssues.length, 2);
+  assert.deepEqual(
+    focusableIssues.map((i) => i.tag),
+    ['div', 'div']
+  );
+
+  // 2. i18n: malformed q-values are dropped instead of defaulting to q=1
+  const parsedLangs = parseAcceptLanguageHeader('fr;q=abc, de;q=0.5.5, es;q=1.5, en;q=0.8, ja');
+  assert.deepEqual(parsedLangs, [
+    { locale: 'ja', q: 1 },
+    { locale: 'en', q: 0.8 },
+  ]);
+
+  // 3. styles: compileCssModule preserves semicolons inside quoted CSS strings during composes extraction
+  const mod = compileCssModule(
+    `.base { padding: 4px; }\n.chip { composes: base; content: "a;b"; }`,
+    'chip.module.css'
+  );
+  assert.ok(mod.css.includes('content: "a;b";'), `expected intact quoted semicolon, got: ${mod.css}`);
+  assert.equal(mod.css.includes('composes:'), false);
+  assert.ok(mod.classes.chip.includes(mod.classes.base));
+
+  // 4. styles: defineDesignTokens omits trailing empty .theme- selector for symbol-only theme names
+  const tokens = defineDesignTokens({
+    tokens: { bg: '#fff' },
+    themes: { '!!!': { bg: '#000' }, dark: { bg: '#111' } },
+  });
+  assert.equal(tokens.css.includes('.theme-,'), false);
+  assert.equal(/\.theme-\s*\{/.test(tokens.css), false);
+  assert.ok(tokens.css.includes('[data-theme="!!!"] {'));
+  assert.ok(tokens.css.includes('[data-theme="dark"], .theme-dark {'));
+});
+
+test('Phase 186: form computed disposal, store localStorage guard & tiered L1 TTL cap, NDJSON byte drift, and buildHref wildcard filtering (ADR-204)', async () => {
+  // 1. form.ts: bind(), watch(name), and subscribe() dispose internal computed nodes from signal registry
+  const { getSignalSnapshots: readSigs } = await import('./signals.ts');
+  const form = createForm({
+    id: 'adr204_form',
+    initialValues: { email: 'a@example.com', name: 'Alice' },
+  });
+  const countFormWatchers = () =>
+    readSigs().filter((s) => s.name.startsWith('adr204_form.') && s.kind === 'computed' && (s.name.includes('.bind(') || s.name.includes('.watch(') || s.name.endsWith('.watcher'))).length;
+
+  assert.equal(countFormWatchers(), 0);
+  const el = {
+    name: 'email',
+    type: 'text',
+    value: '',
+    addEventListener() {},
+    removeEventListener() {},
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const unbind = form.register('email').bind(el);
+  const unwatch = form.watch('email', () => {});
+  const unsub = form.subscribe(() => {});
+  assert.equal(countFormWatchers(), 3);
+  unbind();
+  unwatch();
+  unsub();
+  assert.equal(countFormWatchers(), 0);
+
+  // destroy() also disposes any still-active watchers
+  form.watch('name', () => {});
+  form.subscribe(() => {});
+  assert.equal(countFormWatchers(), 2);
+  form.destroy();
+  assert.equal(countFormWatchers(), 0);
+
+  // 2. store.ts: createStore() without persistKey skips touching throwing globalThis.localStorage getter
+  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  let localStorageReads = 0;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      localStorageReads += 1;
+      throw new Error('SecurityError: localStorage denied');
+    },
+  });
+  try {
+    const localOnly = createStore({
+      initialState: { count: 1 },
+      actions: { inc: (s: { count: number }) => ({ count: s.count + 1 }) },
+    });
+    assert.equal(localOnly.actions.inc().count, 2);
+    assert.equal(localStorageReads, 0);
+
+    const persisted = createStore({
+      persistKey: 'adr204_safe',
+      initialState: { count: 5 },
+      actions: {},
+    });
+    assert.equal(persisted.getState().count, 5);
+    assert.equal(localStorageReads, 1);
+  } finally {
+    if (prevDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', prevDescriptor);
+    } else {
+      delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  }
+
+  // 3. store.ts: createTieredCache() caps L1 TTL to positive l1TtlMs even when ttlMs: 0 is passed
+  let clock = 1_000;
+  const l1 = createTagCache({ now: () => clock });
+  const l2 = createMemoryCacheAdapter();
+  const tiered = createTieredCache({ l1, l2, l1TtlMs: 500 });
+  await tiered.set('cfg', { ok: true }, { ttlMs: 0 });
+  clock = 1_400;
+  assert.equal(l1.get('cfg').hit, true);
+  clock = 1_600;
+  assert.equal(l1.get('cfg').hit, false);
+  await tiered.close();
+
+  // 4. data.ts: consumeDeferredStream() handles invalid UTF-8 bytes without bufBytes drift and enforces maxBufferBytes
+  const encoder = new TextEncoder();
+  const frameHead = encoder.encode('{"type":"critical","ok":true,"note":"');
+  const invalidUtf8 = new Uint8Array(200).fill(0xff); // 200 raw bytes -> 600 UTF-8 bytes as U+FFFD
+  const frameTail = encoder.encode(`","wire":${JSON.stringify(serializeWireData({ ready: true }))}}\n`);
+  const chunk1 = new Uint8Array(frameHead.length + invalidUtf8.length + frameTail.length + 600);
+  chunk1.set(frameHead, 0);
+  chunk1.set(invalidUtf8, frameHead.length);
+  chunk1.set(frameTail, frameHead.length + invalidUtf8.length);
+  chunk1.fill(0x61, frameHead.length + invalidUtf8.length + frameTail.length); // 600-byte partial trailing line
+  const chunk2 = new Uint8Array(500).fill(0x62); // 600 + 500 = 1100 > maxBufferBytes (1024)
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(chunk1);
+      controller.enqueue(chunk2);
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    async () => {
+      const consumed = await consumeDeferredStream<{ ready: boolean }>(stream, { maxBufferBytes: 1024 });
+      await consumed.done;
+    },
+    (err: unknown) =>
+      err instanceof ValdevraDataError &&
+      err.code === 'STREAM_PROTOCOL_ERROR' &&
+      /buffer exceeds limit/i.test(err.message)
+  );
+
+  // 5. router.ts: buildHref() strips empty wildcard segments
+  assert.equal(buildHref('/docs/*slug', { slug: '/' }), '/docs');
+  assert.equal(buildHref('/docs/*slug', { slug: 'a/b/' }), '/docs/a/b');
+  assert.equal(buildHref('/docs/*slug', { slug: 'guides//intro' }), '/docs/guides/intro');
+});
+
+test('Phase 187: action post-commit rollback guard, DateSchema bounds, ObjectSchema unsafe keys, upload maxBytes, and DI multi inheritance validation (ADR-205)', async () => {
+  // 1. data.ts: createActionClient().call() does not roll back optimistic state on post-commit navigation failure
+  let undoCount = 0;
+  let rollbackCount = 0;
+  const postCommitClient = createActionClient({
+    fetch: async () =>
+      new Response(
+        JSON.stringify({ ok: true, actionId: 'save', status: 200, data: { saved: true }, redirectTo: '/done', revalidatedTags: [] }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      ),
+    router: {
+      invalidateTag: () => 0,
+      navigate: async () => {
+        throw new Error('post-commit navigation failure');
+      },
+    },
+  });
+  await assert.rejects(
+    () =>
+      postCommitClient.call(
+        'save',
+        { name: 'Ada' },
+        {
+          onOptimistic: () => () => {
+            undoCount += 1;
+          },
+          onRollback: () => {
+            rollbackCount += 1;
+          },
+        }
+      ),
+    /post-commit navigation failure/
+  );
+  assert.equal(undoCount, 0);
+  assert.equal(rollbackCount, 0);
+
+  // 2. validator.ts: DateSchema clones bounds and preserves tighter chained min()/max()
+  const minBound = new Date('2025-06-01T00:00:00.000Z');
+  const maxBound = new Date('2025-12-31T00:00:00.000Z');
+  const dateSchema = v
+    .date()
+    .min(minBound)
+    .min(new Date('2024-01-01T00:00:00.000Z'))
+    .max(maxBound)
+    .max(new Date('2026-01-01T00:00:00.000Z'));
+  minBound.setUTCFullYear(2020);
+  maxBound.setUTCFullYear(2030);
+  assert.equal(dateSchema.safeParse('2025-05-01T00:00:00.000Z').success, false);
+  assert.equal(dateSchema.safeParse('2026-01-01T00:00:00.000Z').success, false);
+  assert.equal(dateSchema.safeParse('2025-08-15T00:00:00.000Z').success, true);
+
+  // 3. validator.ts: ObjectSchema skips unsafe keys in shape during sync and async parsing
+  const unsafeShape: Record<string, typeof v.string extends () => infer R ? R : never> = { name: v.string() };
+  Object.defineProperty(unsafeShape, '__proto__', { value: v.string(), enumerable: true, configurable: true });
+  const objSchema = v.object(unsafeShape);
+  const inputPayload = JSON.parse('{"name":"ok","__proto__":"evil"}') as Record<string, unknown>;
+  const syncParsed = objSchema.safeParse(inputPayload);
+  const asyncParsed = await objSchema.safeParseAsync(inputPayload);
+  assert.equal(syncParsed.success, true);
+  assert.equal(asyncParsed.success, true);
+  if (syncParsed.success) assert.equal(Object.prototype.hasOwnProperty.call(syncParsed.data, '__proto__'), false);
+  if (asyncParsed.success) assert.equal(Object.prototype.hasOwnProperty.call(asyncParsed.data, '__proto__'), false);
+
+  // 4. security.ts: validateUploadFile() sanitizes NaN and negative maxBytes
+  const bytes = new Uint8Array([0x48, 0x69]);
+  assert.equal(
+    validateUploadFile({ filename: 'note.txt', bytes, maxBytes: -1 }).valid,
+    false
+  );
+  assert.equal(
+    validateUploadFile({ filename: 'note.txt', bytes, maxBytes: Number.NaN }).valid,
+    true
+  );
+  assert.equal(
+    validateUploadFile({ filename: 'note.txt', bytes, maxBytes: 1 }).valid,
+    false
+  );
+
+  // 5. di.ts: child container multi registration retains inherited parent non-multi entry during graph validation
+  const T_HOOK = createToken<string>('Hook');
+  const T_SCOPED_DEP = createToken<{ id: string }>('ScopedDep');
+  const parentDi = createContainer();
+  parentDi.register(T_SCOPED_DEP, () => ({ id: 's' }), { lifetime: 'scoped' });
+  parentDi.register(T_HOOK, () => 'parent-hook', {
+    lifetime: 'singleton',
+    dependencies: [T_SCOPED_DEP],
+  });
+  const childDi = parentDi.createChildContainer();
+  childDi.register(T_HOOK, () => 'child-hook', { lifetime: 'singleton', multi: true });
+  assert.equal(childDi.resolveAll(T_HOOK).length, 2);
+  assert.equal(childDi.detectCaptiveDependencies().length, 1);
+  assert.throws(
+    () => childDi.validateGraph({ checkCaptiveDependencies: true }),
+    (err: unknown) => err instanceof ValdevraDIError && err.code === 'CAPTIVE_DEPENDENCY'
+  );
+});

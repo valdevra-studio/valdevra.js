@@ -106,11 +106,17 @@ export function createStore<
   TActions extends Record<string, (state: TState, ...args: any[]) => TState | Partial<TState>>
 >(options: StoreOptions<TState, TActions>) {
   const maxHistory = sanitizeFiniteInt(options.maxHistory, 25, 0);
-  const storage =
-    options.storage ??
-    (typeof globalThis !== 'undefined' && 'localStorage' in globalThis
-      ? (globalThis.localStorage as StorageAdapter)
-      : undefined);
+  let storage: StorageAdapter | undefined = options.storage;
+  if (!storage && options.persistKey) {
+    try {
+      const g = globalThis as { localStorage?: StorageAdapter };
+      if (g && typeof g.localStorage?.getItem === 'function') {
+        storage = g.localStorage;
+      }
+    } catch {
+      // Ignore restricted storage environments (e.g. sandboxed iframes)
+    }
+  }
 
   let hydrated: TState = { ...options.initialState };
   if (options.persistKey && storage) {
@@ -1492,12 +1498,18 @@ export function createTieredCache(options: TieredCacheOptions) {
       typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs) && opts.ttlMs >= 0
         ? opts.ttlMs
         : undefined;
+    const effectiveL1TtlMs =
+      defaultL1TtlMs !== undefined
+        ? defaultL1TtlMs > 0
+          ? optTtl !== undefined && optTtl > 0
+            ? Math.min(optTtl, defaultL1TtlMs)
+            : defaultL1TtlMs
+          : 0
+        : undefined;
     const l1Opts: TagCacheSetOptions = {
       ...opts,
       namespace,
-      ...(defaultL1TtlMs !== undefined
-        ? { ttlMs: Math.min(optTtl ?? defaultL1TtlMs, defaultL1TtlMs) }
-        : {}),
+      ...(effectiveL1TtlMs !== undefined ? { ttlMs: effectiveL1TtlMs } : {}),
     };
     l1.set(key, value, l1Opts);
     await l2.set(key, value, { ...opts, namespace });

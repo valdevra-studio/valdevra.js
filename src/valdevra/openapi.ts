@@ -104,8 +104,12 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
 
     const primaryStatus = String(ep.statusCode ?? (ep.method === 'POST' ? 201 : 200));
     const responseJson = extractSchemaJson(ep.responseSchema);
-    const requestJson =
-      ep.method !== 'GET' && ep.method !== 'DELETE' ? extractSchemaJson(ep.requestSchema) : null;
+    const methodAllowsBody =
+      methodLower !== 'get' &&
+      methodLower !== 'head' &&
+      methodLower !== 'options' &&
+      methodLower !== 'delete';
+    const requestJson = methodAllowsBody ? extractSchemaJson(ep.requestSchema) : null;
 
     if (responseJson) {
       setSafeOpenApiProp(componentSchemas, `${ep.id}Response`, responseJson);
@@ -269,7 +273,7 @@ function jsonSchemaToTsType(node: JsonSchemaNode, indent = 0): string {
 }
 
 function escapeJsDoc(text: string): string {
-  return text.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\*\//g, '*\\/');
+  return String(text ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\*\//g, '*\\/');
 }
 
 const RESERVED_CLIENT_METHODS = new Set([
@@ -345,8 +349,13 @@ export function generateTypeScriptClient(
       args.push(`params: { ${paramNames.map((p) => `${formatTsPropertyKey(p)}: string`).join('; ')} }`);
     }
 
+    const methodLower = ep.method.toLowerCase();
     const reqType =
-      ep.requestSchema && ep.method !== 'GET' && ep.method !== 'DELETE'
+      ep.requestSchema &&
+      methodLower !== 'get' &&
+      methodLower !== 'head' &&
+      methodLower !== 'options' &&
+      methodLower !== 'delete'
         ? jsonSchemaToTsType(extractSchemaJson(ep.requestSchema) ?? { type: 'object' }, 2)
         : null;
     if (reqType) {

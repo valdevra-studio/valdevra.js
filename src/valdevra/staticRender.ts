@@ -211,7 +211,13 @@ function materializePattern(pattern: string, params: Record<string, string | und
       const key = part.slice(1) || 'wildcard';
       const val = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined;
       if (val) {
-        resolved.push(...val.replace(/^\/+/, '').split('/').map((s) => encodeURIComponent(s)));
+        resolved.push(
+          ...val
+            .replace(/^\/+/, '')
+            .split('/')
+            .filter(Boolean)
+            .map((s) => encodeURIComponent(s))
+        );
       }
       continue;
     }
@@ -774,7 +780,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       if (revalSec !== null && swrSec > 0 && ageSeconds <= revalSec + swrSec) {
         staleHits += 1;
         const alreadyInFlight = inflight.has(pathname);
-        const bgPromise = regeneratePath(pathname, matched, query, existing.generationCount)
+        const bgPromise = regeneratePath(pathname, matched, {}, existing.generationCount)
           .then(() => {})
           .catch(() => {});
         pendingRevalidations.add(bgPromise);
@@ -827,7 +833,7 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
 
     misses += 1;
     const prevCount = existing?.generationCount ?? 0;
-    const regenerated = await regeneratePath(pathname, matched, query, prevCount);
+    const regenerated = await regeneratePath(pathname, matched, {}, prevCount);
     if (!regenerated) {
       return {
         status: 500,

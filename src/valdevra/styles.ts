@@ -917,7 +917,31 @@ export function compileCssModule(
       .filter((c): c is string => Boolean(c))
       .map((hashed) => hashed.replace(new RegExp(`__${hashSuffix}$`), ''));
 
-    for (const stmt of body.split(';')) {
+    const splitDeclarations = (src: string): string[] => {
+      const parts: string[] = [];
+      let start = 0;
+      let i = 0;
+      while (i < src.length) {
+        const ch = src[i];
+        if (ch === '"' || ch === "'") {
+          i = skipCssString(src, i);
+          continue;
+        }
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === ';') {
+          parts.push(src.slice(start, i));
+          start = i + 1;
+        }
+        i++;
+      }
+      if (start < src.length) parts.push(src.slice(start));
+      return parts;
+    };
+
+    for (const stmt of splitDeclarations(body)) {
       const trimmed = stmt.trim();
       if (!trimmed) continue;
       const compMatch = /^composes\s*:\s*([^;]+)$/i.exec(trimmed);
@@ -1195,7 +1219,10 @@ export function defineDesignTokens<T extends DesignTokenScale>(
       }
       if (decls.length > 0) {
         const safeTheme = escapeCssStringLiteral(themeName);
-        const selector = `[data-theme="${safeTheme}"], .theme-${themeName.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        const themeSlug = themeName.replace(/[^a-zA-Z0-9_-]/g, '');
+        const selector = themeSlug
+          ? `[data-theme="${safeTheme}"], .theme-${themeSlug}`
+          : `[data-theme="${safeTheme}"]`;
         blocks.push(`${selector} {\n${decls.join('\n')}\n}`);
         if (options.prefersDarkTheme && themeName === options.prefersDarkTheme) {
           blocks.push(

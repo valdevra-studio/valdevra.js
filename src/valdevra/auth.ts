@@ -1164,6 +1164,9 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     candidateCode: string,
     hashedCodes: readonly string[]
   ): Promise<RecoveryCodeVerifyResult> {
+    if (typeof candidateCode !== 'string') {
+      return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
+    }
     const normalized = candidateCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!normalized) {
       return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
@@ -1907,12 +1910,15 @@ export function createServerSessionStore<
 
     return serializeCookie(cookieName, rawToken, {
       httpOnly: true,
-      secure: crossOriginPreview || (options.cookieOptions?.secure ?? false),
-      sameSite: crossOriginPreview ? 'None' : (options.cookieOptions?.sameSite ?? 'Lax'),
-      partitioned: crossOriginPreview || options.cookieOptions?.partitioned,
       path: '/',
       maxAge: maxAgeSec,
       ...(options.cookieOptions ?? {}),
+      ...(crossOriginPreview
+        ? { secure: true, sameSite: 'None' as const, partitioned: true }
+        : {
+            secure: options.cookieOptions?.secure ?? false,
+            sameSite: options.cookieOptions?.sameSite ?? 'Lax',
+          }),
       ...(overrideOptions ?? {}),
     });
   }
@@ -1920,13 +1926,16 @@ export function createServerSessionStore<
   function buildClearCookieHeader(overrideOptions?: CookieSerializeOptions): string {
     return serializeCookie(cookieName, '', {
       httpOnly: true,
-      secure: crossOriginPreview || (options.cookieOptions?.secure ?? false),
-      sameSite: crossOriginPreview ? 'None' : (options.cookieOptions?.sameSite ?? 'Lax'),
-      partitioned: crossOriginPreview || options.cookieOptions?.partitioned,
       path: '/',
       maxAge: 0,
       expires: new Date(0),
       ...(options.cookieOptions ?? {}),
+      ...(crossOriginPreview
+        ? { secure: true, sameSite: 'None' as const, partitioned: true }
+        : {
+            secure: options.cookieOptions?.secure ?? false,
+            sameSite: options.cookieOptions?.sameSite ?? 'Lax',
+          }),
       ...(overrideOptions ?? {}),
     });
   }

@@ -4135,12 +4135,13 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
       onCleanup(() => document.removeEventListener?.('pointerdown', onDocClick));
     });
 
+    const safeOptions = Array.isArray(props.options) ? props.options : [];
     const summaryText = (): string => {
       const sel = getSelected();
       if (sel.length === 0) return props.placeholder ?? 'Select options...';
       if (sel.length <= 2) {
         return sel
-          .map((v) => props.options.find((o) => o.value === v)?.label ?? v)
+          .map((v) => safeOptions.find((o) => o.value === v)?.label ?? v)
           .join(', ');
       }
       return `${sel.length} selected`;
@@ -4229,7 +4230,7 @@ export const MultiSelect = defineComponent<MultiSelectProps>(
                 flexDirection: 'column',
               },
             },
-            props.options.map((opt) =>
+            safeOptions.map((opt) =>
               h(
                 'button',
                 {

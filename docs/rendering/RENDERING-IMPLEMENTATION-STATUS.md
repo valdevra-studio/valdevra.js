@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-199`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-207`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 154/154 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 162/162 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -159,4 +159,12 @@ This document reflects **actual implemented and verified** functionality in the 
 | Hot-Path Unsafe-Key Allocation Hoisting & Core `htmlInternals.ts` Dedup (`ADR-197`) | `VERIFIED` | `src/valdevra/{security,viewInterop,realtime,streaming,middleware,repository,ai/toolExecutor,ai/protocols/mcp}.ts` + `ADR-197` |
 | Fail-Closed JSON Depth Guards & Cached Raw-Text Regexes (`ADR-198`) | `VERIFIED` | `src/valdevra/{realtime,view,ai/agents/llmAgent,ai/models/sse}.ts` + `{server,ai-models,ai-agents}.test.ts` + `ADR-198` |
 | Fail-Closed Router, Data & Artifact JSON Depth Guards (`ADR-199`) | `VERIFIED` | `src/valdevra/{router,data,artifacts}.ts` + `{core,server}.test.ts` + `ADR-199` |
+| Island Props Depth Sanitization, Lazy Retry Cancellation, Stream Timeout `onError` & Custom Element Reconnect Sync (`ADR-200`) | `VERIFIED` | `src/valdevra/{view,viewInterop}.ts` + `core.test.ts` Phase 182 + `ADR-200` |
+| RenderCache `304` `GET`/`HEAD` Scoping, RSC `emitFrame()` Error Downgrade, Per-Line Flight Buffer Bounds & Tooltip Escape Timer Cancel (`ADR-201`) | `VERIFIED` | `src/valdevra/{ssr,rsc,rscClient.tsx,viewComponents}.ts` + `{core,server,react}.test.*` Phase 183 + `ADR-201` |
+| `<vwf-template>` Shorthand Booleans & Balanced Expressions, `MultiSelect` Options Guard & RSC Action ID Trimming (`ADR-202`) | `VERIFIED` | `src/valdevra/{compiler,viewProComponents,rsc}.ts` + `{core,server}.test.ts` Phase 184 + `ADR-202` |
+| Numeric `aria-hidden` `tabindex` Auditing, `Accept-Language` Malformed `q=` Rejection, CSS Module Quote-Safe Declarations & Empty Token Slug Guard (`ADR-203`) | `VERIFIED` | `src/valdevra/{seoA11y,i18n,styles}.ts` + `core.test.ts` Phase 185 + `ADR-203` |
+| Form Computed Disposal, Store `localStorage`/TTL Guards, Drift-Free NDJSON Byte Accounting, Wildcard Filtering, ISR Query Isolation & Signal Snapshot Fault Isolation (`ADR-204`) | `VERIFIED` | `src/valdevra/{form,store,data,staticRender,router,signals}.ts` + `{core,server}.test.ts` Phase 186 + `ADR-204` |
+| Strict RFC 9110 Q-Values, `compress()` Slashless Type Guard, Action Post-Commit Rollback Guard, `DateSchema`/`ObjectSchema` Hardening, Upload `maxBytes` Bounds & DI Multi-Inheritance Validation (`ADR-205`) | `VERIFIED` | `src/valdevra/{middleware,edgeHttp,data,validator,security,di}.ts` + `{core,server}.test.ts` Phase 187 + `ADR-205` |
+| Auth Recovery/Preview Cookies, Storage Metadata/Sidecar/List/URL Guards, Realtime Send/Rejoin Safety, Job Drain Bounds & Workflow Cancellation Parity (`ADR-206`) | `VERIFIED` | `src/valdevra/{auth,storage,realtime,jobs,workflow}.ts` + `server.test.ts` Phase 188 + `ADR-206` |
+| Artifact Versions/URLs, GraphQL Escapes/Media-Type, OpenAPI Body/Summary Safety, `Vary: *`/ISR Error Guards & Iterative Repo Aggregates (`ADR-207`) | `VERIFIED` | `src/valdevra/{artifacts,graphql,openapi,edgeHttp,repository}.ts` + `server.test.ts` Phase 189 + `ADR-207` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

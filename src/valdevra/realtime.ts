@@ -225,7 +225,12 @@ export function createChannelClient(options: ChannelClientOptions) {
         break;
       }
       const raw = pendingQueue.shift()!;
-      socket.send(raw);
+      try {
+        socket.send(raw);
+      } catch {
+        pendingQueue.unshift(raw);
+        break;
+      }
     }
   }
 
@@ -237,11 +242,16 @@ export function createChannelClient(options: ChannelClientOptions) {
       (typeof socket.bufferedAmount !== 'number' || socket.bufferedAmount < maxBufferedAmountBytes) &&
       pendingQueue.length === 0
     ) {
-      socket.send(serialized);
-    } else {
-      enqueueSerialized(serialized);
-      flushQueue();
+      try {
+        socket.send(serialized);
+        return;
+      } catch {
+        enqueueSerialized(serialized);
+        return;
+      }
     }
+    enqueueSerialized(serialized);
+    flushQueue();
   }
 
   function ping(): boolean {
@@ -1085,7 +1095,9 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         return;
       }
 
-      removeConnectionFromCurrentRoom(conn);
+      if (conn.room !== parsed.data.room || conn.clientId !== parsed.data.clientId) {
+        removeConnectionFromCurrentRoom(conn);
+      }
 
       const member: ChannelMember = {
         clientId: parsed.data.clientId,

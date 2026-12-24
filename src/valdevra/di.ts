@@ -408,8 +408,7 @@ function createInternalContainer(
         const localMulti = multiRegistry.get(id);
         if (localMulti && localMulti.length > 0) {
           const existing = combined.get(id);
-          const inheritedMulti = existing ? existing.filter((d) => d.multi) : [];
-          combined.set(id, [...inheritedMulti, ...localMulti]);
+          combined.set(id, existing ? [...existing, ...localMulti] : [...localMulti]);
         } else {
           combined.set(id, [descriptor]);
         }

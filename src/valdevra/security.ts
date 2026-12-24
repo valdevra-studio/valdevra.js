@@ -1004,7 +1004,10 @@ export interface UploadValidationResult {
 }
 
 export function validateUploadFile(input: UploadValidationInput): UploadValidationResult {
-  const maxBytes = input.maxBytes ?? 10 * 1024 * 1024;
+  const maxBytes =
+    input.maxBytes !== undefined && Number.isFinite(input.maxBytes)
+      ? Math.max(0, input.maxBytes)
+      : 10 * 1024 * 1024;
   const sanitized = sanitizeFilename(input.filename);
   const declared = input.declaredMime ? input.declaredMime.split(';')[0].trim().toLowerCase() : null;
   const detected = detectMimeFromMagicBytes(input.bytes);

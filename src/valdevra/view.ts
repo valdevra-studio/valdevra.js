@@ -538,11 +538,18 @@ export function lazyComponent<TProps extends Record<string, any> = Record<string
   const retryDelay = clampTimerMs(options.retryDelayMs);
   const attemptTimeout = clampTimerMs(options.timeoutMs);
   let epoch = 0;
+  let cancelRetryDelay: (() => void) | null = null;
   const state: LazyComponentState<TProps> = {
     status: 'idle',
     loaded: null,
     error: null,
     promise: null,
+  };
+
+  const stopRetryDelay = () => {
+    const cancel = cancelRetryDelay;
+    cancelRetryDelay = null;
+    cancel?.();
   };
 
   const runAttempt = () =>
@@ -576,7 +583,18 @@ export function lazyComponent<TProps extends Record<string, any> = Record<string
           lastErr = err;
           if (myEpoch !== epoch) return;
           if (i < maxRetries && retryDelay) {
-            await new Promise((r) => setTimeout(r, retryDelay));
+            await new Promise<void>((resolve) => {
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(t);
+                if (cancelRetryDelay === finish) cancelRetryDelay = null;
+                resolve();
+              };
+              const t = setTimeout(finish, retryDelay);
+              cancelRetryDelay = finish;
+            });
           }
         }
       }
@@ -609,11 +627,18 @@ export function lazyComponent<TProps extends Record<string, any> = Record<string
   LazyWrapper.preload = async () => {
     await ensureLoaded();
     if (state.status === 'rejected' || state.error) throw state.error;
-    return state.loaded!;
+    if (!state.loaded) {
+      throw new ValdevraViewError(
+        'Lazy component was reset before loading completed',
+        'LAZY_COMPONENT_RESET'
+      );
+    }
+    return state.loaded;
   };
 
   LazyWrapper.reset = () => {
     epoch += 1;
+    stopRetryDelay();
     state.status = 'idle';
     state.loaded = null;
     state.error = null;
@@ -1313,6 +1338,14 @@ export function renderViewToStream(
             }
             if (isStopped()) return;
 
+            if (timedOut) {
+              options.onError?.(
+                new ValdevraViewError(
+                  `Streaming boundary "${boundary.id}" timed out`,
+                  'STREAM_TIMEOUT'
+                )
+              );
+            }
             const resolvedHtml = timedOut
               ? `<div data-vwf-stream-timeout="true">Streaming boundary timed out</div>`
               : neutralizeUnmatchedTemplateClose(boundary.renderResolved());
@@ -3082,6 +3115,41 @@ function createEmptyMountStats(): MountStats {
 
 export type IslandHydrationStrategy = 'load' | 'idle' | 'visible' | 'interaction' | 'media';
 
+const MAX_ISLAND_PROPS_DEPTH = 32;
+
+function sanitizeIslandPropsValue(
+  value: unknown,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet()
+): unknown {
+  if (depth > MAX_ISLAND_PROPS_DEPTH) {
+    throw new RangeError(`Island props exceeded maximum nesting depth (${MAX_ISLAND_PROPS_DEPTH})`);
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (ancestors.has(value)) {
+    throw new TypeError('Cyclic object reference detected in island props');
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeIslandPropsValue(item, depth + 1, ancestors));
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_PROP_KEYS.has(k)) continue;
+      Object.defineProperty(clean, k, {
+        value: sanitizeIslandPropsValue(v, depth + 1, ancestors),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return clean;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 export function hydrateIslands(
   rootElement: DomElementLike,
   registry: Record<string, ComponentType<any>>,
@@ -3113,7 +3181,7 @@ export function hydrateIslands(
       try {
         const parsed: unknown = JSON.parse(rawProps);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          parsedProps = mergeSafeProps(null, parsed as Record<string, unknown>);
+          parsedProps = sanitizeIslandPropsValue(parsed) as Record<string, unknown>;
         }
       } catch {
         parsedProps = {};

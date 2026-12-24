@@ -465,8 +465,17 @@ function tokenizeGraphql(source: string): Token[] {
             if (esc === 'n') out += '\n';
             else if (esc === 't') out += '\t';
             else if (esc === 'r') out += '\r';
+            else if (esc === 'b') out += '\b';
+            else if (esc === 'f') out += '\f';
             else if (esc === '"' || esc === '\\' || esc === '/') out += esc;
-            else out += esc ?? '';
+            else if (esc === 'u') {
+              const hex = source.slice(i + 1, i + 5);
+              if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+                throw new GraphqlSyntaxError(`Invalid Unicode escape sequence in GraphQL string at position ${i}`, i);
+              }
+              out += String.fromCharCode(Number.parseInt(hex, 16));
+              i += 4;
+            } else out += esc ?? '';
             i++;
           } else {
             out += source[i++];
@@ -1606,6 +1615,7 @@ async function readBoundedGraphqlText(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!value || value.byteLength === 0) continue;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => undefined);
@@ -1614,7 +1624,11 @@ async function readBoundedGraphqlText(
       chunks.push(value);
     }
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader already released/cancelled
+    }
   }
   const out = new Uint8Array(totalBytes);
   let offset = 0;
@@ -1671,7 +1685,8 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
           );
         }
         const text = body.text;
-        if (ct.toLowerCase().includes('application/graphql')) {
+        const mediaType = ct.split(';')[0].trim().toLowerCase();
+        if (mediaType === 'application/graphql') {
           query = text;
         } else {
           const rawParsed = JSON.parse(text || '{}') as unknown;

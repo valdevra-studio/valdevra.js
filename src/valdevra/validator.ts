@@ -792,15 +792,21 @@ export class DateSchema extends BaseSchema<Date> {
 
   min(date: Date, message?: string): DateSchema {
     const next = this.clone();
-    next.minDate = date;
-    next.minMsg = message;
+    const bound = new Date(date.getTime());
+    if (!next.minDate || bound.getTime() >= next.minDate.getTime()) {
+      next.minDate = bound;
+      next.minMsg = message;
+    }
     return next;
   }
 
   max(date: Date, message?: string): DateSchema {
     const next = this.clone();
-    next.maxDate = date;
-    next.maxMsg = message;
+    const bound = new Date(date.getTime());
+    if (!next.maxDate || bound.getTime() <= next.maxDate.getTime()) {
+      next.maxDate = bound;
+      next.maxMsg = message;
+    }
     return next;
   }
 
@@ -1126,6 +1132,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
     const output: Record<string, unknown> = {};
 
     for (const key of Object.keys(this.shape)) {
+      if (isUnsafeObjKey(key)) continue;
       const fieldPath = path ? `${path}.${key}` : key;
       const rawVal = hasOwn(input, key) ? input[key] : undefined;
       const parsed = this.shape[key].safeParse(rawVal, fieldPath);
@@ -1159,7 +1166,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
     const errors: ValidationIssue[] = [];
     const output: Record<string, unknown> = {};
 
-    const keys = Object.keys(this.shape);
+    const keys = Object.keys(this.shape).filter((key) => !isUnsafeObjKey(key));
     const parsedEntries = await Promise.all(
       keys.map(async (key) => {
         const fieldPath = path ? `${path}.${key}` : key;

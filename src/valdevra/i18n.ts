@@ -180,11 +180,15 @@ export function parseAcceptLanguageHeader(header: string): Array<{ locale: strin
       if (!rawLoc || rawLoc === '*') return null;
       let q = 1;
       for (const p of params) {
-        const m = /^q\s*=\s*([0-9.]+)$/i.exec(p.trim());
-        if (m) {
-          const parsed = Number(m[1]);
-          if (Number.isFinite(parsed)) q = Math.min(1, Math.max(0, parsed));
+        const qMatch = /^q\s*=(.*)$/i.exec(p.trim());
+        if (!qMatch) continue;
+        const val = qMatch[1].trim();
+        if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(val)) {
+          q = 0;
+          break;
         }
+        const parsed = Number(val);
+        q = Number.isFinite(parsed) ? Math.min(1, Math.max(0, parsed)) : 0;
       }
       return { locale: normalizeLocale(rawLoc), q };
     })
