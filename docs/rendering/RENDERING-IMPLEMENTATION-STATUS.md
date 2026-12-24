@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-211`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-218`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 166/166 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 173/173 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -171,4 +171,11 @@ This document reflects **actual implemented and verified** functionality in the 
 | SSR ETag Backslash Parity, ISR Credential/Timestamp Guards, RSC Action ID/Origin Trimming & Tenancy Hardening (`ADR-209`) | `VERIFIED` | `src/valdevra/{ssr,staticRender,rsc,tenancy}.ts` + `server.test.ts` Phase 191 + `ADR-209` |
 | Cloud Artifact URL/Cycle/Token Guards, Deploy Platform Validation, Sandbox Import Comments & Codegen Test Parity (`ADR-210`) | `VERIFIED` | `src/valdevra/{cloudArtifacts,deployers,sandbox,codegen}.ts` + `server.test.ts` Phase 192 + `ADR-210` |
 | Resource Hint Credential/Nonce Guards, Adapter Isolation, Recursive Critical CSS & Hoist Prologue Safety (`ADR-211`) | `VERIFIED` | `src/valdevra/{viewInterop,adapters,styles,compiler}.ts` + `server.test.ts` Phase 193 + `ADR-211` |
+| RSC Client Credential/Style/Action/Key Hardening & View Tag/Userinfo Guards (`ADR-212`) | `VERIFIED` | `src/valdevra/{rscClient.tsx,view.ts}` + `{core,react}.test.*` + `ADR-212` |
+| SEO/Canonical Credential & Scheme Guards, Bare `%` Color Parsing & Avatar Userinfo Rejection (`ADR-213`) | `VERIFIED` | `src/valdevra/{seoA11y,viewProComponents}.ts` + `core.test.ts` + `ADR-213` |
+| URL Sanitizer, Redirect, Route CSRF & RSC Origin Userinfo/Control-Char Guards (`ADR-214`) | `VERIFIED` | `src/valdevra/{security,router,rsc}.ts` + `{core,server}.test.ts` + `ADR-214` |
+| Data Action & Edge CSRF Userinfo/Control-Char Guards & Resource Hint Trim Safety (`ADR-215`) | `VERIFIED` | `src/valdevra/{data,edgeHttp,viewInterop}.ts` + `{core,server}.test.ts` + `ADR-215` |
+| Untrimmed Control-Char Guards in ISR Resolve, Asset Styles/Manifests & RSC Actions (`ADR-216`) | `VERIFIED` | `src/valdevra/{staticRender.ts,styles.ts,rscClient.tsx}` + `{core,server,react}.test.*` + `ADR-216` |
+| Untrimmed Control-Char Guards in Redirects, Outbound URLs, SEO Helpers & Avatar (`ADR-217`) | `VERIFIED` | `src/valdevra/{router,security,seoA11y,viewProComponents}.ts` + `core.test.ts` + `ADR-217` |
+| Untrimmed Control-Char & Credentialed URL Guards in RSC, Tenancy, Artifacts, Cloud Artifacts, Storage & Auth (`ADR-218`) | `VERIFIED` | `src/valdevra/{rsc,tenancy,artifacts,cloudArtifacts,storage,auth}.ts` + `server.test.ts` + `ADR-218` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

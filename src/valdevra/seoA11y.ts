@@ -2,7 +2,7 @@
 // Valdevra.js SEO, Metadata, Sitemap, Robots & Accessibility Diagnostics
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
-import { BAD_HTTP_RE, HTTP_HIER_RE, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -133,35 +133,22 @@ export interface A11yAuditReport {
   issues: DiagnosticIssue[];
 }
 
-function escapeXmlAndHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
 const hasOwn = Object.prototype.hasOwnProperty;
 
 function isSafeHttpOrRelativeUrl(url: string): boolean {
+  if (CONTROL_CHAR_RE.test(url)) return false;
   const trimmed = url.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return false;
+  if (!trimmed) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
   return isSafeAbsoluteHttpUrl(trimmed);
 }
 
 function isSafeAbsoluteHttpUrl(url: string): boolean {
+  if (CONTROL_CHAR_RE.test(url)) return false;
   const trimmed = url.trim();
-  if (!HTTP_HIER_RE.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
+  if (!HTTP_HIER_RE.test(trimmed)) return false;
+  return !hasHttpUserinfo(trimmed);
 }
 
 export function mergePageMetadata(
@@ -218,13 +205,7 @@ export function buildJsonLdScript(
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-  const nonceAttr =
-    typeof options.nonce === 'string' &&
-    options.nonce.length > 0 &&
-    options.nonce.length <= 256 &&
-    !/[\s\u0000-\u001f\u007f]/.test(options.nonce)
-      ? ` nonce="${escapeXmlAndHtml(options.nonce)}"`
-      : '';
+  const nonceAttr = safeNonceAttr(options.nonce);
   return `<script type="application/ld+json"${nonceAttr}>${safeJson}</script>`;
 }
 
@@ -407,12 +388,15 @@ export function normalizeCanonicalUrl(
   options: CanonicalUrlOptions = {}
 ): string {
   const trimmed = rawUrl.trim();
-  if (BAD_HTTP_RE.test(trimmed)) {
+  if (CONTROL_CHAR_RE.test(rawUrl) || BAD_HTTP_RE.test(trimmed) || hasHttpUserinfo(trimmed)) {
     throw new TypeError(`Invalid canonical URL: "${rawUrl}"`);
   }
   const isRelative =
     trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
   const parsed = new URL(trimmed, 'https://valdevra.local');
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new TypeError(`Invalid canonical URL: "${rawUrl}"`);
+  }
 
   if (options.stripHash !== false) {
     parsed.hash = '';
@@ -1072,7 +1056,9 @@ function parseCssColor(raw: string): RgbaColor | null {
     }
     const parseChannel = (token: string): number | null => {
       if (token.endsWith('%')) {
-        const pct = Number(token.slice(0, -1));
+        const raw = token.slice(0, -1);
+        if (!raw) return null;
+        const pct = Number(raw);
         return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : null;
       }
       const num = Number(token);
@@ -1087,7 +1073,9 @@ function parseCssColor(raw: string): RgbaColor | null {
     const alphaRaw = slashParts.length === 2 ? slashParts[1].trim() : rgbTokens[3];
     if (alphaRaw !== undefined) {
       if (alphaRaw.endsWith('%')) {
-        const pct = Number(alphaRaw.slice(0, -1));
+        const raw = alphaRaw.slice(0, -1);
+        if (!raw) return null;
+        const pct = Number(raw);
         if (!Number.isFinite(pct)) return null;
         a = Math.min(1, Math.max(0, pct / 100));
       } else {

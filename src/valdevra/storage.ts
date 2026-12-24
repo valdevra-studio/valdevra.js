@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
 import type {
   ArtifactRecordMetadata,
   ArtifactStorageBackend,
@@ -2694,8 +2695,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payloadB64));
     const token = `${payloadB64}.${toBase64Url(new Uint8Array(sigBuf))}`;
 
-    const rawBaseUrl = (input.baseUrl ?? 'https://storage.local/objects').trim();
-    if (!/^https?:\/\//i.test(rawBaseUrl)) {
+    const untrimmedBaseUrl = input.baseUrl ?? 'https://storage.local/objects';
+    const rawBaseUrl = untrimmedBaseUrl.trim();
+    if (CONTROL_CHAR_RE.test(untrimmedBaseUrl) || !HTTP_HIER_RE.test(rawBaseUrl)) {
       throw new ValdevraStorageError(
         'VALIDATION_FAILED',
         'Signed URL baseUrl must use http or https protocol',
@@ -2716,6 +2718,13 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       throw new ValdevraStorageError(
         'VALIDATION_FAILED',
         'Signed URL baseUrl must use http or https protocol',
+        400
+      );
+    }
+    if (base.username || base.password) {
+      throw new ValdevraStorageError(
+        'VALIDATION_FAILED',
+        'Signed URL baseUrl must not contain embedded credentials',
         400
       );
     }
@@ -2821,12 +2830,14 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     let parsed: URL;
     try {
       if (typeof rawUrl === 'string') {
+        if (CONTROL_CHAR_RE.test(rawUrl)) return null;
         const trimmed = rawUrl.trim();
-        if (!/^https?:\/\//i.test(trimmed)) return null;
+        if (!HTTP_HIER_RE.test(trimmed)) return null;
         parsed = new URL(trimmed);
       } else {
         parsed = rawUrl;
       }
+      if (parsed.username || parsed.password) return null;
     } catch {
       return null;
     }

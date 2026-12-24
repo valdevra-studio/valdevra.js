@@ -1344,3 +1344,67 @@ test('@valdevra/react ADR-201: consumeRscFlightStream drains valid multi-line ch
     /exceeded 128 bytes/
   );
 });
+
+test('@valdevra/react ADR-212: rscClient blocks credentialed URLs, sanitizes intrinsic style objects, enforces strict action ok/actionId & finite elemKey', async () => {
+  const flight = [
+    '0:["$","div",null,{"children":[',
+    '["$","a","a1",{"href":"https://user:pass@evil.example/login","children":"cred-link"}],',
+    '["$","img","i1",{"src":"http://admin:secret@evil.example/pic.png","srcSet":"https://u:p@evil.example/1x.png 1x","alt":"cred-img"}],',
+    '["$","p","p1",{"style":{"color":"navy","backgroundImage":"url(javascript:alert(1))","borderImage":"url(https://u:p@evil.example/b.png)","behavior":"url(evil.htc)","width":"expression(1)","opacity":0.5,"zIndex":null},"children":"styled"}],',
+    '["$","span","s1",{"style":{"background":"url(data:text/html,<script>1</script>)"},"children":"dropped-style"}]',
+    ']}]',
+  ].join('');
+  const html = renderToStaticMarkup(<ValdevraRscOutlet payload={flight} />);
+  assert.equal(html.includes('evil.example'), false);
+  assert.equal(html.includes('javascript:'), false);
+  assert.equal(html.includes('behavior'), false);
+  assert.equal(html.includes('expression('), false);
+  assert.equal(html.includes('data:text/html'), false);
+  assert.ok(html.includes('color:navy'));
+  assert.ok(html.includes('opacity:0.5'));
+  assert.ok(html.includes('dropped-style'));
+
+  // Finite elemKey check (Infinity / NaN are never used as React keys even via pre-decoded payload)
+  const nanDecoded = decodeRscFlightText('0:["$","em",0,{"children":"ok"}]');
+  (nanDecoded.root as unknown[])[2] = Number.NaN;
+  const nanHtml = renderToStaticMarkup(<ValdevraRscOutlet payload={nanDecoded} />);
+  assert.ok(nanHtml.includes('<em>ok</em>'));
+
+  // callRscAction treats non-boolean parsed.ok strictly and returns trimmed actionId on fallback/error
+  const strFalseRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: '  saveItem  ',
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ ok: 'false', result: 'nope' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  assert.equal(strFalseRes.ok, false);
+  assert.equal(strFalseRes.actionId, 'saveItem');
+
+  const nonJsonTrimRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: '  badJson  ',
+    fetchImpl: async () => new Response('<html>500</html>', { status: 500 }),
+  });
+  assert.equal(nonJsonTrimRes.ok, false);
+  assert.equal(nonJsonTrimRes.actionId, 'badJson');
+});
+
+test('@valdevra/react ADR-216: callRscAction rejects untrimmed control characters in actionId before .trim()', async () => {
+  let called = false;
+  const badRes = await callRscAction({
+    endpoint: 'https://example.test/_rsc',
+    actionId: 'saveItem\x0b',
+    fetchImpl: async () => {
+      called = true;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+  assert.equal(called, false);
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.error ?? '', /control characters/i);
+});
+
+

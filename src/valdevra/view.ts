@@ -1,5 +1,5 @@
 import { batch, effect, signal } from './signals.ts';
-import { BAD_HTTP_RE, escapeHtmlText, HTML_COMMENT_RE, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
 import type { Schema } from './validator.ts';
 
@@ -713,11 +713,8 @@ function isSafeAttrUrl(attrName: string, value: string): boolean {
   const ok = (v: string): boolean => {
     // eslint-disable-next-line no-control-regex
     const c = v.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-    return /^(?:\/?\\|javascript:|vbscript:)/.test(c) || BAD_HTTP_RE.test(c)
-      ? false
-      : c.startsWith('data:')
-        ? c.startsWith('data:image/') && (lo === 'src' || !c.startsWith('data:image/svg'))
-        : true;
+    if (/^(?:\/?\\|javascript:|vbscript:)/.test(c) || BAD_HTTP_RE.test(c) || hasHttpUserinfo(c)) return false;
+    return !c.startsWith('data:') || (c.startsWith('data:image/') && (lo === 'src' || !c.startsWith('data:image/svg')));
   };
   if (lo !== 'srcset' && lo !== 'imagesrcset') return !URL_BEARING_ATTRS.has(lo) || ok(value);
   const parts = value.split(',');
@@ -728,20 +725,6 @@ function isSafeAttrUrl(attrName: string, value: string): boolean {
     if (!ok(cand.split(/\s+/)[0] ?? '')) return false;
   }
   return true;
-}
-
-function escapeHtmlAttr(str: string): string {
-  return escapeHtmlText(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-function safeNonceAttr(nonce?: string): string {
-  return typeof nonce === 'string' &&
-    nonce.length > 0 &&
-    nonce.length <= 256 &&
-    // eslint-disable-next-line no-control-regex
-    !/[\s\u0000-\u001f\u007f]/.test(nonce)
-    ? ` nonce="${escapeHtmlAttr(nonce)}"`
-    : '';
 }
 
 function camelToKebabCss(key: string): string {
@@ -958,7 +941,7 @@ function renderOpeningTag(
   props: Record<string, unknown>
 ): { tag: string; open: string; isVoid: boolean; trustedHtml: string | null } | null {
   const tag = String(rawType).replace(/[^a-zA-Z0-9:-]/g, '');
-  if (!tag) return null;
+  if (!/^[a-zA-Z]/.test(tag)) return null;
   const { attrs, trustedHtml } = renderIntrinsicAttrsToString(props);
   return {
     tag,

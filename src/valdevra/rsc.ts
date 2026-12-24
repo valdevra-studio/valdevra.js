@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -512,8 +513,6 @@ export interface CreateRscHandlerOptions<TContext = Record<string, unknown>> {
   timeoutMs?: number;
 }
 
-const RSC_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-
 async function readActionBody(
   request: Request,
   maxBytes: number
@@ -565,11 +564,12 @@ export function createRscHandler<TContext = Record<string, unknown>>(
 
   const actionMap = new Map<string, RscServerActionDefinition<any, any, TContext>>();
   for (const action of options.actions ?? []) {
-    const normalizedId = typeof action.id === 'string' ? action.id.trim() : '';
+    const rawId = typeof action.id === 'string' ? action.id : '';
+    const normalizedId = rawId.trim();
     if (!normalizedId) {
       throw new Error('RSC server action id must be a non-empty string');
     }
-    if (RSC_CONTROL_CHAR_RE.test(normalizedId)) {
+    if (CONTROL_CHAR_RE.test(rawId)) {
       throw new Error('RSC server action id must not contain control characters');
     }
     if (actionMap.has(normalizedId)) {
@@ -580,12 +580,16 @@ export function createRscHandler<TContext = Record<string, unknown>>(
 
   return async (request: Request): Promise<Response> => {
     if (request.method.toUpperCase() === 'POST') {
-      const origin = request.headers.get('origin')?.trim() || '';
-      const referer = request.headers.get('referer')?.trim() || '';
+      const rawOrigin = request.headers.get('origin') ?? '';
+      const rawReferer = request.headers.get('referer') ?? '';
+      const origin = rawOrigin.trim();
+      const referer = rawReferer.trim();
       if (origin || referer) {
         let requestOrigin: string;
         try {
-          if (!/^https?:\/\//i.test(request.url.trim())) throw new TypeError('Invalid request URL');
+          if (CONTROL_CHAR_RE.test(request.url) || !HTTP_HIER_RE.test(request.url.trim())) {
+            throw new TypeError('Invalid request URL');
+          }
           requestOrigin = new URL(request.url).origin.toLowerCase();
         } catch {
           return new Response(JSON.stringify({ ok: false, error: 'Invalid request URL' }), {
@@ -594,11 +598,13 @@ export function createRscHandler<TContext = Record<string, unknown>>(
           });
         }
         const parseOrigin = (raw: string): string | null => {
+          if (CONTROL_CHAR_RE.test(raw)) return null;
           const trimmed = raw.trim();
-          if (!/^https?:\/\//i.test(trimmed)) return null;
+          if (!HTTP_HIER_RE.test(trimmed)) return null;
           try {
             const parsed = new URL(trimmed);
-            return parsed.origin === 'null' ? null : parsed.origin.toLowerCase();
+            if (parsed.username || parsed.password || parsed.origin === 'null') return null;
+            return parsed.origin.toLowerCase();
           } catch {
             return null;
           }
@@ -608,7 +614,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
             .map(parseOrigin)
             .filter((o): o is string => o !== null)
         );
-        const candidate = parseOrigin(origin || referer);
+        const candidate = parseOrigin(origin ? rawOrigin : rawReferer);
         if (!candidate || (candidate !== requestOrigin && !allowedLower.has(candidate))) {
           return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
             status: 403,
@@ -637,7 +643,9 @@ export function createRscHandler<TContext = Record<string, unknown>>(
     }
 
     if (request.method.toUpperCase() === 'POST') {
-      let actionId = (request.headers.get('x-valdevra-action') ?? '').trim();
+      const rawHeaderActionId = request.headers.get('x-valdevra-action') ?? '';
+      let rawActionId = rawHeaderActionId;
+      let actionId = rawHeaderActionId.trim();
       let payload: unknown = {};
       try {
         const body = await readActionBody(request, maxActionBodyBytes);
@@ -652,7 +660,8 @@ export function createRscHandler<TContext = Record<string, unknown>>(
           const parsed = sanitizeRscPayload(JSON.parse(raw)) as unknown;
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const record = parsed as { actionId?: unknown; args?: unknown };
-            if (!actionId && typeof record.actionId === 'string') {
+            if (!actionId && !CONTROL_CHAR_RE.test(rawActionId) && typeof record.actionId === 'string') {
+              rawActionId = record.actionId;
               actionId = record.actionId.trim();
             }
             payload = Object.prototype.hasOwnProperty.call(record, 'args') ? record.args : record;
@@ -667,7 +676,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
         });
       }
 
-      if (!actionId || RSC_CONTROL_CHAR_RE.test(actionId)) {
+      if (!actionId || CONTROL_CHAR_RE.test(rawActionId)) {
         return new Response(JSON.stringify({ ok: false, error: 'Invalid RSC actionId' }), {
           status: 400,
           headers: { 'content-type': 'application/json; charset=utf-8' },

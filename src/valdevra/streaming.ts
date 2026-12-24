@@ -1,6 +1,6 @@
+import { HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS } from './htmlInternals.ts';
 import { escapeHtml, isSafeCspNonce } from './ssr.ts';
 
-const UNSAFE_SSE_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface PreloadAsset {
   href: string;
@@ -16,7 +16,7 @@ function isSafeAssetHref(href: string): boolean {
   const pathPart = trimmed.split('?')[0].split('#')[0];
   if (/[;,\\]/.test(pathPart)) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
-  if (!/^https?:\/\//i.test(trimmed)) return false;
+  if (!HTTP_HIER_RE.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password;

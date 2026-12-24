@@ -1,6 +1,7 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
 import {
   BAD_HTTP_RE,
+  CONTROL_CHAR_RE,
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_OBJECT_KEYS,
 } from './htmlInternals.ts';
@@ -2543,11 +2544,13 @@ function appendFormValue(target: Record<string, unknown>, rawKey: string, val: u
 
 
 function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): boolean {
-  if (!rawHeader) return false;
+  if (!rawHeader || CONTROL_CHAR_RE.test(rawHeader)) return false;
   const trimmed = rawHeader.trim();
   if (!HTTP_HIER_RE.test(trimmed)) return false;
   try {
-    return new URL(trimmed).origin.toLowerCase() === expectedOrigin;
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password || parsed.origin === 'null') return false;
+    return parsed.origin.toLowerCase() === expectedOrigin;
   } catch {
     return false;
   }
@@ -2783,8 +2786,9 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     if (requireCsrf && actionDef.csrf !== false) {
       const originHeader = request.headers.get('origin');
       const refererHeader = request.headers.get('referer');
-      const customFetchHeader = request.headers.get('x-requested-with')?.trim();
-      const hasCustomFetchHeader = Boolean(customFetchHeader && !/[\r\n]/.test(customFetchHeader));
+      const rawCustomFetchHeader = request.headers.get('x-requested-with');
+      const customFetchHeader = rawCustomFetchHeader?.trim();
+      const hasCustomFetchHeader = Boolean(customFetchHeader && !CONTROL_CHAR_RE.test(rawCustomFetchHeader!));
       const normOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
       const allowedOrigins = new Set([normOrigin(url.origin), ...(options.allowedOrigins ?? []).map(normOrigin)]);
 

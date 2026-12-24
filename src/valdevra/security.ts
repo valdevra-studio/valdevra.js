@@ -1,4 +1,4 @@
-import { escapeHtmlText, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { setOwn, utf8 as textEncoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
@@ -305,7 +305,7 @@ function decodePathFully(input: string): string {
   const maxPasses = 8;
   let converged = false;
   for (let i = 0; i < maxPasses; i++) {
-    if (/%00/i.test(current) || /[\x00-\x1f\x7f]/.test(current)) {
+    if (/%00/i.test(current) || CONTROL_CHAR_RE.test(current)) {
       throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters', 400);
     }
     try {
@@ -322,7 +322,7 @@ function decodePathFully(input: string): string {
   if (!converged) {
     throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded', 400);
   }
-  if (/[\x00-\x1f\x7f]/.test(current)) {
+  if (CONTROL_CHAR_RE.test(current)) {
     throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters', 400);
   }
   return current;
@@ -596,8 +596,9 @@ export function validateOutboundUrl(
   rawUrl: string,
   policy: OutboundUrlPolicy = {}
 ): OutboundUrlValidationResult {
-  const trimmed = String(rawUrl ?? '').trim();
-  if (!trimmed || /[\x00-\x1f\x7f\\]/.test(trimmed)) {
+  const rawStr = String(rawUrl ?? '');
+  const trimmed = rawStr.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(rawStr) || rawStr.includes('\\')) {
     return {
       ok: false,
       code: 'INVALID_URL',
@@ -1095,10 +1096,6 @@ function decodeHtmlEntities(input: string): string {
   });
 }
 
-function escapeHtmlAttr(raw: string): string {
-  return escapeHtmlText(raw).replace(/"/g, '&quot;');
-}
-
 export function sanitizeUrl(rawUrl: string, options: SanitizeUrlOptions = {}): string {
   const fallback = options.fallback ?? '#blocked';
   const allowRelative = options.allowRelative ?? true;
@@ -1129,7 +1126,7 @@ export function sanitizeUrl(rawUrl: string, options: SanitizeUrlOptions = {}): s
     }
     try {
       if (scheme === 'http' || scheme === 'https') {
-        if (!HTTP_HIER_RE.test(decoded)) return fallback;
+        if (!HTTP_HIER_RE.test(decoded) || hasHttpUserinfo(decoded)) return fallback;
         const parsed = new URL(decoded);
         return parsed.toString();
       }

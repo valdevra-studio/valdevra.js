@@ -7,7 +7,7 @@ import {
   type SupportedCompressionEncoding,
   type ValdevraRequest,
 } from './middleware.ts';
-import { UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
 import { setOwn } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
@@ -333,12 +333,13 @@ export function cookieCsrfGuard(
       const forwardedHost = trustProxy ? getHeaderCI('x-forwarded-host')?.split(',')[0]?.trim() : undefined;
       const host = forwardedHost || getHeaderCI('host')?.trim();
       const customVal = getHeaderCI(customHeader);
-      const hasCustomHeader = typeof customVal === 'string' && customVal.trim().length > 0 && !/[\r\n]/.test(customVal);
+      const hasCustomHeader =
+        typeof customVal === 'string' && customVal.trim().length > 0 && !CONTROL_CHAR_RE.test(customVal);
 
       if (csrfSrc && host) {
         try {
           const trimmedSrc = csrfSrc.trim();
-          if (!/^https?:\/\//i.test(trimmedSrc)) {
+          if (CONTROL_CHAR_RE.test(csrfSrc) || !HTTP_HIER_RE.test(trimmedSrc)) {
             ctx.res.status = 403;
             ctx.res.body = { error: 'Invalid Origin header' };
             return;
@@ -346,6 +347,9 @@ export function cookieCsrfGuard(
           const parsedSrc = new URL(trimmedSrc);
           if (
             (parsedSrc.protocol === 'http:' || parsedSrc.protocol === 'https:') &&
+            !parsedSrc.username &&
+            !parsedSrc.password &&
+            parsedSrc.origin !== 'null' &&
             parsedSrc.host.toLowerCase() === host.toLowerCase()
           ) {
             await next();

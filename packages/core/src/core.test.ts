@@ -18210,3 +18210,227 @@ test('Phase 190 (ADR-208): SemVer build metadata, runtime health/request-id, tra
   }
 });
 
+test('ADR-212: view.ts blocks credentialed http(s) URLs in attrs/srcset/style and rejects tags without leading ASCII letter', () => {
+  const rendered = renderViewToString(
+    h('div', null,
+      h('a', { href: 'https://user:pass@evil.example/path' }, 'cred-a'),
+      h('img', { src: 'http://admin:pw@evil.example/x.png', srcSet: 'https://u:p@evil.example/1x.png 1x', alt: 'x' }),
+      h('span', { style: 'color:green;background:url(https://u:p@evil.example/bg.png)' }, 'styled'),
+      h('a', { href: 'https://cdn.example/ok' }, 'safe-a'),
+      h('123bad', null, 'drop-num'),
+      h('-bad', null, 'drop-dash')
+    )
+  );
+  assert.equal(rendered.html.includes('evil.example'), false);
+  assert.equal(rendered.html.includes('<123bad'), false);
+  assert.equal(rendered.html.includes('<-bad'), false);
+  assert.ok(rendered.html.includes('href="https://cdn.example/ok"'));
+  assert.ok(rendered.html.includes('color:green'));
+});
+
+test('ADR-213: seoA11y rejects credentialed/non-http(s) URLs & bare % colors, and Avatar rejects credentialed src URLs', () => {
+  assert.throws(
+    () => generateSitemapXml([{ loc: 'https://user:pass@evil.example/page' }]),
+    /Invalid sitemap URL/
+  );
+  const robots = generateRobotsTxt({
+    rules: [{ userAgent: '*', allow: ['/'] }],
+    sitemaps: ['https://u:p@evil.example/sitemap.xml', 'https://cdn.example/sitemap.xml'],
+  });
+  assert.equal(robots.includes('evil.example'), false);
+  assert.ok(robots.includes('Sitemap: https://cdn.example/sitemap.xml'));
+
+  const metaHtml = renderSeoHeadTags({
+    canonical: 'https://u:p@evil.example/post',
+    openGraph: {
+      title: 'Post',
+      url: 'https://u:p@evil.example/og',
+      image: 'http://admin:pw@evil.example/og.png',
+    },
+    twitter: { card: 'summary_large_image', image: 'https://u:p@evil.example/tw.png' },
+  });
+  assert.equal(metaHtml.includes('evil.example'), false);
+
+  assert.throws(() => normalizeCanonicalUrl('https://u:p@evil.example/page'), TypeError);
+  assert.throws(() => normalizeCanonicalUrl('javascript:alert(1)'), TypeError);
+  assert.throws(() => normalizeCanonicalUrl('data:text/html,hi'), TypeError);
+  assert.throws(() => normalizeCanonicalUrl('https://cdn.example/a\nb'), TypeError);
+  assert.equal(normalizeCanonicalUrl('https://cdn.example/docs?utm_source=x#top'), 'https://cdn.example/docs');
+
+  assert.equal(computeContrastRatio('rgb(%, 0, 0)', '#ffffff'), null);
+  assert.equal(computeContrastRatio('rgb(0 0 0 / %)', '#ffffff'), null);
+  assert.equal(computeContrastRatio('rgb(0%, 0%, 0%)', '#ffffff'), 21);
+
+  const credAvatar = renderViewToString(
+    h(Avatar, { name: 'Ada Lovelace', src: 'https://user:pass@evil.example/avatar.png' })
+  ).html;
+  assert.equal(credAvatar.includes('<img'), false);
+  assert.ok(credAvatar.includes('AL'));
+
+  const safeAvatar = renderViewToString(
+    h(Avatar, { name: 'Ada Lovelace', src: 'https://cdn.example/avatar.png' })
+  ).html;
+  assert.ok(safeAvatar.includes('src="https://cdn.example/avatar.png"'));
+});
+
+test('ADR-214: security/router reject credentialed URLs, escape single quotes in attrs, and harden CSRF Origin/Referer/x-requested-with headers', async () => {
+  assert.equal(sanitizeUrl('https://user:pass@evil.example/path'), '#blocked');
+  assert.equal(sanitizeUrl('http://admin@evil.example/path'), '#blocked');
+  assert.equal(sanitizeUrl('https://cdn.example/ok'), 'https://cdn.example/ok');
+
+  const escapedAttrHtml = sanitizeHtmlSubset(`<a href="https://cdn.example/ok" title="Bob's &quot;link&quot;">go</a>`);
+  assert.ok(escapedAttrHtml.includes('&#39;') || escapedAttrHtml.includes('&#x27;'), `expected escaped single quote in: ${escapedAttrHtml}`);
+
+  assert.equal(isSafeRedirectTarget('https://user:pass@evil.example/x', { allowExternal: true }), false);
+  assert.equal(
+    isSafeRedirectTarget('https://user:pass@trusted.valdevra.dev/ok', {
+      allowedOrigins: ['https://trusted.valdevra.dev'],
+    }),
+    false
+  );
+  assert.equal(
+    isSafeRedirectTarget('https://trusted.valdevra.dev/ok', {
+      allowedOrigins: ['https://trusted.valdevra.dev'],
+    }),
+    true
+  );
+
+  const r = createRouter([
+    {
+      path: '/submit',
+      action: async () => ({ ok: true }),
+    },
+  ]);
+  const routeHandler = createRouteRequestHandler(r, { csrfProtect: true });
+  const badHeaderCases: Array<Record<string, string>> = [
+    { host: 'app.valdevra.test', origin: 'https://user:pass@app.valdevra.test' },
+    { host: 'app.valdevra.test', referer: 'https://user:pass@app.valdevra.test/submit' },
+    { host: 'app.valdevra.test', origin: 'https://app.valdevra.test\x0b' },
+    { host: 'app.valdevra.test', 'x-requested-with': 'Valdevra\x0bClient' },
+  ];
+  for (const headers of badHeaderCases) {
+    const res = await routeHandler(
+      new Request('https://app.valdevra.test/submit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
+        body: '{}',
+      })
+    );
+    assert.equal(res.status, 403, `Expected 403 for headers ${JSON.stringify(headers)}`);
+  }
+
+  const okRes = await routeHandler(
+    new Request('https://app.valdevra.test/submit', {
+      method: 'POST',
+      headers: {
+        host: 'app.valdevra.test',
+        origin: 'https://app.valdevra.test',
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(okRes.status, 200);
+});
+
+test('ADR-215: data action CSRF rejects userinfo/control-char headers & viewInterop drops untrimmed control-char hint href/media', async () => {
+  const registry = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'items.csrf215',
+        handler: () => ({ $$typeof: 'valdevra.action.outcome' as const, ok: true, status: 200, data: true }),
+      }),
+    ],
+  });
+  const actionHandler = createActionHandler(registry);
+  const badHeadersList: Array<Record<string, string>> = [
+    { origin: 'https://user:pass@app.valdevra.test' },
+    { referer: 'https://user:pass@app.valdevra.test/form' },
+    { origin: 'https://app.valdevra.test\x0b' },
+    { 'x-requested-with': 'Valdevra\x0bClient' },
+  ];
+  for (const extra of badHeadersList) {
+    const res = await actionHandler(
+      new Request('https://app.valdevra.test/_valdevra/actions', {
+        method: 'POST',
+        headers: {
+          'x-valdevra-action': 'items.csrf215',
+          accept: 'application/json',
+          'content-type': 'application/json',
+          ...extra,
+        },
+        body: '{}',
+      })
+    );
+    assert.equal(res.status, 403, `Expected 403 for action headers ${JSON.stringify(extra)}`);
+  }
+
+  const okActionRes = await actionHandler(
+    new Request('https://app.valdevra.test/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        'x-valdevra-action': 'items.csrf215',
+        origin: 'https://app.valdevra.test',
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(okActionRes.status, 200);
+
+  const hints = dedupeRenderResources([
+    { rel: 'preload', as: 'script', href: 'https://cdn.example.test/bad.js\x0b' },
+    { rel: 'stylesheet', href: 'https://cdn.example.test/ok.css', media: 'screen\x0b' },
+  ]);
+  assert.equal(hints.length, 1);
+  assert.equal(hints[0].href, 'https://cdn.example.test/ok.css');
+  assert.equal(hints[0].media, undefined);
+  const tagHtml = renderResourceHintTags(hints);
+  assert.equal(tagHtml.includes('bad.js'), false);
+  assert.equal(tagHtml.includes('media='), false);
+});
+
+test('ADR-216: styles rejects untrimmed control characters in asset URLs and manifest basePath', () => {
+  assert.throws(
+    () => renderResponsivePicture({ src: 'https://cdn.example/hero.png\x0b', alt: 'Hero', widths: [400] }),
+    /Unsafe image URL/
+  );
+  assert.equal(
+    renderFontFaceCss([{ family: 'Inter', sources: [{ url: 'https://cdn.example/f.woff2\x0b', format: 'woff2' }] }]),
+    ''
+  );
+  assert.throws(
+    () => buildAssetManifest([{ path: 'app.css', content: 'body{}' }], { basePath: '/static\x0b' }),
+    /Invalid asset basePath/
+  );
+  const okManifest = buildAssetManifest([{ path: 'app.css', content: 'body{}' }], { basePath: ' /static/ ' });
+  assert.equal(okManifest.basePath, '/static');
+});
+
+test('ADR-217: router, security, seoA11y & Avatar reject untrimmed control characters before .trim()', () => {
+  assert.equal(isSafeRedirectTarget('/dashboard\x0b'), false);
+  assert.equal(isSafeRedirectTarget('https://trusted.valdevra.dev/ok\x0c', { allowedOrigins: ['https://trusted.valdevra.dev'] }), false);
+  assert.equal(isSafeRedirectTarget(' /dashboard '), true);
+
+  assert.equal(validateOutboundUrl('https://api.example.com/v1\x0b').ok, false);
+  assert.equal(validateOutboundUrl('https://api.example.com/v1').ok, true);
+
+  assert.throws(() => normalizeCanonicalUrl('https://cdn.example/page\x0b'), TypeError);
+  assert.throws(() => generateSitemapXml([{ loc: 'https://cdn.example/page\x0b' }]), /Invalid sitemap URL/);
+  const seoHtml = renderSeoHeadTags({
+    canonical: 'https://cdn.example/post\x0b',
+    openGraph: { title: 'Post', image: 'https://cdn.example/og.png\x0c' },
+  });
+  assert.equal(seoHtml.includes('cdn.example'), false);
+
+  const badAvatar = renderViewToString(
+    h(Avatar, { name: 'Grace Hopper', src: 'https://cdn.example/avatar.png\x0b' })
+  ).html;
+  assert.equal(badAvatar.includes('<img'), false);
+  assert.ok(badAvatar.includes('GH'));
+});
+
+
+

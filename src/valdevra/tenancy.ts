@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
 import type { WhereFilter } from './repository.ts';
@@ -65,9 +66,6 @@ function normalizeTenantSlug(raw: string): string {
     .replace(/^-|-$/g, '');
 }
 
-const UNSAFE_TENANT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-// eslint-disable-next-line no-control-regex
-const TENANT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 function sanitizeTenantMetadata(
   raw: Record<string, string | number | boolean> | undefined
@@ -325,7 +323,7 @@ export function resolveTenantFromRequest(
   for (const strategy of strategies) {
     if (strategy === 'header') {
       const val = getHeaderCaseInsensitive(headers, headerName);
-      if (val && TENANT_CONTROL_CHAR_RE.test(val)) {
+      if (val && CONTROL_CHAR_RE.test(val)) {
         throw new ValdevraTenantError('INVALID_TENANT', 'Tenant header contains invalid control characters', 400);
       }
       if (val && val.trim()) {
@@ -391,7 +389,7 @@ export function resolveTenantFromRequest(
         ? queryMap[queryParam]
         : null;
       const qVal = typeof qValRaw === 'string' ? qValRaw : null;
-      if (qVal && TENANT_CONTROL_CHAR_RE.test(qVal)) {
+      if (qVal && CONTROL_CHAR_RE.test(qVal)) {
         throw new ValdevraTenantError('INVALID_TENANT', 'Tenant query parameter contains invalid control characters', 400);
       }
       if (qVal && qVal.trim()) {
@@ -403,7 +401,7 @@ export function resolveTenantFromRequest(
   }
 
   if (!candidate || !matchedStrategy) return null;
-  if (TENANT_CONTROL_CHAR_RE.test(candidate)) {
+  if (CONTROL_CHAR_RE.test(candidate)) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Tenant identifier contains invalid control characters', 400);
   }
   const tenant = options.registry.getTenant(candidate);
@@ -486,7 +484,7 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
   tenantField: keyof TRecord & string = 'tenantId' as keyof TRecord & string
 ): WhereFilter<TRecord> {
   const cleanTenant = tenantId.trim();
-  if (!cleanTenant) {
+  if (!cleanTenant || CONTROL_CHAR_RE.test(tenantId)) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Cannot scope repository query without a non-empty tenantId', 400);
   }
   if (tenantField === '__proto__' || tenantField === 'constructor' || tenantField === 'prototype') {
@@ -519,6 +517,8 @@ export function scopeArtifactKeyForTenant(tenantId: string, artifactKey: string)
   if (
     !rawTenant ||
     !rawKey ||
+    CONTROL_CHAR_RE.test(tenantId) ||
+    CONTROL_CHAR_RE.test(artifactKey) ||
     /[\x00-\x1f\x7f\\]/.test(rawTenant) ||
     /[\x00-\x1f\x7f\\]/.test(rawKey) ||
     /%(?:00|2e|2f|5c)/i.test(rawTenant) ||
@@ -563,6 +563,8 @@ export function scopeCacheKeyForTenant(tenantId: string, cacheKey: string): stri
   if (
     !cleanTenant ||
     !cleanKey ||
+    CONTROL_CHAR_RE.test(tenantId) ||
+    CONTROL_CHAR_RE.test(cacheKey) ||
     /[\x00-\x1f\x7f\s:]/.test(cleanTenant) ||
     /[\x00-\x1f\x7f]/.test(cleanKey)
   ) {

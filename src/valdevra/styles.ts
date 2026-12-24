@@ -1,4 +1,4 @@
-import { escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
 import { utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
@@ -1170,11 +1170,10 @@ function escapeCssStringLiteral(raw: string): string {
 }
 
 function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
+  if (CONTROL_CHAR_RE.test(url)) return false;
   const trimmed = url.trim();
   if (
     !trimmed ||
-    // eslint-disable-next-line no-control-regex
-    /[\u0000-\u001f\u007f]/.test(trimmed) ||
     trimmed.startsWith('//') ||
     trimmed.startsWith('/\\') ||
     trimmed.startsWith('\\')
@@ -1182,14 +1181,7 @@ function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
     return false;
   }
   if (/^data:/i.test(trimmed)) return allowedDataRe.test(trimmed);
-  if (HTTP_HIER_RE.test(trimmed)) {
-    try {
-      const u = new URL(trimmed);
-      return !u.username && !u.password;
-    } catch {
-      return false;
-    }
-  }
+  if (HTTP_HIER_RE.test(trimmed)) return !hasHttpUserinfo(trimmed);
   return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
 }
 
@@ -1378,13 +1370,7 @@ export function createStyleRegistry(): StyleRegistry {
     toCss,
     toStyleTag: (opts = {}) => {
       const safeCss = toCss(opts).replace(/<\/style/gi, '<\\/style');
-      const nonceAttr =
-        typeof opts.nonce === 'string' &&
-        opts.nonce.length > 0 &&
-        opts.nonce.length <= 256 &&
-        !/[\s\u0000-\u001f\u007f]/.test(opts.nonce)
-          ? ` nonce="${escapeAttrValue(opts.nonce)}"`
-          : '';
+      const nonceAttr = safeNonceAttr(opts.nonce);
       return `<style data-vwf-styles="1"${nonceAttr}>${safeCss}</style>`;
     },
     clear: () => {
@@ -1484,9 +1470,10 @@ export function buildAssetManifest(
   inputs: readonly AssetInputEntry[],
   options: { basePath?: string; generatedAt?: string } = {}
 ): AssetManifest {
-  const basePathRaw = (options.basePath ?? '/assets').trim().replace(/\/+$/, '');
+  const rawBasePathInput = options.basePath ?? '/assets';
+  const basePathRaw = rawBasePathInput.trim().replace(/\/+$/, '');
   const basePath = basePathRaw.startsWith('/') ? basePathRaw : `/${basePathRaw}`;
-  if (basePath.startsWith('//') || /[\u0000-\u001f\u007f\\]/.test(basePath)) {
+  if (basePath.startsWith('//') || CONTROL_CHAR_RE.test(rawBasePathInput) || rawBasePathInput.includes('\\')) {
     throw new Error(`Invalid asset basePath "${options.basePath ?? ''}": disallowed scheme or characters.`);
   }
   const entries: Record<string, AssetManifestEntry> = {};

@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE, hasHttpUserinfo, HTTP_HIER_RE } from './htmlInternals.ts';
 import { signal, type Signal } from './signals.ts';
 import {
   createRef,
@@ -35,12 +36,11 @@ const isOutside = (root: { contains?: (t: Node) => boolean } | null | undefined,
   Boolean(node && root && typeof root.contains === 'function' && !root.contains(node));
 
 const SAFE_RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=]+$/i;
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 function sanitizeAvatarSrc(raw: string | undefined): string | undefined {
-  if (typeof raw !== 'string') return undefined;
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return undefined;
   const trimmed = raw.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return undefined;
+  if (!trimmed) return undefined;
   if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.startsWith('\\')) {
     return undefined;
   }
@@ -48,14 +48,8 @@ function sanitizeAvatarSrc(raw: string | undefined): string | undefined {
     return trimmed;
   }
   if (SAFE_RASTER_DATA_IMAGE_RE.test(trimmed)) return trimmed;
-  if (!/^https?:\/\//i.test(trimmed)) return undefined;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
-    return undefined;
-  } catch {
-    return undefined;
-  }
+  if (!HTTP_HIER_RE.test(trimmed) || hasHttpUserinfo(trimmed)) return undefined;
+  return trimmed;
 }
 
 // ---------------------------------------------------------------------------

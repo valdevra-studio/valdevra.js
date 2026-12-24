@@ -4,6 +4,7 @@ import type {
   StoredArtifact,
 } from './artifacts.ts';
 import { ValdevraArtifactError } from './artifacts.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
 import { setOwn } from './runtimeInternals.ts';
 
 function toHex(bytes: Uint8Array): string {
@@ -85,7 +86,7 @@ function parseHttpUrlStrict(raw: string | URL, label: string, protocolLabel = 'h
   let trimmed: string;
   if (typeof raw === 'string') {
     trimmed = raw.trim();
-    if (!/^https?:\/\//i.test(trimmed)) {
+    if (CONTROL_CHAR_RE.test(raw) || !HTTP_HIER_RE.test(trimmed)) {
       throw new ValdevraArtifactError('INVALID_CONFIG', `${label} must use ${protocolLabel}`);
     }
   } else {
@@ -107,6 +108,9 @@ function parseHttpUrlStrict(raw: string | URL, label: string, protocolLabel = 'h
 }
 
 function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
+  if (CONTROL_CHAR_RE.test(raw)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must not contain control characters`);
+  }
   const trimmed = raw.trim().replace(/\/+$/, '');
   const parsed = parseHttpUrlStrict(trimmed, `${provider} endpoint`);
   if (parsed.search || parsed.hash) {

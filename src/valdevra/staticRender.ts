@@ -1,4 +1,5 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -115,7 +116,6 @@ export function defineStaticRoute<TData = any>(
   return def;
 }
 
-const UNSAFE_STATIC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_STATIC_DATE_MS = 8_640_000_000_000_000;
 const CACHE_BYPASS_DIRECTIVE_RE = /(?:^|,)\s*(?:no-cache|no-store)\s*(?:=|,|$)/i;
 
@@ -612,15 +612,14 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       const trimmedUrl = rawUrl.trim();
       if (
         !trimmedUrl ||
-        // eslint-disable-next-line no-control-regex
-        /[\u0000-\u001f\u007f]/.test(trimmedUrl) ||
+        CONTROL_CHAR_RE.test(rawUrl) ||
         trimmedUrl.startsWith('//') ||
         trimmedUrl.startsWith('/\\') ||
         trimmedUrl.startsWith('\\')
       ) {
         throw new TypeError('Protocol-relative or malformed request URL is not allowed');
       }
-      const isAbsHttp = /^https?:\/\//i.test(trimmedUrl);
+      const isAbsHttp = HTTP_HIER_RE.test(trimmedUrl);
       if (!isAbsHttp && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedUrl)) {
         throw new TypeError('Unsupported or malformed request URL scheme');
       }

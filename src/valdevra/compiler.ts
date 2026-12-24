@@ -2,7 +2,7 @@
 // Valdevra.js Standalone Compiler & Bundle Pipeline (0 external deps, 0 node:*)
 // ---------------------------------------------------------------------------
 
-import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { escapeHtmlAttr as escapeScriptAttr, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
 import { fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
@@ -2899,31 +2899,10 @@ function serializeInlineScriptJson(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-function escapeScriptAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function isSafeLiveReloadNonce(value: string | undefined): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 256 &&
-    // eslint-disable-next-line no-control-regex
-    !/[\s\u0000-\u001f\u007f]/.test(value)
-  );
-}
-
 export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): string {
   const ssePath = serializeInlineScriptJson(options.ssePath ?? '/__valdevra/hmr');
   const titleText = serializeInlineScriptJson(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
-  const nonceAttr = isSafeLiveReloadNonce(options.nonce)
-    ? ` nonce="${escapeScriptAttr(options.nonce)}"`
-    : '';
+  const nonceAttr = safeNonceAttr(options.nonce);
   return [
     `<script data-valdevra-hmr="1"${nonceAttr}>`,
     '(function(){',

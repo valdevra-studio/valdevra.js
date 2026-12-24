@@ -1,4 +1,4 @@
-import { escapeHtmlText, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -1421,10 +1421,6 @@ const ALLOWED_PRELOAD_AS = new Set([
   'track',
 ]);
 
-function escapeHintAttr(str: string): string {
-  return escapeHtmlText(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
 const SRI_TOKEN_RE = /^(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2}(?:\s+(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2})*$/;
 
 function isSafeHintHref(href: string): boolean {
@@ -1436,13 +1432,7 @@ function isSafeHintHref(href: string): boolean {
   if (schemeMatch) {
     const scheme = schemeMatch[1];
     if (scheme === 'http' || scheme === 'https') {
-      try {
-        if (!cleaned.startsWith(`${scheme}://`)) return false;
-        const u = new URL(href);
-        return !u.username && !u.password;
-      } catch {
-        return false;
-      }
+      return cleaned.startsWith(`${scheme}://`) && !hasHttpUserinfo(href);
     }
     if (scheme === 'data') {
       return cleaned.startsWith('data:image/') && !cleaned.startsWith('data:image/svg');
@@ -1458,13 +1448,7 @@ function isSafeIntegrity(integrity: string): boolean {
 }
 
 function isSafeMediaQuery(media: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  return media.length > 0 && media.length <= 256 && !/[\u0000-\u001f\u007f]/.test(media);
-}
-
-function isSafeNonce(nonce: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  return nonce.length > 0 && nonce.length <= 256 && !/[\u0000-\u0020\u007f]/.test(nonce);
+  return media.length > 0 && media.length <= 256 && !CONTROL_CHAR_RE.test(media);
 }
 
 /**
@@ -1480,18 +1464,20 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
   };
   for (const res of resources) {
     if (!res || !ALLOWED_RESOURCE_RELS.has(res.rel)) continue;
+    if (typeof res.href !== 'string' || CONTROL_CHAR_RE.test(res.href)) continue;
     const href = norm(res.href) ?? '';
     if (!isSafeHintHref(href)) continue;
     const asNorm = norm(res.as, true);
     if (res.rel === 'preload' && (!asNorm || !ALLOWED_PRELOAD_AS.has(asNorm))) continue;
     const typeNorm = norm(res.type);
     const priorityNorm = norm(res.fetchpriority, true) as RenderResourceHint['fetchpriority'];
-    const mediaNorm = norm(res.media);
+    const mediaNorm =
+      typeof res.media === 'string' && CONTROL_CHAR_RE.test(res.media) ? undefined : norm(res.media);
     const crossNorm = norm(res.crossorigin, true) as RenderResourceHint['crossorigin'];
     const key = [res.rel, href, asNorm, typeNorm?.toLowerCase(), mediaNorm, crossNorm].join('\0');
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({
+    const entry: RenderResourceHint = {
       ...res,
       href,
       ...(asNorm !== undefined ? { as: asNorm } : {}),
@@ -1499,7 +1485,9 @@ export function dedupeRenderResources(resources: RenderResourceHint[]): RenderRe
       ...(priorityNorm !== undefined ? { fetchpriority: priorityNorm } : {}),
       ...(mediaNorm !== undefined ? { media: mediaNorm } : {}),
       ...(crossNorm !== undefined ? { crossorigin: crossNorm } : {}),
-    });
+    };
+    if (mediaNorm === undefined) delete entry.media;
+    out.push(entry);
   }
   return out;
 }
@@ -1534,13 +1522,9 @@ export function renderResourceHintTags(
     if (res.integrity && isSafeIntegrity(res.integrity)) {
       attrs.push(`integrity="${escapeHintAttr(res.integrity.trim())}"`);
     }
-    const rawNonce = res.nonce ?? options.nonce;
-    if (
-      typeof rawNonce === 'string' &&
-      isSafeNonce(rawNonce) &&
-      (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')
-    ) {
-      attrs.push(`nonce="${escapeHintAttr(rawNonce)}"`);
+    const nonceAttr = safeNonceAttr(res.nonce ?? options.nonce);
+    if (nonceAttr && (res.rel === 'stylesheet' || res.rel === 'preload' || res.rel === 'modulepreload')) {
+      attrs.push(nonceAttr.slice(1));
     }
     tags.push(`<link ${attrs.join(' ')} />`);
   }

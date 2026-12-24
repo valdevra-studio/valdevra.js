@@ -1,5 +1,7 @@
 import {
   BAD_HTTP_RE,
+  CONTROL_CHAR_RE,
+  hasHttpUserinfo,
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_ROUTER_KEYS,
 } from './htmlInternals.ts';
@@ -634,17 +636,16 @@ export function isSafeRedirectTarget(
   options: { allowExternal?: boolean; allowedOrigins?: readonly string[] } = {}
 ): boolean {
   const trimmed = target.trim();
-  if (!trimmed) return false;
+  if (!trimmed || CONTROL_CHAR_RE.test(target)) return false;
   if (
     trimmed.startsWith('//') ||
     trimmed.startsWith('\\\\') ||
-    trimmed.startsWith('/\\') ||
-    /[\x00-\x1f\x7f]/.test(trimmed)
+    trimmed.startsWith('/\\')
   ) {
     return false;
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    if (!HTTP_HIER_RE.test(trimmed)) return false;
+    if (!HTTP_HIER_RE.test(trimmed) || hasHttpUserinfo(trimmed)) return false;
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -3295,7 +3296,7 @@ export function bindBrowserRouter(
     const rawHrefAttr = el.getAttribute('href');
     if (!rawHrefAttr) return null;
     const rawHref = rawHrefAttr.trim();
-    if (!rawHref || rawHref.startsWith('#') || /[\x00-\x1f\x7f]/.test(rawHref)) return null;
+    if (!rawHref || rawHref.startsWith('#') || CONTROL_CHAR_RE.test(rawHref)) return null;
     if (/^(mailto:|tel:|javascript:|data:|blob:)/i.test(rawHref)) return null;
 
     const targetAttr = el.getAttribute('target');
@@ -3631,17 +3632,27 @@ export function createRouteRequestHandler(
           const referer = h('referer');
           const rawHost = (options.trustProxy === true && h('x-forwarded-host')) || h('host');
           const host = rawHost ? rawHost.split(',')[0].trim().toLowerCase() : null;
-          const customHeader = h('x-requested-with')?.trim();
+          const rawCustomHeader = h('x-requested-with');
+          const customHeader = rawCustomHeader?.trim();
           let csrfOk = false;
           const csrfSrc = origin || referer;
           if (csrfSrc && host) {
             try {
               const trimmedSrc = csrfSrc.trim();
-              csrfOk = HTTP_HIER_RE.test(trimmedSrc) && new URL(trimmedSrc).host.toLowerCase() === host;
+              csrfOk =
+                HTTP_HIER_RE.test(trimmedSrc) &&
+                !CONTROL_CHAR_RE.test(csrfSrc) &&
+                !hasHttpUserinfo(trimmedSrc) &&
+                new URL(trimmedSrc).host.toLowerCase() === host;
             } catch {
               csrfOk = false;
             }
-          } else if (!origin && !referer && customHeader && !/[\r\n]/.test(customHeader)) {
+          } else if (
+            !origin &&
+            !referer &&
+            customHeader &&
+            !CONTROL_CHAR_RE.test(rawCustomHeader!)
+          ) {
             csrfOk = true;
           }
           if (!csrfOk) {

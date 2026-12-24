@@ -134,7 +134,8 @@ const VALID_INTRINSIC_TAG_RE = /^[a-zA-Z][a-zA-Z0-9-]*$/;
 
 function isSafeFlightUrl(rawUrl: string): boolean {
   // eslint-disable-next-line no-control-regex
-  const normalized = rawUrl.replace(/[\u0000-\u0020\u007f]/g, '').toLowerCase();
+  const cleaned = rawUrl.replace(/[\u0000-\u0020\u007f]/g, '');
+  const normalized = cleaned.toLowerCase();
   if (!normalized) return true;
   if (normalized.startsWith('/\\') || normalized.startsWith('\\')) {
     return false;
@@ -142,8 +143,14 @@ function isSafeFlightUrl(rawUrl: string): boolean {
   if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:')) {
     return false;
   }
-  if (/^https?:/.test(normalized) && !/^https?:\/\//.test(normalized)) {
-    return false;
+  if (/^https?:/.test(normalized)) {
+    if (!/^https?:\/\//.test(normalized)) return false;
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.username || parsed.password) return false;
+    } catch {
+      return false;
+    }
   }
   if (
     normalized.startsWith('data:') &&
@@ -152,6 +159,41 @@ function isSafeFlightUrl(rawUrl: string): boolean {
     return false;
   }
   return true;
+}
+
+const FLIGHT_CSS_PROP_RE = /^(?:--[\w-]+|[a-zA-Z][\w-]*)$/;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_FLIGHT_CSS_RE = /[\u0000-\u001f\u007f{}]|<\/?style|expression\s*\(|(?:^|[\s;])(?:behavior|-moz-binding)\s*:|javascript:|vbscript:/i;
+const FLIGHT_CSS_URL_RE = /url\(\s*(?:'([^']*)'|"([^"]*)"|([^)]*))\s*\)/gi;
+
+function sanitizeFlightStyle(raw: Record<string, unknown>): Record<string, string | number> | null {
+  const out: Record<string, string | number> = Object.create(null);
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k || UNSAFE_FLIGHT_KEYS.has(k)) continue;
+    const lo = k.toLowerCase();
+    if (lo === 'behavior' || lo === '-moz-binding' || !FLIGHT_CSS_PROP_RE.test(k)) continue;
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) continue;
+      out[k] = v;
+      count += 1;
+      continue;
+    }
+    if (typeof v !== 'string' || !v || UNSAFE_FLIGHT_CSS_RE.test(v)) continue;
+    FLIGHT_CSS_URL_RE.lastIndex = 0;
+    let safe = true;
+    let m: RegExpExecArray | null;
+    while ((m = FLIGHT_CSS_URL_RE.exec(v)) !== null) {
+      if (!isSafeFlightUrl((m[1] ?? m[2] ?? m[3] ?? '').trim())) {
+        safe = false;
+        break;
+      }
+    }
+    if (!safe) continue;
+    out[k] = v;
+    count += 1;
+  }
+  return count > 0 ? out : null;
 }
 
 function isSafeFlightSrcSet(raw: string): boolean {
@@ -385,7 +427,7 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   fetchImpl?: typeof fetch;
 }): Promise<{ ok: boolean; actionId: string; result?: TResult; error?: string }> {
   const actionId = options.actionId.trim();
-  if (!actionId || CONTROL_CHAR_RE.test(actionId)) {
+  if (!actionId || CONTROL_CHAR_RE.test(options.actionId)) {
     return {
       ok: false,
       actionId: options.actionId,
@@ -415,9 +457,10 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
       error?: unknown;
     };
     if (isPlainRecord(parsed)) {
+      const okFlag = parsed.ok === undefined ? true : parsed.ok === true;
       return {
-        ok: res.ok && Boolean(parsed.ok ?? true),
-        actionId: typeof parsed.actionId === 'string' ? parsed.actionId : options.actionId,
+        ok: res.ok && okFlag,
+        actionId: typeof parsed.actionId === 'string' ? parsed.actionId : actionId,
         result: parsed.result,
         error: typeof parsed.error === 'string' ? parsed.error : undefined,
       };
@@ -427,7 +470,7 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   }
   return {
     ok: false,
-    actionId: options.actionId,
+    actionId,
     error: res.ok
       ? 'Invalid JSON response from RSC action endpoint'
       : `RSC action request failed (${res.status})`,
@@ -504,7 +547,9 @@ function reconstructFlightNode(
     if (node[0] === '$' && typeof node[1] === 'string') {
       const rawType = node[1];
       const elemKey =
-        typeof node[2] === 'string' || typeof node[2] === 'number' ? node[2] : keySeed;
+        typeof node[2] === 'string' || (typeof node[2] === 'number' && Number.isFinite(node[2]))
+          ? node[2]
+          : keySeed;
       const rawProps = (isPlainRecord(node[3]) ? node[3] : {}) as Record<string, unknown>;
 
       // Resolve Suspense symbol ($<chunkId>)
@@ -583,29 +628,38 @@ function reconstructFlightNode(
           continue;
         }
         const resolvedPropValue = unescapeFlightPropValue(v);
+        let propValue: unknown = resolvedPropValue;
         if (!isClientRef) {
           const lowerK = k.toLowerCase();
           if (UNSAFE_INTRINSIC_PROPS.has(lowerK)) continue;
           if (/^on(?:$|[A-Za-z])/i.test(k) && typeof v !== 'function') continue;
           if (lowerK === 'ref' && v !== undefined && v !== null && typeof v !== 'function') continue;
-          if (lowerK === 'style' && v !== undefined && v !== null && !isPlainRecord(v)) continue;
+          if (lowerK === 'style') {
+            if (v === undefined || v === null) {
+              continue;
+            }
+            if (!isPlainRecord(resolvedPropValue)) continue;
+            const cleanStyle = sanitizeFlightStyle(resolvedPropValue);
+            if (!cleanStyle) continue;
+            propValue = cleanStyle;
+          }
           if (
             URL_BEARING_PROPS.has(lowerK) &&
-            typeof resolvedPropValue === 'string' &&
-            !isSafeFlightUrl(resolvedPropValue)
+            typeof propValue === 'string' &&
+            !isSafeFlightUrl(propValue)
           ) {
             continue;
           }
           if (
             SRCSET_PROPS.has(lowerK) &&
-            typeof resolvedPropValue === 'string' &&
-            !isSafeFlightSrcSet(resolvedPropValue)
+            typeof propValue === 'string' &&
+            !isSafeFlightSrcSet(propValue)
           ) {
             continue;
           }
         }
         Object.defineProperty(cleanProps, k, {
-          value: resolvedPropValue,
+          value: propValue,
           writable: true,
           enumerable: true,
           configurable: true,

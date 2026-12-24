@@ -1,4 +1,4 @@
-import { UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
 import { utf8 } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
@@ -478,8 +478,9 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   }): Promise<string> {
     const safeKey = assertSafeArtifactKey(input.key);
     const token = await createSignedAccessToken({ ...input, key: safeKey });
-    const trimmedBaseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '';
-    if (!/^https?:\/\//i.test(trimmedBaseUrl)) {
+    const rawBaseUrl = typeof input.baseUrl === 'string' ? input.baseUrl : '';
+    const trimmedBaseUrl = rawBaseUrl.trim();
+    if (CONTROL_CHAR_RE.test(rawBaseUrl) || !HTTP_HIER_RE.test(trimmedBaseUrl)) {
       throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
     }
     let url: URL;
@@ -490,6 +491,9 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must use http or https protocol');
+    }
+    if (url.username || url.password) {
+      throw new ValdevraArtifactError('INVALID_URL', 'Signed artifact baseUrl must not contain embedded credentials');
     }
     url.searchParams.set('artifact', safeKey);
     url.searchParams.set('token', token);

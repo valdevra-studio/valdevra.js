@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE } from './htmlInternals.ts';
 import { readHeaderCI } from './runtimeInternals.ts';
 import {
   createContainer,
@@ -911,7 +912,7 @@ export function createValdevraApp(options: {
         const reqId =
           typeof rawReqId === 'string' &&
           rawReqId.length <= 128 &&
-          !/[\u0000-\u001f\u007f]/.test(rawReqId)
+          !CONTROL_CHAR_RE.test(rawReqId)
             ? rawReqId
             : undefined;
         const traceId = typeof ctx.state.traceId === 'string' ? ctx.state.traceId : undefined;

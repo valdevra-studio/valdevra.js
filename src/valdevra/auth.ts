@@ -1,4 +1,4 @@
-import { UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
 import { utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import {
@@ -2100,7 +2100,7 @@ export class ValdevraOAuthError extends Error {
 
 function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean): URL {
   const trimmed = rawUrl.trim();
-  if (!/^https?:\/\//i.test(trimmed)) {
+  if (CONTROL_CHAR_RE.test(rawUrl) || !HTTP_HIER_RE.test(trimmed)) {
     throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${rawUrl}"`);
   }
   let parsed: URL;
@@ -2108,6 +2108,9 @@ function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean):
     parsed = new URL(trimmed);
   } catch {
     throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${rawUrl}"`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `OAuth endpoint URL must not contain embedded credentials`);
   }
   const protocol = parsed.protocol.toLowerCase();
   if (protocol === 'https:') return parsed;
@@ -2682,8 +2685,9 @@ export function createOAuth2Client(
   } = {}): Promise<OAuthAuthorizeResult> {
     const nowMs = nowFn();
     const state = authorizeOptions.state?.trim() || generateRandomSecret(24);
-    const redirectUri = (authorizeOptions.redirectUri ?? config.redirectUri).trim();
-    if (!redirectUri || /[\r\n\0]/.test(redirectUri)) {
+    const rawRedirectUri = authorizeOptions.redirectUri ?? config.redirectUri;
+    const redirectUri = rawRedirectUri.trim();
+    if (!redirectUri || CONTROL_CHAR_RE.test(rawRedirectUri)) {
       throw new ValdevraOAuthError('INVALID_REDIRECT_URI', 'OAuth redirectUri is missing or contains control characters');
     }
     if (redirectUri.startsWith('/')) {
@@ -2700,7 +2704,7 @@ export function createOAuth2Client(
       if (parsedRedirect.protocol !== 'https:' && parsedRedirect.protocol !== 'http:') {
         throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Disallowed OAuth redirectUri protocol: "${parsedRedirect.protocol}"`);
       }
-      if (!/^https?:\/\//i.test(redirectUri)) {
+      if (!HTTP_HIER_RE.test(redirectUri) || parsedRedirect.username || parsedRedirect.password) {
         throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Invalid OAuth redirectUri: "${redirectUri}"`);
       }
     }

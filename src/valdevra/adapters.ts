@@ -1,5 +1,5 @@
 import type { LogLevel } from './env.ts';
-import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 import { utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { sanitizeObjectKeys } from './security.ts';
@@ -893,11 +893,10 @@ export function createNodeHttpRequestListener(
     let url: URL;
     const target = req.url ?? '/';
     try {
-      // eslint-disable-next-line no-control-regex
       if (
-        /[\u0000-\u001f\u007f]/.test(rawHost) ||
+        CONTROL_CHAR_RE.test(rawHost) ||
         rawHost.includes('@') ||
-        /[\u0000-\u001f\u007f]/.test(target) ||
+        CONTROL_CHAR_RE.test(target) ||
         target.startsWith('//') ||
         target.startsWith('/\\') ||
         target.startsWith('\\')

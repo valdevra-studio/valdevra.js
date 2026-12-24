@@ -11231,4 +11231,233 @@ test('Phase 193 (ADR-211): resource hint credential/nonce guards, adapter isolat
   assert.ok(directiveIdx >= 0 && hoistIdx > directiveIdx);
 });
 
+test('ADR-214: createRscHandler rejects credentialed and control-char Origin/Referer headers with 403', async () => {
+  const handler = createRscHandler({
+    resolveRoot: () => 'ok',
+    allowedOrigins: ['https://user:pass@example.test', 'https://allowed.example.test'],
+    actions: [defineServerAction({ id: 'ping', handler: async () => 'pong' })],
+  });
 
+  const badHeaderCases: Array<Record<string, string>> = [
+    { origin: 'https://user:pass@example.test' },
+    { referer: 'https://user:pass@example.test/page' },
+    { origin: 'https://example.test\x0b' },
+  ];
+  for (const headers of badHeaderCases) {
+    const res = await handler(
+      new Request('https://example.test/_rsc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-valdevra-action': 'ping',
+          ...headers,
+        },
+        body: '{}',
+      })
+    );
+    assert.equal(res.status, 403, `Expected 403 for RSC headers ${JSON.stringify(headers)}`);
+  }
+
+  const okRes = await handler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'ping',
+        origin: 'https://allowed.example.test',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(okRes.status, 200);
+});
+
+test('ADR-215: edgeHttp cookieCsrfGuard rejects userinfo and untrimmed control-char Origin/Referer and custom CSRF headers', async () => {
+  const pipe = createPipeline().use(cookieCsrfGuard());
+  const cases: Array<Record<string, string>> = [
+    { host: 'app.example.test', origin: 'https://user:pass@app.example.test' },
+    { host: 'app.example.test', referer: 'https://user:pass@app.example.test/form' },
+    { host: 'app.example.test', origin: 'https://app.example.test\x0b' },
+    { host: 'app.example.test', 'x-requested-with': 'Valdevra\x0bClient' },
+  ];
+  for (const headers of cases) {
+    const out = await pipe.handle(
+      { method: 'POST', path: '/save', headers },
+      (ctx) => {
+        ctx.res.status = 200;
+        ctx.res.body = { ok: true };
+      }
+    );
+    assert.equal(out.response.status, 403, `Expected 403 for cookieCsrfGuard headers ${JSON.stringify(headers)}`);
+  }
+
+  const okOut = await pipe.handle(
+    { method: 'POST', path: '/save', headers: { host: 'app.example.test', origin: 'https://app.example.test' } },
+    (ctx) => {
+      ctx.res.status = 200;
+      ctx.res.body = { ok: true };
+    }
+  );
+  assert.equal(okOut.response.status, 200);
+});
+
+test('ADR-216: createIsrEngine().resolve() rejects untrimmed control characters before .trim()', async () => {
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/docs',
+        mode: 'isr',
+        revalidateSeconds: 60,
+        title: 'Docs',
+        render: () => '<main>docs</main>',
+      }),
+    ],
+  });
+  const badRes = await isr.resolve('/docs\x0b');
+  assert.equal(badRes.status, 400);
+  const okRes = await isr.resolve(' /docs ');
+  assert.equal(okRes.status, 200);
+});
+
+test('ADR-218: rsc, tenancy, artifacts, cloudArtifacts, storage, and auth reject untrimmed control chars and credentialed URLs', async () => {
+  const {
+    scopeWhereByTenant,
+    scopeArtifactKeyForTenant,
+    scopeCacheKeyForTenant,
+    ValdevraTenantError,
+  } = await import('../../../src/valdevra/tenancy.ts');
+  const { createS3ArtifactBackend } = await import('../../../src/valdevra/cloudArtifacts.ts');
+  const { createOAuth2Client, ValdevraOAuthError } = await import('../../../src/valdevra/auth.ts');
+
+  // 1. rsc.ts: untrimmed control chars rejected in action definition, x-valdevra-action header, and JSON actionId
+  assert.throws(
+    () =>
+      createRscHandler({
+        resolveRoot: () => 'ok',
+        actions: [defineServerAction({ id: 'ping\x0b', handler: async () => 'pong' })],
+      }),
+    /control characters/
+  );
+  const rscHandler = createRscHandler({
+    resolveRoot: () => 'ok',
+    actions: [defineServerAction({ id: 'ping', handler: async () => 'pong' })],
+  });
+  const badHdrRes = await rscHandler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-valdevra-action': 'ping\x0b' },
+      body: '{}',
+    })
+  );
+  assert.equal(badHdrRes.status, 400);
+  const badBodyRes = await rscHandler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'ping\x0c' }),
+    })
+  );
+  assert.equal(badBodyRes.status, 400);
+  const wsBadHdrRes = await rscHandler(
+    new Request('https://example.test/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-valdevra-action': '\x0b' },
+      body: JSON.stringify({ actionId: 'ping' }),
+    })
+  );
+  assert.equal(wsBadHdrRes.status, 400);
+
+  // 2. tenancy.ts: untrimmed control chars rejected before .trim()
+  assert.throws(
+    () => scopeWhereByTenant('acme\x0b'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () => scopeArtifactKeyForTenant('acme\x0b', 'doc.pdf'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () => scopeArtifactKeyForTenant('acme', 'doc.pdf\x0c'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () => scopeCacheKeyForTenant('acme\x0b', 'profile'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  assert.throws(
+    () => scopeCacheKeyForTenant('acme', 'profile\x0c'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+
+  // 3. artifacts.ts: untrimmed control char & credentialed baseUrl rejected
+  const artStore = createArtifactStore({ signingSecret: 'secret-adr-218' });
+  await artStore.save({ key: 'doc/a.txt', ownerId: 'u1', data: 'ok' });
+  for (const badBase of ['https://cdn.example.test\x0b', 'https://user:pass@cdn.example.test']) {
+    await assert.rejects(
+      () => artStore.createSignedAccessUrl({ baseUrl: badBase, key: 'doc/a.txt', actorId: 'u1' }),
+      (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_URL'
+    );
+  }
+
+  // 4. cloudArtifacts.ts: untrimmed control char in S3 endpoint rejected
+  assert.throws(
+    () =>
+      createS3ArtifactBackend({
+        bucket: 'my-bucket',
+        region: 'us-east-1',
+        endpoint: 'https://s3.example.test\x0b',
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+      }),
+    /control characters/
+  );
+
+  // 5. storage.ts: untrimmed control char & credentialed signed URLs rejected
+  const disk = createStorageDisk({ signingSecret: 'secret-adr-218-storage' });
+  await disk.put({ key: 'doc.txt', data: 'hi', contentType: 'text/plain' });
+  for (const badBase of ['https://storage.example.test/obj\x0b', 'https://u:p@storage.example.test/obj']) {
+    await assert.rejects(
+      () => disk.createSignedUrl({ key: 'doc.txt', baseUrl: badBase }),
+      (err: unknown) => err instanceof ValdevraStorageError && err.code === 'VALIDATION_FAILED'
+    );
+  }
+  const signed = await disk.createSignedUrl({ key: 'doc.txt', baseUrl: 'https://storage.example.test/obj' });
+  assert.equal(await disk.verifySignedUrl(`${signed.url}\x0b`), null);
+  assert.equal(await disk.verifySignedUrl(signed.url.replace('https://', 'https://u:p@')), null);
+  assert.ok(await disk.verifySignedUrl(signed.url));
+
+  // 6. auth.ts: untrimmed control char & credentialed OAuth endpoints and redirectUri rejected
+  for (const badEndpoint of [
+    'https://auth.example.test/authorize\x0b',
+    'https://user:pass@auth.example.test/authorize',
+  ]) {
+    assert.throws(
+      () =>
+        createOAuth2Client({
+          provider: 'custom',
+          clientId: 'cid',
+          redirectUri: 'https://app.example.test/cb',
+          authorizationEndpoint: badEndpoint,
+          tokenEndpoint: 'https://auth.example.test/token',
+        }),
+      (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_PROVIDER_URL'
+    );
+  }
+  const oauth = createOAuth2Client({
+    provider: 'custom',
+    clientId: 'cid',
+    redirectUri: 'https://app.example.test/cb',
+    authorizationEndpoint: 'https://auth.example.test/authorize',
+    tokenEndpoint: 'https://auth.example.test/token',
+  });
+  for (const badRedirect of [
+    'https://app.example.test/cb\x0b',
+    'https://app.example.test/cb\t',
+    'https://user:pass@app.example.test/cb',
+  ]) {
+    await assert.rejects(
+      () => oauth.createAuthorizationUrl({ redirectUri: badRedirect }),
+      (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_REDIRECT_URI'
+    );
+  }
+});

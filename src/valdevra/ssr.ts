@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_SSR_KEYS } from './htmlInternals.ts';
 import { ValdevraValidationError, type Schema } from './validator.ts';
 import {
   adaptSchema,
@@ -215,8 +216,6 @@ function safeDecodeSegment(seg: string): string | null {
     return null;
   }
 }
-
-const UNSAFE_SSR_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function setSafeStringProp(target: Record<string, unknown>, key: string, value: unknown): void {
   if (!key || UNSAFE_SSR_KEYS.has(key)) return;
@@ -659,12 +658,10 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     optionsOut: { status?: number; cacheControl?: string; contentType?: string } = {}
   ): Response {
     const contentType = optionsOut.contentType ?? 'text/html; charset=utf-8';
-    // eslint-disable-next-line no-control-regex
-    if (/[\u0000-\u001f\u007f]/.test(contentType)) {
+    if (CONTROL_CHAR_RE.test(contentType)) {
       throw new Error('Invalid render cache content-type header value');
     }
-    // eslint-disable-next-line no-control-regex
-    if (optionsOut.cacheControl !== undefined && /[\u0000-\u001f\u007f]/.test(optionsOut.cacheControl)) {
+    if (optionsOut.cacheControl !== undefined && CONTROL_CHAR_RE.test(optionsOut.cacheControl)) {
       throw new Error('Invalid render cache cache-control header value');
     }
 
