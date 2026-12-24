@@ -1,6 +1,6 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_PATH_KEYS } from './htmlInternals.ts';
-import { setOwn as setCleanProp } from './runtimeInternals.ts';
+import { own as hasOwn, setOwn as setCleanProp } from './runtimeInternals.ts';
 import type { RouteActionResult } from './router.ts';
 import {
   batch,
@@ -357,7 +357,6 @@ export interface ValdevraForm<
   destroy(): void;
 }
 
-const hasOwn = Object.prototype.hasOwnProperty;
 const ownGet = <T>(rec: Record<string, T> | undefined, key: string): T | undefined =>
   rec && hasOwn.call(rec, key) ? rec[key] : undefined;
 
@@ -381,54 +380,72 @@ function sanitizeDomId(raw: string): string {
 }
 
 
-function sanitizeClonedTree<T>(val: T): T {
+function markSeenPair(seen: WeakMap<object, WeakSet<object>>, a: object, b: object): boolean {
+  let paired = seen.get(a);
+  if (paired?.has(b)) return true;
+  if (!paired) {
+    paired = new WeakSet<object>();
+    seen.set(a, paired);
+  }
+  paired.add(b);
+  return false;
+}
+
+function cloneTree<T>(val: T, onlyPlain: boolean, seen?: WeakMap<object, unknown>): T {
   if (val === null || typeof val !== 'object') return val;
   if (val instanceof Date) return new Date(val.getTime()) as unknown as T;
+  const map = seen ?? new WeakMap<object, unknown>();
+  const hit = map.get(val as object);
+  if (hit !== undefined) return hit as T;
   if (Array.isArray(val)) {
-    return val.map((item) => sanitizeClonedTree(item)) as unknown as T;
+    const arr: unknown[] = [];
+    map.set(val, arr);
+    for (let i = 0; i < val.length; i++) arr[i] = cloneTree(val[i], onlyPlain, map);
+    return arr as unknown as T;
   }
-  const proto = Object.getPrototypeOf(val);
-  if (proto !== Object.prototype && proto !== null) {
-    return val;
+  if (onlyPlain) {
+    const proto = Object.getPrototypeOf(val);
+    if (proto !== Object.prototype && proto !== null) return val;
   }
   const out: Record<string, unknown> = {};
+  map.set(val as object, out);
   for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    if (!UNSAFE_PATH_KEYS.has(k)) setCleanProp(out, k, sanitizeClonedTree(v));
+    if (!UNSAFE_PATH_KEYS.has(k)) setCleanProp(out, k, cloneTree(v, onlyPlain, map));
   }
   return out as T;
 }
+
+const sanitizeClonedTree = <T>(val: T): T => cloneTree(val, true);
 
 function cloneValue<T>(val: T): T {
   if (val === null || typeof val !== 'object') return val;
   if (val instanceof Date) return new Date(val.getTime()) as unknown as T;
   if (typeof structuredClone === 'function') {
     try {
-      return sanitizeClonedTree(structuredClone(val));
+      return cloneTree(structuredClone(val), true);
     } catch {
       // Fallback for non-cloneable custom objects/File references
     }
   }
-  if (Array.isArray(val)) {
-    return val.map((item) => cloneValue(item)) as unknown as T;
-  }
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    if (!UNSAFE_PATH_KEYS.has(k)) setCleanProp(out, k, cloneValue(v));
-  }
-  return out as T;
+  return cloneTree(val, false);
 }
 
-function deepEqual(a: unknown, b: unknown): boolean {
+function deepEqual(
+  a: unknown,
+  b: unknown,
+  seen?: WeakMap<object, WeakSet<object>>
+): boolean {
   if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== typeof b) return false;
-  if (typeof a !== 'object') return false;
+  if (a === null || b === null || typeof a !== typeof b || typeof a !== 'object') return false;
   if (a instanceof Date || b instanceof Date) {
     return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
   }
+  const map = seen ?? new WeakMap<object, WeakSet<object>>();
+  if (markSeenPair(map, a as object, b as object)) return true;
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
-      if (!deepEqual(a[i], b[i])) return false;
+      if (!deepEqual(a[i], b[i], map)) return false;
     }
     return true;
   }
@@ -438,7 +455,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
   for (const k of keysA) {
     if (
       !hasOwn.call(b, k) ||
-      !deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
+      !deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], map)
     ) {
       return false;
     }
@@ -759,31 +776,39 @@ export function validateFormFiles(
   return undefined;
 }
 
-function collectLeafPaths(obj: unknown, prefix = '', out: string[] = []): string[] {
+function collectLeafPaths(
+  obj: unknown,
+  prefix = '',
+  out: string[] = [],
+  seen = new WeakSet<object>()
+): string[] {
   if (obj === null || typeof obj !== 'object' || obj instanceof Date) {
     if (prefix) out.push(prefix);
     return out;
   }
+  if (seen.has(obj as object)) return out;
+  seen.add(obj as object);
   if (Array.isArray(obj)) {
     if (obj.length === 0 && prefix) {
       out.push(prefix);
-      return out;
+    } else {
+      for (let i = 0; i < obj.length; i++) {
+        collectLeafPaths(obj[i], `${prefix}[${i}]`, out, seen);
+      }
     }
-    for (let i = 0; i < obj.length; i++) {
-      collectLeafPaths(obj[i], `${prefix}[${i}]`, out);
-    }
+    seen.delete(obj);
     return out;
   }
   const entries = Object.entries(obj as Record<string, unknown>);
   if (entries.length === 0 && prefix) {
     out.push(prefix);
-    return out;
+  } else {
+    for (const [k, val] of entries) {
+      if (UNSAFE_PATH_KEYS.has(k)) continue;
+      collectLeafPaths(val, prefix ? `${prefix}.${k}` : k, out, seen);
+    }
   }
-  for (const [k, val] of entries) {
-    if (UNSAFE_PATH_KEYS.has(k)) continue;
-    const nextPath = prefix ? `${prefix}.${k}` : k;
-    collectLeafPaths(val, nextPath, out);
-  }
+  seen.delete(obj as object);
   return out;
 }
 
@@ -791,10 +816,20 @@ function buildDiffMap(
   current: unknown,
   baseline: unknown,
   prefix = '',
-  out: Record<string, boolean> = {}
+  out: Record<string, boolean> = {},
+  seen = new WeakMap<object, WeakSet<object>>()
 ): Record<string, boolean> {
   if (prefix && !deepEqual(current, baseline)) {
     out[prefix] = true;
+  }
+  if (
+    current !== null &&
+    typeof current === 'object' &&
+    baseline !== null &&
+    typeof baseline === 'object' &&
+    markSeenPair(seen, current as object, baseline as object)
+  ) {
+    return out;
   }
   if (
     current !== null &&
@@ -814,7 +849,8 @@ function buildDiffMap(
         (current as Record<string, unknown>)[k],
         (baseline as Record<string, unknown>)[k],
         childPath,
-        out
+        out,
+        seen
       );
     }
   } else if (Array.isArray(current) || Array.isArray(baseline)) {
@@ -822,7 +858,7 @@ function buildDiffMap(
     const arrBase = Array.isArray(baseline) ? baseline : [];
     const maxLen = Math.max(arrCur.length, arrBase.length);
     for (let i = 0; i < maxLen; i++) {
-      buildDiffMap(arrCur[i], arrBase[i], `${prefix}[${i}]`, out);
+      buildDiffMap(arrCur[i], arrBase[i], `${prefix}[${i}]`, out, seen);
     }
   }
   return out;
@@ -2083,25 +2119,29 @@ export function createForm<
     const cur = values.peek();
     const uploaded = fileMetadata.peek();
 
+    const seen = new WeakSet<object>();
     const appendEntries = (obj: unknown, prefix = '') => {
       if (obj === undefined || obj === null) return;
       if (obj instanceof Date) {
-        if (prefix) fd.append(prefix, obj.toISOString());
-        return;
-      }
-      if (Array.isArray(obj)) {
-        for (let i = 0; i < obj.length; i++) {
-          appendEntries(obj[i], `${prefix}[${i}]`);
-        }
+        if (prefix && Number.isFinite(obj.getTime())) fd.append(prefix, obj.toISOString());
         return;
       }
       if (typeof obj === 'object') {
-        for (const [k, val] of Object.entries(obj as Record<string, unknown>)) {
-          if (UNSAFE_PATH_KEYS.has(k)) continue;
-          const nextKey = prefix ? `${prefix}.${k}` : k;
-          if (hasOwn.call(uploaded, canon(nextKey))) continue;
-          appendEntries(val, nextKey);
+        if (seen.has(obj as object)) return;
+        seen.add(obj as object);
+        if (Array.isArray(obj)) {
+          for (let i = 0; i < obj.length; i++) {
+            appendEntries(obj[i], `${prefix}[${i}]`);
+          }
+        } else {
+          for (const [k, val] of Object.entries(obj as Record<string, unknown>)) {
+            if (UNSAFE_PATH_KEYS.has(k)) continue;
+            const nextKey = prefix ? `${prefix}.${k}` : k;
+            if (hasOwn.call(uploaded, canon(nextKey))) continue;
+            appendEntries(val, nextKey);
+          }
         }
+        seen.delete(obj as object);
         return;
       }
       if (prefix) {

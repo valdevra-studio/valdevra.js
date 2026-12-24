@@ -842,7 +842,7 @@ export function authenticateWithProvider<TPrincipal = Record<string, unknown>>(
     handler: async (ctx, next) => {
       const raw = getHeaderCI(ctx.req.headers, 'authorization');
       const rawAuth = typeof raw === 'string' ? raw : '';
-      const m = /^Bearer\s+(.*)$/i.exec(rawAuth);
+      const m = !CONTROL_CHAR_RE.test(rawAuth) ? /^Bearer\s+(.*)$/i.exec(rawAuth) : null;
       const token = m?.[1]?.trim() ?? '';
       if (!token) {
         ctx.res.status = 401;

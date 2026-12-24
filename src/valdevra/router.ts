@@ -7,9 +7,13 @@ import {
 } from './htmlInternals.ts';
 import {
   MAX_SAFE_TIMER_MS,
+  own as hasOwnProp,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   setOwn as setRouterProp,
+  toSafeIso,
+  utf8,
+  utf8Dec,
 } from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 import type { Schema } from './validator.ts';
@@ -697,7 +701,7 @@ function sanitizeRouterPayload<T>(value: T, depth = 0): T {
 
 function setQueryEntry(out: ParsedSearchParams, key: string, val: string): void {
   if (UNSAFE_ROUTER_KEYS.has(key)) return;
-  const hasExisting = Object.prototype.hasOwnProperty.call(out, key);
+  const hasExisting = hasOwnProp.call(out, key);
   const existing = hasExisting ? out[key] : undefined;
   const nextVal =
     existing === undefined ? val : Array.isArray(existing) ? [...existing, val] : [existing, val];
@@ -1000,7 +1004,7 @@ export function buildHref(
   const parts =
     pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
   const resolvedParts: string[] = [];
-  const own = (k: string) => (Object.prototype.hasOwnProperty.call(params, k) ? params[k] : undefined);
+  const own = (k: string) => (hasOwnProp.call(params, k) ? params[k] : undefined);
 
   for (const part of parts) {
     if (isGroupSegment(part)) continue;
@@ -1266,7 +1270,7 @@ export function generateRouteManifest(
   return {
     version: 1,
     basePath,
-    generatedAt: new Date((options.now ?? Date.now)()).toISOString(),
+    generatedAt: toSafeIso((options.now ?? Date.now)()) ?? new Date().toISOString(),
     routes: manifestEntries,
     notFoundDefined: routes.some((r) => Boolean(r.isNotFound)),
     stats: {
@@ -1654,7 +1658,7 @@ export function createRouter(
         html = seg.renderLayout({
           path: matched.route.path,
           params: matched.params,
-          data: Object.prototype.hasOwnProperty.call(loaderDataByRoute, key)
+          data: hasOwnProp.call(loaderDataByRoute, key)
             ? loaderDataByRoute[key]
             : undefined,
           locals,
@@ -3507,17 +3511,16 @@ async function parseActionRequestPayload(
       return { ok: false, status: 400, error: 'Invalid multipart/form-data request payload' };
     }
     const out: Record<string, unknown> = {};
-    const encoder = new TextEncoder();
     let totalSize = 0;
     for (const [key, val] of fd.entries()) {
       totalSize +=
-        encoder.encode(key).byteLength +
-        (typeof val === 'string' ? encoder.encode(val).byteLength : val.size);
+        utf8.encode(key).byteLength +
+        (typeof val === 'string' ? utf8.encode(val).byteLength : val.size);
       if (totalSize > safeLimit) {
         return payloadTooLarge(safeLimit);
       }
       if (UNSAFE_ROUTER_KEYS.has(key)) continue;
-      if (Object.prototype.hasOwnProperty.call(out, key)) {
+      if (hasOwnProp.call(out, key)) {
         const prev = out[key];
         setRouterProp(out, key, Array.isArray(prev) ? [...prev, val] : [prev, val]);
       } else {
@@ -3534,7 +3537,7 @@ async function parseActionRequestPayload(
     return { ok: true, payload: {} };
   }
 
-  const text = new TextDecoder().decode(rawBuf);
+  const text = utf8Dec.decode(rawBuf);
   if (contentType.includes('application/x-www-form-urlencoded')) {
     return { ok: true, payload: flattenSearchParams(parseSearchParams(text)) };
   }

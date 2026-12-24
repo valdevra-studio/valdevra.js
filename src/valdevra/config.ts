@@ -97,7 +97,8 @@ export function createFetchHandler(options:{endpoints:Array<ReturnType<typeof de
   const jr=(d:unknown,s=200,h?:Record<string,string>)=>new Response(JSON.stringify(d),{status:s,headers:{'content-type':'application/json; charset=utf-8',...h}});
   const strip=(v:unknown,d=0):unknown=>{if(d>32)throw new RangeError('Max JSON depth');return !v||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>strip(x,d+1)):Object.fromEntries(Object.entries(v).filter(([k])=>!isUnsafeKey(k)).map(([k,x])=>[k,strip(x,d+1)]));};
   return async function handleFetch(request:Request):Promise<Response>{
-    const url=new URL(request.url,'http://localhost'),method=request.method.toUpperCase();
+    let url:URL;try{url=new URL(request.url,'http://localhost');}catch{return jr({error:'Invalid request URL'},400);}
+    const method=request.method.toUpperCase();
     const ep=options.endpoints.find(e=>e.method===method&&e.path===url.pathname);
     if(!ep)return jr({error:'Not Found',path:url.pathname},404);
     let body:unknown;

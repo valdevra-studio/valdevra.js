@@ -135,7 +135,7 @@ function splitIfNoneMatchTokens(header: string): string[] {
 }
 
 export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
-  if (!ifNoneMatch) return false;
+  if (!ifNoneMatch || CONTROL_CHAR_RE.test(ifNoneMatch) || CONTROL_CHAR_RE.test(etag)) return false;
   const trimmed = ifNoneMatch.trim();
   if (!trimmed) return false;
   if (trimmed === '*') return true;
@@ -182,7 +182,8 @@ export function renderSsrDocument(options: {
 }): string {
   const safeTitle = escapeHtml(options.title);
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
-  const safeLang = escapeHtml(options.lang?.trim() || 'en');
+  const rawLang = options.lang ?? '';
+  const safeLang = escapeHtml((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
   const nonceAttr = isSafeCspNonce(options.nonce) ? ` nonce="${escapeHtml(options.nonce)}"` : '';
   const serializedState = serializeSsrStateJson(options.state);
 
@@ -473,7 +474,9 @@ export function mountEndpoints(
             return;
           }
           const authHeader = normalizedHeaders['authorization'] ?? '';
-          const bearerMatch = /^bearer\s+(.+)$/i.exec(authHeader.trim());
+          const bearerMatch = !CONTROL_CHAR_RE.test(authHeader)
+            ? /^bearer\s+(.+)$/i.exec(authHeader.trim())
+            : null;
           const token = bearerMatch ? bearerMatch[1].trim() : '';
           if (!token) {
             res.status(401).json({ error: 'Missing Bearer authorization token' });

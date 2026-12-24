@@ -29,6 +29,7 @@ const coreEntries = [
   'config',
   'router',
   'data',
+  'integrations',
 ];
 const temporaryBundles = [
   ...coreEntries.map((entry) => `.tmp-core-${entry}.mjs`),

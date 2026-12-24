@@ -7,9 +7,12 @@ import {
 } from './htmlInternals.ts';
 import {
   MAX_SAFE_TIMER_MS,
+  own,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   setOwn as defineSafeProp,
+  utf8 as UTF8_ENCODER,
+  utf8Dec,
 } from './runtimeInternals.ts';
 import type { ServiceScope } from './di.ts';
 import {
@@ -101,7 +104,7 @@ function issuesToFieldErrors(issues: readonly ValidationIssue[]): Record<string,
   const fieldErrors: Record<string, string> = {};
   for (const issue of issues) {
     const key = issue.path && issue.path.trim() ? issue.path.trim() : '_form';
-    if (!UNSAFE_OBJECT_KEYS.has(key) && !Object.prototype.hasOwnProperty.call(fieldErrors, key)) {
+    if (!UNSAFE_OBJECT_KEYS.has(key) && !own.call(fieldErrors, key)) {
       defineSafeProp(fieldErrors, key, issue.message);
     }
   }
@@ -762,7 +765,6 @@ export interface StreamDeferredDataOptions {
   exposeErrors?: boolean;
 }
 
-const UTF8_ENCODER = new TextEncoder();
 
 async function consumeNdjsonStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
@@ -2171,7 +2173,7 @@ export function createActionCsrfManager(options: ActionCsrfManagerOptions = {}):
       const rawBody = fromBase64UrlBytes(body);
       if (!rawBody) return false;
       try {
-        const claims = JSON.parse(new TextDecoder().decode(rawBody)) as {
+        const claims = JSON.parse(utf8Dec.decode(rawBody)) as {
           sub?: string;
           exp?: number;
         };
@@ -2532,7 +2534,7 @@ export interface CreateActionHandlerOptions<TContext = Record<string, unknown>> 
 function appendFormValue(target: Record<string, unknown>, rawKey: string, val: unknown): void {
   const key = rawKey.trim();
   if (!key || UNSAFE_OBJECT_KEYS.has(key)) return;
-  const existing = Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined;
+  const existing = own.call(target, key) ? target[key] : undefined;
   if (existing === undefined) {
     defineSafeProp(target, key, val);
   } else if (Array.isArray(existing)) {
@@ -2605,7 +2607,7 @@ async function readLimitedText(request: Request, maxBodyBytes: number): Promise<
       413
     );
   }
-  return new TextDecoder().decode(buf);
+  return utf8Dec.decode(buf);
 }
 
 function safeDecodeUriSegment(raw: string): string | null {
@@ -2729,7 +2731,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
           if (
             typeof rawInput === 'object' &&
             rawInput !== null &&
-            Object.prototype.hasOwnProperty.call(rawInput, '__valdevra_csrf') &&
+            own.call(rawInput, '__valdevra_csrf') &&
             typeof (rawInput as { __valdevra_csrf?: unknown }).__valdevra_csrf === 'string' &&
             !extractedCsrf
           ) {

@@ -1557,7 +1557,7 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
           file: rel,
           line: i + 1,
           message: 'Hardcoded live secret prefix detected in source.',
-          remediation: 'Load secrets via environment variables or createSecretManager().',
+          remediation: 'Manage external credentials via createIntegrationRegistry() / createEncryptedSecretStore() or Pro Studio.',
         });
       }
       if (
@@ -2684,7 +2684,7 @@ export async function runValdevraCli(
           useRawLine: true,
           regex: /\b(?:apiKey|jwtSecret|sessionSecret|privateKey|secretKey)\s*[:=]\s*['"`](?:sk_live_|AIza|ghp_|xox[bpa]-)[^'"`]{8,}['"`]/,
           message: 'Hardcoded live credential literal detected in source.',
-          remediation: 'Move credentials to environment variables or createSecretManager().',
+          remediation: 'Move integration credentials to createIntegrationRegistry() / createEncryptedSecretStore() or Pro Studio.',
         },
         {
           code: 'SEC_STATIC_TLS_BYPASS',

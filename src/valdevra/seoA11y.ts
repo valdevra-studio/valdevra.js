@@ -3,6 +3,7 @@
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
 import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { own as hasOwn } from './runtimeInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -134,7 +135,6 @@ export interface A11yAuditReport {
 }
 
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
-const hasOwn = Object.prototype.hasOwnProperty;
 
 function isSafeHttpOrRelativeUrl(url: string): boolean {
   if (CONTROL_CHAR_RE.test(url)) return false;

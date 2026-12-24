@@ -8,7 +8,7 @@ import {
   type ValdevraRequest,
 } from './middleware.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { setOwn, toSafeIso } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -932,7 +932,7 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
           tags: [...entry.tags],
           approxBytes: entry.approxBytes,
           ageMs,
-          expiresAt: Number.isFinite(expMs) ? new Date(expMs).toISOString() : new Date(now).toISOString(),
+          expiresAt: toSafeIso(expMs) ?? new Date(now).toISOString(),
           stale: ageMs > ttlMs,
         });
       }
@@ -1984,7 +1984,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
             return;
           }
           const auth = reqHeaders['authorization'] ?? '';
-          const bearerMatch = /^Bearer\s+(.*)$/i.exec(auth);
+          const bearerMatch = !CONTROL_CHAR_RE.test(auth) ? /^Bearer\s+(.*)$/i.exec(auth) : null;
           const token = bearerMatch ? bearerMatch[1].trim() : '';
           if (!token) {
             res.status = 401;

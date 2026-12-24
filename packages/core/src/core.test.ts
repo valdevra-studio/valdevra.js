@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createEncryptedSecretStore,
+  createIntegrationRegistry,
+  isSecretRef,
+  maskSecretValue,
+  secretRef,
+  STANDARD_INTEGRATION_MANIFESTS,
+} from './integrations.ts';
+import {
   adaptLogger,
   adaptRedisLikeCache,
   adaptSchema,
@@ -18431,6 +18439,230 @@ test('ADR-217: router, security, seoA11y & Avatar reject untrimmed control chara
   assert.equal(badAvatar.includes('<img'), false);
   assert.ok(badAvatar.includes('GH'));
 });
+
+test('ADR-219: store guards out-of-range Date/Infinity TTL overflow & form handles circular values and Invalid Date', async () => {
+  const hugeNow = 8_640_000_000_000_001;
+  const tagCache = createTagCache({ now: () => hugeNow });
+  tagCache.set('k', 'v', { ttlMs: 1000 });
+  assert.equal(tagCache.pruneExpired(hugeNow), 0);
+  const inspected = tagCache.inspect();
+  assert.equal(inspected.entries[0].expiresAt, null);
+
+  const overflowCache = createTagCache({ now: () => 1_700_000_000_000 });
+  overflowCache.set('ov', 'val', { ttlMs: Number.MAX_VALUE, swrMs: Number.MAX_VALUE });
+  const ovInspected = overflowCache.inspect();
+  assert.equal(ovInspected.entries[0].expiresAt, null);
+
+  const seenTtls: Array<number | undefined> = [];
+  const baseAdapter = createMemoryCacheAdapter();
+  const wrappedAdapter = {
+    ...baseAdapter,
+    set: async <T>(key: string, value: T, ttlSeconds?: number) => {
+      seenTtls.push(ttlSeconds);
+      return baseAdapter.set(key, value, ttlSeconds);
+    },
+  };
+  const distCache = createDistributedCache({
+    adapter: wrappedAdapter,
+    now: () => 1_700_000_000_000,
+  });
+  await distCache.set('dist-ov', 'ok', { ttlMs: Number.MAX_VALUE, swrMs: Number.MAX_VALUE });
+  assert.equal(Number.isFinite(seenTtls[0]), true);
+
+  const cyclic: Record<string, unknown> = {
+    name: 'Ada',
+    invalidDate: new Date('not-a-date'),
+    validDate: new Date('2026-01-02T03:04:05.000Z'),
+  };
+  cyclic.self = cyclic;
+  const form = createForm({ initialValues: cyclic });
+  const snap = form.snapshot();
+  assert.equal(snap.values.name, 'Ada');
+  assert.equal((snap.values.self as Record<string, unknown>).name, 'Ada');
+  assert.equal(snap.isDirty, false);
+  const fd = form.toFormData();
+  assert.equal(fd.get('name'), 'Ada');
+  assert.equal(fd.get('invalidDate'), null);
+  assert.equal(fd.get('validDate'), '2026-01-02T03:04:05.000Z');
+  form.destroy();
+});
+
+test('ADR-220: generateRouteManifest guards out-of-range custom clock timestamps', () => {
+  const routes = [{ path: '/home', component: () => 'home' }];
+  const m1 = generateRouteManifest(routes, { now: () => 8_640_000_000_000_001 });
+  assert.equal(Number.isFinite(Date.parse(m1.generatedAt)), true);
+  const m2 = generateRouteManifest(routes, { now: () => Number.NaN });
+  assert.equal(Number.isFinite(Date.parse(m2.generatedAt)), true);
+  const m3 = generateRouteManifest(routes, { now: () => 1_700_000_000_000 });
+  assert.equal(m3.generatedAt, new Date(1_700_000_000_000).toISOString());
+});
+
+test('ADR-221: createEncryptedSecretStore encrypts at rest, rotates, revokes, and redacts', async () => {
+  const audit = createAuditLog({ maxEvents: 50 });
+  const vault = createEncryptedSecretStore({ auditLog: audit });
+  assert.equal(vault.toJSON(), '[ENCRYPTED_SECRET_STORE]');
+  assert.equal(maskSecretValue('short'), '••••••');
+  assert.equal(maskSecretValue('sk_test_1234567890abcd'), '••••abcd');
+
+  const meta1 = await vault.setSecret('int:p1:development:ai:openai:apiKey', 'sk_test_secret_alpha');
+  assert.equal(meta1.version, 1);
+  assert.equal(meta1.maskedPreview, '••••lpha');
+  assert.equal(meta1.revoked, false);
+  assert.equal(await vault.getSecret('int:p1:development:ai:openai:apiKey'), 'sk_test_secret_alpha');
+
+  const meta2 = await vault.rotateSecret('int:p1:development:ai:openai:apiKey', 'sk_test_secret_beta');
+  assert.equal(meta2.version, 2);
+  assert.equal(meta2.maskedPreview, '••••beta');
+  assert.ok(meta2.rotatedAt);
+  assert.equal(await vault.getSecret('int:p1:development:ai:openai:apiKey'), 'sk_test_secret_beta');
+
+  assert.equal(vault.revokeSecret('int:p1:development:ai:openai:apiKey'), true);
+  assert.equal(await vault.getSecret('int:p1:development:ai:openai:apiKey'), null);
+  assert.equal(vault.hasSecret?.('int:p1:development:ai:openai:apiKey'), false);
+  const revokedMeta = vault.getMetadata('int:p1:development:ai:openai:apiKey');
+  assert.equal(revokedMeta?.revoked, true);
+  assert.equal(revokedMeta?.maskedPreview, '[REVOKED]');
+
+  const serializedMeta = JSON.stringify(vault.listMetadata());
+  assert.equal(serializedMeta.includes('sk_test_secret_alpha'), false);
+  assert.equal(serializedMeta.includes('sk_test_secret_beta'), false);
+  assert.equal(audit.verifyIntegrity().valid, true);
+});
+
+test('ADR-221: createIntegrationRegistry isolates environments/projects, enforces lazy resolution & RBAC, and executes external APIs safely', async () => {
+  const audit = createAuditLog({ maxEvents: 100 });
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    auditLog: audit,
+    requirePermissions: true,
+    defaultProjectId: 'proj-a',
+    defaultEnvironment: 'development',
+  });
+
+  // 1. All standard Pro Module manifests register cleanly with zero credentials configured
+  const initial = registry.listStatuses();
+  assert.ok(initial.length >= 12);
+  assert.equal(initial.every((s) => s.status === 'unconfigured'), true);
+
+  // 2. Credential reference contract
+  const ref = secretRef('apiKey', { integrationId: 'ai:gemini', environment: 'development' });
+  assert.equal(isSecretRef(ref), true);
+  assert.equal(isSecretRef({ key: 'fake' }), false);
+
+  // 3. Configure Gemini in development only; production remains isolated & unconfigured
+  const devSecret = 'gem_dev_secret_value_9999';
+  const configured = await registry.configure({
+    integrationId: 'ai:gemini',
+    projectId: 'proj-a',
+    environment: 'development',
+    enabled: true,
+    credentials: { apiKey: devSecret },
+    grantedPermissions: ['integrations:write'],
+  });
+  assert.equal(configured.status, 'ready');
+  assert.equal(JSON.stringify(configured).includes(devSecret), false);
+  assert.equal(configured.credentials[0].maskedPreview, '••••9999');
+
+  const prodStatus = registry.getStatus('ai:gemini', { projectId: 'proj-a', environment: 'production' });
+  assert.equal(prodStatus.status, 'unconfigured');
+  assert.equal(prodStatus.configured, false);
+
+  const otherProjStatus = registry.getStatus('ai:gemini', { projectId: 'proj-b', environment: 'development' });
+  assert.equal(otherProjStatus.status, 'unconfigured');
+
+  // 4. RBAC blocks unauthorized secret resolution
+  await assert.rejects(
+    () =>
+      registry.resolveRef(ref, {
+        projectId: 'proj-a',
+        environment: 'development',
+        grantedPermissions: ['other:read'],
+      }),
+    /Missing required permission/
+  );
+
+  // Authorized lazy resolution works
+  const resolved = await registry.resolveRef(ref, {
+    projectId: 'proj-a',
+    environment: 'development',
+    grantedPermissions: ['integrations:ai:invoke'],
+  });
+  assert.equal(resolved, devSecret);
+
+  // 5. Disabled integration refuses credential resolution
+  registry.setEnabled({
+    integrationId: 'ai:gemini',
+    projectId: 'proj-a',
+    environment: 'development',
+    enabled: false,
+    grantedPermissions: ['integrations:write'],
+  });
+  await assert.rejects(
+    () =>
+      registry.resolveRef(ref, {
+        projectId: 'proj-a',
+        environment: 'development',
+        grantedPermissions: ['integrations:ai:invoke'],
+      }),
+    /disabled/
+  );
+
+  // 6. Interactive External API executes server-side, blocks SSRF, and redacts echoed secrets
+  const apiToken = 'ext_api_tok_secret_7777';
+  await registry.configure({
+    integrationId: 'api:external',
+    projectId: 'proj-a',
+    environment: 'development',
+    enabled: true,
+    credentials: { token: apiToken },
+    grantedPermissions: ['integrations:write'],
+  });
+
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'http://127.0.0.1:8080/internal',
+        authType: 'bearer',
+        grantedPermissions: ['integrations:api:invoke'],
+      }),
+    /Outbound API request rejected/
+  );
+
+  let seenAuth = '';
+  const apiRes = await registry.executeExternalApi({
+    url: 'https://api.example.com/v1/status',
+    method: 'GET',
+    authType: 'bearer',
+    allowedHosts: ['api.example.com'],
+    grantedPermissions: ['integrations:api:invoke'],
+    fetch: async (_input, init) => {
+      seenAuth = String((init?.headers as Record<string, string>)?.authorization ?? '');
+      return new Response(JSON.stringify({ ok: true, echoed: apiToken }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(seenAuth, `Bearer ${apiToken}`);
+  assert.equal(apiRes.ok, true);
+  assert.equal(apiRes.bodyText.includes(apiToken), false);
+  assert.equal((apiRes.bodyJson as { echoed: string }).echoed, '[REDACTED]');
+
+  // 7. Revoke clears access and disables integration; audit chain remains tamper-evident
+  const revoked = registry.revokeCredentials({
+    integrationId: 'api:external',
+    projectId: 'proj-a',
+    environment: 'development',
+    grantedPermissions: ['integrations:revoke'],
+  });
+  assert.equal(revoked.enabled, false);
+  assert.equal(revoked.credentials.every((c) => !c.configured), true);
+  assert.equal(audit.verifyIntegrity().valid, true);
+
+  await registry.cleanup();
+  assert.equal(registry.getVaultStats().secretCount, 0);
+});
+
 
 
 

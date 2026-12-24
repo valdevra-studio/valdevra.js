@@ -598,6 +598,11 @@ export function authenticateJwtOrApiKey(options: {
       const authHeader = readHeaderCaseInsensitive(headers, 'authorization') ?? '';
 
       if (apiKeyHeader && options.apiKeys) {
+        if (CONTROL_CHAR_RE.test(apiKeyHeader)) {
+          ctx.res.status = 401;
+          ctx.res.body = { error: 'Invalid x-api-key header' };
+          return;
+        }
         const res = await options.apiKeys.verify(apiKeyHeader);
         if (!res.valid) {
           ctx.res.status = 401;
@@ -614,7 +619,9 @@ export function authenticateJwtOrApiKey(options: {
         return;
       }
 
-      const bearerMatch = /^Bearer\s+(.*)$/i.exec(authHeader);
+      const bearerMatch = !CONTROL_CHAR_RE.test(authHeader)
+        ? /^Bearer\s+(.*)$/i.exec(authHeader)
+        : null;
       if (bearerMatch && options.jwt) {
         const token = bearerMatch[1].trim();
         if (!token) {
@@ -2000,7 +2007,10 @@ export function sessionMiddleware<
 
       if (!rawToken && allowBearer) {
         const authHeader = readHeaderCaseInsensitive(ctx.req.headers, 'authorization');
-        const bearerMatch = authHeader ? /^Bearer\s+(.*)$/i.exec(authHeader) : null;
+        const bearerMatch =
+          authHeader && !CONTROL_CHAR_RE.test(authHeader)
+            ? /^Bearer\s+(.*)$/i.exec(authHeader)
+            : null;
         if (bearerMatch) {
           const candidate = bearerMatch[1].trim();
           if (candidate.startsWith('vses_')) {

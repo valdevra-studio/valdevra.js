@@ -120,6 +120,14 @@ import {
   type TenantRecord,
 } from './src/valdevra/index.ts';
 import { createServerAiPlatform } from './src/valdevra/aiServerRuntime.ts';
+import {
+  createEncryptedSecretStore,
+  createIntegrationRegistry,
+  INTEGRATION_ENVIRONMENTS,
+  STANDARD_INTEGRATION_MANIFESTS,
+  type IntegrationCategory,
+  type IntegrationEnvironment,
+} from './src/valdevra/integrations.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
@@ -335,9 +343,24 @@ vwfApp
 await vwfApp.start();
 
 const serverAuditLog = createAuditLog({ maxEvents: 120 });
-const serverSecrets = createSecretManager({
-  providers: [createEnvSecretProvider()],
+const serverEncryptedVault = createEncryptedSecretStore({
+  name: 'encrypted-vault',
   auditLog: serverAuditLog,
+});
+const serverSecrets = createSecretManager({
+  providers: [serverEncryptedVault],
+  auditLog: serverAuditLog,
+});
+const internalWorkbenchSecrets = createSecretManager({
+  providers: [createEnvSecretProvider({ prefix: 'VALDEVRA_WORKBENCH_' })],
+  auditLog: serverAuditLog,
+});
+const serverIntegrations = createIntegrationRegistry({
+  manifests: STANDARD_INTEGRATION_MANIFESTS,
+  secretStore: serverEncryptedVault,
+  auditLog: serverAuditLog,
+  defaultProjectId: 'valdevra-studio',
+  defaultEnvironment: 'development',
 });
 const serverCapabilities = createCapabilityRegistry({
   auditLog: serverAuditLog,
@@ -2415,11 +2438,17 @@ async function startServer() {
     res.status(200).json({ ok: true, sanitizedHtml, sanitizedUrl, sanitizedJson });
   });
 
+  const resolvedCsrfSecret = await internalWorkbenchSecrets.resolveSecret('CSRF_SECRET', {
+    actorId: 'system:security-bootstrap',
+  });
+  const resolvedWebhookSecret = await internalWorkbenchSecrets.resolveSecret('WEBHOOK_SECRET', {
+    actorId: 'system:security-bootstrap',
+  });
   const workbenchCsrf = createCsrfTokenManager({
-    secret: process.env.VALDEVRA_WORKBENCH_CSRF_SECRET || crypto.randomBytes(32).toString('hex'),
+    secret: resolvedCsrfSecret?.reveal() || crypto.randomBytes(32).toString('hex'),
   });
   const workbenchWebhookSigner = createRequestSigner({
-    secret: process.env.VALDEVRA_WORKBENCH_WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex'),
+    secret: resolvedWebhookSecret?.reveal() || crypto.randomBytes(32).toString('hex'),
     toleranceMs: 300_000,
   });
 
@@ -2559,11 +2588,249 @@ async function startServer() {
     });
   });
 
+  // 4h. Pro Studio Integration Configuration & Credential Management APIs
+  // Zero third-party credentials come from backend process.env; all secrets are
+  // AES-256-GCM encrypted in-vault and never returned in raw form.
+  const IntegrationEnvSchema = v.enum(['development', 'testing', 'staging', 'production']);
+  const handleIntegrationError = (res: express.Response, err: unknown) => {
+    const code = (err as { code?: string })?.code ?? 'INTEGRATION_ERROR';
+    const message = err instanceof Error ? err.message : 'Integration operation failed';
+    const status =
+      code === 'INTEGRATION_NOT_FOUND'
+        ? 404
+        : code === 'PERMISSION_DENIED'
+        ? 403
+        : code === 'SSRF_BLOCKED' || code === 'INVALID_ENDPOINT' || code === 'INVALID_OPTIONS' || code === 'INVALID_SECRET_VALUE' || code === 'INVALID_ENVIRONMENT'
+        ? 400
+        : 500;
+    res.setHeader('cache-control', 'no-store');
+    res.status(status).json({ ok: false, code, error: serverSecrets.redactText(message) });
+  };
+
+  app.get('/api/valdevra/integrations', (req, res) => {
+    try {
+      const envParam = typeof req.query.environment === 'string' ? req.query.environment : 'development';
+      const parsedEnv = IntegrationEnvSchema.safeParse(envParam);
+      if (!parsedEnv.success) {
+        res.setHeader('cache-control', 'no-store');
+        res.status(400).json({ ok: false, error: 'Invalid environment parameter' });
+        return;
+      }
+      const projectId =
+        typeof req.query.projectId === 'string' && req.query.projectId.trim()
+          ? req.query.projectId.trim()
+          : 'valdevra-studio';
+      const categoryRaw = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+      const statuses = serverIntegrations.listStatuses({
+        projectId,
+        environment: parsedEnv.data as IntegrationEnvironment,
+        ...(categoryRaw ? { category: categoryRaw as IntegrationCategory } : {}),
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({
+        ok: true,
+        projectId,
+        environment: parsedEnv.data,
+        environments: INTEGRATION_ENVIRONMENTS,
+        vault: serverIntegrations.getVaultStats(),
+        integrations: statuses,
+      });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  });
+
+  app.post('/api/valdevra/integrations/configure', asyncRoute(async (req, res) => {
+    const schema = v.object({
+      integrationId: v.string().trim().min(1).max(120),
+      projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
+      environment: IntegrationEnvSchema.default('development'),
+      enabled: v.boolean().optional(),
+      endpoint: v.string().max(500).nullable().optional(),
+      options: v.record(v.unknown()).optional(),
+      credentials: v.record(v.string()).optional(),
+      permissions: v.array(v.string().trim().min(1).max(120)).max(32).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid integration configuration payload', issues: parsed.errors });
+      return;
+    }
+    try {
+      const status = await serverIntegrations.configure({
+        integrationId: parsed.data.integrationId,
+        projectId: parsed.data.projectId,
+        environment: parsed.data.environment as IntegrationEnvironment,
+        enabled: parsed.data.enabled,
+        endpoint: parsed.data.endpoint,
+        options: parsed.data.options,
+        credentials: parsed.data.credentials,
+        permissions: parsed.data.permissions,
+        actorId: 'pro-studio',
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({ ok: true, integration: status });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  }));
+
+  app.post('/api/valdevra/integrations/rotate', asyncRoute(async (req, res) => {
+    const schema = v.object({
+      integrationId: v.string().trim().min(1).max(120),
+      projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
+      environment: IntegrationEnvSchema.default('development'),
+      credentials: v.record(v.string().min(1)),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid credential rotation payload', issues: parsed.errors });
+      return;
+    }
+    try {
+      const status = await serverIntegrations.rotateCredentials({
+        integrationId: parsed.data.integrationId,
+        projectId: parsed.data.projectId,
+        environment: parsed.data.environment as IntegrationEnvironment,
+        credentials: parsed.data.credentials,
+        actorId: 'pro-studio',
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({ ok: true, integration: status });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  }));
+
+  app.post('/api/valdevra/integrations/revoke', (req, res) => {
+    const schema = v.object({
+      integrationId: v.string().trim().min(1).max(120),
+      projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
+      environment: IntegrationEnvSchema.default('development'),
+      keys: v.array(v.string().trim().min(1).max(120)).max(32).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid revocation payload', issues: parsed.errors });
+      return;
+    }
+    try {
+      const status = serverIntegrations.revokeCredentials({
+        integrationId: parsed.data.integrationId,
+        projectId: parsed.data.projectId,
+        environment: parsed.data.environment as IntegrationEnvironment,
+        keys: parsed.data.keys,
+        actorId: 'pro-studio',
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({ ok: true, integration: status });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  });
+
+  app.post('/api/valdevra/integrations/toggle', (req, res) => {
+    const schema = v.object({
+      integrationId: v.string().trim().min(1).max(120),
+      projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
+      environment: IntegrationEnvSchema.default('development'),
+      enabled: v.boolean(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid toggle payload', issues: parsed.errors });
+      return;
+    }
+    try {
+      const status = serverIntegrations.setEnabled({
+        integrationId: parsed.data.integrationId,
+        projectId: parsed.data.projectId,
+        environment: parsed.data.environment as IntegrationEnvironment,
+        enabled: parsed.data.enabled,
+        actorId: 'pro-studio',
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({ ok: true, integration: status });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  });
+
+  app.post('/api/valdevra/integrations/test', asyncRoute(async (req, res) => {
+    const schema = v.object({
+      integrationId: v.string().trim().min(1).max(120),
+      projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
+      environment: IntegrationEnvSchema.default('development'),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid test payload', issues: parsed.errors });
+      return;
+    }
+    try {
+      const result = await serverIntegrations.testConnection({
+        integrationId: parsed.data.integrationId,
+        projectId: parsed.data.projectId,
+        environment: parsed.data.environment as IntegrationEnvironment,
+        actorId: 'pro-studio',
+      });
+      const integration = serverIntegrations.getStatus(parsed.data.integrationId, {
+        projectId: parsed.data.projectId,
+        environment: parsed.data.environment as IntegrationEnvironment,
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({ ok: true, result, integration });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  }));
+
+  app.post('/api/valdevra/integrations/api-proxy', asyncRoute(async (req, res) => {
+    const schema = v.object({
+      integrationId: v.string().trim().min(1).max(120).default('api:external'),
+      projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
+      environment: IntegrationEnvSchema.default('development'),
+      url: v.string().trim().min(8).max(2048),
+      method: v.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
+      authType: v.enum(['none', 'bearer', 'api-key', 'oauth', 'custom-header']).default('none'),
+      credentialKey: v.string().trim().min(1).max(120).optional(),
+      authHeaderName: v.string().trim().min(1).max(120).optional(),
+      headers: v.record(v.string()).optional(),
+      body: v.unknown().optional(),
+      allowedHosts: v.array(v.string().trim().min(1).max(255)).max(32).optional(),
+      timeoutMs: v.number().int().min(100).max(15000).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid external API proxy payload', issues: parsed.errors });
+      return;
+    }
+    try {
+      const response = await serverIntegrations.executeExternalApi({
+        ...parsed.data,
+        environment: parsed.data.environment as IntegrationEnvironment,
+        actorId: 'pro-studio',
+        allowHttp: false,
+        allowPrivateIps: false,
+      });
+      res.setHeader('cache-control', 'no-store');
+      res.status(200).json({ ok: true, response });
+    } catch (err) {
+      handleIntegrationError(res, err);
+    }
+  }));
+
   app.get('/robots.txt', (req, res) => {
     const origin = resolveSafeOrigin(req, PORT);
     res.type('text/plain').send(
       generateRobotsTxt({
-        rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/valdevra/secrets'] }],
+        rules: [{ userAgent: '*', allow: ['/'], disallow: ['/api/valdevra/secrets', '/api/valdevra/integrations'] }],
         sitemaps: [`${origin}/sitemap.xml`],
       })
     );
@@ -2808,6 +3075,7 @@ async function startServer() {
       () => serverScheduler.stop(),
       () => serverJobQueue.stop(),
       () => serverAi.mcpServer.close(),
+      () => serverIntegrations.cleanup(),
       () => vwfApp.stop(),
     ],
     onLog: (msg) => logger.info(msg),

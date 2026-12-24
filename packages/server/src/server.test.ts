@@ -13,6 +13,11 @@ import {
   createNodeHttpRequestListener,
 } from '../../../src/valdevra/adapters.ts';
 import { createHealthRegistry, ValdevraHttpError } from '../../../src/valdevra/telemetry.ts';
+import {
+  createEncryptedSecretStore,
+  createIntegrationRegistry,
+  STANDARD_INTEGRATION_MANIFESTS,
+} from './index.ts';
 import { matchesIfNoneMatch } from '../../../src/valdevra/ssr.ts';
 import { cookieCsrfGuard, verifySignedValue } from '../../../src/valdevra/edgeHttp.ts';
 import {
@@ -11461,3 +11466,302 @@ test('ADR-218: rsc, tenancy, artifacts, cloudArtifacts, storage, and auth reject
     );
   }
 });
+
+test('ADR-219: streaming/ssr reject untrimmed ASCII control chars and createFetchHandler handles invalid request.url', async () => {
+  // 1. streaming.ts: SSE response headers reject all ASCII control chars (not only CR/LF/NUL)
+  const sse = createSseStream();
+  for (const badVal of ['ok\x0bval', 'ok\x0cval', 'ok\x07val', 'ok\x7fval']) {
+    assert.throws(
+      () => sse.toResponse({ headers: { 'x-custom': badVal } }),
+      /forbidden control characters/
+    );
+  }
+  sse.close();
+
+  // 2. streaming.ts & ssr.ts: lang with control chars falls back to "en"
+  const streamRes = renderStreamingSsr({
+    title: 'Ctrl Lang',
+    lang: 'fr\x0b',
+    shellHtml: '<p>hi</p>',
+    islands: [],
+  });
+  const streamHtml = await new Response(streamRes.stream).text();
+  assert.ok(streamHtml.includes('<html lang="en">'));
+
+  const ssrHtml = renderSsrDocument({
+    title: 'Ctrl Lang',
+    lang: 'de\x0c',
+    bodyHtml: '<p>hi</p>',
+    state: {},
+  });
+  assert.ok(ssrHtml.includes('<html lang="en">'));
+
+  // 3. ssr.ts: matchesIfNoneMatch rejects untrimmed control chars (e.g. "\x0b*")
+  assert.equal(matchesIfNoneMatch('\x0b*', '"abc"'), false);
+  assert.equal(matchesIfNoneMatch('"abc"', '"abc"\x0c'), false);
+  assert.equal(matchesIfNoneMatch(' * ', '"abc"'), true);
+
+  // 4. ssr.ts: mountEndpoints Bearer auth rejects raw untrimmed control chars before verifyAuth
+  const seenTokens: string[] = [];
+  interface FakeRes {
+    status: (code: number) => FakeRes;
+    json: (body: unknown) => unknown;
+  }
+  type FakeHandler = (
+    req: { headers?: Record<string, string | string[] | undefined> },
+    res: FakeRes
+  ) => unknown;
+  const routes = new Map<string, FakeHandler>();
+  const fakeApp = {
+    get: (p: string, h: FakeHandler) => routes.set(`GET:${p}`, h),
+    post: (p: string, h: FakeHandler) => routes.set(`POST:${p}`, h),
+    put: (p: string, h: FakeHandler) => routes.set(`PUT:${p}`, h),
+    patch: (p: string, h: FakeHandler) => routes.set(`PATCH:${p}`, h),
+    delete: (p: string, h: FakeHandler) => routes.set(`DELETE:${p}`, h),
+  };
+  mountEndpoints(
+    fakeApp,
+    [
+      defineEndpoint({
+        id: 'secret',
+        method: 'GET',
+        path: '/api/secret',
+        summary: 'Secret',
+        authRequired: true,
+        handler: async () => ({ ok: true }),
+      }),
+    ],
+    {
+      verifyAuth: async (token) => {
+        seenTokens.push(token);
+        return { sub: 'u1' };
+      },
+    }
+  );
+  const routeHandler = routes.get('GET:/api/secret')!;
+  let statusCode = 0;
+  const fakeRes = {
+    status(code: number) {
+      statusCode = code;
+      return this;
+    },
+    json() {},
+  };
+  await routeHandler({ headers: { authorization: '\x0bBearer tok123' } }, fakeRes);
+  assert.equal(statusCode, 401);
+  assert.equal(seenTokens.length, 0);
+  await routeHandler({ headers: { authorization: 'Bearer tok123\x0c' } }, fakeRes);
+  assert.equal(statusCode, 401);
+  assert.equal(seenTokens.length, 0);
+  await routeHandler({ headers: { authorization: 'Bearer tok123' } }, fakeRes);
+  assert.equal(statusCode, 200);
+  assert.deepEqual(seenTokens, ['tok123']);
+
+  // 5. config.ts: createFetchHandler returns 400 JSON instead of throwing on malformed request.url
+  const fetchHandler = createFetchHandler({
+    endpoints: [
+      defineEndpoint({
+        id: 'ping',
+        method: 'GET',
+        path: '/api/ping',
+        summary: 'Ping',
+        handler: async () => ({ pong: true }),
+      }),
+    ],
+  });
+  const badUrlRes = await fetchHandler({ url: 'http://[invalid', method: 'GET' } as unknown as Request);
+  assert.equal(badUrlRes.status, 400);
+  assert.deepEqual(await badUrlRes.json(), { error: 'Invalid request URL' });
+});
+
+test('ADR-220: adapters, edgeHttp, realtime, auth, and storage reject untrimmed ASCII control chars and guard responseCache.inspect() Date range', async () => {
+  // 1. adapters.ts: authenticateWithProvider rejects raw control chars before verifyToken
+  const seenProviderTokens: string[] = [];
+  const authPipe = createPipeline().use(
+    authenticateWithProvider({
+      name: 'test-id',
+      verifyToken: async (tok) => {
+        seenProviderTokens.push(tok);
+        return { id: 'u1' };
+      },
+    })
+  );
+  const badAdapterRes = await authPipe.handle({
+    method: 'GET',
+    path: '/p',
+    headers: { authorization: 'Bearer tok\x0b' },
+  });
+  assert.equal(badAdapterRes.response.status, 401);
+  assert.equal(seenProviderTokens.length, 0);
+  const okAdapterRes = await authPipe.handle({
+    method: 'GET',
+    path: '/p',
+    headers: { authorization: 'Bearer tok-ok' },
+  });
+  assert.equal(okAdapterRes.response.status, 200);
+  assert.deepEqual(seenProviderTokens, ['tok-ok']);
+
+  // 2. edgeHttp.ts: responseCache.inspect() handles huge finite ttlMs without RangeError
+  const rc = responseCache({ ttlMs: 1e18 });
+  const rcPipe = createPipeline().use(rc);
+  await rcPipe.handle({ method: 'GET', path: '/big-ttl', headers: {} }, async (ctx) => {
+    ctx.res.status = 200;
+    ctx.res.body = 'cached';
+  });
+  const rcInspected = rc.inspect();
+  assert.equal(Number.isFinite(Date.parse(rcInspected.entries[0].expiresAt ?? '')), true);
+
+  // 3. auth.ts: authenticateJwtOrApiKey rejects control chars in x-api-key and Bearer header
+  const seenApiKeys: string[] = [];
+  const seenJwtTokens: string[] = [];
+  const jwtOrKeyPipe = createPipeline().use(
+    authenticateJwtOrApiKey({
+      apiKeys: {
+        verify: async (k: string) => {
+          seenApiKeys.push(k);
+          return { valid: false as const, reason: 'bad' };
+        },
+      } as unknown as ReturnType<typeof createApiKeyStore>,
+      jwt: {
+        verify: async (t: string) => {
+          seenJwtTokens.push(t);
+          return { valid: false as const, reason: 'bad' };
+        },
+      } as unknown as ReturnType<typeof createJwtManager>,
+    })
+  );
+  const badKeyRes = await jwtOrKeyPipe.handle({
+    method: 'GET',
+    path: '/k',
+    headers: { 'x-api-key': 'vk_test\x0c' },
+  });
+  assert.equal(badKeyRes.response.status, 401);
+  assert.equal(seenApiKeys.length, 0);
+
+  const badJwtRes = await jwtOrKeyPipe.handle({
+    method: 'GET',
+    path: '/k',
+    headers: { authorization: 'Bearer jwt\x0b' },
+  });
+  assert.equal(badJwtRes.response.status, 401);
+  assert.equal(seenJwtTokens.length, 0);
+
+  // 4. auth.ts: sessionMiddleware rejects control chars in Bearer session token
+  const sessStore = createServerSessionStore();
+  const created = await sessStore.create({ subjectId: 'u-ctrl', roles: ['user'] });
+  const sessPipe = createPipeline().use(sessionMiddleware(sessStore, { requireAuth: true }));
+  const badSessRes = await sessPipe.handle({
+    method: 'GET',
+    path: '/s',
+    headers: { authorization: `Bearer ${created.sessionId}\x0b` },
+  });
+  assert.equal(badSessRes.response.status, 401);
+  const okSessRes = await sessPipe.handle({
+    method: 'GET',
+    path: '/s',
+    headers: { authorization: `Bearer ${created.sessionId}` },
+  });
+  assert.equal(okSessRes.response.status, 200);
+
+  // 5. realtime.ts: parseBearerToken rejects control chars before trimming
+  const seenHubTokens: Array<string | undefined> = [];
+  const hub = createRealtimeHub({
+    requireAuth: true,
+    authenticateConnection: async ({ token }) => {
+      seenHubTokens.push(token);
+      return token === 'rt_tok' ? { id: 'rt-u1' } : null;
+    },
+  });
+  const makeSock = () => ({ send() {}, close() {}, readyState: 1 });
+  const badHandle = hub.attachConnection(makeSock(), {
+    headers: { authorization: '\x0bBearer rt_tok' },
+  });
+  const okHandle = hub.attachConnection(makeSock(), {
+    headers: { authorization: 'Bearer rt_tok' },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(seenHubTokens, [undefined, 'rt_tok']);
+  assert.equal(badHandle.getPrincipal(), null);
+  assert.deepEqual(okHandle.getPrincipal(), { id: 'rt-u1' });
+  badHandle.detach();
+  okHandle.detach();
+
+  // 6. storage.ts: parseRangeHeader ignores Range header with untrimmed control chars (returns 200 full body)
+  const disk = createStorageDisk({
+    name: 'ctrl-range',
+    adapter: createMemoryStorageAdapter(),
+    signingSecret: 'ctrl-range-secret',
+    defaultAcl: 'public-read',
+  });
+  await disk.put({ key: 'public/a.txt', data: 'HELLO-WORLD', contentType: 'text/plain', acl: 'public-read' });
+  const handler = disk.createHttpHandler({ basePath: '/files' });
+  const ctrlRangeRes = await handler({
+    url: 'https://edge.valdevra.dev/files/public/a.txt',
+    method: 'GET',
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'range' ? '\x0bbytes=0-4' : null),
+    },
+  } as unknown as Request);
+  assert.equal(ctrlRangeRes.status, 200);
+  assert.equal(await ctrlRangeRes.text(), 'HELLO-WORLD');
+  const okRangeRes = await handler({
+    url: 'https://edge.valdevra.dev/files/public/a.txt',
+    method: 'GET',
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'range' ? 'bytes=0-4' : null),
+    },
+  } as unknown as Request);
+  assert.equal(okRangeRes.status, 206);
+  assert.equal(await okRangeRes.text(), 'HELLO');
+});
+
+test('ADR-221: backend .env.example contains zero third-party API keys and server integration registry boots cleanly with empty env', async () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../..');
+  const envExample = await fsPromises.readFile(path.join(repoRoot, '.env.example'), 'utf8');
+  const forbiddenKeys = [
+    'GEMINI_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'STRIPE_SECRET_KEY',
+    'PAYPAL_CLIENT_SECRET',
+    'SENDGRID_API_KEY',
+    'RESEND_API_KEY',
+    'DATABASE_URL',
+    'REDIS_URL',
+    'AWS_SECRET_ACCESS_KEY',
+    'CLOUDFLARE_R2_SECRET',
+  ];
+  for (const key of forbiddenKeys) {
+    assert.equal(
+      new RegExp(`^\\s*${key}\\s*=`, 'm').test(envExample),
+      false,
+      `.env.example must not declare third-party integration env var ${key}`
+    );
+  }
+
+  // Verify retained operational & internal security variables exist
+  for (const retained of ['HOST', 'PORT', 'NODE_ENV', 'DISABLE_HMR', 'FLY_REGION']) {
+    assert.match(envExample, new RegExp(`^\\s*${retained}\\s*=`, 'm'));
+  }
+
+  // Verify @valdevra/server exports encrypted vault & integration registry without env lookups
+  const vault = createEncryptedSecretStore({ name: 'server-test-vault' });
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    secretStore: vault,
+  });
+  const statuses = registry.listStatuses({ environment: 'production' });
+  assert.ok(statuses.length >= 12);
+  assert.equal(registry.getVaultStats().secretCount, 0);
+
+  // Ensure server.ts does not attach raw host env provider to general serverSecrets or read GEMINI_API_KEY
+  const serverSource = await fsPromises.readFile(path.join(repoRoot, 'server.ts'), 'utf8');
+  assert.equal(serverSource.includes('GEMINI_API_KEY'), false);
+  assert.equal(serverSource.includes('createEnvSecretProvider()'), false);
+  assert.equal(serverSource.includes("createEnvSecretProvider({ prefix: 'VALDEVRA_WORKBENCH_' })"), true);
+  assert.equal(serverSource.includes('/api/valdevra/integrations/configure'), true);
+
+  await registry.cleanup();
+});
+
+

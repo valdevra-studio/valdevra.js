@@ -8,6 +8,7 @@ import {
 import { createStore, computed, signal } from '../valdevra';
 import { RuntimeInspectorPanel } from './RuntimeInspectorPanel';
 import { AiAgentInspectorPanel } from './AiAgentInspectorPanel';
+import { IntegrationsPanel } from './IntegrationsPanel';
 import { SelectSheet } from './SelectSheet';
 
 interface StudioViewProps {
@@ -15,7 +16,7 @@ interface StudioViewProps {
   onToggleTheme: () => void;
 }
 
-const INSPECTOR_TABS = ['output', 'signals', 'preview', 'runtime', 'ai'] as const;
+const INSPECTOR_TABS = ['output', 'signals', 'preview', 'runtime', 'ai', 'integrations'] as const;
 type InspectorTab = (typeof INSPECTOR_TABS)[number];
 
 export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
@@ -199,7 +200,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
         {/* Code Editor Pane */}
         <section
           aria-label="Framework code editor"
-          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] lg:col-span-7"
+          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] lg:col-span-7 lg:h-[528px]"
         >
           <div className="flex items-center justify-between gap-3 border-b border-slate-800/90 px-4 py-2 text-xs text-slate-400 sm:py-2.5">
             <div className="flex min-w-0 items-center gap-3">
@@ -234,7 +235,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
           <label htmlFor="studio-code-editor" className="sr-only">
             Valdevra.js TypeScript source code
           </label>
-          <div className="flex h-[280px] min-h-0 overflow-hidden bg-[#0b0f17] sm:h-[360px] lg:h-[480px] lg:flex-1">
+          <div className="flex h-[280px] min-h-0 overflow-hidden bg-[#0b0f17] sm:h-[360px] lg:h-auto lg:flex-1">
             <div
               aria-hidden="true"
               className="hidden select-none overflow-hidden border-r border-slate-800/70 bg-[#090c12] px-3 py-4 text-right font-mono text-xs leading-relaxed text-slate-600 tabular-nums sm:block sm:text-sm"
@@ -260,15 +261,15 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
         {/* Runtime Inspector Pane */}
         <section
           aria-label="Runtime execution inspector"
-          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white lg:col-span-5 dark:border-slate-800/90 dark:bg-[#101520]"
+          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white lg:col-span-5 lg:h-[528px] dark:border-slate-800/90 dark:bg-[#101520]"
         >
           {/* Segmented Tabs */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200/90 px-3 py-2 sm:px-4 sm:py-2.5 dark:border-slate-800/90">
+          <div className="flex shrink-0 items-center border-b border-slate-200/90 px-2.5 py-2 sm:px-3 sm:py-2 dark:border-slate-800/90">
             <div
               role="tablist"
               aria-label="Inspector views"
               aria-orientation="horizontal"
-              className="vwf-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80"
+              className="vwf-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80"
             >
               <button
                 ref={(element) => {
@@ -282,13 +283,13 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'output' ? 0 : -1}
                 onClick={() => setActiveTab('output')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 0)}
-                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'output'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
-                Output &amp; Logs
+                Output
               </button>
               <button
                 ref={(element) => {
@@ -302,7 +303,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'signals' ? 0 : -1}
                 onClick={() => setActiveTab('signals')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 1)}
-                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'signals'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -322,7 +323,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'preview' ? 0 : -1}
                 onClick={() => setActiveTab('preview')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 2)}
-                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'preview'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -342,7 +343,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'runtime' ? 0 : -1}
                 onClick={() => setActiveTab('runtime')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 3)}
-                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'runtime'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -362,7 +363,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
                 tabIndex={activeTab === 'ai' ? 0 : -1}
                 onClick={() => setActiveTab('ai')}
                 onKeyDown={(event) => handleInspectorTabKeyDown(event, 4)}
-                className={`min-h-[38px] rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-2 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
                   activeTab === 'ai'
                     ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -370,13 +371,27 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
               >
                 AI Agents
               </button>
+              <button
+                ref={(element) => {
+                  inspectorTabRefs.current[5] = element;
+                }}
+                type="button"
+                id="inspector-tab-integrations"
+                role="tab"
+                aria-selected={activeTab === 'integrations'}
+                aria-controls="inspector-panel-integrations"
+                tabIndex={activeTab === 'integrations' ? 0 : -1}
+                onClick={() => setActiveTab('integrations')}
+                onKeyDown={(event) => handleInspectorTabKeyDown(event, 5)}
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
+                  activeTab === 'integrations'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                Integrations
+              </button>
             </div>
-
-            {result && (
-              <span className="shrink-0 whitespace-nowrap font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                {result.durationMs} ms
-              </span>
-            )}
           </div>
 
           <div
@@ -617,6 +632,17 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             className="flex-1 overflow-auto p-4"
           >
             {activeTab === 'ai' && <AiAgentInspectorPanel />}
+          </div>
+
+          <div
+            id="inspector-panel-integrations"
+            role="tabpanel"
+            aria-labelledby="inspector-tab-integrations"
+            tabIndex={0}
+            hidden={activeTab !== 'integrations'}
+            className="vwf-scrollbar flex-1 min-h-0 overflow-y-auto p-4"
+          >
+            {activeTab === 'integrations' && <IntegrationsPanel />}
           </div>
         </section>
       </div>

@@ -1,7 +1,6 @@
-import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { own as hasOwn } from './runtimeInternals.ts';
 import { computed, signal, type ComputedSignal, type Signal } from './signals.ts';
-
-const hasOwn = Object.prototype.hasOwnProperty;
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Internationalization (i18n) & Localization Engine
@@ -392,7 +391,7 @@ export function serializeLocaleCookie(
 ): string {
   const name = (options.cookieName ?? 'vwf_locale').replace(/[^a-zA-Z0-9_-]/g, '') || 'vwf_locale';
   const rawPath = options.path ?? '/';
-  if (/[\u0000-\u001f\u007f;]/.test(rawPath)) {
+  if (CONTROL_CHAR_RE.test(rawPath) || rawPath.includes(';')) {
     throw new Error(`Invalid locale cookie path containing control or delimiter characters: "${rawPath}"`);
   }
   const sameSite = options.sameSite ?? 'Lax';

@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { utf8 as textEnc } from './runtimeInternals.ts';
+import { own as hasOwn, utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Scoped CSS, CSS Modules & Content-Hashed Asset Infrastructure
@@ -8,7 +8,6 @@ import { utf8 as textEnc } from './runtimeInternals.ts';
 
 export type ScopeMode = 'attribute' | 'class';
 
-const hasOwn = Object.prototype.hasOwnProperty;
 
 export interface ScopeCssOptions {
   mode?: ScopeMode;
@@ -1153,8 +1152,7 @@ function normalizeCssVarName(prefix: string, key: string): string {
 
 function sanitizeCssDeclValue(raw: unknown, label: string): string {
   const str = String(raw);
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f;{}]|<\/style/i.test(str)) {
+  if (CONTROL_CHAR_RE.test(str) || /[;{}]|<\/style/i.test(str)) {
     throw new Error(`Unsafe CSS value for ${label}: contains forbidden delimiter.`);
   }
   return str;
@@ -1480,7 +1478,7 @@ export function buildAssetManifest(
   let totalBytes = 0;
 
   const isBadAssetPath = (s: string): boolean =>
-    /[\u0000-\u001f\u007f\\]/.test(s) || s.split('/').includes('..');
+    CONTROL_CHAR_RE.test(s) || s.includes('\\') || s.split('/').includes('..');
 
   for (const input of inputs) {
     const cleanLogical = input.path.replace(/^\/+/, '');

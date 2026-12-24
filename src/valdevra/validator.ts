@@ -1,8 +1,7 @@
 import { BAD_HTTP_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { own, setOwn } from './runtimeInternals.ts';
 
-const hasOwn = (obj: object, key: PropertyKey): boolean =>
-  Object.prototype.hasOwnProperty.call(obj, key);
+const hasOwn = (obj: object, key: PropertyKey): boolean => own.call(obj, key);
 const isObjRecord = (val: unknown): val is Record<string, unknown> =>
   typeof val === 'object' && val !== null && !Array.isArray(val);
 const isUnsafeObjKey = (key: string): boolean => UNSAFE_KEYS.has(key);

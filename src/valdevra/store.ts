@@ -1,10 +1,12 @@
 import type { CacheAdapter } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_STORE_KEYS } from './htmlInternals.ts';
 import {
+  own as hasOwn,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeSafeTimeoutMs as sanitizeSafeTimerDelay,
   setOwn,
+  toSafeIso,
 } from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 
@@ -36,7 +38,12 @@ type BoundActions<
 };
 
 
-const hasOwn = Object.prototype.hasOwnProperty;
+const addFinite = (a: number, b: number): number | null => {
+  const sum = a + b;
+  return Number.isFinite(sum) ? sum : null;
+};
+const safeClockMs = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) ? v : Date.now();
 
 function safeDefineStoreProp(target: Record<string, unknown>, key: string, value: unknown): void {
   if (!UNSAFE_STORE_KEYS.has(key)) setOwn(target, key, value);
@@ -681,7 +688,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
   }
 
   function pruneExpired(nowMs = getNow()): number {
-    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const safeNow = safeClockMs(nowMs);
     let removed = 0;
     for (const [fullKey, rec] of Array.from(entries.entries())) {
       const expired = rec.expiresAt !== null && safeNow >= rec.expiresAt;
@@ -690,19 +697,18 @@ export function createTagCache(options: TagCacheOptions = {}) {
         if (deleteInternal(fullKey, 'expired')) removed += 1;
       }
     }
-    lastPrunedAt = new Date(safeNow).toISOString();
+    lastPrunedAt = toSafeIso(safeNow) ?? lastPrunedAt;
     return removed;
   }
 
   function writeEntry<T>(key: string, value: T, setOpts: TagCacheSetOptions = {}): void {
     const namespace = setOpts.namespace ?? 'default';
     const fullKey = buildFullKey(key, namespace);
-    const rawNow = getNow();
-    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
+    const now = safeClockMs(getNow());
     const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
     const swrMs = sanitizeFiniteNumber(setOpts.swrMs, 0, 0);
-    const expiresAt = ttlMs > 0 ? now + ttlMs : null;
-    const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
+    const expiresAt = ttlMs > 0 ? addFinite(now, ttlMs) : null;
+    const swrUntil = expiresAt !== null && swrMs > 0 ? addFinite(expiresAt, swrMs) : null;
     const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
     const storedValue = cloneOnWrite ? safeCloneCacheValue(value) : value;
     const approxBytes =
@@ -801,8 +807,8 @@ export function createTagCache(options: TagCacheOptions = {}) {
     }
 
     if (ttlStrategy === 'sliding' && rec.ttlMs > 0) {
-      rec.expiresAt = now + rec.ttlMs;
-      rec.swrUntil = rec.swrMs > 0 ? rec.expiresAt + rec.swrMs : null;
+      rec.expiresAt = addFinite(now, rec.ttlMs);
+      rec.swrUntil = rec.expiresAt !== null && rec.swrMs > 0 ? addFinite(rec.expiresAt, rec.swrMs) : null;
     }
 
     // LRU promote on read
@@ -936,8 +942,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
 
   function inspect(limit = 50): CacheInspectReport {
     const safeLimit = sanitizeFiniteInt(limit, 50, 1);
-    const rawNow = getNow();
-    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
+    const now = safeClockMs(getNow());
     const namespaces: Record<string, number> = {};
     const inspectedEntries: CacheInspectEntry[] = [];
     for (const rec of entries.values()) {
@@ -954,10 +959,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
           tags: [...rec.tags],
           approxBytes: rec.approxBytes,
           ageMs: Math.max(0, now - rec.createdAt),
-          expiresAt:
-            rec.expiresAt !== null && Number.isFinite(rec.expiresAt)
-              ? new Date(rec.expiresAt).toISOString()
-              : null,
+          expiresAt: toSafeIso(rec.expiresAt),
           stale: rec.expiresAt !== null && now >= rec.expiresAt,
         });
       }
@@ -1143,10 +1145,9 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const namespace = setOpts.namespace ?? defaultNamespace;
     const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
     const swrMs = sanitizeFiniteNumber(setOpts.swrMs, defaultSwrMs, 0);
-    const rawNow = getNow();
-    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
-    const expiresAt = ttlMs > 0 ? now + ttlMs : null;
-    const swrUntil = expiresAt !== null && swrMs > 0 ? expiresAt + swrMs : null;
+    const now = safeClockMs(getNow());
+    const expiresAt = ttlMs > 0 ? addFinite(now, ttlMs) : null;
+    const swrUntil = expiresAt !== null && swrMs > 0 ? addFinite(expiresAt, swrMs) : null;
     const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
 
     const verKeys = [nsVerKey(namespace), ...tags.map(tagVerKey)];
@@ -1216,11 +1217,9 @@ export function createDistributedCache(options: DistributedCacheOptions) {
       }
     }
 
-    const rawNow =
-      typeof getOpts.nowMs === 'number' && Number.isFinite(getOpts.nowMs)
-        ? getOpts.nowMs
-        : getNow();
-    const now = typeof rawNow === 'number' && Number.isFinite(rawNow) ? rawNow : Date.now();
+    const now = safeClockMs(
+      typeof getOpts.nowMs === 'number' && Number.isFinite(getOpts.nowMs) ? getOpts.nowMs : getNow()
+    );
     const expired = env.expiresAt !== null && now >= env.expiresAt;
     if (expired) {
       const withinSwr = Boolean(getOpts.allowStale && env.swrUntil !== null && now < env.swrUntil);

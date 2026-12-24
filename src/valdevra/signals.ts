@@ -1,4 +1,4 @@
-const hasOwn = Object.prototype.hasOwnProperty;
+import { own as hasOwn } from './runtimeInternals.ts';
 
 export class ValdevraSignalError extends Error {
   readonly code: string;

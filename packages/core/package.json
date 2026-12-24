@@ -165,6 +165,12 @@
       "browser": "./dist/data.js",
       "node": "./dist/data.js",
       "default": "./dist/data.js"
+    },
+    "./integrations": {
+      "types": "./dist/integrations.d.ts",
+      "browser": "./dist/integrations.js",
+      "node": "./dist/integrations.js",
+      "default": "./dist/integrations.js"
     }
   },
   "scripts": {

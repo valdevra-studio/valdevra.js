@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { fnv1aHex, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { fnv1aHex, own, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -473,7 +473,7 @@ export function createEnvSecretProvider(options: {
   const getVal = (key: string): string | null => {
     const env = readEnv();
     const fullKey = `${prefix}${key}`;
-    if (!Object.prototype.hasOwnProperty.call(env, fullKey)) return null;
+    if (!own.call(env, fullKey)) return null;
     const val = env[fullKey];
     return typeof val === 'string' && val.length > 0 ? val : null;
   };

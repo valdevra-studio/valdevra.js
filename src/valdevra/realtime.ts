@@ -1,4 +1,4 @@
-import { UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
 import { setOwn } from './runtimeInternals.ts';
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
@@ -616,7 +616,7 @@ function makeInstanceId(): string {
 }
 
 function parseBearerToken(headerValue?: string): string | undefined {
-  if (!headerValue) return undefined;
+  if (!headerValue || CONTROL_CHAR_RE.test(headerValue)) return undefined;
   const match = /^Bearer\s+(.*)$/i.exec(headerValue.trim());
   if (!match) return undefined;
   const token = match[1].trim();

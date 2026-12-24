@@ -666,6 +666,7 @@ function parseRangeHeader(
   headerValue: string,
   totalSize: number
 ): { start: number; end: number } | 'unsatisfiable' | null {
+  if (CONTROL_CHAR_RE.test(headerValue)) return null;
   const match = headerValue.trim().match(/^bytes=(\d*)-(\d*)$/i);
   if (!match) return null;
   if (totalSize <= 0) return 'unsatisfiable';

@@ -5,6 +5,12 @@
  */
 
 export const utf8 = new TextEncoder();
+export const utf8Dec = new TextDecoder();
+export const own = Object.prototype.hasOwnProperty;
+export const toSafeIso = (ms: number | null): string | null =>
+  ms !== null && Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000
+    ? new Date(ms).toISOString()
+    : null;
 
 export function setOwn(target: object, key: string, value: unknown): void {
   Object.defineProperty(target, key, {

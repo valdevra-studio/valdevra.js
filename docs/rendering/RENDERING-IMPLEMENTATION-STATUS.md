@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-218`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-220`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 173/173 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 175/175 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -178,4 +178,6 @@ This document reflects **actual implemented and verified** functionality in the 
 | Untrimmed Control-Char Guards in ISR Resolve, Asset Styles/Manifests & RSC Actions (`ADR-216`) | `VERIFIED` | `src/valdevra/{staticRender.ts,styles.ts,rscClient.tsx}` + `{core,server,react}.test.*` + `ADR-216` |
 | Untrimmed Control-Char Guards in Redirects, Outbound URLs, SEO Helpers & Avatar (`ADR-217`) | `VERIFIED` | `src/valdevra/{router,security,seoA11y,viewProComponents}.ts` + `core.test.ts` + `ADR-217` |
 | Untrimmed Control-Char & Credentialed URL Guards in RSC, Tenancy, Artifacts, Cloud Artifacts, Storage & Auth (`ADR-218`) | `VERIFIED` | `src/valdevra/{rsc,tenancy,artifacts,cloudArtifacts,storage,auth}.ts` + `server.test.ts` + `ADR-218` |
+| Streaming/SSR Untrimmed Control-Char Guards, Fetch Handler Invalid URL, Store Date/TTL Bounds, Form Cycle Safety & Shared Runtime Internals (`ADR-219`) | `VERIFIED` | `src/valdevra/{streaming,ssr,config,store,form,runtimeInternals,security,styles,router,data,i18n,seoA11y,signals,validator,env}.ts` + `{core,server}.test.ts` + `ADR-219` |
+| Auth/Adapter/Realtime/Storage Untrimmed Control-Char Guards & Shared `toSafeIso()` (`ADR-220`) | `VERIFIED` | `src/valdevra/{adapters,edgeHttp,realtime,auth,storage,router,store,governance,runtimeInternals}.ts` + `{core,server}.test.ts` + `ADR-220` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

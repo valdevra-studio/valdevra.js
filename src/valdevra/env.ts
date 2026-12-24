@@ -1,5 +1,6 @@
 import type { StandardSchemaV1 } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_CONFIG_KEYS } from './htmlInternals.ts';
+import { own } from './runtimeInternals.ts';
 import { sanitizeObjectKeys } from './security.ts';
 import type { JsonSchemaNode, Schema } from './validator.ts';
 
@@ -125,7 +126,7 @@ const SENSITIVE_KEY_PATTERN =
 const SENSITIVE_NON_SECRET_SUFFIX =
   /(?:ttl|ttlsec|ttlms|expiry|expires|expiresin|minlen|minlength|maxlength|policy|enabled|header|headername|cookiename|algorithm|alg|issuer|audience|scope)$/i;
 const REDACTED_MARKER = '[REDACTED]';
-const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+const hasOwn = (obj: object, key: string): boolean => own.call(obj, key);
 
 function readRuntimeEnv(): Record<string, string | undefined> {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;

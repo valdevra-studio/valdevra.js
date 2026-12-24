@@ -1,4 +1,4 @@
-import { HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS } from './htmlInternals.ts';
 import { escapeHtml, isSafeCspNonce } from './ssr.ts';
 
 
@@ -9,8 +9,7 @@ export interface PreloadAsset {
 }
 
 function isSafeAssetHref(href: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f<>]/.test(href)) return false;
+  if (CONTROL_CHAR_RE.test(href) || /[<>]/.test(href)) return false;
   const trimmed = href.trim();
   if (!trimmed || /\s/.test(trimmed)) return false;
   const pathPart = trimmed.split('?')[0].split('#')[0];
@@ -397,7 +396,8 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         }
       }
 
-      const safeLang = escapeHtml(options.lang?.trim() || 'en');
+      const rawLang = options.lang ?? '';
+      const safeLang = escapeHtml((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
       const shellDoc = `<!doctype html>
 <html lang="${safeLang}">
   <head>
@@ -553,7 +553,7 @@ function assertSafeHttpHeaderEntry(name: string, value: string): void {
   if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
     throw new Error(`Invalid SSE response header name "${name}"`);
   }
-  if (/[\r\n\0]/.test(value)) {
+  if (CONTROL_CHAR_RE.test(value)) {
     throw new Error(`Invalid SSE response header value for "${name}": forbidden control characters`);
   }
 }

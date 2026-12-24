@@ -200,6 +200,7 @@ async function main() {
       'config',
       'router',
       'data',
+      'integrations',
     ];
     await esbuild.build({
       entryPoints: coreSubpaths.map((sub) => path.join(packagesDir, 'core', 'src', `${sub}.ts`)),

@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { setOwn, utf8 as textEncoder } from './runtimeInternals.ts';
+import { own as hasOwn, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -13,8 +13,6 @@ export class ValdevraSecurityError extends Error {
   }
 }
 
-const textDecoder = new TextDecoder();
-const hasOwn = Object.prototype.hasOwnProperty;
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
