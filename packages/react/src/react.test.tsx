@@ -50,6 +50,7 @@ import { StudioView } from '../../../src/components/StudioView.tsx';
 import App, { SectionLoader } from '../../../src/App.tsx';
 import { RuntimeInspectorPanel } from '../../../src/components/RuntimeInspectorPanel.tsx';
 import { AiAgentInspectorPanel } from '../../../src/components/AiAgentInspectorPanel.tsx';
+import { AnalyticsPanel } from '../../../src/components/AnalyticsPanel.tsx';
 import { OverviewView } from '../../../src/components/OverviewView.tsx';
 import { CommandPalette } from '../../../src/components/CommandPalette.tsx';
 import { CliView } from '../../../src/components/CliView.tsx';
@@ -171,6 +172,9 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(studioHtml.includes('>Runtime<'));
   assert.ok(studioHtml.includes('>AI Agents<'));
   assert.ok(studioHtml.includes('>Integrations<'));
+  assert.ok(studioHtml.includes('>PRO Analytics<'));
+  assert.match(studioHtml, /id="inspector-tab-analytics"[^>]*role="tab"[^>]*aria-controls="inspector-panel-analytics"/);
+  assert.match(studioHtml, /id="inspector-panel-analytics"[^>]*role="tabpanel"[^>]*aria-labelledby="inspector-tab-analytics"/);
   assert.match(studioHtml, /aria-label="Switch to dark theme"/);
   assert.match(studioHtml, /aria-pressed="false"/);
   assert.match(studioHtml, /aria-label="Framework code editor"/);
@@ -224,6 +228,15 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(aiPanelHtml.includes('Run Agent Turn'));
   assert.ok(aiPanelHtml.includes('valdevra generate tool'));
   assert.match(aiPanelHtml, /focus-visible:outline-2[^>]*>[\s\S]*Run Agent Turn/);
+
+  const analyticsPanelHtml = renderToStaticMarkup(<AnalyticsPanel />);
+  assert.ok(analyticsPanelHtml.includes('Framework Completeness vs. PRO Maturity'));
+  assert.ok(analyticsPanelHtml.includes('Capture Snapshot'));
+  const analyticsAudit = auditAccessibilityHtml(
+    `<html lang="en"><body><main><h1>Studio</h1>${analyticsPanelHtml}</main></body></html>`
+  );
+  assert.equal(analyticsAudit.score, 100);
+  assert.equal(analyticsAudit.issues.length, 0);
 
   const overviewHtml = renderToStaticMarkup(
     <OverviewView onNavigate={() => {}} onOpenModule={() => {}} onOpenCommandPalette={() => {}} />

@@ -1,7 +1,7 @@
 # Valdevra.js (`VWF`) — 38-Domain Framework Map (36 Canonical Categories + 2 Explicit Domains)
 
-**Last synchronized:** `2026-12-24` (`ADR-243`)  
-**Status legend:** `VERIFIED` = passing local automated verification gates & regression suites; `PARTIAL` = implemented and locally tested, with explicit external/manual evidence gates still open. Full evidence details live in [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) and [VALDEVRA-IMPLEMENTATION-STATUS.md](./VALDEVRA-IMPLEMENTATION-STATUS.md).
+**Last synchronized:** `2026-12-25` (`ADR-244`)  
+**Status legend:** `VERIFIED` = passing local automated verification gates & regression suites; `PARTIAL` = implemented and locally tested, with explicit external/manual evidence gates still open. Full evidence & PRO maturity scoring details live in [VALDEVRA-PRO-MATURITY-REPORT.md](./VALDEVRA-PRO-MATURITY-REPORT.md), [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md), and [VALDEVRA-IMPLEMENTATION-STATUS.md](./VALDEVRA-IMPLEMENTATION-STATUS.md).
 
 | # | Category / Domain | Primary Modules / Packages | Status |
 | ---: | --- | --- | --- |

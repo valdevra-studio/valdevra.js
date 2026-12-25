@@ -9,6 +9,7 @@ import { createStore, computed, signal } from '../valdevra';
 import { RuntimeInspectorPanel } from './RuntimeInspectorPanel';
 import { AiAgentInspectorPanel } from './AiAgentInspectorPanel';
 import { IntegrationsPanel } from './IntegrationsPanel';
+import { AnalyticsPanel } from './AnalyticsPanel';
 import { SelectSheet } from './SelectSheet';
 
 interface StudioViewProps {
@@ -16,7 +17,7 @@ interface StudioViewProps {
   onToggleTheme: () => void;
 }
 
-const INSPECTOR_TABS = ['output', 'signals', 'preview', 'runtime', 'ai', 'integrations'] as const;
+const INSPECTOR_TABS = ['output', 'signals', 'preview', 'runtime', 'ai', 'integrations', 'analytics'] as const;
 type InspectorTab = (typeof INSPECTOR_TABS)[number];
 
 export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
@@ -69,37 +70,70 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
   );
   const [taxSignal] = useState(() => signal(8, { name: 'preview.taxPct' }));
   const [previewState, setPreviewState] = useState(() => previewStore.peek());
+  const [cartSignal] = useState(() => signal(previewStore.peek(), { name: 'preview.cart' }));
+  const [totalSignal] = useState(() =>
+    computed(
+      () => {
+        const cart = cartSignal.get();
+        const sub = cart.licenses * 49;
+        const disc = Math.max(0, sub - cart.credit);
+        return Number((disc * (1 + taxSignal.get() / 100)).toFixed(2));
+      },
+      { name: 'preview.total' }
+    )
+  );
   const [taxPct, setTaxPct] = useState(() => taxSignal.peek());
+  const [totalComputed, setTotalComputed] = useState(() => totalSignal.peek());
+  const isMountedRef = useRef(true);
+  const runSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const unsubStore = previewStore.subscribe((next) => setPreviewState(next));
+    const unsubStore = previewStore.subscribe((next) => {
+      cartSignal.set(next);
+      setPreviewState(next);
+    });
     const unsubTax = taxSignal.subscribe((next) => setTaxPct(next));
+    const unsubTotal = totalSignal.subscribe((next) => setTotalComputed(next));
     return () => {
       unsubStore();
       unsubTax();
+      unsubTotal();
     };
-  }, [previewStore, taxSignal]);
+  }, [previewStore, cartSignal, taxSignal, totalSignal]);
 
   const subtotal = previewState.licenses * 49;
   const discounted = Math.max(0, subtotal - previewState.credit);
-  const totalComputed = computed(
-    () => Number((discounted * (1 + taxPct / 100)).toFixed(2)),
-    { name: 'preview.total' }
-  ).peek();
 
   const currentPreset = STUDIO_PRESETS.find((p) => p.id === selectedPresetId) ?? STUDIO_PRESETS[0];
 
-  const handleRun = async (sourceToRun = code) => {
+  const executeSource = async (sourceToRun: string) => {
+    const seq = ++runSeqRef.current;
     setRunning(true);
-    const res = await executeValdevraSnippet(sourceToRun);
-    setResult(res);
-    setRunning(false);
+    try {
+      const res = await executeValdevraSnippet(sourceToRun);
+      if (!isMountedRef.current || seq !== runSeqRef.current) return;
+      setResult(res);
+    } finally {
+      if (isMountedRef.current && seq === runSeqRef.current) {
+        setRunning(false);
+      }
+    }
+  };
+
+  const handleRun = async (sourceToRun = code) => {
+    await executeSource(sourceToRun);
   };
 
   useEffect(() => {
-    void handleRun(STUDIO_PRESETS[0].code);
-    // Run initial preset on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    isMountedRef.current = true;
+    void executeSource(STUDIO_PRESETS[0].code);
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
   }, []);
 
   const handleSelectPreset = async (presetId: string) => {
@@ -118,10 +152,16 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
   const handleCopyCode = async () => {
     try {
       await navigator.clipboard.writeText(code);
+      if (!isMountedRef.current) return;
       setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 1800);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setCopiedCode(false);
+      }, 1800);
     } catch {
-      setCopiedCode(false);
+      if (isMountedRef.current) setCopiedCode(false);
     }
   };
 
@@ -391,6 +431,26 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
               >
                 Integrations
               </button>
+              <button
+                ref={(element) => {
+                  inspectorTabRefs.current[6] = element;
+                }}
+                type="button"
+                id="inspector-tab-analytics"
+                role="tab"
+                aria-selected={activeTab === 'analytics'}
+                aria-controls="inspector-panel-analytics"
+                tabIndex={activeTab === 'analytics' ? 0 : -1}
+                onClick={() => setActiveTab('analytics')}
+                onKeyDown={(event) => handleInspectorTabKeyDown(event, 6)}
+                className={`min-h-[36px] rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:px-1.5 sm:py-1 dark:focus-visible:outline-blue-400 ${
+                  activeTab === 'analytics'
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                PRO Analytics
+              </button>
             </div>
           </div>
 
@@ -643,6 +703,17 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             className="vwf-scrollbar flex-1 min-h-0 overflow-y-auto p-4"
           >
             {activeTab === 'integrations' && <IntegrationsPanel />}
+          </div>
+
+          <div
+            id="inspector-panel-analytics"
+            role="tabpanel"
+            aria-labelledby="inspector-tab-analytics"
+            tabIndex={0}
+            hidden={activeTab !== 'analytics'}
+            className="vwf-scrollbar flex-1 min-h-0 overflow-y-auto p-4"
+          >
+            {activeTab === 'analytics' && <AnalyticsPanel />}
           </div>
         </section>
       </div>

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { SelectSheet } from './SelectSheet';
 import {
   batch,
@@ -145,20 +145,24 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   // 1. Signals State
   const [sigA] = useState(() => signal(12, { name: 'module.units' }));
   const [sigB] = useState(() => signal(4, { name: 'module.workers' }));
+  const [capacitySig] = useState(() =>
+    computed(() => sigA.get() * sigB.get(), { name: 'module.capacity' })
+  );
   const [units, setUnits] = useState(() => sigA.peek());
   const [workers, setWorkers] = useState(() => sigB.peek());
+  const [capacity, setCapacity] = useState(() => capacitySig.peek());
   const [batchesCount, setBatchesCount] = useState(0);
 
   useEffect(() => {
     const u1 = sigA.subscribe(setUnits);
     const u2 = sigB.subscribe(setWorkers);
+    const u3 = capacitySig.subscribe(setCapacity);
     return () => {
       u1();
       u2();
+      u3();
     };
-  }, [sigA, sigB]);
-
-  const capacity = computed(() => sigA.peek() * sigB.peek(), { name: 'module.capacity' }).peek();
+  }, [sigA, sigB, capacitySig]);
 
   // 2. Router Sandbox State
   const [isAuthed, setIsAuthed] = useState(false);
@@ -201,16 +205,21 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   const [routeInput, setRouteInput] = useState('/users/dev_42?tab=metrics');
   const [routerState, setRouterState] = useState<RouterState | null>(null);
 
-  const navigateTo = async (path: string) => {
+  const navigateTo = useCallback(async (path: string) => {
     setRouteInput(path);
     const next = await demoRouter.navigate(path);
     setRouterState(next);
-  };
+  }, [demoRouter]);
 
   useEffect(() => {
-    void navigateTo('/users/dev_42?tab=metrics');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let active = true;
+    void demoRouter.navigate('/users/dev_42?tab=metrics').then((next) => {
+      if (active) setRouterState(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [demoRouter]);
 
   // 3. Validator Sandbox State
   const [validatorInput, setValidatorInput] = useState(DEFAULT_VALID_JSON);
@@ -336,7 +345,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   const [newProjTarget, setNewProjTarget] = useState<'edge' | 'node' | 'static'>('edge');
   const [projStatus, setProjStatus] = useState<string | null>(null);
 
-  const fetchSsrRender = async (targetPath = ssrPath, param = ssrParamId) => {
+  const fetchSsrRender = useCallback(async (targetPath: string, param: string) => {
     setSsrLoading(true);
     setSsrError(null);
     try {
@@ -357,9 +366,9 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     } finally {
       setSsrLoading(false);
     }
-  };
+  }, []);
 
-  const fetchProjects = async () => {
+  const fetchProjects = useCallback(async () => {
     try {
       const res = await fetch('/api/valdevra/projects');
       if (!res.ok) {
@@ -373,7 +382,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     } catch {
       setProjStatus('Unable to reach server projects endpoint.');
     }
-  };
+  }, []);
 
   const handleCreateServerProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -401,18 +410,24 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     }
   };
 
+  const ssrParamRef = useRef(ssrParamId);
+  ssrParamRef.current = ssrParamId;
+
   useEffect(() => {
     if (activeModule === 'ssr') {
-      void fetchSsrRender('/', ssrParamId);
+      void fetchSsrRender('/', ssrParamRef.current);
       void fetchProjects();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModule]);
+  }, [activeModule, fetchSsrRender, fetchProjects]);
 
   // 7. Real-Time WebSocket Pub-Sub State
   const [wsStatus, setWsStatus] = useState<ConnectionStatus>('disconnected');
   const [wsRoom, setWsRoom] = useState('deployments');
-  const [wsDisplayName, setWsDisplayName] = useState('developer-1');
+  const [wsDisplayName] = useState('developer-1');
+  const wsRoomRef = useRef(wsRoom);
+  wsRoomRef.current = wsRoom;
+  const wsDisplayNameRef = useRef(wsDisplayName);
+  wsDisplayNameRef.current = wsDisplayName;
   const [wsMembers, setWsMembers] = useState<ChannelMember[]>([]);
   const [wsEvents, setWsEvents] = useState<ChannelEventRecord[]>([]);
   const [wsEventName, setWsEventName] = useState('build:completed');
@@ -433,9 +448,9 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
 
     const client = createChannelClient({
       url: wsUrl,
-      room: wsRoom,
+      room: wsRoomRef.current,
       clientId,
-      displayName: wsDisplayName,
+      displayName: wsDisplayNameRef.current,
       onStatusChange: setWsStatus,
       onState: ({ members, events }) => {
         setWsMembers(members);
@@ -455,7 +470,6 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
       client.disconnect();
       wsClientRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeModule]);
 
   const handleWsPublish = (e: React.FormEvent) => {
@@ -482,7 +496,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     captiveError: string | null;
   } | null>(null);
 
-  const runDiSimulation = async (mode: 'normal' | 'cycle' | 'captive' = 'normal') => {
+  const runDiSimulation = useCallback(async (mode: 'normal' | 'cycle' | 'captive' = 'normal') => {
     const ConfigToken = createToken<{ env: string; region: string }>('Config');
     const MetricsToken = createToken<{ record: (m: string) => string }>('Metrics');
     const WorkerToken = createToken<{ id: string; run: () => string }>('RequestWorker');
@@ -565,14 +579,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     }
 
     setDiReport({ graph: c.inspectGraph(), logs, cycleError, captiveError });
-  };
+  }, []);
 
   useEffect(() => {
     if (activeModule === 'di' && !diReport) {
-      runDiSimulation('normal');
+      void runDiSimulation('normal');
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModule]);
+  }, [activeModule, diReport, runDiSimulation]);
 
   // 9. OpenAPI 3.1 & SDK Generator State
   const [openApiTab, setOpenApiTab] = useState<'spec' | 'sdk'>('spec');
@@ -580,7 +593,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   const [sdkCode, setSdkCode] = useState<string>('');
   const [openApiLoading, setOpenApiLoading] = useState(false);
 
-  const loadOpenApiArtifacts = async () => {
+  const loadOpenApiArtifacts = useCallback(async () => {
     setOpenApiLoading(true);
     try {
       const [specRes, sdkRes] = await Promise.all([
@@ -604,14 +617,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     } finally {
       setOpenApiLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (activeModule === 'openapi' && !openApiJson) {
+    if (activeModule === 'openapi' && !openApiJson && !openApiLoading) {
       void loadOpenApiArtifacts();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModule]);
+  }, [activeModule, openApiJson, openApiLoading, loadOpenApiArtifacts]);
 
   // 10. Built-in Test Runner & Bundle Analyzer State
   const [testReport, setTestReport] = useState<TestRunReport | null>(null);
@@ -625,17 +637,16 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     includeUnusedLegacy: bundleIncludeUnused,
   });
 
-  const handleRunTests = async () => {
+  const handleRunTests = useCallback(async () => {
     const rep = await runBuiltInFrameworkTests();
     setTestReport(rep);
-  };
+  }, []);
 
   useEffect(() => {
     if (activeModule === 'quality' && !testReport) {
       void handleRunTests();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModule]);
+  }, [activeModule, testReport, handleRunTests]);
 
   // 11. Config Explorer State
   const [cfgTarget, setCfgTarget] = useState<'edge' | 'node' | 'static'>('edge');
@@ -643,7 +654,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
   const resolvedConfig = defineConfig({
     appName: 'valdevra-pro-service',
     target: cfgTarget,
-    port: cfgPort,
+    port: Math.min(65535, Math.max(1, Math.trunc(Number(cfgPort) || 3000))),
   });
 
   // 12. Edge Fetch, HMAC Sessions & ETag Response Cache State
@@ -826,7 +837,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     wsProbe: AuditCheckResult;
   } | null>(null);
 
-  const probeLiveWebSocket = (): Promise<AuditCheckResult> => {
+  const probeLiveWebSocket = useCallback((): Promise<AuditCheckResult> => {
     const start = performance.now();
     return new Promise((resolve) => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -876,9 +887,9 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
       });
       client.connect();
     });
-  };
+  }, []);
 
-  const runFullStackAudit = async () => {
+  const runFullStackAudit = useCallback(async () => {
     setAuditRunning(true);
     setAuditError(null);
     try {
@@ -904,14 +915,13 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
     } finally {
       setAuditRunning(false);
     }
-  };
+  }, [probeLiveWebSocket]);
 
   useEffect(() => {
     if (activeModule === 'audit' && !auditState && !auditRunning) {
       void runFullStackAudit();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModule]);
+  }, [activeModule, auditState, auditRunning, runFullStackAudit]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -2024,8 +2034,14 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
                   <input
                     id="cfg-port"
                     type="number"
+                    min={1}
+                    max={65535}
                     value={cfgPort}
-                    onChange={(e) => setCfgPort(Number(e.target.value) || 3000)}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      if (Number.isFinite(next)) setCfgPort(Math.trunc(next));
+                    }}
+                    onBlur={() => setCfgPort((p) => Math.min(65535, Math.max(1, Math.trunc(Number(p) || 3000))))}
                     className="mt-1 w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
                   />
                 </div>

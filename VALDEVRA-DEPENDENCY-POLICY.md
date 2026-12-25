@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Dependency Policy
 
-**Last synchronized:** `2026-12-24` (`ADR-223`)  
+**Last synchronized:** `2026-12-25` (`ADR-244`)  
 Complements [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md).
 
 ## Policy Rules

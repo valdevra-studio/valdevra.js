@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Command, Copy, Terminal } from 'lucide-react';
 import type { AppSection } from './TopBar';
 import type { ModuleId } from './moduleCatalog';
@@ -349,16 +349,32 @@ export function OverviewView({
   const [activeLayer, setActiveLayer] = useState<ArchitectureLayer>('all');
   const [activeCodeTab, setActiveCodeTab] = useState<'config' | 'endpoint' | 'view'>('config');
   const [copiedExample, setCopiedExample] = useState(false);
+  const isMountedRef = useRef(true);
+  const cliTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exampleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (cliTimerRef.current !== null) clearTimeout(cliTimerRef.current);
+      if (exampleTimerRef.current !== null) clearTimeout(exampleTimerRef.current);
+    };
+  }, []);
 
   const cliSnippet = 'npx @valdevra/cli create my-pro-app --target node';
 
   const handleCopyCli = async () => {
     try {
       await navigator.clipboard.writeText(cliSnippet);
+      if (!isMountedRef.current) return;
       setCopiedCli(true);
-      setTimeout(() => setCopiedCli(false), 1800);
+      if (cliTimerRef.current !== null) clearTimeout(cliTimerRef.current);
+      cliTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setCopiedCli(false);
+      }, 1800);
     } catch {
-      setCopiedCli(false);
+      if (isMountedRef.current) setCopiedCli(false);
     }
   };
 
@@ -367,10 +383,14 @@ export function OverviewView({
   const handleCopyExample = async () => {
     try {
       await navigator.clipboard.writeText(activeExample.code);
+      if (!isMountedRef.current) return;
       setCopiedExample(true);
-      setTimeout(() => setCopiedExample(false), 1800);
+      if (exampleTimerRef.current !== null) clearTimeout(exampleTimerRef.current);
+      exampleTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setCopiedExample(false);
+      }, 1800);
     } catch {
-      setCopiedExample(false);
+      if (isMountedRef.current) setCopiedExample(false);
     }
   };
 

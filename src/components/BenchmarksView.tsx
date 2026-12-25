@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Play } from 'lucide-react';
 import {
   captureBenchmarkSnapshot,
@@ -21,17 +21,43 @@ export function BenchmarksView() {
   const [measuredAtIso, setMeasuredAtIso] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [suiteFilter, setSuiteFilter] = useState('');
+  const runSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef(true);
+  const exportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const executeBenchmarks = async (target: BenchmarkSource = source) => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+      if (exportTimerRef.current !== null) {
+        clearTimeout(exportTimerRef.current);
+      }
+    };
+  }, []);
+
+  const executeBenchmarks = useCallback(async (target: BenchmarkSource) => {
+    const seq = ++runSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setRunning(true);
     setErrorMsg(null);
     setExportStatus(null);
     // Allow loading skeleton to paint before CPU work
     await new Promise((resolve) => setTimeout(resolve, 40));
+    if (!isMountedRef.current || seq !== runSeqRef.current || controller.signal.aborted) {
+      return;
+    }
 
     try {
       if (target === 'server') {
-        const res = await fetch('/api/valdevra/benchmarks', { cache: 'no-store' });
+        const res = await fetch('/api/valdevra/benchmarks', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
         if (!res.ok) {
           throw new Error(`Node benchmark endpoint returned HTTP ${res.status}`);
         }
@@ -41,6 +67,7 @@ export function BenchmarksView() {
           memory: BenchmarkMemoryStats | null;
           measuredAt: string;
         };
+        if (!isMountedRef.current || seq !== runSeqRef.current) return;
         setResults(data.benchmarks);
         setMemoryStats(data.memory);
         setRuntimeDetail(`Node.js ${data.nodeVersion ?? 'server'} process`);
@@ -48,6 +75,7 @@ export function BenchmarksView() {
         setLastRunAt(new Date(data.measuredAt).toLocaleTimeString());
       } else {
         const snapshot = await captureBenchmarkSnapshot({ warmup: true });
+        if (!isMountedRef.current || seq !== runSeqRef.current) return;
         let browserMem: BenchmarkMemoryStats | null = snapshot.memory;
         const perfMem = (
           performance as unknown as {
@@ -68,16 +96,20 @@ export function BenchmarksView() {
         setLastRunAt(new Date(snapshot.measuredAt).toLocaleTimeString());
       }
     } catch (err) {
+      if (controller.signal.aborted || !isMountedRef.current || seq !== runSeqRef.current) {
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Benchmark execution failed');
     } finally {
-      setRunning(false);
+      if (isMountedRef.current && seq === runSeqRef.current) {
+        setRunning(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     void executeBenchmarks(source);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source]);
+  }, [source, executeBenchmarks]);
 
   const normalizedFilter = suiteFilter.trim().toLowerCase();
   const matchingResults = normalizedFilter
@@ -125,7 +157,12 @@ export function BenchmarksView() {
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
     setExportStatus(`Exported ${filename}`);
-    setTimeout(() => setExportStatus(null), 3000);
+    if (exportTimerRef.current !== null) {
+      clearTimeout(exportTimerRef.current);
+    }
+    exportTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setExportStatus(null);
+    }, 3000);
   };
 
   return (

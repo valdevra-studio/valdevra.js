@@ -128,6 +128,8 @@ import {
   type IntegrationCategory,
   type IntegrationEnvironment,
 } from './src/valdevra/integrations.ts';
+import { createAnalyticsDashboardService } from './src/valdevra/analytics/index.ts';
+import { CONTROL_CHAR_RE } from './src/valdevra/htmlInternals.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
@@ -302,6 +304,7 @@ vwfApp
   .registerCapability('i18n:localization', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerCapability('seo:a11y-diagnostics', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
   .registerCapability('security:core-engine', { version: VALDEVRA_RELEASE, provider: '@valdevra/core' })
+  .registerCapability('observability:pro-analytics', { version: VALDEVRA_RELEASE, provider: '@valdevra/server' })
   .registerHealthCheck('kernel-lifecycle', () => ({
     ok: vwfApp.getPhase() === 'ready',
     detail: `phase=${vwfApp.getPhase()}`,
@@ -366,6 +369,8 @@ const serverCapabilities = createCapabilityRegistry({
   auditLog: serverAuditLog,
   maxConcurrentTotal: 32,
 });
+const serverAnalytics = createAnalyticsDashboardService();
+const analyticsSseCleanups = new Set<() => void>();
 
 const serverTenants = createTenantRegistry([
   {
@@ -1491,7 +1496,7 @@ async function startServer() {
     const headerAction = req.get('x-valdevra-action');
     const body = (isPlainRecord(req.body) ? req.body : {}) as { actionId?: string; args?: unknown };
     const actionId = typeof headerAction === 'string' && headerAction ? headerAction : typeof body.actionId === 'string' ? body.actionId : '';
-    if (!actionId || actionId.length > 128 || /[\u0000-\u001f\u007f]/.test(actionId)) {
+    if (!actionId || actionId.length > 128 || CONTROL_CHAR_RE.test(actionId)) {
       res.status(400).json({ ok: false, error: 'Invalid RSC action identifier' });
       return;
     }
@@ -2826,6 +2831,168 @@ async function startServer() {
     }
   }));
 
+  // 4i. PRO Maturity Analytics & Immutable Snapshot Store APIs (Zero @valdevra/core runtime overhead)
+  app.get('/api/valdevra/analytics/overview', (_req, res) => {
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      ...serverAnalytics.getOverview(),
+    });
+  });
+
+  const MAX_ANALYTICS_SSE_CLIENTS = 64;
+
+  app.get('/api/valdevra/analytics/snapshots', (req, res) => {
+    const all = serverAnalytics.store.getAll();
+    const rawFrom = typeof req.query.from === 'string' ? req.query.from : '';
+    const rawTo = typeof req.query.to === 'string' ? req.query.to : '';
+    if (
+      CONTROL_CHAR_RE.test(rawFrom) ||
+      CONTROL_CHAR_RE.test(rawTo) ||
+      rawFrom.length > 128 ||
+      rawTo.length > 128
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid snapshot comparison identifier' });
+      return;
+    }
+    const fromId = rawFrom.trim();
+    const toId = rawTo.trim();
+    if ((fromId && !toId) || (!fromId && toId)) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Both "from" and "to" snapshot identifiers are required' });
+      return;
+    }
+    const diff =
+      fromId && toId
+        ? serverAnalytics.compareSnapshots(fromId, toId)
+        : serverAnalytics.store.getLatestDiff();
+
+    res.setHeader('cache-control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      count: all.length,
+      snapshots: all.map((snap) => ({
+        snapshotId: snap.snapshotId,
+        sequence: snap.sequence,
+        label: snap.label,
+        timestamp: snap.timestamp,
+        repository: snap.repository,
+        globalMetrics: snap.globalMetrics,
+        proDistribution: snap.proDistribution,
+        priorityDistribution: snap.priorityDistribution,
+      })),
+      diff,
+    });
+  });
+
+  app.post('/api/valdevra/analytics/snapshots', (req, res) => {
+    const rawBody = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    if (typeof rawBody.label === 'string' && CONTROL_CHAR_RE.test(rawBody.label)) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Snapshot label cannot contain control characters' });
+      return;
+    }
+    const schema = v.object({
+      label: v.string().trim().min(1).max(160).optional(),
+    });
+    const parsed = schema.safeParse(rawBody);
+    if (!parsed.success) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid snapshot payload', issues: parsed.errors });
+      return;
+    }
+    const { snapshot, diff } = serverAnalytics.captureNewSnapshot({
+      label: parsed.data.label ?? `Manual Studio Snapshot (${new Date().toISOString()})`,
+    });
+    serverAuditLog.record({
+      category: 'runtime',
+      action: 'analytics:snapshot-captured',
+      outcome: 'allowed',
+      resource: snapshot.snapshotId,
+      metadata: {
+        sequence: snapshot.sequence,
+        proReadinessPct: snapshot.globalMetrics.proProductionReadinessPct,
+        regressions: diff?.regressions.length ?? 0,
+      },
+    });
+    res.setHeader('cache-control', 'no-store');
+    res.status(201).json({
+      ok: true,
+      snapshot: {
+        snapshotId: snapshot.snapshotId,
+        sequence: snapshot.sequence,
+        label: snapshot.label,
+        timestamp: snapshot.timestamp,
+        globalMetrics: snapshot.globalMetrics,
+      },
+      diff,
+    });
+  });
+
+  app.get('/api/valdevra/analytics/events', (req, res) => {
+    if (analyticsSseCleanups.size >= MAX_ANALYTICS_SSE_CLIENTS) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(503).json({ ok: false, error: 'Too many active analytics streams' });
+      return;
+    }
+    res.status(200);
+    res.setHeader('content-type', 'text/event-stream; charset=utf-8');
+    res.setHeader('cache-control', 'no-cache, no-transform');
+    res.setHeader('x-accel-buffering', 'no');
+    res.setHeader('connection', 'close');
+    res.flushHeaders?.();
+
+    const writeEvent = (event: string, payload: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const initialOverview = serverAnalytics.getOverview();
+    writeEvent('analytics-sync', {
+      snapshotId: initialOverview.snapshotId,
+      snapshotCount: initialOverview.snapshotCount,
+      lastSyncTimestamp: initialOverview.lastSyncTimestamp,
+      collectorActive: initialOverview.collectorActive,
+      continuousMonitoring: initialOverview.continuousMonitoring,
+      globalMetrics: initialOverview.globalMetrics,
+    });
+
+    const unsub = serverAnalytics.store.subscribe(({ snapshot, diff }) => {
+      writeEvent('snapshot-recorded', {
+        snapshotId: snapshot.snapshotId,
+        sequence: snapshot.sequence,
+        label: snapshot.label,
+        timestamp: snapshot.timestamp,
+        globalMetrics: snapshot.globalMetrics,
+        regressions: diff?.regressions.length ?? 0,
+      });
+    });
+
+    const heartbeatTimer = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(': heartbeat\n\n');
+      }
+    }, 15_000);
+    heartbeatTimer.unref?.();
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(heartbeatTimer);
+      unsub();
+      analyticsSseCleanups.delete(cleanup);
+      if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    };
+
+    analyticsSseCleanups.add(cleanup);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
+
   app.get('/robots.txt', (req, res) => {
     const origin = resolveSafeOrigin(req, PORT);
     res.type('text/plain').send(
@@ -3072,6 +3239,11 @@ async function startServer() {
     wsServer: wss,
     hooks: [
       () => realtimeHub.close(),
+      () => {
+        for (const closeAnalyticsSse of [...analyticsSseCleanups]) {
+          closeAnalyticsSse();
+        }
+      },
       () => serverScheduler.stop(),
       () => serverJobQueue.stop(),
       () => serverAi.mcpServer.close(),

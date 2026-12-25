@@ -1,13 +1,14 @@
 # Valdevra.js (`VWF`) — Gap Analysis
 
-**Last synchronized:** `2026-12-24` (`ADR-243`)  
+**Last synchronized:** `2026-12-25` (`ADR-244`)  
 Rendering-specific gap analysis: [VALDEVRA-RENDERING-GAP-ANALYSIS.md](./VALDEVRA-RENDERING-GAP-ANALYSIS.md).  
+PRO maturity & scored gaps: [VALDEVRA-PRO-MATURITY-REPORT.md](./VALDEVRA-PRO-MATURITY-REPORT.md) | [VALDEVRA-PRO-REQUIREMENTS.md](./VALDEVRA-PRO-REQUIREMENTS.md).  
 Full 36-category audit details: [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md).
 
 ## Summary
 
-- **34 of 38** engineering domains (**32 of 36** canonical categories plus both explicit domains: **AI Platform Engine** and **Integration & Secret Management Engine**) are `VERIFIED` against local automated test suites, strict TypeScript, declaration emit, compatibility bundle checks, tarball packing, and Valdevra CLI `100/100` gates.
-- **4 of 38** engineering domains (all within the canonical 36 categories) remain `PARTIAL` due to external, manual, or operational validation gates that cannot be closed purely inside local unit tests:
+- **100% baseline functional completeness** across all **38 engineering domains** (**31 of 38** at `PRO-5` (`100%`), **7 of 38** at `PRO-4` due to open external/manual/operational gates); `89.3%` overall PRO Production Readiness.
+- **`0` P0 blockers** remain; explicit external/operational `P1`/`P2` gaps below cannot be closed purely inside offline unit tests:
 
 | # | Category | Status | Priority | Remaining Evidence / Gap |
 | ---: | --- | --- | --- | --- |

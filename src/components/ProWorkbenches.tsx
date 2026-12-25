@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { SelectSheet } from './SelectSheet';
 import {
   auditAccessibilityHtml,
@@ -107,6 +107,7 @@ import {
   validateUploadFile,
   ValdevraHttpError,
   ValdevraSecurityError,
+  VALDEVRA_RELEASE,
   watch,
   type A11yAuditReport,
   type ApiKeyPublicRecord,
@@ -1772,8 +1773,11 @@ export function GraphqlRscWorkbench() {
   const [actionResult, setActionResult] = useState<string>('');
   const [streamingRsc, setStreamingRsc] = useState<boolean>(false);
 
-  const runGraphqlQuery = async (overrideQuery?: string) => {
-    const src = overrideQuery ?? queryText;
+  const queryTextRef = useRef(queryText);
+  queryTextRef.current = queryText;
+
+  const runGraphqlQuery = useCallback(async (overrideQuery?: string) => {
+    const src = overrideQuery ?? queryTextRef.current;
     setRunningGql(true);
     try {
       const res = await fetch('/api/graphql', {
@@ -1831,7 +1835,7 @@ export function GraphqlRscWorkbench() {
       query: {
         runtimeStats: graphqlQuery({
           type: 'RuntimeStats!',
-          resolve: () => ({ release: '1.0.0', phase: 'ready', projectsCount: 1, tenantsCount: 2 }),
+          resolve: () => ({ release: VALDEVRA_RELEASE, phase: 'ready', projectsCount: 1, tenantsCount: 2 }),
         }),
         projects: graphqlQuery({
           type: '[Project!]!',
@@ -1845,9 +1849,9 @@ export function GraphqlRscWorkbench() {
     setGqlSdl(localSchema.printSdl());
     setGqlOutput(JSON.stringify({ ...out, extensions: { ...out.extensions, dataLoader: fallbackLoader.getStats() } }, null, 2));
     setRunningGql(false);
-  };
+  }, []);
 
-  const loadSdl = async () => {
+  const loadSdl = useCallback(async () => {
     try {
       const res = await fetch('/api/graphql/sdl');
       if (res.ok) {
@@ -1857,9 +1861,9 @@ export function GraphqlRscWorkbench() {
     } catch {
       // Keep default SDL when offline
     }
-  };
+  }, []);
 
-  const runFlightStream = async () => {
+  const runFlightStream = useCallback(async () => {
     setStreamingRsc(true);
     try {
       const res = await fetch('/api/valdevra/rsc/flight');
@@ -1906,7 +1910,7 @@ export function GraphqlRscWorkbench() {
     setFlightText(text.trim());
     setDecodedRsc(decodeRscFlightText(text));
     setStreamingRsc(false);
-  };
+  }, []);
 
   const triggerRscServerAction = async () => {
     try {
@@ -1928,8 +1932,7 @@ export function GraphqlRscWorkbench() {
     void runGraphqlQuery(GQL_PRESETS.projects.query);
     void loadSdl();
     void runFlightStream();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [runGraphqlQuery, loadSdl, runFlightStream]);
 
   return (
     <div className="space-y-6">

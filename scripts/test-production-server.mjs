@@ -544,8 +544,93 @@ try {
     throw new Error(`RSC action with control-char actionId did not reject with 400 (got ${rscBadIdRes.status}).`);
   }
 
+  // V2 PRO Analytics API + SSE verification
+  const analyticsOverviewRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/analytics/overview`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (analyticsOverviewRes.status !== 200) {
+    throw new Error(`Unexpected /api/valdevra/analytics/overview status (${analyticsOverviewRes.status}).`);
+  }
+  const analyticsOverview = await analyticsOverviewRes.json();
+  if (
+    analyticsOverview?.ok !== true ||
+    analyticsOverview?.reconciliation?.totalNativeUiComponents !== 67 ||
+    analyticsOverview?.domains?.length !== 38 ||
+    analyticsOverview?.components?.length !== 79 ||
+    analyticsOverview?.verification?.hostedCiVerified !== false
+  ) {
+    throw new Error(`Unexpected PRO Analytics overview payload: ${JSON.stringify(analyticsOverview?.reconciliation)}`);
+  }
+
+  const analyticsPostRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/analytics/snapshots`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: 'Production Smoke Snapshot' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (analyticsPostRes.status !== 201) {
+    throw new Error(`POST /api/valdevra/analytics/snapshots returned ${analyticsPostRes.status}.`);
+  }
+  const analyticsPostJson = await analyticsPostRes.json();
+  if (analyticsPostJson?.ok !== true || !analyticsPostJson?.snapshot?.snapshotId) {
+    throw new Error('POST /api/valdevra/analytics/snapshots did not return snapshotId.');
+  }
+
+  const analyticsCompareRes = await fetch(
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-244`,
+    { signal: AbortSignal.timeout(2_000) }
+  );
+  if (analyticsCompareRes.status !== 200) {
+    throw new Error(`GET /api/valdevra/analytics/snapshots?from=&to= returned ${analyticsCompareRes.status}.`);
+  }
+  const analyticsCompareJson = await analyticsCompareRes.json();
+  if (
+    analyticsCompareJson?.diff?.previousSnapshotId !== 'snap-0001-adr-243' ||
+    analyticsCompareJson?.diff?.metricDeltas?.proReadinessDelta !== 5.6
+  ) {
+    throw new Error(`Unexpected PRO Analytics diff payload: ${JSON.stringify(analyticsCompareJson?.diff?.metricDeltas)}`);
+  }
+
+  const analyticsHalfQueryRes = await fetch(
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243`,
+    { signal: AbortSignal.timeout(2_000) }
+  );
+  if (analyticsHalfQueryRes.status !== 400) {
+    throw new Error(`Single-sided analytics snapshot diff query did not reject with 400 (got ${analyticsHalfQueryRes.status}).`);
+  }
+
+  const analyticsBadLabelRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/analytics/snapshots`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: 'bad\r\nlabel' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (analyticsBadLabelRes.status !== 400) {
+    throw new Error(`Control-char analytics snapshot label did not reject with 400 (got ${analyticsBadLabelRes.status}).`);
+  }
+
+  const analyticsSseAc = new AbortController();
+  const analyticsSseRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/analytics/events`, {
+    signal: analyticsSseAc.signal,
+  });
+  if (
+    analyticsSseRes.status !== 200 ||
+    !analyticsSseRes.headers.get('content-type')?.includes('text/event-stream')
+  ) {
+    analyticsSseAc.abort();
+    throw new Error(`Unexpected /api/valdevra/analytics/events SSE status (${analyticsSseRes.status}).`);
+  }
+  const analyticsSseReader = analyticsSseRes.body.getReader();
+  const analyticsFirstChunk = await analyticsSseReader.read();
+  const analyticsChunkText = new TextDecoder().decode(analyticsFirstChunk.value ?? new Uint8Array());
+  analyticsSseAc.abort();
+  await analyticsSseReader.cancel().catch(() => undefined);
+  if (!analyticsChunkText.includes('event: analytics-sync')) {
+    throw new Error('PRO Analytics SSE stream did not emit initial analytics-sync frame.');
+  }
+
   console.log(
-    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks (incl. coalescing), SSR escaping, schema validation, GraphQL bounds, RSC actionId guard, unique IDs, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, and live WebSocket <-> SSE pub-sub verified on 127.0.0.1:${port}.`
+    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks (incl. coalescing), SSR escaping, schema validation, GraphQL bounds, RSC actionId guard, unique IDs, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, live WebSocket <-> SSE pub-sub, and PRO Analytics endpoints verified on 127.0.0.1:${port}.`
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {

@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Component Inventory
 
-**Last synchronized:** `2026-12-24` (`ADR-236`)  
+**Last synchronized:** `2026-12-25` (`ADR-244`) — See also [VALDEVRA-COMPONENT-STATUS.md](./VALDEVRA-COMPONENT-STATUS.md) and [VALDEVRA-PRO-COMPONENT-TREE.md](./VALDEVRA-PRO-COMPONENT-TREE.md).  
 **Total verified native UI components:** **67** (`21` core accessible components in `src/valdevra/viewComponents.ts` + `46` pro components in `src/valdevra/viewProComponents.ts`).  
 **Exports:**
 - `@valdevra/core/view` exports `view.ts`, `viewInterop.ts`, and all **21** components from `src/valdevra/viewComponents.ts`.

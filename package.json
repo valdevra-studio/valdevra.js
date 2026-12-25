@@ -27,7 +27,7 @@
     "check:declarations": "node scripts/check-declarations.mjs",
     "docs:check": "node scripts/check-docs.mjs && node scripts/check-docs-shell.mjs && node scripts/check-docs-examples.mjs && node --test scripts/check-docs.test.mjs",
     "workflows:check": "node --test scripts/workflows.test.mjs",
-    "test": "tsx --test src/valdevra/valdevra.test.ts src/valdevra/aiServerRuntime.test.ts",
+    "test": "tsx --test src/valdevra/valdevra.test.ts src/valdevra/aiServerRuntime.test.ts src/valdevra/analytics/analytics.test.ts",
     "link:workspaces": "node scripts/link-workspaces.mjs",
     "test:workspaces": "tsx --test packages/types/src/types.test.ts packages/core/src/core.test.ts packages/ai-core/src/ai-core.test.ts packages/ai-models/src/ai-models.test.ts packages/ai-agents/src/ai-agents.test.ts packages/ai-memory/src/ai-memory.test.ts packages/ai-protocols/src/ai-protocols.test.ts packages/ai-evals/src/ai-evals.test.ts packages/server/src/server.test.ts packages/cli/src/cli.test.ts && tsx --test packages/react/src/react.test.tsx",
     "test:production-server": "node scripts/test-production-server.mjs",

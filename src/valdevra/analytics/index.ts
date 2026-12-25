@@ -1,0 +1,102 @@
+export * from './types.ts';
+export * from './scoring.ts';
+export * from './registry.ts';
+export * from './snapshots.ts';
+
+import {
+  reconcileInventoryCounts,
+} from './registry.ts';
+import {
+  createAnalyticsSnapshotStore,
+  diffAnalyticsSnapshots,
+  type AnalyticsSnapshotStore,
+  type CaptureSnapshotOptions,
+} from './snapshots.ts';
+import type {
+  AnalyticsSnapshot,
+  DomainScoreSummary,
+  ScoredComponentNode,
+  SnapshotDiffReport,
+} from './types.ts';
+
+export interface AnalyticsOverviewPayload {
+  readonly collectorActive: boolean;
+  readonly continuousMonitoring: boolean;
+  readonly lastSyncTimestamp: string;
+  readonly snapshotId: string;
+  readonly snapshotCount: number;
+  readonly repository: AnalyticsSnapshot['repository'];
+  readonly verification: AnalyticsSnapshot['verification'];
+  readonly globalMetrics: AnalyticsSnapshot['globalMetrics'];
+  readonly proDistribution: AnalyticsSnapshot['proDistribution'];
+  readonly priorityDistribution: AnalyticsSnapshot['priorityDistribution'];
+  readonly reconciliation: ReturnType<typeof reconcileInventoryCounts>;
+  readonly domains: readonly DomainScoreSummary[];
+  readonly components: readonly ScoredComponentNode[];
+  readonly integrations: AnalyticsSnapshot['integrations'];
+  readonly latestDiff: SnapshotDiffReport | null;
+}
+
+export interface AnalyticsDashboardService {
+  readonly store: AnalyticsSnapshotStore;
+  getOverview(): AnalyticsOverviewPayload;
+  captureNewSnapshot(
+    options?: Omit<CaptureSnapshotOptions, 'sequence'>
+  ): { snapshot: AnalyticsSnapshot; diff: SnapshotDiffReport | null };
+  compareSnapshots(fromId: string, toId: string): SnapshotDiffReport | null;
+  formatMarkdownSummary(): string;
+}
+
+export function createAnalyticsDashboardService(
+  store: AnalyticsSnapshotStore = createAnalyticsSnapshotStore()
+): AnalyticsDashboardService {
+  function getOverview(): AnalyticsOverviewPayload {
+    const latest = store.getLatest();
+    return {
+      collectorActive: true,
+      continuousMonitoring: false,
+      lastSyncTimestamp: latest.timestamp,
+      snapshotId: latest.snapshotId,
+      snapshotCount: store.getAll().length,
+      repository: latest.repository,
+      verification: latest.verification,
+      globalMetrics: latest.globalMetrics,
+      proDistribution: latest.proDistribution,
+      priorityDistribution: latest.priorityDistribution,
+      reconciliation: reconcileInventoryCounts(),
+      domains: latest.domains,
+      components: latest.components,
+      integrations: latest.integrations,
+      latestDiff: store.getLatestDiff(),
+    };
+  }
+
+  function formatMarkdownSummary(): string {
+    const ov = getOverview();
+    const m = ov.globalMetrics;
+    const lines: string[] = [
+      `# Valdevra.js Analytics Snapshot (${ov.snapshotId})`,
+      '',
+      `- **Timestamp:** ${ov.lastSyncTimestamp}`,
+      `- **Repository:** ${ov.repository.repository} (\`branch=${ov.repository.branch}\`, \`sha=${ov.repository.commitSha}\`)`,
+      `- **Functional Completeness:** ${m.functionalCompletenessPct}%`,
+      `- **PRO Implementation / Verification / Integration:** ${m.proImplementationPct}% / ${m.proVerificationPct}% / ${m.proIntegrationPct}%`,
+      `- **PRO Engineering Quality / Production Readiness:** ${m.proEngineeringQualityPct}% / ${m.proProductionReadinessPct}%`,
+      `- **Components:** ${m.totalNativeUiComponents} UI (${m.coreUiComponents} core + ${m.proUiComponents} pro) + ${m.coreRenderingPrimitives} rendering primitives`,
+      `- **PRO Maturity Distribution:** PRO-5=${ov.proDistribution['PRO-5']}, PRO-4=${ov.proDistribution['PRO-4']}, PRO-3=${ov.proDistribution['PRO-3']}, PRO-2=${ov.proDistribution['PRO-2']}, PRO-1=${ov.proDistribution['PRO-1']}, PRO-0=${ov.proDistribution['PRO-0']}`,
+    ];
+    return lines.join('\n');
+  }
+
+  return {
+    store,
+    getOverview,
+    captureNewSnapshot: (opts) => store.record(opts),
+    compareSnapshots: (fromId, toId) => {
+      const a = store.getById(fromId);
+      const b = store.getById(toId);
+      return a && b ? diffAnalyticsSnapshots(a, b) : null;
+    },
+    formatMarkdownSummary,
+  };
+}

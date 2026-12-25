@@ -1,7 +1,7 @@
 # Valdevra.js Rendering Engine — Gap Analysis
 
-- **Date**: 2026-12-24
-- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-222`**)
+- **Date**: 2026-12-25
+- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-244`**)
 - **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 176/176 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
 - **Classification Legend**: `VERIFIED` | `PARTIAL` | `EXPERIMENTAL` | `DOCUMENTATION-ONLY` | `PLANNED` | `MISSING` | `UNKNOWN`
 
@@ -27,7 +27,7 @@
 | Update Scheduler | `src/valdevra/view.ts`, `src/valdevra/signals.ts` | `VERIFIED` | `batch()`, `createRenderScheduler()` (`sync | microtask | frame | idle`), deduplication, cancellation, stats |
 | Virtualized Rendering | `src/valdevra/view.ts` | `VERIFIED` | `computeVirtualWindow()` pure visible-range calculator |
 | Rendering Diagnostics / Tree Inspector | `src/valdevra/view.ts`, `src/valdevra/viewInterop.ts` | `VERIFIED` | `MountStats`, `createRenderDiagnosticsSession()`, `inspectRenderTree()` (`Fragment`/`For`/`Portal`/`ErrorBoundary`/`Suspense`), 17-rule static WAI-ARIA 1.2 `auditRenderTreeA11y()` (`ADR-102`) |
-| Opt-In Native UI Component Library (`@valdevra/core/ui`) | `src/valdevra/viewComponents.ts`, `src/valdevra/viewProComponents.ts` | `VERIFIED` | 62 zero-dependency WAI-ARIA 1.2 UI components (`Tabs`, `Dialog`, `Drawer`, `DataTable`, `Combobox`, `Sparkline`, `ProgressRing`, `MultiSelect` w/ Arrow/Home/End/Escape nav, `Checklist`, `StatusDot`, `JsonViewer`, etc.); verified in `pack:check` ESM/browser/CJS (`ADR-092`–`ADR-105`) |
+| Opt-In Native UI Component Library (`@valdevra/core/ui`) | `src/valdevra/viewComponents.ts`, `src/valdevra/viewProComponents.ts` | `VERIFIED` | 67 zero-dependency WAI-ARIA 1.2 UI components (`Tabs`, `Dialog`, `Drawer`, `DataTable`, `Combobox`, `Sparkline`, `ProgressRing`, `MultiSelect` w/ Arrow/Home/End/Escape nav, `Checklist`, `StatusDot`, `JsonViewer`, `SkipLink`, `Spinner`, `TimeAgo`, `ScrollArea`, `ConfirmDialog`, etc.); verified in `pack:check` ESM/browser/CJS (`ADR-092`–`ADR-151`, `ADR-222`) |
 | Compiler & Template Integration | `src/valdevra/compiler.ts` | `VERIFIED` | `<vwf-template>` lowering, lexical masking, tree-shake internal-ref guard, hardened `createLiveReloadScript({ nonce })` & `$`-safe `injectLiveReloadHtml()` |
 | Router / Data / Styling / Security Integration | `src/valdevra/{router,data,styles,security,seoA11y}.ts` | `VERIFIED` | Typed routing, layouts, SafeWire `$vwf: 1`, scoped CSS/tokens/SRI, CSP/HTML sanitization, resource hint coordination (`dedupeRenderResources`, `renderResourceHintTags`), WCAG/SEO audits |
 | Optional React Adapter | `src/valdevra/react.tsx` (`@valdevra/react`) | `VERIFIED` | Optional React hooks (`useSignal`, `useComputed`, `useForm`, `useDataQuery`, `useServerAction`, `ValdevraIsland`) — zero mandatory dependency in `@valdevra/core` |

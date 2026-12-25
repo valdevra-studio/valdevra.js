@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, FileCode2, Terminal } from 'lucide-react';
 import {
   buildZipArchive,
@@ -42,6 +42,22 @@ export function CliView() {
   const [target, setTarget] = useState<RuntimeTarget>('edge');
   const [routing, setRouting] = useState<RoutingMode>('file-based');
   const [port, setPort] = useState(3000);
+  const [portError, setPortError] = useState<string | null>(null);
+  const appNameInputRef = useRef<HTMLInputElement | null>(null);
+  const isMountedRef = useRef(true);
+  const fileCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cliCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (fileCopyTimerRef.current !== null) clearTimeout(fileCopyTimerRef.current);
+      if (cliCopyTimerRef.current !== null) clearTimeout(cliCopyTimerRef.current);
+      if (downloadTimerRef.current !== null) clearTimeout(downloadTimerRef.current);
+    };
+  }, []);
   const [plugins, setPlugins] = useState<ValdevraPluginConfig>({
     auth: true,
     cache: true,
@@ -191,26 +207,35 @@ export function CliView() {
   const handleCopyActiveFile = async () => {
     try {
       await navigator.clipboard.writeText(activeFile.content);
+      if (!isMountedRef.current) return;
       setCopiedFile(true);
-      setTimeout(() => setCopiedFile(false), 1800);
+      if (fileCopyTimerRef.current !== null) clearTimeout(fileCopyTimerRef.current);
+      fileCopyTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setCopiedFile(false);
+      }, 1800);
     } catch {
-      setCopiedFile(false);
+      if (isMountedRef.current) setCopiedFile(false);
     }
   };
 
   const handleCopyCliRecipe = async () => {
     try {
       await navigator.clipboard.writeText(activeCliRecipe.cmd);
+      if (!isMountedRef.current) return;
       setCopiedCliCmd(true);
-      setTimeout(() => setCopiedCliCmd(false), 1800);
+      if (cliCopyTimerRef.current !== null) clearTimeout(cliCopyTimerRef.current);
+      cliCopyTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) setCopiedCliCmd(false);
+      }, 1800);
     } catch {
-      setCopiedCliCmd(false);
+      if (isMountedRef.current) setCopiedCliCmd(false);
     }
   };
 
   const handleDownloadZip = () => {
     if (!appName.trim()) {
       setNameError('Project name is required to export a starter kit.');
+      appNameInputRef.current?.focus();
       return;
     }
     const zipBytes = buildZipArchive(files);
@@ -224,7 +249,10 @@ export function CliView() {
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
     setDownloadedMessage(`Exported ${resolved.appName}.zip (${files.length} files)`);
-    setTimeout(() => setDownloadedMessage(null), 3500);
+    if (downloadTimerRef.current !== null) clearTimeout(downloadTimerRef.current);
+    downloadTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) setDownloadedMessage(null);
+    }, 3500);
   };
 
   return (
@@ -330,6 +358,7 @@ export function CliView() {
               Project Name
             </label>
             <input
+              ref={appNameInputRef}
               id="cli-app-name"
               type="text"
               value={appName}
@@ -393,9 +422,31 @@ export function CliView() {
               min={1024}
               max={65535}
               value={port}
-              onChange={(e) => setPort(Number(e.target.value) || 3000)}
+              aria-invalid={Boolean(portError)}
+              aria-describedby={portError ? 'cli-port-error' : undefined}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                if (!Number.isFinite(raw)) return;
+                const next = Math.trunc(raw);
+                setPort(next);
+                if (next < 1024 || next > 65535) {
+                  setPortError('Port must be between 1024 and 65535 (clamped on export).');
+                } else {
+                  setPortError(null);
+                }
+              }}
+              onBlur={() => {
+                const clamped = Math.min(65535, Math.max(1024, Math.trunc(Number(port) || 3000)));
+                setPort(clamped);
+                setPortError(null);
+              }}
               className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-sm dark:border-slate-700 dark:bg-slate-950 dark:focus-visible:outline-blue-400"
             />
+            {portError && (
+              <p id="cli-port-error" role="alert" className="mt-1.5 text-xs text-amber-700 dark:text-amber-400">
+                {portError}
+              </p>
+            )}
           </div>
 
           <div>
