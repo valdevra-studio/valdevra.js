@@ -64,12 +64,14 @@ function extractStructuredParams(
   const json = extractSchemaJson(schema);
   if (!json || !json.properties) return [];
   const requiredSet = new Set(json.required ?? []);
-  return Object.entries(json.properties).map(([name, propSchema]) => ({
-    name,
-    in: location,
-    required: requiredSet.has(name),
-    schema: propSchema,
-  }));
+  return Object.entries(json.properties)
+    .filter(([name]) => !UNSAFE_OPENAPI_KEYS.has(name))
+    .map(([name, propSchema]) => ({
+      name,
+      in: location,
+      required: requiredSet.has(name),
+      schema: propSchema,
+    }));
 }
 
 function setSafeOpenApiProp<T>(target: Record<string, T>, key: string, value: T): boolean {
@@ -248,7 +250,7 @@ function jsonSchemaToTsType(node: JsonSchemaNode, indent = 0): string {
   }
   if (node.type === 'object' && node.properties) {
     const requiredSet = new Set(node.required ?? []);
-    const entries = Object.entries(node.properties);
+    const entries = Object.entries(node.properties).filter(([key]) => !UNSAFE_OPENAPI_KEYS.has(key));
     if (entries.length === 0) return 'Record<string, unknown>';
     const lines = entries.map(([key, propSchema]) => {
       const opt = requiredSet.has(key) ? '' : '?';
@@ -396,7 +398,7 @@ export function generateTypeScriptClient(
 
     return `  /** ${docText}${deprecatedTag} */
   async ${safeMethodName}(${args.join(', ')}): Promise<${resType}> {
-    const res = await fetch(\`\${this.baseUrl}${interpolatedPath}${querySuffix}\`, ${fetchOptions});
+    const res = await fetch(\`\${this.normalizedBaseUrl}${interpolatedPath}${querySuffix}\`, ${fetchOptions});
     if (res.status >= 300 && res.status < 400) {
       await res.body?.cancel?.().catch(() => {});
       throw new ValdevraClientError(res.status, 'Redirects are blocked');
@@ -407,7 +409,7 @@ export function generateTypeScriptClient(
         ? 'return;'
         : `if (res.status === 204) return undefined as ${resType};
     const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (ct.includes('application/json') || ct.includes('+json')) return res.json() as Promise<${resType}>;
+    if (ct.includes('application/json') || ct.includes('+json')) return this.sanitizeJson<${resType}>(await res.json());
     return res.text() as unknown as Promise<${resType}>;`
     }
   }`;
@@ -433,20 +435,28 @@ export class ValdevraClientError extends Error {
 }
 
 export class ValdevraApiClient {
+  private readonly normalizedBaseUrl: string;
+
   constructor(
     private readonly baseUrl = ${JSON.stringify(spec.servers[0]?.url ?? '')},
     private readonly token?: string
-  ) {}
+  ) {
+    const rawBase = String(this.baseUrl ?? '');
+    if (/[\\u0000-\\u001f\\u007f]/.test(rawBase)) {
+      throw new Error('Invalid baseUrl containing control characters');
+    }
+    this.normalizedBaseUrl = rawBase.replace(/\\/+$/, '');
+  }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const out: Record<string, string> = {};
     if (this.token) {
-      if (/[\\r\\n\\0]/.test(this.token)) throw new Error('Invalid authorization token');
+      if (/[\\u0000-\\u001f\\u007f]/.test(this.token)) throw new Error('Invalid authorization token');
       out.authorization = \`Bearer \${this.token}\`;
     }
     for (const [k, v] of Object.entries(extra)) {
       if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      if (/[\\r\\n\\0]/.test(k) || /[\\r\\n\\0]/.test(String(v))) continue;
+      if (/[\\u0000-\\u001f\\u007f]/.test(k) || /[\\u0000-\\u001f\\u007f]/.test(String(v))) continue;
       Object.defineProperty(out, k, { value: String(v), enumerable: true, writable: true, configurable: true });
     }
     return out;
@@ -456,11 +466,24 @@ export class ValdevraApiClient {
     if (!query) return '';
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (v === undefined || v === null) continue;
       sp.set(k, String(v));
     }
     const encoded = sp.toString();
     return encoded ? \`?\${encoded}\` : '';
+  }
+
+  private sanitizeJson<T>(value: unknown, depth = 0): T {
+    if (depth > 32) throw new Error('JSON response exceeded maximum nesting depth (32)');
+    if (value === null || typeof value !== 'object') return value as T;
+    if (Array.isArray(value)) return value.map((item) => this.sanitizeJson(item, depth + 1)) as unknown as T;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      Object.defineProperty(out, k, { value: this.sanitizeJson(v, depth + 1), enumerable: true, writable: true, configurable: true });
+    }
+    return out as T;
   }
 
 ${methodBlocks.join('\n\n')}

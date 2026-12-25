@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Subsystem & Module Map
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)  
+**Last synchronized:** `2026-12-25` (`ADR-249`)  
 Source root: `src/valdevra/` (`58` top-level files plus `src/valdevra/ai/` and optional `src/valdevra/analytics/`). Detailed rendering subsystem inventory: [docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md).
 
 | Subsystem Group | Modules (`src/valdevra/`) | Published Export(s) |

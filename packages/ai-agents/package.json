@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/ai-agents",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Stateful LlmAgent, Runner, SessionService, context compaction, planners, sub-agent transfers, and durable HITL resume for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -79,7 +79,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.1.1",
-    "@valdevra/ai-core": "^1.1.1"
+    "@valdevra/core": "^1.1.2",
+    "@valdevra/ai-core": "^1.1.2"
   }
 }

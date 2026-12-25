@@ -2,7 +2,7 @@
 // Valdevra.js Standalone Compiler & Bundle Pipeline (0 external deps, 0 node:*)
 // ---------------------------------------------------------------------------
 
-import { escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
 import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
@@ -1489,9 +1489,10 @@ function foldTargetAndConstants(
   if (options.define) {
     const entries = Object.entries(options.define).sort((a, b) => b[0].length - a[0].length);
     for (const [key, val] of entries) {
-      if (!key.trim()) continue;
+      const trimmed = key.trim();
+      if (!trimmed || UNSAFE_KEYS.has(trimmed) || CONTROL_CHAR_RE.test(key)) continue;
       const serialized = serializeDefineValue(val);
-      const keyPattern = new RegExp(`(?<![.\\w$])${escapeRegExp(key.trim())}(?![\\w$])`, 'g');
+      const keyPattern = new RegExp(`(?<![.\\w$])${escapeRegExp(trimmed)}(?![\\w$])`, 'g');
       const res = replaceMatchedMaskPositions(code, keyPattern, () => serialized);
       code = res.code;
       definedReplacements += res.count;
@@ -1962,6 +1963,7 @@ function applyAliasSpecifier(specifier: string, aliases?: Record<string, string>
   if (!aliases) return { resolved: specifier, matched: false };
   const sorted = Object.entries(aliases).sort((a, b) => b[0].length - a[0].length);
   for (const [pattern, replacement] of sorted) {
+    if (UNSAFE_KEYS.has(pattern) || CONTROL_CHAR_RE.test(pattern) || CONTROL_CHAR_RE.test(replacement)) continue;
     if (pattern.endsWith('/*')) {
       const prefix = pattern.slice(0, -1);
       if (specifier.startsWith(prefix)) {

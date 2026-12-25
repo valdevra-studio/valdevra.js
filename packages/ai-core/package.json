@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/ai-core",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Provider-agnostic AI Agent Core SDK: BaseAgent, ModelRegistry, FunctionTool, governance bridges, event stream, and scoped invocation context for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -66,6 +66,6 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.1.1"
+    "@valdevra/core": "^1.1.2"
   }
 }

@@ -19589,3 +19589,58 @@ test('ADR-246: boundary sibling cleanup, Suspense stream rejection safety, scrip
   routerBinding.unbind();
 });
 
+test('@valdevra/core ADR-248: compiler skips unsafe define/alias entries & CSRF/upload-mime guards enforce control-char and whitespace rules', () => {
+  const unsafeDefine: Record<string, string> = {};
+  Object.defineProperty(unsafeDefine, '__proto__', { value: 'evil()', enumerable: true });
+  unsafeDefine['__VWF_SAFE__'] = 'ok';
+  unsafeDefine['BAD\r\nKEY'] = 'evil';
+
+  const compiled = compileValdevraSource({
+    file: 'src/app.ts',
+    source: 'export const a = __VWF_SAFE__; export const p = __proto__;',
+    define: unsafeDefine,
+  });
+  assert.ok(compiled.code.includes('"ok"'));
+  assert.equal(compiled.code.includes('evil()'), false);
+
+  const unsafeAliases: Record<string, string> = {};
+  Object.defineProperty(unsafeAliases, '__proto__', { value: './evil-proto', enumerable: true });
+  unsafeAliases['@bad\n'] = './evil-control';
+  unsafeAliases['@good/*'] = './lib/*';
+  const proj = compileValdevraProject({
+    entry: 'src/main.ts',
+    aliases: unsafeAliases,
+    modules: [
+      { file: 'src/main.ts', source: `import { v } from '@good/util'; import { b } from '@bad\\n'; export const out = [v, b];` },
+      { file: 'src/lib/util.ts', source: `export const v = 42;` },
+    ],
+  });
+  const combinedAssetCode = proj.assets.map((a) => a.code).join('\n');
+  assert.equal(proj.manifest.entry, 'src/main.ts');
+  assert.equal(
+    proj.manifest.diagnostics.some((d) => d.code === 'VWF_UNRESOLVED_IMPORT'),
+    false
+  );
+  assert.equal(combinedAssetCode.includes('evil-control'), false);
+  assert.equal(combinedAssetCode.includes('evil-proto'), false);
+
+  assert.throws(
+    () => createCsrfTokenManager({ cookieName: 'csrf\x1fbad' }),
+    ValdevraSecurityError
+  );
+  const csrf = createCsrfTokenManager({ secret: 'secret_0123456789abcdef0123456789ab' });
+  assert.throws(
+    () => csrf.issueCookieHeader('tok.1.sub.sig', { path: '/app\x08evil' }),
+    ValdevraSecurityError
+  );
+
+  const pngValid = validateUploadFile({
+    filename: 'logo.png',
+    declaredMime: 'image/png',
+    bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]),
+    allowedMimes: ['  image/png  '],
+  });
+  assert.equal(pngValid.valid, true);
+});
+
+

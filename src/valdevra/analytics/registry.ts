@@ -128,8 +128,8 @@ export const CANONICAL_DOMAINS: readonly DomainDefinition[] = Object.freeze([
     name: 'Component System',
     categoryCrosswalk: '05 Component System',
     primaryModules: ['src/valdevra/view.ts', 'src/valdevra/viewComponents.ts', 'src/valdevra/viewProComponents.ts', 'src/valdevra/viewInterop.ts'],
-    status: 'VERIFIED',
-    blockers: [],
+    status: 'PARTIAL',
+    blockers: ['Manual screen-reader / Firefox / WebKit verification across all 67 components open'],
     architectureNotes: '67 accessible native components (21 core in @valdevra/core/view + 46 pro in @valdevra/core/ui), custom elements, zero React deps.',
   },
   {
@@ -443,7 +443,7 @@ export const CANONICAL_DOMAINS: readonly DomainDefinition[] = Object.freeze([
     primaryModules: ['README.md', 'docs/', 'packages/*/README.md', 'VALDEVRA-*.md'],
     status: 'PARTIAL',
     blockers: [
-      'npm publication of @valdevra/* 1.1.1 packages pending authorization',
+      'npm publication of @valdevra/* 1.1.2 packages pending authorization',
       'External consumer walkthrough & unused root dotenv lockfile cleanup',
     ],
     architectureNotes: 'Automated docs:check links, TS/TSX compilation & 12-step CLI walkthrough passing locally; npm publish pending.',
@@ -1372,7 +1372,7 @@ export const FRAMEWORK_REQUIREMENTS: readonly FrameworkRequirementRecord[] = Obj
     kind: 'pro',
     priority: 'P1',
     title: 'Authoritative V2 architecture, status, maturity tree & analytics documentation sync',
-    summary: 'All 6 V2 authoritative files and ADR-244 synchronized cleanly via check-docs & TypeScript example compilation.',
+    summary: 'All V2 authoritative docs and ADR-244 through ADR-249 synchronized cleanly via check-docs & TypeScript example compilation.',
     requiredEvidence: FULL_LOCAL_PRO_EVIDENCE,
     actualEvidence: FULL_LOCAL_PRO_EVIDENCE,
     status: 'VERIFIED',
@@ -1387,7 +1387,7 @@ export const FRAMEWORK_REQUIREMENTS: readonly FrameworkRequirementRecord[] = Obj
     parentId: 'DOM-36',
     kind: 'pro',
     priority: 'P2',
-    title: 'npm 1.1.1 registry publish, external consumer check & root dotenv cleanup',
+    title: 'npm 1.1.2 registry publish, external consumer check & root dotenv cleanup',
     summary: 'Publish pipeline & offline tarballs verified locally; external npm push requires registry token.',
     requiredEvidence: ['DOCUMENTED', 'IMPLEMENTED', 'COMPATIBILITY_VERIFIED', 'PRODUCTION_VERIFIED'],
     actualEvidence: ['DOCUMENTED', 'IMPLEMENTED', 'COMPATIBILITY_VERIFIED'],
@@ -1395,7 +1395,7 @@ export const FRAMEWORK_REQUIREMENTS: readonly FrameworkRequirementRecord[] = Obj
     weights: W_P2_ECO,
     sourceFiles: ['package.json', '.github/workflows/publish.yml'],
     testFiles: ['scripts/verify-pack.mjs'],
-    blockers: ['npm publication of 1.1.1 requires registry token; root dotenv cleanup scheduled in lockfile PR'],
+    blockers: ['npm publication of 1.1.2 requires registry token; root dotenv cleanup scheduled in lockfile PR'],
   }),
 
   // DOM-37 AI Platform Engine

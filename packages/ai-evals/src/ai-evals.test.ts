@@ -550,3 +550,39 @@ test('@valdevra/ai-evals ADR-141: concurrent observability span isolation, repla
   assert.equal(Number.isFinite(report.averageScore), true);
 });
 
+test('@valdevra/ai-evals ADR-247: createLlmJudgeMetric strips prototype keys and bounds deeply nested JSON', async () => {
+  const trace = {
+    evalCase: { id: 'c_depth', turns: ['hi'] },
+    sessionId: 's_depth',
+    turnOutputs: ['hello'],
+    finalText: 'hello',
+    observedTools: [],
+    finalState: {},
+    events: [],
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    latencyMs: 1,
+  };
+
+  const protoJudge = createMockModel({
+    id: 'judge-proto',
+    responses: ['{"__proto__":{"polluted":true},"score":0.85,"reason":"Solid"}'],
+  });
+  const protoScore = await createLlmJudgeMetric({ model: protoJudge, rubric: 'clarity' }).evaluate(trace);
+  assert.equal(protoScore.score, 0.85);
+  assert.equal(protoScore.passed, true);
+  assert.equal(protoScore.reason, 'Solid');
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+
+  let deepObj: Record<string, unknown> = { ok: true };
+  for (let i = 0; i < 25; i++) deepObj = { nested: deepObj };
+  const deepJudge = createMockModel({
+    id: 'judge-deep',
+    responses: [JSON.stringify(deepObj)],
+  });
+  const deepScore = await createLlmJudgeMetric({ model: deepJudge, rubric: 'clarity' }).evaluate(trace);
+  assert.equal(deepScore.score, 0);
+  assert.equal(deepScore.passed, false);
+  assert.ok(deepScore.reason.includes('non-JSON output'));
+});
+
+

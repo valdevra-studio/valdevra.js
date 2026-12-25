@@ -1,4 +1,4 @@
-# Valdevra.js Core SDK Specification (`@valdevra/core` v1.1.1)
+# Valdevra.js Core SDK Specification (`@valdevra/core` v1.1.2)
 
 `@valdevra/core` is the zero-dependency kernel of Valdevra Web Framework Pro (VWF). It defines lifecycle, DI, reactivity, schema validation, runtime abstraction, configuration, telemetry, and ecosystem adapter contracts without importing React, Node-only built-ins, or database drivers.
 

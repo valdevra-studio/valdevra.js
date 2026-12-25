@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Component Status & Native UI Reconciliation
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)  
+**Last synchronized:** `2026-12-25` (`ADR-249`)  
 **Canonical Registry:** [VALDEVRA-COMPONENT-INVENTORY.md](./VALDEVRA-COMPONENT-INVENTORY.md) | [docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md)  
 **Machine Source:** `src/valdevra/analytics/registry.ts` (`COMPONENT_TREE_DEFINITIONS`)
 
@@ -31,17 +31,17 @@ All 46 Pro components are implemented, SSR-compatible, unit-tested, and zero-Rea
 
 | Node ID | Module / Capability | Export Package | Functional | PRO Maturity |
 | --- | --- | --- | --- | --- |
-| `CMP-RND-KERNEL` | Native Kernel Lifecycle & Extension System (`runtime.ts`) | `@valdevra/core/runtime` | `100%` | `PRO-5` |
-| `CMP-RND-SIGNALS` | Push-Pull Signals DAG & Effect Scopes (`signals.ts`) | `@valdevra/core/signals` | `100%` | `PRO-5` |
-| `CMP-RND-ENGINE` | Native DOM/SVG/MathML Renderer & Host (`view.ts`) | `@valdevra/core/view` | `100%` | `PRO-5` |
-| `CMP-RND-FOR` | Keyed LIS List Reconciliation (`For`, `Show`, `Dynamic`) | `@valdevra/core/view` | `100%` | `PRO-5` |
-| `CMP-RND-PORTAL` | Declarative Portals & Error Boundaries | `@valdevra/core/view` | `100%` | `PRO-4` |
-| `CMP-RND-HYDRATE` | Non-destructive Hydration & Island Activation | `@valdevra/core/view` | `100%` | `PRO-5` |
-| `CMP-RND-SSR` | Buffered SSR & Streaming HTML (`ssr.ts`, `streaming.ts`) | `@valdevra/server` | `100%` | `PRO-5` |
+| `CMP-RND-VNODE` | Element Representation & Namespaces (`h`, `Fragment`, `SVG/MathML`) | `@valdevra/core/view` | `100%` | `PRO-5` |
+| `CMP-RND-COMPONENT` | Component Contract (`defineComponent`, `memoComponent`, `Slot`, `useId`, Context) | `@valdevra/core/view` | `100%` | `PRO-5` |
+| `CMP-RND-CONTROL` | Control Flow & Recovery (`Show`, LIS `For`, `Dynamic`, `Portal`, `Suspense`, `ErrorBoundary`) | `@valdevra/core/view` | `100%` | `PRO-5` |
+| `CMP-RND-SCHEDULER` | Renderer Coordinator, Host Adapter & Priority Scheduler (`viewInterop.ts`) | `@valdevra/core/view` | `100%` | `PRO-5` |
+| `CMP-RND-HYDRATION` | Client Mounting, Hydration & 5-Strategy Progressive Islands (`view.ts`) | `@valdevra/core/view` | `100%` | `PRO-5` |
+| `CMP-RND-SSR` | Buffered SSR & Document Rendering (`ssr.ts`, `RenderCache`, `RFC9110 ETag`) | `@valdevra/core/view` + `@valdevra/server` | `100%` | `PRO-5` |
+| `CMP-RND-STREAMING` | Streaming SSR & Backpressure SSE (`streaming.ts`) | `@valdevra/core/view` + `@valdevra/server` | `100%` | `PRO-5` |
 | `CMP-RND-STATIC` | SSG Build & Epoch-Fenced ISR (`staticRender.ts`) | `@valdevra/server` | `100%` | `PRO-5` |
 | `CMP-RND-RSC` | React Server Components Flight Wire (`rsc.ts`, `rscClient.tsx`) | `@valdevra/server` + `@valdevra/react` | `100%` | `PRO-5` |
 | `CMP-RND-INTEROP` | Custom Elements, View Transitions & Diagnostics (`viewInterop.ts`) | `@valdevra/core/view` | `100%` | `PRO-4` |
-| `CMP-RND-VIRTUAL` | Virtual Window Calculator & Inspector (`view.ts`) | `@valdevra/core/view` | `100%` | `PRO-5` |
+| `CMP-RND-VIRTUAL` | Virtual Window Calculator & Render Tree Inspector (`view.ts`) | `@valdevra/core/view` | `100%` | `PRO-4` |
 | `CMP-RND-HTML` | Centralized HTML Escaping & Security Internals (`htmlInternals.ts`) | internal leaf | `100%` | `PRO-5` |
 
 ## 5. Rendering Feature Checklist Alignment

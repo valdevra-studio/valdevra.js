@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/server",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Node.js & Edge Fetch HTTP adapters, routing, middleware, repository, JWT/RBAC, streaming SSR, and codegen for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -60,7 +60,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.1.1",
+    "@valdevra/core": "^1.1.2",
     "express": "^4.18.0 || ^5.0.0",
     "ws": "^8.14.0"
   },

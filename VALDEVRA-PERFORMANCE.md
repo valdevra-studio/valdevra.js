@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Performance Engineering
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)  
+**Last synchronized:** `2026-12-25` (`ADR-249`)  
 Recorded benchmark baselines and methodology live in [docs/PERFORMANCE.md](./docs/PERFORMANCE.md).
 
 ## Enforced Budgets & Optimizations

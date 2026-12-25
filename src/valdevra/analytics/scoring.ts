@@ -336,6 +336,7 @@ export function computeGlobalMetrics(
   counts: { totalSubsystems: number; totalModules: number }
 ): {
   globalMetrics: GlobalFrameworkMetrics;
+  domainProDistribution: Record<ProMaturityLevel, number>;
   proDistribution: Record<ProMaturityLevel, number>;
   priorityDistribution: Record<PriorityTier, number>;
 } {
@@ -345,6 +346,19 @@ export function computeGlobalMetrics(
   const coreUi = components.filter((c) => c.kind === 'core-ui').length;
   const proUi = components.filter((c) => c.kind === 'pro-ui').length;
   const primitives = components.filter((c) => c.kind === 'rendering-primitive').length;
+
+  const domainProDistribution: Record<ProMaturityLevel, number> = {
+    'PRO-0': 0,
+    'PRO-1': 0,
+    'PRO-2': 0,
+    'PRO-3': 0,
+    'PRO-4': 0,
+    'PRO-5': 0,
+    'PRO-6': 0,
+  };
+  for (const d of domains) {
+    domainProDistribution[d.proLevel] += 1;
+  }
 
   const proDistribution: Record<ProMaturityLevel, number> = {
     'PRO-0': 0,
@@ -409,6 +423,7 @@ export function computeGlobalMetrics(
       proEngineeringQualityPct: weightedAverage(proReqs, (r) => r.qualityPct),
       proProductionReadinessPct: weightedAverage(proReqs, (r) => r.readinessPct),
     },
+    domainProDistribution,
     proDistribution,
     priorityDistribution,
   };

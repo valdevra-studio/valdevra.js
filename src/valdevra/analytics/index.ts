@@ -28,6 +28,7 @@ export interface AnalyticsOverviewPayload {
   readonly repository: AnalyticsSnapshot['repository'];
   readonly verification: AnalyticsSnapshot['verification'];
   readonly globalMetrics: AnalyticsSnapshot['globalMetrics'];
+  readonly domainProDistribution: AnalyticsSnapshot['domainProDistribution'];
   readonly proDistribution: AnalyticsSnapshot['proDistribution'];
   readonly priorityDistribution: AnalyticsSnapshot['priorityDistribution'];
   readonly reconciliation: ReturnType<typeof reconcileInventoryCounts>;
@@ -61,6 +62,7 @@ export function createAnalyticsDashboardService(
       repository: latest.repository,
       verification: latest.verification,
       globalMetrics: latest.globalMetrics,
+      domainProDistribution: latest.domainProDistribution,
       proDistribution: latest.proDistribution,
       priorityDistribution: latest.priorityDistribution,
       reconciliation: reconcileInventoryCounts(),
@@ -83,7 +85,8 @@ export function createAnalyticsDashboardService(
       `- **PRO Implementation / Verification / Integration:** ${m.proImplementationPct}% / ${m.proVerificationPct}% / ${m.proIntegrationPct}%`,
       `- **PRO Engineering Quality / Production Readiness:** ${m.proEngineeringQualityPct}% / ${m.proProductionReadinessPct}%`,
       `- **Components:** ${m.totalNativeUiComponents} UI (${m.coreUiComponents} core + ${m.proUiComponents} pro) + ${m.coreRenderingPrimitives} rendering primitives`,
-      `- **PRO Maturity Distribution:** PRO-5=${ov.proDistribution['PRO-5']}, PRO-4=${ov.proDistribution['PRO-4']}, PRO-3=${ov.proDistribution['PRO-3']}, PRO-2=${ov.proDistribution['PRO-2']}, PRO-1=${ov.proDistribution['PRO-1']}, PRO-0=${ov.proDistribution['PRO-0']}`,
+      `- **Domain PRO Maturity Distribution:** PRO-5=${ov.domainProDistribution['PRO-5']}, PRO-4=${ov.domainProDistribution['PRO-4']}, PRO-3=${ov.domainProDistribution['PRO-3']}, PRO-2=${ov.domainProDistribution['PRO-2']}, PRO-1=${ov.domainProDistribution['PRO-1']}, PRO-0=${ov.domainProDistribution['PRO-0']}`,
+      `- **Component Tree PRO Distribution:** PRO-5=${ov.proDistribution['PRO-5']}, PRO-4=${ov.proDistribution['PRO-4']}, PRO-3=${ov.proDistribution['PRO-3']}, PRO-2=${ov.proDistribution['PRO-2']}, PRO-1=${ov.proDistribution['PRO-1']}, PRO-0=${ov.proDistribution['PRO-0']}`,
     ];
     return lines.join('\n');
   }

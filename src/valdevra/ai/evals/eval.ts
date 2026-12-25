@@ -9,6 +9,25 @@ function sanitizeUnitThreshold(value: number | undefined, fallback: number): num
   return Math.min(1, Math.max(0, value));
 }
 
+function sanitizeJudgeJson(value: unknown, depth = 0): unknown {
+  if (depth > 16) {
+    throw new RangeError('Judge JSON exceeds maximum nesting depth');
+  }
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeJudgeJson(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (UNSAFE_EVAL_KEYS.has(k)) continue;
+    Object.defineProperty(out, k, {
+      value: sanitizeJudgeJson(v, depth + 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
 function safeCompareStringify(value: unknown): string {
   try {
     return JSON.stringify(value) ?? 'undefined';
@@ -434,7 +453,7 @@ export function createLlmJudgeMetric(options: {
       let reason = rawText;
       try {
         const cleaned = rawText.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim();
-        const parsed = JSON.parse(cleaned) as unknown;
+        const parsed = sanitizeJudgeJson(JSON.parse(cleaned));
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const obj = parsed as { score?: unknown; reason?: unknown };
           if (typeof obj.score === 'number' && Number.isFinite(obj.score)) {

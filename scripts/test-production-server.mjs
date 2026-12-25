@@ -557,6 +557,9 @@ try {
     analyticsOverview?.reconciliation?.totalNativeUiComponents !== 67 ||
     analyticsOverview?.domains?.length !== 38 ||
     analyticsOverview?.components?.length !== 79 ||
+    analyticsOverview?.domainProDistribution?.['PRO-5'] !== 30 ||
+    analyticsOverview?.domainProDistribution?.['PRO-4'] !== 8 ||
+    analyticsOverview?.repository?.releaseVersion !== '1.1.2' ||
     analyticsOverview?.verification?.hostedCiVerified !== false
   ) {
     throw new Error(`Unexpected PRO Analytics overview payload: ${JSON.stringify(analyticsOverview?.reconciliation)}`);
@@ -577,7 +580,7 @@ try {
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-246`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-249`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {
@@ -586,7 +589,9 @@ try {
   const analyticsCompareJson = await analyticsCompareRes.json();
   if (
     analyticsCompareJson?.diff?.previousSnapshotId !== 'snap-0001-adr-243' ||
-    analyticsCompareJson?.diff?.metricDeltas?.proReadinessDelta !== 5.6
+    analyticsCompareJson?.diff?.metricDeltas?.proReadinessDelta !== 5.6 ||
+    !Array.isArray(analyticsCompareJson?.snapshots) ||
+    analyticsCompareJson.snapshots.some((s) => typeof s?.domainProDistribution?.['PRO-5'] !== 'number')
   ) {
     throw new Error(`Unexpected PRO Analytics diff payload: ${JSON.stringify(analyticsCompareJson?.diff?.metricDeltas)}`);
   }
@@ -666,6 +671,55 @@ try {
   });
   if (badChannelRoomRes.status !== 400) {
     throw new Error(`Control-char channel room param did not reject with 400 (got ${badChannelRoomRes.status}).`);
+  }
+
+  // ADR-247: Pre-trim control-character rejection across ssr, routing, styles, i18n, and cache endpoints
+  for (const [endpoint, payload] of [
+    ['/api/valdevra/ssr', { path: '/projects/:id\r\n', paramId: 'demo' }],
+    ['/api/valdevra/routing/compile', { files: ['src/routes/index.ts\n'] }],
+    ['/api/valdevra/styles/scope', { componentName: 'BadCard\r\n', css: '.card { color: red; }' }],
+    ['/api/valdevra/i18n/translate', { locale: 'en\r\n' }],
+    ['/api/valdevra/cache/tag-demo', { action: 'get', key: 'catalog:home\n' }],
+  ]) {
+    const ctrlRes = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (ctrlRes.status !== 400) {
+      throw new Error(`Pre-trim control chars on ${endpoint} did not reject with 400 (got ${ctrlRes.status}).`);
+    }
+  }
+
+  // ADR-248: Form, compiler, webhook, and upload pre-trim control-char / strict Base64 guards + SDK guards
+  for (const [endpoint, payload] of [
+    ['/api/valdevra/forms/submit', []],
+    ['/api/valdevra/forms/submit', { workspaceName: 'acme\r\n' }],
+    ['/api/valdevra/compiler/compile', { file: 'src/App.tsx\r\n', source: 'export const x = 1;' }],
+    ['/api/valdevra/compiler/compile', { aliases: { '@app\n': 'src' }, source: 'export const x = 1;' }],
+    ['/api/valdevra/compiler/bundle', { entry: 'src/main.ts\x1f', modules: [{ file: 'src/main.ts', source: 'export const x = 1;' }] }],
+    ['/api/valdevra/security/webhook-verify', { subject: 'studio_user\x07' }],
+    ['/api/valdevra/security/upload-validate', { filename: 'avatar.png\n', base64Bytes: 'iVBORw==' }],
+    ['/api/valdevra/security/upload-validate', { filename: 'avatar.png', base64Bytes: 'not!valid!b64' }],
+  ]) {
+    const adr248Res = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (adr248Res.status !== 400) {
+      throw new Error(`ADR-248 guard on ${endpoint} did not reject with 400 (got ${adr248Res.status}).`);
+    }
+  }
+
+  const sdkSourceRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/sdk.ts`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const sdkSourceText = sdkSourceRes.status === 200 ? await sdkSourceRes.text() : '';
+  if (!sdkSourceText.includes('normalizedBaseUrl') || !sdkSourceText.includes('sanitizeJson')) {
+    throw new Error('Generated /api/valdevra/sdk.ts missing ADR-248 normalizedBaseUrl/sanitizeJson guards.');
   }
 
   const analyticsSseAc = new AbortController();

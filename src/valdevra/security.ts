@@ -975,7 +975,7 @@ export function validateUploadFile(input: UploadValidationInput): UploadValidati
   }
 
   if (input.allowedMimes && input.allowedMimes.length > 0) {
-    const allowedSet = new Set(input.allowedMimes.map((m) => m.toLowerCase()));
+    const allowedSet = new Set(input.allowedMimes.map((m) => m.trim().toLowerCase()));
     const effective = detected ?? declared;
     if (!effective || !allowedSet.has(effective)) {
       errors.push(
@@ -1538,7 +1538,7 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
   const secret = options.secret?.trim() || `vwf_csrf_${randomTokenHex(24)}`;
   const ttlMs = clampFinite(options.ttlMs, 3_600_000, 1_000, Number.MAX_SAFE_INTEGER);
   const cookieName = options.cookieName ?? 'vwf_csrf';
-  if (!cookieName || /[\r\n;\x00=\s]/.test(cookieName)) {
+  if (!cookieName || CONTROL_CHAR_RE.test(cookieName) || /[;=\s]/.test(cookieName)) {
     throw new ValdevraSecurityError(
       'COOKIE_INJECTION',
       `Invalid CSRF cookieName containing control or delimiter characters: "${cookieName}"`,
@@ -1607,7 +1607,7 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     opts: { secure?: boolean; sameSite?: 'Strict' | 'Lax' | 'None'; path?: string } = {}
   ): string {
     const rawPath = opts.path ?? '/';
-    if (/[\r\n;\x00]/.test(rawPath)) {
+    if (CONTROL_CHAR_RE.test(rawPath) || rawPath.includes(';')) {
       throw new ValdevraSecurityError(
         'COOKIE_INJECTION',
         `Invalid CSRF cookie Path containing control or delimiter characters: "${rawPath}"`,

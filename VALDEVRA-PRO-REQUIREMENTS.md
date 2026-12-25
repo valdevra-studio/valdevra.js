@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — PRO Requirements Contract Registry
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)  
+**Last synchronized:** `2026-12-25` (`ADR-249`)  
 **Machine Source:** `src/valdevra/analytics/registry.ts` (`FRAMEWORK_REQUIREMENTS` — `53` weighted requirements: `38` Baseline Functionality + `15` Enterprise PRO Contracts)
 
 ## 1. Priority & Gate Distribution Summary
@@ -28,8 +28,8 @@
 | `REQ-33-PRO` | `DOM-33` | `P1` | `PARTIAL` | `77.5%` | Manual screen-reader / assistive-technology audit & automated AXE sweeps across all modals | Screen-reader (NVDA/VoiceOver/JAWS) assistive sweep |
 | `REQ-34-PRO` | `DOM-34` | `P1` | `PARTIAL` | `77.5%` | Persistent database load, multi-hour soak endurance & production SLA validation | External multi-hour production soak / cloud APM load test |
 | `REQ-35-PRO` | `DOM-35` | `P1` | `PARTIAL` | `77.5%` | GitHub-hosted Ubuntu CI matrix & live cloud deployment verification | Hosted Ubuntu GitHub CI matrix & live cloud provider pushes |
-| `REQ-36-DOCS-PRO` | `DOM-36` | `P1` | `VERIFIED` | `100%` | Authoritative V2 architecture, status, maturity tree & analytics documentation sync | None locally |
-| `REQ-36-PRO` | `DOM-36` | `P2` | `PARTIAL` | `77.5%` | npm `1.1.1` registry publish, external consumer check & root `dotenv` cleanup | Live npm registry push (`NPM_TOKEN`) & root `dotenv` cleanup |
+| `REQ-36-DOCS-PRO` | `DOM-36` | `P1` | `VERIFIED` | `100%` | Authoritative V2 architecture, status, maturity tree & analytics docs synced through `ADR-249` | None locally |
+| `REQ-36-PRO` | `DOM-36` | `P2` | `PARTIAL` | `77.5%` | npm `1.1.2` registry publish, external consumer check & root `dotenv` cleanup | Live npm registry push (`NPM_TOKEN`) & root `dotenv` cleanup |
 | `REQ-37-PRO` | `DOM-37` | `P2` | `PARTIAL` | `77.5%` | Live external LLM provider verification with user-supplied credentials | Live external OpenAI/Anthropic/Gemini/Ollama API keys |
 | `REQ-38-PRO` | `DOM-38` | `P2` | `PARTIAL` | `77.5%` | Authorized live external-provider integration roundtrips (SQL, Redis, S3/R2, Stripe, OIDC) | Live third-party SaaS credentials |
 

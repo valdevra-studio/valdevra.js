@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Real-Time Implementation Analytics & Snapshot Architecture
 
-**Last synchronized:** `2026-12-25` (`ADR-246`)  
+**Last synchronized:** `2026-12-25` (`ADR-249`)  
 **Implementation Root:** `src/valdevra/analytics/` (`types.ts`, `scoring.ts`, `registry.ts`, `snapshots.ts`, `index.ts`)  
 **Zero Core Overhead Guarantee:** `@valdevra/core` does **not** import or bundle `src/valdevra/analytics/*`; browser core bundle weights remain unchanged.
 
@@ -28,15 +28,15 @@ $$\text{normalizedWeight}_i = \frac{\text{rawWeight}_i}{\sum_{k=1}^{N} \text{raw
 
 ## 2. Snapshot Store, Diff Engine & Regression Detection
 
-- **Immutable Snapshots (`captureAnalyticsSnapshot`):** Captures frozen metadata, global metrics, `PRO-0`..`PRO-6` counts, `P0`..`P3` open priority counts, all `38` domain summaries, all `79` component tree nodes, and all `53` scored requirements.
+- **Immutable Snapshots (`captureAnalyticsSnapshot`):** Captures frozen metadata, global metrics, separate domain `PRO-0`..`PRO-6` counts (`domainProDistribution`: `PRO-5=30`, `PRO-4=8`) and component-tree `PRO-0`..`PRO-6` counts (`proDistribution`: `PRO-5=10`, `PRO-4=69`), `P0`..`P3` open priority counts, all `38` domain summaries, all `79` component tree nodes, and all `53` scored requirements.
 - **Historical Progression Included by Default:**
   - `snap-0001-adr-243`: Pre-V2 Analytics & Docs Sync baseline (`Functional=98.3%`, `PRO Readiness=83.7%`)
-  - `snap-0002-adr-246`: Current V2 live state (`Functional=100%`, `PRO Readiness=89.3%`, `+5.6%` PRO readiness delta, `0` regressions)
+  - `snap-0002-adr-249`: Current V2 live state (`Functional=100%`, `PRO Readiness=89.3%`, `+5.6%` PRO readiness delta, `0` regressions)
 - **Ten Delta States (`diffAnalyticsSnapshots`):** `ADDED`, `IMPROVED`, `FIXED`, `NEWLY_VERIFIED`, `REMOVED`, `DEPRECATED`, `REGRESSED`, `UNCHANGED`, `BLOCKED`, `REOPENED`. Any `REGRESSED`, `REOPENED`, or newly `BLOCKED` transition is flagged automatically in `diff.regressions`.
 
 ## 3. Telemetry HTTP / SSE Endpoints & Studio Explorer
 
-- `GET /api/valdevra/analytics/overview` — Full dual-score summary, reconciliation checks, 38 domains, 79 components, 8 E2E workflows, and latest diff.
+- `GET /api/valdevra/analytics/overview` — Full dual-score summary, `domainProDistribution`, component-tree `proDistribution`, reconciliation checks, 38 domains, 79 components, 8 E2E workflows, and latest diff.
 - `GET /api/valdevra/analytics/snapshots` — Historical snapshot list (`snap-0001-adr-243` .. current, bounded to 50 retained snapshots) plus optional paired `?from=<id>&to=<id>` diff comparison (rejects unpaired or control-character IDs with HTTP `400`, unknown explicit IDs with HTTP `404`).
 - `POST /api/valdevra/analytics/snapshots` — Records a new immutable snapshot (rejecting control characters in `label` with HTTP `400`), emits a tamper-evident `serverAuditLog` record, and broadcasts to SSE subscribers.
 - `GET /api/valdevra/analytics/events` — Real-time Server-Sent Events (`analytics-sync`, `snapshot-recorded`) with `64`-stream concurrency cap (HTTP `503` beyond limit), heartbeat keepalive, and graceful shutdown draining.

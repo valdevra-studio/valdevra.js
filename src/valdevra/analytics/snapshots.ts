@@ -1,3 +1,4 @@
+import { VALDEVRA_RELEASE } from '../runtime.ts';
 import {
   CANONICAL_DOMAINS,
   COMPONENT_TREE_DEFINITIONS,
@@ -42,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 66,
   rootTestsPassed: 66,
-  workspaceTestsCount: 409,
-  workspaceTestsPassed: 409,
+  workspaceTestsCount: 413,
+  workspaceTestsPassed: 413,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 7,
@@ -67,9 +68,9 @@ export function resolveHonestRepositoryMetadata(
     commitSha: gitAvailable ? (overrides.commitSha ?? 'unavailable') : 'unavailable',
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
-    releaseVersion: overrides.releaseVersion ?? '1.1.1',
-    latestAdr: overrides.latestAdr ?? 'ADR-246',
-    adrCount: overrides.adrCount ?? 237,
+    releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
+    latestAdr: overrides.latestAdr ?? 'ADR-249',
+    adrCount: overrides.adrCount ?? 240,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -82,7 +83,7 @@ export function captureAnalyticsSnapshot(
 ): AnalyticsSnapshot {
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
-  const label = options.label ?? 'Live Workspace Audit (ADR-246)';
+  const label = options.label ?? 'Live Workspace Audit (ADR-249)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -101,7 +102,7 @@ export function captureAnalyticsSnapshot(
     scoreComponentTree(COMPONENT_TREE_DEFINITIONS, scoredReqs)
   );
 
-  const { globalMetrics, proDistribution, priorityDistribution } = computeGlobalMetrics(
+  const { globalMetrics, domainProDistribution, proDistribution, priorityDistribution } = computeGlobalMetrics(
     scoredDomains,
     scoredComponents,
     scoredReqs,
@@ -119,6 +120,7 @@ export function captureAnalyticsSnapshot(
     repository,
     verification,
     globalMetrics: Object.freeze(globalMetrics),
+    domainProDistribution: Object.freeze(domainProDistribution),
     proDistribution: Object.freeze(proDistribution),
     priorityDistribution: Object.freeze(priorityDistribution),
     domains: scoredDomains,
@@ -165,6 +167,7 @@ export function createBaselineAnalyticsSnapshot(): AnalyticsSnapshot {
     label: 'Pre-V2 Analytics Baseline (ADR-243)',
     timestamp: '2026-12-25T00:00:00.000Z',
     repository: {
+      releaseVersion: '1.1.1',
       latestAdr: 'ADR-243',
       adrCount: 234,
       auditTimestamp: '2026-12-25T00:00:00.000Z',
@@ -357,7 +360,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'V2 PRO Analytics & Rendering Hardening (ADR-246)',
+          label: 'V2 Analytics Reconciliation & Runtime Hardening (ADR-249)',
         }),
       ];
   const listeners = new Set<

@@ -1,6 +1,6 @@
 {
   "name": "@valdevra/ai-memory",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Hybrid BM25 + vector MemoryService, RAG chunking & RRF retrievers, versioned ArtifactStore bridge, and pre-built memory/artifact/RAG tools for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
@@ -73,7 +73,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@valdevra/core": "^1.1.1",
-    "@valdevra/ai-core": "^1.1.1"
+    "@valdevra/core": "^1.1.2",
+    "@valdevra/ai-core": "^1.1.2"
   }
 }

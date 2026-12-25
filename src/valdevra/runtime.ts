@@ -19,8 +19,8 @@ import {
   type ValdevraLoggerAdapter,
 } from './adapters.ts';
 
-export const VALDEVRA_SDK_VERSION = '1.1.1';
-export const VALDEVRA_RELEASE = '1.1.1';
+export const VALDEVRA_SDK_VERSION = '1.1.2';
+export const VALDEVRA_RELEASE = '1.1.2';
 
 interface ParsedSemver {
   core: [number, number, number];

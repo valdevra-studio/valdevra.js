@@ -107,7 +107,7 @@ test('createServerAiPlatform runs guarded AI turns, HITL rollout approvals, MCP 
 test('createServerAiPlatform concurrent cold-start seed() runs once (single-flight)', async () => {
   const auditLog = createAuditLog({ maxEvents: 20 });
   const platform = createServerAiPlatform({
-    release: '1.1.1',
+    release: '1.1.2',
     auditLog,
     getProjects: () => [],
     getHealthSummary: () => ({ ok: true, status: 'healthy', uptimeSec: 1, requestsServed: 0, wsClients: 0 }),

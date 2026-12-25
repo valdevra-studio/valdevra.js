@@ -1764,11 +1764,19 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/routing/compile', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['files', 'rootPrefix'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid file route list' });
+      return;
+    }
     const schema = v.object({
       files: v.array(v.string().trim().min(1)).min(1).max(100),
       rootPrefix: v.string().default('src/routes'),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid file route list', issues: parsed.errors });
       return;
@@ -1808,21 +1816,41 @@ async function startServer() {
     });
 
   app.post('/api/valdevra/forms/submit', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody) || hasControlCharsInStringFields(rawBody, ['workspaceName', 'ownerEmail', 'target'])) {
+      res.status(400).json({
+        ok: false,
+        formError: 'Invalid form payload or control characters in form fields',
+        fieldErrors: {},
+      });
+      return;
+    }
     let body: Record<string, unknown> = {};
-    if (isPlainRecord(req.body)) {
-      try {
-        body = sanitizeObjectKeys(req.body, { maxDepth: 8 });
-      } catch (err) {
-        res.status(400).json({
-          ok: false,
-          formError: err instanceof Error ? err.message : 'Invalid form payload',
-          fieldErrors: {},
-        });
-        return;
-      }
+    try {
+      body = sanitizeObjectKeys(rawBody, { maxDepth: 8 });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        formError: err instanceof Error ? err.message : 'Invalid form payload',
+        fieldErrors: {},
+      });
+      return;
     }
     const reservedNames = new Set(['admin', 'root', 'system', 'reserved']);
     const teamRaw = Array.isArray(body.team) ? body.team.slice(0, 50) : [];
+    if (
+      teamRaw.some(
+        (member) =>
+          isPlainRecord(member) && hasControlCharsInStringFields(member, ['email', 'role'])
+      )
+    ) {
+      res.status(400).json({
+        ok: false,
+        formError: 'Control characters are not allowed in collaborator fields',
+        fieldErrors: {},
+      });
+      return;
+    }
     const attachmentsRaw = Array.isArray(body.attachments)
       ? (body.attachments.slice(0, 10) as FormFileInputLike[])
       : [];
@@ -1910,6 +1938,26 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/compiler/compile', (req, res) => {
+    const rawBody = req.body ?? {};
+    const hasBadModuleFile =
+      Array.isArray(rawBody?.modules) &&
+      rawBody.modules.some(
+        (m: unknown) => isPlainRecord(m) && typeof m.file === 'string' && CONTROL_CHAR_RE.test(m.file)
+      );
+    const hasBadAliasValue =
+      isPlainRecord(rawBody?.aliases) &&
+      Object.values(rawBody.aliases).some((val) => typeof val === 'string' && CONTROL_CHAR_RE.test(val));
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['file', 'entry']) ||
+      hasControlCharsInRecordKeys(rawBody.define) ||
+      hasControlCharsInRecordKeys(rawBody.aliases) ||
+      hasBadModuleFile ||
+      hasBadAliasValue
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid compiler request or control characters detected' });
+      return;
+    }
     const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
     const schema = v.object({
       mode: v.enum(['source', 'project']).default('source'),
@@ -1931,7 +1979,7 @@ async function startServer() {
       aliases: v.record(v.string()).optional(),
     });
 
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid compiler request', issues: parsed.errors });
       return;
@@ -1988,6 +2036,26 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/compiler/bundle', (req, res) => {
+    const rawBody = req.body ?? {};
+    const hasBadModuleFile =
+      Array.isArray(rawBody?.modules) &&
+      rawBody.modules.some(
+        (m: unknown) => isPlainRecord(m) && typeof m.file === 'string' && CONTROL_CHAR_RE.test(m.file)
+      );
+    const hasBadAliasValue =
+      isPlainRecord(rawBody?.aliases) &&
+      Object.values(rawBody.aliases).some((val) => typeof val === 'string' && CONTROL_CHAR_RE.test(val));
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['entry']) ||
+      hasControlCharsInRecordKeys(rawBody.define) ||
+      hasControlCharsInRecordKeys(rawBody.aliases) ||
+      hasBadModuleFile ||
+      hasBadAliasValue
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid bundle request or control characters detected' });
+      return;
+    }
     const defineValueSchema = v.union([v.string(), v.number(), v.boolean()]).nullable();
     const schema = v.object({
       entry: v.string().trim().min(1).max(200).default('src/main.ts'),
@@ -2005,7 +2073,7 @@ async function startServer() {
       define: v.record(defineValueSchema).optional(),
       aliases: v.record(v.string()).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid bundle request', issues: parsed.errors });
       return;
@@ -2080,6 +2148,14 @@ async function startServer() {
   };
 
   app.post('/api/valdevra/styles/scope', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['componentName', 'usedSelectors'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid styles request' });
+      return;
+    }
     const schema = v.object({
       componentName: v.string().trim().min(1).max(120).default('WorkspaceCard'),
       css: v.string().min(1).max(50_000),
@@ -2088,7 +2164,7 @@ async function startServer() {
       vendorPrefix: v.boolean().default(true),
       usedSelectors: v.array(v.string().max(120)).max(100).default(['.card', '.title']),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid styles request', issues: parsed.errors });
       return;
@@ -2182,6 +2258,14 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/i18n/translate', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['locale', 'currency', 'acceptLanguage', 'requestUrl'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid i18n request' });
+      return;
+    }
     const schema = v.object({
       locale: v.string().trim().min(2).default('en'),
       count: v.number().int().min(0).max(999999).default(3),
@@ -2190,7 +2274,7 @@ async function startServer() {
       acceptLanguage: v.string().optional(),
       requestUrl: v.string().optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid i18n request', issues: parsed.errors });
       return;
@@ -2411,6 +2495,14 @@ async function startServer() {
 
   const defaultAuditSampleSecret = crypto.randomBytes(24).toString('hex');
   app.post('/api/valdevra/security/audit', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['corsOrigin', 'sessionSecret'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid security audit payload' });
+      return;
+    }
     const schema = v.object({
       corsOrigin: v.string().default('https://valdevra.dev'),
       sessionSecret: v.string().default(defaultAuditSampleSecret),
@@ -2425,7 +2517,7 @@ async function startServer() {
       coop: v.boolean().optional(),
       corp: v.boolean().optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid security audit payload', issues: parsed.errors });
       return;
@@ -2511,12 +2603,17 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/security/webhook-verify', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody) || hasControlCharsInStringFields(rawBody, ['subject'])) {
+      res.status(400).json({ ok: false, error: 'Invalid webhook-verify payload' });
+      return;
+    }
     const schema = v.object({
       payload: v.string().min(1).max(20_000).default('{"event":"deploy.ready","id":"rel_41"}'),
       subject: v.string().min(1).max(120).default('studio_user'),
       tamper: v.boolean().default(false),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid webhook-verify payload', issues: parsed.errors });
       return;
@@ -2543,6 +2640,14 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/security/ssrf-check', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['url', 'rootDir', 'untrustedPath', 'allowedHosts'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid SSRF/path payload' });
+      return;
+    }
     const schema = v.object({
       url: v.string().min(1).max(500),
       allowedHosts: v.array(v.string()).optional(),
@@ -2551,7 +2656,7 @@ async function startServer() {
       rootDir: v.string().default('/srv/uploads'),
       untrustedPath: v.string().default('avatars/user-01.png'),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid SSRF/path payload', issues: parsed.errors });
       return;
@@ -2577,6 +2682,14 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/security/upload-validate', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['filename', 'declaredMime', 'allowedMimes'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid upload validation payload' });
+      return;
+    }
     const schema = v.object({
       filename: v.string().min(1).max(200),
       declaredMime: v.string().max(120).optional(),
@@ -2584,12 +2697,20 @@ async function startServer() {
       maxBytes: v.number().int().min(1).max(10_485_760).default(1_048_576),
       allowedMimes: v.array(v.string()).default(['image/png', 'image/jpeg', 'application/pdf', 'application/json']),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid upload validation payload', issues: parsed.errors });
       return;
     }
-    const rawBuf = Buffer.from(parsed.data.base64Bytes, 'base64');
+    const compactB64 = parsed.data.base64Bytes.replace(/\s+/g, '');
+    if (
+      compactB64.length % 4 !== 0 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(compactB64)
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid Base64 upload byte stream' });
+      return;
+    }
+    const rawBuf = Buffer.from(compactB64, 'base64');
     const result = validateUploadFile({
       filename: parsed.data.filename,
       declaredMime: parsed.data.declaredMime,
@@ -2602,6 +2723,14 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/cache/tag-demo', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['key', 'namespace', 'tag', 'tags'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid cache action' });
+      return;
+    }
     const schema = v.object({
       action: v.enum(['inspect', 'set', 'get', 'invalidateTag', 'invalidateNamespace', 'reset']).default('inspect'),
       key: v.string().default('catalog:home'),
@@ -2611,7 +2740,7 @@ async function startServer() {
       value: v.unknown().optional(),
       ttlMs: v.number().int().min(100).max(3_600_000).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid cache action', issues: parsed.errors });
       return;
@@ -3035,6 +3164,7 @@ async function startServer() {
         timestamp: snap.timestamp,
         repository: snap.repository,
         globalMetrics: snap.globalMetrics,
+        domainProDistribution: snap.domainProDistribution,
         proDistribution: snap.proDistribution,
         priorityDistribution: snap.priorityDistribution,
       })),
@@ -3240,7 +3370,15 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/ssr', asyncRoute(async (req, res) => {
-    const parsed = SsrRequestSchema.safeParse(req.body);
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['path', 'paramId'])
+    ) {
+      res.status(400).json({ error: 'Invalid SSR request' });
+      return;
+    }
+    const parsed = SsrRequestSchema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid SSR request', issues: parsed.errors });
       return;

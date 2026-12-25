@@ -3442,7 +3442,7 @@ export function NativeViewWorkbench() {
                                 label: 'Release manifest',
                                 defaultOpen: false,
                                 data: () => ({
-                                  release: '1.1.1',
+                                  release: VALDEVRA_RELEASE,
                                   components: 67,
                                   targets: multiSig.get(),
                                   done: checkSig.get().filter((i) => i.checked).length,

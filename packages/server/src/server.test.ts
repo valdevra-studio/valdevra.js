@@ -9196,7 +9196,7 @@ test('ADR-176: analyzer dedup/gzip/immutable-imports, benchmarks fail-closed non
   const { createServerAiPlatform } = await import('../../../src/valdevra/aiServerRuntime.ts');
   const auditLog = createAuditLog();
   const ai = createServerAiPlatform({
-    release: '1.1.1',
+    release: '1.1.2',
     auditLog,
     getProjects: () => [],
     getHealthSummary: () => ({ ok: true, status: 'healthy', uptimeSec: 1, requestsServed: 1, wsClients: 0 }),
@@ -12675,3 +12675,145 @@ test('ADR-243: generateTypeScriptClient emits redirect manual guard, 3xx rejecti
   assert.ok(sdk.includes('Invalid authorization token'));
   assert.ok(sdk.includes("k === '__proto__'"));
 });
+
+test('ADR-247: createTestHttpClient rejects CRLF bearerToken, filters unsafe query keys, and bounds response JSON depth', async () => {
+  const seenUrls: string[] = [];
+  const client = createTestHttpClient(async (req) => {
+    seenUrls.push(req.url);
+    if (req.url.includes('/deep')) {
+      let deep: Record<string, unknown> = { ok: true };
+      for (let i = 0; i < 40; i++) deep = { nested: deep };
+      return new Response(JSON.stringify(deep), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('{"__proto__":{"polluted":true},"safe":1}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  await assert.rejects(
+    () => client.get('/ok', { bearerToken: 'tok\r\nx-injected: 1' }),
+    /control characters are not allowed/i
+  );
+
+  const safeQuery: Record<string, string> = {};
+  Object.defineProperty(safeQuery, '__proto__', { value: 'evil', enumerable: true });
+  safeQuery.ok = 'yes';
+  const res = await client.get('/ok', { query: safeQuery });
+  const parsed = await res.json<{ safe: number }>();
+  assert.equal(parsed.safe, 1);
+  assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+  assert.equal(seenUrls.at(-1)?.includes('__proto__'), false);
+
+  const deepRes = await client.get('/deep');
+  await assert.rejects(() => deepRes.json(), /maximum nesting depth/i);
+});
+
+test('ADR-248: OpenAPI filters unsafe schema properties and generated ValdevraApiClient normalizes baseUrl, blocks unsafe query keys, and sanitizes JSON', async () => {
+  const { defineEndpoint } = await import('../../../src/valdevra/ssr.ts');
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import('../../../src/valdevra/openapi.ts');
+  const { v } = await import('../../../src/valdevra/validator.ts');
+  const { createRequire } = await import('node:module');
+  const esbuild = createRequire(import.meta.url)('esbuild') as typeof import('esbuild');
+
+  const querySchema = v.object({ q: v.string().optional() });
+  const origQueryToJson = querySchema.toJsonSchema.bind(querySchema);
+  querySchema.toJsonSchema = () => {
+    const schema = origQueryToJson();
+    const pollutedProps: Record<string, { type: 'string' }> = { q: { type: 'string' } };
+    Object.defineProperty(pollutedProps, '__proto__', { value: { type: 'string' }, enumerable: true });
+    Object.defineProperty(pollutedProps, 'constructor', { value: { type: 'string' }, enumerable: true });
+    return { ...schema, properties: pollutedProps };
+  };
+
+  const ep = defineEndpoint({
+    id: 'searchRecords',
+    method: 'GET',
+    path: '/v1/records',
+    summary: 'Search records',
+    querySchema,
+    responseSchema: v.object({ ok: v.boolean() }),
+    handler: async () => ({ ok: true }),
+  });
+
+  const spec = generateOpenApiSpec({
+    title: 'Records API',
+    version: '1.0.0',
+    servers: [{ url: 'https://api.example.test/' }],
+    endpoints: [ep],
+  });
+  const op = (spec.paths['/v1/records']?.get ?? {}) as { parameters?: Array<{ name: string }> };
+  const paramNames = (op.parameters ?? []).map((p) => p.name);
+  assert.deepEqual(paramNames, ['q']);
+
+  const sdk = generateTypeScriptClient(spec, [ep]);
+  assert.equal(sdk.includes('normalizedBaseUrl'), true);
+  assert.equal(sdk.includes('sanitizeJson'), true);
+  assert.equal(sdk.includes('"__proto__"?:'), false);
+
+  const compiled = esbuild.transformSync(sdk, {
+    loader: 'ts',
+    format: 'cjs',
+    target: 'es2022',
+  });
+  const modObj: { exports: Record<string, unknown> } = { exports: {} };
+  const loadClientModule = new Function('exports', 'module', compiled.code);
+  loadClientModule(modObj.exports, modObj);
+  const ClientCtor = modObj.exports.ValdevraApiClient as new (baseUrl?: string, token?: string) => {
+    searchRecords: (opts?: { query?: Record<string, unknown>; headers?: Record<string, string> }) => Promise<{ ok?: boolean }>;
+  };
+
+  assert.throws(() => new ClientCtor('https://api.example.test\x1b'), /Invalid baseUrl/i);
+
+  const seenRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    seenRequests.push({
+      url,
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+    if (url.includes('mode=deep')) {
+      let deep: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 40; i++) deep = { nested: deep };
+      return new Response(JSON.stringify(deep), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('{"ok":true,"__proto__":{"polluted":true}}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const slashClient = new ClientCtor('/');
+    const query: Record<string, unknown> = { q: 'safe' };
+    Object.defineProperty(query, '__proto__', { value: 'evil', enumerable: true });
+    const resObj = await slashClient.searchRecords({
+      query,
+      headers: { 'x-bad\x1b': 'drop', 'x-good': 'ok' },
+    });
+    assert.equal(resObj.ok, true);
+    assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(resObj, '__proto__'), false);
+    assert.equal(seenRequests[0]?.url, '/v1/records?q=safe');
+    assert.equal(seenRequests[0]?.headers['x-good'], 'ok');
+    assert.equal(seenRequests[0]?.headers['x-bad\x1b'], undefined);
+
+    const trailingClient = new ClientCtor('https://api.example.test///');
+    await assert.rejects(
+      () => trailingClient.searchRecords({ query: { mode: 'deep' } }),
+      /maximum nesting depth/i
+    );
+    assert.equal(seenRequests[1]?.url, 'https://api.example.test/v1/records?mode=deep');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+

@@ -248,6 +248,7 @@ export interface AnalyticsSnapshot {
   readonly repository: RepositoryStateMetadata;
   readonly verification: VerificationEvidenceSummary;
   readonly globalMetrics: GlobalFrameworkMetrics;
+  readonly domainProDistribution: Readonly<Record<ProMaturityLevel, number>>;
   readonly proDistribution: Readonly<Record<ProMaturityLevel, number>>;
   readonly priorityDistribution: Readonly<Record<PriorityTier, number>>;
   readonly domains: readonly DomainScoreSummary[];

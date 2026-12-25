@@ -1,6 +1,6 @@
 # Valdevra Web Framework Pro (VWF)
 
-**Valdevra.js (`1.1.1` source workspace)** is a modular, TypeScript-first full-stack web and AI agent framework with optional React 18/19 bindings. Its portable core targets Node.js `^20.19.0 || >=22.12.0`, Web Fetch / Edge Workers, and browsers. The CLI-generated Node starter has a separate `>=22.18.0` requirement.
+**Valdevra.js (`1.1.2` source workspace)** is a modular, TypeScript-first full-stack web and AI agent framework with optional React 18/19 bindings. Its portable core targets Node.js `^20.19.0 || >=22.12.0`, Web Fetch / Edge Workers, and browsers. The CLI-generated Node starter has a separate `>=22.18.0` requirement.
 
 Repository: [`https://github.com/valdevra-studio/valdevra.js`](https://github.com/valdevra-studio/valdevra.js)
 
@@ -76,7 +76,7 @@ npm run release:dry-run
 npm run benchmark:baseline
 
 # Example: prepare the next patch version across all packages & SDK constants
-npm run version:packages -- 1.1.1
+npm run version:packages -- 1.1.2
 
 # Preview publishing all 11 packages in topological order; this is a dry run
 node scripts/publish-packages.mjs --dry-run
@@ -87,7 +87,7 @@ node scripts/publish-packages.mjs --dry-run
 ## Architecture & Documentation
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
-- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.1 SDK contract specification (`20` modular subpaths)
+- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.2 SDK contract specification (`20` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
 - [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-040)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
@@ -95,7 +95,7 @@ node scripts/publish-packages.mjs --dry-run
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
 - [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)
 - [SECURITY.md](./SECURITY.md) — Cryptographic guarantees, SQL parameterization, redaction, and vulnerability reporting
-- [CHANGELOG.md](./CHANGELOG.md) — Prepared `1.1.1` release notes and SemVer history
+- [CHANGELOG.md](./CHANGELOG.md) — Prepared `1.1.2` release notes and SemVer history
 - [docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md) — Runtime selection, first endpoint, integrations, and local verification
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Strict TypeScript, package isolation, and PR standards
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) — Contributor Covenant 2.1 community standards

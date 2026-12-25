@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Testing Strategy & Infrastructure
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)
+**Last synchronized:** `2026-12-25` (`ADR-249`)
 
 ## Built-in Testing Modules
 

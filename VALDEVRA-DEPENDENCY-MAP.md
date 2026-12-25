@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Dependency Map
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)
+**Last synchronized:** `2026-12-25` (`ADR-249`)
 
 ## Package Dependency DAG (Acyclic)
 

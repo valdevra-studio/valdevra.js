@@ -111,6 +111,8 @@ function extractSetCookieHeaders(headers: Headers): string[] {
 }
 
 const UNSAFE_TEST_HTTP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_TEST_HTTP_RE = /[\u0000-\u001f\u007f]/;
 
 function setSafeTestHttpProp(target: Record<string, string>, key: string, value: string): void {
   if (!key || UNSAFE_TEST_HTTP_KEYS.has(key)) return;
@@ -277,7 +279,9 @@ export function createTestHttpClient(
     const url = new URL(rawPath, baseUrl);
     if (options.query) {
       for (const [k, v] of Object.entries(options.query)) {
-        if (v !== undefined) url.searchParams.set(k, String(v));
+        if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k)) {
+          url.searchParams.set(k, String(v));
+        }
       }
     }
 
@@ -289,6 +293,9 @@ export function createTestHttpClient(
       headers.set(k, v);
     }
     if (options.bearerToken) {
+      if (CONTROL_CHAR_TEST_HTTP_RE.test(options.bearerToken)) {
+        throw new Error('Invalid bearerToken: control characters are not allowed');
+      }
       headers.set('authorization', `Bearer ${options.bearerToken}`);
     }
 
@@ -359,7 +366,7 @@ export function createTestHttpClient(
 
     async function readJson<T = unknown>(): Promise<T> {
       const txt = await readText();
-      return JSON.parse(txt, (key, val) => (UNSAFE_TEST_HTTP_KEYS.has(key) ? undefined : val)) as T;
+      return sanitizeTestHttpJson(JSON.parse(txt)) as T;
     }
 
     const wrapper: TestHttpResponse = {

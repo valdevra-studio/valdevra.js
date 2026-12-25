@@ -18,6 +18,7 @@ interface SnapshotSummaryItem {
   label: string;
   timestamp: string;
   globalMetrics: AnalyticsOverviewPayload['globalMetrics'];
+  domainProDistribution: AnalyticsOverviewPayload['domainProDistribution'];
   proDistribution: AnalyticsOverviewPayload['proDistribution'];
   priorityDistribution: AnalyticsOverviewPayload['priorityDistribution'];
 }
@@ -46,6 +47,7 @@ export function AnalyticsPanel() {
       label: snap.label,
       timestamp: snap.timestamp,
       globalMetrics: snap.globalMetrics,
+      domainProDistribution: snap.domainProDistribution,
       proDistribution: snap.proDistribution,
       priorityDistribution: snap.priorityDistribution,
     }))
@@ -350,14 +352,17 @@ export function AnalyticsPanel() {
 
         {/* Reconciliation & PRO Distribution Strip */}
         <p className="mt-2 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-400">
-          <span>{m.totalDomains} domains</span> ·{' '}
+          <span className="whitespace-nowrap">
+            {m.totalDomains} domains (PRO-5:{overview.domainProDistribution['PRO-5']} · PRO-4:{overview.domainProDistribution['PRO-4']})
+          </span>{' '}
+          ·{' '}
           <span className="whitespace-nowrap">
             {m.totalNativeUiComponents} UI ({m.coreUiComponents} core + {m.proUiComponents} pro)
           </span>{' '}
           · <span className="whitespace-nowrap">{m.coreRenderingPrimitives} rendering nodes</span> ·{' '}
-          <span className="whitespace-nowrap">PRO-5:{overview.proDistribution['PRO-5']}</span>{' '}
-          <span className="whitespace-nowrap">PRO-4:{overview.proDistribution['PRO-4']}</span>{' '}
-          <span className="whitespace-nowrap">PRO-3:{overview.proDistribution['PRO-3']}</span>
+          <span className="whitespace-nowrap">
+            Tree nodes: PRO-5:{overview.proDistribution['PRO-5']} PRO-4:{overview.proDistribution['PRO-4']} PRO-3:{overview.proDistribution['PRO-3']}
+          </span>
         </p>
       </div>
 

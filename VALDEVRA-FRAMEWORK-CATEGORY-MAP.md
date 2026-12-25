@@ -1,15 +1,15 @@
 # Valdevra.js (`VWF`) — 38-Domain Framework Map (36 Canonical Categories + 2 Explicit Domains)
 
-**Last synchronized:** `2026-12-25` (`ADR-244`)  
+**Last synchronized:** `2026-12-25` (`ADR-249`)  
 **Status legend:** `VERIFIED` = passing local automated verification gates & regression suites; `PARTIAL` = implemented and locally tested, with explicit external/manual evidence gates still open. Full evidence & PRO maturity scoring details live in [VALDEVRA-PRO-MATURITY-REPORT.md](./VALDEVRA-PRO-MATURITY-REPORT.md), [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md), and [VALDEVRA-IMPLEMENTATION-STATUS.md](./VALDEVRA-IMPLEMENTATION-STATUS.md).
 
 | # | Category / Domain | Primary Modules / Packages | Status |
 | ---: | --- | --- | --- |
-| 01 | Project Foundation & Governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `VALDEVRA-DECISIONS/`, `.github/` | `VERIFIED` |
+| 01 | Project Foundation & Governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `VALDEVRA-DECISIONS/`, `.github/` | `PARTIAL` (GitHub Dependabot alert activation pending repo admin toggle) |
 | 02 | Monorepo & Package Infrastructure | 11 `@valdevra/*` packages, `scripts/{build-packages,verify-pack,check-declarations}.mjs` | `VERIFIED` |
 | 03 | Core SDK | `src/valdevra/{runtime,di,governance}.ts`, `@valdevra/core` | `VERIFIED` |
 | 04 | Native Runtime Engine | `src/valdevra/runtime.ts`, `@valdevra/core/runtime` | `VERIFIED` |
-| 05 | Component System | `src/valdevra/{view,viewComponents,viewProComponents,viewInterop}.ts`, `@valdevra/core/{view,ui}` | `VERIFIED` |
+| 05 | Component System | `src/valdevra/{view,viewComponents,viewProComponents,viewInterop}.ts`, `@valdevra/core/{view,ui}` | `PARTIAL` (manual screen-reader / Firefox / WebKit matrix across 67 UI components open) |
 | 06 | Rendering Engine | `src/valdevra/{view,ssr,streaming,rsc,htmlInternals}.ts`, `docs/rendering/` | `VERIFIED` |
 | 07 | Reactivity & State Engine | `src/valdevra/{signals,store}.ts`, `@valdevra/core/{signals,store}` | `VERIFIED` |
 | 08 | Compiler & Transformation Engine | `src/valdevra/{compiler,analyzer,codegen}.ts`, `@valdevra/core/compiler` | `VERIFIED` |
@@ -41,5 +41,5 @@
 | 34 | Performance Engineering | `src/valdevra/benchmarks.ts`, `scripts/benchmark-*.mjs`, `docs/PERFORMANCE.md` | `PARTIAL` (sustained DB load & multi-hour soak open) |
 | 35 | Deployment & Production Operations | `src/valdevra/deployers.ts`, `server.ts`, `scripts/test-production-server.mjs` | `PARTIAL` (hosted Ubuntu CI & live provider deploys open) |
 | 36 | Documentation & Developer Ecosystem | `README.md`, `docs/`, `packages/*/README.md`, `VALDEVRA-*.md` | `PARTIAL` (npm publication & external consumer feedback open) |
-| 37 | AI Platform Engine *(explicit opt-in domain)* | `@valdevra/ai-{core,models,agents,memory,protocols,evals}`, `src/valdevra/ai/` | `VERIFIED` (local suites; live provider APIs remain unverified) |
-| 38 | Integration & Secret Management Engine *(explicit domain)* | `src/valdevra/{integrations,governance,security}.ts`, `@valdevra/core/integrations` | `VERIFIED` (local suites; live provider credentials remain external) |
+| 37 | AI Platform Engine *(explicit opt-in domain)* | `@valdevra/ai-{core,models,agents,memory,protocols,evals}`, `src/valdevra/ai/` | `PARTIAL` (local suites pass; live external LLM provider keys unverified) |
+| 38 | Integration & Secret Management Engine *(explicit domain)* | `src/valdevra/{integrations,governance,security}.ts`, `@valdevra/core/integrations` | `PARTIAL` (local suites pass; live third-party provider credentials remain external) |
