@@ -4,6 +4,8 @@
  * of public package barrels.
  */
 
+import { UNSAFE_KEYS } from './htmlInternals.ts';
+
 export const utf8 = new TextEncoder();
 export const utf8Dec = new TextDecoder();
 export const own = Object.prototype.hasOwnProperty;
@@ -83,4 +85,24 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
     out += i + 2 < bytes.length ? B64_ALPHA[t & 63] : '=';
   }
   return out;
+}
+
+export function sanitizeShallowRecord(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!UNSAFE_KEYS.has(k)) setOwn(out, k, v);
+  }
+  return out;
+}
+
+export function sanitizeJsonTree<T>(value: T, depth = 0): T {
+  if (depth > 32) throw new RangeError('JSON max depth');
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeJsonTree(item, depth + 1)) as unknown as T;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (!UNSAFE_KEYS.has(k)) setOwn(clean, k, sanitizeJsonTree(v, depth + 1));
+  }
+  return clean as T;
 }

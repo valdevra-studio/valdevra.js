@@ -1046,7 +1046,7 @@ test('@valdevra/core Phase 13: Independent Component System & Rendering Engine',
     state: { xss: '</script>' },
   });
   assert.ok(pageHtml.includes('<title>Native &lt;View&gt;</title>'));
-  assert.ok(pageHtml.includes('\\u003c/script>'));
+  assert.ok(pageHtml.includes('\\u003c/script\\u003e'));
 
   const LazyPanel = lazyComponent<{ status: string }>(
     async () => {
@@ -19323,5 +19323,269 @@ test('ADR-241: createRemoteRouteClient().load() blocks 3xx redirects and createS
     },
   });
   assert.equal(store.getState().note, 'baseline');
+});
+
+test('ADR-246: boundary sibling cleanup, Suspense stream rejection safety, script JSON escaping & percent-encoded fragment scroll', async () => {
+  // 1. SiblingBefore inside ErrorBoundary and Suspense leaves zero orphaned nodes on throw/suspend/reset/resolve
+  const ebDom = createTestDom();
+  const ebHost = ebDom.document.createElement('div') as unknown as DomElementLike;
+  const ebFail = signal(true);
+  const Thrower = () => {
+    if (ebFail.get()) throw new Error('boom-sibling');
+    return h('span', null, 'RecoveredChild');
+  };
+  const mountedEb = mountView(
+    ebHost,
+    h(
+      ErrorBoundary,
+      { fallback: (err) => h('p', { 'data-eb': '1' }, `Err:${err.message}`) },
+      h('span', null, 'SiblingBefore'),
+      h(Thrower, null)
+    ),
+    { document: ebDom.document as unknown as DomDocumentAdapter }
+  );
+  assert.equal(ebHost.textContent, 'Err:boom-sibling');
+  ebFail.set(false);
+  mountedEb.unmount();
+  assert.equal(ebHost.childNodes?.length ?? 0, 0);
+
+  const spDom = createTestDom();
+  const spHost = spDom.document.createElement('div') as unknown as DomElementLike;
+  let resolveSusp!: () => void;
+  const pendingPromise = new Promise<void>((res) => {
+    resolveSusp = res;
+  });
+  let suspended = true;
+  const Suspender = () => {
+    if (suspended) throw pendingPromise;
+    return h('span', null, 'ResolvedChild');
+  };
+  const mountedSp = mountView(
+    spHost,
+    h(
+      Suspense,
+      { fallback: h('p', null, 'LoadingSp') },
+      h('span', null, 'SiblingBefore'),
+      h(Suspender, null)
+    ),
+    { document: spDom.document as unknown as DomDocumentAdapter }
+  );
+  assert.equal(spHost.textContent, 'LoadingSp');
+  suspended = false;
+  resolveSusp();
+  await pendingPromise;
+  await nextTick();
+  assert.equal(spHost.textContent, 'SiblingBeforeResolvedChild');
+  mountedSp.unmount();
+  assert.equal(spHost.childNodes?.length ?? 0, 0);
+
+  // Throwing initial Show cleans partial component siblings & disposers without leaks
+  let leakedDispose = 0;
+  const failShowDom = createTestDom();
+  const failShowHost = failShowDom.document.createElement('div') as unknown as DomElementLike;
+  const PartialShowChild = () => {
+    onCleanup(() => {
+      leakedDispose += 1;
+    });
+    return h('span', null, 'PartialShow');
+  };
+  assert.throws(() => {
+    mountView(
+      failShowHost,
+      h(Show, {
+        when: () => true,
+        children: [
+          h(PartialShowChild, null),
+          h(() => {
+            throw new Error('show-init-fail');
+          }, null),
+        ],
+      }),
+      { document: failShowDom.document as unknown as DomDocumentAdapter }
+    );
+  }, /show-init-fail/);
+  assert.equal(failShowHost.childNodes?.length ?? 0, 0);
+  assert.equal(leakedDispose, 1);
+
+  // Keyed <For> LIS new-item throw cleans newly created items cleanly inside ErrorBoundary
+  const forDom = createTestDom();
+  const forHost = forDom.document.createElement('div') as unknown as DomElementLike;
+  const listSig = signal<Array<{ id: string; text: string }>>([
+    { id: 'a', text: 'Alpha' },
+    { id: 'b', text: 'Beta' },
+  ]);
+  const mountedFor = mountView(
+    forHost,
+    h(
+      ErrorBoundary,
+      { fallback: (err) => h('p', null, `Caught:${err.message}`) },
+      h(For<{ id: string; text: string }>, {
+        each: () => listSig.get(),
+        keyFn: (item) => item.id,
+        children: (item) => {
+          if (item.id === 'fail') throw new Error('item-create-fail');
+          return h('span', null, item.text);
+        },
+      })
+    ),
+    { document: forDom.document as unknown as DomDocumentAdapter }
+  );
+  assert.equal(forHost.textContent, 'AlphaBeta');
+  listSig.set([
+    { id: 'new1', text: 'NewBefore' },
+    { id: 'a', text: 'Alpha' },
+    { id: 'fail', text: 'ShouldThrow' },
+  ]);
+  assert.equal(forHost.textContent, 'Caught:item-create-fail');
+  mountedFor.unmount();
+  assert.equal(forHost.childNodes?.length ?? 0, 0);
+
+  // 2. renderViewToStream & renderViewToString handle rejecting Suspense without UnhandledPromiseRejection
+  let unhandledCount = 0;
+  const onUnhandled = () => {
+    unhandledCount += 1;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const streamErrors: string[] = [];
+    const rejectingPromise = Promise.reject(new Error('stream-boundary-failed'));
+    const RejectingView = () => {
+      throw rejectingPromise;
+    };
+
+    const ssrSync = renderViewToString(
+      h(Suspense, { fallback: h('span', null, 'SyncFallback') }, h(RejectingView, null))
+    );
+    assert.equal(ssrSync.html, '<span>SyncFallback</span>');
+
+    const stream = renderViewToStream(
+      h(Suspense, { fallback: h('span', null, 'Wait') }, h(RejectingView, null)),
+      {
+        onError: (err) => streamErrors.push(err.message),
+      }
+    );
+    const reader = stream.getReader();
+    let streamedHtml = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      streamedHtml += new TextDecoder().decode(value);
+    }
+    assert.ok(streamedHtml.includes('data-vwf-stream-error="true"'));
+    assert.ok(streamedHtml.includes('stream-boundary-failed'));
+    assert.equal(streamedHtml.includes('[object Promise]'), false);
+    assert.deepEqual(streamErrors, ['stream-boundary-failed']);
+
+    // Also verify early stream cancellation on rejecting boundary never leaks UnhandledPromiseRejection
+    let triggerLateReject!: (err: Error) => void;
+    const lateReject = new Promise<never>((_res, rej) => {
+      triggerLateReject = rej;
+    });
+    const cancelledStream = renderViewToStream(
+      h(
+        Suspense,
+        { fallback: h('span', null, 'CancelWait') },
+        h(() => {
+          throw lateReject;
+        }, null)
+      )
+    );
+    const cancelReader = cancelledStream.getReader();
+    await cancelReader.read();
+    await cancelReader.cancel('consumer-aborted');
+    triggerLateReject(new Error('late-cancel-rejection'));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(unhandledCount, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+
+  // 3. renderValdevraPage, renderSsrDocument, and defineIsland script JSON escaping parity
+  const { renderSsrDocument } = await import('../../../src/valdevra/ssr.ts');
+  const { defineIsland } = await import('../../../src/valdevra/streaming.ts');
+  const payload = { danger: '</script>&\u2028\u2029' };
+  const pageHtml = renderValdevraPage({
+    title: 'Escape Parity',
+    body: h('p', null, 'ok'),
+    state: payload,
+  });
+  const docHtml = renderSsrDocument({
+    title: 'SSR Parity',
+    bodyHtml: '<p>ok</p>',
+    state: payload,
+  });
+  const islandHtml = defineIsland('EscIsland', payload, '<span>fb</span>').html;
+  for (const html of [pageHtml, docHtml]) {
+    assert.ok(html.includes('\\u003c/script\\u003e\\u0026\\u2028\\u2029'));
+    assert.equal(html.includes('danger":"</script>'), false);
+  }
+  assert.ok(islandHtml.includes('\\u003c/script\\u003e'));
+  assert.ok(islandHtml.includes('\\u0026'));
+
+  // 4. bindBrowserRouter decodes percent-encoded fragment hashes safely and ignores malformed encodings
+  const routerMod = await import('../../../src/valdevra/router.ts');
+  const scrolledTargets: string[] = [];
+  const windowScrolls: Array<[number, number]> = [];
+  const docClickListeners: Array<(ev: BrowserMouseEventLike) => void> = [];
+  const fakeWin: BrowserWindowLike = {
+    location: {
+      origin: 'https://app.example.test',
+      pathname: '/',
+      search: '',
+      hash: '',
+    },
+    history: {
+      state: null,
+      pushState: () => {},
+      replaceState: () => {},
+      back: () => {},
+      forward: () => {},
+    },
+    document: {
+      title: '',
+      getElementById: (id: string) =>
+        id === 'section one'
+          ? {
+              tagName: 'DIV',
+              scrollIntoView: () => scrolledTargets.push(id),
+              getAttribute: () => null,
+            }
+          : null,
+      addEventListener: (type, listener) => {
+        if (type === 'click') docClickListeners.push(listener as (ev: BrowserMouseEventLike) => void);
+      },
+      removeEventListener: () => {},
+    },
+    scrollX: 0,
+    scrollY: 0,
+    scrollTo: (x: number, y: number) => windowScrolls.push([x, y]),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const hashRouter = routerMod.createRouter([
+    routerMod.defineTypedRoute({ path: '/' }),
+    routerMod.defineTypedRoute({ path: '/docs' }),
+  ]);
+  const routerBinding = routerMod.bindBrowserRouter(hashRouter, { window: fakeWin });
+  const clickLink = (href: string) => {
+    for (const listener of docClickListeners) {
+      listener({
+        button: 0,
+        defaultPrevented: false,
+        preventDefault: () => {},
+        target: {
+          tagName: 'A',
+          getAttribute: (name: string) => (name === 'href' ? href : null),
+        },
+      });
+    }
+  };
+  clickLink('/docs#section%20one');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(scrolledTargets, ['section one']);
+  clickLink('/#%E0%A4%A');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(windowScrolls.length >= 1, true);
+  routerBinding.unbind();
 });
 

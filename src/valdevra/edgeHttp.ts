@@ -7,8 +7,8 @@ import {
   type SupportedCompressionEncoding,
   type ValdevraRequest,
 } from './middleware.ts';
-import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
-import { readHeaderCI, setOwn, toSafeIso } from './runtimeInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
+import { readHeaderCI, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -156,7 +156,7 @@ function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
-  const enc = new TextEncoder().encode(secret);
+  const enc = utf8.encode(secret);
   return globalThis.crypto.subtle.importKey(
     'raw',
     enc,
@@ -168,7 +168,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 
 export async function signValue(value: string, secret: string): Promise<string> {
   const key = await importHmacKey(secret);
-  const sigBuf = await globalThis.crypto.subtle.sign('HMAC', key, new TextEncoder().encode(value));
+  const sigBuf = await globalThis.crypto.subtle.sign('HMAC', key, utf8.encode(value));
   return `${value}.${toBase64Url(new Uint8Array(sigBuf))}`;
 }
 
@@ -185,7 +185,7 @@ export async function verifySignedValue(signed: string, secret: string): Promise
   const expectedBuf = await globalThis.crypto.subtle.sign(
     'HMAC',
     key,
-    new TextEncoder().encode(payload)
+    utf8.encode(payload)
   );
   const expectedSig = new Uint8Array(expectedBuf);
   return timingSafeEqualBytes(providedSig, expectedSig) ? payload : null;
@@ -226,7 +226,7 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
       iat,
       exp: iat + ttlSec,
     };
-    const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(envelope)));
+    const encoded = toBase64Url(utf8.encode(JSON.stringify(envelope)));
     return signValue(encoded, secret);
   }
 
@@ -237,7 +237,7 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
     if (!bytes) return null;
     try {
       const parsed = sanitizeParsedJson(
-        JSON.parse(new TextDecoder().decode(bytes))
+        JSON.parse(utf8Dec.decode(bytes))
       ) as SessionEnvelope<TClaims>;
       if (
         typeof parsed !== 'object' ||
@@ -1418,7 +1418,7 @@ export async function parseRequestBody(
   }
 
   if (contentType === 'application/x-www-form-urlencoded') {
-    const text = new TextDecoder().decode(rawBytes);
+    const text = utf8Dec.decode(rawBytes);
     const params = new URLSearchParams(text);
     const fields: Record<string, unknown> = {};
     let count = 0;
@@ -1447,7 +1447,7 @@ export async function parseRequestBody(
     contentType === 'application/json' ||
     contentType.endsWith('+json')
   ) {
-    const text = new TextDecoder().decode(rawBytes);
+    const text = utf8Dec.decode(rawBytes);
     if (!text.trim()) {
       return {
         kind: 'empty',
@@ -1478,7 +1478,7 @@ export async function parseRequestBody(
   }
 
   if (contentType.startsWith('text/')) {
-    const text = new TextDecoder().decode(rawBytes);
+    const text = utf8Dec.decode(rawBytes);
     return {
       kind: 'text',
       contentType,
@@ -1722,7 +1722,7 @@ export function negotiateResponse(
       ? options.htmlRenderer(data)
       : typeof data === 'string'
         ? data
-        : `<pre>${JSON.stringify(data ?? null, null, 2).replace(/</g, '&lt;')}</pre>`;
+        : `<pre>${escapeHtmlText(JSON.stringify(data ?? null, null, 2))}</pre>`;
     return new Response(html, { status, headers });
   }
   if (chosen === 'text/plain') {

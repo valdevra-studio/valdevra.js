@@ -1,11 +1,13 @@
 import {
   CONTROL_CHAR_RE,
   escapeHtmlAttr,
+  escapeJsonForScript,
   isSafeCspNonce,
   safeNonceAttr,
   UNSAFE_KEYS as UNSAFE_SSR_KEYS,
 } from './htmlInternals.ts';
 import { ValdevraValidationError, type Schema } from './validator.ts';
+import { utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -150,10 +152,7 @@ export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag:
 function serializeSsrStateJson(state: unknown): string {
   try {
     const json = JSON.stringify(state ?? null);
-    return (json ?? 'null')
-      .replace(/</g, '\\u003c')
-      .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029');
+    return escapeJsonForScript(json ?? 'null');
   } catch (err) {
     throw new Error(
       `Failed to serialize SSR state as JSON: ${err instanceof Error ? err.message : String(err)}`
@@ -595,7 +594,6 @@ function weakHtmlEtag(html: string): string {
 export function createRenderCache(options: RenderCacheOptions = {}) {
   const defaultNamespace = options.namespace ?? 'render';
   const cache = createTagCache(options);
-  const encoder = new TextEncoder();
 
   // eslint-disable-next-line no-control-regex
   const normalizeRenderTag = (t: unknown) => String(t).replace(/[\u0000-\u001f\u007f]/g, '').trim();
@@ -622,7 +620,7 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
           etag: weakHtmlEtag(html),
           tags,
           renderedAt: (options.now ?? Date.now)(),
-          byteSize: encoder.encode(html).byteLength,
+          byteSize: utf8.encode(html).byteLength,
         };
       },
       { ...opts, namespace, tags }

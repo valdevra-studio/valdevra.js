@@ -40,10 +40,10 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   scope: 'local-workspace',
   typecheckStrictPassed: true,
   declarationsPassed: true,
-  rootTestsCount: 108,
-  rootTestsPassed: 108,
-  workspaceTestsCount: 408,
-  workspaceTestsPassed: 408,
+  rootTestsCount: 66,
+  rootTestsPassed: 66,
+  workspaceTestsCount: 409,
+  workspaceTestsPassed: 409,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 7,
@@ -68,8 +68,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? '1.1.1',
-    latestAdr: overrides.latestAdr ?? 'ADR-244',
-    adrCount: overrides.adrCount ?? 235,
+    latestAdr: overrides.latestAdr ?? 'ADR-246',
+    adrCount: overrides.adrCount ?? 237,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -82,7 +82,7 @@ export function captureAnalyticsSnapshot(
 ): AnalyticsSnapshot {
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
-  const label = options.label ?? 'Live Workspace Audit (ADR-244)';
+  const label = options.label ?? 'Live Workspace Audit (ADR-246)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -171,8 +171,8 @@ export function createBaselineAnalyticsSnapshot(): AnalyticsSnapshot {
     },
     verification: {
       docsTestsPassed: 7,
-      rootTestsCount: 108,
-      rootTestsPassed: 108,
+      rootTestsCount: 55,
+      rootTestsPassed: 55,
     },
     requirements: baselineRequirements,
   });
@@ -357,7 +357,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'V2 PRO Analytics & Authoritative Sync (ADR-244)',
+          label: 'V2 PRO Analytics & Rendering Hardening (ADR-246)',
         }),
       ];
   const listeners = new Set<

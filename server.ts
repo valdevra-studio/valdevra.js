@@ -123,13 +123,14 @@ import { createServerAiPlatform } from './src/valdevra/aiServerRuntime.ts';
 import {
   createEncryptedSecretStore,
   createIntegrationRegistry,
+  INTEGRATION_CATEGORIES,
   INTEGRATION_ENVIRONMENTS,
   STANDARD_INTEGRATION_MANIFESTS,
   type IntegrationCategory,
   type IntegrationEnvironment,
 } from './src/valdevra/integrations.ts';
 import { createAnalyticsDashboardService } from './src/valdevra/analytics/index.ts';
-import { CONTROL_CHAR_RE } from './src/valdevra/htmlInternals.ts';
+import { CONTROL_CHAR_RE, hasHttpUserinfo } from './src/valdevra/htmlInternals.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
@@ -153,8 +154,9 @@ function resolveSafeOrigin(req: express.Request, fallbackPort: number): string {
 }
 
 function isValidHttpUrl(raw: string): boolean {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return false;
   const trimmed = raw.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return false;
+  if (!/^https?:\/\//i.test(trimmed) || hasHttpUserinfo(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0;
@@ -164,6 +166,7 @@ function isValidHttpUrl(raw: string): boolean {
 }
 
 function isValidCanonicalUrl(raw: string): boolean {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return false;
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
@@ -174,6 +177,27 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function hasControlCharsInStringFields(
+  record: Record<string, unknown>,
+  keys: readonly string[]
+): boolean {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string' && CONTROL_CHAR_RE.test(val)) {
+      return true;
+    }
+    if (Array.isArray(val) && val.some((item) => typeof item === 'string' && CONTROL_CHAR_RE.test(item))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasControlCharsInRecordKeys(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  return Object.keys(value).some((key) => CONTROL_CHAR_RE.test(key));
 }
 
 function asyncRoute(
@@ -1137,7 +1161,12 @@ async function startServer() {
   });
 
   app.get('/api/valdevra/channels/:room/events', asyncRoute(async (req, res) => {
-    const roomName = String(req.params.room ?? '').trim();
+    const rawRoom = String(req.params.room ?? '');
+    if (CONTROL_CHAR_RE.test(rawRoom)) {
+      res.status(400).json({ ok: false, error: 'Invalid room name' });
+      return;
+    }
+    const roomName = rawRoom.trim();
     if (!roomName || roomName.length > 64) {
       res.status(400).json({ ok: false, error: 'Invalid room name' });
       return;
@@ -1641,6 +1670,10 @@ async function startServer() {
   });
 
   app.get('/api/valdevra/isr-demo', asyncRoute(async (req, res) => {
+    if (typeof req.query.path === 'string' && CONTROL_CHAR_RE.test(req.query.path)) {
+      res.status(400).json({ ok: false, error: 'Invalid ISR path' });
+      return;
+    }
     const rawTarget = typeof req.query.path === 'string' && req.query.path.trim()
       ? req.query.path.trim()
       : `/releases/${VALDEVRA_RELEASE}`;
@@ -1686,12 +1719,17 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/isr/revalidate', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody) || hasControlCharsInStringFields(rawBody, ['path', 'tag'])) {
+      res.status(400).json({ ok: false, error: 'Validation failed' });
+      return;
+    }
     const schema = v.object({
       path: v.string().trim().optional(),
       tag: v.string().trim().optional(),
       immediate: v.boolean().default(true),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Validation failed', issues: parsed.errors });
       return;
@@ -2215,6 +2253,14 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/seo/sitemap', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['baseUrl', 'title', 'description', 'canonical', 'ogImage'])
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid SEO request' });
+      return;
+    }
     const schema = v.object({
       baseUrl: v.string().trim().min(8).max(500).default('https://valdevra.dev'),
       title: v.string().trim().max(300).default('Valdevra.js Pro Architecture'),
@@ -2223,7 +2269,7 @@ async function startServer() {
       ogImage: v.string().trim().max(500).optional(),
       html: v.string().max(200_000).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid SEO request', issues: parsed.errors });
       return;
@@ -2237,6 +2283,13 @@ async function startServer() {
       res.status(400).json({
         ok: false,
         error: 'canonical must be a valid http:// or https:// URL or root-relative path',
+      });
+      return;
+    }
+    if (parsed.data.ogImage && !isValidCanonicalUrl(parsed.data.ogImage)) {
+      res.status(400).json({
+        ok: false,
+        error: 'ogImage must be a valid http:// or https:// URL or root-relative path',
       });
       return;
     }
@@ -2597,6 +2650,7 @@ async function startServer() {
   // Zero third-party credentials come from backend process.env; all secrets are
   // AES-256-GCM encrypted in-vault and never returned in raw form.
   const IntegrationEnvSchema = v.enum(['development', 'testing', 'staging', 'production']);
+  const IntegrationCategorySchema = v.enum(INTEGRATION_CATEGORIES);
   const handleIntegrationError = (res: express.Response, err: unknown) => {
     const code = (err as { code?: string })?.code ?? 'INTEGRATION_ERROR';
     const message = err instanceof Error ? err.message : 'Integration operation failed';
@@ -2605,7 +2659,14 @@ async function startServer() {
         ? 404
         : code === 'PERMISSION_DENIED'
         ? 403
-        : code === 'SSRF_BLOCKED' || code === 'INVALID_ENDPOINT' || code === 'INVALID_OPTIONS' || code === 'INVALID_SECRET_VALUE' || code === 'INVALID_ENVIRONMENT'
+        : code === 'SSRF_BLOCKED' ||
+          code === 'INVALID_ENDPOINT' ||
+          code === 'INVALID_OPTIONS' ||
+          code === 'INVALID_SECRET_VALUE' ||
+          code === 'INVALID_ENVIRONMENT' ||
+          code === 'INVALID_HEADER' ||
+          code === 'INVALID_SECRET_KEY' ||
+          code === 'INVALID_SCOPE'
         ? 400
         : 500;
     res.setHeader('cache-control', 'no-store');
@@ -2621,15 +2682,39 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Invalid environment parameter' });
         return;
       }
+      if (typeof req.query.projectId === 'string' && CONTROL_CHAR_RE.test(req.query.projectId)) {
+        res.setHeader('cache-control', 'no-store');
+        res.status(400).json({ ok: false, error: 'Invalid projectId parameter' });
+        return;
+      }
       const projectId =
         typeof req.query.projectId === 'string' && req.query.projectId.trim()
           ? req.query.projectId.trim()
           : 'valdevra-studio';
-      const categoryRaw = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+
+      let categoryFilter: IntegrationCategory | undefined;
+      if (typeof req.query.category === 'string') {
+        if (CONTROL_CHAR_RE.test(req.query.category)) {
+          res.setHeader('cache-control', 'no-store');
+          res.status(400).json({ ok: false, error: 'Invalid category parameter' });
+          return;
+        }
+        const trimmedCategory = req.query.category.trim();
+        if (trimmedCategory) {
+          const parsedCategory = IntegrationCategorySchema.safeParse(trimmedCategory);
+          if (!parsedCategory.success) {
+            res.setHeader('cache-control', 'no-store');
+            res.status(400).json({ ok: false, error: 'Invalid category parameter' });
+            return;
+          }
+          categoryFilter = parsedCategory.data;
+        }
+      }
+
       const statuses = serverIntegrations.listStatuses({
         projectId,
         environment: parsedEnv.data as IntegrationEnvironment,
-        ...(categoryRaw ? { category: categoryRaw as IntegrationCategory } : {}),
+        ...(categoryFilter ? { category: categoryFilter } : {}),
       });
       res.setHeader('cache-control', 'no-store');
       res.status(200).json({
@@ -2646,6 +2731,17 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/integrations/configure', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['integrationId', 'projectId', 'permissions', 'endpoint']) ||
+      hasControlCharsInRecordKeys(rawBody.credentials) ||
+      hasControlCharsInRecordKeys(rawBody.options)
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid integration configuration payload' });
+      return;
+    }
     const schema = v.object({
       integrationId: v.string().trim().min(1).max(120),
       projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
@@ -2656,7 +2752,7 @@ async function startServer() {
       credentials: v.record(v.string()).optional(),
       permissions: v.array(v.string().trim().min(1).max(120)).max(32).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.setHeader('cache-control', 'no-store');
       res.status(400).json({ ok: false, error: 'Invalid integration configuration payload', issues: parsed.errors });
@@ -2682,13 +2778,23 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/integrations/rotate', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['integrationId', 'projectId']) ||
+      hasControlCharsInRecordKeys(rawBody.credentials)
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid credential rotation payload' });
+      return;
+    }
     const schema = v.object({
       integrationId: v.string().trim().min(1).max(120),
       projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
       environment: IntegrationEnvSchema.default('development'),
       credentials: v.record(v.string().min(1)),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.setHeader('cache-control', 'no-store');
       res.status(400).json({ ok: false, error: 'Invalid credential rotation payload', issues: parsed.errors });
@@ -2710,13 +2816,22 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/integrations/revoke', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['integrationId', 'projectId', 'keys'])
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid revocation payload' });
+      return;
+    }
     const schema = v.object({
       integrationId: v.string().trim().min(1).max(120),
       projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
       environment: IntegrationEnvSchema.default('development'),
       keys: v.array(v.string().trim().min(1).max(120)).max(32).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.setHeader('cache-control', 'no-store');
       res.status(400).json({ ok: false, error: 'Invalid revocation payload', issues: parsed.errors });
@@ -2738,13 +2853,22 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/integrations/toggle', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['integrationId', 'projectId'])
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid toggle payload' });
+      return;
+    }
     const schema = v.object({
       integrationId: v.string().trim().min(1).max(120),
       projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
       environment: IntegrationEnvSchema.default('development'),
       enabled: v.boolean(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.setHeader('cache-control', 'no-store');
       res.status(400).json({ ok: false, error: 'Invalid toggle payload', issues: parsed.errors });
@@ -2766,12 +2890,21 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/integrations/test', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, ['integrationId', 'projectId'])
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid test payload' });
+      return;
+    }
     const schema = v.object({
       integrationId: v.string().trim().min(1).max(120),
       projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
       environment: IntegrationEnvSchema.default('development'),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.setHeader('cache-control', 'no-store');
       res.status(400).json({ ok: false, error: 'Invalid test payload', issues: parsed.errors });
@@ -2796,6 +2929,23 @@ async function startServer() {
   }));
 
   app.post('/api/valdevra/integrations/api-proxy', asyncRoute(async (req, res) => {
+    const rawBody = req.body ?? {};
+    if (
+      !isPlainRecord(rawBody) ||
+      hasControlCharsInStringFields(rawBody, [
+        'integrationId',
+        'projectId',
+        'url',
+        'credentialKey',
+        'authHeaderName',
+        'allowedHosts',
+      ]) ||
+      hasControlCharsInRecordKeys(rawBody.headers)
+    ) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(400).json({ ok: false, error: 'Invalid external API proxy payload' });
+      return;
+    }
     const schema = v.object({
       integrationId: v.string().trim().min(1).max(120).default('api:external'),
       projectId: v.string().trim().min(1).max(120).default('valdevra-studio'),
@@ -2810,7 +2960,7 @@ async function startServer() {
       allowedHosts: v.array(v.string().trim().min(1).max(255)).max(32).optional(),
       timeoutMs: v.number().int().min(100).max(15000).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.setHeader('cache-control', 'no-store');
       res.status(400).json({ ok: false, error: 'Invalid external API proxy payload', issues: parsed.errors });
@@ -2868,6 +3018,12 @@ async function startServer() {
         ? serverAnalytics.compareSnapshots(fromId, toId)
         : serverAnalytics.store.getLatestDiff();
 
+    if (fromId && toId && !diff) {
+      res.setHeader('cache-control', 'no-store');
+      res.status(404).json({ ok: false, error: 'Snapshot comparison target not found' });
+      return;
+    }
+
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({
       ok: true,
@@ -2887,10 +3043,10 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/analytics/snapshots', (req, res) => {
-    const rawBody = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    if (typeof rawBody.label === 'string' && CONTROL_CHAR_RE.test(rawBody.label)) {
+    const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody) || (typeof rawBody.label === 'string' && CONTROL_CHAR_RE.test(rawBody.label))) {
       res.setHeader('cache-control', 'no-store');
-      res.status(400).json({ ok: false, error: 'Snapshot label cannot contain control characters' });
+      res.status(400).json({ ok: false, error: 'Snapshot payload invalid or contains control characters' });
       return;
     }
     const schema = v.object({

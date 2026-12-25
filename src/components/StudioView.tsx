@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Moon, Play, RotateCcw, Sun } from 'lucide-react';
 import {
   executeValdevraSnippet,
@@ -6,11 +6,20 @@ import {
   type SandboxExecutionResult,
 } from '../valdevra/sandbox';
 import { createStore, computed, signal } from '../valdevra';
-import { RuntimeInspectorPanel } from './RuntimeInspectorPanel';
-import { AiAgentInspectorPanel } from './AiAgentInspectorPanel';
-import { IntegrationsPanel } from './IntegrationsPanel';
-import { AnalyticsPanel } from './AnalyticsPanel';
 import { SelectSheet } from './SelectSheet';
+
+const RuntimeInspectorPanel = lazy(() =>
+  import('./RuntimeInspectorPanel').then((m) => ({ default: m.RuntimeInspectorPanel }))
+);
+const AiAgentInspectorPanel = lazy(() =>
+  import('./AiAgentInspectorPanel').then((m) => ({ default: m.AiAgentInspectorPanel }))
+);
+const IntegrationsPanel = lazy(() =>
+  import('./IntegrationsPanel').then((m) => ({ default: m.IntegrationsPanel }))
+);
+const AnalyticsPanel = lazy(() =>
+  import('./AnalyticsPanel').then((m) => ({ default: m.AnalyticsPanel }))
+);
 
 interface StudioViewProps {
   isDark: boolean;
@@ -680,7 +689,11 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             hidden={activeTab !== 'runtime'}
             className="flex-1 overflow-auto p-4"
           >
-            {activeTab === 'runtime' && <RuntimeInspectorPanel />}
+            {activeTab === 'runtime' && (
+              <Suspense fallback={<p className="text-xs text-slate-500 dark:text-slate-400">Loading runtime inspector...</p>}>
+                <RuntimeInspectorPanel />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -691,7 +704,11 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             hidden={activeTab !== 'ai'}
             className="flex-1 overflow-auto p-4"
           >
-            {activeTab === 'ai' && <AiAgentInspectorPanel />}
+            {activeTab === 'ai' && (
+              <Suspense fallback={<p className="text-xs text-slate-500 dark:text-slate-400">Loading AI inspector...</p>}>
+                <AiAgentInspectorPanel />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -702,7 +719,11 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             hidden={activeTab !== 'integrations'}
             className="vwf-scrollbar flex-1 min-h-0 overflow-y-auto p-4"
           >
-            {activeTab === 'integrations' && <IntegrationsPanel />}
+            {activeTab === 'integrations' && (
+              <Suspense fallback={<p className="text-xs text-slate-500 dark:text-slate-400">Loading integrations...</p>}>
+                <IntegrationsPanel />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -713,7 +734,11 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             hidden={activeTab !== 'analytics'}
             className="vwf-scrollbar flex-1 min-h-0 overflow-y-auto p-4"
           >
-            {activeTab === 'analytics' && <AnalyticsPanel />}
+            {activeTab === 'analytics' && (
+              <Suspense fallback={<p className="text-xs text-slate-500 dark:text-slate-400">Loading PRO analytics...</p>}>
+                <AnalyticsPanel />
+              </Suspense>
+            )}
           </div>
         </section>
       </div>

@@ -5303,7 +5303,7 @@ test('@valdevra/server Phase 58: Streaming SSR bounds, SSE CRLF/queue caps & Ren
     state: { text: 'x\u2028y\u2029</script>' },
   });
   assert.equal(ssrHtml.includes('\\u2028'), true);
-  assert.equal(ssrHtml.includes('\\u003c/script>'), true);
+  assert.equal(ssrHtml.includes('\\u003c/script\\u003e'), true);
 
   const rc = createRenderCache();
   const entry = await rc.getOrRenderHtml('k', () => '<p>Srv Cache</p>');

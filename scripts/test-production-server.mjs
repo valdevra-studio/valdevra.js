@@ -577,7 +577,7 @@ try {
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-244`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-246`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {
@@ -589,6 +589,14 @@ try {
     analyticsCompareJson?.diff?.metricDeltas?.proReadinessDelta !== 5.6
   ) {
     throw new Error(`Unexpected PRO Analytics diff payload: ${JSON.stringify(analyticsCompareJson?.diff?.metricDeltas)}`);
+  }
+
+  const analyticsMissingTargetRes = await fetch(
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-does-not-exist`,
+    { signal: AbortSignal.timeout(2_000) }
+  );
+  if (analyticsMissingTargetRes.status !== 404) {
+    throw new Error(`Missing analytics snapshot diff target did not return 404 (got ${analyticsMissingTargetRes.status}).`);
   }
 
   const analyticsHalfQueryRes = await fetch(
@@ -607,6 +615,57 @@ try {
   });
   if (analyticsBadLabelRes.status !== 400) {
     throw new Error(`Control-char analytics snapshot label did not reject with 400 (got ${analyticsBadLabelRes.status}).`);
+  }
+
+  // ADR-245: Pre-trim control-char, userinfo/javascript SEO ogImage, and category validation guards
+  for (const badSeoBody of [
+    { baseUrl: 'https://user:pass@valdevra.dev' },
+    { ogImage: 'javascript:alert(1)' },
+    { ogImage: 'https://valdevra.dev/og.png\r\n' },
+  ]) {
+    const seoBadRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/seo/sitemap`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(badSeoBody),
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (seoBadRes.status !== 400) {
+      throw new Error(`Invalid /api/valdevra/seo/sitemap payload ${JSON.stringify(badSeoBody)} did not reject with 400 (got ${seoBadRes.status}).`);
+    }
+  }
+
+  const badCategoryRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/integrations?category=not-real`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (badCategoryRes.status !== 400) {
+    throw new Error(`Invalid integration category query did not reject with 400 (got ${badCategoryRes.status}).`);
+  }
+
+  const badIntegControlRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/integrations/configure`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ integrationId: 'ai:openai\r\n', enabled: false }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (badIntegControlRes.status !== 400) {
+    throw new Error(`Pre-trim control-char integrationId did not reject with 400 (got ${badIntegControlRes.status}).`);
+  }
+
+  const badIsrControlRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/isr/revalidate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tag: 'release\n' }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (badIsrControlRes.status !== 400) {
+    throw new Error(`Pre-trim control-char ISR tag did not reject with 400 (got ${badIsrControlRes.status}).`);
+  }
+
+  const badChannelRoomRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/channels/bad%0droom/events`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (badChannelRoomRes.status !== 400) {
+    throw new Error(`Control-char channel room param did not reject with 400 (got ${badChannelRoomRes.status}).`);
   }
 
   const analyticsSseAc = new AbortController();
@@ -630,7 +689,7 @@ try {
   }
 
   console.log(
-    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks (incl. coalescing), SSR escaping, schema validation, GraphQL bounds, RSC actionId guard, unique IDs, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, live WebSocket <-> SSE pub-sub, and PRO Analytics endpoints verified on 127.0.0.1:${port}.`
+    `Production server smoke passed: HTML, asset (16 concurrent + immutable cache + 404 guard), security headers, robots.txt, sitemap.xml, og:image, probes, runtime, Prometheus/JSON metrics, audit, benchmarks (incl. coalescing), SSR escaping, schema validation, GraphQL bounds, RSC actionId guard, unique IDs, OpenAPI 3.1, SDK, A2A agent card, 404 API guard, live WebSocket <-> SSE pub-sub, ADR-245 security guards, and PRO Analytics endpoints verified on 127.0.0.1:${port}.`
   );
 } finally {
   if (child.exitCode === null && child.signalCode === null) {

@@ -5,6 +5,7 @@ import {
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeSafeTimeoutMs as sanitizeSafeTimerDelay,
+  sanitizeShallowRecord,
   setOwn,
   toSafeIso,
 } from './runtimeInternals.ts';
@@ -49,14 +50,8 @@ function safeDefineStoreProp(target: Record<string, unknown>, key: string, value
   if (!UNSAFE_STORE_KEYS.has(key)) setOwn(target, key, value);
 }
 
-function sanitizeStorePatch<T extends Record<string, unknown>>(raw: unknown): Partial<T> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out: Record<string, unknown> = {};
-  for (const [k, val] of Object.entries(raw as Record<string, unknown>)) {
-    safeDefineStoreProp(out, k, val);
-  }
-  return out as Partial<T>;
-}
+const sanitizeStorePatch = <T extends Record<string, unknown>>(raw: unknown): Partial<T> =>
+  sanitizeShallowRecord(raw) as Partial<T>;
 
 function createEpochFence(inflight: Map<string, Promise<unknown>>) {
   let g = 0;

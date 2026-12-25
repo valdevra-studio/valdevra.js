@@ -1,6 +1,7 @@
 import {
   CONTROL_CHAR_RE,
   escapeHtmlAttr as escapeHtml,
+  escapeJsonForScript,
   hasHttpUserinfo,
   HTML_COMMENT_RE,
   HTTP_HIER_RE,
@@ -73,10 +74,7 @@ function normalizePositiveStreamInt(
 function serializeIslandJson(value: unknown, label: string): string {
   try {
     const json = JSON.stringify(value);
-    return (json ?? '{}')
-      .replace(/</g, '\\u003c')
-      .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029');
+    return escapeJsonForScript(json ?? '{}');
   } catch (err) {
     throw new Error(
       `Failed to serialize ${label}: ${err instanceof Error ? err.message : String(err)}`

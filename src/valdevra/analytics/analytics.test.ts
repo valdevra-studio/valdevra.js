@@ -7,11 +7,15 @@ import {
   COMPONENT_TREE_DEFINITIONS,
   computeGlobalMetrics,
   computeRequirementWeight,
+  CORE_RENDERING_PRIMITIVE_DEFS,
   createAnalyticsDashboardService,
   createAnalyticsSnapshotStore,
   createBaselineAnalyticsSnapshot,
+  DEFAULT_VERIFICATION_EVIDENCE,
   diffAnalyticsSnapshots,
   FRAMEWORK_REQUIREMENTS,
+  NATIVE_CORE_UI_COMPONENT_NAMES,
+  NATIVE_PRO_UI_COMPONENT_NAMES,
   normalizeWeights,
   reconcileInventoryCounts,
   resolveHonestRepositoryMetadata,
@@ -234,7 +238,7 @@ test('diffAnalyticsSnapshots classifies ADDED, REMOVED, FIXED, NEWLY_VERIFIED, R
   assert.ok(diff.regressions.length >= 2);
 });
 
-test('analytics store records ADR-243 -> ADR-244 progression and notifies SSE listeners', () => {
+test('analytics store records ADR-243 -> ADR-246 progression and notifies SSE listeners', () => {
   const baseline = createBaselineAnalyticsSnapshot();
   assert.equal(baseline.repository.latestAdr, 'ADR-243');
 
@@ -242,7 +246,7 @@ test('analytics store records ADR-243 -> ADR-244 progression and notifies SSE li
   const initialDiff = store.getLatestDiff();
   assert.ok(initialDiff);
   assert.equal(initialDiff.previousSnapshotId, 'snap-0001-adr-243');
-  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-244');
+  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-246');
   assert.equal(initialDiff.regressions.length, 0);
   assert.ok(initialDiff.metricDeltas.proReadinessDelta > 0);
 
@@ -269,10 +273,10 @@ test('compareSnapshots handles missing IDs safely and store enforces 50-snapshot
   const store = createAnalyticsSnapshotStore();
   const svc = createAnalyticsDashboardService(store);
 
-  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-244'), null);
+  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-246'), null);
   assert.equal(svc.compareSnapshots('snap-0001-adr-243', 'missing-id'), null);
 
-  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-244');
+  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-246');
   assert.ok(pairDiff);
   assert.equal(pairDiff.counts.NEWLY_VERIFIED, 3);
   assert.equal(pairDiff.regressions.length, 0);
@@ -301,4 +305,43 @@ test('root tsconfig enables strict typechecking and shared CONTROL_CHAR_RE rejec
   assert.equal(CONTROL_CHAR_RE.test('bad\u0000id'), true);
   assert.equal(CONTROL_CHAR_RE.test('bad\u007fid'), true);
 });
+
+test('runtime UI component registry and integration categories reconcile 1:1 with live exports', async () => {
+  const viewComponents = await import('../viewComponents.ts');
+  const viewProComponents = await import('../viewProComponents.ts');
+  const coreView = await import('../../../packages/core/src/view.ts');
+  const coreUi = await import('../../../packages/core/src/ui.ts');
+  const integrations = await import('../integrations.ts');
+
+  for (const name of NATIVE_CORE_UI_COMPONENT_NAMES) {
+    assert.equal(typeof (viewComponents as Record<string, unknown>)[name], 'function', `Missing viewComponents.${name}`);
+    assert.equal(typeof (coreView as Record<string, unknown>)[name], 'function', `Missing @valdevra/core/view.${name}`);
+    assert.equal(typeof (coreUi as Record<string, unknown>)[name], 'function', `Missing @valdevra/core/ui.${name}`);
+  }
+  for (const name of NATIVE_PRO_UI_COMPONENT_NAMES) {
+    assert.equal(typeof (viewProComponents as Record<string, unknown>)[name], 'function', `Missing viewProComponents.${name}`);
+    assert.equal(typeof (coreUi as Record<string, unknown>)[name], 'function', `Missing @valdevra/core/ui.${name}`);
+  }
+
+  assert.equal(CORE_RENDERING_PRIMITIVE_DEFS.length, 12);
+  assert.equal(integrations.INTEGRATION_CATEGORIES.length, 9);
+  assert.equal(integrations.STANDARD_INTEGRATION_MANIFESTS.length, 12);
+});
+
+test('verification evidence counts and ADR inventory align with measured workspace suites', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const adrFiles = fs
+    .readdirSync(path.resolve(process.cwd(), 'VALDEVRA-DECISIONS'))
+    .filter((f) => /^ADR-\d+.*\.md$/.test(f));
+  const repo = resolveHonestRepositoryMetadata();
+
+  assert.equal(repo.latestAdr, 'ADR-246');
+  assert.equal(repo.adrCount, adrFiles.length);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsCount, 66);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsPassed, 66);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workspaceTestsCount, 409);
+});
+
 

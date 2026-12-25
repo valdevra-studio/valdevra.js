@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { own as hasOwn, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -14,11 +14,11 @@ export class ValdevraSecurityError extends Error {
 }
 
 
+
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
   return btoa(binary);
 }
 
@@ -47,7 +47,7 @@ export function constantTimeEqual(a: string | Uint8Array, b: string | Uint8Array
   return diff === 0;
 }
 
-const MAX_TIMEOUT_MS = 2_147_483_647;
+
 
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
   const num = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback;

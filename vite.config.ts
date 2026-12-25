@@ -39,6 +39,11 @@ export default defineConfig(() => {
                 priority: 30,
               },
               {
+                name: 'valdevra-analytics',
+                test: /src[\\/]valdevra[\\/]analytics[\\/]/,
+                priority: 28,
+              },
+              {
                 name: 'valdevra-cli',
                 test: /src[\\/]valdevra[\\/](cli|config|deployers|codegen|openapi)\.ts$/,
                 priority: 25,

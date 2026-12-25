@@ -449,7 +449,7 @@ test('SSR Compiler & OpenAPI / SDK Generator: HTML escaping, 200/404 renders, Op
   const hit = await app.renderPage('/');
   assert.equal(hit.status, 200);
   assert.ok(hit.html.includes('Home &lt;Pro&gt;'));
-  assert.ok(hit.html.includes('\\u003c/script>'));
+  assert.ok(hit.html.includes('\\u003c/script\\u003e'));
 
   const miss = await app.renderPage('/non-existent');
   assert.equal(miss.status, 404);
@@ -4329,7 +4329,7 @@ test('Phase 58: Streaming SSR, SSE framing, RenderCache RFC, mountEndpoints & Ca
   });
   assert.equal(docHtml.includes('\\u2028'), true);
   assert.equal(docHtml.includes('\\u2029'), true);
-  assert.equal(docHtml.includes('\\u003c/script>'), true);
+  assert.equal(docHtml.includes('\\u003c/script\\u003e'), true);
 
   const rc = createRenderCache();
   const rendered = await rc.getOrRenderHtml('home', () => '<p>Hello Cache</p>', { tags: ['home'] });

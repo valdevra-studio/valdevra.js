@@ -83,6 +83,18 @@ export type IntegrationCategory =
   | 'external-api'
   | 'custom';
 
+export const INTEGRATION_CATEGORIES = Object.freeze([
+  'ai',
+  'database',
+  'cache',
+  'storage',
+  'payments',
+  'email',
+  'auth',
+  'external-api',
+  'custom',
+] as const) satisfies readonly [IntegrationCategory, ...IntegrationCategory[]];
+
 export type IntegrationAuthType = 'none' | 'bearer' | 'api-key' | 'oauth' | 'custom-header';
 
 export interface CredentialRef {

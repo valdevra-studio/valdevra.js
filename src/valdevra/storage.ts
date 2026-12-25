@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
-import { isIsoExpired } from './runtimeInternals.ts';
+import { isIsoExpired, utf8, utf8Dec } from './runtimeInternals.ts';
 import { matchesIfNoneMatch } from './ssr.ts';
 import type {
   ArtifactRecordMetadata,
@@ -1092,7 +1092,7 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
     try {
       const raw = await io.fs.readFile(metaPath);
       const parsed = sanitizeStorageJson(
-        JSON.parse(new TextDecoder().decode(raw))
+        JSON.parse(utf8Dec.decode(raw))
       ) as StorageObjectMetadata;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.key === 'string') {
         return cloneMeta(parsed);
@@ -1939,7 +1939,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
   async function importSigningKey(secret: string): Promise<CryptoKey> {
     return globalThis.crypto.subtle.importKey(
       'raw',
-      new TextEncoder().encode(secret),
+      utf8.encode(secret),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign']
@@ -2163,7 +2163,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       }
 
       const bytes =
-        typeof input.data === 'string' ? new TextEncoder().encode(input.data) : new Uint8Array(input.data);
+        typeof input.data === 'string' ? utf8.encode(input.data) : new Uint8Array(input.data);
 
       let effectiveMime = normalizeMime(input.contentType);
       if (!input.skipValidation) {
@@ -2662,9 +2662,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       ...(input.singleUse ? { singleUse: true } : {}),
     };
 
-    const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+    const payloadB64 = toBase64Url(utf8.encode(JSON.stringify(claims)));
     const cryptoKey = await importSigningKey(secret);
-    const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payloadB64));
+    const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, utf8.encode(payloadB64));
     const token = `${payloadB64}.${toBase64Url(new Uint8Array(sigBuf))}`;
 
     const untrimmedBaseUrl = input.baseUrl ?? 'https://storage.local/objects';
@@ -2735,7 +2735,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     const expectedSigBuf = await globalThis.crypto.subtle.sign(
       'HMAC',
       cryptoKey,
-      new TextEncoder().encode(payloadB64)
+      utf8.encode(payloadB64)
     );
     if (!constantTimeEquals(providedSig, new Uint8Array(expectedSigBuf))) return null;
 
@@ -2745,7 +2745,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     let claims: SignedStorageClaims;
     try {
       claims = sanitizeStorageJson(
-        JSON.parse(new TextDecoder().decode(payloadBytes))
+        JSON.parse(utf8Dec.decode(payloadBytes))
       ) as SignedStorageClaims;
     } catch {
       return null;
@@ -3284,7 +3284,7 @@ export async function checkStorageHealth(
     }
     if (options.roundtripTest) {
       const probeKey = `__health__/${randomTokenHex(8)}.txt`;
-      const probeBytes = new TextEncoder().encode('ok');
+      const probeBytes = utf8.encode('ok');
       const sha256 = await computeSha256(probeBytes);
       await disk.adapter.put({
         key: probeKey,

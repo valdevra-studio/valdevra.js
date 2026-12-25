@@ -660,12 +660,26 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
     };
   };
 
+  const withOp = <T>(op: string, component: string, fn: (start: number) => T): T => {
+    assertAlive(op);
+    const start = nowMs();
+    try {
+      return fn(start);
+    } catch (err) {
+      diagnostics.record({
+        kind: 'error',
+        component,
+        durationMs: Math.max(0, nowMs() - start),
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
+  };
+
   return {
     mount(container, root, mountOpts = {}) {
-      assertAlive('mount');
       const componentName = resolveRootName(root);
-      const start = nowMs();
-      try {
+      return withOp('mount', componentName, (start) => {
         const handle = mountView(container, root, {
           ...mountOpts,
           host: mountOpts.host ?? options.host,
@@ -673,28 +687,14 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
           idPrefix: mountOpts.idPrefix ?? options.idPrefix,
         });
         totalMounts += 1;
-        diagnostics.record({
-          kind: 'mount',
-          component: componentName,
-          durationMs: Math.max(0, nowMs() - start),
-        });
+        diagnostics.record({ kind: 'mount', component: componentName, durationMs: Math.max(0, nowMs() - start) });
         return trackHandle(handle, componentName);
-      } catch (err) {
-        diagnostics.record({
-          kind: 'error',
-          component: componentName,
-          durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+      });
     },
 
     hydrate(container, root, hydrateOpts = {}) {
-      assertAlive('hydrate');
       const componentName = resolveRootName(root);
-      const start = nowMs();
-      try {
+      return withOp('hydrate', componentName, (start) => {
         const handle = hydrateView(container, root, {
           ...hydrateOpts,
           host: hydrateOpts.host ?? options.host,
@@ -704,27 +704,13 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
           onMismatchStrategy: hydrateOpts.onMismatchStrategy ?? options.onMismatchStrategy,
         });
         totalHydrations += 1;
-        diagnostics.record({
-          kind: 'hydrate',
-          component: componentName,
-          durationMs: Math.max(0, nowMs() - start),
-        });
+        diagnostics.record({ kind: 'hydrate', component: componentName, durationMs: Math.max(0, nowMs() - start) });
         return trackHandle(handle, componentName);
-      } catch (err) {
-        diagnostics.record({
-          kind: 'error',
-          component: componentName,
-          durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+      });
     },
 
     hydrateIslands(rootElement, registry, islandOpts = {}) {
-      assertAlive('hydrateIslands');
-      const start = nowMs();
-      try {
+      return withOp('hydrateIslands', 'Islands', (start) => {
         const rawHandles = hydrateIslands(rootElement, registry, {
           ...islandOpts,
           host: islandOpts.host ?? options.host,
@@ -744,22 +730,12 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
           detail: `${tracked.length} island(s)`,
         });
         return tracked;
-      } catch (err) {
-        diagnostics.record({
-          kind: 'error',
-          component: 'Islands',
-          durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+      });
     },
 
     renderToString(root, renderOpts = {}) {
-      assertAlive('renderToString');
       const componentName = `SSR:${resolveRootName(root)}`;
-      const start = nowMs();
-      try {
+      return withOp('renderToString', componentName, () => {
         const result = renderViewToString(root, {
           ...renderOpts,
           idPrefix: renderOpts.idPrefix ?? options.idPrefix,
@@ -771,23 +747,13 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
           detail: `${result.islands.length} island(s)`,
         });
         return result;
-      } catch (err) {
-        diagnostics.record({
-          kind: 'error',
-          component: componentName,
-          durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+      });
     },
 
     renderToStream(root, streamOpts = {}) {
-      assertAlive('renderToStream');
       const componentName = `Stream:${resolveRootName(root)}`;
-      const start = nowMs();
-      try {
-        return renderViewToStream(root, {
+      return withOp('renderToStream', componentName, () =>
+        renderViewToStream(root, {
           ...streamOpts,
           idPrefix: streamOpts.idPrefix ?? options.idPrefix,
           onError: (err) => {
@@ -799,22 +765,13 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
             });
             streamOpts.onError?.(err);
           },
-        });
-      } catch (err) {
-        diagnostics.record({
-          kind: 'error',
-          component: componentName,
-          durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+        })
+      );
     },
 
     renderPage(pageOpts) {
-      assertAlive('renderPage');
-      const start = nowMs();
-      try {
+      const componentName = `Page:${pageOpts.title}`;
+      return withOp('renderPage', componentName, (start) => {
         const hintTags = pageOpts.resources
           ? renderResourceHintTags(pageOpts.resources, { nonce: pageOpts.nonce })
           : '';
@@ -832,21 +789,9 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
           maxDepth: pageOpts.maxDepth,
           idPrefix: pageOpts.idPrefix ?? options.idPrefix,
         });
-        diagnostics.record({
-          kind: 'update',
-          component: `Page:${pageOpts.title}`,
-          durationMs: Math.max(0, nowMs() - start),
-        });
+        diagnostics.record({ kind: 'update', component: componentName, durationMs: Math.max(0, nowMs() - start) });
         return html;
-      } catch (err) {
-        diagnostics.record({
-          kind: 'error',
-          component: `Page:${pageOpts.title}`,
-          durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
-        });
-        throw err;
-      }
+      });
     },
 
     transaction<T>(fn: () => T): T {

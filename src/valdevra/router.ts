@@ -1,6 +1,7 @@
 import {
   BAD_HTTP_RE,
   CONTROL_CHAR_RE,
+  escapeHtmlAttr as escapeRouteHtml,
   escapeJsonForScript,
   hasHttpUserinfo,
   HTTP_HIER_RE,
@@ -11,6 +12,8 @@ import {
   own as hasOwnProp,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
+  sanitizeJsonTree as sanitizeRouterPayload,
+  sanitizeShallowRecord as sanitizeShallowRouterRecord,
   setOwn as setRouterProp,
   toSafeIso,
   utf8,
@@ -569,15 +572,6 @@ interface CompiledRoute {
   staticCount: number;
 }
 
-function escapeRouteHtml(input: string): string {
-  return input
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function isGroupSegment(seg: string): boolean {
   return /^\([^/()]+\)$/.test(seg);
 }
@@ -680,25 +674,7 @@ export function isSafeRedirectTarget(
 
 
 
-function sanitizeShallowRouterRecord(raw: unknown): Record<string, unknown> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!UNSAFE_ROUTER_KEYS.has(k)) setRouterProp(out, k, v);
-  }
-  return out;
-}
 
-function sanitizeRouterPayload<T>(value: T, depth = 0): T {
-  if (depth > 32) throw new RangeError('JSON max depth');
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => sanitizeRouterPayload(item, depth + 1)) as unknown as T;
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (!UNSAFE_ROUTER_KEYS.has(k)) setRouterProp(clean, k, sanitizeRouterPayload(v, depth + 1));
-  }
-  return clean as T;
-}
 
 function setQueryEntry(out: ParsedSearchParams, key: string, val: string): void {
   if (UNSAFE_ROUTER_KEYS.has(key)) return;
@@ -3205,7 +3181,13 @@ export function bindBrowserRouter(
       return;
     }
     if (hash && hash.length > 1 && win!.document?.getElementById) {
-      const targetEl = win!.document.getElementById(hash.slice(1));
+      let hashId = hash.slice(1);
+      try {
+        hashId = decodeURIComponent(hashId);
+      } catch {
+        // Keep raw fragment id when malformed percent-encoding appears
+      }
+      const targetEl = win!.document.getElementById(hashId);
       if (targetEl?.scrollIntoView) {
         targetEl.scrollIntoView();
         return;
