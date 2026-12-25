@@ -1,32 +1,175 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { execNpm } from './npm-cli.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PUBLISH_ORDER = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
+export const EXPECTED_NPM_SCOPE = '@valdevra/';
+export const EXPECTED_REPOSITORY_URL = 'git+https://github.com/valdevra/valdevra.js.git';
+export const PUBLISH_ORDER = ['valdevra'];
+export const PRIVATE_INTERNAL_WORKSPACES = [
+  'types',
+  'core',
+  'ai-core',
+  'ai-models',
+  'ai-agents',
+  'ai-memory',
+  'ai-protocols',
+  'ai-evals',
+  'react',
+  'server',
+  'cli',
+];
 
-function inferDistTag(version) {
+const DIST_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function inferDistTag(version) {
   const dashIdx = version.indexOf('-');
   if (dashIdx === -1) return 'latest';
   const pre = version.slice(dashIdx + 1).split('.')[0]?.trim();
   return pre || 'next';
 }
 
+export function validateDistTag(tag) {
+  if (typeof tag !== 'string' || !DIST_TAG_RE.test(tag)) {
+    throw new Error(`Invalid npm dist-tag "${String(tag)}". Expected alphanumeric identifier.`);
+  }
+  return tag;
+}
+
+export function isNpmVersionTrustedReady(version) {
+  const clean = String(version ?? '').trim().replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((n) => Number.parseInt(n, 10));
+  if (parts.length < 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) return false;
+  const [maj, min, pat] = parts;
+  return maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+}
+
+export function validatePrivateInternalManifest(pkg, dirName) {
+  if (!pkg || typeof pkg !== 'object') {
+    throw new Error(`Invalid package.json for internal workspace "${dirName}".`);
+  }
+  if (pkg.private !== true) {
+    throw new Error(
+      `Internal workspace "${dirName}" (${pkg.name ?? dirName}) must set "private": true so only @valdevra/valdevra is published.`
+    );
+  }
+}
+
+export function validatePublishManifest(pkg, dirName) {
+  if (!pkg || typeof pkg !== 'object') {
+    throw new Error(`Invalid package.json for workspace "${dirName}".`);
+  }
+  if (pkg.private) {
+    throw new Error(`Refusing to publish private package ${pkg.name ?? dirName}`);
+  }
+  const expectedName = `${EXPECTED_NPM_SCOPE}${dirName}`;
+  if (pkg.name !== expectedName) {
+    throw new Error(`Expected package "${dirName}" to be named "${expectedName}", got "${pkg.name}".`);
+  }
+  if (pkg.publishConfig?.access !== 'public') {
+    throw new Error(`Package ${pkg.name} must set publishConfig.access to "public".`);
+  }
+  if (pkg.repository?.url !== EXPECTED_REPOSITORY_URL) {
+    throw new Error(
+      `Package ${pkg.name} repository.url must equal "${EXPECTED_REPOSITORY_URL}", got "${pkg.repository?.url}".`
+    );
+  }
+  if (pkg.repository?.directory !== `packages/${dirName}`) {
+    throw new Error(
+      `Package ${pkg.name} repository.directory must equal "packages/${dirName}", got "${pkg.repository?.directory}".`
+    );
+  }
+  const runtimeDeps = Object.keys(pkg.dependencies ?? {});
+  if (runtimeDeps.length > 0) {
+    throw new Error(
+      `Package ${pkg.name} violates zero-external-runtime-dependency policy: ${runtimeDeps.join(', ')}`
+    );
+  }
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    for (const [dep, range] of Object.entries(pkg[field] ?? {})) {
+      if (typeof range === 'string' && range.trim().startsWith('workspace:')) {
+        throw new Error(`Package ${pkg.name} has unrewritten workspace protocol in ${field}.${dep}: ${range}`);
+      }
+      if (dirName === 'valdevra' && dep.startsWith(EXPECTED_NPM_SCOPE)) {
+        throw new Error(
+          `Unified package ${pkg.name} must not depend on internal workspace package ${field}.${dep}.`
+        );
+      }
+    }
+  }
+}
+
+function readLocalNpmVersion() {
+  return execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--version'], {
+    encoding: 'utf8',
+    shell: process.platform === 'win32',
+  }).trim();
+}
+
+function parseArgs(argv) {
+  let dryRun = false;
+  let trusted = false;
+  let explicitTag;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--trusted') {
+      trusted = true;
+    } else if (arg === '--tag') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Missing value after --tag.');
+      }
+      explicitTag = next;
+      i += 1;
+    } else if (arg.startsWith('--tag=')) {
+      const val = arg.slice('--tag='.length);
+      if (!val) throw new Error('Missing value after --tag=.');
+      explicitTag = val;
+    } else {
+      throw new Error(`Unknown flag: ${arg}`);
+    }
+  }
+
+  return { dryRun, trusted, explicitTag };
+}
+
 function main() {
-  const args = process.argv.slice(2);
-  const dryRun = args.includes('--dry-run');
-  const tagIdx = args.indexOf('--tag');
-  const explicitTag = tagIdx >= 0 ? args[tagIdx + 1] : undefined;
-  const provenance = process.env.GITHUB_ACTIONS === 'true';
+  const { dryRun, trusted, explicitTag } = parseArgs(process.argv.slice(2));
+  const provenance = trusted || process.env.GITHUB_ACTIONS === 'true';
+
+  if (trusted) {
+    if (process.env.NODE_AUTH_TOKEN || process.env.NPM_TOKEN) {
+      throw new Error(
+        'Refusing --trusted OIDC publish while NODE_AUTH_TOKEN or NPM_TOKEN is set; unset static tokens so npm uses Trusted Publishing.'
+      );
+    }
+    const npmVersion = readLocalNpmVersion();
+    if (!isNpmVersionTrustedReady(npmVersion)) {
+      throw new Error(`npm Trusted Publishing requires npm >= 11.5.1 (detected ${npmVersion}).`);
+    }
+    console.log(`Trusted Publishing OIDC preflight passed (npm ${npmVersion}).`);
+  }
+
+  // Guard: ensure all internal workspace packages stay private so only @valdevra/valdevra is published.
+  for (const internalName of PRIVATE_INTERNAL_WORKSPACES) {
+    const internalPkg = JSON.parse(
+      fs.readFileSync(path.join(rootDir, 'packages', internalName, 'package.json'), 'utf8')
+    );
+    validatePrivateInternalManifest(internalPkg, internalName);
+  }
 
   for (const name of PUBLISH_ORDER) {
     const pkgDir = path.join(rootDir, 'packages', name);
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
-    if (pkg.private) {
-      throw new Error(`Refusing to publish private package ${pkg.name}`);
-    }
-    const tag = explicitTag && explicitTag !== 'auto' ? explicitTag : inferDistTag(pkg.version);
+    validatePublishManifest(pkg, name);
+
+    const rawTag = explicitTag && explicitTag !== 'auto' ? explicitTag : inferDistTag(pkg.version);
+    const tag = validateDistTag(rawTag);
     const cmdArgs = ['publish', '--access', 'public', '--tag', tag];
     if (provenance) cmdArgs.push('--provenance');
     if (dryRun) cmdArgs.push('--dry-run');
@@ -36,4 +179,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

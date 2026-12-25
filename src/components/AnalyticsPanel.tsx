@@ -468,39 +468,39 @@ export function AnalyticsPanel() {
           Framework Completeness vs. PRO Maturity
         </h2>
         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Functional Completeness</p>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">Functional Completeness</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
               {m.functionalCompletenessPct}%
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">PRO Production Readiness</p>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-blue-700 dark:text-blue-400">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Production Readiness</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums text-blue-700 dark:text-blue-400">
               {m.proProductionReadinessPct}%
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">PRO Implementation</p>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Implementation</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {m.proImplementationPct}%
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">PRO Verification</p>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Verification</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {m.proVerificationPct}%
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">PRO Quality Score</p>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Quality Score</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {m.proEngineeringQualityPct}%
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Open Blockers / Regressions</p>
-            <p className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">Open Blockers / Regressions</p>
+            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {openBlockersCount} / {regressionsCount}
             </p>
           </div>

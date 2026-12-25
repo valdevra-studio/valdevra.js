@@ -1,0 +1,108 @@
+name: Prepare GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump ('patch', 'minor', 'major', or explicit SemVer like '1.2.0')
+        type: string
+        required: true
+        default: patch
+      prerelease_tag:
+        description: Optional prerelease tag when using patch/minor/major (e.g. 'next', 'alpha', 'rc')
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: Validate version bump and release checks without committing, tagging, or creating a GitHub Release
+        type: boolean
+        default: true
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Version, Verify & Create GitHub Release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+
+      - name: Setup Bun for deterministic lockfile install
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            bun install --frozen-lockfile
+          fi
+
+      - name: Dependency advisory audit
+        run: bun audit
+
+      - name: Compute next version and update workspace manifests
+        id: version
+        env:
+          BUMP_INPUT: ${{ inputs.bump }}
+          PRE_TAG: ${{ inputs.prerelease_tag }}
+        run: |
+          if [ -n "${PRE_TAG}" ]; then
+            node scripts/bump-version.mjs "${BUMP_INPUT}" --pre "${PRE_TAG}"
+          else
+            node scripts/bump-version.mjs "${BUMP_INPUT}"
+          fi
+          NEXT_VERSION=$(node -e "console.log(require('./packages/valdevra/package.json').version)")
+          IS_PRE=$(node -e "console.log(require('./packages/valdevra/package.json').version.includes('-') ? 'true' : 'false')")
+          echo "next=${NEXT_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${IS_PRE}" >> "${GITHUB_OUTPUT}"
+          node scripts/release-changelog.mjs "${NEXT_VERSION}"
+          echo "Prepared version: ${NEXT_VERSION} (prerelease=${IS_PRE})"
+
+      - name: Run full release verification
+        run: npm run release:dry-run
+
+      - name: Dry-run unified package publication
+        run: node scripts/publish-packages.mjs --dry-run --tag auto
+
+      - name: Commit, tag, push, and create GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_VERSION: ${{ steps.version.outputs.next }}
+          IS_PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          TAG="v${NEXT_VERSION}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; refusing to overwrite."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md packages/*/package.json src/valdevra/runtime.ts src/valdevra/codegen.ts
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "${TAG}" -m "Valdevra.js ${TAG}"
+          git push origin main --follow-tags
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            gh release create "${TAG}" --title "${TAG}" --generate-notes --prerelease
+          else
+            gh release create "${TAG}" --title "${TAG}" --generate-notes
+          fi
+          echo "Created GitHub Release ${TAG}. Now publish to npm via Publish @valdevra/valdevra to npm (Trusted Publishing requires a direct top-level publish.yml run)."

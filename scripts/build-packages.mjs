@@ -141,7 +141,7 @@ function copyDtsTree(srcDir, destDir, rewriteOptsOrBool, filterFn = () => true) 
 }
 
 async function main() {
-  const pkgNames = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli'];
+  const pkgNames = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli', 'valdevra'];
 
   for (const name of pkgNames) {
     cleanDir(path.join(packagesDir, name, 'dist'));
@@ -537,8 +537,183 @@ async function main() {
     }
   }
 
+  // 12. @valdevra/valdevra (single unified public package preserving modular subpaths & shared runtime)
+  {
+    const srcDir = path.join(packagesDir, 'valdevra', 'src');
+    const distDir = path.join(packagesDir, 'valdevra', 'dist');
+    const portableSubpaths = [
+      'index',
+      'core',
+      'adapters',
+      'signals',
+      'validator',
+      'di',
+      'runtime',
+      'store',
+      'telemetry',
+      'governance',
+      'view',
+      'ui',
+      'form',
+      'compiler',
+      'styles',
+      'i18n',
+      'seo',
+      'security',
+      'testing',
+      'config',
+      'router',
+      'data',
+      'integrations',
+      'ai/index',
+      'ai/core',
+      'ai/models',
+      'ai/agents',
+      'ai/memory',
+      'ai/protocols',
+      'ai/evals',
+      'react/index',
+    ];
+
+    // Group A: All portable browser/edge/node ESM entries in one splitting build so they share one signal graph & runtime
+    await esbuild.build({
+      entryPoints: portableSubpaths.map((sub) => {
+        const ext = sub === 'react/index' ? '.tsx' : '.ts';
+        return path.join(srcDir, `${sub}${ext}`);
+      }),
+      outdir: distDir,
+      outbase: srcDir,
+      bundle: true,
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      target: 'es2022',
+      jsx: 'automatic',
+      sourcemap: true,
+      external: ['react', 'react-dom'],
+      logLevel: 'silent',
+    });
+
+    // Helper for Group B: rewrite internal CORE/SERVER module imports to relative dist paths (zero @valdevra/* leaks)
+    const unifiedRelativePlugin = ({ corePath, serverPath } = {}) => ({
+      name: 'valdevra-unified-relative',
+      setup(build) {
+        build.onResolve({ filter: /^\.\.?\/.*(\.ts)?$/ }, (args) => {
+          const resolved = path.resolve(args.resolveDir, args.path);
+          const rel = path.relative(path.join(rootDir, 'src', 'valdevra'), resolved).replace(/\\/g, '/');
+          const withTs = rel.endsWith('.ts') ? rel : `${rel}.ts`;
+          if (corePath && (CORE_FILES.has(rel) || CORE_FILES.has(withTs))) {
+            return { path: corePath, external: true };
+          }
+          if (serverPath && (SERVER_FILES.has(rel) || SERVER_FILES.has(withTs))) {
+            return { path: serverPath, external: true };
+          }
+          return null;
+        });
+      },
+    });
+
+    // Group B1: React SSR entry (isolates react-dom/server)
+    await esbuild.build({
+      entryPoints: [path.join(srcDir, 'react', 'server.tsx')],
+      outfile: path.join(distDir, 'react', 'server.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      mainFields: ['module', 'main'],
+      target: 'es2022',
+      jsx: 'automatic',
+      sourcemap: true,
+      external: ['react', 'react-dom', 'react-dom/server', '../index.js'],
+      plugins: [unifiedRelativePlugin({ corePath: '../index.js' })],
+      logLevel: 'silent',
+    });
+
+    // Group B2: Node/Server entries (rewrite CORE_FILES -> ../index.js; bundle SERVER_FILES internally)
+    for (const sub of ['server/index', 'server/adapters']) {
+      await esbuild.build({
+        entryPoints: [path.join(srcDir, `${sub}.ts`)],
+        outfile: path.join(distDir, `${sub}.js`),
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        target: 'node20',
+        sourcemap: true,
+        external: ['../index.js', 'express', 'ws', 'node:*'],
+        plugins: [unifiedRelativePlugin({ corePath: '../index.js' })],
+        logLevel: 'silent',
+      });
+    }
+
+    // Group B3: CLI entry (rewrites CORE_FILES -> ../index.js and SERVER_FILES -> ../server/index.js) + thin executable bin.js
+    await esbuild.build({
+      entryPoints: [path.join(srcDir, 'cli', 'index.ts')],
+      outfile: path.join(distDir, 'cli', 'index.js'),
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: 'node20',
+      sourcemap: true,
+      external: ['../index.js', '../server/index.js', 'node:*'],
+      plugins: [unifiedRelativePlugin({ corePath: '../index.js', serverPath: '../server/index.js' })],
+      logLevel: 'silent',
+    });
+    fs.mkdirSync(path.join(distDir, 'cli'), { recursive: true });
+    fs.writeFileSync(
+      path.join(distDir, 'cli', 'bin.js'),
+      "#!/usr/bin/env node\nimport { runValdevraCli } from './index.js';\n\nconst exitCode = await runValdevraCli(process.argv.slice(2));\nprocess.exitCode = exitCode;\n",
+      'utf8'
+    );
+    fs.chmodSync(path.join(distDir, 'cli', 'bin.js'), 0o755);
+
+    // Group C: Types entry
+    fs.writeFileSync(path.join(distDir, 'types.js'), 'export {};\n', 'utf8');
+
+    // Copy full .d.ts trees with zero @valdevra/* imports so NodeNext + skipLibCheck: false passes cleanly
+    const noRewrite = { core: false, aiCore: false, server: false };
+    for (const internalPkg of [
+      'types',
+      'core',
+      'ai-core',
+      'ai-models',
+      'ai-agents',
+      'ai-memory',
+      'ai-protocols',
+      'ai-evals',
+      'react',
+      'server',
+      'cli',
+      'valdevra',
+    ]) {
+      copyDtsTree(
+        path.join(tmpDtsDir, 'packages', internalPkg, 'src'),
+        path.join(distDir, 'packages', internalPkg, 'src'),
+        noRewrite
+      );
+    }
+    copyDtsTree(dtsValdevraSrc, path.join(distDir, 'src', 'valdevra'), noRewrite);
+
+    const allDtsSubpaths = [
+      ...portableSubpaths,
+      'types',
+      'react/server',
+      'server/index',
+      'server/adapters',
+      'cli/index',
+    ];
+    for (const sub of allDtsSubpaths) {
+      const target = path.posix.relative(path.posix.dirname(sub), `packages/valdevra/src/${sub}.js`);
+      const relImport = target.startsWith('.') ? target : `./${target}`;
+      const dtsPath = path.join(distDir, `${sub}.d.ts`);
+      fs.mkdirSync(path.dirname(dtsPath), { recursive: true });
+      fs.writeFileSync(dtsPath, `export * from '${relImport}';\n`, 'utf8');
+    }
+  }
+
   fs.rmSync(tmpDtsDir, { recursive: true, force: true });
-  console.log(`Built all ${pkgNames.length} Valdevra.js Pro npm packages into packages/*/dist`);
+  console.log(`Built unified @valdevra/valdevra and ${pkgNames.length - 1} internal workspace packages into packages/*/dist`);
 }
 
 main().catch((err) => {

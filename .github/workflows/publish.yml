@@ -1,4 +1,4 @@
-name: Publish Packages to npm
+name: Publish @valdevra/valdevra to npm
 
 on:
   release:
@@ -14,15 +14,20 @@ on:
         type: string
         default: auto
 
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
-    name: Verify & Publish @valdevra/*
+  verify:
+    name: Verify Release Artifacts
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,7 +36,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22.x
-          registry-url: https://registry.npmjs.org
 
       - name: Setup Bun for deterministic lockfile install
         uses: oven-sh/setup-bun@v2
@@ -50,15 +54,64 @@ jobs:
       - name: Run full release verification
         run: npm run release:dry-run
 
-      - name: Dry-run package publication
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+      - name: Dry-run unified package publication
         env:
           DIST_TAG: ${{ inputs.dist_tag }}
         run: node scripts/publish-packages.mjs --dry-run --tag "${DIST_TAG:-auto}"
 
-      - name: Publish workspace packages in topological order
-        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+  publish:
+    name: Publish @valdevra/valdevra via npm Trusted Publishing
+    needs: verify
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+
+      - name: Upgrade npm CLI for OIDC Trusted Publishing (>= 11.5.1)
+        run: |
+          npm install -g npm@latest
+          node -e "
+            const { execFileSync } = require('node:child_process');
+            const v = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
+            const [maj, min, pat] = v.split('.').map((n) => Number.parseInt(n, 10));
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log('npm version:', v);
+            if (!ok) {
+              console.error('npm Trusted Publishing requires npm >= 11.5.1');
+              process.exit(1);
+            }
+          "
+
+      - name: Setup Bun for deterministic lockfile install
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            bun install --frozen-lockfile
+          fi
+
+      - name: Build unified @valdevra/valdevra package
+        run: npm run build:packages
+
+      - name: Publish @valdevra/valdevra via OIDC Trusted Publishing
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DIST_TAG: ${{ inputs.dist_tag }}
-        run: node scripts/publish-packages.mjs --tag "${DIST_TAG:-auto}"
+        run: node scripts/publish-packages.mjs --trusted --tag "${DIST_TAG:-auto}"
+
+      - name: Confirm published package metadata
+        run: |
+          VERSION=$(node -e "console.log(require('./packages/valdevra/package.json').version)")
+          npm view "@valdevra/valdevra@${VERSION}" name version dist-tags --json

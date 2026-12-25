@@ -9,7 +9,7 @@ Use [Getting Started](./GETTING_STARTED.md) to select packages by runtime. “Ze
 | Package | Core Deps | Optional Deps | Peer Deps | Notes |
 | --- | --- | --- | --- | --- |
 | `@valdevra/types` | `0` | None | None | Pure `.d.ts` contracts only |
-| `@valdevra/core` | `0` | None | `@valdevra/types` (`^1.1.2`, optional) | Zero `react` or `node:*` imports; 19 shared-chunk ESM subpaths |
+| `@valdevra/core` | `0` | None | `@valdevra/types` (`^1.1.2`, optional) | Zero `react` or `node:*` imports; 21 shared-chunk ESM subpaths |
 | `@valdevra/ai-core` | `0` | None | `@valdevra/core` (`^1.1.2`) | Zero external runtime deps; `./contracts`, `./tools` |
 | `@valdevra/ai-models` | `0` | None | `@valdevra/core` (`^1.1.2`), `@valdevra/ai-core` (`^1.1.2`) | Built on native Web `fetch`; `./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router` |
 | `@valdevra/ai-agents` | `0` | None | `@valdevra/core` (`^1.1.2`), `@valdevra/ai-core` (`^1.1.2`) | `./session`, `./planner`, `./runner`, `./orchestration` |
@@ -25,7 +25,7 @@ Use [Getting Started](./GETTING_STARTED.md) to select packages by runtime. “Ze
 The root repository hosts the interactive Valdevra.js Pro Studio workbench and package build tooling; none of these UI/build tools are required by published `@valdevra/*` runtime consumers:
 
 - **UI / Build Tooling**: `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, `tailwindcss`, `@tailwindcss/vite`, `lucide-react`, `motion`, `esbuild`, `typescript`, `tsx`
-- **Workbench Server**: `express`, `ws` (note: `dotenv` remains in root `package.json` `dependencies` as an unused legacy entry; runtime `.env` parsing is handled with zero external deps)
+- **Workbench Server**: `express`, `ws` (runtime `.env` parsing is handled natively in `src/valdevra/env.ts` with zero external deps; unused legacy `dotenv` removed from root `package.json` and `bun.lock`)
 
 ## 3. Automated Dependency Maintenance
 

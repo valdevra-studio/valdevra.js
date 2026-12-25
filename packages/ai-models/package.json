@@ -1,16 +1,17 @@
 {
   "name": "@valdevra/ai-models",
   "version": "1.1.2",
+  "private": true,
   "description": "Portable HTTP/SSE model provider adapters (OpenAI, Anthropic, Gemini, Ollama), resilience wrapper, structured JSON output, and fallback router for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
-  "homepage": "https://github.com/valdevra-studio/valdevra.js#readme",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
   "bugs": {
-    "url": "https://github.com/valdevra-studio/valdevra.js/issues"
+    "url": "https://github.com/valdevra/valdevra.js/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/valdevra-studio/valdevra.js.git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
     "directory": "packages/ai-models"
   },
   "keywords": [

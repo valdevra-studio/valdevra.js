@@ -28,7 +28,16 @@
       "@valdevra/react": ["./packages/react/src/index.tsx"],
       "@valdevra/react/server": ["./packages/react/src/server.tsx"],
       "@valdevra/server": ["./packages/server/src/index.ts"],
-      "@valdevra/cli": ["./packages/cli/src/index.ts"]
+      "@valdevra/cli": ["./packages/cli/src/index.ts"],
+      "@valdevra/valdevra": ["./packages/valdevra/src/index.ts"],
+      "@valdevra/valdevra/ai": ["./packages/valdevra/src/ai/index.ts"],
+      "@valdevra/valdevra/ai/*": ["./packages/valdevra/src/ai/*.ts"],
+      "@valdevra/valdevra/react": ["./packages/valdevra/src/react/index.tsx"],
+      "@valdevra/valdevra/react/server": ["./packages/valdevra/src/react/server.tsx"],
+      "@valdevra/valdevra/server": ["./packages/valdevra/src/server/index.ts"],
+      "@valdevra/valdevra/server/adapters": ["./packages/valdevra/src/server/adapters.ts"],
+      "@valdevra/valdevra/cli": ["./packages/valdevra/src/cli/index.ts"],
+      "@valdevra/valdevra/*": ["./packages/valdevra/src/*.ts"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true

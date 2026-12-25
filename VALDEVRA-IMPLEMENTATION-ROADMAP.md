@@ -13,4 +13,4 @@ Complements [ROADMAP.md](./ROADMAP.md) and [VALDEVRA-RENDERING-IMPLEMENTATION-RO
 2. **External Provider Integration Suite (`P1`)** — Verify live PostgreSQL/SQLite, Redis, S3/GCS, OIDC/OAuth2, and deployment targets against authorized test infrastructure.
 3. **Assistive-Technology Accessibility Gate (`P1`)** — Complete screen-reader testing and automated browser AXE sweeps across all views, menus, and dialogs.
 4. **Endurance & Load Benchmarks (`P1`)** — Run persistent DB load and multi-hour soak benchmarks with explicit memory/latency SLA thresholds.
-5. **Release & Consumer Verification (`P2`)** — Publish `1.1.2` when authorized, validate external consumer installs from npm, and prune the unused root `dotenv` entry in a lockfile cleanup PR.
+5. **Release & Consumer Verification (`P2`)** — Publish `1.1.2` when authorized and validate external consumer installs from npm (unused root `dotenv` already pruned).

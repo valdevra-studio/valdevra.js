@@ -437,9 +437,9 @@ export function OverviewView({
 
           {/* Interactive CLI Quick-Copy Bar */}
           <div className="mt-7 flex items-center justify-between gap-2.5 rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 sm:mt-10 sm:gap-4 sm:px-4 sm:py-3 dark:border-slate-800/90 dark:bg-[#101520]">
-            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex min-w-0 items-center gap-2">
               <Terminal className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
-              <code className="truncate font-mono text-xs text-slate-800 sm:text-[13px] dark:text-slate-200">
+              <code className="truncate font-mono text-xs tracking-tight text-slate-800 dark:text-slate-200">
                 {cliSnippet}
               </code>
             </div>

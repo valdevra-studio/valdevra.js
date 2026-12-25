@@ -37,4 +37,4 @@ bun install --frozen-lockfile
 4. Review the final diff for leaked secrets, generated artifacts, undocumented breaking changes, and inaccurate verification claims. Do not claim hosted, browser, or provider validation unless it actually ran.
 5. Ensure `ROADMAP.md`, `COMPATIBILITY.md`, and `CHANGELOG.md` remain accurate. For the Studio server, `npm run build` creates the Node-compatible server bundle and Vite assets; use `npm start` to run that production build.
 
-See the [Getting Started guide](./docs/GETTING_STARTED.md) for package selection and the portable Fetch API entry point.
+See the [Getting Started guide](./docs/GETTING_STARTED.md) for package selection and the portable Fetch API entry point, and [Publishing via npm Trusted Publishing](./docs/PUBLISHING.md) for release steps across the `@valdevra` npm organization and `valdevra` GitHub organization.

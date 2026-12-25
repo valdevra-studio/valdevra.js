@@ -5064,7 +5064,7 @@ test('@valdevra/core Phase 40C: SEO & A11y Hardening — quote/comment-safe DOM 
     normalizeCanonicalUrl('https://valdevra.dev/docs/?utm_source=x&fbclid=1&tab=api#sec', { trailingSlash: 'strip' }),
     'https://valdevra.dev/docs?tab=api'
   );
-  const orgLd = createOrganizationJsonLd({ name: 'Valdevra', url: 'https://valdevra.dev', sameAs: ['https://github.com/valdevra-studio'] });
+  const orgLd = createOrganizationJsonLd({ name: 'Valdevra', url: 'https://valdevra.dev', sameAs: ['https://github.com/valdevra'] });
   const bcLd = createBreadcrumbJsonLd([{ name: 'Home', url: 'https://valdevra.dev/' }, { name: 'Docs', url: 'https://valdevra.dev/docs' }]);
   const artLd = createArticleJsonLd({ headline: 'Phase 40', datePublished: '2026-12-17', authorName: 'Valdevra' });
   const prodLd = createProductJsonLd({ name: 'Valdevra Pro', price: 0, currency: 'USD' });

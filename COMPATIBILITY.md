@@ -26,7 +26,7 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 | Package | Runtime Dependencies | Peer Dependencies | Boundary Rule |
 | --- | --- | --- | --- |
 | `@valdevra/types` | None (`0`) | None (`0`) | Pure TypeScript declarations only |
-| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports; 20 shared-chunk ESM subpaths (`./signals`, `./validator`, `./view`, `./ui`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, etc.) |
+| `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports; 21 shared-chunk ESM subpaths (`./signals`, `./validator`, `./view`, `./ui`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, `./integrations`, etc.) |
 | `@valdevra/ai-core` | None (`0`) | `@valdevra/core`, `@valdevra/types` (optional) | Portable contracts, tool registry, HITL approvals, `./contracts` & `./tools` |
 | `@valdevra/ai-models` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core` | Web `fetch` provider adapters (`./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router`) |
 | `@valdevra/ai-agents` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models` (optional) | Stateful runner, sessions, planners & workflow sub-agents (`./session`, `./planner`, `./runner`, `./orchestration`) |

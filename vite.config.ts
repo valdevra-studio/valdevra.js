@@ -4,7 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  if (command === 'build') {
+    // Prevent ambient shell NODE_ENV=development from bundling React dev/jsxDEV into dist/.
+    process.env.NODE_ENV = 'production';
+  }
   return {
     plugins: [
       react(),

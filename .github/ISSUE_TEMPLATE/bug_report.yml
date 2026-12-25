@@ -14,14 +14,14 @@ body:
     id: package
     attributes:
       label: Package & Version
-      description: e.g. @valdevra/core@1.0.0, @valdevra/server@1.0.0
+      description: e.g. @valdevra/core@1.1.2, @valdevra/server@1.1.2
     validations:
       required: true
   - type: input
     id: runtime
     attributes:
       label: Runtime & Node.js Version
-      description: e.g. Node v22.23.5, Cloudflare Workers, Browser (Vite 8)
+      description: e.g. Node v22.24.0, Cloudflare Workers, Browser (Vite 8)
     validations:
       required: true
   - type: textarea

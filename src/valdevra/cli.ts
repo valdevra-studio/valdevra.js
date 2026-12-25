@@ -613,7 +613,7 @@ function collectProjectSourceFiles(rootDir: string): string[] {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(fullPath);
-      } else if (/\.(?:ts|tsx|mts|js|mjs)$/i.test(entry.name) && !/\.test\./i.test(entry.name)) {
+      } else if (!entry.name.startsWith('.') && /\.(?:ts|tsx|mts|js|mjs)$/i.test(entry.name) && !/\.test\./i.test(entry.name)) {
         results.push(fullPath);
       }
     }

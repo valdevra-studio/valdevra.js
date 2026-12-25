@@ -61,7 +61,7 @@ export function resolveHonestRepositoryMetadata(
 ): RepositoryStateMetadata {
   const gitAvailable = overrides.gitAvailable ?? false;
   return Object.freeze({
-    repository: overrides.repository ?? 'valdevra-studio/valdevra.js',
+    repository: overrides.repository ?? 'valdevra/valdevra.js',
     branch: gitAvailable
       ? (overrides.branch ?? 'main')
       : 'unavailable (no .git metadata in workspace)',

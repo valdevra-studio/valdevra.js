@@ -20,9 +20,9 @@ Runtime cleanup now continues after individual resource, plugin, module, contain
 
 A production-preview browser smoke confirmed the overview renders the corrected `npx @valdevra/cli create my-pro-app --target node` command and that Studio navigation loads its tab interface. Keyboard inspection found the page lacked a skip-navigation path; the app now provides a first-focus "Skip to main content" link, a focusable main landmark, a `<nav aria-label="Footer navigation">` footer landmark, `TopBar` primary/mobile `focus-visible` indicators and `aria-current="page"`, polite copy announcement in `OverviewView`, and SSR regression coverage. The browser confirmed Enter moves focus to that landmark. `StudioView`, `BenchmarksView` (including JSON snapshot export), `CliView` (including `aria-invalid`/`aria-describedby` alert association on `#cli-app-name`), `ModulesView`, `RuntimeInspectorPanel`, `AiAgentInspectorPanel`, and `ProWorkbenches` now enforce `aria-pressed`, `aria-current`, `focus-visible` outlines, table `scope="col"` / `aria-label` across data tables, permanently mounted `role="status"` / `role="alert"` live updates, and Arrow/Home/End keyboard navigation across all 27 modules; `auditAccessibilityHtml()` enforces `A11Y_DIALOG_NAME`, `A11Y_TABLE_NAME`, `A11Y_TH_SCOPE`, `A11Y_IFRAME_TITLE`, `A11Y_META_REFRESH`, `A11Y_NAV_LABEL`, `A11Y_DUPLICATE_MAIN`, `A11Y_NESTED_INTERACTIVE`, `A11Y_EMPTY_HEADING`, `A11Y_MARQUEE_BLINK`, `A11Y_ROLE_IMG_ALT`, and `A11Y_TABPANEL_LABEL`, and `packages/react/src/react.test.tsx` (`7` tests) verifies `auditAccessibilityHtml()` (`100/100`, `0` issues) across all 21 rendered Studio views and workbenches, dark-mode `StudioView`, `AiExecutionInspector` error states, `TopBar` landmarks, `BenchmarksView`, `CliView`, and active/conditional workbench semantics. Compatibility checks now bundle all 27 browser ESM entrypoints (`20` `@valdevra/core` + `6` `@valdevra/ai-*` + `1` `@valdevra/react`), verify `0` `node:*` imports via `esbuild` metafiles, and enforce minified/gzip regression budgets (`@valdevra/core` root `410.63 KB` min / `131.94 KB` gz; modular subpaths max `69.25 KB` min); `pack:check` additionally runs packed CLI `deploy` & `audit security`, verifies browser `metafile` isolation across all 11 packed packages, and verifies `@valdevra/server` and core subpaths under CJS `createRequire()`. Screen-reader and multi-view browser WCAG runs remain open.
 
-The initial Vite entry bundle measured `1,159.17 kB` minified before route splitting. Studio, Modules, Benchmarks, and CLI views are lazy-loaded and Vite 8 `build.rolldownOptions.output.codeSplitting.groups` keeps every emitted chunk well below `500 kB`: current Vite 8 initial entry measures `471.89 kB` minified (`138.80 kB` gzip) on disk (`valdevra-audit` `429.11 kB`, `ModulesView` `338.90 kB`, `valdevra-ai` `127.93 kB`, `valdevra-cli` `72.91 kB`), and `test:production-server` enforces a `500,000 B` entry ceiling while `benchmark:production-http` enforces clean `SIGTERM` exit code `0` under load (`5,664` requests, `0` failed on Linux). This is a local build measurement, not a complete performance benchmark. The Windows package check required invoking npm through its Node CLI and using directory junctions (with a permission fallback) for the isolated consumer.
+The initial Vite entry bundle measured `1,159.17 kB` minified before route splitting. Studio, Modules, Benchmarks, and CLI views are lazy-loaded, `vite.config.ts` forces `process.env.NODE_ENV = 'production'` during `vite build` (preventing ambient `NODE_ENV=development` shells from bundling React dev/`jsxDEV`), and Vite 8 `build.rolldownOptions.output.codeSplitting.groups` keeps every emitted chunk well below `500 kB`: current Vite 8 initial entry measures `278.50 kB` minified (`84.94 kB` gzip) on disk (`valdevra-audit` `389.19 kB`, `ModulesView` `378.61 kB`, `valdevra-ai` `162.84 kB`, `valdevra-analytics` `159.19 kB`, `valdevra-cli` `39.45 kB`), and `test:production-server` enforces a `500,000 B` entry ceiling while `benchmark:production-http` enforces clean `SIGTERM` exit code `0` under load (`10,120` requests, `0` failed on Linux). This is a local build measurement, not a complete performance benchmark. The Windows package check required invoking npm through its Node CLI and using directory junctions (with a permission fallback) for the isolated consumer.
 
-Repository metadata now matches the checked-out `valdevra-studio/valdevra.js` remote: the private root package is named `valdevra.js`, and README, security-reporting, and all 11 package metadata URLs point to that repository. `bun install --frozen-lockfile` and the isolated package verification passed after these metadata changes.
+Repository metadata matches the `valdevra/valdevra.js` GitHub organization and `@valdevra/*` npm organization: the private root package is named `valdevra.js`, and README, security-reporting, issue config, analytics snapshot defaults, and all 11 package metadata URLs point to `https://github.com/valdevra/valdevra.js`. `bun install --frozen-lockfile` and isolated package verification passed after these metadata changes.
 
 ---
 
@@ -40,42 +40,44 @@ The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first versi
 
 | Package | Version | External Deps | Tarball Size (gzip / unpacked) | Status |
 | --- | --- | --- | --- | --- |
-| `@valdevra/types` | `1.1.2` | `0` | `86,479 B` / `424,583 B` | `VERIFIED` |
-| `@valdevra/core` | `1.1.2` | `0` | `675,023 B` / `3,130,736 B` | `VERIFIED` |
-| `@valdevra/ai-core` | `1.1.2` | `0` | `75,814 B` / `347,777 B` | `VERIFIED` |
-| `@valdevra/ai-models` | `1.1.2` | `0` | `68,906 B` / `363,672 B` | `VERIFIED` |
-| `@valdevra/ai-agents` | `1.1.2` | `0` | `66,950 B` / `340,492 B` | `VERIFIED` |
-| `@valdevra/ai-memory` | `1.1.2` | `0` | `44,326 B` / `202,680 B` | `VERIFIED` |
-| `@valdevra/ai-protocols` | `1.1.2` | `0` | `113,177 B` / `515,699 B` | `VERIFIED` |
-| `@valdevra/ai-evals` | `1.1.2` | `0` | `46,069 B` / `217,996 B` | `VERIFIED` |
-| `@valdevra/react` | `1.1.2` | `0` (`react` peer) | `64,221 B` / `276,790 B` | `VERIFIED` |
-| `@valdevra/server` | `1.1.2` | `0` (`express`/`ws` opt peer) | `673,759 B` / `3,244,114 B` | `VERIFIED` |
-| `@valdevra/cli` | `1.1.2` | `0` (`core`/`server` peer) | `102,431 B` / `452,550 B` | `VERIFIED` |
+| `@valdevra/types` | `1.1.2` | `0` | `107,915 B` / `522,395 B` | `VERIFIED` |
+| `@valdevra/core` | `1.1.2` | `0` | `950,524 B` / `4,293,034 B` | `VERIFIED` |
+| `@valdevra/ai-core` | `1.1.2` | `0` | `83,063 B` / `374,741 B` | `VERIFIED` |
+| `@valdevra/ai-models` | `1.1.2` | `0` | `112,408 B` / `559,792 B` | `VERIFIED` |
+| `@valdevra/ai-agents` | `1.1.2` | `0` | `72,545 B` / `372,397 B` | `VERIFIED` |
+| `@valdevra/ai-memory` | `1.1.2` | `0` | `63,561 B` / `263,008 B` | `VERIFIED` |
+| `@valdevra/ai-protocols` | `1.1.2` | `0` | `152,053 B` / `678,246 B` | `VERIFIED` |
+| `@valdevra/ai-evals` | `1.1.2` | `0` | `51,487 B` / `244,731 B` | `VERIFIED` |
+| `@valdevra/react` | `1.1.2` | `0` (`react` peer) | `94,141 B` / `406,566 B` | `VERIFIED` |
+| `@valdevra/server` | `1.1.2` | `0` (`express`/`ws` opt peer) | `859,998 B` / `4,142,885 B` | `VERIFIED` |
+| `@valdevra/cli` | `1.1.2` | `0` (`core`/`server` peer) | `191,017 B` / `852,218 B` | `VERIFIED` |
 
 **Measured `@valdevra/core` Browser ESM Bundle Weights** (source entries in `packages/core/src`, `esbuild`, `bundle: true`, `platform: browser`, `format: esm`, `minify: true`; gzip level 9):
 
 | Entry | Minified | Gzip |
 | --- | ---: | ---: |
-| Root barrel | `432.91 KB` | `137.83 KB` |
-| `./adapters` | `12.82 KB` | `4.92 KB` |
-| `./signals` | `15.60 KB` | `5.64 KB` |
-| `./validator` | `22.97 KB` | `4.96 KB` |
-| `./di` | `9.84 KB` | `2.90 KB` |
-| `./runtime` | `66.38 KB` | `22.32 KB` |
-| `./store` | `22.15 KB` | `8.29 KB` |
-| `./telemetry` | `12.57 KB` | `4.67 KB` |
-| `./governance` | `15.46 KB` | `5.42 KB` |
-| `./view` | `38.35 KB` | `13.28 KB` |
-| `./form` | `31.93 KB` | `11.09 KB` |
-| `./compiler` | `35.47 KB` | `13.32 KB` |
-| `./styles` | `17.93 KB` | `7.02 KB` |
-| `./i18n` | `11.74 KB` | `4.85 KB` |
-| `./seo` | `36.66 KB` | `11.40 KB` |
-| `./security` | `28.59 KB` | `10.82 KB` |
-| `./testing` | `83.72 KB` | `27.28 KB` |
-| `./config` | `15.76 KB` | `6.41 KB` |
-| `./router` | `48.63 KB` | `14.51 KB` |
-| `./data` | `41.66 KB` | `14.01 KB` |
+| Root barrel | `445.68 KB` | `149.96 KB` |
+| `./adapters` | `15.04 KB` | `6.09 KB` |
+| `./signals` | `15.99 KB` | `5.87 KB` |
+| `./validator` | `22.80 KB` | `5.32 KB` |
+| `./di` | `10.86 KB` | `3.23 KB` |
+| `./runtime` | `70.70 KB` | `24.69 KB` |
+| `./store` | `24.84 KB` | `9.27 KB` |
+| `./telemetry` | `13.63 KB` | `5.15 KB` |
+| `./governance` | `15.61 KB` | `5.92 KB` |
+| `./view` | `89.58 KB` | `31.82 KB` |
+| `./ui` | `89.90 KB` | `26.55 KB` |
+| `./form` | `34.20 KB` | `11.86 KB` |
+| `./compiler` | `37.90 KB` | `14.28 KB` |
+| `./styles` | `20.10 KB` | `8.01 KB` |
+| `./i18n` | `13.21 KB` | `5.42 KB` |
+| `./seo` | `34.56 KB` | `12.10 KB` |
+| `./security` | `30.46 KB` | `11.77 KB` |
+| `./testing` | `88.71 KB` | `31.43 KB` |
+| `./config` | `18.10 KB` | `7.34 KB` |
+| `./router` | `47.31 KB` | `15.93 KB` |
+| `./data` | `44.85 KB` | `15.37 KB` |
+| `./integrations` | `36.19 KB` | `11.97 KB` |
 
 ---
 

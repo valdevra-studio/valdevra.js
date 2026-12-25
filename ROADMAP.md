@@ -2,7 +2,7 @@
 
 Every capability in this repository is tracked honestly against compiled code, automated tests, and verified builds:
 
-- **Current source/release note**: Package manifests in this checkout are `1.1.1`; source versioning and npm publication are separate. The `1.1.1` release is prepared but not published in the current repository state. Check `CHANGELOG.md` and the registry before describing it as the latest published version.
+- **Current source/release note**: Package manifests in this checkout are `1.1.2`; source versioning and npm publication are separate. The `1.1.2` release is prepared but not published in the current repository state. Check `CHANGELOG.md` and the registry before describing it as the latest published version.
 - **PLANNED**: Specified in the VWF architecture directive, not yet implemented.
 - **IN PROGRESS**: Active architecture or adapter design underway.
 - **IMPLEMENTED**: Source code exists in the repository with strict TypeScript types.

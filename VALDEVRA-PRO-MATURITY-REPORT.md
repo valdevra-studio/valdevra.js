@@ -47,6 +47,6 @@
    - Multi-hour external load / APM soak validation (`REQ-34-PRO`, `DOM-34`).
    - Hosted Ubuntu GitHub Actions CI matrix across Node `20.19.0`, `22.12.0`, `22.x` & live platform deploy targets (`REQ-35-PRO`, `DOM-35`).
 2. **`P2` Ecosystem Gates (`3`):**
-   - Push `1.1.2` packages to npm registry & prune legacy unused root `dotenv` (`REQ-36-PRO`, `DOM-36`).
+   - Push `1.1.2` packages to npm registry & verify external consumer installs (`REQ-36-PRO`, `DOM-36`; unused root `dotenv` removed).
    - Live external AI provider roundtrips with caller-supplied keys (`REQ-37-PRO`, `DOM-37`).
    - Execute live third-party provider roundtrips via `IntegrationsPanel` vault (`REQ-38-PRO`, `DOM-38`).

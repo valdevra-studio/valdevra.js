@@ -11,6 +11,7 @@
 
 - [ ] `@valdevra/types` (zero runtime dependencies)
 - [ ] `@valdevra/core` (zero runtime dependencies, zero `node:*`, zero `react`)
+- [ ] `@valdevra/ai-*` (`ai-core`, `ai-models`, `ai-agents`, `ai-memory`, `ai-protocols`, `ai-evals`; zero external runtime dependencies)
 - [ ] `@valdevra/react` (browser-safe root `.`, `react-dom/server` isolated in `./server`)
 - [ ] `@valdevra/server`
 - [ ] `@valdevra/cli`

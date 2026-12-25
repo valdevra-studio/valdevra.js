@@ -75,5 +75,5 @@ jobs:
       - name: Workflow security checks
         run: npm run workflows:check
 
-      - name: Security and accessibility audits
-        run: npm run valdevra -- audit security && npm run valdevra -- audit a11y
+      - name: Security, accessibility, and SEO audits
+        run: npm run valdevra -- audit security --strict && npm run valdevra -- audit a11y --strict && npm run valdevra -- audit seo --strict

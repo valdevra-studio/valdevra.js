@@ -67,6 +67,7 @@ async function main() {
         'telemetry',
         'governance',
         'view',
+        'ui',
         'form',
         'compiler',
         'styles',
@@ -77,6 +78,7 @@ async function main() {
         'config',
         'router',
         'data',
+        'integrations',
       ]) {
         assert.ok(files.includes(`dist/${sub}.js`), `@valdevra/core tarball missing dist/${sub}.js`);
         assert.ok(files.includes(`dist/${sub}.d.ts`), `@valdevra/core tarball missing dist/${sub}.d.ts`);
@@ -209,6 +211,7 @@ import { createAuditLog as subCreateAuditLog } from '@valdevra/core/governance';
 import { defineConfig as subDefineConfig } from '@valdevra/core/runtime';
 import { defineTypedRoute as subDefineTypedRoute, createRouter as subCreateRouter, generateRouteManifest as subGenerateRouteManifest, createRouteRequestHandler as subCreateRouteRequestHandler, createRemoteRouteClient as subCreateRemoteRouteClient, bindBrowserRouter as subBindBrowserRouter, type TypedRouteDefinition, type RouteManifest, type NavigationTransitionState } from '@valdevra/core/router';
 import { serializeWireData as subSerializeWire, deserializeWireData as subDeserializeWire, defineDataLoader as subDefineDataLoader, createDataClient as subCreateDataClient, defineAction as subDefineAction, createActionRegistry as subCreateActionRegistry, createActionHandler as subCreateActionHandler, createActionClient as subCreateActionClient, deferData as subDeferData, streamDeferredData as subStreamDeferredData, consumeDeferredStream as subConsumeDeferredStream, type DataClient, type ActionRunner } from '@valdevra/core/data';
+import { createIntegrationRegistry as subCreateIntegrationRegistry, secretRef as subSecretRef, isSecretRef as subIsSecretRef, maskSecretValue as subMaskSecretValue } from '@valdevra/core/integrations';
 import { createFetchHandler, defineEndpoint, validateBody, compileFileRoutes, buildHref, defineStaticRoute, buildStaticSite, createIsrEngine, createPasswordHasher, createSeedRunner, createTestHttpClient, createConnectionPool, createReadWriteDatabase, createDatabaseRegistry, createUnitOfWork, checkDatabaseHealth, createStorageDisk, createStorageRegistry, checkStorageHealth, responseCache, createRenderCache, resolveStaticAssetCachePolicy } from '@valdevra/server';
 import { createMemoryArtifactBackend, createInstrumentedDriver, createRetryableDriver, createMemoryStorageAdapter, createArtifactStorageAdapter, createTieredCache as serverCreateTieredCache, createActionHandler as serverCreateActionHandler, createDataLoaderHandler as serverCreateDataLoaderHandler } from '@valdevra/server/adapters';
 import { createModelRegistry, createMockModel, defineTool, createInvocationContext, createSimpleTextAgent } from '@valdevra/ai-core';
@@ -517,6 +520,11 @@ const packHash = await packHasher.hashPassword('ValdevraPack#1');
 if (!(await packHasher.verifyPassword('ValdevraPack#1', packHash))) throw new Error('createPasswordHasher pack smoke failed');
 const packSeeds = createSeedRunner([{ id: 's1', run: () => 1 }]);
 if ((await packSeeds.run({}))[0]?.status !== 'seeded') throw new Error('createSeedRunner pack smoke failed');
+const packIntReg = subCreateIntegrationRegistry();
+const packRef = subSecretRef('api_key');
+if (!packIntReg || !subIsSecretRef(packRef) || subMaskSecretValue('sk_test_1234567890') === 'sk_test_1234567890') {
+  throw new Error('@valdevra/core/integrations pack smoke failed');
+}
 
 // Verify modular @valdevra/core/* subpaths share the exact reactive signal graph
 const subCount = coreSubSignal(3);
@@ -954,6 +962,7 @@ console.log('REACT_PACK_SMOKE_OK');
     'config',
     'router',
     'data',
+    'integrations',
   ]) {
     const subOut = await esbuild.build({
       entryPoints: [path.join(consumerDir, 'node_modules', '@valdevra', 'core', 'dist', `${sub}.js`)],
@@ -1067,11 +1076,307 @@ console.log('REACT_PACK_SMOKE_OK');
       process.execPath,
       [
         '-e',
-        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const valSub = r('@valdevra/core/validator'); const diSub = r('@valdevra/core/di'); const secSub = r('@valdevra/core/security'); const formSub = r('@valdevra/core/form'); const stylesSub = r('@valdevra/core/styles'); const i18nSub = r('@valdevra/core/i18n'); const seoSub = r('@valdevra/core/seo'); const viewSub = r('@valdevra/core/view'); const uiSub = r('@valdevra/core/ui'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const srv = r('@valdevra/server'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof valSub.v?.string !== 'function' || typeof diSub.createContainer !== 'function' || typeof secSub.buildSecurityHeaders !== 'function' || typeof formSub.createForm !== 'function' || typeof stylesSub.scopeCss !== 'function' || typeof i18nSub.createI18n !== 'function' || typeof seoSub.auditSeoMetadata !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof uiSub.ProgressRing !== 'function' || typeof uiSub.MultiSelect !== 'function' || typeof uiSub.JsonViewer !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
+        `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(consumerDir, 'package.json'))}); const core = r('@valdevra/core'); const sigs = r('@valdevra/core/signals'); const valSub = r('@valdevra/core/validator'); const diSub = r('@valdevra/core/di'); const secSub = r('@valdevra/core/security'); const formSub = r('@valdevra/core/form'); const stylesSub = r('@valdevra/core/styles'); const i18nSub = r('@valdevra/core/i18n'); const seoSub = r('@valdevra/core/seo'); const viewSub = r('@valdevra/core/view'); const uiSub = r('@valdevra/core/ui'); const testSub = r('@valdevra/core/testing'); const cfgSub = r('@valdevra/core/config'); const rtrSub = r('@valdevra/core/router'); const dataSub = r('@valdevra/core/data'); const intSub = r('@valdevra/core/integrations'); const srv = r('@valdevra/server'); const ai = r('@valdevra/ai-core'); const aiTools = r('@valdevra/ai-core/tools'); const models = r('@valdevra/ai-models'); const agents = r('@valdevra/ai-agents'); const orch = r('@valdevra/ai-agents/orchestration'); const mem = r('@valdevra/ai-memory'); const proto = r('@valdevra/ai-protocols'); const evals = r('@valdevra/ai-evals'); if (typeof core.createValdevraApp !== 'function' || typeof sigs.signal !== 'function' || typeof valSub.v?.string !== 'function' || typeof diSub.createContainer !== 'function' || typeof secSub.buildSecurityHeaders !== 'function' || typeof formSub.createForm !== 'function' || typeof stylesSub.scopeCss !== 'function' || typeof i18nSub.createI18n !== 'function' || typeof seoSub.auditSeoMetadata !== 'function' || typeof viewSub.renderViewToString !== 'function' || typeof uiSub.ProgressRing !== 'function' || typeof uiSub.MultiSelect !== 'function' || typeof uiSub.JsonViewer !== 'function' || typeof testSub.createTestSuite !== 'function' || typeof cfgSub.createConfigStore !== 'function' || typeof rtrSub.createRouter !== 'function' || typeof dataSub.createDataClient !== 'function' || typeof intSub.createIntegrationRegistry !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof ai.createModelRegistry !== 'function' || typeof aiTools.createToolExecutor !== 'function' || typeof models.createModelRouter !== 'function' || typeof agents.createRunner !== 'function' || typeof orch.createGraphAgent !== 'function' || typeof mem.createMemoryService !== 'function' || typeof proto.createMcpServer !== 'function' || typeof evals.runAgentEvaluation !== 'function') process.exit(1); console.log('CJS_OK');`,
       ],
       { cwd: consumerDir, encoding: 'utf8' }
     );
     assert.ok(cjsOut.includes('CJS_OK'));
+  }
+
+  // 6. Verify unified @valdevra/valdevra tarball completely standalone (ZERO sibling @valdevra/* packages!)
+  {
+    const unifiedDir = path.join(rootDir, 'packages', 'valdevra');
+    const unifiedPkg = JSON.parse(fs.readFileSync(path.join(unifiedDir, 'package.json'), 'utf8'));
+    assert.equal(unifiedPkg.name, '@valdevra/valdevra');
+    assert.equal(unifiedPkg.version, expectedVersion, 'Version mismatch on @valdevra/valdevra');
+    assert.equal(Boolean(unifiedPkg.private), false, '@valdevra/valdevra must not be private');
+    assert.equal(unifiedPkg.publishConfig?.access, 'public');
+    assert.deepEqual(Object.keys(unifiedPkg.dependencies ?? {}), []);
+
+    for (const internalName of pkgNames) {
+      const internalPkg = JSON.parse(
+        fs.readFileSync(path.join(rootDir, 'packages', internalName, 'package.json'), 'utf8')
+      );
+      assert.equal(
+        internalPkg.private,
+        true,
+        `Internal workspace @valdevra/${internalName} must remain "private": true`
+      );
+    }
+
+    const out = execNpm(['pack', '--pack-destination', tarballsDir, '--json'], {
+      cwd: unifiedDir,
+      encoding: 'utf8',
+    });
+    const jsonStart = out.indexOf('[\n');
+    const parsed = JSON.parse(jsonStart >= 0 ? out.slice(jsonStart) : out);
+    const info = parsed[0];
+    assert.ok(info?.filename, 'npm pack failed for @valdevra/valdevra');
+    const files = info.files.map((f) => f.path);
+    for (const required of ['package.json', 'README.md', 'LICENSE', 'dist/index.js', 'dist/index.d.ts', 'dist/cli/bin.js']) {
+      assert.ok(files.includes(required), `@valdevra/valdevra tarball missing ${required}`);
+    }
+    assert.equal(
+      files.some((f) => f.includes('.test.')),
+      false,
+      '@valdevra/valdevra tarball must exclude test files'
+    );
+
+    const unifiedConsumerDir = path.join(packRoot, 'unified-consumer');
+    const unifiedExtractDir = path.join(unifiedConsumerDir, 'node_modules', '@valdevra', 'valdevra');
+    fs.mkdirSync(unifiedExtractDir, { recursive: true });
+    execFileSync('tar', ['-xzf', path.join(tarballsDir, info.filename), '--strip-components=1', '-C', unifiedExtractDir], {
+      stdio: 'inherit',
+    });
+
+    for (const dep of ['react', 'react-dom', '@types']) {
+      const srcDep = path.join(rootDir, 'node_modules', dep);
+      const dstDep = path.join(unifiedConsumerDir, 'node_modules', dep);
+      if (fs.existsSync(srcDep)) {
+        try {
+          fs.symlinkSync(srcDep, dstDep, process.platform === 'win32' ? 'junction' : 'dir');
+        } catch (error) {
+          if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) throw error;
+          fs.cpSync(srcDep, dstDep, { recursive: true, dereference: true });
+        }
+      }
+    }
+
+    fs.writeFileSync(
+      path.join(unifiedConsumerDir, 'package.json'),
+      JSON.stringify({ name: 'valdevra-unified-consumer', private: true, type: 'module' }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(unifiedConsumerDir, 'tsconfig.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'ES2022',
+            module: 'NodeNext',
+            moduleResolution: 'NodeNext',
+            jsx: 'react-jsx',
+            strict: true,
+            skipLibCheck: false,
+            noEmit: true,
+          },
+          include: ['smoke-unified.ts', 'smoke-unified-react.tsx'],
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(unifiedConsumerDir, 'smoke-unified.ts'),
+      `import { createValdevraApp, createToken, signal as rootSignal, computed, effect, v } from '@valdevra/valdevra';
+import { createValdevraApp as coreCreateApp } from '@valdevra/valdevra/core';
+import type { VwfApplication } from '@valdevra/valdevra/types';
+import { signal as subSignal } from '@valdevra/valdevra/signals';
+import { v as subV } from '@valdevra/valdevra/validator';
+import { ProgressRing, computeProgressRingMetrics } from '@valdevra/valdevra/ui';
+import { createIntegrationRegistry, secretRef, isSecretRef } from '@valdevra/valdevra/integrations';
+import { createModelRegistry, createMockModel, createSimpleTextAgent, createRunner, createMemoryService, createMcpServer, defineEvalDataset } from '@valdevra/valdevra/ai';
+import { defineTool } from '@valdevra/valdevra/ai/core';
+import { createModelRouter } from '@valdevra/valdevra/ai/models';
+import { createMemorySessionService } from '@valdevra/valdevra/ai/agents';
+import { createInMemoryVectorStore } from '@valdevra/valdevra/ai/memory';
+import { createMcpClient, createInMemoryMcpTransport } from '@valdevra/valdevra/ai/protocols';
+import { createPromptInjectionGuardrail } from '@valdevra/valdevra/ai/evals';
+import { createFetchHandler, defineEndpoint } from '@valdevra/valdevra/server';
+import { createMemoryArtifactBackend } from '@valdevra/valdevra/server/adapters';
+import { runValdevraCli } from '@valdevra/valdevra/cli';
+
+if (rootSignal !== subSignal) throw new Error('Shared signal graph broken between root and ./signals');
+if (createValdevraApp !== coreCreateApp) throw new Error('Root and ./core createValdevraApp diverged');
+if (subV.string().safeParse('ok').success !== true) throw new Error('./validator failed');
+
+const count = rootSignal(2);
+const doubled = computed(() => count.get() * 2);
+let seen = 0;
+const stop = effect(() => { seen = doubled.get(); });
+count.set(7);
+stop();
+if (seen !== 14) throw new Error('Unified reactivity failed');
+
+const Tok = createToken<string>('tok');
+const app: VwfApplication = createValdevraApp({ config: { appName: 'unified-pack' } });
+app.container.registerValue(Tok, 'yes');
+await app.start();
+if (app.resolve(Tok) !== 'yes') throw new Error('Unified DI failed');
+await app.stop();
+
+if (typeof ProgressRing !== 'function' || computeProgressRingMetrics(50).percent !== 50) throw new Error('./ui failed');
+if (!createIntegrationRegistry() || !isSecretRef(secretRef('SECRET_KEY'))) throw new Error('./integrations failed');
+
+const mock = createMockModel({ id: 'u-mock', responses: ['ok'] });
+if (!createModelRegistry().register(mock) || createModelRouter({ models: [mock] }).provider !== 'router') throw new Error('./ai/models failed');
+const agent = createSimpleTextAgent({ name: 'u_agent', handler: () => 'u-ok' });
+const runner = createRunner({ appName: 'u', agent, sessionService: createMemorySessionService() });
+if ((await runner.run({ userId: 'u1', message: 'hi' })).finalText !== 'u-ok') throw new Error('./ai/agents failed');
+const mem = createMemoryService();
+await mem.addEntry({ appName: 'u', userId: 'u1', content: 'unified mem' });
+if ((await mem.search('unified mem')).length !== 1 || !createInMemoryVectorStore()) throw new Error('./ai/memory failed');
+const tool = defineTool({ name: 't', description: 't', parameters: v.object({}), execute: () => ({ ok: true }) });
+const mcp = createMcpServer({ name: 'u-mcp', tools: [tool] });
+if ((await createMcpClient({ transport: createInMemoryMcpTransport(mcp) }).listTools()).length !== 1) throw new Error('./ai/protocols failed');
+if (!createPromptInjectionGuardrail().id || defineEvalDataset({ id: 'd', name: 'D', cases: [] }).id !== 'd') throw new Error('./ai/evals failed');
+if (typeof createMemoryArtifactBackend().put !== 'function') throw new Error('./server/adapters failed');
+
+const handler = createFetchHandler({
+  endpoints: [
+    defineEndpoint({
+      id: 'u-ping',
+      summary: 'Ping',
+      method: 'POST',
+      path: '/api/ping',
+      requestSchema: v.object({ name: v.string() }),
+      handler: ({ body }) => ({ ok: true, name: body.name }),
+    }),
+  ],
+});
+const res = await handler(
+  new Request('https://example.test/api/ping', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Valdevra' }),
+  })
+);
+if (res.status !== 201 || typeof runValdevraCli !== 'function') throw new Error('./server or ./cli failed');
+console.log('UNIFIED_PACK_SMOKE_OK');
+`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(unifiedConsumerDir, 'smoke-unified-react.tsx'),
+      `import React from 'react';
+import { createValdevraApp, createToken } from '@valdevra/valdevra';
+import { ValdevraProvider, useService } from '@valdevra/valdevra/react';
+import { renderReactElementToSsrDocument } from '@valdevra/valdevra/react/server';
+
+const Label = createToken<string>('label');
+const app = createValdevraApp({ config: { appName: 'unified-react-pack' } });
+app.container.registerValue(Label, 'Unified');
+await app.start();
+function Badge() { return <span>{useService(Label)}</span>; }
+const html = renderReactElementToSsrDocument({
+  title: 'Unified',
+  element: <ValdevraProvider app={app}><Badge /></ValdevraProvider>,
+});
+if (!html.includes('<span>Unified</span>')) throw new Error('Unified React SSR failed');
+await app.stop();
+console.log('UNIFIED_REACT_SMOKE_OK');
+`,
+      'utf8'
+    );
+
+    execFileSync(fs.existsSync(tscBin) ? tscBin : 'tsc', ['-p', path.join(unifiedConsumerDir, 'tsconfig.json')], {
+      cwd: unifiedConsumerDir,
+      stdio: 'inherit',
+    });
+    const unifiedOut = execFileSync(fs.existsSync(tsxBin) ? tsxBin : 'tsx', [path.join(unifiedConsumerDir, 'smoke-unified.ts')], {
+      cwd: unifiedConsumerDir,
+      encoding: 'utf8',
+    });
+    assert.ok(unifiedOut.includes('UNIFIED_PACK_SMOKE_OK'));
+    const unifiedReactOut = execFileSync(
+      fs.existsSync(tsxBin) ? tsxBin : 'tsx',
+      [path.join(unifiedConsumerDir, 'smoke-unified-react.tsx')],
+      { cwd: unifiedConsumerDir, encoding: 'utf8' }
+    );
+    assert.ok(unifiedReactOut.includes('UNIFIED_REACT_SMOKE_OK'));
+
+    // CLI binary from standalone @valdevra/valdevra tarball (plain node, no tsx!)
+    const unifiedCliBin = path.join(unifiedExtractDir, 'dist', 'cli', 'bin.js');
+    assert.ok(fs.readFileSync(unifiedCliBin, 'utf8').startsWith('#!/usr/bin/env node\n'));
+    const unifiedCliVer = execFileSync(process.execPath, [unifiedCliBin, '--version'], {
+      cwd: unifiedConsumerDir,
+      encoding: 'utf8',
+    });
+    assert.ok(unifiedCliVer.includes(expectedVersion));
+
+    // Verify portable subpaths bundle for browser with zero node:* / react-dom / express / ws / @valdevra/* imports
+    for (const sub of [
+      'index.js',
+      'core.js',
+      'adapters.js',
+      'signals.js',
+      'validator.js',
+      'di.js',
+      'runtime.js',
+      'store.js',
+      'telemetry.js',
+      'governance.js',
+      'view.js',
+      'ui.js',
+      'form.js',
+      'compiler.js',
+      'styles.js',
+      'i18n.js',
+      'seo.js',
+      'security.js',
+      'testing.js',
+      'config.js',
+      'router.js',
+      'data.js',
+      'integrations.js',
+      'ai/index.js',
+      'ai/core.js',
+      'ai/models.js',
+      'ai/agents.js',
+      'ai/memory.js',
+      'ai/protocols.js',
+      'ai/evals.js',
+      'react/index.js',
+    ]) {
+      const bOut = await esbuild.build({
+        entryPoints: [path.join(unifiedExtractDir, 'dist', sub)],
+        bundle: true,
+        platform: 'browser',
+        format: 'esm',
+        external: sub === 'react/index.js' ? ['react', 'react-dom'] : [],
+        metafile: true,
+        write: false,
+        logLevel: 'silent',
+      });
+      assert.ok(bOut.outputFiles[0].text.length > 0, `@valdevra/valdevra/${sub} browser bundle empty`);
+      const leaked = Object.values(bOut.metafile.outputs).some((o) =>
+        o.imports.some((imp) => /^(?:node:|react-dom\/server|express$|ws$|@valdevra\/)/.test(imp.path))
+      );
+      assert.equal(leaked, false, `@valdevra/valdevra/${sub} leaked Node/SSR/server/@valdevra/* import`);
+    }
+
+    // Verify Node/Server/CLI entries have zero real @valdevra/* external imports (only relative dist imports + optional peers)
+    for (const nodeSub of ['server/index.js', 'server/adapters.js', 'cli/index.js']) {
+      const nOut = await esbuild.build({
+        entryPoints: [path.join(unifiedExtractDir, 'dist', nodeSub)],
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        external: ['express', 'ws', 'node:*'],
+        metafile: true,
+        write: false,
+        logLevel: 'silent',
+      });
+      const leakedPkg = Object.values(nOut.metafile.outputs).some((o) =>
+        o.imports.some((imp) => imp.path.startsWith('@valdevra/'))
+      );
+      assert.equal(leakedPkg, false, `@valdevra/valdevra/${nodeSub} leaked real @valdevra/* import`);
+    }
+
+    if (majorNode >= 22) {
+      const uCjsOut = execFileSync(
+        process.execPath,
+        [
+          '-e',
+          `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(unifiedConsumerDir, 'package.json'))}); const root = r('@valdevra/valdevra'); const sigs = r('@valdevra/valdevra/signals'); const ai = r('@valdevra/valdevra/ai'); const srv = r('@valdevra/valdevra/server'); const cli = r('@valdevra/valdevra/cli'); if (root.signal !== sigs.signal || typeof ai.createRunner !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof cli.runValdevraCli !== 'function') process.exit(1); console.log('UNIFIED_CJS_OK');`,
+        ],
+        { cwd: unifiedConsumerDir, encoding: 'utf8' }
+      );
+      assert.ok(uCjsOut.includes('UNIFIED_CJS_OK'));
+    }
+
+    packedFiles.valdevra = { size: info.size, unpackedSize: info.unpackedSize, count: files.length };
   }
 
   fs.rmSync(packRoot, { recursive: true, force: true });

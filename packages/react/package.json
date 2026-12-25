@@ -1,16 +1,17 @@
 {
   "name": "@valdevra/react",
   "version": "1.1.2",
+  "private": true,
   "description": "React 18/19 bindings, hooks, error/suspense boundaries, islands, and SSR helpers for Valdevra.js Pro",
   "license": "MIT",
   "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
-  "homepage": "https://github.com/valdevra-studio/valdevra.js#readme",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
   "bugs": {
-    "url": "https://github.com/valdevra-studio/valdevra.js/issues"
+    "url": "https://github.com/valdevra/valdevra.js/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/valdevra-studio/valdevra.js.git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
     "directory": "packages/react"
   },
   "keywords": [
@@ -54,7 +55,7 @@
   "scripts": {
     "build": "node ../../scripts/build-packages.mjs",
     "prepack": "npm run build",
-    "test": "tsx --tsconfig ../../tsconfig.packages.json --test src/react.test.tsx",
+    "test": "tsx --tsconfig ../../tsconfig.json --test src/react.test.tsx",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
   },
   "dependencies": {},

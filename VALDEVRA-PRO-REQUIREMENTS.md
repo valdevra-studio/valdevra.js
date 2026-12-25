@@ -29,7 +29,7 @@
 | `REQ-34-PRO` | `DOM-34` | `P1` | `PARTIAL` | `77.5%` | Persistent database load, multi-hour soak endurance & production SLA validation | External multi-hour production soak / cloud APM load test |
 | `REQ-35-PRO` | `DOM-35` | `P1` | `PARTIAL` | `77.5%` | GitHub-hosted Ubuntu CI matrix & live cloud deployment verification | Hosted Ubuntu GitHub CI matrix & live cloud provider pushes |
 | `REQ-36-DOCS-PRO` | `DOM-36` | `P1` | `VERIFIED` | `100%` | Authoritative V2 architecture, status, maturity tree & analytics docs synced through `ADR-250` | None locally |
-| `REQ-36-PRO` | `DOM-36` | `P2` | `PARTIAL` | `77.5%` | npm `1.1.2` registry publish, external consumer check & root `dotenv` cleanup | Live npm registry push (`NPM_TOKEN`) & root `dotenv` cleanup |
+| `REQ-36-PRO` | `DOM-36` | `P2` | `PARTIAL` | `77.5%` | npm `1.1.2` registry publish & external consumer verification | Live `@valdevra/valdevra` publish via GitHub Releases & npm Trusted Publishing (OIDC) |
 | `REQ-37-PRO` | `DOM-37` | `P2` | `PARTIAL` | `77.5%` | Live external LLM provider verification with user-supplied credentials | Live external OpenAI/Anthropic/Gemini/Ollama API keys |
 | `REQ-38-PRO` | `DOM-38` | `P2` | `PARTIAL` | `77.5%` | Authorized live external-provider integration roundtrips (SQL, Redis, S3/R2, Stripe, OIDC) | Live third-party SaaS credentials |
 

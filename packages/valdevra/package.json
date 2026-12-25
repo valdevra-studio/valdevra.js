@@ -1,0 +1,286 @@
+{
+  "name": "@valdevra/valdevra",
+  "version": "1.1.2",
+  "description": "Unified, modular, zero-external-dependency full-stack TypeScript web & AI agent framework with portable core, server, optional React 18/19 bindings, and CLI.",
+  "license": "MIT",
+  "author": "Valdevra.js Contributors <valdevra.com@gmail.com>",
+  "homepage": "https://github.com/valdevra/valdevra.js#readme",
+  "bugs": {
+    "url": "https://github.com/valdevra/valdevra.js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/valdevra/valdevra.js.git",
+    "directory": "packages/valdevra"
+  },
+  "keywords": [
+    "valdevra",
+    "vwf",
+    "framework",
+    "typescript",
+    "fullstack",
+    "signals",
+    "ssr",
+    "edge",
+    "ai-agents",
+    "cli",
+    "react"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "valdevra": "dist/cli/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "browser": "./dist/index.js",
+      "node": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "browser": "./dist/core.js",
+      "node": "./dist/core.js",
+      "default": "./dist/core.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "browser": "./dist/adapters.js",
+      "node": "./dist/adapters.js",
+      "default": "./dist/adapters.js"
+    },
+    "./signals": {
+      "types": "./dist/signals.d.ts",
+      "browser": "./dist/signals.js",
+      "node": "./dist/signals.js",
+      "default": "./dist/signals.js"
+    },
+    "./validator": {
+      "types": "./dist/validator.d.ts",
+      "browser": "./dist/validator.js",
+      "node": "./dist/validator.js",
+      "default": "./dist/validator.js"
+    },
+    "./di": {
+      "types": "./dist/di.d.ts",
+      "browser": "./dist/di.js",
+      "node": "./dist/di.js",
+      "default": "./dist/di.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "browser": "./dist/runtime.js",
+      "node": "./dist/runtime.js",
+      "default": "./dist/runtime.js"
+    },
+    "./store": {
+      "types": "./dist/store.d.ts",
+      "browser": "./dist/store.js",
+      "node": "./dist/store.js",
+      "default": "./dist/store.js"
+    },
+    "./telemetry": {
+      "types": "./dist/telemetry.d.ts",
+      "browser": "./dist/telemetry.js",
+      "node": "./dist/telemetry.js",
+      "default": "./dist/telemetry.js"
+    },
+    "./governance": {
+      "types": "./dist/governance.d.ts",
+      "browser": "./dist/governance.js",
+      "node": "./dist/governance.js",
+      "default": "./dist/governance.js"
+    },
+    "./view": {
+      "types": "./dist/view.d.ts",
+      "browser": "./dist/view.js",
+      "node": "./dist/view.js",
+      "default": "./dist/view.js"
+    },
+    "./ui": {
+      "types": "./dist/ui.d.ts",
+      "browser": "./dist/ui.js",
+      "node": "./dist/ui.js",
+      "default": "./dist/ui.js"
+    },
+    "./form": {
+      "types": "./dist/form.d.ts",
+      "browser": "./dist/form.js",
+      "node": "./dist/form.js",
+      "default": "./dist/form.js"
+    },
+    "./compiler": {
+      "types": "./dist/compiler.d.ts",
+      "browser": "./dist/compiler.js",
+      "node": "./dist/compiler.js",
+      "default": "./dist/compiler.js"
+    },
+    "./styles": {
+      "types": "./dist/styles.d.ts",
+      "browser": "./dist/styles.js",
+      "node": "./dist/styles.js",
+      "default": "./dist/styles.js"
+    },
+    "./i18n": {
+      "types": "./dist/i18n.d.ts",
+      "browser": "./dist/i18n.js",
+      "node": "./dist/i18n.js",
+      "default": "./dist/i18n.js"
+    },
+    "./seo": {
+      "types": "./dist/seo.d.ts",
+      "browser": "./dist/seo.js",
+      "node": "./dist/seo.js",
+      "default": "./dist/seo.js"
+    },
+    "./security": {
+      "types": "./dist/security.d.ts",
+      "browser": "./dist/security.js",
+      "node": "./dist/security.js",
+      "default": "./dist/security.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "browser": "./dist/testing.js",
+      "node": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "browser": "./dist/config.js",
+      "node": "./dist/config.js",
+      "default": "./dist/config.js"
+    },
+    "./router": {
+      "types": "./dist/router.d.ts",
+      "browser": "./dist/router.js",
+      "node": "./dist/router.js",
+      "default": "./dist/router.js"
+    },
+    "./data": {
+      "types": "./dist/data.d.ts",
+      "browser": "./dist/data.js",
+      "node": "./dist/data.js",
+      "default": "./dist/data.js"
+    },
+    "./integrations": {
+      "types": "./dist/integrations.d.ts",
+      "browser": "./dist/integrations.js",
+      "node": "./dist/integrations.js",
+      "default": "./dist/integrations.js"
+    },
+    "./ai": {
+      "types": "./dist/ai/index.d.ts",
+      "browser": "./dist/ai/index.js",
+      "node": "./dist/ai/index.js",
+      "default": "./dist/ai/index.js"
+    },
+    "./ai/core": {
+      "types": "./dist/ai/core.d.ts",
+      "browser": "./dist/ai/core.js",
+      "node": "./dist/ai/core.js",
+      "default": "./dist/ai/core.js"
+    },
+    "./ai/models": {
+      "types": "./dist/ai/models.d.ts",
+      "browser": "./dist/ai/models.js",
+      "node": "./dist/ai/models.js",
+      "default": "./dist/ai/models.js"
+    },
+    "./ai/agents": {
+      "types": "./dist/ai/agents.d.ts",
+      "browser": "./dist/ai/agents.js",
+      "node": "./dist/ai/agents.js",
+      "default": "./dist/ai/agents.js"
+    },
+    "./ai/memory": {
+      "types": "./dist/ai/memory.d.ts",
+      "browser": "./dist/ai/memory.js",
+      "node": "./dist/ai/memory.js",
+      "default": "./dist/ai/memory.js"
+    },
+    "./ai/protocols": {
+      "types": "./dist/ai/protocols.d.ts",
+      "browser": "./dist/ai/protocols.js",
+      "node": "./dist/ai/protocols.js",
+      "default": "./dist/ai/protocols.js"
+    },
+    "./ai/evals": {
+      "types": "./dist/ai/evals.d.ts",
+      "browser": "./dist/ai/evals.js",
+      "node": "./dist/ai/evals.js",
+      "default": "./dist/ai/evals.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "browser": "./dist/react/index.js",
+      "node": "./dist/react/index.js",
+      "default": "./dist/react/index.js"
+    },
+    "./react/server": {
+      "types": "./dist/react/server.d.ts",
+      "node": "./dist/react/server.js",
+      "default": "./dist/react/server.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "node": "./dist/server/index.js",
+      "default": "./dist/server/index.js"
+    },
+    "./server/adapters": {
+      "types": "./dist/server/adapters.d.ts",
+      "node": "./dist/server/adapters.js",
+      "default": "./dist/server/adapters.js"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "node": "./dist/cli/index.js",
+      "default": "./dist/cli/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-packages.mjs",
+    "prepack": "npm run build",
+    "test": "tsx --tsconfig ../../tsconfig.json --test src/valdevra.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p ../../tsconfig.packages.json --noEmit"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "express": "^4.18.0 || ^5.0.0",
+    "react": "^18.0.0 || ^19.0.0",
+    "react-dom": "^18.0.0 || ^19.0.0",
+    "ws": "^8.14.0"
+  },
+  "peerDependenciesMeta": {
+    "express": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "ws": {
+      "optional": true
+    }
+  }
+}

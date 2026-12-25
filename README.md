@@ -2,48 +2,49 @@
 
 **Valdevra.js (`1.1.2` source workspace)** is a modular, TypeScript-first full-stack web and AI agent framework with optional React 18/19 bindings. Its portable core targets Node.js `^20.19.0 || >=22.12.0`, Web Fetch / Edge Workers, and browsers. The CLI-generated Node starter has a separate `>=22.18.0` requirement.
 
-Repository: [`https://github.com/valdevra-studio/valdevra.js`](https://github.com/valdevra-studio/valdevra.js)
+Repository: [`https://github.com/valdevra/valdevra.js`](https://github.com/valdevra/valdevra.js)
 
 > The workspace version is not a promise of npm availability. Check the registry for the latest published package version before installing.
 
 Start with the [Getting Started guide](./docs/GETTING_STARTED.md), or choose a package below.
 
-## npm Packages (`11` Modular Workspaces · `0` External Runtime Dependencies)
+## Unified Public Package (`@valdevra/valdevra`)
 
-| Package | Purpose | Runtime Deps |
-| --- | --- | --- |
-| [`@valdevra/types`](./packages/types) | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
-| [`@valdevra/core`](./packages/core) | VWF Kernel (`createValdevraApp`), Native View Engine (`defineComponent`, `mountView`, `hydrateIslands`), 62 opt-in UI components (`./ui`), Multi-Layer Caching, Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security, Governance, Signals, Validator, DI, Telemetry, Testing, Config & 20 modular subpath exports | `0` |
-| [`@valdevra/ai-core`](./packages/ai-core) | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
-| [`@valdevra/ai-models`](./packages/ai-models) | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
-| [`@valdevra/ai-agents`](./packages/ai-agents) | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
-| [`@valdevra/ai-memory`](./packages/ai-memory) | Hybrid keyword + vector `createMemoryService()`, `createInMemoryVectorStore()` RAG, versioned artifact bridge, and agent memory tools | `0` |
-| [`@valdevra/ai-protocols`](./packages/ai-protocols) | Model Context Protocol (`createMcpServer`, `createMcpClient`), OpenAPI toolsets (`createOpenApiToolset`), and A2A (`createA2aServer`, `createRemoteA2aAgent`) | `0` |
-| [`@valdevra/ai-evals`](./packages/ai-evals) | W3C AI observability (`createAiObservabilityPlugin`), PII/injection guardrails (`composeGuardrails`), offline trace replay, and trajectory evaluation | `0` |
-| [`@valdevra/react`](./packages/react) | Optional React 18/19 integration bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`, `./server`) | `0` (`react` peer) |
-| [`@valdevra/server`](./packages/server) | Router, Middleware (`responseCache` with `Vary`/SWR/`HEAD`), Static Asset Cache Policies (`resolveStaticAssetCachePolicy`), Render Cache (`createRenderCache`), GraphQL + DataLoader, RSC Flight Wire, Native View SSR (`renderViewToString`, `renderViewToStream`, `renderValdevraPage`), SSG & Epoch-Fenced Byte-Bounded ISR (`createIsrEngine`), Multi-Tenancy, Edge Fetch, Workflows, Unified Object Storage (`createStorageDisk`, `createLocalStorageAdapter`, `createStorageRegistry`, `checkStorageHealth`, S3/R2 & GCS), Edge Deployers, SQL + Connection Pools + Read/Write Replicas + Multi-DB Registry + Unit-of-Work + Safe Retries + Transactional Rollback, JWT/OAuth2/OIDC/RBAC, SSR, `./adapters` | `0` (`express`/`ws` optional) |
-| [`@valdevra/cli`](./packages/cli) | Zero-dep CLI (`create`, `dev`, `build`, `preview`, `start`, `deploy`, `inspect`, `generate [form\|i18n\|view\|graphql\|rsc\|...]`, `migrate`, `cache`, `bench`, `lint`, `typecheck`, `doctor`, `audit`) | `0` (`core`/`server` peer) |
+Valdevra.js publishes as **one unified public npm package — [`@valdevra/valdevra`](./packages/valdevra)** — with **0 external runtime dependencies** and optional peer dependencies (`react`, `react-dom`, `express`, `ws`). The `11` internal packages below stay `"private": true` inside this repository to preserve strict modular boundaries.
+
+| Internal Workspace (`private`) | Unified Subpath(s) in `@valdevra/valdevra` | Purpose | Runtime Deps |
+| --- | --- | --- | --- |
+| [`@valdevra/types`](./packages/types) | `./types` | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
+| [`@valdevra/core`](./packages/core) | `.`, `./core`, plus `21` subpaths (`./signals`, `./ui`, `./form`, `./router`, `./data`, ...) | VWF Kernel (`createValdevraApp`), Native View Engine, 67 opt-in UI components (`./ui`), Multi-Layer Caching, Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security, Governance, Integrations, Signals, Validator, DI, Telemetry, Testing, Config | `0` |
+| [`@valdevra/ai-core`](./packages/ai-core) | `./ai`, `./ai/core` | Unified AI model/tool/HITL contracts (`createModelRegistry`, `createMockModel`, `defineTool`, `createAgentTool`, `createApprovalManager`, `createToolExecutor`) | `0` |
+| [`@valdevra/ai-models`](./packages/ai-models) | `./ai/models` | Zero-dep OpenAI, Anthropic, Gemini, and Ollama providers + structured JSON extraction + fallback/cost-aware `createModelRouter()` | `0` |
+| [`@valdevra/ai-agents`](./packages/ai-agents) | `./ai/agents` | Stateful agent runtime (`createLlmAgent`, `createRunner`, `createMemorySessionService`, `PlanReActPlanner`, `Sequential`/`Parallel`/`Loop`/`Graph` workflows) | `0` |
+| [`@valdevra/ai-memory`](./packages/ai-memory) | `./ai/memory` | Hybrid keyword + vector `createMemoryService()`, `createInMemoryVectorStore()` RAG, versioned artifact bridge, and agent memory tools | `0` |
+| [`@valdevra/ai-protocols`](./packages/ai-protocols) | `./ai/protocols` | Model Context Protocol (`createMcpServer`, `createMcpClient`), OpenAPI toolsets (`createOpenApiToolset`), and A2A (`createA2aServer`, `createRemoteA2aAgent`) | `0` |
+| [`@valdevra/ai-evals`](./packages/ai-evals) | `./ai/evals` | W3C AI observability (`createAiObservabilityPlugin`), PII/injection guardrails (`composeGuardrails`), offline trace replay, and trajectory evaluation | `0` |
+| [`@valdevra/react`](./packages/react) | `./react`, `./react/server` | Optional React 18/19 integration bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`) | `0` (`react` peer) |
+| [`@valdevra/server`](./packages/server) | `./server`, `./server/adapters` | Router, Middleware, Static Asset Cache Policies, Render Cache, GraphQL + DataLoader, RSC Flight Wire, Native View SSR, SSG & ISR, Multi-Tenancy, Edge Fetch, Workflows, Object Storage, Edge Deployers, SQL/Pools, JWT/OAuth2/OIDC/RBAC | `0` (`express`/`ws` optional) |
+| [`@valdevra/cli`](./packages/cli) | `./cli` + `valdevra` bin | Zero-dep CLI (`create`, `dev`, `build`, `preview`, `start`, `deploy`, `inspect`, `generate`, `migrate`, `cache`, `bench`, `lint`, `typecheck`, `doctor`, `audit`) | `0` |
 
 ## Quick Install
 
 ```bash
-# Independent Full-Stack Core + Server (zero React requirement)
-npm install @valdevra/core @valdevra/server
+# Install the single unified package (zero external runtime dependencies)
+npm install @valdevra/valdevra
 ```
 
 ```ts
-// Granular Core Subpath Imports (tree-shaken, shared signal graph)
-import { signal, computed } from '@valdevra/core/signals';
-import { v } from '@valdevra/core/validator';
-import { createForm } from '@valdevra/core/form';
+// Modular subpath imports from one install (tree-shaken, shared signal graph)
+import { signal, computed } from '@valdevra/valdevra/signals';
+import { v } from '@valdevra/valdevra/validator';
+import { createForm } from '@valdevra/valdevra/form';
+import { createFetchHandler } from '@valdevra/valdevra/server';
+import { createRunner } from '@valdevra/valdevra/ai';
 ```
 
 ```bash
-# Optional React 18/19 adapter + AI Platform packages (zero external runtime dependencies)
-npm install @valdevra/react @valdevra/ai-core @valdevra/ai-models @valdevra/ai-agents @valdevra/ai-memory @valdevra/ai-protocols @valdevra/ai-evals
-
-# Scaffold a new project with the CLI
-npx @valdevra/cli create my-pro-app --target node
+# Scaffold a new project with the bundled CLI
+npx @valdevra/valdevra create my-pro-app --target node
 ```
 
 ## Run the Studio server
@@ -87,7 +88,7 @@ node scripts/publish-packages.mjs --dry-run
 ## Architecture & Documentation
 
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
-- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.2 SDK contract specification (`20` modular subpaths)
+- [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.2 SDK contract specification (`21` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
 - [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-040)
 - [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
@@ -97,6 +98,7 @@ node scripts/publish-packages.mjs --dry-run
 - [SECURITY.md](./SECURITY.md) — Cryptographic guarantees, SQL parameterization, redaction, and vulnerability reporting
 - [CHANGELOG.md](./CHANGELOG.md) — Prepared `1.1.2` release notes and SemVer history
 - [docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md) — Runtime selection, first endpoint, integrations, and local verification
+- [docs/PUBLISHING.md](./docs/PUBLISHING.md) — Publishing `@valdevra/*` packages from `valdevra/valdevra.js` to npm via GitHub Actions and npm Trusted Publishing (OIDC)
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — Strict TypeScript, package isolation, and PR standards
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) — Contributor Covenant 2.1 community standards
 - [LICENSE](./LICENSE) — MIT License

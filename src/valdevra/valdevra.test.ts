@@ -1368,8 +1368,9 @@ test('Clean Architecture Boundaries: @valdevra/core isolates React & Node built-
   assert.equal(Object.keys(corePkg.dependencies ?? {}).length, 0);
   assert.equal(corePkg.sideEffects, false);
 
-  // Verify no package uses pnpm-only workspace:* protocol and all 5 packages are ready for public npm publishing
-  for (const pkgName of ['types', 'core', 'react', 'server', 'cli']) {
+  // Verify no workspace uses pnpm-only workspace:* protocol, internal workspaces remain private,
+  // and @valdevra/valdevra is the sole unified public npm package.
+  for (const pkgName of ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli', 'valdevra']) {
     const rawPkg = fs.readFileSync(path.resolve(`packages/${pkgName}/package.json`), 'utf8');
     assert.equal(rawPkg.includes('workspace:'), false, `packages/${pkgName}/package.json must not lock out npm with workspace:*`);
     const parsedPkg = JSON.parse(rawPkg) as {
@@ -1381,9 +1382,13 @@ test('Clean Architecture Boundaries: @valdevra/core isolates React & Node built-
       publishConfig?: { access?: string };
       repository?: { url?: string; directory?: string };
     };
-    assert.notEqual(parsedPkg.private, true, `packages/${pkgName} must not be private`);
+    if (pkgName === 'valdevra') {
+      assert.notEqual(parsedPkg.private, true, 'packages/valdevra must not be private');
+      assert.equal(parsedPkg.publishConfig?.access, 'public');
+    } else {
+      assert.equal(parsedPkg.private, true, `internal workspace packages/${pkgName} must be private`);
+    }
     assert.equal(parsedPkg.license, 'MIT');
-    assert.equal(parsedPkg.publishConfig?.access, 'public');
     assert.equal(parsedPkg.main, './dist/index.js');
     assert.equal(parsedPkg.types, './dist/index.d.ts');
     assert.ok(parsedPkg.files?.includes('dist'));
@@ -1392,6 +1397,7 @@ test('Clean Architecture Boundaries: @valdevra/core isolates React & Node built-
     assert.equal(parsedPkg.repository?.directory, `packages/${pkgName}`);
   }
   assert.equal(fs.existsSync(path.resolve('.github/workflows/ci.yml')), true);
+  assert.equal(fs.existsSync(path.resolve('.github/workflows/release.yml')), true);
   assert.equal(fs.existsSync(path.resolve('.github/workflows/publish.yml')), true);
 });
 

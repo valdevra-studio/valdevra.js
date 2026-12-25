@@ -4,6 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   analyzeValdevraProject,
   checkValdevraUpgrade,
@@ -15,6 +16,8 @@ import {
   runValdevraCli,
 } from './index.ts';
 import { VALDEVRA_RELEASE } from '../../../src/valdevra/runtime.ts';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
 test('@valdevra/cli: version, doctor, create, generate resource & generate plugin to disk', async () => {
   const logs: string[] = [];
@@ -1309,12 +1312,12 @@ test('CLI analyze, inspect deps, multi-file audit a11y/seo & doctor governance g
     // 4. Doctor prints Package Governance summary
     const docLogs: string[] = [];
     const docCode = await runValdevraCli(['doctor'], {
-      cwd: process.cwd(),
+      cwd: REPO_ROOT,
       log: (l) => docLogs.push(l),
       error: () => {},
     });
     assert.equal(docCode, 0);
-    assert.ok(docLogs.some((l) => l.includes('Package Governance: 11 workspace pkgs')));
+    assert.ok(docLogs.some((l) => l.includes('Package Governance: 12 workspace pkgs')));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -1539,7 +1542,7 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
     // 5. valdevra docs (--list, topic lookup, --search & unknown topic exit code)
     const docsListLogs: string[] = [];
     assert.equal(
-      await runValdevraCli(['docs', '--list', '--dir', process.cwd(), '--json'], {
+      await runValdevraCli(['docs', '--list', '--dir', REPO_ROOT, '--json'], {
         cwd: tmpRoot,
         log: (l) => docsListLogs.push(l),
         error: () => {},
@@ -1554,14 +1557,14 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
     assert.ok(docsListOut.topics.some((t) => t.id === 'cli'));
     assert.ok(docsListOut.topics.some((t) => t.id === 'router'));
 
-    const docsTopicReport = lookupValdevraDocs(process.cwd(), { topic: 'router' });
+    const docsTopicReport = lookupValdevraDocs(REPO_ROOT, { topic: 'router' });
     assert.equal(docsTopicReport.selectedTopic?.id, 'router');
     assert.equal(docsTopicReport.selectedTopic?.packageName, '@valdevra/core/router');
     assert.ok(docsTopicReport.selectedTopic?.keyExports.includes('createRouter'));
 
     const docsSearchLogs: string[] = [];
     assert.equal(
-      await runValdevraCli(['docs', '--search', 'security', '--dir', process.cwd(), '--json'], {
+      await runValdevraCli(['docs', '--search', 'security', '--dir', REPO_ROOT, '--json'], {
         cwd: tmpRoot,
         log: (l) => docsSearchLogs.push(l),
         error: () => {},
