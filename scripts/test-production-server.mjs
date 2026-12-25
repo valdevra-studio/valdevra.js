@@ -552,17 +552,44 @@ try {
     throw new Error(`Unexpected /api/valdevra/analytics/overview status (${analyticsOverviewRes.status}).`);
   }
   const analyticsOverview = await analyticsOverviewRes.json();
+  const openGateReqs = Array.isArray(analyticsOverview?.requirements)
+    ? analyticsOverview.requirements.filter((r) => r.status !== 'VERIFIED' || (r.blockers?.length ?? 0) > 0)
+    : [];
   if (
     analyticsOverview?.ok !== true ||
     analyticsOverview?.reconciliation?.totalNativeUiComponents !== 67 ||
     analyticsOverview?.domains?.length !== 38 ||
     analyticsOverview?.components?.length !== 79 ||
+    analyticsOverview?.requirements?.length !== 53 ||
+    openGateReqs.length !== 8 ||
     analyticsOverview?.domainProDistribution?.['PRO-5'] !== 30 ||
     analyticsOverview?.domainProDistribution?.['PRO-4'] !== 8 ||
     analyticsOverview?.repository?.releaseVersion !== '1.1.2' ||
     analyticsOverview?.verification?.hostedCiVerified !== false
   ) {
     throw new Error(`Unexpected PRO Analytics overview payload: ${JSON.stringify(analyticsOverview?.reconciliation)}`);
+  }
+
+  const analyticsMdRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/analytics/overview?format=markdown`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const analyticsMdText = analyticsMdRes.status === 200 ? await analyticsMdRes.text() : '';
+  if (
+    analyticsMdRes.status !== 200 ||
+    !analyticsMdRes.headers.get('content-type')?.includes('text/markdown') ||
+    !analyticsMdText.includes('## Open External & Operational Gates (8)')
+  ) {
+    throw new Error(`Unexpected /api/valdevra/analytics/overview?format=markdown response (${analyticsMdRes.status}).`);
+  }
+
+  for (const badFormatQuery of ['invalid', 'json%0a']) {
+    const badFormatRes = await fetch(
+      `http://127.0.0.1:${port}/api/valdevra/analytics/overview?format=${badFormatQuery}`,
+      { signal: AbortSignal.timeout(2_000) }
+    );
+    if (badFormatRes.status !== 400) {
+      throw new Error(`Invalid analytics overview format '${badFormatQuery}' did not reject with 400 (got ${badFormatRes.status}).`);
+    }
   }
 
   const analyticsPostRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/analytics/snapshots`, {
@@ -575,12 +602,18 @@ try {
     throw new Error(`POST /api/valdevra/analytics/snapshots returned ${analyticsPostRes.status}.`);
   }
   const analyticsPostJson = await analyticsPostRes.json();
-  if (analyticsPostJson?.ok !== true || !analyticsPostJson?.snapshot?.snapshotId) {
-    throw new Error('POST /api/valdevra/analytics/snapshots did not return snapshotId.');
+  if (
+    analyticsPostJson?.ok !== true ||
+    !analyticsPostJson?.snapshot?.snapshotId ||
+    analyticsPostJson?.snapshot?.domainProDistribution?.['PRO-5'] !== 30 ||
+    analyticsPostJson?.snapshot?.proDistribution?.['PRO-4'] !== 69 ||
+    analyticsPostJson?.snapshot?.priorityDistribution?.P0 !== 0
+  ) {
+    throw new Error('POST /api/valdevra/analytics/snapshots missing snapshotId or distribution parity fields.');
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-249`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-250`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {

@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Package Map
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 All **11** publishable `@valdevra/*` packages are at version **`1.1.2`** (prepared workspace source release; not yet published to npm), with **`0` external runtime dependencies** and **`0` `workspace:` leaks** verified by `npm run pack:check`.
 
 | Package | Exports | Optional / Peer Deps | Runtime Target |

@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Architecture Record
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 Complements [ARCHITECTURE.md](./ARCHITECTURE.md) and [docs/CORE_SDK.md](./docs/CORE_SDK.md).
 
 ## Architectural Principles

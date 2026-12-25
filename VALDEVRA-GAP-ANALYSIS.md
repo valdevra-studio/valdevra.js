@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Gap Analysis
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 Rendering-specific gap analysis: [VALDEVRA-RENDERING-GAP-ANALYSIS.md](./VALDEVRA-RENDERING-GAP-ANALYSIS.md).  
 PRO maturity & scored gaps: [VALDEVRA-PRO-MATURITY-REPORT.md](./VALDEVRA-PRO-MATURITY-REPORT.md) | [VALDEVRA-PRO-REQUIREMENTS.md](./VALDEVRA-PRO-REQUIREMENTS.md).  
 Full 36-category audit details: [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md).

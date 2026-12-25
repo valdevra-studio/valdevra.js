@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
+import { Camera, Check, ChevronDown, ChevronRight, Copy, RefreshCw } from 'lucide-react';
 import {
   createAnalyticsDashboardService,
+  formatAnalyticsOverviewMarkdown,
   type AnalyticsOverviewPayload,
   type DomainScoreSummary,
   type ProMaturityLevel,
   type ScoredComponentNode,
+  type ScoredRequirement,
   type SnapshotDiffReport,
 } from '../valdevra/analytics/index';
 
-type AnalyticsSubView = 'domains' | 'components' | 'snapshots' | 'integrations';
-type AnalyticsSortKey = 'id' | 'readiness-desc' | 'readiness-asc' | 'functional-desc';
+type AnalyticsSubView = 'domains' | 'components' | 'requirements' | 'snapshots' | 'integrations';
+type AnalyticsSortKey = 'id' | 'readiness-desc' | 'readiness-asc' | 'functional-desc' | 'priority-asc';
 
 interface SnapshotSummaryItem {
   snapshotId: string;
@@ -61,14 +63,18 @@ export function AnalyticsPanel() {
   const [sortBy, setSortBy] = useState<AnalyticsSortKey>('id');
   const [expandedDomainId, setExpandedDomainId] = useState<string | null>(null);
   const [expandedComponentId, setExpandedComponentId] = useState<string | null>(null);
+  const [expandedRequirementId, setExpandedRequirementId] = useState<string | null>(null);
   const [compareFromId, setCompareFromId] = useState<string>('');
   const [compareToId, setCompareToId] = useState<string>('');
   const compareFromRef = useRef<string>('');
   const compareToRef = useRef<string>('');
   const isMountedRef = useRef(true);
   const requestSeqRef = useRef(0);
+  const capturingInFlightRef = useRef(false);
+  const lastHandledCaptureIdRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [capturing, setCapturing] = useState(false);
+  const [copiedReport, setCopiedReport] = useState(false);
   const [streamStatus, setStreamStatus] = useState<'local' | 'connecting' | 'live'>('local');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -134,25 +140,44 @@ export function AnalyticsPanel() {
     const onSync = () => {
       if (isMountedRef.current) setStreamStatus('live');
     };
-    const onRecorded = () => {
+    const onRecorded = (event: MessageEvent<string>) => {
       if (!isMountedRef.current) return;
       setStreamStatus('live');
+      if (capturingInFlightRef.current) {
+        return;
+      }
+      if (typeof event.data === 'string' && event.data.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(event.data) as { snapshotId?: string };
+          if (parsed.snapshotId && parsed.snapshotId === lastHandledCaptureIdRef.current) {
+            lastHandledCaptureIdRef.current = null;
+            return;
+          }
+        } catch {
+          // Ignore malformed SSE payload and fall back to refresh
+        }
+      }
       void loadAnalytics();
     };
     es.addEventListener('analytics-sync', onSync);
-    es.addEventListener('snapshot-recorded', onRecorded);
+    es.addEventListener('snapshot-recorded', onRecorded as EventListener);
     es.onerror = () => {
       if (isMountedRef.current) setStreamStatus('local');
     };
     return () => {
       isMountedRef.current = false;
       es.removeEventListener('analytics-sync', onSync);
-      es.removeEventListener('snapshot-recorded', onRecorded);
+      es.removeEventListener('snapshot-recorded', onRecorded as EventListener);
       es.close();
     };
   }, [loadAnalytics]);
 
   const handleCaptureSnapshot = async () => {
+    capturingInFlightRef.current = true;
+    compareFromRef.current = '';
+    compareToRef.current = '';
+    setCompareFromId('');
+    setCompareToId('');
     setCapturing(true);
     setError(null);
     setStatusMessage(null);
@@ -171,10 +196,11 @@ export function AnalyticsPanel() {
         diff: SnapshotDiffReport | null;
       };
       if (!isMountedRef.current) return;
-      compareFromRef.current = '';
-      compareToRef.current = '';
-      setCompareFromId('');
-      setCompareToId('');
+      lastHandledCaptureIdRef.current = data.snapshot.snapshotId;
+      setSnapshots((prev) =>
+        prev.some((s) => s.snapshotId === data.snapshot.snapshotId) ? prev : [...prev, data.snapshot]
+      );
+      setLatestDiff(data.diff ?? null);
       setStatusMessage(
         `Captured immutable snapshot ${data.snapshot.snapshotId} (PRO Readiness ${data.snapshot.globalMetrics.proProductionReadinessPct}%).`
       );
@@ -183,7 +209,80 @@ export function AnalyticsPanel() {
       if (!isMountedRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to capture snapshot');
     } finally {
+      capturingInFlightRef.current = false;
       if (isMountedRef.current) setCapturing(false);
+    }
+  };
+
+  const handleCopyReport = async () => {
+    setError(null);
+    const markdown = formatAnalyticsOverviewMarkdown(overview);
+    try {
+      let copied = false;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(markdown);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied && typeof document !== 'undefined') {
+        const textarea = document.createElement('textarea');
+        textarea.value = markdown;
+        textarea.setAttribute('readonly', '');
+        textarea.setAttribute('aria-hidden', 'true');
+        textarea.className = 'fixed -left-[9999px] top-0 opacity-0 pointer-events-none';
+        document.body.appendChild(textarea);
+        try {
+          textarea.focus({ preventScroll: true });
+          textarea.select();
+          textarea.setSelectionRange(0, markdown.length);
+          copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+        } finally {
+          textarea.remove();
+        }
+      }
+      if (copied) {
+        if (!isMountedRef.current) return;
+        setCopiedReport(true);
+        setStatusMessage(
+          `Copied Markdown analytics report (${overview.snapshotId}, ${(overview.requirements ?? []).length} requirements) to clipboard.`
+        );
+        window.setTimeout(() => {
+          if (isMountedRef.current) setCopiedReport(false);
+        }, 2000);
+        return;
+      }
+      if (typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = `valdevra-analytics-${overview.snapshotId}.md`;
+        link.setAttribute('aria-hidden', 'true');
+        link.className = 'hidden';
+        document.body.appendChild(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        }
+        if (!isMountedRef.current) return;
+        setCopiedReport(true);
+        setStatusMessage(
+          `Downloaded Markdown analytics report valdevra-analytics-${overview.snapshotId}.md (${(overview.requirements ?? []).length} requirements).`
+        );
+        window.setTimeout(() => {
+          if (isMountedRef.current) setCopiedReport(false);
+        }, 2000);
+        return;
+      }
+      throw new Error('Clipboard and download APIs are unavailable in this browser context.');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Unable to copy Markdown report');
     }
   };
 
@@ -248,6 +347,63 @@ export function AnalyticsPanel() {
       return a.id.localeCompare(b.id);
     });
   }, [overview.components, queryNorm, statusFilter, sortBy]);
+
+  const allRequirements = useMemo<readonly ScoredRequirement[]>(
+    () => overview.requirements ?? [],
+    [overview.requirements]
+  );
+
+  const openGatesCount = useMemo(
+    () => allRequirements.filter((req) => req.status !== 'VERIFIED' || req.blockers.length > 0).length,
+    [allRequirements]
+  );
+
+  const filteredRequirements = useMemo<ScoredRequirement[]>(() => {
+    const priorityRank: Record<ScoredRequirement['priority'], number> = {
+      P0: 0,
+      P1: 1,
+      P2: 2,
+      P3: 3,
+    };
+    const base = allRequirements.filter((req) => {
+      if (statusFilter !== 'all') {
+        if (statusFilter === 'OPEN_GATES') {
+          if (req.status === 'VERIFIED' && req.blockers.length === 0) return false;
+        } else if (statusFilter === 'VERIFIED' || statusFilter === 'PARTIAL' || statusFilter === 'BLOCKED') {
+          if (req.status !== statusFilter) return false;
+        } else if (statusFilter === 'P0' || statusFilter === 'P1' || statusFilter === 'P2') {
+          if (req.priority !== statusFilter) return false;
+        }
+      }
+      if (!queryNorm) return true;
+      const missingEvidence = req.requiredEvidence.filter((e) => !req.actualEvidence.includes(e));
+      return (
+        req.id.toLowerCase().includes(queryNorm) ||
+        req.title.toLowerCase().includes(queryNorm) ||
+        req.domainId.toLowerCase().includes(queryNorm) ||
+        req.objective.toLowerCase().includes(queryNorm) ||
+        req.apiContract.toLowerCase().includes(queryNorm) ||
+        req.blockers.some((b) => b.toLowerCase().includes(queryNorm)) ||
+        missingEvidence.some((e) => e.toLowerCase().includes(queryNorm))
+      );
+    });
+
+    return [...base].sort((a, b) => {
+      if (sortBy === 'readiness-desc') return b.readinessPct - a.readinessPct || a.id.localeCompare(b.id);
+      if (sortBy === 'readiness-asc') return a.readinessPct - b.readinessPct || a.id.localeCompare(b.id);
+      if (sortBy === 'functional-desc') {
+        return b.implementationPct - a.implementationPct || a.id.localeCompare(b.id);
+      }
+      if (sortBy === 'priority-asc') {
+        return (
+          priorityRank[a.priority] - priorityRank[b.priority] ||
+          a.readinessPct - b.readinessPct ||
+          a.id.localeCompare(b.id)
+        );
+      }
+      return a.id.localeCompare(b.id);
+    });
+  }, [allRequirements, queryNorm, statusFilter, sortBy]);
 
   const filteredSnapshots = useMemo<SnapshotSummaryItem[]>(() => {
     if (!queryNorm) return snapshots;
@@ -368,44 +524,61 @@ export function AnalyticsPanel() {
 
       {/* Controls Toolbar */}
       <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="analytics-search" className="sr-only">
-            Filter domains or components
-          </label>
-          <input
-            id="analytics-search"
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by ID, domain, component, module..."
-            className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          />
-          <button
-            type="button"
-            onClick={() => void loadAnalytics()}
-            disabled={loading}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCaptureSnapshot()}
-            disabled={capturing}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
-          >
-            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{capturing ? 'Capturing...' : 'Capture Snapshot'}</span>
-          </button>
+        <div className="flex flex-col gap-2">
+          <div className="w-full">
+            <label htmlFor="analytics-search" className="sr-only">
+              Filter domains, components, or requirements
+            </label>
+            <input
+              id="analytics-search"
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by ID, domain, requirement, module..."
+              className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadAnalytics()}
+              disabled={loading}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyReport()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+            >
+              {copiedReport ? (
+                <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{copiedReport ? 'Copied' : 'Copy Report'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCaptureSnapshot()}
+              disabled={capturing}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
+            >
+              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{capturing ? 'Capturing...' : 'Capture Snapshot'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="vwf-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto pb-0.5 sm:pb-0" role="group" aria-label="Analytics sections">
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Analytics sections">
             {(
               [
                 ['domains', `Domains (${overview.domains.length})`],
                 ['components', `Components (${overview.components.length})`],
+                ['requirements', `Requirements (${allRequirements.length})`],
                 ['snapshots', `Snapshots (${snapshots.length})`],
                 ['integrations', `E2E Matrix (${overview.integrations.length})`],
               ] as const
@@ -417,8 +590,11 @@ export function AnalyticsPanel() {
                 onClick={() => {
                   setSubView(key);
                   setStatusFilter('all');
+                  if (key !== 'requirements' && sortBy === 'priority-asc') {
+                    setSortBy('id');
+                  }
                 }}
-                className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:focus-visible:outline-blue-400 ${
                   subView === key
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                     : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
@@ -429,27 +605,41 @@ export function AnalyticsPanel() {
             ))}
           </div>
 
-          {(subView === 'domains' || subView === 'components') && (
-            <div className="flex items-center gap-2">
+          {(subView === 'domains' || subView === 'components' || subView === 'requirements') && (
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
               <label htmlFor="analytics-status-filter" className="sr-only">
-                Filter by maturity or kind
+                Filter by maturity, priority, or status
               </label>
               <select
                 id="analytics-status-filter"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                className="min-h-[36px] min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 sm:flex-initial dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               >
                 <option value="all">All</option>
-                <option value="PRO-5">PRO-5</option>
-                <option value="PRO-4">PRO-4</option>
-                <option value="PRO-3">PRO-3</option>
-                {subView === 'domains' && <option value="BLOCKED">Has Gaps/Blockers</option>}
-                {subView === 'components' && (
+                {subView === 'requirements' ? (
                   <>
-                    <option value="core-ui">Core UI ({overview.globalMetrics.coreUiComponents})</option>
-                    <option value="pro-ui">Pro UI ({overview.globalMetrics.proUiComponents})</option>
-                    <option value="rendering-primitive">Rendering Core ({overview.globalMetrics.coreRenderingPrimitives})</option>
+                    <option value="OPEN_GATES">Open Gates Only ({openGatesCount})</option>
+                    <option value="VERIFIED">VERIFIED</option>
+                    <option value="PARTIAL">PARTIAL</option>
+                    <option value="BLOCKED">BLOCKED</option>
+                    <option value="P0">Priority P0</option>
+                    <option value="P1">Priority P1</option>
+                    <option value="P2">Priority P2</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="PRO-5">PRO-5</option>
+                    <option value="PRO-4">PRO-4</option>
+                    <option value="PRO-3">PRO-3</option>
+                    {subView === 'domains' && <option value="BLOCKED">Has Gaps/Blockers</option>}
+                    {subView === 'components' && (
+                      <>
+                        <option value="core-ui">Core UI ({overview.globalMetrics.coreUiComponents})</option>
+                        <option value="pro-ui">Pro UI ({overview.globalMetrics.proUiComponents})</option>
+                        <option value="rendering-primitive">Rendering Core ({overview.globalMetrics.coreRenderingPrimitives})</option>
+                      </>
+                    )}
                   </>
                 )}
               </select>
@@ -461,12 +651,15 @@ export function AnalyticsPanel() {
                 id="analytics-sort-select"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as AnalyticsSortKey)}
-                className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                className="min-h-[36px] min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 sm:flex-initial dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               >
                 <option value="id">Sort: ID</option>
+                {subView === 'requirements' && <option value="priority-asc">Priority (P0-P2)</option>}
                 <option value="readiness-desc">PRO Readiness (High-Low)</option>
                 <option value="readiness-asc">PRO Readiness (Low-High)</option>
-                <option value="functional-desc">Functional (High-Low)</option>
+                <option value="functional-desc">
+                  {subView === 'requirements' ? 'Implementation (High-Low)' : 'Functional (High-Low)'}
+                </option>
               </select>
             </div>
           )}
@@ -625,6 +818,108 @@ export function AnalyticsPanel() {
                       </td>
                       <td className={`py-2 text-right align-top font-mono font-semibold ${formatMaturityTone(comp.proMaturity)}`}>
                         {comp.proMaturity}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* SubView 3: Requirement-by-Requirement Verification & Open Gates (53) */}
+      {subView === 'requirements' && (
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              PRO Requirements &amp; Open Gates ({filteredRequirements.length})
+            </h3>
+            <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+              Open Gates: {openGatesCount} (P0:{overview.priorityDistribution.P0} P1:{overview.priorityDistribution.P1} P2:{overview.priorityDistribution.P2})
+            </span>
+          </div>
+          <div className="mt-1.5 overflow-x-auto">
+            <table aria-label="PRO requirement verification and open gates" className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th scope="col" className="py-1.5 pr-1.5 font-medium sm:pr-2">Requirement</th>
+                  <th scope="col" className="py-1.5 pr-1.5 text-right font-medium sm:pr-2">Pri</th>
+                  <th scope="col" className="py-1.5 pr-1.5 text-right font-medium sm:pr-2">Ready</th>
+                  <th scope="col" className="py-1.5 text-right font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {filteredRequirements.map((req) => {
+                  const isOpen = expandedRequirementId === req.id;
+                  const missingEvidence = req.requiredEvidence.filter(
+                    (e) => !req.actualEvidence.includes(e)
+                  );
+                  const statusTone =
+                    req.status === 'VERIFIED'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : req.status === 'PARTIAL'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-red-700 dark:text-red-400';
+                  return (
+                    <tr key={req.id}>
+                      <td className="min-w-0 py-2 pr-1.5 align-top sm:pr-2">
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          onClick={() => setExpandedRequirementId(isOpen ? null : req.id)}
+                          className="inline-flex min-w-0 items-start gap-1 text-left font-medium text-slate-900 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:text-slate-100 dark:hover:text-blue-400"
+                        >
+                          {isOpen ? (
+                            <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="min-w-0 break-words">
+                            <span className="font-mono text-slate-500 dark:text-slate-400">{req.id}</span>{' '}
+                            {req.title}
+                          </span>
+                        </button>
+                        {isOpen && (
+                          <div className="mt-1.5 space-y-1 break-words pl-4 text-[11px] text-slate-600 dark:text-slate-400">
+                            <p className="font-mono">
+                              Domain: {req.domainId} · Weight: {req.rawWeight.toFixed(1)} ({(req.normalizedWeight * 100).toFixed(1)}%) · Impl {req.implementationPct}% · Verif {req.verificationPct}%
+                            </p>
+                            <p>Objective: {req.objective}</p>
+                            <p className="font-mono break-all sm:break-words">Contract: {req.apiContract}</p>
+                            {req.acceptanceCriteria.length > 0 && (
+                              <p>Acceptance Criteria: {req.acceptanceCriteria.join('; ')}</p>
+                            )}
+                            {req.requiredEvidence.length > 0 && (
+                              <p className="font-mono">Required Evidence: {req.requiredEvidence.join(', ')}</p>
+                            )}
+                            {missingEvidence.length > 0 && (
+                              <p className="font-mono text-amber-700 dark:text-amber-400">
+                                Missing Evidence: {missingEvidence.join(', ')}
+                              </p>
+                            )}
+                            {req.sourceFiles.length > 0 && (
+                              <p className="font-mono">Source: {req.sourceFiles.join(', ')}</p>
+                            )}
+                            {req.testFiles.length > 0 && (
+                              <p className="font-mono">Tests: {req.testFiles.join(', ')}</p>
+                            )}
+                            {req.blockers.length > 0 && (
+                              <p className="text-amber-700 dark:text-amber-400">
+                                Open Gate / Blocker: {req.blockers.join('; ')}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-1.5 text-right align-top font-mono text-[11px] text-slate-600 sm:pr-2 sm:text-xs dark:text-slate-400">
+                        {req.priority}
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-1.5 text-right align-top font-mono text-[11px] tabular-nums text-slate-700 sm:pr-2 sm:text-xs dark:text-slate-300">
+                        {req.readinessPct}%
+                      </td>
+                      <td className={`whitespace-nowrap py-2 text-right align-top font-mono text-[11px] font-semibold sm:text-xs ${statusTone}`}>
+                        {req.status}
                       </td>
                     </tr>
                   );

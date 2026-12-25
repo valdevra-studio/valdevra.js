@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Hierarchical PRO Component Tree (`79` Nodes)
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 **Source Hierarchy:** `Framework -> Domain (38) -> Subsystem / Component (79) -> Subcomponents` (`COMPONENT_TREE_DEFINITIONS` in `src/valdevra/analytics/registry.ts`)
 
 ## 1. Rollup Maturity Distribution

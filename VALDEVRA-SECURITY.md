@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Security Posture
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 Reporting policy lives in [SECURITY.md](./SECURITY.md).
 
 ## Defense-in-Depth Controls

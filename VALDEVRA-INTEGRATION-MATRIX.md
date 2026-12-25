@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Cross-Subsystem Integration Matrix
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 **Scope:** End-to-end execution pipelines (`INT-E2E-01`–`INT-E2E-08`) plus the 12 standardized integration manifests (`STANDARD_INTEGRATION_MANIFESTS`).
 
 ## 1. End-to-End Subsystem Integration Matrix

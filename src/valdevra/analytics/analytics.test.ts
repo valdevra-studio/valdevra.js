@@ -13,6 +13,7 @@ import {
   createBaselineAnalyticsSnapshot,
   DEFAULT_VERIFICATION_EVIDENCE,
   diffAnalyticsSnapshots,
+  formatAnalyticsOverviewMarkdown,
   FRAMEWORK_REQUIREMENTS,
   NATIVE_CORE_UI_COMPONENT_NAMES,
   NATIVE_PRO_UI_COMPONENT_NAMES,
@@ -238,7 +239,7 @@ test('diffAnalyticsSnapshots classifies ADDED, REMOVED, FIXED, NEWLY_VERIFIED, R
   assert.ok(diff.regressions.length >= 2);
 });
 
-test('analytics store records ADR-243 -> ADR-249 progression and notifies SSE listeners', () => {
+test('analytics store records ADR-243 -> ADR-250 progression and notifies SSE listeners', () => {
   const baseline = createBaselineAnalyticsSnapshot();
   assert.equal(baseline.repository.latestAdr, 'ADR-243');
   assert.equal(baseline.repository.releaseVersion, '1.1.1');
@@ -247,7 +248,7 @@ test('analytics store records ADR-243 -> ADR-249 progression and notifies SSE li
   const initialDiff = store.getLatestDiff();
   assert.ok(initialDiff);
   assert.equal(initialDiff.previousSnapshotId, 'snap-0001-adr-243');
-  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-249');
+  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-250');
   assert.equal(initialDiff.regressions.length, 0);
   assert.ok(initialDiff.metricDeltas.proReadinessDelta > 0);
 
@@ -263,6 +264,7 @@ test('analytics store records ADR-243 -> ADR-249 progression and notifies SSE li
   assert.equal(overview.domainProDistribution['PRO-4'], 8);
   assert.equal(overview.proDistribution['PRO-5'], 10);
   assert.equal(overview.proDistribution['PRO-4'], 69);
+  assert.equal(overview.requirements.length, 53);
 
   const recorded = svc.captureNewSnapshot({ label: 'Post-Verification Check' });
   assert.equal(notified, 1);
@@ -283,10 +285,10 @@ test('compareSnapshots handles missing IDs safely and store enforces 50-snapshot
   const store = createAnalyticsSnapshotStore();
   const svc = createAnalyticsDashboardService(store);
 
-  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-249'), null);
+  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-250'), null);
   assert.equal(svc.compareSnapshots('snap-0001-adr-243', 'missing-id'), null);
 
-  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-249');
+  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-250');
   assert.ok(pairDiff);
   assert.equal(pairDiff.counts.NEWLY_VERIFIED, 3);
   assert.equal(pairDiff.regressions.length, 0);
@@ -347,12 +349,43 @@ test('verification evidence counts and ADR inventory align with measured workspa
     .filter((f) => /^ADR-\d+.*\.md$/.test(f));
   const repo = resolveHonestRepositoryMetadata();
 
-  assert.equal(repo.latestAdr, 'ADR-249');
+  assert.equal(repo.latestAdr, 'ADR-250');
   assert.equal(repo.releaseVersion, '1.1.2');
   assert.equal(repo.adrCount, adrFiles.length);
-  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsCount, 66);
-  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsPassed, 66);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsCount, 68);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsPassed, 68);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workspaceTestsCount, 413);
 });
 
+test('analytics overview exposes all 53 scored requirements with exact P0/P1/P2 open gate contracts', () => {
+  const svc = createAnalyticsDashboardService();
+  const overview = svc.getOverview();
+  assert.equal(overview.requirements.length, 53);
 
+  const openGates = overview.requirements.filter(
+    (req) => req.status !== 'VERIFIED' || req.blockers.length > 0
+  );
+  assert.equal(openGates.length, 8);
+  assert.equal(openGates.filter((req) => req.priority === 'P0').length, 0);
+  assert.equal(openGates.filter((req) => req.priority === 'P1').length, 5);
+  assert.equal(openGates.filter((req) => req.priority === 'P2').length, 3);
+
+  for (const gate of openGates) {
+    const missingEvidence = gate.requiredEvidence.filter((e) => !gate.actualEvidence.includes(e));
+    assert.ok(gate.blockers.length > 0, `Expected explicit blocker note on open gate ${gate.id}`);
+    assert.ok(missingEvidence.length > 0, `Expected missingEvidence on open gate ${gate.id}`);
+    assert.notEqual(gate.proLevel, 'PRO-5');
+  }
+});
+
+test('formatAnalyticsOverviewMarkdown includes open P1/P2 external gates and honest repository/CI boundaries', () => {
+  const svc = createAnalyticsDashboardService();
+  const overview = svc.getOverview();
+  const md = formatAnalyticsOverviewMarkdown(overview);
+
+  assert.ok(md.includes('## Open External & Operational Gates (8)'));
+  assert.ok(md.includes('`REQ-05-PRO` [P1] (DOM-05, PARTIAL, 77.5%)'));
+  assert.ok(md.includes('`REQ-36-PRO` [P2] (DOM-36, PARTIAL, 77.5%)'));
+  assert.ok(md.includes('hostedCiVerified=false, npmPublished=false'));
+  assert.ok(md.includes('unavailable (no .git metadata in workspace)'));
+});

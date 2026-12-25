@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Component Status & Native UI Reconciliation
 
-**Last synchronized:** `2026-12-25` (`ADR-249`)  
+**Last synchronized:** `2026-12-25` (`ADR-250`)  
 **Canonical Registry:** [VALDEVRA-COMPONENT-INVENTORY.md](./VALDEVRA-COMPONENT-INVENTORY.md) | [docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md)  
 **Machine Source:** `src/valdevra/analytics/registry.ts` (`COMPONENT_TREE_DEFINITIONS`)
 
@@ -46,5 +46,5 @@ All 46 Pro components are implemented, SSR-compatible, unit-tested, and zero-Rea
 
 ## 5. Rendering Feature Checklist Alignment
 
-- `docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md` records **`176/176`** verified rendering specification rows.
+- `docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md` records **`177/177`** verified rendering specification rows.
 - `createAnalyticsDashboardService()` verifies `totalNativeUiComponents === 67`, `coreUiComponents === 21`, `proUiComponents === 46`, and `coreRenderingPrimitives === 12` at runtime and in `src/valdevra/analytics/analytics.test.ts`.

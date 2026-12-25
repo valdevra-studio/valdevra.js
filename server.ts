@@ -3111,7 +3111,26 @@ async function startServer() {
   }));
 
   // 4i. PRO Maturity Analytics & Immutable Snapshot Store APIs (Zero @valdevra/core runtime overhead)
-  app.get('/api/valdevra/analytics/overview', (_req, res) => {
+  app.get('/api/valdevra/analytics/overview', (req, res) => {
+    const rawFormat = req.query.format;
+    if (rawFormat !== undefined) {
+      if (typeof rawFormat !== 'string' || CONTROL_CHAR_RE.test(rawFormat)) {
+        res.setHeader('cache-control', 'no-store');
+        res.status(400).json({ ok: false, error: 'Invalid analytics format parameter' });
+        return;
+      }
+      const normFormat = rawFormat.trim().toLowerCase();
+      if (normFormat === 'markdown' || normFormat === 'md') {
+        res.setHeader('cache-control', 'no-store');
+        res.status(200).type('text/markdown; charset=utf-8').send(serverAnalytics.formatMarkdownSummary());
+        return;
+      }
+      if (normFormat !== 'json' && normFormat !== '') {
+        res.setHeader('cache-control', 'no-store');
+        res.status(400).json({ ok: false, error: 'Unsupported analytics format; expected "json" or "markdown"' });
+        return;
+      }
+    }
     res.setHeader('cache-control', 'no-store');
     res.status(200).json({
       ok: true,
@@ -3210,7 +3229,11 @@ async function startServer() {
         sequence: snapshot.sequence,
         label: snapshot.label,
         timestamp: snapshot.timestamp,
+        repository: snapshot.repository,
         globalMetrics: snapshot.globalMetrics,
+        domainProDistribution: snapshot.domainProDistribution,
+        proDistribution: snapshot.proDistribution,
+        priorityDistribution: snapshot.priorityDistribution,
       },
       diff,
     });
