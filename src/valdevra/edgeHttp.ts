@@ -8,7 +8,16 @@ import {
   type ValdevraRequest,
 } from './middleware.ts';
 import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
-import { appendVaryHeader, MAX_SAFE_TIMER_MS, readHeaderCI, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import {
+  appendVaryHeader,
+  MAX_SAFE_TIMER_MS,
+  parseCacheControlDirectives,
+  readHeaderCI,
+  setOwn,
+  toSafeIso,
+  utf8,
+  utf8Dec,
+} from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -444,47 +453,6 @@ interface CachedHttpEntry {
   storedAt: number;
 }
 
-function parseCacheControlDirectives(header: string | undefined): Map<string, string> {
-  const out = new Map<string, string>();
-  if (!header) return out;
-  let i = 0;
-  const len = header.length;
-  while (i < len) {
-    while (i < len && (header[i] === ' ' || header[i] === '\t' || header[i] === ',')) i += 1;
-    if (i >= len) break;
-    let rawName = '';
-    while (i < len && header[i] !== '=' && header[i] !== ',') {
-      rawName += header[i++];
-    }
-    const name = rawName.trim().toLowerCase();
-    let value = '';
-    if (i < len && header[i] === '=') {
-      i += 1;
-      while (i < len && (header[i] === ' ' || header[i] === '\t')) i += 1;
-      if (i < len && header[i] === '"') {
-        i += 1;
-        while (i < len && header[i] !== '"') {
-          if (header[i] === '\\' && i + 1 < len) {
-            i += 1;
-          }
-          value += header[i++];
-        }
-        if (i < len && header[i] === '"') i += 1;
-        while (i < len && header[i] !== ',') i += 1;
-      } else {
-        let rawVal = '';
-        while (i < len && header[i] !== ',') rawVal += header[i++];
-        value = rawVal.trim();
-      }
-    }
-    if (i < len && header[i] === ',') i += 1;
-    if (name && !out.has(name)) {
-      out.set(name, value);
-    }
-  }
-  return out;
-}
-
 function isZeroDeltaSeconds(value: string | undefined): boolean {
   return value !== undefined && /^0+$/.test(value);
 }
@@ -812,7 +780,11 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
           };
           const ifNoneMatched = matchesIfNoneMatch(reqHeaders['if-none-match'], existing.etag);
           if (method === 'HEAD' || ifNoneMatched) {
-            if (ifNoneMatched) ctx.res.status = 304;
+            if (ifNoneMatched) {
+              ctx.res.status = 304;
+              delete ctx.res.headers['content-length'];
+              delete ctx.res.headers['transfer-encoding'];
+            }
             ctx.res.body = null;
           } else {
             ctx.res.body = existing.body;
@@ -891,6 +863,8 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
 
         if (matchesIfNoneMatch(reqHeaders['if-none-match'], etag)) {
           ctx.res.status = 304;
+          delete ctx.res.headers['content-length'];
+          delete ctx.res.headers['transfer-encoding'];
           ctx.res.body = null;
         } else if (method === 'HEAD') {
           ctx.res.body = null;
@@ -1108,12 +1082,13 @@ export function createStaticAssetResponse(
     headers.set('last-modified', policy.lastModified);
   }
 
+  const method = request.method.toUpperCase();
   const ifNoneMatch = request.headers.get('if-none-match');
-  if (matchesIfNoneMatch(ifNoneMatch, policy.etag)) {
+  if ((method === 'GET' || method === 'HEAD') && matchesIfNoneMatch(ifNoneMatch, policy.etag)) {
     return new Response(null, { status: 304, headers });
   }
 
-  if (request.method.toUpperCase() === 'HEAD') {
+  if (method === 'HEAD') {
     return new Response(null, { status: 200, headers });
   }
 
@@ -1798,7 +1773,9 @@ export async function compressWebResponse(
   if (
     typeof CompressionStream !== 'function' ||
     method === 'HEAD' ||
+    response.status === 101 ||
     response.status === 204 ||
+    response.status === 205 ||
     response.status === 304 ||
     response.status < 200 ||
     !response.body ||
@@ -2176,7 +2153,12 @@ function toWebResponse(
   isHead = false
 ): Response {
   const headers = { ...resState.headers };
-  if (resState.status === 204 || resState.status === 304) {
+  if (
+    resState.status === 101 ||
+    resState.status === 204 ||
+    resState.status === 205 ||
+    resState.status === 304
+  ) {
     delete headers['content-length'];
     delete headers['transfer-encoding'];
     return new Response(null, { status: resState.status, headers });

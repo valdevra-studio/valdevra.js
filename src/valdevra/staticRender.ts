@@ -1,5 +1,6 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
+import { parseCacheControlDirectives } from './runtimeInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -117,7 +118,6 @@ export function defineStaticRoute<TData = any>(
 }
 
 const MAX_STATIC_DATE_MS = 8_640_000_000_000_000;
-const CACHE_BYPASS_DIRECTIVE_RE = /(?:^|,)\s*(?:no-cache|no-store)\s*(?:=|,|$)/i;
 
 function normalizeStaticTag(raw: unknown): string {
   return String(raw).replace(CONTROL_CHAR_GLOBAL_RE, '').trim();
@@ -690,11 +690,15 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       matched.route.mode ?? (matched.route.revalidateSeconds !== undefined ? 'isr' : 'ssg');
     const isPrivateReq =
       !options.allowAuthorizedCache && Boolean(hdrs['authorization'] || hdrs['cookie']);
+    const reqCacheControl = hdrs['cache-control'];
+    const reqCcHasCtrl = Boolean(reqCacheControl && CONTROL_CHAR_RE.test(reqCacheControl));
+    const reqCcDirectives = reqCcHasCtrl ? null : parseCacheControlDirectives(reqCacheControl);
     const bypassCache =
       mode === 'ssr' ||
       (method !== 'GET' && method !== 'HEAD') ||
       isPrivateReq ||
-      CACHE_BYPASS_DIRECTIVE_RE.test(hdrs['cache-control'] ?? '');
+      reqCcHasCtrl ||
+      Boolean(reqCcDirectives && (reqCcDirectives.has('no-cache') || reqCcDirectives.has('no-store')));
 
     if (bypassCache) {
       bypasses += 1;

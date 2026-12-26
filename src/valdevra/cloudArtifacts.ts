@@ -80,10 +80,10 @@ async function readCloudTextWithLimit(
   errorCode: string,
   label: string
 ): Promise<string> {
-  const clHeader = res.headers?.get?.('content-length');
-  if (clHeader) {
+  const clHeader = res.headers?.get?.('content-length')?.trim();
+  if (clHeader && /^\d+$/.test(clHeader)) {
     const cl = Number(clHeader);
-    if (Number.isFinite(cl) && cl > maxBytes) {
+    if (!Number.isSafeInteger(cl) || cl > maxBytes) {
       try {
         await res.body?.cancel();
       } catch {

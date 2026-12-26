@@ -210,10 +210,10 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
     typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 1
       ? Math.floor(maxBytes)
       : MAX_MODEL_JSON_BYTES;
-  const clHeader = res.headers?.get?.('content-length');
-  if (clHeader) {
+  const clHeader = res.headers?.get?.('content-length')?.trim();
+  if (clHeader && /^\d+$/.test(clHeader)) {
     const cl = Number(clHeader);
-    if (Number.isFinite(cl) && cl > safeMax) {
+    if (!Number.isSafeInteger(cl) || cl > safeMax) {
       await res.body?.cancel?.().catch(() => {});
       throw new ValdevraAiError(
         'MODEL_ERROR',

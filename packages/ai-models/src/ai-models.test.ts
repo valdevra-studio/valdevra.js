@@ -1191,3 +1191,30 @@ test('@valdevra/ai-models ADR-242: model adapters enforce safe bounded JSON pars
       /maxBufferBytes/i.test(err.message)
   );
 });
+
+test('@valdevra/ai-models ADR-280: readSafeModelJson rejects unsafe huge (Infinity) content-length headers upfront', async () => {
+  const { readSafeModelJson } = await import('../../../src/valdevra/ai/models/resilience.ts');
+  let cancelled = false;
+  const fakeRes = new Response(
+    new ReadableStream({
+      cancel() {
+        cancelled = true;
+      },
+    }),
+    {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'content-length': '9'.repeat(400),
+      },
+    }
+  );
+  await assert.rejects(
+    () => readSafeModelJson(fakeRes, 'test-provider', 1024),
+    (err: unknown) =>
+      err instanceof ValdevraAiError &&
+      err.code === 'MODEL_ERROR' &&
+      /exceeded maximum size/i.test(err.message)
+  );
+  assert.equal(cancelled, true);
+});

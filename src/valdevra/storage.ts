@@ -652,15 +652,15 @@ function parseRangeHeader(
   let end = totalSize - 1;
   if (!rawStart) {
     const suffixLength = Number(rawEnd);
-    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return 'unsatisfiable';
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return 'unsatisfiable';
     start = Math.max(0, totalSize - suffixLength);
     end = totalSize - 1;
   } else {
     start = Number(rawStart);
-    if (!Number.isFinite(start) || start < 0 || start >= totalSize) return 'unsatisfiable';
+    if (!Number.isSafeInteger(start) || start < 0 || start >= totalSize) return 'unsatisfiable';
     if (rawEnd) {
       end = Number(rawEnd);
-      if (!Number.isFinite(end) || end < start) return 'unsatisfiable';
+      if (!Number.isSafeInteger(end) || end < start) return 'unsatisfiable';
       end = Math.min(end, totalSize - 1);
     }
   }
@@ -3097,16 +3097,33 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
 
         const actor = handlerOptions.resolveActor ? await handlerOptions.resolveActor(request) : undefined;
         if (!keyFromUrl) {
-          if (method === 'GET') {
+          if (method === 'GET' || method === 'HEAD') {
             const prefix = url.searchParams.get('prefix') ?? undefined;
-            const limitParam = url.searchParams.get('limit');
+            const limitParam = url.searchParams.get('limit')?.trim() ?? null;
+            let limit: number | undefined;
+            if (limitParam !== null && limitParam !== '') {
+              if (!/^\d+$/.test(limitParam)) {
+                return new Response(JSON.stringify({ error: 'Invalid limit query parameter' }), {
+                  status: 400,
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              const parsedLimit = Number(limitParam);
+              if (!Number.isSafeInteger(parsedLimit) || parsedLimit <= 0) {
+                return new Response(JSON.stringify({ error: 'Invalid limit query parameter' }), {
+                  status: 400,
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              limit = Math.min(parsedLimit, 1000);
+            }
             const listed = await list({
               prefix,
               cursor: url.searchParams.get('cursor') ?? undefined,
-              limit: limitParam ? Number(limitParam) : undefined,
+              limit,
               context: actor,
             });
-            return new Response(JSON.stringify(listed), {
+            return new Response(method === 'HEAD' ? null : JSON.stringify(listed), {
               status: 200,
               headers: { 'content-type': 'application/json' },
             });
@@ -3121,12 +3138,15 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
           return serveDownloadResponse(request, keyFromUrl, { actor });
         }
         if (method === 'PUT' || method === 'POST') {
-          const declaredLen = Number(request.headers.get('content-length'));
-          if (Number.isFinite(declaredLen) && declaredLen > maxFileSizeBytes) {
-            return new Response(
-              JSON.stringify({ error: `Payload exceeds maxFileSizeBytes (${maxFileSizeBytes}B)` }),
-              { status: 413, headers: { 'content-type': 'application/json' } }
-            );
+          const rawCl = request.headers.get('content-length')?.trim();
+          if (rawCl && /^\d+$/.test(rawCl)) {
+            const declaredLen = Number(rawCl);
+            if (!Number.isSafeInteger(declaredLen) || declaredLen > maxFileSizeBytes) {
+              return new Response(
+                JSON.stringify({ error: `Payload exceeds maxFileSizeBytes (${maxFileSizeBytes}B)` }),
+                { status: 413, headers: { 'content-type': 'application/json' } }
+              );
+            }
           }
           const bytes = request.body
             ? await readStreamWithLimit(request.body, maxFileSizeBytes)

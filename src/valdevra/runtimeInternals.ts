@@ -52,6 +52,47 @@ export function appendVaryHeader(existing: string | undefined, value: string): s
   return [...parts, value].join(', ');
 }
 
+export function parseCacheControlDirectives(header: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!header) return out;
+  let i = 0;
+  const len = header.length;
+  while (i < len) {
+    while (i < len && (header[i] === ' ' || header[i] === '\t' || header[i] === ',')) i += 1;
+    if (i >= len) break;
+    let rawName = '';
+    while (i < len && header[i] !== '=' && header[i] !== ',') {
+      rawName += header[i++];
+    }
+    const name = rawName.trim().toLowerCase();
+    let value = '';
+    if (i < len && header[i] === '=') {
+      i += 1;
+      while (i < len && (header[i] === ' ' || header[i] === '\t')) i += 1;
+      if (i < len && header[i] === '"') {
+        i += 1;
+        while (i < len && header[i] !== '"') {
+          if (header[i] === '\\' && i + 1 < len) {
+            i += 1;
+          }
+          value += header[i++];
+        }
+        if (i < len && header[i] === '"') i += 1;
+        while (i < len && header[i] !== ',') i += 1;
+      } else {
+        let rawVal = '';
+        while (i < len && header[i] !== ',') rawVal += header[i++];
+        value = rawVal.trim();
+      }
+    }
+    if (i < len && header[i] === ',') i += 1;
+    if (name && !out.has(name)) {
+      out.set(name, value);
+    }
+  }
+  return out;
+}
+
 export const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
 export function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {

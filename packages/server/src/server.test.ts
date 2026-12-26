@@ -13153,5 +13153,489 @@ test('ADR-275: storage signed URLs enforce HTTP method allowlist, reject conflic
   await disk.close();
 });
 
+test('ADR-276: edgeHttp toWebResponse/compressWebResponse and compress middleware enforce RFC 9110 null-body 101/205 and quoted Cache-Control no-transform', async () => {
+  const { compress } = await import('../../../src/valdevra/middleware.ts');
 
+  // 1. toWebResponse inside createFetchHandler returns null body on 205 instead of throwing TypeError
+  const handler = createFetchHandler({
+    isr: {
+      resolve: async () => ({
+        status: 205,
+        headers: { 'content-length': '12' },
+        html: 'should-drop',
+        cacheStatus: 'MISS',
+      }),
+    },
+  });
+  const resetRes = await handler(new Request('https://edge.valdevra.dev/reset'));
+  assert.equal(resetRes.status, 205);
+  assert.equal(resetRes.headers.get('content-length'), null);
+  assert.equal(await resetRes.text(), '');
 
+  // 2. compressWebResponse skips 205 cleanly without touching body
+  const comp205 = await compressWebResponse(
+    new Request('https://edge.valdevra.dev/reset', { headers: { 'accept-encoding': 'gzip' } }),
+    new Response(null, { status: 205 })
+  );
+  assert.equal(comp205.status, 205);
+  assert.equal(comp205.headers.get('content-encoding'), null);
+
+  // 3. compress middleware skips 205 and parses quoted Cache-Control extensions accurately
+  const payload = 'valdevra-compressible-body-'.repeat(80);
+  const mw = compress({ thresholdBytes: 32, encodings: ['gzip'] });
+
+  const ctx205 = {
+    req: { method: 'GET', path: '/r', headers: { 'accept-encoding': 'gzip' } },
+    res: { status: 205, headers: {} as Record<string, string>, body: payload },
+    state: {},
+  };
+  await mw.handler(ctx205 as any, async () => {});
+  assert.equal(ctx205.res.headers['content-encoding'], undefined);
+
+  const ctxQuotedExt = {
+    req: { method: 'GET', path: '/q', headers: { 'accept-encoding': 'gzip' } },
+    res: {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+        'cache-control': 'public, ext="no-transform"',
+      } as Record<string, string>,
+      body: payload,
+    },
+    state: {},
+  };
+  await mw.handler(ctxQuotedExt as any, async () => {});
+  assert.equal(ctxQuotedExt.res.headers['content-encoding'], 'gzip');
+
+  const ctxNoTransform = {
+    req: { method: 'GET', path: '/nt', headers: { 'accept-encoding': 'gzip' } },
+    res: {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+        'cache-control': 'no-transform',
+      } as Record<string, string>,
+      body: payload,
+    },
+    state: {},
+  };
+  await mw.handler(ctxNoTransform as any, async () => {});
+  assert.equal(ctxNoTransform.res.headers['content-encoding'], undefined);
+});
+
+test('ADR-277: realtime control-char header/token guards, storage safe-integer Range bounds, OpenAPI 205, and Node adapter 101 null-body', async () => {
+  // 1. realtime.ts drops control-char headers and rejects control-char direct tokens
+  const seenAuthInputs: Array<{ headers?: Record<string, string>; token?: string }> = [];
+  const seenRoomTokens: Array<string | undefined> = [];
+  const hub = createRealtimeHub({
+    authenticateConnection: ({ headers, token }) => {
+      seenAuthInputs.push({ headers, token });
+      if (token === 'valid-tok') return { id: 'u1', roles: ['user'] };
+      return null;
+    },
+    authorizeRoom: ({ principal, token }) => {
+      seenRoomTokens.push(token);
+      return Boolean(principal);
+    },
+  });
+
+  const sent: string[] = [];
+  const socket = {
+    readyState: 1,
+    send: (data: string) => sent.push(data),
+    close: () => {},
+  };
+  const conn = hub.attachConnection(socket, {
+    headers: {
+      'x-safe': 'ok',
+      'x-bad-val': 'boom\r\ninjected: 1',
+      'x-bad\nkey': 'nope',
+      authorization: 'Bearer valid-tok',
+    },
+    token: 'bad\r\ntok',
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(seenAuthInputs[0]?.headers, {
+    'x-safe': 'ok',
+    authorization: 'Bearer valid-tok',
+  });
+  // Control-char direct token rejected, falls back cleanly to validated bearer token
+  assert.equal(seenAuthInputs[0]?.token, 'valid-tok');
+  assert.equal(conn.getPrincipal()?.id, 'u1');
+
+  // channel:join strips control-char token before passing to authorizeRoom
+  await conn.handleMessage(
+    JSON.stringify({
+      type: 'channel:join',
+      room: 'lobby',
+      clientId: 'c1',
+      displayName: 'Ada',
+      token: 'evil\x00token',
+    })
+  );
+  assert.equal(seenRoomTokens[seenRoomTokens.length - 1], undefined);
+  conn.detach();
+
+  // createSseSubscription rejects control-char direct token and returns 401 without valid auth
+  const sseBlocked = await hub.createSseSubscription('lobby', {
+    token: 'bad\ntoken',
+  });
+  assert.equal(sseBlocked.ok, false);
+  if (!sseBlocked.ok) {
+    assert.equal(sseBlocked.status, 401);
+  }
+  await hub.close();
+
+  // 2. storage.ts rejects unsafe-integer Range offsets (> 2^53 - 1) with 416
+  const { createMemoryStorageAdapter, createStorageDisk } = await import('../../../src/valdevra/storage.ts');
+  const disk = createStorageDisk({ adapter: createMemoryStorageAdapter() });
+  await disk.put({
+    key: 'hello.txt',
+    data: new TextEncoder().encode('0123456789'),
+    contentType: 'text/plain',
+    acl: 'public-read',
+  });
+  for (const rangeHeader of [
+    'bytes=9007199254740993-',
+    'bytes=0-9007199254740993',
+    'bytes=-9007199254740993',
+  ]) {
+    const r = await disk.serveDownloadResponse(
+      new Request('https://edge.valdevra.dev/storage/hello.txt', { headers: { range: rangeHeader } }),
+      'hello.txt'
+    );
+    assert.equal(r.status, 416, `Expected 416 for ${rangeHeader}`);
+    assert.equal(r.headers.get('content-range'), 'bytes */10');
+  }
+  await disk.close();
+
+  // 3. openapi.ts treats 205 Reset Content as no-content in generated TypeScript client
+  const resetEp = defineEndpoint({
+    id: 'resetForm',
+    method: 'POST',
+    path: '/api/reset',
+    summary: 'Reset state',
+    statusCode: 205,
+    handler: () => undefined,
+  });
+  const okEp = defineEndpoint({
+    id: 'getItem',
+    method: 'GET',
+    path: '/api/item',
+    summary: 'Get item',
+    statusCode: 200,
+    handler: () => ({ ok: true }),
+  });
+  const spec = generateOpenApiSpec({ title: 'Test', version: '1.0.0', endpoints: [resetEp, okEp] });
+  const clientCode = generateTypeScriptClient(spec, [resetEp, okEp]);
+  assert.match(clientCode, /async resetForm\([^)]*\): Promise<void>/);
+  assert.match(clientCode, /if \(res\.status === 204 \|\| res\.status === 205\) return undefined/);
+
+  // 4. adapters.ts Node HTTP listener sends null body on 101 Switching Protocols
+  let endedWith: unknown = 'UNSET';
+  const resMock = {
+    statusCode: 200,
+    headers: new Map<string, string>(),
+    setHeader(k: string, v: string) {
+      this.headers.set(k.toLowerCase(), v);
+    },
+    end(chunk?: unknown) {
+      endedWith = chunk;
+    },
+  };
+  const listenerWithResponse = createNodeHttpRequestListener(async () => {
+    const r = {
+      status: 101,
+      headers: new Headers({ upgrade: 'websocket' }),
+      arrayBuffer: async () => new TextEncoder().encode('should-not-read').buffer,
+    };
+    return r as unknown as Response;
+  });
+  await listenerWithResponse(
+    {
+      method: 'GET',
+      url: '/ws',
+      headers: { host: 'localhost:3000' },
+      [Symbol.asyncIterator]: async function* () {},
+    } as any,
+    resMock as any
+  );
+  assert.equal(resMock.statusCode, 101);
+  assert.equal(endedWith, undefined);
+});
+
+test('ADR-278: createStaticAssetResponse GET/HEAD 304, responseCache 304 header strip, ISR quoted Cache-Control, and testHttp cookie control chars', async () => {
+  const { createStaticAssetResponse } = await import('../../../src/valdevra/edgeHttp.ts');
+
+  // 1. createStaticAssetResponse only returns 304 for GET/HEAD, not POST
+  const initial = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/app.js', { method: 'GET' }),
+    'app.js',
+    'console.log(1);',
+    { contentType: 'application/javascript' }
+  );
+  const etag = initial.headers.get('etag')!;
+  assert.ok(etag);
+
+  const get304 = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/app.js', { method: 'GET', headers: { 'if-none-match': etag } }),
+    'app.js',
+    'console.log(1);',
+    { contentType: 'application/javascript' }
+  );
+  assert.equal(get304.status, 304);
+
+  const head304 = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/app.js', { method: 'HEAD', headers: { 'if-none-match': etag } }),
+    'app.js',
+    'console.log(1);',
+    { contentType: 'application/javascript' }
+  );
+  assert.equal(head304.status, 304);
+
+  const postNot304 = createStaticAssetResponse(
+    new Request('https://cdn.valdevra.dev/app.js', { method: 'POST', headers: { 'if-none-match': etag } }),
+    'app.js',
+    'console.log(1);',
+    { contentType: 'application/javascript' }
+  );
+  assert.equal(postNot304.status, 200);
+
+  // 2. responseCache deletes content-length/transfer-encoding on 304 rewrites (MISS & HIT)
+  const cache = responseCache({ ttlMs: 60_000 });
+  const pipe = createPipeline()
+    .use(cache)
+    .use(async (ctx) => {
+      ctx.res.status = 200;
+      ctx.res.headers['content-length'] = '13';
+      ctx.res.headers['transfer-encoding'] = 'chunked';
+      ctx.res.body = { ok: true };
+    });
+  const miss304 = await pipe.handle({
+    method: 'GET',
+    path: '/data',
+    headers: { 'if-none-match': '*' },
+  });
+  assert.equal(miss304.response.status, 304);
+  assert.equal(miss304.response.headers['content-length'], undefined);
+  assert.equal(miss304.response.headers['transfer-encoding'], undefined);
+  assert.equal(miss304.response.body, null);
+
+  const hit304 = await pipe.handle({
+    method: 'GET',
+    path: '/data',
+    headers: { 'if-none-match': miss304.response.headers['etag']! },
+  });
+  assert.equal(hit304.response.status, 304);
+  assert.equal(hit304.response.headers['x-valdevra-cache'], 'HIT');
+  assert.equal(hit304.response.headers['content-length'], undefined);
+  assert.equal(hit304.response.headers['transfer-encoding'], undefined);
+  assert.equal(hit304.response.body, null);
+
+  // 3. staticRender ISR uses RFC 9111 quoted Cache-Control parsing and control-char bypass
+  const pageRoute = defineStaticRoute({
+    path: '/isr-check',
+    mode: 'isr',
+    revalidateSeconds: 60,
+    title: 'ISR Check',
+    render: () => h('p', null, 'cached-content'),
+  });
+  const isr = createIsrEngine({ routes: [pageRoute] });
+  const warm = await isr.resolve('/isr-check', { method: 'GET' });
+  assert.equal(warm.cacheStatus, 'MISS');
+
+  const quotedExtHit = await isr.resolve('/isr-check', {
+    method: 'GET',
+    headers: { 'cache-control': 'ext="a, no-store"' },
+  });
+  assert.equal(quotedExtHit.cacheStatus, 'HIT');
+
+  const noStoreBypass = await isr.resolve('/isr-check', {
+    method: 'GET',
+    headers: { 'cache-control': 'no-store' },
+  });
+  assert.equal(noStoreBypass.cacheStatus, 'BYPASS');
+
+  const ctrlBypass = await isr.resolve('/isr-check', {
+    method: 'GET',
+    headers: { 'cache-control': 'public\x7f' },
+  });
+  assert.equal(ctrlBypass.cacheStatus, 'BYPASS');
+
+  // 4. testHttp drops cookie keys containing arbitrary ASCII control characters
+  let seenCookieHeader = '';
+  const client = createTestHttpClient(async (req) => {
+    seenCookieHeader = req.headers.get('cookie') ?? '';
+    return new Response('ok', { status: 200 });
+  });
+  await client.get('/cookies', {
+    cookies: {
+      good: 'val',
+      'bad\x01k': '1',
+      'bad\x1fk': '2',
+      'bad\x7fk': '3',
+    },
+  });
+  assert.equal(seenCookieHeader, 'good=val');
+});
+
+test('ADR-279: integrations executeExternalApi bounds response bytes and omits body on HEAD/lowercase get', async () => {
+  const { createIntegrationRegistry } = await import('../../../src/valdevra/integrations.ts');
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    secretStore: createEncryptedSecretStore({ name: 'adr-279-vault' }),
+  });
+
+  // 1. Oversized streamed body fails with RESPONSE_TOO_LARGE and cancels reader
+  let cancelled = false;
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/huge',
+        allowedHosts: ['api.example.com'],
+        maxResponseBytes: 1024,
+        fetch: async () =>
+          new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.enqueue(new Uint8Array(600).fill(65));
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/plain' } }
+          ),
+      }),
+    (err: unknown) =>
+      err instanceof Error && (err as { code?: string }).code === 'RESPONSE_TOO_LARGE'
+  );
+  assert.equal(cancelled, true);
+
+  // 2. Oversized declared content-length rejected before reading body
+  let clCancelled = false;
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/huge-cl',
+        allowedHosts: ['api.example.com'],
+        maxResponseBytes: 1024,
+        fetch: async () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                clCancelled = true;
+              },
+            }),
+            { status: 200, headers: { 'content-length': '999999' } }
+          ),
+      }),
+    (err: unknown) =>
+      err instanceof Error && (err as { code?: string }).code === 'RESPONSE_TOO_LARGE'
+  );
+  assert.equal(clCancelled, true);
+
+  // 3. HEAD and lowercase 'get' omit request body
+  let seenHeadBody: unknown = 'UNSET';
+  await registry.executeExternalApi({
+    url: 'https://api.example.com/head',
+    allowedHosts: ['api.example.com'],
+    method: 'HEAD',
+    body: { ignore: true },
+    fetch: async (_url, init) => {
+      seenHeadBody = init?.body;
+      return new Response(null, { status: 200 });
+    },
+  });
+  assert.equal(seenHeadBody, undefined);
+
+  let seenGetBody: unknown = 'UNSET';
+  await registry.executeExternalApi({
+    url: 'https://api.example.com/get',
+    allowedHosts: ['api.example.com'],
+    method: 'get' as 'GET',
+    body: { ignore: true },
+    fetch: async (_url, init) => {
+      seenGetBody = init?.body;
+      return new Response('ok', { status: 200 });
+    },
+  });
+  assert.equal(seenGetBody, undefined);
+});
+
+test('ADR-280: storage HEAD listing & limit validation, and unsafe huge content-length rejection', async () => {
+  // 1. storage createHttpHandler supports HEAD on listing, rejects invalid ?limit=, and rejects huge content-length (Infinity)
+  const { createMemoryStorageAdapter, createStorageDisk } = await import('../../../src/valdevra/storage.ts');
+  const disk = createStorageDisk({ adapter: createMemoryStorageAdapter(), validation: { maxFileSizeBytes: 1024 } });
+  const handler = disk.createHttpHandler({ basePath: '/storage' });
+
+  const headList = await handler(new Request('https://edge.valdevra.dev/storage', { method: 'HEAD' }));
+  assert.equal(headList.status, 200);
+  assert.equal(await headList.text(), '');
+
+  for (const badLimit of ['abc', '0', '-5', '9007199254740993']) {
+    const badRes = await handler(new Request(`https://edge.valdevra.dev/storage?limit=${badLimit}`));
+    assert.equal(badRes.status, 400, `Expected 400 for limit=${badLimit}`);
+  }
+
+  const hugeClPut = await handler(
+    new Request('https://edge.valdevra.dev/storage/big.bin', {
+      method: 'PUT',
+      headers: { 'content-length': '9'.repeat(400) },
+      body: 'tiny',
+    })
+  );
+  assert.equal(hugeClPut.status, 413);
+  await disk.close();
+
+  // 2. integrations rejects huge content-length (Infinity) upfront
+  const { createIntegrationRegistry } = await import('../../../src/valdevra/integrations.ts');
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    secretStore: createEncryptedSecretStore({ name: 'adr-280-vault' }),
+  });
+  let cancelled = false;
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/inf-cl',
+        allowedHosts: ['api.example.com'],
+        maxResponseBytes: 1024,
+        fetch: async () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                cancelled = true;
+              },
+            }),
+            { status: 200, headers: { 'content-length': '9'.repeat(400) } }
+          ),
+      }),
+    (err: unknown) => err instanceof Error && (err as { code?: string }).code === 'RESPONSE_TOO_LARGE'
+  );
+  assert.equal(cancelled, true);
+
+  // 3. cloudArtifacts rejects huge content-length (Infinity) upfront
+  let s3Cancelled = false;
+  const s3 = createS3ArtifactBackend({
+    endpoint: 'https://s3.example.test',
+    bucket: 'valdevra-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA_TEST',
+    secretAccessKey: 'SECRET_TEST',
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            s3Cancelled = true;
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'content-length': '9'.repeat(400), 'content-type': 'application/xml' },
+        }
+      ),
+  });
+  await assert.rejects(async () => s3.listAll(), /exceeded maximum size/i);
+  assert.equal(s3Cancelled, true);
+});

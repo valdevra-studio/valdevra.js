@@ -5,7 +5,13 @@ import {
   type ZodLikeSchema,
 } from './adapters.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_QUERY_KEYS } from './htmlInternals.ts';
-import { appendVaryHeader, readHeaderCI as readHeader, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
+import {
+  appendVaryHeader,
+  parseCacheControlDirectives,
+  readHeaderCI as readHeader,
+  sanitizeSafeTimeoutMs,
+  setOwn,
+} from './runtimeInternals.ts';
 import {
   buildSecurityHeaders,
   createRateLimiter,
@@ -570,7 +576,9 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
 
       if (
         ctx.req.method === 'HEAD' ||
+        ctx.res.status === 101 ||
         ctx.res.status === 204 ||
+        ctx.res.status === 205 ||
         ctx.res.status === 304 ||
         ctx.res.status < 200 ||
         ctx.res.body === null ||
@@ -580,9 +588,9 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
         return;
       }
 
-      const reqCc = (readHeader(ctx.req.headers, 'cache-control') ?? '').toLowerCase();
-      const resCc = (ctx.res.headers['cache-control'] ?? '').toLowerCase();
-      if (reqCc.includes('no-transform') || resCc.includes('no-transform')) {
+      const reqCc = parseCacheControlDirectives(readHeader(ctx.req.headers, 'cache-control'));
+      const resCc = parseCacheControlDirectives(ctx.res.headers['cache-control']);
+      if (reqCc.has('no-transform') || resCc.has('no-transform')) {
         return;
       }
 

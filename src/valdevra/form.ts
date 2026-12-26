@@ -1,6 +1,11 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_PATH_KEYS } from './htmlInternals.ts';
-import { own as hasOwn, sanitizeSafeTimeoutMs, setOwn as setCleanProp } from './runtimeInternals.ts';
+import {
+  own as hasOwn,
+  sanitizeFiniteNumber,
+  sanitizeSafeTimeoutMs,
+  setOwn as setCleanProp,
+} from './runtimeInternals.ts';
 import type { RouteActionResult } from './router.ts';
 import {
   batch,
@@ -641,14 +646,7 @@ export function parseFormData<TValues extends Record<string, unknown> = Record<s
     if (isFileEntryLike(rawValue)) {
       if (rawValue.name === '' && rawValue.size === 0) continue;
       if (!hasOwn.call(files, canonPath)) files[canonPath] = [];
-      const rawSize = Number(rawValue.size);
-      const rawLastMod = Number(rawValue.lastModified ?? 0);
-      files[canonPath].push({
-        name: String(rawValue.name),
-        size: Number.isFinite(rawSize) ? Math.max(0, rawSize) : 0,
-        type: String(rawValue.type ?? 'application/octet-stream'),
-        lastModified: Number.isFinite(rawLastMod) ? Math.max(0, rawLastMod) : 0,
-      });
+      files[canonPath].push(toFormFileMeta(rawValue));
       continue;
     }
 
@@ -714,6 +712,20 @@ function extractInputValue(valueOrEvent: unknown): unknown {
   return valueOrEvent;
 }
 
+function toFormFileMeta(file: {
+  name?: unknown;
+  size?: unknown;
+  type?: unknown;
+  lastModified?: unknown;
+}): FormFileMeta {
+  return {
+    name: String(file.name ?? 'unnamed'),
+    size: sanitizeFiniteNumber(Number(file.size ?? 0), 0, 0),
+    type: String(file.type ?? 'application/octet-stream'),
+    lastModified: sanitizeFiniteNumber(Number(file.lastModified ?? 0), 0, 0),
+  };
+}
+
 export function normalizeFormFiles(
   input: readonly FormFileInputLike[] | FileList | null | undefined
 ): FormFileMeta[] {
@@ -723,16 +735,7 @@ export function normalizeFormFiles(
     : isFileInputListLike(input)
       ? Array.from({ length: input.length }, (_, i) => input[i]).filter(Boolean)
       : [];
-  return rawList.map((file) => {
-    const rawSize = Number(file.size ?? 0);
-    const rawLastMod = Number(file.lastModified ?? 0);
-    return {
-      name: String(file.name ?? 'unnamed'),
-      size: Number.isFinite(rawSize) ? Math.max(0, rawSize) : 0,
-      type: String(file.type ?? 'application/octet-stream'),
-      lastModified: Number.isFinite(rawLastMod) ? Math.max(0, rawLastMod) : 0,
-    };
-  });
+  return rawList.map(toFormFileMeta);
 }
 
 export function validateFormFiles(

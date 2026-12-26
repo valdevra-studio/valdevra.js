@@ -1515,3 +1515,33 @@ test('ADR-259: combineAbortSignals skips timer on already-aborted signal and cla
   }
 });
 
+test('@valdevra/ai-protocols ADR-279: MCP client handles 205 Reset Content and fetchProtocolWithRedirects drops control-char headers', async () => {
+  // 1. MCP client returns undefined on RFC 9110 205 Reset Content
+  const transport205 = createStreamableHttpMcpTransport({
+    url: 'https://mcp.example.test/mcp',
+    fetchImpl: async () => new Response(null, { status: 205 }),
+  });
+  const res205 = await transport205.send({ jsonrpc: '2.0', id: 'r205', method: 'ping' });
+  assert.equal(res205, undefined);
+
+  // 2. fetchProtocolWithRedirects filters control-char keys/values and non-string values
+  const { fetchProtocolWithRedirects } = await import('../../../src/valdevra/ai/protocols/security.ts');
+  let capturedHeaders: Record<string, string> = {};
+  const ok = await fetchProtocolWithRedirects(
+    async (_url, init) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response('ok', { status: 200 });
+    },
+    'https://api.example.test/resource',
+    {
+      headers: {
+        'x-safe': 'yes',
+        'x-bad-val': 'no\r\nInjected: 1',
+        'x-bad\nkey': 'no',
+        'x-non-str': 123 as unknown as string,
+      },
+    }
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(capturedHeaders, { 'x-safe': 'yes' });
+});

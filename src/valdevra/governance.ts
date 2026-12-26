@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { fnv1aHex, own, sanitizeSafeTimeoutMs, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { fnv1aHex, own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -124,9 +124,8 @@ async function computeHmacSha256Hex(secret: string, payload: string): Promise<st
     .join('');
 }
 
-function clampMinInt(val: unknown, min: number, fallback: number): number {
-  return typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.floor(val)) : fallback;
-}
+const clampMinInt = (val: unknown, min: number, fallback: number): number =>
+  sanitizeFiniteInt(val, fallback, min);
 
 function formatSchemaIssues(errors: Array<{ path: string; message: string }>): string[] {
   return errors.map((e) => `${e.path}: ${e.message}`);

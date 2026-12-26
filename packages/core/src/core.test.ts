@@ -20002,6 +20002,57 @@ test('ADR-273: isSafeRedirectTarget ignores allowedOrigins entries containing co
   );
 });
 
+test('ADR-276: createActionHandler emits Allow on 405 and ignores control-char allowedOrigins', async () => {
+  const act = defineAction({
+    id: 'updateItem',
+    method: 'PUT',
+    handler: async () => ({ updated: true }),
+  });
+  const registry = createActionRegistry({
+    actions: [act],
+  });
+  const handler = createActionHandler(registry, {
+    allowedOrigins: ['https://trusted.valdevra.dev\r\n', ' https://ok.valdevra.dev/ '],
+  });
 
+  const methodMismatch = await handler(
+    new Request('https://app.valdevra.dev/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'updateItem',
+        origin: 'https://app.valdevra.dev',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(methodMismatch.status, 405);
+  assert.equal(methodMismatch.headers.get('allow'), 'PUT');
 
+  const blockedOrigin = await handler(
+    new Request('https://app.valdevra.dev/_valdevra/actions', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        'x-valdevra-action': 'updateItem',
+        origin: 'https://trusted.valdevra.dev',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(blockedOrigin.status, 403);
 
+  const allowedOrigin = await handler(
+    new Request('https://app.valdevra.dev/_valdevra/actions', {
+      method: 'PUT',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'x-valdevra-action': 'updateItem',
+        origin: 'https://ok.valdevra.dev',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(allowedOrigin.status, 200);
+});

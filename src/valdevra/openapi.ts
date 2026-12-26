@@ -373,7 +373,7 @@ export function generateTypeScriptClient(
     ];
     args.push(`options?: { ${optionFields.join('; ')} }`);
 
-    const isNoContent = ep.statusCode === 204;
+    const isNoContent = ep.statusCode === 204 || ep.statusCode === 205;
     const resType = isNoContent
       ? 'void'
       : ep.responseSchema
@@ -407,7 +407,7 @@ export function generateTypeScriptClient(
     ${
       isNoContent
         ? 'return;'
-        : `if (res.status === 204) return undefined as ${resType};
+        : `if (res.status === 204 || res.status === 205) return undefined as ${resType};
     const ct = (res.headers.get('content-type') ?? '').toLowerCase();
     if (ct.includes('application/json') || ct.includes('+json')) return this.sanitizeJson<${resType}>(await res.json());
     return res.text() as unknown as Promise<${resType}>;`

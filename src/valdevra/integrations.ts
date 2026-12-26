@@ -48,6 +48,58 @@ function normalizeIdentifier(raw: string, code: string, label: string): string {
   return clean;
 }
 
+const DEFAULT_MAX_INTEGRATION_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_INTEGRATION_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  const rawCl = response.headers.get('content-length')?.trim();
+  if (rawCl && /^\d+$/.test(rawCl)) {
+    const declared = Number(rawCl);
+    if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new ValdevraSecretError(
+        'RESPONSE_TOO_LARGE',
+        `External API response exceeded maxResponseBytes (${maxBytes})`
+      );
+    }
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    if (utf8.encode(text).byteLength > maxBytes) {
+      throw new ValdevraSecretError(
+        'RESPONSE_TOO_LARGE',
+        `External API response exceeded maxResponseBytes (${maxBytes})`
+      );
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let total = 0;
+  let out = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new ValdevraSecretError(
+            'RESPONSE_TOO_LARGE',
+            `External API response exceeded maxResponseBytes (${maxBytes})`
+          );
+        }
+        out += decoder.decode(value, { stream: true });
+      }
+    }
+    out += decoder.decode();
+    return out;
+  } finally {
+    reader.releaseLock?.();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Valdevra.js Integration Registry, Credential Ownership & Encrypted Store
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
@@ -718,7 +770,7 @@ export interface ExternalApiRequest {
   projectId?: string;
   environment?: IntegrationEnvironment;
   url: string;
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   authType?: IntegrationAuthType;
   credentialKey?: string;
   authHeaderName?: string;
@@ -729,6 +781,7 @@ export interface ExternalApiRequest {
   allowHttp?: boolean;
   allowPrivateIps?: boolean;
   timeoutMs?: number;
+  maxResponseBytes?: number;
   actorId?: string;
   grantedPermissions?: readonly string[];
   fetch?: typeof globalThis.fetch;
@@ -1458,9 +1511,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       }
     }
 
-    const method = req.method ?? 'GET';
+    const method = (req.method ?? 'GET').toUpperCase();
     const init: RequestInit = { method, headers };
-    if (req.body !== undefined && method !== 'GET') {
+    if (req.body !== undefined && method !== 'GET' && method !== 'HEAD') {
       if (typeof req.body === 'string') {
         init.body = req.body;
       } else {
@@ -1497,7 +1550,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     try {
       const response = await safeFetch(parsedUrl.toString(), init);
       const durationMs = Number((performance.now() - started).toFixed(2));
-      const rawText = await response.text();
+      const maxResponseBytes =
+        typeof req.maxResponseBytes === 'number' && Number.isFinite(req.maxResponseBytes)
+          ? Math.max(1024, Math.min(MAX_INTEGRATION_RESPONSE_BYTES, Math.floor(req.maxResponseBytes)))
+          : DEFAULT_MAX_INTEGRATION_RESPONSE_BYTES;
+      const rawText = await readBoundedResponseText(response, maxResponseBytes);
       const safeText = redact(rawText);
       const safeHeaders: Record<string, string> = {};
       response.headers.forEach((v, k) => {
@@ -1543,6 +1600,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
         headers: safeHeaders,
       };
     } catch (err) {
+      if (err instanceof ValdevraSecretError) {
+        throw err;
+      }
       const rawMsg = err instanceof Error ? err.message : String(err);
       const redactedMsg = redact(rawMsg);
       if (err instanceof ValdevraSecurityError) {

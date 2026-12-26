@@ -246,7 +246,14 @@ export async function fetchProtocolWithRedirects(
   let headers: Record<string, string> = {};
   if (init.headers) {
     for (const [k, v] of Object.entries(init.headers)) {
-      if (DANGEROUS_KEYS.has(k.toLowerCase())) continue;
+      if (
+        DANGEROUS_KEYS.has(k.toLowerCase()) ||
+        CONTROL_CHAR_RE.test(k) ||
+        typeof v !== 'string' ||
+        CONTROL_CHAR_RE.test(v)
+      ) {
+        continue;
+      }
       Object.defineProperty(headers, k, {
         value: v,
         enumerable: true,

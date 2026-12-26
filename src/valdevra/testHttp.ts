@@ -306,13 +306,13 @@ export function createTestHttpClient(
       for (const [k, v] of jar.entries()) setSafeTestHttpProp(mergedCookies, k, v);
     }
     for (const [k, v] of Object.entries(options.cookies ?? {})) {
-      if (!/[;=\r\n\0]/.test(k)) setSafeTestHttpProp(mergedCookies, k, v);
+      if (!/[;=]/.test(k) && !CONTROL_CHAR_TEST_HTTP_RE.test(k)) setSafeTestHttpProp(mergedCookies, k, v);
     }
     if (Object.keys(mergedCookies).length > 0 && !headers.has('cookie')) {
       headers.set(
         'cookie',
         Object.entries(mergedCookies)
-          .filter(([k]) => !/[;=\r\n\0]/.test(k))
+          .filter(([k]) => !/[;=]/.test(k) && !CONTROL_CHAR_TEST_HTTP_RE.test(k))
           .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
           .join('; ')
       );

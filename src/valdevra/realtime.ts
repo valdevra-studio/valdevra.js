@@ -622,18 +622,21 @@ function parseBearerToken(headerValue?: string): string | undefined {
   return token || undefined;
 }
 
+function sanitizeToken(raw?: string): string | undefined {
+  if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return undefined;
+  const trimmed = raw.trim();
+  return trimmed || undefined;
+}
+
 function normalizeHeaders(headers?: Record<string, string>): Record<string, string> {
   if (!headers) return {};
   const out: Record<string, string> = {};
   for (const [k, val] of Object.entries(headers)) {
     const lk = k.toLowerCase();
-    if (UNSAFE_RT_KEYS.has(lk)) continue;
-    Object.defineProperty(out, lk, {
-      value: val,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    if (UNSAFE_RT_KEYS.has(lk) || CONTROL_CHAR_RE.test(k) || typeof val !== 'string' || CONTROL_CHAR_RE.test(val)) {
+      continue;
+    }
+    setOwn(out, lk, val);
   }
   return out;
 }
@@ -876,7 +879,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     const connectionId = `conn_${++connSeq}_${nowFn().toString(36)}`;
     const normalizedHeaders = normalizeHeaders(ctx.headers);
     const bearer = parseBearerToken(normalizedHeaders['authorization']);
-    const token = ctx.token?.trim() || bearer;
+    const token = sanitizeToken(ctx.token) ?? bearer;
 
     const conn: InternalConnectionState = {
       connectionId,
@@ -1053,7 +1056,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         clientId: parsed.data.clientId,
         displayName: parsed.data.displayName,
         principal: conn.principal,
-        token: parsed.data.token,
+        token: sanitizeToken(parsed.data.token),
       });
       if (conn.detached || conn.authFailed) return;
       if (!authz.allow) {
@@ -1298,7 +1301,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     let principal = subOptions.principal ?? null;
     const normalizedHeaders = normalizeHeaders(subOptions.headers);
     const bearer = parseBearerToken(normalizedHeaders['authorization']);
-    const token = subOptions.token?.trim() || bearer;
+    const token = sanitizeToken(subOptions.token) ?? bearer;
 
     if (!principal && options.authenticateConnection) {
       try {

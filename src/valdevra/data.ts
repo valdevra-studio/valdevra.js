@@ -2530,11 +2530,15 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       accept.includes('application/json') ||
       request.headers.get('x-valdevra-action-mode') === 'fetch';
 
-    const respondJson = (res: ActionExecutionResult<unknown>): Response => {
+    const respondJson = (
+      res: ActionExecutionResult<unknown>,
+      allow?: string
+    ): Response => {
       const headers: Record<string, string> = {
         'cache-control': 'no-store',
         'content-type': isWireAccept ? WIRE_CT : JSON_CT,
       };
+      if (allow) headers.allow = allow;
       if (res.redirectTo) headers['x-valdevra-action-redirect'] = res.redirectTo;
       return new Response(isWireAccept ? serializeWireData(res) : JSON.stringify(res), {
         status: res.redirectTo ? 200 : res.status,
@@ -2665,13 +2669,17 @@ export function createActionHandler<TContext = Record<string, unknown>>(
     }
 
     if ((actionDef.method ?? 'POST') !== method) {
-      return respondJson({
-        ok: false,
-        actionId: actionDef.id,
-        status: 405,
-        error: `Action "${actionDef.id}" requires ${actionDef.method ?? 'POST'}`,
-        revalidatedTags: [],
-      });
+      const allowedMethod = actionDef.method ?? 'POST';
+      return respondJson(
+        {
+          ok: false,
+          actionId: actionDef.id,
+          status: 405,
+          error: `Action "${actionDef.id}" requires ${allowedMethod}`,
+          revalidatedTags: [],
+        },
+        allowedMethod
+      );
     }
 
     if (requireCsrf && actionDef.csrf !== false) {
@@ -2681,7 +2689,10 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       const customFetchHeader = rawCustomFetchHeader?.trim();
       const hasCustomFetchHeader = Boolean(customFetchHeader && !CONTROL_CHAR_RE.test(rawCustomFetchHeader!));
       const normOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
-      const allowedOrigins = new Set([normOrigin(url.origin), ...(options.allowedOrigins ?? []).map(normOrigin)]);
+      const allowedOrigins = new Set([normOrigin(url.origin)]);
+      for (const o of options.allowedOrigins ?? []) {
+        if (typeof o === 'string' && !CONTROL_CHAR_RE.test(o)) allowedOrigins.add(normOrigin(o));
+      }
 
       let originOk = false;
       const hasOriginOrReferer = Boolean(originHeader || refererHeader);

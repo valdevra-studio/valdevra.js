@@ -784,7 +784,7 @@ export function createStreamableHttpMcpTransport(
           sessionId = returnedSid;
         }
 
-        if (res.status === 202 || res.status === 204) {
+        if (res.status === 202 || res.status === 204 || res.status === 205) {
           return undefined;
         }
 

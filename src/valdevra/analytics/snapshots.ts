@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 446,
-  workspaceTestsPassed: 446,
+  workspaceTestsCount: 454,
+  workspaceTestsPassed: 454,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-275',
-    adrCount: overrides.adrCount ?? 266,
+    latestAdr: overrides.latestAdr ?? 'ADR-280',
+    adrCount: overrides.adrCount ?? 271,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -83,7 +83,7 @@ export function captureAnalyticsSnapshot(
 ): AnalyticsSnapshot {
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
-  const label = options.label ?? 'Live Workspace Audit (ADR-275)';
+  const label = options.label ?? 'Live Workspace Audit (ADR-280)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -360,7 +360,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'Storage Signed-URL Method Allowlist & RFC Allow Headers (ADR-275)',
+          label: 'Unsafe Content-Length Guards & Storage HEAD Listing / Limit Validation (ADR-280)',
         }),
       ];
   const listeners = new Set<

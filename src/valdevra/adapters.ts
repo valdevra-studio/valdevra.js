@@ -950,6 +950,7 @@ export function createNodeHttpRequestListener(
     });
     if (
       method === 'HEAD' ||
+      webResponse.status === 101 ||
       webResponse.status === 204 ||
       webResponse.status === 205 ||
       webResponse.status === 304
