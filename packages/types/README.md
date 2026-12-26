@@ -4,8 +4,10 @@ Shared strict TypeScript architectural contracts and adapter interfaces for **Va
 
 ## Install
 
+`@valdevra/types` is a private internal workspace bundled inside [`@valdevra/valdevra`](../valdevra/README.md) (`@valdevra/valdevra/types`):
+
 ```bash
-npm install -D @valdevra/types
+npm install @valdevra/valdevra
 ```
 
 ## Included Contracts

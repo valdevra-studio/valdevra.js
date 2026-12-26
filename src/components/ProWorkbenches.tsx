@@ -1611,7 +1611,7 @@ export function MultiTenancyCloudWorkbench() {
             <p className="text-xs text-slate-500 dark:text-slate-400">
               <span>CLI:</span>
               <code className="ml-1.5 font-mono">
-                npx valdevra deploy {deployPlatform}
+                npx @valdevra/valdevra deploy {deployPlatform}
                 {deployPlatform === 'fly-io' || deployPlatform === 'docker-node'
                   ? ` --health-path ${deployHealthPath}`
                   : ''}{' '}

@@ -54,23 +54,23 @@ Use `npm run dev` for local development. For production, run `npm run build` to 
 ## Verification & Release Checks
 
 ```bash
-# Build self-contained ESM dist bundles & .d.ts declarations for all 11 npm packages
+# Build self-contained ESM dist bundles & .d.ts declarations for @valdevra/valdevra and 11 internal workspaces
 npm run build:packages
 
-# Strict TypeScript verification across all 11 workspace packages and VWF engines
+# Strict TypeScript verification across all 12 workspace packages and VWF engines
 npm run typecheck:strict && npm run lint
 
 # Run workspace package test suites & full compatibility + browser isolation matrix
 npm run test:workspaces
 npm run test:compatibility
 
-# Pack all 11 npm tarballs and verify isolated NodeNext TypeScript + Node + CJS consumer install
+# Pack @valdevra/valdevra + 11 internal tarballs and verify isolated NodeNext TypeScript + Node + CJS consumer install
 npm run pack:check
 
 # Validate documentation links, shell references, and TypeScript examples
 npm run docs:check
 
-# Full release gate (builds all 11 packages, runs all suites, and validates npm tarballs)
+# Full release gate (builds all workspaces, runs all suites, and validates npm tarballs)
 npm run release:dry-run
 
 # Reproducible, serial microbenchmark sample (see docs/PERFORMANCE.md)
@@ -79,7 +79,7 @@ npm run benchmark:baseline
 # Example: prepare the next patch version across all packages & SDK constants
 npm run version:packages -- 1.1.2
 
-# Preview publishing all 11 packages in topological order; this is a dry run
+# Preview publishing unified @valdevra/valdevra; this is a dry run
 node scripts/publish-packages.mjs --dry-run
 ```
 
@@ -87,11 +87,11 @@ node scripts/publish-packages.mjs --dry-run
 
 ## Architecture & Documentation
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and 11-package dependency graph
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layer boundaries, runtime lifecycle, independent view engine, and workspace dependency graph
 - [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.2 SDK contract specification (`21` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
 - [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-040)
-- [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across all 11 packages
+- [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across `@valdevra/valdevra` and 11 internal workspaces
 - [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) — Reproducible local microbenchmark method, results, and limitations
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
 - [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)

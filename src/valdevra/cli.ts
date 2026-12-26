@@ -46,7 +46,7 @@ import {
   type IncrementalCompileUpdate,
   type IncrementalCompiler,
 } from './compiler.ts';
-import { defineConfig, generateProjectFiles, type RoutingMode, type RuntimeTarget } from './config.ts';
+import { defineConfig, generateConfigSource, generateProjectFiles, type RoutingMode, type RuntimeTarget } from './config.ts';
 import { createDeploymentPlan, type DeployPlatform } from './deployers.ts';
 import {
   auditEnvParity,
@@ -442,7 +442,7 @@ function writeAndReportScaffold(
   const missing = detectMissingValdevraPackages(outDir, scaffold);
   if (missing.length > 0) {
     log(
-      `Note: Install missing package(s) before running generated tests or builds: npm install ${missing.join(' ')}`
+      `Note: Generated files reference private workspace package(s) (${missing.join(', ')}). For published installs run: npm install @valdevra/valdevra (with subpath imports) or declare them in this monorepo.`
     );
   }
 }
@@ -1750,25 +1750,15 @@ export function initValdevraProject(
   const overwrittenFiles: string[] = [];
   let packageJsonUpdated = false;
 
-  const projectTemplates = generateProjectFiles(resolvedConfig);
-  const starterConfig = projectTemplates.find((f) => f.path === 'valdevra.config.ts');
-  const starterModuleFiles = generateModuleScaffold({ moduleName: 'app' });
+  const starterModuleFiles = generateModuleScaffold({
+    moduleName: 'app',
+    coreImportPath: '@valdevra/valdevra',
+  });
 
   const candidateFiles: Array<{ path: string; content: string }> = [
     {
       path: 'valdevra.config.ts',
-      content:
-        starterConfig?.content ??
-        `import { defineConfig } from '@valdevra/core';\n\nexport default defineConfig(${JSON.stringify(
-          {
-            appName: resolvedConfig.appName,
-            target: resolvedConfig.target,
-            routing: resolvedConfig.routing,
-            port: resolvedConfig.port,
-          },
-          null,
-          2
-        )});\n`,
+      content: generateConfigSource(resolvedConfig, '@valdevra/valdevra'),
     },
     {
       path: '.env.example',
@@ -1810,7 +1800,7 @@ export function initValdevraProject(
         test: 'node --test',
       },
       dependencies: {
-        '@valdevra/core': `^${VALDEVRA_RELEASE}`,
+        '@valdevra/valdevra': `^${VALDEVRA_RELEASE}`,
       },
     };
     fs.writeFileSync(pkgPath, JSON.stringify(newPkg, null, 2) + '\n', 'utf8');
@@ -1822,8 +1812,8 @@ export function initValdevraProject(
       nextPkg.dependencies && typeof nextPkg.dependencies === 'object' && !Array.isArray(nextPkg.dependencies)
         ? { ...(nextPkg.dependencies as Record<string, string>) }
         : {};
-    if (!existingDeps['@valdevra/core']) {
-      existingDeps['@valdevra/core'] = `^${VALDEVRA_RELEASE}`;
+    if (!existingDeps['@valdevra/valdevra'] && !existingDeps['@valdevra/core']) {
+      existingDeps['@valdevra/valdevra'] = `^${VALDEVRA_RELEASE}`;
       nextPkg.dependencies = existingDeps;
       fs.writeFileSync(pkgPath, JSON.stringify(nextPkg, null, 2) + '\n', 'utf8');
       overwrittenFiles.push('package.json');
@@ -2242,7 +2232,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     id: 'overview',
     title: 'Framework Overview & Zero-Dependency Architecture',
     packageName: '@valdevra/core',
-    summary: 'Full-stack TypeScript web framework + opt-in AI packages with 0 external runtime dependencies across all 11 workspace packages.',
+    summary: 'Full-stack TypeScript web framework + opt-in AI distributed as unified @valdevra/valdevra (11 private internal workspaces, 0 external runtime dependencies).',
     keyExports: ['createValdevraApp', 'defineConfig', 'defineModule', 'definePlugin'],
     cliCommands: ['valdevra create <name>', 'valdevra init [dir]', 'valdevra doctor'],
     example: `import { createValdevraApp } from '@valdevra/core';\n\nconst app = createValdevraApp({ config: { appName: 'edge-service', target: 'edge' } });\nawait app.start();\n`,
@@ -2261,7 +2251,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
       'valdevra upgrade [--write|--dry-run]',
       'valdevra docs [topic] [--search <q>]',
     ],
-    example: `npx @valdevra/cli init .\nnpx @valdevra/cli generate module telemetry-sync\nnpx @valdevra/cli format --write\n`,
+    example: `npx @valdevra/valdevra init .\nnpx @valdevra/valdevra generate module telemetry-sync\nnpx @valdevra/valdevra format --write\n`,
     docFile: 'packages/cli/README.md',
   },
   {
@@ -2290,7 +2280,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Typed routes, dynamic params, nested layouts, middleware chains, SWR route cache, history binding, and Web Fetch dispatch.',
     keyExports: ['defineTypedRoute', 'createRouter', 'bindBrowserRouter', 'createRouteRequestHandler', 'createRemoteRouteClient'],
     cliCommands: ['valdevra generate route <name>', 'valdevra inspect routes'],
-    example: `import { createRouter, defineTypedRoute } from '@valdevra/core/router';\n\nconst homeRoute = defineTypedRoute({ path: '/projects/:id', loader: ({ params }) => ({ id: params.id }) });\nconst router = createRouter({ routes: [homeRoute] });\n`,
+    example: `import { createRouter, defineTypedRoute } from '@valdevra/core/router';\n\nconst homeRoute = defineTypedRoute({ path: '/projects/:id', loader: ({ params }) => ({ id: params.id }) });\nconst router = createRouter([homeRoute]);\n`,
   },
   {
     id: 'data',
@@ -2372,7 +2362,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Edge Web Fetch + Express adapters, connection pools, parameterized SQL repositories, TOTP MFA, OAuth2/OIDC, WebSocket/SSE hub, jobs, GraphQL, and RSC.',
     keyExports: ['createFetchHandler', 'createRepository', 'createServerSessionStore', 'createJobQueue', 'createRealtimeHub', 'createGraphqlHandler'],
     cliCommands: ['valdevra migrate status', 'valdevra generate graphql <name>', 'valdevra generate rsc <name>'],
-    example: `import { createFetchHandler, defineEndpoint } from '@valdevra/server';\n\nconst handler = createFetchHandler({ routes: [defineEndpoint({ method: 'GET', path: '/health', handler: () => ({ ok: true }) })] });\n`,
+    example: `import { createFetchHandler, defineEndpoint } from '@valdevra/server';\n\nconst handler = createFetchHandler({ endpoints: [defineEndpoint({ id: 'health', summary: 'Health check', method: 'GET', path: '/health', handler: () => ({ ok: true }) })] });\n`,
     docFile: 'packages/server/README.md',
   },
   {
@@ -2382,7 +2372,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Expect assertions, spies, fake clocks, snapshot store, view test renderer, and server HTTP test client.',
     keyExports: ['expect', 'createTestSuite', 'createSpy', 'createFakeClock', 'renderTestView', 'createTestHttpClient'],
     cliCommands: ['valdevra test [dir]', 'valdevra typecheck [dir]'],
-    example: `import { expect, createFakeClock } from '@valdevra/core/testing';\n\nconst clock = createFakeClock();\nclock.advanceBy(500);\nexpect(clock.now()).toBeGreaterThan(0);\n`,
+    example: `import { expect, createFakeClock } from '@valdevra/core/testing';\n\nconst clock = createFakeClock();\nclock.tick(500);\nexpect(clock.now()).toBeGreaterThan(0);\n`,
   },
   {
     id: 'deploy',
@@ -2391,7 +2381,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Zero-config manifest compilers for Cloudflare Workers, Vercel Edge, Deno Deploy, Fly.io, and Docker Node 22.18+.',
     keyExports: ['createDeploymentPlan', 'generateDeployBundle'],
     cliCommands: ['valdevra deploy <platform> [--write] [--region iad]'],
-    example: `npx @valdevra/cli deploy cloudflare-workers --write --region iad\n`,
+    example: `npx @valdevra/valdevra deploy cloudflare-workers --write --region iad\n`,
     docFile: 'COMPATIBILITY.md',
   },
   {
@@ -2401,7 +2391,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Zero-dependency provider adapters, HITL tools, multi-agent graphs, hybrid BM25/vector RAG, MCP/A2A protocols, guardrails, and trace evals.',
     keyExports: ['createLlmAgent', 'createRunner', 'defineTool', 'createMcpServer', 'createA2aServer', 'runAgentEvaluation'],
     cliCommands: ['valdevra generate agent <name>', 'valdevra generate tool <name>', 'valdevra generate mcp-server <name>', 'valdevra inspect ai'],
-    example: `import { createLlmAgent, createRunner } from '@valdevra/ai-agents';\nimport { createMockModel } from '@valdevra/ai-models';\n\nconst runner = createRunner({ agent: createLlmAgent({ name: 'triage', model: createMockModel({ responses: ['Ready'] }) }) });\n`,
+    example: `import { createLlmAgent, createMockModel, createRunner } from '@valdevra/valdevra/ai';\n\nconst runner = createRunner({ agent: createLlmAgent({ name: 'triage', model: createMockModel({ responses: ['Ready'] }) }) });\n`,
     docFile: 'packages/ai-agents/README.md',
   },
 ];
@@ -2811,8 +2801,9 @@ export async function runValdevraCli(
   if (command === 'info') {
     log(`Valdevra Web Framework Pro (VWF) — Release ${VALDEVRA_RELEASE} (SDK ${VALDEVRA_SDK_VERSION})`);
     log(`Node.js: v${process.versions.node} (${process.platform}/${process.arch})`);
-    log('Packages: @valdevra/types (0 deps) · @valdevra/core (0 deps) · @valdevra/react (peer: react) · @valdevra/server (optional express/ws) · @valdevra/cli');
-    log('AI Platform: @valdevra/ai-core · @valdevra/ai-models · @valdevra/ai-agents · @valdevra/ai-memory · @valdevra/ai-protocols · @valdevra/ai-evals (all 0 deps)');
+    log('Public Package: @valdevra/valdevra (unified ESM/types/CLI, 0 external runtime deps)');
+    log('Internal Workspaces (private): @valdevra/types · @valdevra/core · @valdevra/react (peer: react) · @valdevra/server (optional express/ws) · @valdevra/cli');
+    log('AI Workspaces (private, opt-in): @valdevra/ai-core · @valdevra/ai-models · @valdevra/ai-agents · @valdevra/ai-memory · @valdevra/ai-protocols · @valdevra/ai-evals (all 0 deps)');
     log('Adapters: Models (OpenAI/Anthropic/Gemini/Ollama/Mock) · Protocols (MCP/OpenAPI/A2A) · Logger (Pino/Winston) · Validation (Standard Schema v1/Zod/Valibot) · Cache (Memory/Redis)');
     return 0;
   }

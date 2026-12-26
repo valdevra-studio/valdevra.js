@@ -99,6 +99,33 @@ export function extractOverviewCodeExamples(sourceText) {
   return examples;
 }
 
+export function extractCliDocsExamples(sourceText) {
+  const startIdx = sourceText.indexOf('const VALDEVRA_DOCS_CATALOG');
+  if (startIdx === -1) return [];
+  const endIdx = sourceText.indexOf('\n];', startIdx);
+  if (endIdx === -1) return [];
+  const catalogBlock = sourceText.slice(startIdx, endIdx);
+  const examples = [];
+  const topicRe = /id:\s*'([^']+)'[\s\S]*?example:\s*`([\s\S]*?)`(?=\s*,)/g;
+  let match;
+  while ((match = topicRe.exec(catalogBlock)) !== null) {
+    const id = match[1];
+    if (id === 'cli' || id === 'deploy') continue;
+    const raw = match[2];
+    const code = raw
+      .replace(/\\n/g, '\n')
+      .replace(/\\`/g, '`')
+      .replace(/\\\$\{/g, '${');
+    examples.push({
+      id,
+      filename: `cli-docs-${id}.ts`,
+      language: 'ts',
+      source: code,
+    });
+  }
+  return examples;
+}
+
 export function checkTypedExamples(root) {
   const absoluteRoot = path.resolve(root);
   const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -125,6 +152,18 @@ export function checkTypedExamples(root) {
       extracted.push({
         file: overviewPath,
         filename: `ui-example-${extracted.length}-${index}${extension}`,
+        source: example.source,
+      });
+    });
+  }
+
+  const cliPath = path.join(absoluteRoot, 'src', 'valdevra', 'cli.ts');
+  if (fs.existsSync(cliPath)) {
+    const cliSource = fs.readFileSync(cliPath, 'utf8');
+    extractCliDocsExamples(cliSource).forEach((example) => {
+      extracted.push({
+        file: cliPath,
+        filename: example.filename,
         source: example.source,
       });
     });

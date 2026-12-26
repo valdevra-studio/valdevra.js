@@ -16,6 +16,9 @@ import {
   runValdevraCli,
 } from './index.ts';
 import { VALDEVRA_RELEASE } from '../../../src/valdevra/runtime.ts';
+import * as codegen from '../../../src/valdevra/codegen.ts';
+import { defineConfig, generateProjectFiles } from '../../../src/valdevra/config.ts';
+import { generateDeployBundle, type DeployPlatform } from '../../../src/valdevra/deployers.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -93,7 +96,8 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
       error: (e) => errors.push(e),
     });
     assert.equal(infoCode, 0);
-    assert.ok(logs.some((l) => l.includes('Packages: @valdevra/types')));
+    assert.ok(logs.some((l) => l.includes('Public Package: @valdevra/valdevra')));
+    assert.ok(logs.some((l) => l.includes('Internal Workspaces (private): @valdevra/types')));
 
     const testLogs: string[] = [];
     const testCode = await runValdevraCli(
@@ -247,6 +251,12 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.equal(genAgent, 0);
     assert.ok(fs.existsSync(path.join(projectDir, 'src/agents/billing-helper.agent.ts')));
     assert.ok(fs.existsSync(path.join(projectDir, 'src/tests/billing-helper.agent.test.ts')));
+    const agentSrc = fs.readFileSync(path.join(projectDir, 'src/agents/billing-helper.agent.ts'), 'utf8');
+    const agentTestSrc = fs.readFileSync(path.join(projectDir, 'src/tests/billing-helper.agent.test.ts'), 'utf8');
+    assert.match(agentSrc, /from '@valdevra\/ai-core'/);
+    assert.doesNotMatch(agentSrc, /@valdevra\/ai-models/);
+    assert.match(agentTestSrc, /createMockModel[\s\S]*from '@valdevra\/ai-core'/);
+    assert.doesNotMatch(agentTestSrc, /@valdevra\/ai-models/);
 
     const genTool = await runValdevraCli(
       ['generate', 'tool', 'issue-refund', '--fields', 'invoiceId:string,amount:number', '--approval', '--out', projectDir],
@@ -254,6 +264,9 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     );
     assert.equal(genTool, 0);
     assert.ok(fs.existsSync(path.join(projectDir, 'src/tools/issue-refund.tool.ts')));
+    const toolTestSrc = fs.readFileSync(path.join(projectDir, 'src/tests/issue-refund.tool.test.ts'), 'utf8');
+    assert.match(toolTestSrc, /type AiToolContext/);
+    assert.doesNotMatch(toolTestSrc, /createToolContext/);
 
     const genWorkflow = await runValdevraCli(
       ['generate', 'workflow', 'release-check', '--mode', 'graph', '--out', projectDir],
@@ -261,6 +274,14 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     );
     assert.equal(genWorkflow, 0);
     assert.ok(fs.existsSync(path.join(projectDir, 'src/workflows/release-check.workflow.ts')));
+    const workflowSrc = fs.readFileSync(path.join(projectDir, 'src/workflows/release-check.workflow.ts'), 'utf8');
+    const workflowTestSrc = fs.readFileSync(path.join(projectDir, 'src/tests/release-check.workflow.test.ts'), 'utf8');
+    assert.match(workflowSrc, /import type \{ AiModelAdapter \} from '@valdevra\/ai-core'/);
+    assert.match(workflowSrc, /dependsOn:\s*\['triage'\]/);
+    assert.doesNotMatch(workflowSrc, /entryNode:|edges:/);
+    assert.doesNotMatch(workflowSrc, /@valdevra\/ai-models/);
+    assert.match(workflowTestSrc, /createMockModel[\s\S]*from '@valdevra\/ai-core'/);
+    assert.doesNotMatch(workflowTestSrc, /@valdevra\/ai-models/);
 
     const genEval = await runValdevraCli(
       ['generate', 'eval', 'support-suite', '--out', projectDir],
@@ -268,6 +289,9 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     );
     assert.equal(genEval, 0);
     assert.ok(fs.existsSync(path.join(projectDir, 'src/evals/support-suite.eval.ts')));
+    const evalTestSrc = fs.readFileSync(path.join(projectDir, 'src/tests/support-suite.eval.test.ts'), 'utf8');
+    assert.match(evalTestSrc, /createMockModel[\s\S]*from '@valdevra\/ai-core'/);
+    assert.doesNotMatch(evalTestSrc, /@valdevra\/ai-models/);
 
     const genMcp = await runValdevraCli(
       ['generate', 'mcp-server', 'workspace-tools', '--out', projectDir],
@@ -275,6 +299,9 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     );
     assert.equal(genMcp, 0);
     assert.ok(fs.existsSync(path.join(projectDir, 'src/protocols/workspace-tools.mcp.ts')));
+    const mcpSrc = fs.readFileSync(path.join(projectDir, 'src/protocols/workspace-tools.mcp.ts'), 'utf8');
+    assert.match(mcpSrc, /server\.createFetchHandler\(\)/);
+    assert.doesNotMatch(mcpSrc, /createMcpFetchHandler/);
 
     const aiInspectJsonLogs: string[] = [];
     const inspectAiCode = await runValdevraCli(['inspect', 'ai', projectDir, '--json'], {
@@ -298,7 +325,7 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
     assert.ok(parsedAi.ai.evals.some((e) => e.name === 'support-suite-eval'));
     assert.ok(parsedAi.ai.protocols.some((p) => p.name === 'workspace-tools-mcp'));
 
-    assert.ok(logs.some((l) => l.includes('AI Platform: @valdevra/ai-core')));
+    assert.ok(logs.some((l) => l.includes('AI Workspaces (private, opt-in): @valdevra/ai-core')));
     assert.ok(logs.some((l) => l.includes('AI Static Scan:')));
 
     // Phase 11 Edge Platform CLI Deployer
@@ -1360,6 +1387,11 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
     assert.ok(initReport.skippedFiles.includes('package.json'));
     assert.equal(initReport.packageJsonUpdated, false);
     assert.equal(fs.readFileSync(path.join(existingDir, 'src/custom.ts'), 'utf8'), 'export const keepMe = true;\n');
+    const initConfigSource = fs.readFileSync(path.join(existingDir, 'valdevra.config.ts'), 'utf8');
+    assert.ok(initConfigSource.includes("from '@valdevra/valdevra'"), `expected @valdevra/valdevra import in valdevra.config.ts:\n${initConfigSource}`);
+    assert.ok(!initConfigSource.includes('./src/lib/valdevra-core.ts'), 'init valdevra.config.ts must not reference absent local shim');
+    const initModuleSource = fs.readFileSync(path.join(existingDir, 'src/modules/app.module.ts'), 'utf8');
+    assert.ok(initModuleSource.includes("from '@valdevra/valdevra'"));
 
     // Re-running init without --force skips all created files safely
     const secondInit = initValdevraProject(existingDir);
@@ -1388,7 +1420,7 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
       dependencies: Record<string, string>;
     };
     assert.equal(updatedPkg.scripts.custom, 'echo ok');
-    assert.ok(updatedPkg.dependencies['@valdevra/core']);
+    assert.ok(updatedPkg.dependencies['@valdevra/valdevra']);
 
     // Init on brand-new directory creates package.json automatically
     const freshInitDir = path.join(tmpRoot, 'fresh-init');
@@ -2399,7 +2431,7 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
       }),
       0
     );
-    assert.ok(!resLogs.some((l) => l.includes('Install missing package(s)')));
+    assert.ok(!resLogs.some((l) => l.includes('private workspace package(s)')));
 
     const pluginLogs: string[] = [];
     assert.equal(
@@ -2411,8 +2443,10 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
       0
     );
     assert.ok(
-      pluginLogs.some((l) => l.includes('npm install @valdevra/core')),
-      `expected missing @valdevra/core hint, got: ${pluginLogs.join(' | ')}`
+      pluginLogs.some(
+        (l) => l.includes('private workspace package(s) (@valdevra/core)') && l.includes('npm install @valdevra/valdevra')
+      ),
+      `expected accurate private-workspace @valdevra/core hint, got: ${pluginLogs.join(' | ')}`
     );
 
     const gqlLogs: string[] = [];
@@ -2425,8 +2459,10 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
       0
     );
     assert.ok(
-      gqlLogs.some((l) => l.includes('npm install @valdevra/server')),
-      `expected missing @valdevra/server hint, got: ${gqlLogs.join(' | ')}`
+      gqlLogs.some(
+        (l) => l.includes('private workspace package(s) (@valdevra/server)') && l.includes('npm install @valdevra/valdevra')
+      ),
+      `expected accurate private-workspace @valdevra/server hint, got: ${gqlLogs.join(' | ')}`
     );
 
     // 5. Declaring @valdevra/core in package.json suppresses the hint
@@ -2444,7 +2480,7 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
       }),
       0
     );
-    assert.ok(!pluginDeclaredLogs.some((l) => l.includes('Install missing package(s)')));
+    assert.ok(!pluginDeclaredLogs.some((l) => l.includes('private workspace package(s)')));
 
     // 6. Installing @valdevra/server under node_modules suppresses the hint even if undeclared
     fs.mkdirSync(path.join(starterDir, 'node_modules', '@valdevra', 'server'), { recursive: true });
@@ -2457,7 +2493,7 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
       }),
       0
     );
-    assert.ok(!gqlInstalledLogs.some((l) => l.includes('Install missing package(s)')));
+    assert.ok(!gqlInstalledLogs.some((l) => l.includes('private workspace package(s)')));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -2553,6 +2589,154 @@ test('Phase 53: audit, lint, bench, analyze, cache, build, inspect, dev/start, a
     assert.equal(parsedAnalyze.target, 'server');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 65: all 18 scaffold generators and starter project compile cleanly under strict tsc', () => {
+  const sampleFields = [
+    { name: 'title', type: 'string' as const },
+    { name: 'count', type: 'number' as const },
+    { name: 'active', type: 'boolean' as const },
+  ];
+
+  const starter = generateProjectFiles(defineConfig({ appName: 'audit-starter', target: 'node' }));
+  const allFiles = [
+    ...starter.map((f) => ({ path: f.path, content: f.content })),
+    ...codegen.generateResourceScaffold({ resourceName: 'Order', fields: sampleFields }),
+    ...codegen.generateApiScaffold({ apiName: 'HealthCheck', method: 'GET', apiPath: '/api/health' }),
+    ...codegen.generateSchemaScaffold({ schemaName: 'Customer', fields: sampleFields }),
+    ...codegen.generatePluginScaffold({ pluginId: 'request-timer', name: 'Request Timer', coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateRouteScaffold({ routeName: 'pricing', routePath: '/pricing', isr: true, revalidateSeconds: 30, serverImportPath: '@valdevra/valdevra/server' }),
+    ...codegen.generateRouteScaffold({ routeName: 'docs', routePath: '/docs', layout: true, action: true, serverImportPath: '@valdevra/valdevra/server' }),
+    ...codegen.generateComponentScaffold({ componentName: 'StatusBanner', coreImportPath: '@valdevra/valdevra', reactImportPath: '@valdevra/valdevra/react' }),
+    ...codegen.generateMiddlewareScaffold({ middlewareName: 'RequestId', coreImportPath: '@valdevra/valdevra/server' }),
+    ...codegen.generateAgentScaffold({ agentName: 'BillingHelper', model: 'openai:gpt-4o-mini', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core', coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateAiToolScaffold({ toolName: 'IssueRefund', fields: sampleFields, requireApproval: true, aiCoreImportPath: '@valdevra/valdevra/ai/core', coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateWorkflowScaffold({ workflowName: 'ReleaseCheck', mode: 'graph', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
+    ...codegen.generateWorkflowScaffold({ workflowName: 'SeqCheck', mode: 'sequential', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
+    ...codegen.generateWorkflowScaffold({ workflowName: 'ParCheck', mode: 'parallel', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
+    ...codegen.generateEvalScaffold({ evalName: 'SupportSuite', aiEvalsImportPath: '@valdevra/valdevra/ai/evals', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
+    ...codegen.generateMcpServerScaffold({ serverName: 'WorkspaceTools', aiProtocolsImportPath: '@valdevra/valdevra/ai/protocols', aiCoreImportPath: '@valdevra/valdevra/ai/core', coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateGraphqlScaffold({ schemaName: 'Invoice', serverImportPath: '@valdevra/valdevra/server' }),
+    ...codegen.generateRscScaffold({ componentName: 'SummaryPanel', serverImportPath: '@valdevra/valdevra/server' }),
+    ...codegen.generateViewScaffold({ viewName: 'TaskCard', coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateFormScaffold({ formName: 'LoginForm', fields: sampleFields, coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateI18nScaffold({ catalogName: 'billing', locales: ['en', 'es'], coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generateModuleScaffold({ moduleName: 'MetricsFeed', coreImportPath: '@valdevra/valdevra' }),
+  ];
+
+  assert.equal(allFiles.length, 57);
+
+  const tmpDir = fs.mkdtempSync(path.join(REPO_ROOT, 'scripts', '.scaffold-tsc-'));
+  try {
+    for (const file of allFiles) {
+      const target = path.join(tmpDir, file.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file.content);
+    }
+    fs.writeFileSync(
+      path.join(tmpDir, 'tsconfig.json'),
+      JSON.stringify({
+        extends: '../../tsconfig.json',
+        compilerOptions: { types: ['node'] },
+        include: ['src/**/*.ts', 'src/**/*.tsx'],
+      })
+    );
+    const tscBin = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+    execFileSync(process.execPath, [tscBin, '--project', path.join(tmpDir, 'tsconfig.json')], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+
+    const tsxBin = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const generatedTests = allFiles
+      .filter((f) => f.path.endsWith('.test.ts') || f.path.endsWith('.test.tsx'))
+      .map((f) => path.join(tmpDir, f.path));
+    assert.equal(generatedTests.length, 22);
+    execFileSync(process.execPath, [tsxBin, '--test', ...generatedTests], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 66: all 5 deploy bundles compile strictly against starter project and edge handlers serve /api/health', async () => {
+  const platforms: DeployPlatform[] = [
+    'cloudflare-workers',
+    'vercel-edge',
+    'deno-deploy',
+    'fly-io',
+    'docker-node',
+  ];
+  const typeRoot = path.join(REPO_ROOT, 'node_modules', '@types');
+  const tscBin = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+  const tsxBin = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
+  for (const platform of platforms) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `valdevra-deploy-check-${platform}-`));
+    try {
+      const target = platform === 'fly-io' || platform === 'docker-node' ? 'node' : 'edge';
+      const cfg = defineConfig({ appName: 'dep-audit', target, routing: 'file-based', port: 3000 });
+      const base = generateProjectFiles(cfg);
+      const bundle = generateDeployBundle({ platform, config: cfg, healthPath: '/readyz' });
+      for (const file of [...base, ...bundle]) {
+        const dest = path.join(tmpDir, file.path);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, file.content, 'utf8');
+      }
+      if (platform === 'deno-deploy') {
+        fs.writeFileSync(
+          path.join(tmpDir, 'deno-ambient.d.ts'),
+          'declare const Deno: { serve(opts: { port: number }, handler: (req: Request) => Promise<Response> | Response): unknown };\n',
+          'utf8'
+        );
+      }
+      const include = [...base, ...bundle]
+        .filter((f) => /\.tsx?$/.test(f.path))
+        .map((f) => f.path);
+      if (platform === 'deno-deploy') include.push('deno-ambient.d.ts');
+
+      fs.writeFileSync(
+        path.join(tmpDir, 'tsconfig.audit.json'),
+        JSON.stringify({
+          compilerOptions: {
+            target: 'ES2022',
+            module: 'ESNext',
+            moduleResolution: 'bundler',
+            allowImportingTsExtensions: true,
+            strict: true,
+            skipLibCheck: true,
+            noEmit: true,
+            typeRoots: [typeRoot],
+            types: ['node'],
+            paths: { '@valdevra/core': ['./src/lib/valdevra-core.ts'] },
+          },
+          include,
+        }),
+        'utf8'
+      );
+
+      execFileSync(process.execPath, [tscBin, '-p', path.join(tmpDir, 'tsconfig.audit.json')], {
+        cwd: tmpDir,
+        encoding: 'utf8',
+      });
+
+      if (platform === 'cloudflare-workers' || platform === 'vercel-edge') {
+        const entryRel = platform === 'cloudflare-workers' ? './deploy/cloudflare/_worker.ts' : './api/valdevra-edge.ts';
+        const smokeScript =
+          platform === 'cloudflare-workers'
+            ? `import worker from '${entryRel}'; (async () => { const r = await worker.fetch(new Request('http://localhost/api/health')); if (r.status !== 200) process.exit(2); const j = await r.json(); if (j.ok !== true) process.exit(3); })().catch((e) => { console.error(e); process.exit(1); });`
+            : `import handler from '${entryRel}'; (async () => { const r = await handler(new Request('http://localhost/api/health')); if (r.status !== 200) process.exit(2); const j = await r.json(); if (j.ok !== true) process.exit(3); })().catch((e) => { console.error(e); process.exit(1); });`;
+        execFileSync(process.execPath, [tsxBin, '-e', smokeScript], {
+          cwd: tmpDir,
+          encoding: 'utf8',
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 });
 

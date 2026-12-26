@@ -9450,7 +9450,7 @@ test('ADR-178: CLI prototype guards, comment-safe inspection, format containment
       dependencies: Record<string, string>;
     };
     assert.equal(Array.isArray(updatedPkg.dependencies), false);
-    assert.equal(typeof updatedPkg.dependencies['@valdevra/core'], 'string');
+    assert.equal(typeof updatedPkg.dependencies['@valdevra/valdevra'], 'string');
 
     // 4. checkValdevraUpgrade skips non-object JSON manifests
     const badPkgDir = path.join(tmpRoot, 'bad-pkg');

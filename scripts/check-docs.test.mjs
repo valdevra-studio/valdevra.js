@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkMarkdownTree } from './check-docs.mjs';
 import {
+  extractCliDocsExamples,
   extractOverviewCodeExamples,
   extractTypedExamples,
   runCliDocsWalkthrough,
@@ -205,5 +206,37 @@ export const order = defineEndpoint({
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-ui-examples-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   assert.equal(typeof root, 'string');
+});
+
+test('VALDEVRA_DOCS_CATALOG TypeScript extraction unescapes examples and skips shell-only topics', () => {
+  const fixture = `const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
+  {
+    id: 'cli',
+    example: \`npx @valdevra/valdevra init .\\n\`,
+  },
+  {
+    id: 'router',
+    example: \`import { createRouter } from '@valdevra/core/router';\\nconst r = createRouter([]);\\n\`,
+  },
+  {
+    id: 'deploy',
+    example: \`npx @valdevra/valdevra deploy cloudflare-workers --write\\n\`,
+  },
+  {
+    id: 'testing',
+    example: \`import { createFakeClock } from '@valdevra/core/testing';\\ncreateFakeClock().tick(500);\\n\`,
+  },
+];`;
+
+  const extracted = extractCliDocsExamples(fixture);
+  assert.deepEqual(
+    extracted.map((item) => item.id),
+    ['router', 'testing']
+  );
+  assert.equal(
+    extracted[0].source,
+    "import { createRouter } from '@valdevra/core/router';\nconst r = createRouter([]);\n"
+  );
+  assert.match(extracted[1].source, /\.tick\(500\)/);
 });
 

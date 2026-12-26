@@ -4,8 +4,10 @@ React 18/19 bindings, signal hooks, DI hooks, error/suspense boundaries, islands
 
 ## Install
 
+`@valdevra/react` is a private internal workspace distributed via `@valdevra/valdevra/react` in [`@valdevra/valdevra`](../valdevra/README.md):
+
 ```bash
-npm install @valdevra/react @valdevra/core react react-dom
+npm install @valdevra/valdevra react react-dom
 ```
 
 ## Quick Start

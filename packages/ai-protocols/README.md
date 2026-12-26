@@ -6,8 +6,10 @@ Built with zero third-party runtime dependencies, zero `node:*` imports, built-i
 
 ## Install
 
+`@valdevra/ai-protocols` is a private internal workspace distributed via `@valdevra/valdevra/ai/protocols` in [`@valdevra/valdevra`](../valdevra/README.md):
+
 ```bash
-npm install @valdevra/core @valdevra/ai-core @valdevra/ai-protocols
+npm install @valdevra/valdevra
 ```
 
 ## Subpath Exports

@@ -52,11 +52,11 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 
 ## 4. Automated Verification Commands
 
-- `npm run typecheck:strict` — Strict TypeScript check (`strict`, `strictNullChecks`, `noImplicitAny`) across all 11 packages.
+- `npm run typecheck:strict` — Strict TypeScript check (`strict`, `strictNullChecks`, `noImplicitAny`) across all `12` workspaces (`@valdevra/valdevra` + `11` private internal packages).
 - `npm run check:declarations` — Emits `.d.ts` declaration files across all workspace modules.
-- `npm run test:workspaces` — Executes independent suites for all 11 `@valdevra/*` workspace packages.
-- `npm run test:compatibility` — Runs strict typecheck, `.d.ts` emit, browser bundle isolation checks across core, react, and all 6 AI packages (`esbuild --platform=browser`), plus `src/valdevra/valdevra.test.ts`. Uses the existing `tsx` runtime until Node's native type stripping is enabled by default (Node 22.18+, 23.6+, or 24+).
-- `npm run pack:check` — Packs all 11 npm tarballs, verifies `tsconfig` (`NodeNext`, `skipLibCheck: false`), runs smoke scripts in Node & `tsx`, and tests CJS `createRequire` interop.
+- `npm run test:workspaces` — Executes independent suites for all `12` `@valdevra/*` workspaces.
+- `npm run test:compatibility` — Runs strict typecheck, `.d.ts` emit, browser bundle isolation checks across core, react, all 6 AI packages, and unified `@valdevra/valdevra` (`esbuild --platform=browser`), plus `src/valdevra/valdevra.test.ts`. Uses the existing `tsx` runtime until Node's native type stripping is enabled by default (Node 22.18+, 23.6+, or 24+).
+- `npm run pack:check` — Packs unified `@valdevra/valdevra` and all `11` internal workspace tarballs, verifies `tsconfig` (`NodeNext`, `skipLibCheck: false`), runs smoke scripts in Node & `tsx`, and tests CJS `createRequire` interop.
 - `npm run valdevra -- doctor` — Runs Node.js compatibility, AI platform package checks, AI static scan, and 15-check Universal Pro Audit.
 - `npm run test:production-server` — Starts the built server on loopback and checks its production HTML, JavaScript asset, and 16 concurrent asset requests (not the Vite dev server); run `npm run build` first.
 - `npm run valdevra -- audit security` / `npm run valdevra -- audit a11y` — Run the repository's static security and HTML accessibility checks.

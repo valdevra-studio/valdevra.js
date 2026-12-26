@@ -41,14 +41,14 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   scope: 'local-workspace',
   typecheckStrictPassed: true,
   declarationsPassed: true,
-  rootTestsCount: 68,
-  rootTestsPassed: 68,
-  workspaceTestsCount: 413,
-  workspaceTestsPassed: 413,
+  rootTestsCount: 71,
+  rootTestsPassed: 71,
+  workspaceTestsCount: 418,
+  workspaceTestsPassed: 418,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
-  docsTestsPassed: 7,
-  workflowTestsPassed: 6,
+  docsTestsPassed: 8,
+  workflowTestsPassed: 9,
   packCheckPassed: true,
   productionSmokePassed: true,
   browserAuditPassed: true,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-250',
-    adrCount: overrides.adrCount ?? 241,
+    latestAdr: overrides.latestAdr ?? 'ADR-257',
+    adrCount: overrides.adrCount ?? 248,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -83,7 +83,7 @@ export function captureAnalyticsSnapshot(
 ): AnalyticsSnapshot {
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
-  const label = options.label ?? 'Live Workspace Audit (ADR-250)';
+  const label = options.label ?? 'Live Workspace Audit (ADR-257)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -360,7 +360,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'V2 Analytics Requirements Drilldown, SSE Fix & Rendering Doc Sync (ADR-250)',
+          label: 'Edge Deployer Starter Imports & Live Gate (ADR-257)',
         }),
       ];
   const listeners = new Set<

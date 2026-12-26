@@ -7,11 +7,11 @@ Built with externalized `@valdevra/core` and `@valdevra/server` peer dependencie
 ## Install & Run
 
 ```bash
-# Run directly with npx
-npx @valdevra/cli create my-pro-app --target node
+# Run directly with npx via the public unified package
+npx @valdevra/valdevra create my-pro-app --target node
 
-# Or install as a devDependency alongside core and server
-npm install -D @valdevra/cli @valdevra/core @valdevra/server
+# Or install the unified package
+npm install @valdevra/valdevra
 ```
 
 ## Commands
@@ -44,20 +44,20 @@ The repository supports Node.js `^20.19.0 || >=22.12.0`. A generated Node starte
 ## Quickstart Workflow
 
 ```bash
-npx @valdevra/cli create demo-app --target node --port 4321
+npx @valdevra/valdevra create demo-app --target node --port 4321
 cd demo-app
-npx @valdevra/cli generate module telemetry-sync --deps core-config
-npx @valdevra/cli generate resource Task --fields title:string,done:boolean
-npx @valdevra/cli generate view TaskCard
-npx @valdevra/cli format --check --json
-npx @valdevra/cli lint --json
-npx @valdevra/cli inspect deps --json
-npx @valdevra/cli build --target client --compile-only --json
-npx @valdevra/cli analyze --json
-npx @valdevra/cli upgrade --dry-run --json
-npx @valdevra/cli docs cli
-npx @valdevra/cli preview --smoke --json
-npx @valdevra/cli audit security --json
+npx @valdevra/valdevra generate module telemetry-sync --deps core-config
+npx @valdevra/valdevra generate resource Task --fields title:string,done:boolean
+npx @valdevra/valdevra generate view TaskCard
+npx @valdevra/valdevra format --check --json
+npx @valdevra/valdevra lint --json
+npx @valdevra/valdevra inspect deps --json
+npx @valdevra/valdevra build --target client --compile-only --json
+npx @valdevra/valdevra analyze --json
+npx @valdevra/valdevra upgrade --dry-run --json
+npx @valdevra/valdevra docs cli
+npx @valdevra/valdevra preview --smoke --json
+npx @valdevra/valdevra audit security --json
 ```
 
 ## Guides

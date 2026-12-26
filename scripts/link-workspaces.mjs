@@ -16,6 +16,7 @@ const packageNames = [
   'react',
   'server',
   'cli',
+  'valdevra',
 ];
 
 fs.mkdirSync(scopeDir, { recursive: true });

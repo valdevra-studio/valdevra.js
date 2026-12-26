@@ -27,8 +27,11 @@ export interface GeneratedProjectFile {
 const sq = (s: string): string =>
   `'${s.replace(/[\\'\r\n\u2028\u2029]/g, (c) => ({ '\\': '\\\\', "'": "\\'", '\r': '\\r', '\n': '\\n', '\u2028': '\\u2028', '\u2029': '\\u2029' })[c] ?? c)}'`;
 
-export function generateConfigSource(config: ResolvedValdevraConfig): string {
-  return `import { defineConfig } from './src/lib/valdevra-core.ts';
+export function generateConfigSource(
+  config: ResolvedValdevraConfig,
+  importPath = './src/lib/valdevra-core.ts'
+): string {
+  return `import { defineConfig } from ${sq(importPath)};
 
 export default defineConfig({
   appName: ${sq(config.appName)},

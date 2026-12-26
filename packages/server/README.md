@@ -4,8 +4,10 @@ Full-stack Server & Edge Engine for **Valdevra Web Framework Pro (VWF)** with ze
 
 ## Install
 
+`@valdevra/server` is a private internal workspace distributed via `@valdevra/valdevra/server` in [`@valdevra/valdevra`](../valdevra/README.md):
+
 ```bash
-npm install @valdevra/server @valdevra/core
+npm install @valdevra/valdevra
 ```
 
 ## Quick Start

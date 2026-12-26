@@ -125,16 +125,16 @@ VALDEVRA_APP = "${appSlug}"
 VALDEVRA_ROUTING = "${routingSafe}"
 VALDEVRA_HEALTH_PATH = "${healthPath}"
 
-# Optional R2 / KV bindings for tenant sessions and @valdevra/server artifacts:
+# Optional R2 / KV bindings for tenant sessions and @valdevra/valdevra/server artifacts:
 # [[r2_buckets]]
 # binding = "ARTIFACTS_BUCKET"
 # bucket_name = "${appSlug}-artifacts"
 `;
-    const workerEntry = `import { createFetchHandler } from '@valdevra/server';
-import { endpoints } from '../../src/routes/api/health.ts';
+    const workerEntry = `import { createFetchHandler } from '../../src/lib/valdevra-core.ts';
+import { healthEndpoint } from '../../src/routes/api/health.ts';
 
 const handleRequest = createFetchHandler({
-  endpoints,
+  endpoints: [healthEndpoint],
 });
 
 export default {
@@ -171,15 +171,15 @@ export default {
       null,
       2
     );
-    const edgeHandler = `import { createFetchHandler } from '@valdevra/server';
-import { endpoints } from '../src/routes/api/health.ts';
+    const edgeHandler = `import { createFetchHandler } from '../src/lib/valdevra-core.ts';
+import { healthEndpoint } from '../src/routes/api/health.ts';
 
 export const config = {
   runtime: 'edge',
 };
 
 const handler = createFetchHandler({
-  endpoints,
+  endpoints: [healthEndpoint],
 });
 
 export default function vercelEdgeEntry(request: Request): Promise<Response> {
@@ -206,11 +206,11 @@ export default function vercelEdgeEntry(request: Request): Promise<Response> {
       null,
       2
     );
-    const denoEntry = `import { createFetchHandler } from '@valdevra/server';
-import { endpoints } from '../../src/routes/api/health.ts';
+    const denoEntry = `import { createFetchHandler } from '../../src/lib/valdevra-core.ts';
+import { healthEndpoint } from '../../src/routes/api/health.ts';
 
 const handle = createFetchHandler({
-  endpoints,
+  endpoints: [healthEndpoint],
 });
 
 Deno.serve({ port: ${port} }, (req: Request) => handle(req));
@@ -327,7 +327,7 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
     {
       check: 'Zero External Runtime Dependencies',
       status: 'pass',
-      detail: '@valdevra/core & @valdevra/server Web Fetch bundles require zero runtime npm packages',
+      detail: '@valdevra/valdevra Web Fetch bundles require zero runtime npm packages',
     },
     {
       check: 'Health Endpoint Readiness',

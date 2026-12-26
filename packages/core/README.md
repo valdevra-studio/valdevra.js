@@ -6,8 +6,10 @@ Contains zero React imports and zero Node.js built-in runtime imports (`node:*`)
 
 ## Install
 
+`@valdevra/core` is a private internal workspace distributed through the unified public package [`@valdevra/valdevra`](../valdevra/README.md):
+
 ```bash
-npm install @valdevra/core
+npm install @valdevra/valdevra
 ```
 
 ## Quick Start

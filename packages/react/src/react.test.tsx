@@ -241,8 +241,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   const overviewHtml = renderToStaticMarkup(
     <OverviewView onNavigate={() => {}} onOpenModule={() => {}} onOpenCommandPalette={() => {}} />
   );
-  assert.ok(overviewHtml.includes('11 Packages'));
-  assert.ok(overviewHtml.includes('npx @valdevra/cli create my-pro-app --target node'));
+  assert.ok(overviewHtml.includes('1 Unified Package'));
+  assert.ok(overviewHtml.includes('npx @valdevra/valdevra create my-pro-app --target node'));
   assert.ok(overviewHtml.includes('Full Subsystem Index'));
   assert.ok(overviewHtml.includes('Filter subsystems by layer'));
   assert.ok(overviewHtml.includes('Unified Request-to-Edge Execution Pipeline'));
@@ -328,7 +328,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
   assert.ok(cliHtml.includes('telemetry-sync.module.ts'));
   assert.ok(cliHtml.includes('ops-coordinator.agent.ts'));
   assert.ok(cliHtml.includes('wrangler.toml'));
-  assert.ok(cliHtml.includes('npx valdevra lint --json'));
+  assert.ok(cliHtml.includes('npx @valdevra/valdevra lint --json'));
+  assert.ok(!cliHtml.includes('npx valdevra '));
   assert.ok(cliHtml.includes('>Init<'));
   assert.ok(cliHtml.includes('>Format<'));
   assert.ok(cliHtml.includes('>Upgrade<'));
@@ -353,6 +354,8 @@ test('StudioView, RuntimeInspectorPanel & AiAgentInspectorPanel render execution
 
   const tenancyHtml = renderToStaticMarkup(<MultiTenancyCloudWorkbench />);
   assert.ok(tenancyHtml.includes('Multi-Tenancy, Cloud Storage (S3 / GCS) &amp; Edge Deployers'));
+  assert.ok(tenancyHtml.includes('npx @valdevra/valdevra deploy'));
+  assert.ok(!tenancyHtml.includes('npx valdevra '));
   assert.ok(tenancyHtml.includes('Run Isolation Probe'));
   assert.ok(tenancyHtml.includes('wrangler.toml'));
 

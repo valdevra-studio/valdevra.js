@@ -1,11 +1,11 @@
 # Valdevra.js (`VWF`) — Framework Master Specification
 
 **Version:** `1.1.2` (prepared workspace source release; not yet published to npm)  
-**Last synchronized:** `2026-12-25` (`ADR-250`)
+**Last synchronized:** `2026-12-26` (`ADR-251`)
 
 ## 1. Mission
 
-Valdevra.js is an independent, TypeScript-first, full-stack web framework supporting small sites, interactive SPAs, full-stack applications, modular enterprise systems, and opt-in AI workflows — with **zero external runtime dependencies** across all 11 publishable `@valdevra/*` packages.
+Valdevra.js is an independent, TypeScript-first, full-stack web framework supporting small sites, interactive SPAs, full-stack applications, modular enterprise systems, and opt-in AI workflows — with **zero external runtime dependencies** across unified public `@valdevra/valdevra` and all `11` private internal `@valdevra/*` workspaces (`12` total).
 
 ## 2. Eight Permanent Engineering Values
 
@@ -28,4 +28,4 @@ Valdevra.js is an independent, TypeScript-first, full-stack web framework suppor
 - Gaps, roadmap, status & gates: [VALDEVRA-GAP-ANALYSIS.md](./VALDEVRA-GAP-ANALYSIS.md), [VALDEVRA-IMPLEMENTATION-ROADMAP.md](./VALDEVRA-IMPLEMENTATION-ROADMAP.md), [VALDEVRA-IMPLEMENTATION-STATUS.md](./VALDEVRA-IMPLEMENTATION-STATUS.md), [VALDEVRA-IMPLEMENTATION-QUALITY-GATES.md](./VALDEVRA-IMPLEMENTATION-QUALITY-GATES.md)
 - PRO Analytics & V2 Maturity Reports: [VALDEVRA-ANALYTICS.md](./VALDEVRA-ANALYTICS.md), [VALDEVRA-PRO-REQUIREMENTS.md](./VALDEVRA-PRO-REQUIREMENTS.md), [VALDEVRA-PRO-COMPONENT-TREE.md](./VALDEVRA-PRO-COMPONENT-TREE.md), [VALDEVRA-PRO-MATURITY-REPORT.md](./VALDEVRA-PRO-MATURITY-REPORT.md), [VALDEVRA-COMPONENT-STATUS.md](./VALDEVRA-COMPONENT-STATUS.md), [VALDEVRA-INTEGRATION-MATRIX.md](./VALDEVRA-INTEGRATION-MATRIX.md)
 - Quality & operations: [VALDEVRA-TESTING.md](./VALDEVRA-TESTING.md), [VALDEVRA-PERFORMANCE.md](./VALDEVRA-PERFORMANCE.md), [VALDEVRA-SECURITY.md](./VALDEVRA-SECURITY.md), [VALDEVRA-COMPATIBILITY.md](./VALDEVRA-COMPATIBILITY.md), [VALDEVRA-STABILITY.md](./VALDEVRA-STABILITY.md)
-- Architecture decisions: [VALDEVRA-DECISIONS/](./VALDEVRA-DECISIONS/) (`ADR-001`–`ADR-250`)
+- Architecture decisions: [VALDEVRA-DECISIONS/](./VALDEVRA-DECISIONS/) (`ADR-001`–`ADR-251`)

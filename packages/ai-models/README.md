@@ -4,8 +4,10 @@ Zero-dependency, browser/Edge/Node-portable AI model provider adapters, streamin
 
 ## Install
 
+`@valdevra/ai-models` is a private internal workspace distributed via `@valdevra/valdevra/ai/models` in [`@valdevra/valdevra`](../valdevra/README.md):
+
 ```bash
-npm install @valdevra/core @valdevra/ai-core @valdevra/ai-models
+npm install @valdevra/valdevra
 ```
 
 ## Subpath Exports

@@ -40,6 +40,11 @@ const temporaryBundles = [
   '.tmp-aiprotocols.mjs',
   '.tmp-aievals.mjs',
   '.tmp-react.mjs',
+  '.tmp-unified-index.mjs',
+  '.tmp-unified-view.mjs',
+  '.tmp-unified-ui.mjs',
+  '.tmp-unified-ai.mjs',
+  '.tmp-unified-react.mjs',
 ];
 const bundles = [
   ...coreEntries.map((entry) => ({
@@ -113,6 +118,52 @@ const bundles = [
     maxMinBytes: 90 * 1024,
     maxGzipBytes: 32 * 1024,
   },
+  {
+    name: '@valdevra/valdevra',
+    entry: 'packages/valdevra/src/index.ts',
+    output: '.tmp-unified-index.mjs',
+    minify: true,
+    forbidValdevraExternal: true,
+    maxMinBytes: 460 * 1024,
+    maxGzipBytes: 150 * 1024,
+  },
+  {
+    name: '@valdevra/valdevra/view',
+    entry: 'packages/valdevra/src/view.ts',
+    output: '.tmp-unified-view.mjs',
+    minify: true,
+    forbidValdevraExternal: true,
+    maxMinBytes: 90 * 1024,
+    maxGzipBytes: 32 * 1024,
+  },
+  {
+    name: '@valdevra/valdevra/ui',
+    entry: 'packages/valdevra/src/ui.ts',
+    output: '.tmp-unified-ui.mjs',
+    minify: true,
+    forbidValdevraExternal: true,
+    maxMinBytes: 90 * 1024,
+    maxGzipBytes: 32 * 1024,
+  },
+  {
+    name: '@valdevra/valdevra/ai',
+    entry: 'packages/valdevra/src/ai/index.ts',
+    output: '.tmp-unified-ai.mjs',
+    minify: true,
+    forbidValdevraExternal: true,
+    maxMinBytes: 340 * 1024,
+    maxGzipBytes: 110 * 1024,
+  },
+  {
+    name: '@valdevra/valdevra/react',
+    entry: 'packages/valdevra/src/react/index.tsx',
+    output: '.tmp-unified-react.mjs',
+    external: ['react', 'react-dom'],
+    minify: true,
+    forbidValdevraExternal: true,
+    maxMinBytes: 140 * 1024,
+    maxGzipBytes: 48 * 1024,
+  },
 ];
 
 function findNodeBuiltinImports(metafile) {
@@ -120,6 +171,18 @@ function findNodeBuiltinImports(metafile) {
   for (const outputMeta of Object.values(metafile?.outputs ?? {})) {
     for (const imp of outputMeta.imports ?? []) {
       if (imp.path.startsWith('node:')) {
+        hits.push(`${imp.kind}:${imp.path}`);
+      }
+    }
+  }
+  return hits;
+}
+
+function findValdevraExternalImports(metafile) {
+  const hits = [];
+  for (const outputMeta of Object.values(metafile?.outputs ?? {})) {
+    for (const imp of outputMeta.imports ?? []) {
+      if (imp.path.startsWith('@valdevra/')) {
         hits.push(`${imp.kind}:${imp.path}`);
       }
     }
@@ -160,6 +223,15 @@ try {
       );
     }
 
+    if (bundle.forbidValdevraExternal) {
+      const valdevraImports = findValdevraExternalImports(buildResult.metafile);
+      if (valdevraImports.length > 0) {
+        throw new Error(
+          `Unified browser ESM bundle ${bundle.name} leaked external @valdevra/* imports (${valdevraImports.join(', ')}).`
+        );
+      }
+    }
+
     const code = fs.readFileSync(outPath, 'utf8');
 
     const minBytes = Buffer.byteLength(code, 'utf8');
@@ -183,7 +255,7 @@ try {
   }
 
   console.log(
-    `Verified ${bundles.length} browser ESM bundles (0 node:* imports; @valdevra/core root ${(coreRootMetrics.minBytes / 1024).toFixed(2)} KB min / ${(coreRootMetrics.gzipBytes / 1024).toFixed(2)} KB gz; max core subpath ${(maxSubpathMinBytes / 1024).toFixed(2)} KB min).`
+    `Verified ${bundles.length} browser ESM bundles (0 node:* imports; @valdevra/valdevra zero @valdevra/* leaks; @valdevra/core root ${(coreRootMetrics.minBytes / 1024).toFixed(2)} KB min / ${(coreRootMetrics.gzipBytes / 1024).toFixed(2)} KB gz; max core subpath ${(maxSubpathMinBytes / 1024).toFixed(2)} KB min).`
   );
 
   const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);

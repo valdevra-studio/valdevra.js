@@ -95,3 +95,111 @@ test('unified package exposes modular UI, integrations, AI, server, React, and C
   const exitCode = await runValdevraCli(['--version']);
   assert.equal(exitCode, 0);
 });
+
+test('unified package portable core subpaths cooperate on one shared runtime contract', async () => {
+  const [
+    adapters,
+    storeMod,
+    telemetryMod,
+    governanceMod,
+    runtimeMod,
+    diMod,
+    viewMod,
+    formMod,
+    compilerMod,
+    stylesMod,
+    i18nMod,
+    seoMod,
+    securityMod,
+    testingMod,
+    configMod,
+    routerMod,
+    dataMod,
+  ] = await Promise.all([
+    import('./adapters.ts'),
+    import('./store.ts'),
+    import('./telemetry.ts'),
+    import('./governance.ts'),
+    import('./runtime.ts'),
+    import('./di.ts'),
+    import('./view.ts'),
+    import('./form.ts'),
+    import('./compiler.ts'),
+    import('./styles.ts'),
+    import('./i18n.ts'),
+    import('./seo.ts'),
+    import('./security.ts'),
+    import('./testing.ts'),
+    import('./config.ts'),
+    import('./router.ts'),
+    import('./data.ts'),
+  ]);
+
+  assert.equal(typeof adapters.createMemoryCacheAdapter, 'function');
+  assert.equal(typeof storeMod.createStore, 'function');
+  assert.equal(typeof telemetryMod.createTracer, 'function');
+  assert.equal(typeof governanceMod.createCapabilityRegistry, 'function');
+  assert.equal(typeof runtimeMod.createValdevraApp, 'function');
+  assert.equal(typeof diMod.createContainer, 'function');
+  assert.equal(typeof viewMod.renderViewToString, 'function');
+  assert.equal(typeof formMod.createForm, 'function');
+  assert.equal(typeof compilerMod.compileValdevraSource, 'function');
+  assert.equal(typeof stylesMod.scopeCss, 'function');
+  assert.equal(typeof i18nMod.createI18n, 'function');
+  assert.equal(typeof seoMod.auditSeoMetadata, 'function');
+  assert.equal(typeof securityMod.buildSecurityHeaders, 'function');
+  assert.equal(typeof testingMod.createTestSuite, 'function');
+  assert.equal(typeof configMod.createConfigStore, 'function');
+  assert.equal(typeof routerMod.createRouter, 'function');
+  assert.equal(typeof dataMod.createDataClient, 'function');
+
+  // Spot-check cohesive runtime interaction across ./router, ./view, ./security, and ./data
+  assert.equal(createValdevraApp, runtimeMod.createValdevraApp);
+  const router = routerMod.createRouter([{ path: '/hello/:name', name: 'hello' }]);
+  const matched = router.match('/hello/valdevra');
+  assert.equal(matched?.params.name, 'valdevra');
+  const headers = securityMod.buildSecurityHeaders();
+  assert.equal(headers['x-content-type-options'], 'nosniff');
+  const rendered = viewMod.renderViewToString(viewMod.h('span', { className: 'ok' }, 'Unified'));
+  assert.equal(rendered.html, '<span class="ok">Unified</span>');
+  assert.equal(rendered.errorCount, 0);
+});
+
+test('unified package manifest declares zero runtime deps, public access, valid dist exports, and CLI shebang', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const pkgRoot = path.resolve(import.meta.dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8')) as {
+    name: string;
+    private?: boolean;
+    publishConfig?: { access?: string };
+    dependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+    bin?: Record<string, string>;
+    exports: Record<string, Record<string, string>>;
+  };
+
+  assert.equal(pkg.name, '@valdevra/valdevra');
+  assert.equal(Boolean(pkg.private), false);
+  assert.equal(pkg.publishConfig?.access, 'public');
+  assert.deepEqual(Object.keys(pkg.dependencies ?? {}), []);
+  for (const [dep, range] of Object.entries(pkg.peerDependencies ?? {})) {
+    assert.equal(range.startsWith('workspace:'), false, `Unexpected workspace: range on peer ${dep}`);
+  }
+  assert.equal(pkg.bin?.valdevra, 'dist/cli/bin.js');
+
+  const exportKeys = Object.keys(pkg.exports);
+  assert.equal(exportKeys.length, 36);
+  const hasDist = fs.existsSync(path.join(pkgRoot, 'dist', 'index.js'));
+  if (hasDist) {
+    for (const [subpath, targets] of Object.entries(pkg.exports)) {
+      for (const [cond, relPath] of Object.entries(targets)) {
+        const full = path.join(pkgRoot, relPath);
+        assert.equal(fs.existsSync(full), true, `Missing export target ${subpath}[${cond}] -> ${relPath}`);
+      }
+    }
+    const binHead = fs.readFileSync(path.join(pkgRoot, 'dist', 'cli', 'bin.js'), 'utf8').slice(0, 64);
+    assert.equal(binHead.startsWith('#!/usr/bin/env node\n'), true);
+  }
+});
+

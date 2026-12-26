@@ -6,8 +6,10 @@ Built with zero runtime dependencies, zero `node:*` imports, and full portabilit
 
 ## Install
 
+`@valdevra/ai-agents` is a private internal workspace distributed via `@valdevra/valdevra/ai/agents` in [`@valdevra/valdevra`](../valdevra/README.md):
+
 ```bash
-npm install @valdevra/core @valdevra/ai-core @valdevra/ai-agents
+npm install @valdevra/valdevra
 ```
 
 ## Subpath Exports

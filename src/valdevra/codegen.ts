@@ -603,7 +603,8 @@ export function ${pascal}({ title = '${pascal}', initialCount = 0 }: ${pascal}Pr
 }
 `;
 
-  const testFile = `import test from 'node:test';
+  const testFile = `import React from 'react';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ${pascal} } from '../components/${pascal}.tsx';
@@ -836,12 +837,10 @@ export function generateAgentScaffold(spec: AgentScaffoldSpec): GeneratedScaffol
   const includeTool = spec.withTool !== false;
   const aiAgentsImport = escapeSingleQuoted(spec.aiAgentsImportPath ?? '@valdevra/ai-agents');
   const aiCoreImport = escapeSingleQuoted(spec.aiCoreImportPath ?? '@valdevra/ai-core');
-  const aiModelsImport = escapeSingleQuoted(spec.aiModelsImportPath ?? '@valdevra/ai-models');
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
 
   const agentFile = `import { v } from '${coreImport}';
-import { defineTool } from '${aiCoreImport}';
-import { createModelRegistry, type AiModelAdapter } from '${aiModelsImport}';
+import { createModelRegistry, defineTool, type AiModelAdapter } from '${aiCoreImport}';
 import { createLlmAgent, createRunner } from '${aiAgentsImport}';
 
 ${
@@ -893,7 +892,7 @@ export function create${pascal}Runner(adapter?: AiModelAdapter) {
 
   const testFile = `import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMockModel } from '${aiModelsImport}';
+import { createMockModel } from '${aiCoreImport}';
 import { create${pascal}Runner } from '../agents/${slug}.agent.ts';
 
 test('${pascal} agent executes turn cleanly with mock adapter', async () => {
@@ -973,11 +972,27 @@ export const ${camel}Tool = defineTool({
 
   const testFile = `import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createToolContext } from '${aiCoreImport}';
+import { ValdevraAiError, type AiToolContext } from '${aiCoreImport}';
 import { ${camel}Tool } from '../tools/${slug}.tool.ts';
 
 test('${snake} tool validates input and returns structured output', async () => {
-  const ctx = createToolContext({ agentName: 'test-agent', callId: 'call_1' });
+  const state = new Map<string, unknown>();
+  const ctx: AiToolContext = {
+    invocationId: 'inv_1',
+    callId: 'call_1',
+    agentName: 'test-agent',
+    signal: new AbortController().signal,
+    grantedPermissions: new Set(),
+    assertPermission: () => {},
+    getState: <T = unknown>(key: string) => state.get(key) as T | undefined,
+    setState: (key: string, value: unknown) => {
+      state.set(key, value);
+    },
+    reportProgress: () => {},
+    requestApproval: (reason?: string): never => {
+      throw new ValdevraAiError('APPROVAL_REQUIRED', reason ?? 'Approval required');
+    },
+  };
   const parsed = await ${camel}Tool.validateInput({
 ${sampleArgs}
   });
@@ -996,6 +1011,7 @@ export interface WorkflowScaffoldSpec {
   workflowName: string;
   mode?: 'sequential' | 'parallel' | 'graph';
   aiAgentsImportPath?: string;
+  aiCoreImportPath?: string;
   aiModelsImportPath?: string;
 }
 
@@ -1005,7 +1021,7 @@ export function generateWorkflowScaffold(spec: WorkflowScaffoldSpec): GeneratedS
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const mode = spec.mode ?? 'sequential';
   const aiAgentsImport = escapeSingleQuoted(spec.aiAgentsImportPath ?? '@valdevra/ai-agents');
-  const aiModelsImport = escapeSingleQuoted(spec.aiModelsImportPath ?? '@valdevra/ai-models');
+  const aiCoreImport = escapeSingleQuoted(spec.aiCoreImportPath ?? '@valdevra/ai-core');
 
   const body =
     mode === 'parallel'
@@ -1038,14 +1054,9 @@ export function generateWorkflowScaffold(spec: WorkflowScaffoldSpec): GeneratedS
   return createGraphAgent({
     name: '${slug}',
     description: '${pascal} graph workflow',
-    entryNode: 'triage',
     nodes: [
       { id: 'triage', agent: triage },
-      { id: 'resolve', agent: resolve },
-    ],
-    edges: [
-      { from: 'triage', to: 'resolve' },
-      { from: 'resolve', to: 'END' },
+      { id: 'resolve', agent: resolve, dependsOn: ['triage'] },
     ],
   });`
       : `  const planner = createLlmAgent({
@@ -1070,7 +1081,7 @@ export function generateWorkflowScaffold(spec: WorkflowScaffoldSpec): GeneratedS
   createRunner,
   ${mode === 'parallel' ? 'createParallelAgent' : mode === 'graph' ? 'createGraphAgent' : 'createSequentialAgent'},
 } from '${aiAgentsImport}';
-import type { AiModelAdapter } from '${aiModelsImport}';
+import type { AiModelAdapter } from '${aiCoreImport}';
 
 export function create${pascal}Workflow(model: AiModelAdapter | string) {
 ${body}
@@ -1086,7 +1097,7 @@ export function create${pascal}Runner(model: AiModelAdapter) {
 
   const testFile = `import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMockModel } from '${aiModelsImport}';
+import { createMockModel } from '${aiCoreImport}';
 import { create${pascal}Runner } from '../workflows/${slug}.workflow.ts';
 
 test('${pascal} (${mode}) workflow orchestrates sub-agents deterministically', async () => {
@@ -1112,6 +1123,7 @@ export interface EvalScaffoldSpec {
   evalName: string;
   aiEvalsImportPath?: string;
   aiAgentsImportPath?: string;
+  aiCoreImportPath?: string;
   aiModelsImportPath?: string;
 }
 
@@ -1121,7 +1133,7 @@ export function generateEvalScaffold(spec: EvalScaffoldSpec): GeneratedScaffoldF
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const aiEvalsImport = escapeSingleQuoted(spec.aiEvalsImportPath ?? '@valdevra/ai-evals');
   const aiAgentsImport = escapeSingleQuoted(spec.aiAgentsImportPath ?? '@valdevra/ai-agents');
-  const aiModelsImport = escapeSingleQuoted(spec.aiModelsImportPath ?? '@valdevra/ai-models');
+  const aiCoreImport = escapeSingleQuoted(spec.aiCoreImportPath ?? '@valdevra/ai-core');
 
   const evalFile = `import {
   defineEvalDataset,
@@ -1160,7 +1172,7 @@ export async function run${pascal}Evaluation(runner: AiEvalRunnerLike) {
   const testFile = `import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLlmAgent, createRunner } from '${aiAgentsImport}';
-import { createMockModel } from '${aiModelsImport}';
+import { createMockModel } from '${aiCoreImport}';
 import { run${pascal}Evaluation } from '../evals/${slug}.eval.ts';
 
 test('${pascal} evaluation suite passes offline assertions', async () => {
@@ -1197,7 +1209,7 @@ export function generateMcpServerScaffold(spec: McpServerScaffoldSpec): Generate
 
   const mcpFile = `import { v } from '${coreImport}';
 import { defineTool } from '${aiCoreImport}';
-import { createMcpFetchHandler, createMcpServer } from '${aiProtocolsImport}';
+import { createMcpServer } from '${aiProtocolsImport}';
 
 export const ${camel}HealthTool = defineTool({
   name: '${camel}_ping',
@@ -1214,7 +1226,7 @@ export function create${pascal}McpServer() {
     version: '1.0.0',
     tools: [${camel}HealthTool],
   });
-  const handler = createMcpFetchHandler(server);
+  const handler = server.createFetchHandler();
   return { server, handler };
 }
 `;
