@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS as UNSAFE_GUARDRAIL_KEYS } from '../../htmlInternals.ts';
 import type { AiGuardrail, AiGuardrailVerdict } from '../agents.ts';
 import type { AiCallbackContext } from '../context.ts';
 import type { AiModelResponse } from '../models.ts';
@@ -61,7 +62,7 @@ function redactWithRules(
   return { text: out, matchedLabels };
 }
 
-const UNSAFE_GUARDRAIL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const MAX_GUARDRAIL_WALK_DEPTH = 64;
 
 function redactObjectValues(

@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS as UNSAFE_SESSION_KEYS } from '../../htmlInternals.ts';
 import { createScopedStateManager, type StateScopeType } from '../../store.ts';
 import type { AiScopedStateManagerRef } from '../context.ts';
 import type { AiEvent } from '../events.ts';
@@ -64,7 +65,7 @@ function nextSessionId(): string {
   return `sess_${Date.now().toString(36)}_${sessionSeq.toString(36)}`;
 }
 
-const UNSAFE_SESSION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 
 function sanitizeFiniteInt(value: number | undefined, fallback: number, min: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;

@@ -9,6 +9,7 @@ import {
   type CapabilityExecutionContext,
   type createCapabilityRegistry,
 } from '../governance.ts';
+import { UNSAFE_KEYS } from '../htmlInternals.ts';
 import type { JsonSchemaNode, Schema } from '../validator.ts';
 import type { AiInvocationContext } from './context.ts';
 import type { AiModelToolDeclaration } from './models.ts';
@@ -155,7 +156,7 @@ function inspectZodDefToJsonSchema(schema: unknown): JsonSchemaNode | null {
       const required: string[] = [];
       if (rawShape && typeof rawShape === 'object') {
         for (const [key, fieldSchema] of Object.entries(rawShape)) {
-          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+          if (UNSAFE_KEYS.has(key)) continue;
           const node = inspectZodDefToJsonSchema(fieldSchema) ?? {};
           const { optional: isOptional, ...cleanNode } = node;
           Object.defineProperty(properties, key, {

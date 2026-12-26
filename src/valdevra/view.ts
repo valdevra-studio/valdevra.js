@@ -1,5 +1,5 @@
 import { batch, effect, signal } from './signals.ts';
-import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, escapeJsonForScript, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { BAD_HTTP_RE, CONTROL_CHAR_RE, CSS_PROP_NAME_RE, escapeHtmlAttr, escapeHtmlText, escapeJsonForScript, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_CSS_RE, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
 import { MAX_SAFE_TIMER_MS, own, setOwn, utf8 } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
@@ -723,9 +723,7 @@ function camelToKebabCss(key: string): string {
   return key.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
 }
 
-const CSS_PROP_NAME_RE = /^(?:--[\w-]+|[a-zA-Z][\w-]*)$/;
 const CSS_URL_FN_RE = /url\(\s*(?:'([^']*)'|"([^"]*)"|([^)]*))\s*\)/gi;
-const UNSAFE_CSS_RE = /[\u0000-\u001f\u007f{}]|<\/?style|expression\s*\(|(?:^|[\s;])(?:behavior|-moz-binding)\s*:|javascript:|vbscript:/i;
 
 function isSafeCssProp(name: string): boolean {
   if (!name || UNSAFE_PROP_KEYS.has(name)) return false;
@@ -1235,6 +1233,14 @@ export function renderViewToStream(
 
   let cancelled = false;
   let closed = false;
+  const cancelWaiters = new Set<() => void>();
+
+  const stopStream = () => {
+    cancelled = true;
+    closed = true;
+    for (const w of cancelWaiters) w();
+    cancelWaiters.clear();
+  };
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -1245,8 +1251,7 @@ export function renderViewToStream(
           controller.enqueue(utf8.encode(text));
           return true;
         } catch {
-          cancelled = true;
-          closed = true;
+          stopStream();
           return false;
         }
       };
@@ -1289,8 +1294,15 @@ export function renderViewToStream(
             let timedOut = false;
             let timerId: ReturnType<typeof setTimeout> | undefined;
             let onAbort: (() => void) | undefined;
+            let wakeCancel: (() => void) | undefined;
             try {
-              const racers: Array<Promise<unknown>> = [boundary.promise.catch(() => {})];
+              const racers: Array<Promise<unknown>> = [
+                boundary.promise.catch(() => {}),
+                new Promise<void>((r) => {
+                  if (isStopped()) r();
+                  else cancelWaiters.add((wakeCancel = r));
+                }),
+              ];
               if (deadlineAt !== null) {
                 const remaining = Math.min(MAX_SAFE_TIMER_MS, Math.max(0, deadlineAt - Date.now()));
                 racers.push(
@@ -1316,6 +1328,7 @@ export function renderViewToStream(
               }
               await Promise.race(racers);
             } finally {
+              if (wakeCancel) cancelWaiters.delete(wakeCancel);
               if (timerId !== undefined) clearTimeout(timerId);
               if (onAbort && options.signal) {
                 options.signal.removeEventListener('abort', onAbort);
@@ -1343,10 +1356,7 @@ export function renderViewToStream(
 
       closeSafe();
     },
-    cancel() {
-      cancelled = true;
-      closed = true;
-    },
+    cancel: stopStream,
   });
 }
 
@@ -2342,7 +2352,16 @@ function createCoreDomEngine(
                   pendingEpoch += 1;
                   const tErr = new ValdevraViewError(`Suspense boundary timed out after ${suspenseTimeout}ms`, 'SUSPENSE_TIMEOUT');
                   if (errSink && errSink(tErr)) return;
-                  throw tErr;
+                  const tp = anchor.parentNode ?? parent;
+                  clearRegion(innerDisposers, currentNodes, tp);
+                  renderIntoArray(
+                    tp,
+                    anchor,
+                    h('div', { role: 'alert', 'data-vwf-suspense-timeout': 'true' }, tErr.message),
+                    innerDisposers,
+                    null,
+                    currentNodes
+                  );
                 }, suspenseTimeout);
               }
               const retry = () => {

@@ -1,5 +1,9 @@
-import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
-import { isIsoExpired, utf8, utf8Dec } from './runtimeInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  HTTP_HIER_RE,
+  UNSAFE_KEYS as UNSAFE_STORAGE_META_KEYS,
+} from './htmlInternals.ts';
+import { isIsoExpired, MAX_SAFE_TIMER_MS, utf8, utf8Dec } from './runtimeInternals.ts';
 import { matchesIfNoneMatch } from './ssr.ts';
 import type {
   ArtifactRecordMetadata,
@@ -555,7 +559,6 @@ function randomTokenHex(byteCount = 12): string {
   return toHex(buf);
 }
 
-const UNSAFE_STORAGE_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function defineSafeProp<T>(target: Record<string, T>, key: string, value: T): void {
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
@@ -3270,7 +3273,7 @@ export async function checkStorageHealth(
   options: StorageHealthOptions = {}
 ): Promise<StorageHealthReport> {
   const startedAt = performance.now();
-  const timeoutMs = Math.min(2_147_483_647, normalizePositiveStorageInt(options.timeoutMs, 2000, 10));
+  const timeoutMs = Math.min(MAX_SAFE_TIMER_MS, normalizePositiveStorageInt(options.timeoutMs, 2000, 10));
   const degradedThreshold =
     options.degradedUtilizationThreshold !== undefined &&
     Number.isFinite(options.degradedUtilizationThreshold)

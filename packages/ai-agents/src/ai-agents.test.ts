@@ -1136,6 +1136,60 @@ test('@valdevra/ai-agents ADR-198: llmAgent rejects structured JSON output neste
   );
 });
 
+test('ADR-261: createRunner skips timeout timer on pre-aborted signal and clamps oversized timeoutMs', async () => {
+  const seenAborted: boolean[] = [];
+  const runner = createRunner({
+    appName: 'adr261-app',
+    agent: createSimpleTextAgent({
+      name: 'echo_adr261',
+      handler(ctx) {
+        seenAborted.push(ctx.signal.aborted);
+        return 'ok';
+      },
+    }),
+    sessionService: createMemorySessionService(),
+  });
+  const origSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((fn: Parameters<typeof setTimeout>[0], delay?: number, ...args: unknown[]) => {
+    delays.push(delay ?? 0);
+    return origSetTimeout(fn, delay, ...(args as []));
+  }) as typeof setTimeout;
+
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already-aborted'));
+    await assert.rejects(
+      () =>
+        runner.run({
+          userId: 'u1',
+          sessionId: 's_adr261_preaborted',
+          message: 'hello',
+          runConfig: {
+            signal: preAborted.signal,
+            timeoutMs: 60_000,
+          },
+        }),
+      /cancelled/i
+    );
+    assert.equal(delays.length, 0);
+
+    const out = await runner.run({
+      userId: 'u1',
+      sessionId: 's_adr261_clamped',
+      message: 'hello',
+      runConfig: {
+        timeoutMs: 9_999_999_999.8,
+      },
+    });
+    assert.equal(out.finalText, 'ok');
+    assert.deepEqual(seenAborted, [true, false]);
+    assert.deepEqual(delays, [2_147_483_647]);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
 
 
 

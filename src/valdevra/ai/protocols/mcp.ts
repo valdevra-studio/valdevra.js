@@ -1,5 +1,6 @@
 import type { JsonSchemaNode } from '../../validator.ts';
-import { CONTROL_CHAR_RE } from '../../htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_PROMPT_KEYS } from '../../htmlInternals.ts';
+import { sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
@@ -20,7 +21,7 @@ import {
   type ProtocolUrlValidationOptions,
 } from './security.ts';
 
-const UNSAFE_PROMPT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 const MAX_MCP_SESSION_ID_LEN = 256;
 const isSafeMcpSessionId = (sid: string): boolean =>
   sid.length > 0 && sid.length <= MAX_MCP_SESSION_ID_LEN && !CONTROL_CHAR_RE.test(sid);
@@ -387,9 +388,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             const rawResult = await (async () => {
               const timeoutMs = tool.timeoutMs;
               const hasTimeout = timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0;
-              const safeTimeoutMs = hasTimeout
-                ? Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)))
-                : 0;
+              const safeTimeoutMs = hasTimeout ? sanitizeSafeTimeoutMs(timeoutMs, 1, 1) : 0;
               return await new Promise<unknown>((resolve, reject) => {
                 let settled = false;
                 let timer: ReturnType<typeof setTimeout> | undefined;

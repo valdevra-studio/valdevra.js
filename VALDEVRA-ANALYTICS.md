@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Real-Time Implementation Analytics & Snapshot Architecture
 
-**Last synchronized:** `2026-12-26` (`ADR-257`)  
+**Last synchronized:** `2026-12-26` (`ADR-263`)  
 **Implementation Root:** `src/valdevra/analytics/` (`types.ts`, `scoring.ts`, `registry.ts`, `snapshots.ts`, `index.ts`)  
 **Zero Core Overhead Guarantee:** `@valdevra/core` does **not** import or bundle `src/valdevra/analytics/*`; browser core bundle weights remain unchanged.
 
@@ -31,7 +31,7 @@ $$\text{normalizedWeight}_i = \frac{\text{rawWeight}_i}{\sum_{k=1}^{N} \text{raw
 - **Immutable Snapshots (`captureAnalyticsSnapshot`):** Captures frozen metadata, global metrics, separate domain `PRO-0`..`PRO-6` counts (`domainProDistribution`: `PRO-5=30`, `PRO-4=8`) and component-tree `PRO-0`..`PRO-6` counts (`proDistribution`: `PRO-5=10`, `PRO-4=69`), `P0`..`P3` open priority counts, all `38` domain summaries, all `79` component tree nodes, and all `53` scored requirements.
 - **Historical Progression Included by Default:**
   - `snap-0001-adr-243`: Pre-V2 Analytics & Docs Sync baseline (`Functional=98.3%`, `PRO Readiness=83.7%`)
-  - `snap-0002-adr-257`: Current V2 live state (`Functional=100%`, `PRO Readiness=89.3%`, `+5.6%` PRO readiness delta, `0` regressions)
+  - `snap-0002-adr-263`: Current V2 live state (`Functional=100%`, `PRO Readiness=89.3%`, `+5.6%` PRO readiness delta, `0` regressions)
 - **Ten Delta States (`diffAnalyticsSnapshots`):** `ADDED`, `IMPROVED`, `FIXED`, `NEWLY_VERIFIED`, `REMOVED`, `DEPRECATED`, `REGRESSED`, `UNCHANGED`, `BLOCKED`, `REOPENED`. Any `REGRESSED`, `REOPENED`, or newly `BLOCKED` transition is flagged automatically in `diff.regressions`.
 
 ## 3. Telemetry HTTP / SSE Endpoints & Studio Explorer

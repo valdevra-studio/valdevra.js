@@ -1,4 +1,10 @@
 import React, { createElement, Fragment } from 'react';
+import {
+  CONTROL_CHAR_RE,
+  CSS_PROP_NAME_RE as FLIGHT_CSS_PROP_RE,
+  UNSAFE_CSS_RE as UNSAFE_FLIGHT_CSS_RE,
+  UNSAFE_KEYS as UNSAFE_FLIGHT_KEYS,
+} from './htmlInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra React Server Components — Browser-Safe Flight Wire Client
@@ -30,7 +36,6 @@ export interface DecodedRscPayload {
   frames: RscFlightFrame[];
 }
 
-const UNSAFE_FLIGHT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const UNSAFE_INTRINSIC_PROPS = new Set([
   'dangerouslysetinnerhtml',
   'srcdoc',
@@ -51,7 +56,6 @@ const URL_BEARING_PROPS = new Set([
 ]);
 const SRCSET_PROPS = new Set(['srcset', 'imagesrcset']);
 const NON_NEGATIVE_INT_RE = /^\d+$/;
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const MAX_FLIGHT_RECONSTRUCT_DEPTH = 64;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -161,9 +165,6 @@ function isSafeFlightUrl(rawUrl: string): boolean {
   return true;
 }
 
-const FLIGHT_CSS_PROP_RE = /^(?:--[\w-]+|[a-zA-Z][\w-]*)$/;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_FLIGHT_CSS_RE = /[\u0000-\u001f\u007f{}]|<\/?style|expression\s*\(|(?:^|[\s;])(?:behavior|-moz-binding)\s*:|javascript:|vbscript:/i;
 const FLIGHT_CSS_URL_RE = /url\(\s*(?:'([^']*)'|"([^"]*)"|([^)]*))\s*\)/gi;
 
 function sanitizeFlightStyle(raw: Record<string, unknown>): Record<string, string | number> | null {

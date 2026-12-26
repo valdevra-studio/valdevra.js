@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import zlib from 'node:zlib';
+import { UNSAFE_KEYS as UNSAFE_CLI_KEYS } from './htmlInternals.ts';
 
 const NODE_BUILTIN_SET = new Set(builtinModules.map((m) => m.replace(/^node:/, '')));
 import { analyzeBundle, type BundleReport } from './analyzer.ts';
@@ -220,7 +221,6 @@ function ensureInsideDir(rootDir: string, relativePath: string): string {
   return resolvedTarget;
 }
 
-const UNSAFE_CLI_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function decodeSafeRequestPath(rawPathname: string): string {
   let decodedPath = rawPathname;

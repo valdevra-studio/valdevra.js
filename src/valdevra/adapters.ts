@@ -1,6 +1,6 @@
 import type { LogLevel } from './env.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { utf8 } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { safeJsonParse } from './security.ts';
 import type { SafeParseResult, Schema, ValidationIssue } from './validator.ts';
@@ -435,7 +435,7 @@ export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}
 
     const expiresAt =
       ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0
-        ? nowMs + Math.min(2_147_483_647, ttlSeconds) * 1000
+        ? nowMs + Math.min(MAX_SAFE_TIMER_MS, ttlSeconds) * 1000
         : null;
     store.set(key, { value: storedVal, expiresAt, bytes });
     totalBytes += bytes;
@@ -579,7 +579,7 @@ export function adaptRedisLikeCache(
     const payload = JSON.stringify(value) ?? 'null';
     const qk = qualify(key);
     if (ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
-      const ttl = Math.max(1, Math.min(2_147_483_647, Math.ceil(ttlSeconds)));
+      const ttl = Math.max(1, Math.min(MAX_SAFE_TIMER_MS, Math.ceil(ttlSeconds)));
       if (mode === 'node-redis') {
         await client.set(qk, payload, { EX: ttl });
       } else {

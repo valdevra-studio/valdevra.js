@@ -1,4 +1,5 @@
 import type { AuditLog } from '../../governance.ts';
+import { sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import {
   sortPluginsByPriority,
   type AiAgent,
@@ -51,7 +52,7 @@ export interface AiRunnerCheckpointStore {
   delete(ticketId: string): Promise<boolean> | boolean;
 }
 
-const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
 
 function sanitizeFiniteInt(value: number | undefined, fallback: number, min: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -169,8 +170,8 @@ function combineSignals(
       external.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
-  if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-    const safeDelayMs = Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(timeoutMs)));
+  if (!controller.signal.aborted && typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const safeDelayMs = sanitizeSafeTimeoutMs(timeoutMs, 1, 1);
     timer = setTimeout(() => {
       controller.abort(new ValdevraAiError('TIMEOUT', `Runner timed out after ${safeDelayMs}ms`));
     }, safeDelayMs);

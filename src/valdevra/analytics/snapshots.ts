@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 418,
-  workspaceTestsPassed: 418,
+  workspaceTestsCount: 427,
+  workspaceTestsPassed: 427,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-257',
-    adrCount: overrides.adrCount ?? 248,
+    latestAdr: overrides.latestAdr ?? 'ADR-263',
+    adrCount: overrides.adrCount ?? 254,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -83,7 +83,7 @@ export function captureAnalyticsSnapshot(
 ): AnalyticsSnapshot {
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
-  const label = options.label ?? 'Live Workspace Audit (ADR-257)';
+  const label = options.label ?? 'Live Workspace Audit (ADR-263)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -360,7 +360,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'Edge Deployer Starter Imports & Live Gate (ADR-257)',
+          label: 'htmlInternals Regex Consolidation & Health-Check Guard (ADR-263)',
         }),
       ];
   const listeners = new Set<

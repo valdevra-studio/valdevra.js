@@ -1,3 +1,6 @@
+import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
+
 export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 export interface WorkflowEventRecord {
@@ -96,10 +99,10 @@ export function createMemoryCheckpointStore<
   };
 }
 
-const MAX_SAFE_WF_TIMER_MS = 2_147_483_647;
+
 
 function clampWorkflowTimerMs(ms: number): number {
-  return Number.isFinite(ms) ? Math.min(MAX_SAFE_WF_TIMER_MS, Math.max(1, Math.floor(ms))) : MAX_SAFE_WF_TIMER_MS;
+  return Number.isFinite(ms) ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(ms))) : MAX_SAFE_TIMER_MS;
 }
 
 async function runWithTimeoutAndAbort<T>(
@@ -170,7 +173,7 @@ function assignSafeStatePatch<TState extends Record<string, unknown>>(
 ): void {
   if (!patch || typeof patch !== 'object') return;
   for (const [key, val] of Object.entries(patch)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (UNSAFE_KEYS.has(key)) continue;
     Object.defineProperty(target, key, {
       value: val,
       enumerable: true,
@@ -277,8 +280,8 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
         });
         const rawWait = baseDelayMs * Math.pow(2, attempt - 1);
         const safeWait = Number.isFinite(rawWait)
-          ? Math.min(MAX_SAFE_WF_TIMER_MS, Math.max(1, Math.floor(rawWait)))
-          : MAX_SAFE_WF_TIMER_MS;
+          ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(rawWait)))
+          : MAX_SAFE_TIMER_MS;
         await sleepWithAbort(safeWait, ctx.signal, step.id);
       } else {
         emit('step:error', {

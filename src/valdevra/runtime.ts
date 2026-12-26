@@ -1,5 +1,5 @@
-import { CONTROL_CHAR_RE } from './htmlInternals.ts';
-import { readHeaderCI } from './runtimeInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { readHeaderCI, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
 import {
   createContainer,
   type CaptiveDependencyIssue,
@@ -505,11 +505,7 @@ export function createValdevraApp(options: {
 } = {}) {
   const sdkVersion = options.sdkVersion ?? VALDEVRA_SDK_VERSION;
   const strictDi = options.strictDi ?? false;
-  const rawHealthTimeout = options.healthCheckTimeoutMs;
-  const defaultHealthTimeoutMs =
-    rawHealthTimeout !== undefined && Number.isFinite(rawHealthTimeout)
-      ? Math.min(2_147_483_647, Math.max(10, Math.floor(rawHealthTimeout)))
-      : 5000;
+  const defaultHealthTimeoutMs = sanitizeSafeTimeoutMs(options.healthCheckTimeoutMs, 5000, 10);
   const allowedPermissions = options.allowedPluginPermissions
     ? new Set(options.allowedPluginPermissions)
     : null;
@@ -654,14 +650,8 @@ export function createValdevraApp(options: {
     probe: VwfHealthProbeFn,
     probeOptions: { critical?: boolean; timeoutMs?: number } = {}
   ) {
-    const normalized = name.trim();
-    if (
-      !normalized ||
-      CONTROL_CHAR_RE.test(normalized) ||
-      normalized === '__proto__' ||
-      normalized === 'constructor' ||
-      normalized === 'prototype'
-    ) {
+    const normalized = typeof name === 'string' && !CONTROL_CHAR_RE.test(name) ? name.trim() : '';
+    if (!normalized || UNSAFE_KEYS.has(normalized)) {
       throw new VwfLifecycleError('INVALID_HEALTH_CHECK', 'Health check name must be non-empty and safe');
     }
     healthChecks.set(normalized, {
@@ -694,7 +684,7 @@ export function createValdevraApp(options: {
       const probePromise = Promise.resolve().then(() => entry.probe(controller.signal));
       const racePromise = new Promise<{ ok: boolean; detail?: string } | boolean>((resolve, reject) => {
         if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
-          const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
+          const safeTimeoutMs = sanitizeSafeTimeoutMs(timeoutMs, 1, 1);
           timer = setTimeout(() => {
             timedOut = true;
             controller.abort();

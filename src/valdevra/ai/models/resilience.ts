@@ -1,6 +1,11 @@
 import { adaptSchema } from '../../adapters.ts';
-import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS } from '../../htmlInternals.ts';
-import { setOwn } from '../../runtimeInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  HTTP_HEADER_TOKEN_RE,
+  HTTP_HIER_RE,
+  UNSAFE_KEYS,
+} from '../../htmlInternals.ts';
+import { sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
 import type { Schema } from '../../validator.ts';
 import {
   extractToolJsonSchema,
@@ -49,8 +54,6 @@ export async function resolveApiKey(
   }
   return trimmed;
 }
-
-const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 export function normalizeModelBaseUrl(
   rawUrl: string | undefined,
@@ -311,7 +314,7 @@ function normalizePositiveResilienceInt(
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
-  const safeMs = Math.min(2_147_483_647, Math.max(1, Math.floor(ms)));
+  const safeMs = sanitizeSafeTimeoutMs(ms, 1, 1);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));

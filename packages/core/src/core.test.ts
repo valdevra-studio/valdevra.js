@@ -19643,4 +19643,222 @@ test('@valdevra/core ADR-248: compiler skips unsafe define/alias entries & CSRF/
   assert.equal(pngValid.valid, true);
 });
 
+test('@valdevra/core ADR-258: unwrapped Suspense timeout renders alert instead of uncaught async throw', async () => {
+  const dom = createTestDom();
+  let resolveLate!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resolveLate = resolve;
+  });
+  let ready = false;
+  const PendingChild = defineComponent(() => {
+    if (!ready) throw gate;
+    return h('span', null, 'late-resolved');
+  });
+
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => {
+    uncaught.push(err);
+  };
+  process.on('uncaughtException', onUncaught);
+
+  const handle = mountView(
+    dom.root,
+    h(Suspense, {
+      timeoutMs: 15,
+      fallback: h('span', null, 'loading'),
+      children: h(PendingChild, null),
+    }),
+    { document: dom.document }
+  );
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const alertEl = dom.root.querySelector('[data-vwf-suspense-timeout="true"]');
+    assert.equal(uncaught.length, 0);
+    assert.ok(alertEl, `Expected alert element, got text: ${dom.root.textContent}`);
+    assert.equal(alertEl.getAttribute?.('role'), 'alert');
+    assert.ok(
+      alertEl.textContent.includes('Suspense boundary timed out after 15ms'),
+      alertEl.textContent
+    );
+
+    // Late promise settlement after timeout must not overwrite the alert state.
+    ready = true;
+    resolveLate();
+    await gate;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(dom.root.textContent.includes('late-resolved'), false);
+    assert.ok(dom.root.querySelector('[data-vwf-suspense-timeout="true"]'));
+  } finally {
+    process.removeListener('uncaughtException', onUncaught);
+    handle.unmount();
+  }
+});
+
+test('@valdevra/core ADR-258: renderViewToStream cancel() wakes pending boundary timers immediately', async () => {
+  const never = new Promise<void>(() => {});
+  const NeverChild = defineComponent(() => {
+    throw never;
+  });
+  const errors: unknown[] = [];
+  const stream = renderViewToStream(
+    h(Suspense, {
+      fallback: h('span', null, 'pending'),
+      children: h(NeverChild, null),
+    }),
+    {
+      timeoutMs: 60_000,
+      onError: (err) => errors.push(err),
+    }
+  );
+  const reader = stream.getReader();
+  const firstChunk = await reader.read();
+  assert.equal(firstChunk.done, false);
+  const initialHtml = new TextDecoder().decode(firstChunk.value);
+  assert.ok(initialHtml.includes('pending'), initialHtml);
+
+  const startedAt = Date.now();
+  await reader.cancel('consumer-gone');
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 1000, `Expected immediate cancel, took ${elapsedMs}ms`);
+  assert.equal(errors.length, 0);
+
+  // Confirm reader is terminated after cancel
+  const afterCancel = await reader.read();
+  assert.equal(afterCancel.done, true);
+});
+
+test('@valdevra/core ADR-259: createTestSuite floors fractional timeoutMs and clamps oversized timeouts', async () => {
+  const suite = createTestSuite('ADR-259 Timeout Suite');
+  suite.test(
+    'fractional timeout floors to integer ms',
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    },
+    { timeoutMs: 15.9 }
+  );
+  const report = await suite.run();
+  assert.equal(report.failed, 1);
+  const errMsg = report.cases[0]?.error ?? '';
+  assert.ok(errMsg.includes('Test timed out after 15ms'), errMsg);
+
+  const origSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((fn: Parameters<typeof setTimeout>[0], delay?: number, ...args: unknown[]) => {
+    delays.push(delay ?? 0);
+    return origSetTimeout(fn, delay, ...(args as []));
+  }) as typeof setTimeout;
+  try {
+    const bigSuite = createTestSuite('ADR-259 Clamp Suite');
+    bigSuite.test('oversized timeout clamps', () => {}, { timeoutMs: 9_999_999_999.4 });
+    const bigReport = await bigSuite.run();
+    assert.equal(bigReport.passed, 1);
+    assert.deepEqual(delays, [2_147_483_647]);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
+test('@valdevra/core ADR-262: htmlInternals.ts owns the sole 3-key UNSAFE_KEYS Set across src/valdevra/', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { UNSAFE_KEYS } = await import('../../../src/valdevra/htmlInternals.ts');
+
+  assert.deepEqual([...UNSAFE_KEYS], ['__proto__', 'constructor', 'prototype']);
+  assert.equal(UNSAFE_KEYS.has('__proto__'), true);
+  assert.equal(UNSAFE_KEYS.has('constructor'), true);
+  assert.equal(UNSAFE_KEYS.has('prototype'), true);
+  assert.equal(UNSAFE_KEYS.has('host'), false);
+
+  const rootDir = fileURLToPath(new URL('../../../src/valdevra', import.meta.url));
+  const exactThreeKeyMatches: string[] = [];
+  const allMatches: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\.(ts|tsx)$/.test(entry.name)) {
+        const text = fs.readFileSync(fullPath, 'utf8');
+        const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        if (/new\s+Set\(\s*\[[^\]]*['"]__proto__['"][^\]]*\]\s*\)/.test(text)) {
+          allMatches.push(rel);
+        }
+        if (
+          /new\s+Set\(\s*\[\s*['"]__proto__['"]\s*,\s*['"]constructor['"]\s*,\s*['"]prototype['"]\s*,?\s*\]\s*\)/.test(
+            text
+          )
+        ) {
+          exactThreeKeyMatches.push(rel);
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  allMatches.sort();
+  exactThreeKeyMatches.sort();
+  assert.deepEqual(exactThreeKeyMatches, ['htmlInternals.ts']);
+  assert.deepEqual(allMatches, ['codegen.ts', 'htmlInternals.ts', 'openapi.ts']);
+});
+
+test('@valdevra/core ADR-263: registerHealthCheck rejects untrimmed control chars and htmlInternals owns shared RFC/CSS regexes', async () => {
+  const app = createValdevraApp({ config: { appName: 'adr-263-health-guard' } });
+  for (const badName of ['db\n', '\rdb', '\tdb', 'db\u0000', '  ', '__proto__', 'constructor', 'prototype']) {
+    assert.throws(
+      () => app.registerHealthCheck(badName, () => true),
+      (err: unknown) => err instanceof VwfLifecycleError && err.code === 'INVALID_HEALTH_CHECK',
+      `Expected registerHealthCheck to reject ${JSON.stringify(badName)}`
+    );
+  }
+  app.registerHealthCheck('  db-ready  ', () => true);
+
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { HTTP_HEADER_TOKEN_RE, CSS_PROP_NAME_RE, UNSAFE_CSS_RE, CONTROL_CHAR_RE } = await import(
+    '../../../src/valdevra/htmlInternals.ts'
+  );
+  assert.equal(HTTP_HEADER_TOKEN_RE.test('x-valdevra-key'), true);
+  assert.equal(HTTP_HEADER_TOKEN_RE.test('bad header'), false);
+  assert.equal(CSS_PROP_NAME_RE.test('--accent-1'), true);
+  assert.equal(CSS_PROP_NAME_RE.test('color;bad'), false);
+  assert.equal(UNSAFE_CSS_RE.test('expression(alert(1))'), true);
+  assert.equal(UNSAFE_CSS_RE.test('#fff'), false);
+  assert.equal(CONTROL_CHAR_RE.test('ok'), false);
+  assert.equal(CONTROL_CHAR_RE.test('bad\n'), true);
+
+  const rootDir = fileURLToPath(new URL('../../../src/valdevra', import.meta.url));
+  const reOwners: string[] = [];
+  const inlineProtoChecks: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\.(ts|tsx)$/.test(entry.name)) {
+        const text = fs.readFileSync(fullPath, 'utf8');
+        const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+        if (
+          /const\s+[A-Z0-9_]*(?:HTTP_HEADER_TOKEN|UNSAFE_[A-Z_]*CSS|CSS_PROP_NAME|CONTROL_CHAR)[A-Z0-9_]*_RE\s*=/.test(
+            text
+          )
+        ) {
+          reOwners.push(rel);
+        }
+        if (/===\s*['"]__proto__['"]/.test(text)) {
+          inlineProtoChecks.push(rel);
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  reOwners.sort();
+  inlineProtoChecks.sort();
+  assert.deepEqual(reOwners, ['codegen.ts', 'htmlInternals.ts', 'seoA11y.ts']);
+  assert.deepEqual(inlineProtoChecks, ['codegen.ts', 'config.ts', 'openapi.ts']);
+});
+
+
+
 

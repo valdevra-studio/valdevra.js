@@ -1,8 +1,7 @@
+import { UNSAFE_KEYS as UNSAFE_EVAL_KEYS } from '../../htmlInternals.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import type { AiModelAdapter } from '../models.ts';
 import { emptyAiUsage, mergeAiUsage, type AiMessage, type AiUsage } from '../types.ts';
-
-const UNSAFE_EVAL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeUnitThreshold(value: number | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;

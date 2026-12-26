@@ -1,3 +1,5 @@
+import { UNSAFE_KEYS as UNSAFE_DELTA_KEYS } from '../htmlInternals.ts';
+import { sanitizeSafeTimeoutMs } from '../runtimeInternals.ts';
 import { v } from '../validator.ts';
 import type { AiAgent, AiAgentPlugin, AiGuardrail } from './agents.ts';
 import { sortPluginsByPriority } from './agents.ts';
@@ -17,7 +19,7 @@ import {
 } from './tools.ts';
 import { createTextMessage, ValdevraAiError, type AiMessage } from './types.ts';
 
-const UNSAFE_DELTA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 
 export interface CreateAgentToolOptions<TInput = { request: string; state?: Record<string, unknown> }> {
   agent: AiAgent;
@@ -225,7 +227,7 @@ function createAbortRace<T>(
 
   const safeTimeoutMs =
     timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)))
+      ? sanitizeSafeTimeoutMs(timeoutMs, 1, 1)
       : undefined;
 
   return new Promise<T>((resolve, reject) => {

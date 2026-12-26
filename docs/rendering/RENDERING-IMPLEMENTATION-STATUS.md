@@ -1,8 +1,8 @@
 # Rendering Engine Implementation Status
 
-This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-250`).
+This document reflects **actual implemented and verified** functionality in the repository (updated through `ADR-258`).
 
-**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 177/177 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
+**Rendering Engine Implementation Progress**: **100%** (14/14 roadmap phases `R1–R14` and 178/178 tracked status rows `VERIFIED`; see residual notes in [`VALDEVRA-RENDERING-GAP-ANALYSIS.md`](../../VALDEVRA-RENDERING-GAP-ANALYSIS.md)).
 
 | Feature Area | Status | Evidence / Entrypoint |
 | --- | --- | --- |
@@ -182,4 +182,5 @@ This document reflects **actual implemented and verified** functionality in the 
 | Auth/Adapter/Realtime/Storage Untrimmed Control-Char Guards & Shared `toSafeIso()` (`ADR-220`) | `VERIFIED` | `src/valdevra/{adapters,edgeHttp,realtime,auth,storage,router,store,governance,runtimeInternals}.ts` + `{core,server}.test.ts` + `ADR-220` |
 | Rendering `lang` Control-Char Parity, CSR/SSR Tag Guard, Scheduler `clear()` Timer Cancel, RSC Fallback `E`-Frame Unicode Escaping, Shared Streaming HTML5 Scanner & `StudioView` Test Sync (`ADR-222`) | `VERIFIED` | `src/valdevra/{view,rsc,streaming}.ts` + `{core,server,react}.test.*` + `ADR-222` |
 | Direct Ordered `renderIntoArray()` Sibling/Slot Cleanup, Eager Streaming `<Suspense>` Rejection Capture, Percent-Encoded Fragment Scroll & `escapeJsonForScript()` Parity (`ADR-246`) | `VERIFIED` | `src/valdevra/{view,viewInterop,ssr,streaming,router,runtimeInternals}.ts` + `core.test.ts` + `ADR-246` |
+| Unwrapped `<Suspense timeoutMs>` Alert Fallback, `renderViewToStream()` Immediate `cancel()` Wake-Up & `sanitizeSafeTimeoutMs()` Dedup (`ADR-258`) | `VERIFIED` | `src/valdevra/{view,form,runtime,governance}.ts` + `core.test.ts` + `ADR-258` |
 | Rendering Documentation Suite (`docs/rendering/*`, 17/17 guides) | `VERIFIED` | `docs/rendering/*.md` + `npm run docs:check` |

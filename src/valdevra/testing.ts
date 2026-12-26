@@ -1,4 +1,6 @@
 import type { AdapterTestCaseResult, TestRunnerAdapter } from './adapters.ts';
+import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
 import {
   h,
   mountView,
@@ -184,7 +186,6 @@ export interface ExpectSeoOptions {
 // ---------------------------------------------------------------------------
 
 const SPY_MARKER = Symbol.for('valdevra.testing.spy');
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const stripGy = (re: RegExp): RegExp => new RegExp(re.source, re.flags.replace(/[gy]/g, ''));
 const isUnsafeKey = (k: string): boolean => UNSAFE_KEYS.has(k);
 
@@ -1504,7 +1505,7 @@ async function runWithTimeout(
     await fn();
     return;
   }
-  const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, timeoutMs));
+  const safeTimeoutMs = sanitizeSafeTimeoutMs(timeoutMs, 1, 1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([

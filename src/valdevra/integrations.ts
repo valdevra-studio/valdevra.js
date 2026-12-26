@@ -9,7 +9,7 @@ import {
   type AuditLog,
   type SecretProvider,
 } from './governance.ts';
-import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 import { own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import {
   createSafeFetch,
@@ -18,8 +18,6 @@ import {
   validateOutboundUrl,
 } from './security.ts';
 import type { Schema } from './validator.ts';
-
-const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 function normalizeAuthHeaderName(raw: string | undefined, fallback: string): string {
   if (raw === undefined) return fallback;

@@ -1,4 +1,5 @@
 import { adaptSchema } from '../../adapters.ts';
+import { UNSAFE_KEYS as UNSAFE_AGENT_JSON_KEYS } from '../../htmlInternals.ts';
 import {
   BaseAgent,
   sortPluginsByPriority,
@@ -88,7 +89,7 @@ export interface PendingResumeToolCall {
   rejectedReason?: string;
 }
 
-const UNSAFE_AGENT_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 
 function sanitizeAgentJson<T>(value: T, depth = 0): T {
   if (depth > 32) {

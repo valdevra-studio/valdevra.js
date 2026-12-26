@@ -12816,4 +12816,42 @@ test('ADR-248: OpenAPI filters unsafe schema properties and generated ValdevraAp
   }
 });
 
+test('ADR-260: attachGracefulShutdown clears drain timer and resolves when server.close() throws synchronously', async () => {
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const createdTimers: unknown[] = [];
+  const clearedTimers: unknown[] = [];
+  globalThis.setTimeout = ((fn: Parameters<typeof setTimeout>[0], delay?: number, ...args: unknown[]) => {
+    const id = origSetTimeout(fn, delay, ...(args as []));
+    createdTimers.push(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) clearedTimers.push(id);
+    return origClearTimeout(id);
+  }) as typeof clearTimeout;
+
+  try {
+    const gs = attachGracefulShutdown(
+      {
+        close() {
+          throw new Error('ERR_SERVER_NOT_RUNNING');
+        },
+      },
+      { timeoutMs: 60_000, exitProcess: false }
+    );
+    const started = Date.now();
+    await gs.shutdown('SIGTERM');
+    gs.detach();
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(gs.isShuttingDown(), true);
+    assert.equal(createdTimers.length, 1);
+    assert.equal(clearedTimers.includes(createdTimers[0]), true);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+
 

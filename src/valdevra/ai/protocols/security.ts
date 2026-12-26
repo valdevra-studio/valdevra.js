@@ -1,4 +1,9 @@
-import { CONTROL_CHAR_RE, UNSAFE_KEYS as DANGEROUS_KEYS } from '../../htmlInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  HTTP_HEADER_TOKEN_RE,
+  UNSAFE_KEYS as DANGEROUS_KEYS,
+} from '../../htmlInternals.ts';
+import { sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -146,8 +151,6 @@ export function validateProtocolUrl(
 
   return parsed;
 }
-
-const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 const RESTRICTED_HEADER_NAMES = new Set([
   'host',
@@ -461,8 +464,8 @@ export function combineAbortSignals(
       external.addEventListener('abort', onExternal, { once: true });
     }
   }
-  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-    const safeTimeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(timeoutMs)));
+  if (!controller.signal.aborted && timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const safeTimeoutMs = sanitizeSafeTimeoutMs(timeoutMs, 1, 1);
     timer = setTimeout(() => {
       controller.abort(new ValdevraAiError('TIMEOUT', `Protocol request timed out after ${safeTimeoutMs}ms`));
     }, safeTimeoutMs);

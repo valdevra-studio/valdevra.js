@@ -1,4 +1,9 @@
-import { CONTROL_CHAR_RE, HTTP_HIER_RE } from './htmlInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  HTTP_HIER_RE,
+  UNSAFE_KEYS as UNSAFE_RSC_KEYS,
+} from './htmlInternals.ts';
+import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -132,7 +137,6 @@ function digestErrorMessage(message: string): string {
   return `VWF-RSC-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
-const UNSAFE_RSC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function setProp(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
@@ -169,7 +173,7 @@ function sanitizeRscPayload<T = unknown>(
   }
 }
 
-const MAX_RSC_TIMEOUT_MS = 2_147_483_647;
+
 
 export function renderRscFlightStream<TContext = Record<string, unknown>>(options: {
   root: RscNode | (() => RscNode | Promise<RscNode>);
@@ -185,7 +189,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
   const ctx = (options.context ?? {}) as TContext;
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.min(MAX_RSC_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs)))
+      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(options.timeoutMs)))
       : undefined;
 
   let nextChunkId = 1;

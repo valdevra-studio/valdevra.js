@@ -1,4 +1,5 @@
 import type { ResolvedValdevraConfig } from './config.ts';
+import { UNSAFE_KEYS } from './htmlInternals.ts';
 
 export type DeployPlatform =
   | 'cloudflare-workers'
@@ -38,7 +39,7 @@ function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
     .replace(/-+/g, '-')
     .replace(/\.{2,}/g, '.')
     .replace(/^[.-]+|[.-]+$/g, '');
-  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '__proto__' || cleaned === 'constructor' || cleaned === 'prototype') {
+  if (!cleaned || cleaned === '.' || cleaned === '..' || UNSAFE_KEYS.has(cleaned)) {
     return fallback;
   }
   const capped = cleaned.slice(0, 63).replace(/[.-]+$/g, '');

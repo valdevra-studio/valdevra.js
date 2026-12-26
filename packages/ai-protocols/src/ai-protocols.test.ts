@@ -1490,3 +1490,28 @@ test('@valdevra/ai-protocols ADR-243: A2A and MCP forward maxResponseBytes to SS
     /Expected JSON-RPC object/i
   );
 });
+
+test('ADR-259: combineAbortSignals skips timer on already-aborted signal and clamps oversized timeoutMs', () => {
+  const origSetTimeout = globalThis.setTimeout;
+  const scheduledDelays: number[] = [];
+  globalThis.setTimeout = ((fn: Parameters<typeof setTimeout>[0], delay?: number, ...args: unknown[]) => {
+    scheduledDelays.push(delay ?? 0);
+    return origSetTimeout(fn, delay, ...(args as []));
+  }) as typeof setTimeout;
+
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('already-aborted'));
+    const combinedAborted = combineAbortSignals(preAborted.signal, 60_000);
+    assert.equal(combinedAborted.signal.aborted, true);
+    assert.equal(scheduledDelays.length, 0);
+    combinedAborted.dispose();
+
+    const combinedClamped = combineAbortSignals(undefined, 9_999_999_999.7);
+    assert.deepEqual(scheduledDelays, [2_147_483_647]);
+    combinedClamped.dispose();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+

@@ -1,6 +1,6 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_PATH_KEYS } from './htmlInternals.ts';
-import { own as hasOwn, setOwn as setCleanProp } from './runtimeInternals.ts';
+import { own as hasOwn, sanitizeSafeTimeoutMs, setOwn as setCleanProp } from './runtimeInternals.ts';
 import type { RouteActionResult } from './router.ts';
 import {
   batch,
@@ -1209,10 +1209,7 @@ export function createForm<
     const key = canon(name);
     const asyncRule = getAsyncValidator(key);
     if (!asyncRule) return;
-    const rawDebounce = asyncRule.debounceMs ?? 0;
-    const debounceMs = Number.isFinite(rawDebounce)
-      ? Math.min(2_147_483_647, Math.max(0, Math.floor(rawDebounce)))
-      : 0;
+    const debounceMs = sanitizeSafeTimeoutMs(asyncRule.debounceMs, 0, 0);
     clearAsyncFieldTimerAndAbort(key);
     if (debounceMs <= 0) {
       void runAsyncFieldValidator(key);
@@ -2347,10 +2344,7 @@ export function createForm<
     if (draftConfig.restoreOnInit !== false) {
       restoreDraft();
     }
-    const rawDebounce = draftConfig.debounceMs ?? 120;
-    const debounceMs = Number.isFinite(rawDebounce)
-      ? Math.min(2_147_483_647, Math.max(0, Math.floor(rawDebounce)))
-      : 120;
+    const debounceMs = sanitizeSafeTimeoutMs(draftConfig.debounceMs, 120, 0);
     draftWatcherStop = watch(() => {
       if (draftTimer !== null) clearTimeout(draftTimer);
       if (debounceMs <= 0) {

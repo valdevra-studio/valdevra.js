@@ -1,7 +1,7 @@
+import { UNSAFE_KEYS as UNSAFE_MODEL_JSON_KEYS } from '../../htmlInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
-const UNSAFE_MODEL_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function sanitizeModelJson<T>(
   value: T,

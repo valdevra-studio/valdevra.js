@@ -7,6 +7,7 @@ import {
   type ValdevraPluginConfig,
   type ValdevraUserConfig,
 } from './env.ts';
+import { utf8 } from './runtimeInternals.ts';
 
 export {
   defineConfig,
@@ -406,7 +407,7 @@ export function buildZipArchive(files: Array<{ path: string; content: string }>)
   if (files.length > 0xffff) {
     throw new RangeError('ZIP archive exceeds 65535 entry limit');
   }
-  const encoder = new TextEncoder();
+  const encoder = utf8;
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;

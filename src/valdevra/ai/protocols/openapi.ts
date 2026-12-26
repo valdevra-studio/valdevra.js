@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS as UNSAFE_POINTER_KEYS } from '../../htmlInternals.ts';
 import type { JsonSchemaNode } from '../../validator.ts';
 import { defineTool, type AiTool, type AiToolset } from '../tools.ts';
 import { ValdevraAiError } from '../types.ts';
@@ -65,7 +66,7 @@ export interface OpenApiToolsetOptions extends ProtocolUrlValidationOptions {
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
 
-const UNSAFE_POINTER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 
 function resolveJsonPointer(doc: OpenApiDocumentLike, ref: string): unknown {
   if (!ref.startsWith('#/')) return undefined;

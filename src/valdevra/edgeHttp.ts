@@ -8,7 +8,7 @@ import {
   type ValdevraRequest,
 } from './middleware.ts';
 import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
-import { readHeaderCI, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, readHeaderCI, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -2186,7 +2186,7 @@ export function attachGracefulShutdown(
   options: GracefulShutdownOptions = {}
 ) {
   let shuttingDown = false;
-  const timeoutMs = Math.min(2_147_483_647, normalizePositiveEdgeInt(options.timeoutMs, 5000));
+  const timeoutMs = Math.min(MAX_SAFE_TIMER_MS, normalizePositiveEdgeInt(options.timeoutMs, 5000));
 
   const nodeProcess = (globalThis as {
     process?: {
@@ -2244,9 +2244,13 @@ export function attachGracefulShutdown(
         }
         done();
       }, timeoutMs);
-      server.close(() => {
+      try {
+        server.close(() => {
+          done();
+        });
+      } catch {
         done();
-      });
+      }
       try {
         server.closeIdleConnections?.();
       } catch {

@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { fnv1aHex, own, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { fnv1aHex, own, sanitizeSafeTimeoutMs, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -1073,8 +1073,8 @@ export function createCapabilityRegistry(options: {
 
     const rawTimeout = invokeOpts.timeoutMs ?? def.timeoutMs;
     const effectiveTimeout =
-      rawTimeout !== undefined && Number.isFinite(rawTimeout) && rawTimeout > 0
-        ? Math.min(2_147_483_647, Math.max(1, Math.floor(rawTimeout)))
+      typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? sanitizeSafeTimeoutMs(rawTimeout, 1, 1)
         : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;

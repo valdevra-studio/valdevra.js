@@ -1,3 +1,4 @@
+import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
 import { effect, signal, type Signal } from './signals.ts';
 import {
   computeVirtualWindow,
@@ -15,11 +16,9 @@ import {
   type ViewChild,
 } from './view.ts';
 
-const MAX_TIMER_MS = 2_147_483_647;
-
 function clampTimerMs(ms: number | undefined, fallback: number): number {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return fallback;
-  return Math.min(MAX_TIMER_MS, Math.floor(ms));
+  return Math.min(MAX_SAFE_TIMER_MS, Math.floor(ms));
 }
 
 function escapeAttrSelector(value: string): string {

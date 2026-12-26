@@ -9,6 +9,7 @@ import {
   scanTagEnd,
   UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS,
 } from './htmlInternals.ts';
+import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
 
 
 export interface PreloadAsset {
@@ -275,7 +276,7 @@ export interface RenderStreamingSsrOptions {
   maxChunkTraces?: number;
 }
 
-const MAX_STREAM_TIMEOUT_MS = 2_147_483_647;
+
 
 export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
   const encoder = new TextEncoder();
@@ -286,7 +287,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
   const maxChunkTraces = normalizePositiveStreamInt(options.maxChunkTraces, 512);
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.min(MAX_STREAM_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs)))
+      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(options.timeoutMs)))
       : undefined;
   const chunkTraces: StreamChunkTrace[] = [];
   const startMs = performance.now();
@@ -566,7 +567,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
       : undefined;
   const heartbeatMs =
     options.heartbeatMs !== undefined && Number.isFinite(options.heartbeatMs) && options.heartbeatMs > 0
-      ? Math.min(MAX_STREAM_TIMEOUT_MS, Math.max(1, Math.floor(options.heartbeatMs)))
+      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(options.heartbeatMs)))
       : undefined;
 
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;

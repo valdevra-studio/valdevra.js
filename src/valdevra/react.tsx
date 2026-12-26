@@ -1,3 +1,4 @@
+import { UNSAFE_KEYS as UNSAFE_SSR_DATA_KEYS } from './htmlInternals.ts';
 import {
   Component,
   createContext,
@@ -128,7 +129,6 @@ export function useStore<TState>(store: {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-const UNSAFE_SSR_DATA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function sanitizeSsrJson(
   value: unknown,

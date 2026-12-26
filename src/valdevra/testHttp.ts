@@ -1,4 +1,8 @@
 import { createFetchHandler, type FetchHandlerOptions } from './edgeHttp.ts';
+import {
+  CONTROL_CHAR_RE as CONTROL_CHAR_TEST_HTTP_RE,
+  UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
+} from './htmlInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -110,9 +114,6 @@ function extractSetCookieHeaders(headers: Headers): string[] {
   return raw ? [raw] : [];
 }
 
-const UNSAFE_TEST_HTTP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR_TEST_HTTP_RE = /[\u0000-\u001f\u007f]/;
 
 function setSafeTestHttpProp(target: Record<string, string>, key: string, value: string): void {
   if (!key || UNSAFE_TEST_HTTP_KEYS.has(key)) return;

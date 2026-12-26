@@ -5,7 +5,7 @@ import {
   type ZodLikeSchema,
 } from './adapters.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_QUERY_KEYS } from './htmlInternals.ts';
-import { readHeaderCI as readHeader, setOwn } from './runtimeInternals.ts';
+import { readHeaderCI as readHeader, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
 import {
   buildSecurityHeaders,
   createRateLimiter,
@@ -411,7 +411,7 @@ export function timeout(options: number | TimeoutOptions): NamedMiddleware {
   if (!Number.isFinite(cfg.ms) || cfg.ms <= 0) {
     throw new Error('timeout() requires a positive finite ms duration');
   }
-  const timeoutMs = Math.min(2_147_483_647, Math.max(1, Math.floor(cfg.ms)));
+  const timeoutMs = sanitizeSafeTimeoutMs(cfg.ms, 1, 1);
   const statusCode = cfg.statusCode ?? 504;
   const message = cfg.message ?? `Request timed out after ${timeoutMs}ms`;
   const exposeAbortSignal = cfg.exposeAbortSignal ?? true;
