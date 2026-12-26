@@ -1460,5 +1460,21 @@ test('@valdevra/react ADR-235: callRscAction validates endpoint/actionId/headers
   assert.match(redirectRes.error ?? '', /redirect/i);
 });
 
+test('ADR-272: src/components references public @valdevra/valdevra instead of private @valdevra/(core|server|cli)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = fileURLToPath(new URL('../../../src/components', import.meta.url));
+  const stale: string[] = [];
+  for (const entry of fs.readdirSync(dir)) {
+    if (!/\.(ts|tsx)$/.test(entry) || /\.test\.(ts|tsx)$/.test(entry)) continue;
+    const content = fs.readFileSync(path.join(dir, entry), 'utf8');
+    if (/@valdevra\/(?:core|server|cli)\b/.test(content)) {
+      stale.push(entry);
+    }
+  }
+  assert.deepEqual(stale, []);
+});
+
 
 

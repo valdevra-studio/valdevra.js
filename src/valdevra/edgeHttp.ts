@@ -8,7 +8,7 @@ import {
   type ValdevraRequest,
 } from './middleware.ts';
 import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, readHeaderCI, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { appendVaryHeader, MAX_SAFE_TIMER_MS, readHeaderCI, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointUploadedFile, PageDefinition } from './ssr.ts';
 import { compileAppRoutes, matchesIfNoneMatch } from './ssr.ts';
 export { matchesIfNoneMatch };
@@ -40,6 +40,7 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
 
   const pairs = cookieHeader.split(';');
   for (const rawPair of pairs) {
+    if (CONTROL_CHAR_RE.test(rawPair)) continue;
     const idx = rawPair.indexOf('=');
     if (idx <= 0) continue;
     const key = rawPair.slice(0, idx).trim();
@@ -443,14 +444,49 @@ interface CachedHttpEntry {
   storedAt: number;
 }
 
-function parseCacheControlDirectives(header: string | undefined): Set<string> {
-  const out = new Set<string>();
+function parseCacheControlDirectives(header: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
   if (!header) return out;
-  for (const part of header.toLowerCase().split(',')) {
-    const token = part.trim();
-    if (token) out.add(token);
+  let i = 0;
+  const len = header.length;
+  while (i < len) {
+    while (i < len && (header[i] === ' ' || header[i] === '\t' || header[i] === ',')) i += 1;
+    if (i >= len) break;
+    let rawName = '';
+    while (i < len && header[i] !== '=' && header[i] !== ',') {
+      rawName += header[i++];
+    }
+    const name = rawName.trim().toLowerCase();
+    let value = '';
+    if (i < len && header[i] === '=') {
+      i += 1;
+      while (i < len && (header[i] === ' ' || header[i] === '\t')) i += 1;
+      if (i < len && header[i] === '"') {
+        i += 1;
+        while (i < len && header[i] !== '"') {
+          if (header[i] === '\\' && i + 1 < len) {
+            i += 1;
+          }
+          value += header[i++];
+        }
+        if (i < len && header[i] === '"') i += 1;
+        while (i < len && header[i] !== ',') i += 1;
+      } else {
+        let rawVal = '';
+        while (i < len && header[i] !== ',') rawVal += header[i++];
+        value = rawVal.trim();
+      }
+    }
+    if (i < len && header[i] === ',') i += 1;
+    if (name && !out.has(name)) {
+      out.set(name, value);
+    }
   }
   return out;
+}
+
+function isZeroDeltaSeconds(value: string | undefined): boolean {
+  return value !== undefined && /^0+$/.test(value);
 }
 
 function normalizeRequestHeaders(headers: Record<string, string> | undefined): Record<string, string> {
@@ -486,11 +522,18 @@ function isResponseCacheable(
 ): boolean {
   if (status < 200 || status >= 300 || status === 206) return false;
   if (headers['set-cookie']) return false;
-  const varyRaw = (headers['vary'] ?? '').trim();
-  if (varyRaw === '*') return false;
+  if ((headers['vary'] ?? '').split(',').some((v) => v.trim() === '*')) return false;
   if (respectCacheControl) {
-    const cc = parseCacheControlDirectives(headers['cache-control']);
-    if (cc.has('no-store') || cc.has('private') || cc.has('no-cache') || cc.has('max-age=0')) {
+    const rawCc = headers['cache-control'];
+    if (rawCc && CONTROL_CHAR_RE.test(rawCc)) return false;
+    const cc = parseCacheControlDirectives(rawCc);
+    if (
+      cc.has('no-store') ||
+      cc.has('private') ||
+      cc.has('no-cache') ||
+      isZeroDeltaSeconds(cc.get('max-age')) ||
+      isZeroDeltaSeconds(cc.get('s-maxage'))
+    ) {
       return false;
     }
   }
@@ -731,17 +774,19 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
       }
 
       const reqHeaders = normalizeRequestHeaders(ctx.req.headers);
-      const reqCc = parseCacheControlDirectives(reqHeaders['cache-control']);
+      const rawReqCc = reqHeaders['cache-control'];
+      const reqCcHasCtrl = Boolean(rawReqCc && CONTROL_CHAR_RE.test(rawReqCc));
+      const reqCc = reqCcHasCtrl ? new Map<string, string>() : parseCacheControlDirectives(rawReqCc);
       const hasAuth = !options.allowAuthorization && Boolean(reqHeaders['authorization']);
       const hasCookie = !options.allowCookies && Boolean(reqHeaders['cookie']);
-      if (hasAuth || hasCookie || (respectCacheControl && reqCc.has('no-store'))) {
+      if (hasAuth || hasCookie || (respectCacheControl && (reqCcHasCtrl || reqCc.has('no-store')))) {
         ctx.res.headers['x-valdevra-cache'] = 'BYPASS';
         await next();
         return;
       }
 
       const forceRevalidate =
-        respectCacheControl && (reqCc.has('no-cache') || reqCc.has('max-age=0'));
+        respectCacheControl && (reqCc.has('no-cache') || isZeroDeltaSeconds(reqCc.get('max-age')));
       const baseKey = (options.keyFn ?? defaultKeyFn)(ctx.req);
       const now = getNow();
       const existing = forceRevalidate ? undefined : findMatchingEntry(baseKey, reqHeaders);
@@ -1546,6 +1591,7 @@ export function negotiateAccept<T extends string>(
 ): T | null {
   if (supportedTypes.length === 0) return null;
   if (!acceptHeader || !acceptHeader.trim()) return supportedTypes[0];
+  if (CONTROL_CHAR_RE.test(acceptHeader)) return null;
 
   const ranges = parseQualityHeader(acceptHeader);
   if (ranges.length === 0) return supportedTypes[0];
@@ -1602,7 +1648,7 @@ export function negotiateEncoding(
   acceptEncodingHeader: string | null | undefined,
   supportedEncodings: readonly SupportedCompressionEncoding[] = ['gzip', 'deflate']
 ): SupportedCompressionEncoding | null {
-  if (!acceptEncodingHeader || !acceptEncodingHeader.trim() || supportedEncodings.length === 0) {
+  if (!acceptEncodingHeader || CONTROL_CHAR_RE.test(acceptEncodingHeader) || !acceptEncodingHeader.trim() || supportedEncodings.length === 0) {
     return null;
   }
   const ranges = parseQualityHeader(acceptEncodingHeader);
@@ -1635,6 +1681,7 @@ export function negotiateLanguage<T extends string>(
 ): T | null {
   if (supportedLocales.length === 0) return null;
   if (!acceptLanguageHeader || !acceptLanguageHeader.trim()) return supportedLocales[0];
+  if (CONTROL_CHAR_RE.test(acceptLanguageHeader)) return null;
 
   const ranges = parseQualityHeader(acceptLanguageHeader);
   if (ranges.length === 0) return supportedLocales[0];
@@ -1699,10 +1746,7 @@ export function negotiateResponse(
   }
   const varyKey = Object.keys(headers).find((k) => k.toLowerCase() === 'vary');
   if (varyKey) {
-    const existing = headers[varyKey];
-    const hasWildcard = existing.trim() === '*';
-    const hasAccept = hasWildcard || existing.split(',').some((v) => v.trim().toLowerCase() === 'accept');
-    headers[varyKey] = hasAccept ? existing : `${existing}, Accept`;
+    headers[varyKey] = appendVaryHeader(headers[varyKey], 'Accept');
   } else {
     headers['vary'] = 'Accept';
   }
@@ -1748,15 +1792,7 @@ export async function compressWebResponse(
   const encodings = options.encodings?.length ? options.encodings : (['gzip', 'deflate'] as const);
 
   const headers = new Headers(response.headers);
-  const existingVary = headers.get('vary');
-  if (!existingVary) {
-    headers.set('vary', 'Accept-Encoding');
-  } else if (
-    existingVary.trim() !== '*' &&
-    !existingVary.split(',').some((v) => v.trim().toLowerCase() === 'accept-encoding')
-  ) {
-    headers.set('vary', `${existingVary}, Accept-Encoding`);
-  }
+  headers.set('vary', appendVaryHeader(headers.get('vary') ?? undefined, 'Accept-Encoding'));
 
   const method = request.method.toUpperCase();
   if (
@@ -1775,12 +1811,12 @@ export async function compressWebResponse(
     });
   }
 
-  const reqCc = (request.headers.get('cache-control') ?? '').toLowerCase();
-  const resCc = (headers.get('cache-control') ?? '').toLowerCase();
+  const reqCc = parseCacheControlDirectives(request.headers.get('cache-control') ?? undefined);
+  const resCc = parseCacheControlDirectives(headers.get('cache-control') ?? undefined);
   const contentType = (headers.get('content-type') ?? '').toLowerCase();
   if (
-    reqCc.includes('no-transform') ||
-    resCc.includes('no-transform') ||
+    reqCc.has('no-transform') ||
+    resCc.has('no-transform') ||
     contentType.includes('text/event-stream')
   ) {
     return new Response(response.body, {

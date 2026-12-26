@@ -1,4 +1,5 @@
 import {
+  CONTROL_CHAR_GLOBAL_RE,
   CONTROL_CHAR_RE,
   escapeHtmlAttr,
   escapeJsonForScript,
@@ -595,8 +596,7 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
   const defaultNamespace = options.namespace ?? 'render';
   const cache = createTagCache(options);
 
-  // eslint-disable-next-line no-control-regex
-  const normalizeRenderTag = (t: unknown) => String(t).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const normalizeRenderTag = (t: unknown) => String(t).replace(CONTROL_CHAR_GLOBAL_RE, '').trim();
 
   async function getOrRenderHtml(
     key: string,

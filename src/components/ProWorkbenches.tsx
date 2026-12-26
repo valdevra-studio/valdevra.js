@@ -1277,7 +1277,7 @@ export function CodegenWorkbench() {
             CLI Resource &amp; Plugin SDK Scaffolder
           </h2>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Generates strict TypeScript resource schemas, repositories, REST endpoints, or @valdevra/core SDK plugins with native Node tests.
+            Generates strict TypeScript resource schemas, repositories, REST endpoints, or @valdevra/valdevra SDK plugins with native Node tests.
           </p>
         </div>
         <div className="inline-flex rounded-lg border border-slate-200 p-1 dark:border-slate-800">
@@ -1346,7 +1346,7 @@ export function CodegenWorkbench() {
         <div className="flex flex-wrap items-end gap-4">
           <div>
             <label htmlFor="codegen-plugin-id" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Plugin ID (@valdevra/core SDK)
+              Plugin ID (@valdevra/valdevra SDK)
             </label>
             <input
               id="codegen-plugin-id"
@@ -2815,7 +2815,7 @@ export function NativeViewWorkbench() {
                                 children: h(
                                   'p',
                                   null,
-                                  'Loaded from optional @valdevra/core/ui (zero runtime deps). Press Escape to dismiss.'
+                                  'Loaded from optional @valdevra/valdevra/ui (zero runtime deps). Press Escape to dismiss.'
                                 ),
                               })
                             ),
@@ -3153,7 +3153,7 @@ export function NativeViewWorkbench() {
                                   items: [
                                     {
                                       id: 'core',
-                                      label: '@valdevra/core',
+                                      label: '@valdevra/valdevra',
                                       children: [
                                         { id: 'core/ui.ts', label: 'ui.ts' },
                                         { id: 'core/view.ts', label: 'view.ts' },
@@ -3161,7 +3161,7 @@ export function NativeViewWorkbench() {
                                     },
                                     {
                                       id: 'server',
-                                      label: '@valdevra/server',
+                                      label: '@valdevra/valdevra/server',
                                       children: [{ id: 'server/ssr.ts', label: 'ssr.ts' }],
                                     },
                                   ],
@@ -3170,7 +3170,7 @@ export function NativeViewWorkbench() {
                                   filename: 'app.ts',
                                   language: 'ts',
                                   showLineNumbers: true,
-                                  code: `import { TreeView, Kbd } from '@valdevra/core/ui';\nexport const ok = true;`,
+                                  code: `import { TreeView, Kbd } from '@valdevra/valdevra/ui';\nexport const ok = true;`,
                                   className: 'overflow-hidden rounded border border-slate-200 bg-slate-950 text-[10px] text-slate-100 dark:border-slate-700',
                                   headerClassName: 'border-b border-slate-800 px-2 py-1 text-slate-300',
                                   metaClassName: 'font-mono text-[10px]',
@@ -3229,7 +3229,7 @@ export function NativeViewWorkbench() {
                                 })
                               ),
                               h(MeterBar, {
-                                label: 'Browser ESM budget (@valdevra/core/ui)',
+                                label: 'Browser ESM budget (@valdevra/valdevra/ui)',
                                 value: 89.7,
                                 max: 90,
                                 unit: ' KB',
@@ -4444,7 +4444,7 @@ const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
   },
   {
     file: 'src/View.tsx',
-    source: `import { h, signal } from '@valdevra/core';\nconst status = signal('Nominal');\n// ignore dynamic import("./not-real")\nexport function WorkspaceView() {\n  return <vwf-template><section className="panel"><h2>Valdevra Workspace</h2><span>{status()}</span></section></vwf-template>;\n}`,
+    source: `import { h, signal } from '@valdevra/valdevra';\nconst status = signal('Nominal');\n// ignore dynamic import("./not-real")\nexport function WorkspaceView() {\n  return <vwf-template><section className="panel"><h2>Valdevra Workspace</h2><span>{status()}</span></section></vwf-template>;\n}`,
   },
   {
     file: 'src/actions.ts',
@@ -4452,11 +4452,11 @@ const INITIAL_COMPILER_MODULES: ProjectModuleInput[] = [
   },
   {
     file: 'src/ChartIsland.tsx',
-    source: `import { defineComponent, h } from '@valdevra/core';\nimport { formatMetric } from './sharedFormat';\nexport const ChartIsland = defineComponent(() => h('div', { className: 'chart' }, formatMetric(42)), { name: 'ChartIsland', island: true });`,
+    source: `import { defineComponent, h } from '@valdevra/valdevra';\nimport { formatMetric } from './sharedFormat';\nexport const ChartIsland = defineComponent(() => h('div', { className: 'chart' }, formatMetric(42)), { name: 'ChartIsland', island: true });`,
   },
   {
     file: 'src/LogsPanel.tsx',
-    source: `import { h } from '@valdevra/core';\nimport { formatMetric } from './sharedFormat';\nexport function LogsPanel() {\n  return h('pre', null, formatMetric(99));\n}`,
+    source: `import { h } from '@valdevra/valdevra';\nimport { formatMetric } from './sharedFormat';\nexport function LogsPanel() {\n  return h('pre', null, formatMetric(99));\n}`,
   },
   {
     file: 'src/sharedFormat.ts',
@@ -6027,7 +6027,7 @@ export function StylesI18nSeoWorkbench({
             </p>
           </div>
           <span className="font-mono text-xs px-2.5 py-1 border border-slate-200 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300">
-            @valdevra/core · zero deps
+            @valdevra/valdevra · zero deps
           </span>
         </div>
 
@@ -7176,7 +7176,7 @@ export function SecurityCacheWorkbench() {
         // Fallback to local result already set
       }
     }
-    setGuardStatus('Verified via @valdevra/core Browser Security Engine');
+    setGuardStatus('Verified via @valdevra/valdevra Browser Security Engine');
   };
 
   const runUploadScenario = async (scenario: 'valid-png' | 'spoofed-exe' | 'html-xss') => {

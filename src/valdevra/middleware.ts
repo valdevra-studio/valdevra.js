@@ -5,7 +5,7 @@ import {
   type ZodLikeSchema,
 } from './adapters.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_QUERY_KEYS } from './htmlInternals.ts';
-import { readHeaderCI as readHeader, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
+import { appendVaryHeader, readHeaderCI as readHeader, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
 import {
   buildSecurityHeaders,
   createRateLimiter,
@@ -475,23 +475,11 @@ const DEFAULT_COMPRESSIBLE_PREFIXES = [
   'image/svg+xml',
 ];
 
-function appendVaryHeader(existing: string | undefined, value: string): string {
-  if (!existing || !existing.trim()) return value;
-  const parts = existing
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.some((p) => p.toLowerCase() === value.toLowerCase())) {
-    return parts.join(', ');
-  }
-  return [...parts, value].join(', ');
-}
-
 function selectPreferredEncoding(
   acceptEncoding: string | undefined,
   supported: readonly SupportedCompressionEncoding[]
 ): SupportedCompressionEncoding | null {
-  if (!acceptEncoding || !acceptEncoding.trim()) return null;
+  if (!acceptEncoding || CONTROL_CHAR_RE.test(acceptEncoding) || !acceptEncoding.trim()) return null;
   const specs = new Map<string, number>();
   for (const rawPart of acceptEncoding.split(',')) {
     const trimmed = rawPart.trim();

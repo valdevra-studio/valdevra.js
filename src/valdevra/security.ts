@@ -1702,10 +1702,13 @@ export function createRequestSigner(options: RequestSignerOptions) {
     let sig = input.signature;
 
     if (input.headerValue) {
-      const parts = input.headerValue.split(',').map((p) => p.trim());
-      for (const p of parts) {
-        if (p.startsWith('t=')) ts = Number(p.slice(2));
-        else if (p.startsWith('v1=')) sig = p.slice(3);
+      if (CONTROL_CHAR_RE.test(input.headerValue)) {
+        return { valid: false, reason: 'Invalid signature header' };
+      }
+      for (const p of input.headerValue.split(',')) {
+        const s = p.trim();
+        if (s.startsWith('t=')) ts = Number(s.slice(2));
+        else if (s.startsWith('v1=')) sig = s.slice(3);
       }
     }
 

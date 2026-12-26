@@ -66,7 +66,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
     setActiveTab(INSPECTOR_TABS[nextIndex]);
   };
 
-  // Live Interactive Preview Demo powered by real @valdevra/core store + signals
+  // Live Interactive Preview Demo powered by real @valdevra/valdevra store + signals
   const [previewStore] = useState(() =>
     createStore({
       name: 'studio-demo-cart',

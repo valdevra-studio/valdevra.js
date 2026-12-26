@@ -58,6 +58,8 @@ export const HTML_COMMENT_RE = /<!--(?:(-?>)|[\s\S]*?(?:(--!?>)|$))/y;
 
 // eslint-disable-next-line no-control-regex
 export const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+// eslint-disable-next-line no-control-regex
+export const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
 export const HTTP_HIER_RE = /^https?:\/\//i;
 export const BAD_HTTP_RE = /^https?:(?!\/\/)/i;
 export const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;

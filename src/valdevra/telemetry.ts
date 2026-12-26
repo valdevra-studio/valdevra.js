@@ -1,4 +1,7 @@
-import { UNSAFE_KEYS as UNSAFE_TELEMETRY_KEYS } from './htmlInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  UNSAFE_KEYS as UNSAFE_TELEMETRY_KEYS,
+} from './htmlInternals.ts';
 import {
   readHeaderCI,
   sanitizeFiniteInt,
@@ -48,7 +51,7 @@ export interface ParsedTraceparentDetailed {
 export function parseTraceparentDetailed(
   header: string | null | undefined
 ): ParsedTraceparentDetailed | null {
-  if (!header) return null;
+  if (!header || CONTROL_CHAR_RE.test(header)) return null;
   const parts = header.trim().split('-');
   if (parts.length !== 4) return null;
   const [version, traceId, parentSpanId, traceFlags] = parts;
@@ -108,6 +111,7 @@ export function parseTracestate(
   const out: TracestateEntry[] = [];
   const seen = new Set<string>();
   for (const rawItem of header.split(',')) {
+    if (CONTROL_CHAR_RE.test(rawItem)) continue;
     const item = rawItem.trim();
     if (!item) continue;
     const eqIdx = item.indexOf('=');
@@ -115,8 +119,7 @@ export function parseTracestate(
     const key = item.slice(0, eqIdx).trim();
     const value = item.slice(eqIdx + 1).trim();
     if (!/^[a-z0-9_*/-]{1,256}(@[a-z0-9_*/-]{1,14})?$/.test(key)) continue;
-    if (/[\x00-\x1f\x7f,=]/.test(value)) continue;
-    if (seen.has(key)) continue;
+    if (/[,=]/.test(value) || seen.has(key)) continue;
     seen.add(key);
     out.push({ key, value });
     if (out.length >= 32) break;
@@ -130,18 +133,23 @@ export function formatTracestate(
   const list: TracestateEntry[] = Array.isArray(entries)
     ? entries
     : Object.entries(entries).map(([key, value]) => ({ key, value }));
-  return list
-    .map((entry) => ({ key: entry.key.trim(), value: entry.value.trim() }))
-    .filter(
-      (entry) =>
-        entry.key.length > 0 &&
-        entry.value.length > 0 &&
-        !/[\x00-\x1f\x7f,=]/.test(entry.key) &&
-        !/[\x00-\x1f\x7f,=]/.test(entry.value)
-    )
-    .slice(0, 32)
-    .map((entry) => `${entry.key}=${entry.value}`)
-    .join(',');
+  const out: string[] = [];
+  for (const { key: rawKey, value: rawValue } of list) {
+    if (
+      typeof rawKey !== 'string' ||
+      typeof rawValue !== 'string' ||
+      CONTROL_CHAR_RE.test(rawKey) ||
+      CONTROL_CHAR_RE.test(rawValue)
+    ) {
+      continue;
+    }
+    const key = rawKey.trim();
+    const value = rawValue.trim();
+    if (!key || !value || /[,=]/.test(key) || /[,=]/.test(value)) continue;
+    out.push(`${key}=${value}`);
+    if (out.length >= 32) break;
+  }
+  return out.join(',');
 }
 
 export type TraceAttributeValue = string | number | boolean;

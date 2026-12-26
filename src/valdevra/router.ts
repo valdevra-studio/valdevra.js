@@ -653,7 +653,11 @@ export function isSafeRedirectTarget(
       if (options.allowExternal) return true;
       if (options.allowedOrigins) {
         const targetOrigin = parsed.origin.toLowerCase();
-        if (options.allowedOrigins.some((o) => o.trim().replace(/\/+$/, '').toLowerCase() === targetOrigin)) {
+        if (
+          options.allowedOrigins.some(
+            (o) => !CONTROL_CHAR_RE.test(o) && o.trim().replace(/\/+$/, '').toLowerCase() === targetOrigin
+          )
+        ) {
           return true;
         }
       }
@@ -3615,7 +3619,7 @@ export function createRouteRequestHandler(
           const origin = h('origin');
           const referer = h('referer');
           const rawHost = (options.trustProxy === true && h('x-forwarded-host')) || h('host');
-          const host = rawHost ? rawHost.split(',')[0].trim().toLowerCase() : null;
+          const host = rawHost && !CONTROL_CHAR_RE.test(rawHost) ? rawHost.split(',')[0].trim().toLowerCase() : null;
           const rawCustomHeader = h('x-requested-with');
           const customHeader = rawCustomHeader?.trim();
           let csrfOk = false;

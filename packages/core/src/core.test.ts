@@ -19855,7 +19855,7 @@ test('@valdevra/core ADR-263: registerHealthCheck rejects untrimmed control char
   walk(rootDir);
   reOwners.sort();
   inlineProtoChecks.sort();
-  assert.deepEqual(reOwners, ['codegen.ts', 'htmlInternals.ts', 'seoA11y.ts']);
+  assert.deepEqual(reOwners, ['codegen.ts', 'htmlInternals.ts']);
   assert.deepEqual(inlineProtoChecks, ['codegen.ts', 'config.ts', 'openapi.ts']);
 });
 
@@ -19924,6 +19924,81 @@ test('ADR-265: createLiveReloadScript closes EventSource on pagehide and extract
   assert.equal(
     Object.prototype.hasOwnProperty.call(entry.nested as Record<string, unknown>, 'constructor'),
     false
+  );
+});
+
+test('ADR-269: parseTracestate and formatTracestate reject untrimmed control characters before trim()', () => {
+  assert.deepEqual(parseTracestate('vendor=ok\r\n'), []);
+  assert.deepEqual(parseTracestate('\tvendor=ok,bad=\x0bval,bad2=v\n,good=v2'), [
+    { key: 'good', value: 'v2' },
+  ]);
+  assert.equal(
+    formatTracestate([
+      { key: 'vendor\r\n', value: '1' },
+      { key: 'ok', value: 'v\n' },
+      { key: '\ttab', value: '1' },
+      { key: ' bad ', value: '1\x0b' },
+      { key: ' good ', value: ' 2 ' },
+    ]),
+    'good=2'
+  );
+});
+
+test('ADR-270: parseTraceparentDetailed, createRequestSigner.verify, and router CSRF reject untrimmed control chars', async () => {
+  const validTp = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  assert.ok(parseTraceparentDetailed(validTp));
+  assert.equal(parseTraceparentDetailed(`${validTp}\r\n`), null);
+  assert.equal(parseTraceparentDetailed(`\t${validTp}`), null);
+
+  const signer = createRequestSigner({ secret: 'adr270-signing-secret-at-least-32!!', toleranceMs: 60_000 });
+  const nowMs = Date.now();
+  const signed = await signer.sign('hello', nowMs);
+  assert.equal((await signer.verify({ payload: 'hello', headerValue: signed.headerValue, nowMs })).valid, true);
+  const badSig = await signer.verify({
+    payload: 'hello',
+    headerValue: `${signed.headerValue}\r\n`,
+    nowMs,
+  });
+  assert.equal(badSig.valid, false);
+  assert.match(badSig.reason ?? '', /invalid signature header/i);
+
+  const csrfRouter = createRouter([{ path: '/act', action: async () => ({ ok: true }) }]);
+  const handler = createRouteRequestHandler(csrfRouter, { trustProxy: true });
+  const fakeReq = {
+    url: 'https://app.example/act',
+    method: 'POST',
+    headers: {
+      get: (k: string) => {
+        const lower = k.toLowerCase();
+        if (lower === 'origin') return 'https://app.example';
+        if (lower === 'x-forwarded-host') return 'app.example\r\n';
+        if (lower === 'accept') return 'application/json';
+        return null;
+      },
+    },
+  } as unknown as Request;
+  const blocked = await handler(fakeReq);
+  assert.equal(blocked.status, 403);
+});
+
+test('ADR-273: isSafeRedirectTarget ignores allowedOrigins entries containing control chars', () => {
+  assert.equal(
+    isSafeRedirectTarget('https://trusted.valdevra.dev/cb', {
+      allowedOrigins: ['https://trusted.valdevra.dev\r\n'],
+    }),
+    false
+  );
+  assert.equal(
+    isSafeRedirectTarget('https://trusted.valdevra.dev/cb', {
+      allowedOrigins: ['\thttps://trusted.valdevra.dev'],
+    }),
+    false
+  );
+  assert.equal(
+    isSafeRedirectTarget('https://trusted.valdevra.dev/cb', {
+      allowedOrigins: [' https://trusted.valdevra.dev/ '],
+    }),
+    true
   );
 });
 

@@ -1,4 +1,4 @@
-import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
 import { readHeaderCI } from './runtimeInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
@@ -480,8 +480,8 @@ export function tenantMiddleware(options: TenantMiddlewareOptions): NamedMiddlew
       ctx.state.tenant = resolution.tenant;
       ctx.state.tenantId = resolution.tenant.id;
       ctx.state.tenantResolution = resolution;
-      ctx.res.headers['x-valdevra-tenant'] = resolution.tenant.id.replace(/[\x00-\x1f\x7f]/g, '');
-      ctx.res.headers['x-valdevra-tenant-isolation'] = resolution.tenant.isolationMode.replace(/[\x00-\x1f\x7f]/g, '');
+      ctx.res.headers['x-valdevra-tenant'] = resolution.tenant.id.replace(CONTROL_CHAR_GLOBAL_RE, '');
+      ctx.res.headers['x-valdevra-tenant-isolation'] = resolution.tenant.isolationMode.replace(CONTROL_CHAR_GLOBAL_RE, '');
 
       await next();
     },

@@ -145,6 +145,7 @@ function sanitizeTestHttpJson(value: unknown, depth = 0): unknown {
 }
 
 function parseSetCookiePair(headerLine: string): { name: string; value: string; maxAgeZero: boolean } | null {
+  if (CONTROL_CHAR_TEST_HTTP_RE.test(headerLine)) return null;
   const parts = headerLine.split(';').map((p) => p.trim());
   const first = parts[0];
   if (!first) return null;

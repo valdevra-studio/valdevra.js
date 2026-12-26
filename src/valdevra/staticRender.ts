@@ -1,5 +1,5 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
-import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -120,8 +120,7 @@ const MAX_STATIC_DATE_MS = 8_640_000_000_000_000;
 const CACHE_BYPASS_DIRECTIVE_RE = /(?:^|,)\s*(?:no-cache|no-store)\s*(?:=|,|$)/i;
 
 function normalizeStaticTag(raw: unknown): string {
-  // eslint-disable-next-line no-control-regex
-  return String(raw).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return String(raw).replace(CONTROL_CHAR_GLOBAL_RE, '').trim();
 }
 
 function isValidStaticTimestamp(ms: number): boolean {

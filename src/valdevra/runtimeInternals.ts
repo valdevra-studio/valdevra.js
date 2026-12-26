@@ -39,6 +39,19 @@ export function readHeaderCI(
   return key ? headers[key] : undefined;
 }
 
+export function appendVaryHeader(existing: string | undefined, value: string): string {
+  if (!existing || !existing.trim()) return value;
+  const parts = existing
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.includes('*')) return '*';
+  if (parts.some((p) => p.toLowerCase() === value.toLowerCase())) {
+    return parts.join(', ');
+  }
+  return [...parts, value].join(', ');
+}
+
 export const MAX_SAFE_TIMER_MS = 2_147_483_647;
 
 export function sanitizeFiniteInt(value: unknown, fallback: number, min = 0): number {

@@ -60,6 +60,7 @@ import { compileFileRoutes } from './router.ts';
 import { VALDEVRA_RELEASE, VALDEVRA_SDK_VERSION } from './runtime.ts';
 import { auditSecurityConfig, resolveSafePath, type SecurityAuditIssue } from './security.ts';
 import { auditAccessibilityHtml, auditSeoMetadata, extractSeoMetadataFromHtml } from './seoA11y.ts';
+import { matchesIfNoneMatch } from './ssr.ts';
 import { buildAssetManifest, inferAssetMimeType, scopeCss, type AssetInputEntry } from './styles.ts';
 
 export interface ValdevraCliIO {
@@ -3440,13 +3441,7 @@ export async function runValdevraCli(
         const etag = `W/"${body.length}-${hash}"`;
         const rawIfNoneMatch = req.headers['if-none-match'];
         const ifNoneMatchHeader = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch.join(',') : (rawIfNoneMatch ?? '');
-        const normalizedEtag = etag.replace(/^W\//, '');
-        const etagMatched =
-          ifNoneMatchHeader.trim().length > 0 &&
-          ifNoneMatchHeader
-            .split(',')
-            .map((token) => token.trim())
-            .some((token) => token === '*' || token.replace(/^W\//, '') === normalizedEtag);
+        const etagMatched = matchesIfNoneMatch(ifNoneMatchHeader, etag);
         const lowerRel = relPath.toLowerCase();
         const headers: Record<string, string> = {
           'content-type': inferAssetMimeType(filePath),

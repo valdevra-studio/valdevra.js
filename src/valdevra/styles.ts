@@ -1,4 +1,4 @@
-import { CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
 import { own as hasOwn, utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
@@ -1160,8 +1160,7 @@ function sanitizeCssDeclValue(raw: unknown, label: string): string {
 
 function escapeCssStringLiteral(raw: string): string {
   return raw
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
     .replace(/<\/style/gi, '<\\/style');

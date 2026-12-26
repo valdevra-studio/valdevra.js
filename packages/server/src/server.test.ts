@@ -12912,5 +12912,246 @@ test('ADR-267: createArtifactStore and createTenantRegistry reject untrimmed con
   assert.equal(okTenant.id, 'tnt_acme');
 });
 
+test('ADR-269: createTestHttpClient ignores Set-Cookie headers containing untrimmed control characters', async () => {
+  const client = createTestHttpClient(async () => {
+    const headers = new Headers();
+    (headers as Headers & { getSetCookie: () => string[] }).getSetCookie = () => [
+      'sid=abc\x0b; Path=/',
+      '\tbadtab=1; Path=/',
+      'badcr=1\r\n; Path=/',
+      'good=ok; Path=/',
+    ];
+    return {
+      status: 200,
+      ok: true,
+      headers,
+      arrayBuffer: async () => new TextEncoder().encode('ok').buffer,
+    } as unknown as Response;
+  });
+
+  const res = await client.get('/cookies');
+  assert.deepEqual(res.cookies, { good: 'ok' });
+  assert.deepEqual(client.getCookies(), { good: 'ok' });
+});
+
+test('ADR-270: parseCookies skips cookie pairs containing untrimmed ASCII control characters', () => {
+  const parsed = parseCookies('bad=1\x0b; \tbadtab=2; badcr=3\r\n; good=ok; spaced = val ');
+  assert.deepEqual(parsed, { good: 'ok', spaced: 'val' });
+});
+
+test('ADR-271: content negotiation rejects control chars and compress() preserves Vary: *', async () => {
+  assert.equal(negotiateAccept('application/json\r\n', ['application/json']), null);
+  assert.equal(negotiateAccept('\ttext/html', ['text/html']), null);
+  assert.equal(negotiateEncoding('gzip\r\n'), null);
+  assert.equal(negotiateLanguage('en-US\r\n', ['en']), null);
+
+  const { compress } = await import('../../../src/valdevra/middleware.ts');
+  const mw = compress({ thresholdBytes: 16 });
+  const ctxWildcard = {
+    req: { method: 'GET', path: '/a', headers: { 'accept-encoding': 'gzip' }, query: {} },
+    res: { status: 200, headers: { vary: '*', 'content-type': 'text/plain' } as Record<string, string>, body: 'x'.repeat(256) },
+    state: {},
+  };
+  await mw.handler(ctxWildcard as never, async () => {});
+  assert.equal(ctxWildcard.res.headers['vary'], '*');
+
+  const ctxBadEnc = {
+    req: { method: 'GET', path: '/b', headers: { 'accept-encoding': 'gzip\r\n' }, query: {} },
+    res: { status: 200, headers: { 'content-type': 'text/plain' } as Record<string, string>, body: 'x'.repeat(256) },
+    state: {},
+  };
+  await mw.handler(ctxBadEnc as never, async () => {});
+  assert.equal(ctxBadEnc.res.headers['content-encoding'], undefined);
+});
+
+test('ADR-273: multi-token Vary: * blocks response caching and normalizes Vary headers', async () => {
+  // 1. responseCache must NOT cache responses with Vary: Origin, * (RFC 9111 §4.1)
+  const cache = responseCache({ ttlMs: 60_000 });
+  const pipe = createPipeline()
+    .use(cache)
+    .use(async (ctx) => {
+      ctx.res.status = 200;
+      ctx.res.headers['vary'] = 'Origin, *';
+      ctx.res.body = { ok: true };
+    });
+  const first = await pipe.handle({ method: 'GET', path: '/vary-star', headers: { origin: 'https://a.example' } });
+  const second = await pipe.handle({ method: 'GET', path: '/vary-star', headers: { origin: 'https://a.example' } });
+  assert.equal(first.response.headers['x-valdevra-cache'], 'BYPASS');
+  assert.equal(second.response.headers['x-valdevra-cache'], 'BYPASS');
+  assert.equal(cache.getStats().entries, 0);
+
+  // 2. negotiateResponse preserves wildcard '*' for multi-token Vary and omits leading comma on empty Vary
+  const req = new Request('https://edge.valdevra.dev/items', { headers: { accept: 'application/json' } });
+  const negStar = negotiateResponse(req, { ok: true }, { headers: { Vary: 'Origin, *' } });
+  assert.equal(negStar.headers.get('vary'), '*');
+  const negEmpty = negotiateResponse(req, { ok: true }, { headers: { Vary: '   ' } });
+  assert.equal(negEmpty.headers.get('vary'), 'Accept');
+  const negDedup = negotiateResponse(req, { ok: true }, { headers: { Vary: 'Origin, accept' } });
+  assert.equal(negDedup.headers.get('vary'), 'Origin, accept');
+
+  // 3. compressWebResponse preserves wildcard '*' for multi-token Vary and omits leading comma on empty Vary
+  const encReq = new Request('https://edge.valdevra.dev/doc', { headers: { 'accept-encoding': 'gzip' } });
+  const compStar = await compressWebResponse(
+    encReq,
+    new Response('tiny', { headers: { 'content-type': 'text/plain', vary: 'Origin, *' } })
+  );
+  assert.equal(compStar.headers.get('vary'), '*');
+  const compEmpty = await compressWebResponse(
+    encReq,
+    new Response('tiny', { headers: { 'content-type': 'text/plain', vary: '   ' } })
+  );
+  assert.equal(compEmpty.headers.get('vary'), 'Accept-Encoding');
+});
+
+test('ADR-274: RFC 9111 quoted Cache-Control parsing, zero-TTL directives, and control-char bypasses', async () => {
+  const uncacheableHeaders = [
+    'private="Set-Cookie, X-Custom"',
+    'no-cache="Authorization"',
+    'max-age = 0',
+    'max-age="0"',
+    'max-age=00',
+    's-maxage=0',
+    'public\r\n',
+  ];
+  for (const cc of uncacheableHeaders) {
+    const cache = responseCache({ ttlMs: 60_000 });
+    const pipe = createPipeline()
+      .use(cache)
+      .use(async (ctx) => {
+        ctx.res.status = 200;
+        ctx.res.headers['cache-control'] = cc;
+        ctx.res.body = { cc };
+      });
+    const out = await pipe.handle({ method: 'GET', path: '/cc-check' });
+    assert.equal(out.response.headers['x-valdevra-cache'], 'BYPASS', `Expected BYPASS for ${JSON.stringify(cc)}`);
+    assert.equal(cache.getStats().entries, 0, `Expected 0 cached entries for ${JSON.stringify(cc)}`);
+  }
+
+  // Quoted extension containing "no-store" does NOT suppress caching
+  let calls = 0;
+  const cache = responseCache({ ttlMs: 60_000 });
+  const pipe = createPipeline()
+    .use(cache)
+    .use(async (ctx) => {
+      calls += 1;
+      ctx.res.status = 200;
+      ctx.res.headers['cache-control'] = 'ext="no-store", public, max-age=60';
+      ctx.res.body = { calls };
+    });
+  assert.equal((await pipe.handle({ method: 'GET', path: '/ext' })).response.headers['x-valdevra-cache'], 'MISS');
+  assert.equal((await pipe.handle({ method: 'GET', path: '/ext' })).response.headers['x-valdevra-cache'], 'HIT');
+  assert.equal(calls, 1);
+
+  // Request max-age = 0 / max-age="0" forces revalidation; control char bypasses
+  assert.equal(
+    (await pipe.handle({ method: 'GET', path: '/ext', headers: { 'cache-control': 'max-age = 0' } })).response.headers['x-valdevra-cache'],
+    'MISS'
+  );
+  assert.equal(
+    (await pipe.handle({ method: 'GET', path: '/ext', headers: { 'cache-control': 'max-age="0"' } })).response.headers['x-valdevra-cache'],
+    'MISS'
+  );
+  assert.equal(
+    (await pipe.handle({ method: 'GET', path: '/ext', headers: { 'cache-control': 'public\r\n' } })).response.headers['x-valdevra-cache'],
+    'BYPASS'
+  );
+
+  // compressWebResponse ignores quoted ext="no-transform" while honoring real no-transform
+  const payload = 'hello world '.repeat(200);
+  const compExt = await compressWebResponse(
+    new Request('https://edge.valdevra.dev/a', {
+      headers: { 'accept-encoding': 'gzip', 'cache-control': 'ext="no-transform"' },
+    }),
+    new Response(payload, { headers: { 'content-type': 'text/plain' } }),
+    { thresholdBytes: 16 }
+  );
+  assert.equal(compExt.headers.get('content-encoding'), 'gzip');
+
+  const compReal = await compressWebResponse(
+    new Request('https://edge.valdevra.dev/b', {
+      headers: { 'accept-encoding': 'gzip', 'cache-control': 'no-transform' },
+    }),
+    new Response(payload, { headers: { 'content-type': 'text/plain' } }),
+    { thresholdBytes: 16 }
+  );
+  assert.equal(compReal.headers.get('content-encoding'), null);
+});
+
+test('ADR-275: storage signed URLs enforce HTTP method allowlist, reject conflicting keys, and emit Allow headers', async () => {
+  const mem = createMemoryStorageAdapter();
+  const disk = createStorageDisk({
+    adapter: mem,
+    signingSecret: 'adr-275-signing-secret-key-32bytes',
+    validation: { requireMagicByteMatch: false },
+  });
+  await disk.put({
+    key: 'docs/secret.txt',
+    data: 'top-secret',
+    contentType: 'text/plain',
+    acl: 'private',
+  });
+  const handler = disk.createHttpHandler({ basePath: '/storage' });
+
+  const signedRead = await disk.createSignedUrl({
+    key: 'docs/secret.txt',
+    baseUrl: 'https://edge.valdevra.dev/storage',
+    action: 'read',
+  });
+
+  // DELETE / PATCH on a signed read URL must return 405 + Allow instead of serving bytes
+  for (const method of ['DELETE', 'PATCH', 'OPTIONS']) {
+    const res = await handler(new Request(signedRead.url, { method }));
+    assert.equal(res.status, 405, `Expected 405 for ${method} on signed read URL`);
+    assert.equal(res.headers.get('allow'), 'GET, HEAD, PUT, POST');
+  }
+
+  // GET still works cleanly
+  const okRead = await handler(new Request(signedRead.url, { method: 'GET' }));
+  assert.equal(okRead.status, 200);
+  assert.equal(await okRead.text(), 'top-secret');
+
+  // Conflicting path segment and ?key query param rejected with 400
+  const conflict = await handler(
+    new Request(`https://edge.valdevra.dev/storage/other.txt?key=docs/secret.txt&token=${encodeURIComponent(signedRead.token)}`)
+  );
+  assert.equal(conflict.status, 400);
+
+  // Direct route 405 includes Allow header
+  const direct405 = await handler(
+    new Request('https://edge.valdevra.dev/storage/docs/secret.txt', { method: 'PATCH' })
+  );
+  assert.equal(direct405.status, 405);
+  assert.equal(direct405.headers.get('allow'), 'GET, HEAD, PUT, POST, DELETE');
+
+  // allowedMimeTypes matches normalized MIME (strips charset parameters)
+  const signedWrite = await disk.createSignedUrl({
+    key: 'docs/upload.txt',
+    baseUrl: 'https://edge.valdevra.dev/storage',
+    action: 'write',
+    allowedMimeTypes: ['text/plain; charset=utf-8'],
+  });
+  const okWrite = await handler(
+    new Request(signedWrite.url, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: 'uploaded',
+    })
+  );
+  assert.equal(okWrite.status, 201);
+
+  // GraphQL HTTP 405 includes Allow: GET, POST
+  const { defineGraphqlSchema, graphqlQuery } = await import('../../../src/valdevra/graphql.ts');
+  const gqlHandler = createGraphqlHandler({
+    schema: defineGraphqlSchema({
+      query: { ping: graphqlQuery({ type: 'String!', resolve: () => 'pong' }) },
+    }),
+  });
+  const gql405 = await gqlHandler(new Request('https://edge.valdevra.dev/graphql', { method: 'PUT' }));
+  assert.equal(gql405.status, 405);
+  assert.equal(gql405.headers.get('allow'), 'GET, POST');
+
+  await disk.close();
+});
+
 
 

@@ -1715,7 +1715,10 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
       } else {
         return new Response(JSON.stringify({ errors: [{ message: `Method ${method} not allowed` }] }), {
           status: 405,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            allow: 'GET, POST',
+          },
         });
       }
     } catch {

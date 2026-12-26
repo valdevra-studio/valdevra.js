@@ -2994,10 +2994,29 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
             }
           }
         }
+        if (keyQuery && pathTail && keyQuery !== pathTail) {
+          return new Response(
+            JSON.stringify({
+              error: 'Conflicting storage object key between path and query parameter',
+              code: 'INVALID_KEY',
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          );
+        }
         const keyFromUrl = keyQuery || pathTail;
 
         if (token) {
-          const expectedAction = method === 'PUT' || method === 'POST' ? 'write' : 'read';
+          let expectedAction: 'read' | 'write';
+          if (method === 'GET' || method === 'HEAD') {
+            expectedAction = 'read';
+          } else if (method === 'PUT' || method === 'POST') {
+            expectedAction = 'write';
+          } else {
+            return new Response('Method Not Allowed', {
+              status: 405,
+              headers: { allow: 'GET, HEAD, PUT, POST' },
+            });
+          }
           const claims = await verifySignedToken(token, {
             expectedAction,
             ...(keyFromUrl ? { expectedKey: keyFromUrl } : {}),
@@ -3046,7 +3065,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
           if (
             claims.allowedMimeTypes &&
             claims.allowedMimeTypes.length > 0 &&
-            !claims.allowedMimeTypes.map((m) => m.toLowerCase()).includes(reqMime)
+            !claims.allowedMimeTypes.map((m) => normalizeMime(m)).includes(reqMime)
           ) {
             return new Response(
               JSON.stringify({ error: `Content-type "${reqMime}" is not allowed by signed token` }),
@@ -3139,7 +3158,10 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
           return new Response(null, { status: 204 });
         }
 
-        return new Response('Method Not Allowed', { status: 405 });
+        return new Response('Method Not Allowed', {
+          status: 405,
+          headers: { allow: 'GET, HEAD, PUT, POST, DELETE' },
+        });
       } catch (err) {
         if (err instanceof ValdevraStorageError) {
           return new Response(JSON.stringify({ error: err.message, code: err.code }), {
