@@ -239,6 +239,11 @@ function decodeSafeRequestPath(rawPathname: string): string {
   return decodedPath;
 }
 
+function formatUrlBaseHost(host: string): string {
+  const trimmed = host.trim();
+  return trimmed.includes(':') && !trimmed.startsWith('[') ? `[${trimmed}]` : trimmed;
+}
+
 function assertRealPathInsideRoot(rootDir: string, filePath: string): string {
   const realRoot = fs.realpathSync(rootDir);
   const realFile = fs.realpathSync(filePath);
@@ -3403,7 +3408,7 @@ export async function runValdevraCli(
       }
       let reqUrl: URL;
       try {
-        reqUrl = new URL(req.url ?? '/', `http://${host}`);
+        reqUrl = new URL(req.url ?? '/', `http://${formatUrlBaseHost(host)}`);
       } catch {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
         res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid request URL' }));
@@ -5714,7 +5719,7 @@ export async function createValdevraDevServer(
   const server = http.createServer((req, res) => {
     let reqUrl: URL;
     try {
-      reqUrl = new URL(req.url ?? '/', `http://${host}`);
+      reqUrl = new URL(req.url ?? '/', `http://${formatUrlBaseHost(host)}`);
     } catch {
       res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid request URL' }));

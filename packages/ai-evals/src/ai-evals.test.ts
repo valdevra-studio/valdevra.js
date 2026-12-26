@@ -585,4 +585,17 @@ test('@valdevra/ai-evals ADR-247: createLlmJudgeMetric strips prototype keys and
   assert.ok(deepScore.reason.includes('non-JSON output'));
 });
 
+test('@valdevra/ai-evals ADR-265: single-pass PII guardrail records matchedLabels even when replacement equals matched text', () => {
+  const guard = createPiiRedactionGuardrail({
+    mode: 'block',
+    rules: [{ label: 'token', pattern: /TOK_123/g, replacement: 'TOK_123' }],
+  });
+  const verdict = guard.evaluateInput!(createTextMessage('user', 'leak TOK_123 here'), {} as never) as {
+    allowed: boolean;
+    reason?: string;
+  };
+  assert.equal(verdict.allowed, false);
+  assert.ok(verdict.reason?.includes('token'));
+});
+
 

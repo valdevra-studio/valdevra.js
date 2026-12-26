@@ -728,4 +728,36 @@ test('@valdevra/ai-core ADR-140: Zod schema unsafe-key guard, toolset close erro
   assert.equal(inv.budget.maxTotalTokens, undefined);
 });
 
+test('ADR-264: createScopedAiStateAccessor blocks unsafe prototype keys from storage, delta, and snapshot', () => {
+  const inv = createInvocationContext({
+    agentName: 'adr264-state',
+    initialState: JSON.parse('{"__proto__":{"polluted":true},"safe":"ok","app:__proto__":"bad"}'),
+  });
+  inv.state.set('__proto__', { polluted: true });
+  inv.state.set('constructor', 'evil');
+  inv.state.set('prototype', 'evil');
+  inv.state.set('app:__proto__', 'evil');
+  inv.state.set('user:constructor', 'evil');
+  inv.state.set('sessionKey', 42);
+  inv.state.delete('__proto__');
+  inv.state.delete('app:__proto__');
+
+  assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted'), false);
+  assert.equal(inv.state.get('__proto__'), undefined);
+  assert.equal(inv.state.get('app:__proto__'), undefined);
+  assert.equal(inv.state.get('safe'), 'ok');
+  assert.equal(inv.state.get('sessionKey'), 42);
+
+  const delta = inv.state.getDelta();
+  assert.deepEqual(Object.keys(delta), ['sessionKey']);
+  assert.equal(Object.getPrototypeOf(delta), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(delta, '__proto__'), false);
+
+  const snap = inv.state.snapshot();
+  assert.equal(snap.safe, 'ok');
+  assert.equal(snap.sessionKey, 42);
+  assert.equal(Object.prototype.hasOwnProperty.call(snap, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(snap, 'app:__proto__'), false);
+});
+
 

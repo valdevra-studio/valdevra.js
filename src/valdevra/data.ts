@@ -202,6 +202,12 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
     return idx;
   }
 
+  const push = (node: unknown): number => {
+    const idx = reserveSlot();
+    pool[idx] = node;
+    return idx;
+  };
+
   function encode(val: unknown, depth: number): number {
     if (depth > maxDepth) {
       throw new ValdevraDataError(
@@ -211,30 +217,16 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
       );
     }
 
-    if (val === undefined) {
-      const idx = reserveSlot();
-      pool[idx] = ['$U'];
-      return idx;
-    }
-    if (val === null || typeof val === 'boolean' || typeof val === 'string') {
-      const idx = reserveSlot();
-      pool[idx] = val;
-      return idx;
-    }
+    if (val === undefined) return push(['$U']);
+    if (val === null || typeof val === 'boolean' || typeof val === 'string') return push(val);
     if (typeof val === 'number') {
-      const idx = reserveSlot();
-      if (Object.is(val, -0)) pool[idx] = ['$-0'];
-      else if (Number.isNaN(val)) pool[idx] = ['$NaN'];
-      else if (val === Infinity) pool[idx] = ['$Inf'];
-      else if (val === -Infinity) pool[idx] = ['$-Inf'];
-      else pool[idx] = val;
-      return idx;
+      if (Object.is(val, -0)) return push(['$-0']);
+      if (Number.isNaN(val)) return push(['$NaN']);
+      if (val === Infinity) return push(['$Inf']);
+      if (val === -Infinity) return push(['$-Inf']);
+      return push(val);
     }
-    if (typeof val === 'bigint') {
-      const idx = reserveSlot();
-      pool[idx] = ['$BigInt', val.toString(10)];
-      return idx;
-    }
+    if (typeof val === 'bigint') return push(['$BigInt', val.toString(10)]);
     if (typeof val === 'function' || typeof val === 'symbol') {
       if (strict) {
         throw new ValdevraDataError(
@@ -243,59 +235,42 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
           400
         );
       }
-      const idx = reserveSlot();
-      pool[idx] = ['$U'];
-      return idx;
+      return push(['$U']);
     }
 
     if (typeof val === 'object') {
       const existingIdx = seen.get(val);
-      if (existingIdx !== undefined) {
-        return existingIdx;
-      }
+      if (existingIdx !== undefined) return existingIdx;
 
       const idx = reserveSlot();
       seen.set(val, idx);
+      const put = (node: unknown): number => {
+        pool[idx] = node;
+        return idx;
+      };
 
       if (val instanceof Date) {
-        pool[idx] = ['$Date', Number.isNaN(val.getTime()) ? null : val.toISOString()];
-        return idx;
+        return put(['$Date', Number.isNaN(val.getTime()) ? null : val.toISOString()]);
       }
-      if (val instanceof URL) {
-        pool[idx] = ['$URL', val.href];
-        return idx;
-      }
-      if (val instanceof RegExp) {
-        pool[idx] = ['$RegExp', val.source, val.flags];
-        return idx;
-      }
-      if (val instanceof Uint8Array) {
-        pool[idx] = ['$Bytes', encodeBytesToBase64(val)];
-        return idx;
-      }
+      if (val instanceof URL) return put(['$URL', val.href]);
+      if (val instanceof RegExp) return put(['$RegExp', val.source, val.flags]);
+      if (val instanceof Uint8Array) return put(['$Bytes', encodeBytesToBase64(val)]);
       if (val instanceof Map) {
         const entries: Array<[number, number]> = [];
         for (const [k, v] of val.entries()) {
           entries.push([encode(k, depth + 1), encode(v, depth + 1)]);
         }
-        pool[idx] = ['$Map', entries];
-        return idx;
+        return put(['$Map', entries]);
       }
       if (val instanceof Set) {
         const items: number[] = [];
-        for (const item of val.values()) {
-          items.push(encode(item, depth + 1));
-        }
-        pool[idx] = ['$Set', items];
-        return idx;
+        for (const item of val.values()) items.push(encode(item, depth + 1));
+        return put(['$Set', items]);
       }
       if (Array.isArray(val)) {
         const items: number[] = [];
-        for (let i = 0; i < val.length; i++) {
-          items.push(encode(val[i], depth + 1));
-        }
-        pool[idx] = ['$Arr', items];
-        return idx;
+        for (let i = 0; i < val.length; i++) items.push(encode(val[i], depth + 1));
+        return put(['$Arr', items]);
       }
 
       const entries: Array<[string, number]> = [];
@@ -319,13 +294,10 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
         }
         entries.push([k, encode(v, depth + 1)]);
       }
-      pool[idx] = ['$Obj', entries];
-      return idx;
+      return put(['$Obj', entries]);
     }
 
-    const idx = reserveSlot();
-    pool[idx] = null;
-    return idx;
+    return push(null);
   }
 
   encode(value, 0);
@@ -346,13 +318,17 @@ export function deserializeWireData<T = unknown>(
 ): T {
   const maxDepth = sanitizeFiniteInt(options.maxDepth, 64, 1);
   const maxNodes = sanitizeFiniteInt(options.maxNodes, 50_000, 1);
+  const err = (msg: string): never => {
+    throw new ValdevraDataError('WIRE_DECODE_ERROR', msg, 400);
+  };
+  const fail = (msg: string): never => err(`Invalid wire ${msg}`);
 
   let parsed: unknown;
   if (typeof payload === 'string') {
     try {
       parsed = JSON.parse(payload);
     } catch {
-      throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Malformed wire JSON payload', 400);
+      err('Malformed wire JSON payload');
     }
   } else {
     parsed = payload;
@@ -364,16 +340,12 @@ export function deserializeWireData<T = unknown>(
     (parsed as { $vwf?: unknown }).$vwf !== 1 ||
     !Array.isArray((parsed as { pool?: unknown }).pool)
   ) {
-    throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid Valdevra wire envelope', 400);
+    err('Invalid Valdevra wire envelope');
   }
 
   const pool = (parsed as WirePayloadEnvelope).pool;
   if (pool.length === 0 || pool.length > maxNodes) {
-    throw new ValdevraDataError(
-      'WIRE_DECODE_ERROR',
-      `Wire pool length (${pool.length}) outside allowed range 1..${maxNodes}`,
-      400
-    );
+    err(`Wire pool length (${pool.length}) outside allowed range 1..${maxNodes}`);
   }
 
   const resolved = new Array<unknown>(pool.length);
@@ -381,151 +353,111 @@ export function deserializeWireData<T = unknown>(
 
   function decodeIndex(idx: number, depth: number): unknown {
     if (!Number.isInteger(idx) || idx < 0 || idx >= pool.length) {
-      throw new ValdevraDataError('WIRE_DECODE_ERROR', `Invalid wire pool reference ${idx}`, 400);
+      err(`Invalid wire pool reference ${idx}`);
     }
     if (depth > maxDepth) {
-      throw new ValdevraDataError(
-        'WIRE_DECODE_ERROR',
-        `Wire payload exceeds maxDepth (${maxDepth})`,
-        400
-      );
+      err(`Wire payload exceeds maxDepth (${maxDepth})`);
     }
     if (hydrated[idx] === 1) {
       return resolved[idx];
     }
 
     const raw = pool[idx];
+    const set = <V>(val: V): V => {
+      hydrated[idx] = 1;
+      resolved[idx] = val;
+      return val;
+    };
     if (
       raw === null ||
       typeof raw === 'string' ||
       typeof raw === 'number' ||
       typeof raw === 'boolean'
     ) {
-      hydrated[idx] = 1;
-      resolved[idx] = raw;
-      return raw;
+      return set(raw);
     }
 
     if (!Array.isArray(raw) || typeof raw[0] !== 'string') {
-      throw new ValdevraDataError('WIRE_DECODE_ERROR', `Corrupt wire node at index ${idx}`, 400);
+      err(`Corrupt wire node at index ${idx}`);
     }
 
-    const tag = raw[0];
+    const [tag, val, extra] = raw as unknown[];
+    const asArr = (): unknown[] => (Array.isArray(val) ? val : []);
     switch (tag) {
       case '$U':
-        hydrated[idx] = 1;
-        resolved[idx] = undefined;
-        return undefined;
+        return set(undefined);
       case '$-0':
-        hydrated[idx] = 1;
-        resolved[idx] = -0;
-        return -0;
+        return set(-0);
       case '$NaN':
-        hydrated[idx] = 1;
-        resolved[idx] = NaN;
-        return NaN;
+        return set(NaN);
       case '$Inf':
-        hydrated[idx] = 1;
-        resolved[idx] = Infinity;
-        return Infinity;
+        return set(Infinity);
       case '$-Inf':
-        hydrated[idx] = 1;
-        resolved[idx] = -Infinity;
-        return -Infinity;
+        return set(-Infinity);
       case '$BigInt':
-        hydrated[idx] = 1;
         try {
-          resolved[idx] = BigInt(String(raw[1]));
+          if (typeof val !== 'string' || val.length > 1024) throw 0;
+          return set(BigInt(val));
         } catch {
-          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire BigInt value', 400);
+          return fail('BigInt value');
         }
-        return resolved[idx];
       case '$Date':
-        hydrated[idx] = 1;
-        resolved[idx] = raw[1] === null ? new Date(NaN) : new Date(String(raw[1]));
-        return resolved[idx];
+        if (val !== null && typeof val !== 'string') return fail('Date value');
+        return set(val === null ? new Date(NaN) : new Date(val));
       case '$URL':
-        hydrated[idx] = 1;
         try {
-          const rawUrl = String(raw[1]);
-          if (BAD_HTTP_RE.test(rawUrl.trim())) throw new TypeError('Missing //');
-          resolved[idx] = new URL(rawUrl);
+          if (typeof val !== 'string' || CONTROL_CHAR_RE.test(val) || BAD_HTTP_RE.test(val.trim())) throw 0;
+          return set(new URL(val));
         } catch {
-          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire URL value', 400);
+          return fail('URL value');
         }
-        return resolved[idx];
       case '$RegExp':
-        hydrated[idx] = 1;
         try {
-          resolved[idx] = new RegExp(String(raw[1]), typeof raw[2] === 'string' ? raw[2] : '');
+          const fl = extra === undefined ? '' : extra;
+          if (typeof val !== 'string' || val.length > 2048 || typeof fl !== 'string' || !/^[dgimsuvy]*$/.test(fl)) throw 0;
+          return set(new RegExp(val, fl));
         } catch {
-          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire RegExp value', 400);
+          return fail('RegExp value');
         }
-        return resolved[idx];
       case '$Bytes':
-        hydrated[idx] = 1;
         try {
-          resolved[idx] = decodeBase64ToBytes(String(raw[1]));
+          if (typeof val !== 'string') throw 0;
+          return set(decodeBase64ToBytes(val));
         } catch {
-          throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire Bytes base64 payload', 400);
+          return fail('Bytes base64 payload');
         }
-        return resolved[idx];
       case '$Arr': {
-        const out: unknown[] = [];
-        hydrated[idx] = 1;
-        resolved[idx] = out;
-        const itemIndices = Array.isArray(raw[1]) ? (raw[1] as number[]) : [];
-        for (const itemIdx of itemIndices) {
-          out.push(decodeIndex(itemIdx, depth + 1));
-        }
+        const out = set<unknown[]>([]);
+        for (const itemIdx of asArr() as number[]) out.push(decodeIndex(itemIdx, depth + 1));
         return out;
       }
       case '$Map': {
-        const out = new Map<unknown, unknown>();
-        hydrated[idx] = 1;
-        resolved[idx] = out;
-        const pairs = Array.isArray(raw[1]) ? (raw[1] as unknown[]) : [];
-        for (const pair of pairs) {
-          if (!Array.isArray(pair) || pair.length !== 2) {
-            throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire map entry', 400);
-          }
-          out.set(decodeIndex(pair[0] as number, depth + 1), decodeIndex(pair[1] as number, depth + 1));
+        const out = set(new Map<unknown, unknown>());
+        for (const pair of asArr() as Array<[number, number]>) {
+          if (!Array.isArray(pair) || pair.length !== 2) fail('map entry');
+          out.set(decodeIndex(pair[0], depth + 1), decodeIndex(pair[1], depth + 1));
         }
         return out;
       }
       case '$Set': {
-        const out = new Set<unknown>();
-        hydrated[idx] = 1;
-        resolved[idx] = out;
-        const itemIndices = Array.isArray(raw[1]) ? (raw[1] as number[]) : [];
-        for (const itemIdx of itemIndices) {
-          out.add(decodeIndex(itemIdx, depth + 1));
-        }
+        const out = set(new Set<unknown>());
+        for (const itemIdx of asArr() as number[]) out.add(decodeIndex(itemIdx, depth + 1));
         return out;
       }
       case '$Obj': {
-        const out: Record<string, unknown> = {};
-        hydrated[idx] = 1;
-        resolved[idx] = out;
-        const entries = Array.isArray(raw[1]) ? (raw[1] as Array<[string, number]>) : [];
-        for (const pair of entries) {
-          if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string') {
-            throw new ValdevraDataError('WIRE_DECODE_ERROR', 'Invalid wire object entry', 400);
-          }
+        const out = set<Record<string, unknown>>({});
+        for (const pair of asArr() as Array<[string, number]>) {
+          if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string') fail('object entry');
           const key = pair[0];
           if (UNSAFE_OBJECT_KEYS.has(key)) {
-            throw new ValdevraDataError(
-              'WIRE_DECODE_ERROR',
-              `Blocked unsafe prototype key "${key}" in wire payload`,
-              400
-            );
+            err(`Blocked unsafe prototype key "${key}" in wire payload`);
           }
           defineSafeProp(out, key, decodeIndex(pair[1], depth + 1));
         }
         return out;
       }
       default:
-        throw new ValdevraDataError('WIRE_DECODE_ERROR', `Unknown wire tag "${tag}"`, 400);
+        err(`Unknown wire tag "${tag}"`);
     }
   }
 

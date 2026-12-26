@@ -1,5 +1,5 @@
 import type { ResolvedValdevraConfig } from './config.ts';
-import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 
 export type DeployPlatform =
   | 'cloudflare-workers'
@@ -61,9 +61,10 @@ function sanitizeDeployPort(raw: number | undefined): number {
 
 function sanitizeHealthPath(raw: string | undefined, fallback = '/api/health'): string {
   if (raw === undefined) return fallback;
-  const trimmed = String(raw).trim();
-  // eslint-disable-next-line no-control-regex
-  if (!trimmed || /[\u0000-\u001f\u007f"'`\\$\s?#]/.test(trimmed)) return fallback;
+  const rawStr = String(raw);
+  if (CONTROL_CHAR_RE.test(rawStr)) return fallback;
+  const trimmed = rawStr.trim();
+  if (!trimmed || /["'`\\$\s?#]/.test(trimmed)) return fallback;
   const normalized = trimmed.replace(/\/+/g, '/');
   if (!normalized.startsWith('/')) return fallback;
   if (normalized === '/') return '/';

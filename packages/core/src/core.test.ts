@@ -19859,6 +19859,74 @@ test('@valdevra/core ADR-263: registerHealthCheck rejects untrimmed control char
   assert.deepEqual(inlineProtoChecks, ['codegen.ts', 'config.ts', 'openapi.ts']);
 });
 
+test('ADR-264: SafeWire deserializeWireData validates scalar tags strictly and blocks untrimmed URL control chars & oversized BigInt/RegExp', () => {
+  // Valid roundtrip still works
+  const encoded = serializeWireData({
+    big: 12345678901234567890n,
+    when: new Date('2026-12-26T00:00:00.000Z'),
+    url: new URL('https://valdevra.dev/docs'),
+    re: /^valdevra$/i,
+    bytes: new Uint8Array([1, 2, 3]),
+  });
+  const decoded = deserializeWireData<{
+    big: bigint;
+    when: Date;
+    url: URL;
+    re: RegExp;
+    bytes: Uint8Array;
+  }>(encoded);
+  assert.equal(decoded.big, 12345678901234567890n);
+  assert.equal(decoded.url.href, 'https://valdevra.dev/docs');
+  assert.equal(decoded.re.test('VALDEVRA'), true);
+  assert.deepEqual(Array.from(decoded.bytes), [1, 2, 3]);
+
+  const expectDecodeError = (pool: unknown[]) => {
+    assert.throws(
+      () => deserializeWireData({ $vwf: 1, pool }),
+      (err: unknown) => err instanceof ValdevraDataError && err.code === 'WIRE_DECODE_ERROR'
+    );
+  };
+
+  // Untrimmed control chars in $URL and non-string $URL
+  expectDecodeError([['$URL', 'https://valdevra.dev/\n']]);
+  expectDecodeError([['$URL', '\thttps://valdevra.dev/']]);
+  expectDecodeError([['$URL', 12345]]);
+  // Oversized or non-string $BigInt
+  expectDecodeError([['$BigInt', '9'.repeat(1025)]]);
+  expectDecodeError([['$BigInt', 42]]);
+  // Non-string $Date and $Bytes
+  expectDecodeError([['$Date', 1700000000]]);
+  expectDecodeError([['$Bytes', 1234]]);
+  // Oversized, non-string, or bad-flags $RegExp
+  expectDecodeError([['$RegExp', 'a'.repeat(2049), '']]);
+  expectDecodeError([['$RegExp', 123, '']]);
+  expectDecodeError([['$RegExp', 'abc', 'zz']]);
+  expectDecodeError([['$RegExp', 'abc', 123]]);
+});
+
+test('ADR-265: createLiveReloadScript closes EventSource on pagehide and extractSeoMetadataFromHtml sanitizes JSON-LD', async () => {
+  const hmrScript = createLiveReloadScript({ ssePath: '/__valdevra/hmr' });
+  assert.ok(hmrScript.includes('window.addEventListener("pagehide",function(){es.close();});'));
+
+  const { extractSeoMetadataFromHtml } = await import('../../../src/valdevra/seoA11y.ts');
+  const htmlWithUnsafeJsonLd = [
+    '<!doctype html><html><head>',
+    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Safe","__proto__":{"polluted":true},"nested":{"constructor":{"prototype":{"x":1}}}}</script>',
+    `<script type="application/ld+json">${'{"a":'.repeat(35)}1${'}'.repeat(35)}</script>`,
+    '</head><body></body></html>',
+  ].join('');
+  const extracted = extractSeoMetadataFromHtml(htmlWithUnsafeJsonLd);
+  assert.equal(extracted.jsonLd?.length, 1);
+  const entry = extracted.jsonLd![0] as Record<string, unknown>;
+  assert.equal(entry.headline, 'Safe');
+  assert.equal(Object.prototype.hasOwnProperty.call(entry, '__proto__'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(entry.nested as Record<string, unknown>, 'constructor'),
+    false
+  );
+});
+
 
 
 

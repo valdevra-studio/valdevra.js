@@ -206,10 +206,14 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
   const defaultSigningSecret = options.signingSecret?.trim() || '';
 
   function assertSafeArtifactKey(rawKey: string): string {
-    const trimmed = String(rawKey ?? '').trim();
+    const rawStr = String(rawKey ?? '');
+    if (CONTROL_CHAR_RE.test(rawStr)) {
+      throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${rawKey}"`);
+    }
+    const trimmed = rawStr.trim();
     if (
       !trimmed ||
-      /[\x00-\x1f\x7f\\]/.test(trimmed) ||
+      trimmed.includes('\\') ||
       /%(?:00|2e|2f|5c)/i.test(trimmed)
     ) {
       throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${rawKey}"`);

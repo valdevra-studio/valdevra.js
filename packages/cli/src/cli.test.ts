@@ -2740,4 +2740,22 @@ test('Phase 66: all 5 deploy bundles compile strictly against starter project an
   }
 });
 
+test('ADR-266: cli.ts brackets bare IPv6 host literals when constructing dev/preview request base URLs', () => {
+  const cliSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/cli.ts'), 'utf8');
+  assert.ok(cliSrc.includes('function formatUrlBaseHost(host: string): string'));
+  const uses = cliSrc.match(/new URL\(req\.url \?\? '\/', `http:\/\/\$\{formatUrlBaseHost\(host\)\}`\)/g) ?? [];
+  assert.equal(uses.length, 2);
+});
+
+test('ADR-267: generateDeployBundle falls back to /api/health on untrimmed control chars in healthPath', () => {
+  const cfg = defineConfig({ appName: 'adr267-app', port: 3000 });
+  for (const badPath of ['/readyz\n', '\r/readyz', '\t/readyz']) {
+    const bundle = generateDeployBundle({ platform: 'cloudflare-workers', config: cfg, healthPath: badPath });
+    const worker = bundle.find((f) => f.path.endsWith('_worker.ts'));
+    assert.ok(worker, 'Expected cloudflare _worker.ts');
+    assert.ok(worker.content.includes('/api/health'));
+    assert.ok(!worker.content.includes('/readyz'));
+  }
+});
+
 

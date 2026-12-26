@@ -203,3 +203,46 @@ test('unified package manifest declares zero runtime deps, public access, valid 
   }
 });
 
+test('ADR-268: sandbox presets use @valdevra/valdevra and strip root, subpath, and nested imports while keeping @valdevra/core compatibility', async () => {
+  const { executeValdevraSnippet, STUDIO_PRESETS } = await import('../../../src/valdevra/sandbox.ts');
+  assert.equal(STUDIO_PRESETS.length, 12);
+  for (const preset of STUDIO_PRESETS) {
+    assert.equal(
+      preset.code.includes('@valdevra/core'),
+      false,
+      `Preset "${preset.id}" still references private @valdevra/core`
+    );
+    assert.equal(
+      preset.code.includes('@valdevra/valdevra'),
+      true,
+      `Preset "${preset.id}" must import from public @valdevra/valdevra`
+    );
+  }
+
+  const unifiedRes = await executeValdevraSnippet(`
+    import { signal } from '@valdevra/valdevra';
+    import { scopeCss } from '@valdevra/valdevra/styles';
+    import type { Runner } from '@valdevra/valdevra/ai/agents';
+    import { createMemoryArtifactBackend } from '@valdevra/valdevra/server/adapters';
+    const count = signal(7);
+    const scoped = scopeCss('.box { color: red; }', 'Box');
+    return { count: count.get(), scopeId: scoped.scopeId };
+  `);
+  assert.equal(unifiedRes.ok, true, unifiedRes.error);
+  assert.equal((unifiedRes.returnValue as { count: number }).count, 7);
+
+  const compatRes = await executeValdevraSnippet(`
+    import { signal } from '@valdevra/core';
+    return signal(42).get();
+  `);
+  assert.equal(compatRes.ok, true, compatRes.error);
+  assert.equal(compatRes.returnValue, 42);
+
+  const externalRes = await executeValdevraSnippet(`
+    import fs from 'node:fs';
+    return typeof fs;
+  `);
+  assert.equal(externalRes.ok, false);
+});
+
+

@@ -3,7 +3,7 @@
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
 import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, escapeJsonForScript, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { own as hasOwn } from './runtimeInternals.ts';
+import { own as hasOwn, sanitizeJsonTree } from './runtimeInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -751,6 +751,13 @@ export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
   const alternates: SeoAlternateLink[] = [];
   const jsonLd: Record<string, unknown>[] = [];
 
+  const setIfUndef = <T extends object, K extends keyof T>(obj: T, k: K, v: T[K]) => {
+    if (obj[k] === undefined) obj[k] = v;
+  };
+  const isRec = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === 'object' && !Array.isArray(v);
+  const str = (v: unknown): string => (typeof v === 'string' ? v.toLowerCase() : '');
+
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.closing) continue;
@@ -758,8 +765,7 @@ export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
     if (tok.tag === 'title' && meta.title === undefined) {
       for (let j = i + 1; j < tokens.length; j++) {
         if (tokens[j].closing && tokens[j].tag === 'title') {
-          const rawTitle = html.slice(tok.innerStart, tokens[j].tagEnd);
-          const clean = unescapeBasicHtmlEntities(stripTags(rawTitle));
+          const clean = unescapeBasicHtmlEntities(stripTags(html.slice(tok.innerStart, tokens[j].tagEnd)));
           if (clean) meta.title = clean;
           break;
         }
@@ -771,65 +777,53 @@ export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
       const contentRaw = typeof tok.attrs.content === 'string' ? tok.attrs.content : undefined;
       if (contentRaw === undefined) continue;
       const content = unescapeBasicHtmlEntities(contentRaw).trim();
-      const nameAttr = typeof tok.attrs.name === 'string' ? tok.attrs.name.toLowerCase() : '';
-      const propAttr = typeof tok.attrs.property === 'string' ? tok.attrs.property.toLowerCase() : '';
+      const nameAttr = str(tok.attrs.name);
+      const propAttr = str(tok.attrs.property);
 
-      if (nameAttr === 'description' && meta.description === undefined) meta.description = content;
-      else if (nameAttr === 'robots' && meta.robots === undefined) meta.robots = content;
-      else if (nameAttr === 'theme-color' && meta.themeColor === undefined) meta.themeColor = content;
+      if (nameAttr === 'description' || nameAttr === 'robots') setIfUndef(meta, nameAttr, content);
+      else if (nameAttr === 'theme-color') setIfUndef(meta, 'themeColor', content);
       else if (nameAttr === 'keywords' && meta.keywords === undefined && content) {
         meta.keywords = content.split(',').map((k) => k.trim()).filter(Boolean);
-      } else if (propAttr === 'og:title' && openGraph.title === undefined) openGraph.title = content;
-      else if (propAttr === 'og:description' && openGraph.description === undefined) openGraph.description = content;
-      else if (propAttr === 'og:type' && openGraph.type === undefined) openGraph.type = content;
-      else if (propAttr === 'og:url' && openGraph.url === undefined) openGraph.url = content;
-      else if (propAttr === 'og:image' && openGraph.image === undefined) openGraph.image = content;
-      else if (propAttr === 'og:site_name' && openGraph.siteName === undefined) openGraph.siteName = content;
-      else if (propAttr === 'og:locale' && openGraph.locale === undefined) openGraph.locale = content;
-      else if (nameAttr === 'twitter:card' && twitter.card === undefined) {
+      } else if (propAttr.startsWith('og:')) {
+        const key = propAttr.slice(3);
+        if (key === 'title' || key === 'description' || key === 'type' || key === 'url' || key === 'image' || key === 'locale') {
+          setIfUndef(openGraph, key, content);
+        } else if (key === 'site_name') setIfUndef(openGraph, 'siteName', content);
+      } else if (nameAttr === 'twitter:card') {
         if (content === 'summary' || content === 'summary_large_image' || content === 'app' || content === 'player') {
-          twitter.card = content;
+          setIfUndef(twitter, 'card', content);
         }
-      } else if (nameAttr === 'twitter:title' && twitter.title === undefined) twitter.title = content;
-      else if (nameAttr === 'twitter:description' && twitter.description === undefined) twitter.description = content;
-      else if (nameAttr === 'twitter:image' && twitter.image === undefined) twitter.image = content;
-      else if (nameAttr === 'twitter:site' && twitter.site === undefined) twitter.site = content;
+      } else if (nameAttr.startsWith('twitter:')) {
+        const key = nameAttr.slice(8);
+        if (key === 'title' || key === 'description' || key === 'image' || key === 'site') {
+          setIfUndef(twitter, key, content);
+        }
+      }
       continue;
     }
 
     if (tok.tag === 'link') {
-      const rel = typeof tok.attrs.rel === 'string' ? tok.attrs.rel.toLowerCase().split(/\s+/) : [];
+      const rel = str(tok.attrs.rel).split(/\s+/);
       const href = typeof tok.attrs.href === 'string' ? unescapeBasicHtmlEntities(tok.attrs.href).trim() : '';
       if (!href) continue;
-      if (rel.includes('canonical') && meta.canonical === undefined) {
-        meta.canonical = href;
-      } else if (rel.includes('alternate') && typeof tok.attrs.hreflang === 'string') {
+      if (rel.includes('canonical')) setIfUndef(meta, 'canonical', href);
+      else if (rel.includes('alternate') && typeof tok.attrs.hreflang === 'string') {
         alternates.push({ hreflang: tok.attrs.hreflang.trim(), href });
       }
       continue;
     }
 
-    if (
-      tok.tag === 'script' &&
-      typeof tok.attrs.type === 'string' &&
-      tok.attrs.type.toLowerCase() === 'application/ld+json'
-    ) {
+    if (tok.tag === 'script' && str(tok.attrs.type) === 'application/ld+json') {
       const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(tok.innerStart));
       if (closeMatch && closeMatch.index > 0) {
         const rawJson = html.slice(tok.innerStart, tok.innerStart + closeMatch.index).trim();
         try {
-          const parsed = JSON.parse(rawJson) as unknown;
-          if (Array.isArray(parsed)) {
-            for (const entry of parsed) {
-              if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                jsonLd.push(entry as Record<string, unknown>);
-              }
-            }
-          } else if (parsed && typeof parsed === 'object') {
-            jsonLd.push(parsed as Record<string, unknown>);
+          const parsed = sanitizeJsonTree(JSON.parse(rawJson)) as unknown;
+          for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {
+            if (isRec(entry)) jsonLd.push(entry);
           }
         } catch {
-          // Ignore malformed JSON-LD during static extraction
+          // Ignore malformed or excessively nested JSON-LD during static extraction
         }
       }
     }

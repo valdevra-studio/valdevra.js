@@ -227,7 +227,7 @@ const CAPABILITIES: CapabilityItem[] = [
     layer: 'rendering',
     title: 'Independent Component & Rendering Engine',
     summary: 'Zero-React signal DOM mounting, partial islands, Suspense & native SSR.',
-    detail: 'Compiles defineComponent(), Show, For, ErrorBoundary, context, and O(1) DOM updates natively inside @valdevra/core.',
+    detail: 'Compiles defineComponent(), Show, For, ErrorBoundary, context, and O(1) DOM updates natively inside @valdevra/valdevra.',
     featuredSpan: 'lg:col-span-1',
   },
   {
@@ -405,7 +405,7 @@ export function OverviewView({
       <section className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12 lg:gap-12">
         <div className="flex flex-col justify-between lg:col-span-6">
           <div>
-            <p className="text-[13px] font-medium tracking-tight text-slate-500 dark:text-slate-400">
+            <p className="text-[13px] font-medium tracking-normal text-slate-500 dark:text-slate-400">
               Full-Stack TypeScript Framework · Edge, Node.js &amp; Browser · Zero Runtime Dependencies
             </p>
             <h1 className="mt-3 max-w-2xl text-balance font-display text-[clamp(2rem,3.8vw,3.35rem)] font-bold leading-[1.08] tracking-[-0.025em] text-slate-950 sm:mt-4 dark:text-slate-50">

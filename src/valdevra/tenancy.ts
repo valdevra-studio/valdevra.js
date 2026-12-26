@@ -127,8 +127,11 @@ export function createTenantRegistry(
     if (!slug || slug.length < 2) {
       throw new ValdevraTenantError('INVALID_TENANT', 'Tenant slug must contain at least 2 valid characters', 400);
     }
+    if (input.id !== undefined && (typeof input.id !== 'string' || CONTROL_CHAR_RE.test(input.id))) {
+      throw new ValdevraTenantError('INVALID_TENANT', 'Tenant id contains invalid characters', 400);
+    }
     const id = input.id?.trim() || `tnt_${slug.replace(/-/g, '_')}`;
-    if (!id || /[\x00-\x1f\x7f\s/:\\]/.test(id)) {
+    if (!id || /[\s/:\\]/.test(id)) {
       throw new ValdevraTenantError('INVALID_TENANT', 'Tenant id contains invalid characters', 400);
     }
     const existingBySlug = slugToId.get(slug);

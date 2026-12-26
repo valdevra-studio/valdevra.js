@@ -12853,5 +12853,64 @@ test('ADR-260: attachGracefulShutdown clears drain timer and resolves when serve
   }
 });
 
+test('ADR-266: normalizeStorageKey rejects untrimmed control chars and verifySignedUrl rejects non-HTTP(S) URL objects', async () => {
+  for (const badKey of ['report.pdf\n', '\rreport.pdf', '\treport.pdf', 'report\u0000.pdf']) {
+    assert.throws(
+      () => normalizeStorageKey(badKey),
+      (err: unknown) => err instanceof Error && /forbidden characters/i.test(err.message),
+      `Expected normalizeStorageKey to reject ${JSON.stringify(badKey)}`
+    );
+  }
+  assert.equal(normalizeStorageKey('  valid/report.pdf  '), 'valid/report.pdf');
+
+  const disk = createStorageDisk({
+    name: 'adr266-disk',
+    adapter: createMemoryStorageAdapter(),
+    signingSecret: 'adr266-secret-key-at-least-32-chars!!',
+  });
+  try {
+    await disk.put({ key: 'docs/hello.txt', data: 'hello world', contentType: 'text/plain' });
+    const signed = await disk.createSignedUrl({
+      key: 'docs/hello.txt',
+      baseUrl: 'https://cdn.valdevra.dev',
+      action: 'read',
+      ttlSeconds: 60,
+    });
+    const parsedSigned = new URL(signed.url);
+    assert.ok(await disk.verifySignedUrl(parsedSigned));
+
+    const fileUrl = new URL(`file:///docs/hello.txt${parsedSigned.search}`);
+    assert.equal(await disk.verifySignedUrl(fileUrl), null);
+    const ftpUrl = new URL(`ftp://cdn.valdevra.dev/docs/hello.txt${parsedSigned.search}`);
+    assert.equal(await disk.verifySignedUrl(ftpUrl), null);
+  } finally {
+    await disk.close();
+  }
+});
+
+test('ADR-267: createArtifactStore and createTenantRegistry reject untrimmed control chars before trim()', async () => {
+  const store = createArtifactStore();
+  for (const badKey of ['artifact.bin\n', '\rartifact.bin', '\tartifact.bin']) {
+    await assert.rejects(
+      () => store.save({ key: badKey, data: 'ok', ownerId: 'owner-1' }),
+      (err: unknown) => err instanceof Error && /unsafe artifact key/i.test(err.message),
+      `Expected artifact store to reject ${JSON.stringify(badKey)}`
+    );
+  }
+  const okArt = await store.save({ key: '  valid/artifact.bin  ', data: 'ok', ownerId: 'owner-1' });
+  assert.equal(okArt.key, 'valid/artifact.bin');
+
+  const registry = createTenantRegistry();
+  for (const badId of ['tnt_acme\n', '\rtnt_acme', '\ttnt_acme']) {
+    assert.throws(
+      () => registry.registerTenant({ id: badId, slug: 'acme', name: 'Acme' }),
+      (err: unknown) => err instanceof Error && /invalid characters/i.test(err.message),
+      `Expected tenant registry to reject ${JSON.stringify(badId)}`
+    );
+  }
+  const okTenant = registry.registerTenant({ id: '  tnt_acme  ', slug: 'acme', name: 'Acme' });
+  assert.equal(okTenant.id, 'tnt_acme');
+});
+
 
 

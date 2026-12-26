@@ -2907,6 +2907,7 @@ export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): s
     'es.addEventListener("reload",function(){clearOverlay();window.location.reload();});',
     'es.addEventListener("error-overlay",function(ev){try{var d=JSON.parse(ev.data);showOverlay(d.message||"Compiler error");}catch{}});',
     'es.addEventListener("overlay-clear",clearOverlay);',
+    'window.addEventListener("pagehide",function(){es.close();});',
     '})();',
     '</script>',
   ].join('\n');

@@ -759,12 +759,15 @@ export function normalizeStorageKey(rawKey: string, options: { allowPrefix?: boo
   if (typeof rawKey !== 'string') {
     throw new ValdevraStorageError('INVALID_KEY', 'Storage key must be a string', 400);
   }
+  if (CONTROL_CHAR_RE.test(rawKey)) {
+    throw new ValdevraStorageError('INVALID_KEY', `Storage key contains forbidden characters: "${rawKey}"`, 400);
+  }
   const trimmed = rawKey.trim();
   if (!trimmed) {
     if (options.allowPrefix) return '';
     throw new ValdevraStorageError('INVALID_KEY', 'Storage key must be non-empty', 400);
   }
-  if (/[\x00-\x1f\x7f\\]/.test(trimmed) || /%00/i.test(trimmed)) {
+  if (trimmed.includes('\\') || /%00/i.test(trimmed)) {
     throw new ValdevraStorageError('INVALID_KEY', `Storage key contains forbidden characters: "${rawKey}"`, 400);
   }
   if (/^[a-zA-Z]:/.test(trimmed)) {
@@ -2812,7 +2815,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       } else {
         parsed = rawUrl;
       }
-      if (parsed.username || parsed.password) return null;
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+        return null;
+      }
     } catch {
       return null;
     }

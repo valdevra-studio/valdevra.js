@@ -429,10 +429,10 @@ export function AnalyticsPanel() {
   const regressionsCount = latestDiff?.regressions.length ?? 0;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Header Status Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 text-xs text-slate-600 dark:border-slate-800 dark:text-slate-400">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 pb-2 text-[11px] text-slate-600 dark:border-slate-800 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums">
           <span>
             Snapshot:{' '}
             <strong className="font-semibold text-slate-900 dark:text-slate-100">
@@ -467,47 +467,47 @@ export function AnalyticsPanel() {
         <h2 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
           Framework Completeness vs. PRO Maturity
         </h2>
-        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">Functional Completeness</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+        <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-tight text-slate-500 dark:text-slate-400">Functional Completeness</p>
+            <p className="mt-1 font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
               {m.functionalCompletenessPct}%
             </p>
           </div>
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Production Readiness</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums text-blue-700 dark:text-blue-400">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-tight text-slate-500 dark:text-slate-400">PRO Production Readiness</p>
+            <p className="mt-1 font-mono text-sm font-bold tabular-nums text-blue-700 dark:text-blue-400">
               {m.proProductionReadinessPct}%
             </p>
           </div>
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Implementation</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-tight text-slate-500 dark:text-slate-400">PRO Implementation</p>
+            <p className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {m.proImplementationPct}%
             </p>
           </div>
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Verification</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-tight text-slate-500 dark:text-slate-400">PRO Verification</p>
+            <p className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {m.proVerificationPct}%
             </p>
           </div>
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">PRO Quality Score</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-tight text-slate-500 dark:text-slate-400">PRO Quality Score</p>
+            <p className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {m.proEngineeringQualityPct}%
             </p>
           </div>
-          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
-            <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400">Open Blockers / Regressions</p>
-            <p className="mt-1 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[11px] leading-tight text-slate-500 dark:text-slate-400">Open Blockers / Regressions</p>
+            <p className="mt-1 font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {openBlockersCount} / {regressionsCount}
             </p>
           </div>
         </div>
 
         {/* Reconciliation & PRO Distribution Strip */}
-        <p className="mt-2 font-mono text-[11px] text-slate-600 tabular-nums dark:text-slate-400">
+        <p className="mt-1.5 font-mono text-[10.5px] leading-relaxed text-slate-600 tabular-nums dark:text-slate-400">
           <span className="whitespace-nowrap">
             {m.totalDomains} domains (PRO-5:{overview.domainProDistribution['PRO-5']} · PRO-4:{overview.domainProDistribution['PRO-4']})
           </span>{' '}
@@ -535,15 +535,15 @@ export function AnalyticsPanel() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter by ID, domain, requirement, module..."
-              className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="min-h-[40px] w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-base text-slate-900 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-blue-700 sm:min-h-0 sm:text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => void loadAnalytics()}
               disabled={loading}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>Refresh</span>
@@ -551,7 +551,7 @@ export function AnalyticsPanel() {
             <button
               type="button"
               onClick={() => void handleCopyReport()}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:outline-blue-400"
             >
               {copiedReport ? (
                 <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
@@ -564,7 +564,7 @@ export function AnalyticsPanel() {
               type="button"
               onClick={() => void handleCaptureSnapshot()}
               disabled={capturing}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:bg-blue-600 dark:hover:bg-blue-500 dark:focus-visible:outline-blue-400"
             >
               <Camera className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{capturing ? 'Capturing...' : 'Capture Snapshot'}</span>
@@ -572,8 +572,12 @@ export function AnalyticsPanel() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Analytics sections">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div
+            className="vwf-scrollbar flex w-full flex-nowrap items-center gap-1 overflow-x-auto pb-0.5"
+            role="group"
+            aria-label="Analytics sections"
+          >
             {(
               [
                 ['domains', `Domains (${overview.domains.length})`],
@@ -594,7 +598,7 @@ export function AnalyticsPanel() {
                     setSortBy('id');
                   }
                 }}
-                className={`min-h-[36px] rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:focus-visible:outline-blue-400 ${
+                className={`min-h-[36px] shrink-0 rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 sm:min-h-0 dark:focus-visible:outline-blue-400 ${
                   subView === key
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                     : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
@@ -698,7 +702,7 @@ export function AnalyticsPanel() {
                   <th scope="col" className="py-1.5 pr-2 font-medium">Domain</th>
                   <th scope="col" className="py-1.5 pr-2 text-right font-medium">Func</th>
                   <th scope="col" className="py-1.5 pr-2 text-right font-medium">PRO</th>
-                  <th scope="col" className="py-1.5 text-right font-medium">Level</th>
+                  <th scope="col" className="py-1.5 pr-1 text-right font-medium whitespace-nowrap">Level</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -745,7 +749,7 @@ export function AnalyticsPanel() {
                       <td className="py-2 pr-2 text-right align-top font-mono tabular-nums text-slate-700 dark:text-slate-300">
                         {dom.proReadinessPct}%
                       </td>
-                      <td className={`py-2 text-right align-top font-mono font-semibold ${formatMaturityTone(dom.proLevel)}`}>
+                      <td className={`py-2 pr-1 text-right align-top font-mono font-semibold whitespace-nowrap ${formatMaturityTone(dom.proLevel)}`}>
                         {dom.proLevel}
                       </td>
                     </tr>

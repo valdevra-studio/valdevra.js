@@ -52,12 +52,13 @@ function redactWithRules(
   for (const rule of rules) {
     const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`;
     const re = new RegExp(rule.pattern.source, flags);
-    if (re.test(out)) {
-      matchedLabels.push(rule.label);
-      const replaceRe = new RegExp(rule.pattern.source, flags);
-      const replacement = rule.replacement ?? `[REDACTED_${rule.label.toUpperCase()}]`;
-      out = out.replace(replaceRe, () => replacement);
-    }
+    const replacement = rule.replacement ?? `[REDACTED_${rule.label.toUpperCase()}]`;
+    let hit = false;
+    out = out.replace(re, () => {
+      hit = true;
+      return replacement;
+    });
+    if (hit) matchedLabels.push(rule.label);
   }
   return { text: out, matchedLabels };
 }

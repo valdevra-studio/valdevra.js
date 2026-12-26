@@ -1,4 +1,5 @@
 import { createConsoleLoggerAdapter, type ValdevraLoggerAdapter } from '../adapters.ts';
+import { UNSAFE_KEYS } from '../htmlInternals.ts';
 import type {
   AuditLog,
   createCapabilityRegistry,
@@ -162,9 +163,21 @@ export function createScopedAiStateAccessor(options: {
     invocationId: options.invocationId,
   };
 
+  const setDelta = (key: string, value: unknown): void => {
+    Object.defineProperty(delta, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  };
+  const isUnsafeStateKey = (rawKey: string, resolvedKey: string): boolean =>
+    UNSAFE_KEYS.has(rawKey) || UNSAFE_KEYS.has(resolvedKey);
+
   if (options.initialState) {
     for (const [k, v] of Object.entries(options.initialState)) {
       const target = parsePrefixedStateKey(k, ids);
+      if (isUnsafeStateKey(k, target.key)) continue;
       manager.set(target.scope, target.scopeId, target.key, v);
     }
   }
@@ -172,35 +185,57 @@ export function createScopedAiStateAccessor(options: {
   return {
     get<T = unknown>(key: string): T | undefined {
       const target = parsePrefixedStateKey(key, ids);
+      if (isUnsafeStateKey(key, target.key)) return undefined;
       return manager.get<T>(target.scope, target.scopeId, target.key);
     },
     set(key: string, value: unknown): void {
       const target = parsePrefixedStateKey(key, ids);
+      if (isUnsafeStateKey(key, target.key)) return;
       manager.set(target.scope, target.scopeId, target.key, value);
       if (!key.startsWith('temp:')) {
-        delta[key] = value;
+        setDelta(key, value);
       }
     },
     delete(key: string): boolean {
       const target = parsePrefixedStateKey(key, ids);
+      if (isUnsafeStateKey(key, target.key)) return false;
       const removed = manager.delete(target.scope, target.scopeId, target.key);
       if (removed && !key.startsWith('temp:')) {
-        delta[key] = undefined;
+        setDelta(key, undefined);
       }
       return removed;
     },
     snapshot(): Record<string, unknown> {
       const out: Record<string, unknown> = {};
+      const assignSafe = (k: string, v: unknown) => {
+        if (UNSAFE_KEYS.has(k)) return;
+        Object.defineProperty(out, k, {
+          value: v,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      };
       const appSnap = manager.snapshotScope('app', ids.appName);
-      for (const [k, v] of Object.entries(appSnap)) out[`app:${k}`] = v;
+      for (const [k, v] of Object.entries(appSnap)) assignSafe(`app:${k}`, v);
       const userSnap = manager.snapshotScope('user', ids.userId ?? 'anonymous');
-      for (const [k, v] of Object.entries(userSnap)) out[`user:${k}`] = v;
+      for (const [k, v] of Object.entries(userSnap)) assignSafe(`user:${k}`, v);
       const sessSnap = manager.snapshotScope('session', ids.sessionId ?? ids.invocationId);
-      for (const [k, v] of Object.entries(sessSnap)) out[k] = v;
+      for (const [k, v] of Object.entries(sessSnap)) assignSafe(k, v);
       return out;
     },
     getDelta(): Record<string, unknown> {
-      return { ...delta };
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(delta)) {
+        if (UNSAFE_KEYS.has(k)) continue;
+        Object.defineProperty(out, k, {
+          value: v,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
     },
     clearDelta(): void {
       for (const key of Object.keys(delta)) {

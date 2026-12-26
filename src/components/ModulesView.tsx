@@ -930,7 +930,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
           Pro Modules &amp; Interactive APIs
         </h1>
         <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-          Test every @valdevra/core client and server subsystem directly with live HTTP, WebSocket, and runtime traces.
+          Test every @valdevra/valdevra client and server subsystem directly with live HTTP, WebSocket, and runtime traces.
         </p>
       </div>
 
@@ -1026,7 +1026,7 @@ export function ModulesView({ initialModule = 'signals' }: ModulesViewProps) {
             <span className="font-mono tabular-nums">
               Module {String(Math.max(1, activeModuleIndex + 1)).padStart(2, '0')} of {MODULES.length} · {activeModuleMeta.id}
             </span>
-            <span>@valdevra/core interactive workbench</span>
+            <span>@valdevra/valdevra interactive workbench</span>
           </div>
           {activeModule === 'signals' && (
             <div className="space-y-6">

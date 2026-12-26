@@ -185,7 +185,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             Valdevra.js Pro Studio
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Edit and execute live TypeScript modules against the in-browser @valdevra/core runtime.
+            Edit and execute live TypeScript modules against the in-browser @valdevra/valdevra runtime.
           </p>
         </div>
 
@@ -249,7 +249,9 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
         {/* Code Editor Pane */}
         <section
           aria-label="Framework code editor"
-          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] lg:col-span-7 lg:h-[528px]"
+          className={`flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] ${
+            activeTab === 'analytics' ? 'lg:col-span-6 lg:h-[700px]' : 'lg:col-span-7 lg:h-[528px]'
+          }`}
         >
           <div className="flex items-center justify-between gap-3 border-b border-slate-800/90 px-4 py-2 text-xs text-slate-400 sm:py-2.5">
             <div className="flex min-w-0 items-center gap-3">
@@ -310,7 +312,9 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
         {/* Runtime Inspector Pane */}
         <section
           aria-label="Runtime execution inspector"
-          className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white lg:col-span-5 lg:h-[528px] dark:border-slate-800/90 dark:bg-[#101520]"
+          className={`flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white dark:border-slate-800/90 dark:bg-[#101520] ${
+            activeTab === 'analytics' ? 'lg:col-span-6 lg:h-[700px]' : 'lg:col-span-5 lg:h-[528px]'
+          }`}
         >
           {/* Segmented Tabs */}
           <div className="flex shrink-0 items-center border-b border-slate-200/90 px-2.5 py-2 sm:px-3 sm:py-2 dark:border-slate-800/90">
