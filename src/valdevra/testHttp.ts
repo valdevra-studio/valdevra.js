@@ -3,7 +3,7 @@ import {
   CONTROL_CHAR_RE as CONTROL_CHAR_TEST_HTTP_RE,
   UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
 } from './htmlInternals.ts';
-import { own, utf8Dec } from './runtimeInternals.ts';
+import { own, setSafeOwn as setSafeTestHttpProp, utf8Dec } from './runtimeInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -116,15 +116,7 @@ function extractSetCookieHeaders(headers: Headers): string[] {
 }
 
 
-function setSafeTestHttpProp(target: Record<string, string>, key: string, value: string): void {
-  if (!key || UNSAFE_TEST_HTTP_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
-}
+
 
 function sanitizeTestHttpJson(value: unknown, depth = 0): unknown {
   if (depth > 32) {

@@ -14260,6 +14260,38 @@ test('ADR-292: server and testing modules reuse runtimeInternals utf8Dec and own
   assert.equal(deepEqual({ a: 1 }, { a: 1, b: undefined }, true), false);
 });
 
+test('ADR-296: artifacts, tenancy, and edgeHttp reuse setOwn/setSafeOwn with zero raw Object.defineProperty', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  for (const file of ['artifacts.ts', 'tenancy.ts', 'edgeHttp.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(
+      src.includes('Object.defineProperty('),
+      false,
+      `Expected no raw Object.defineProperty( in ${file}`
+    );
+  }
+  const artifactsSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/artifacts.ts'), 'utf8');
+  assert.ok(artifactsSrc.includes('Circular reference detected in artifact JSON'));
+});
+
+test('ADR-297: storage.ts reuses setOwn/toSafeIso, guards out-of-range mtimeMs, and detects JSON cycles', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { toSafeIso } = await import('../../../src/valdevra/runtimeInternals.ts');
+
+  const storageSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/storage.ts'), 'utf8');
+  assert.equal(storageSrc.includes('function defineSafeProp('), false);
+  assert.equal(storageSrc.includes('8_640_000_000_000_000'), false);
+  assert.ok(storageSrc.includes('toSafeIso(st.mtimeMs)'));
+  assert.ok(storageSrc.includes('Circular reference detected in storage JSON'));
+
+  assert.equal(toSafeIso(1e16), null);
+  assert.equal(toSafeIso(-1e16), null);
+  assert.equal(toSafeIso(Number.NaN), null);
+  assert.equal(toSafeIso(0), '1970-01-01T00:00:00.000Z');
+});
+
 
 
 

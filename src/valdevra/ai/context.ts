@@ -1,5 +1,6 @@
 import { createConsoleLoggerAdapter, type ValdevraLoggerAdapter } from '../adapters.ts';
 import { UNSAFE_KEYS } from '../htmlInternals.ts';
+import { setOwn } from '../runtimeInternals.ts';
 import type {
   AuditLog,
   createCapabilityRegistry,
@@ -164,12 +165,7 @@ export function createScopedAiStateAccessor(options: {
   };
 
   const setDelta = (key: string, value: unknown): void => {
-    Object.defineProperty(delta, key, {
-      value,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(delta, key, value);
   };
   const isUnsafeStateKey = (rawKey: string, resolvedKey: string): boolean =>
     UNSAFE_KEYS.has(rawKey) || UNSAFE_KEYS.has(resolvedKey);
@@ -209,12 +205,7 @@ export function createScopedAiStateAccessor(options: {
       const out: Record<string, unknown> = {};
       const assignSafe = (k: string, v: unknown) => {
         if (UNSAFE_KEYS.has(k)) return;
-        Object.defineProperty(out, k, {
-          value: v,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(out, k, v);
       };
       const appSnap = manager.snapshotScope('app', ids.appName);
       for (const [k, v] of Object.entries(appSnap)) assignSafe(`app:${k}`, v);
@@ -228,12 +219,7 @@ export function createScopedAiStateAccessor(options: {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(delta)) {
         if (UNSAFE_KEYS.has(k)) continue;
-        Object.defineProperty(out, k, {
-          value: v,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(out, k, v);
       }
       return out;
     },

@@ -3,6 +3,7 @@ import {
   UNSAFE_KEYS as UNSAFE_TELEMETRY_KEYS,
 } from './htmlInternals.ts';
 import {
+  bytesToHex,
   readHeaderCI,
   sanitizeFiniteInt,
   sanitizeSafeTimeoutMs,
@@ -26,11 +27,7 @@ function sanitizeAttributes(
 function randomHex(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
   globalThis.crypto.getRandomValues(bytes);
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
+  return bytesToHex(bytes);
 }
 
 function toUnixNanoString(epochMs: number): string {

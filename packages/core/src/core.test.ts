@@ -20125,5 +20125,164 @@ test('ADR-289: tracingMiddleware normalizes lowercase HTTP method casing', async
   assert.ok(metrics.getHistogram('GET /items').count >= 1);
 });
 
+test('ADR-293: request signer headers, SRI integrity, and currency codes reject untrimmed control chars and smuggling', async () => {
+  const signer = createRequestSigner({ secret: 'adr-293-signing-secret', toleranceMs: 60_000 });
+  const now = 1_700_000_000_000;
+  const payload = '{"event":"ok"}';
+  const signed = await signer.sign(payload, now);
 
+  assert.equal((await signer.verify({ payload, headerValue: signed.headerValue, nowMs: now })).valid, true);
 
+  const badHeaders = [
+    `${signed.headerValue}\n`,
+    `\r${signed.headerValue}`,
+    `t=${now}\0,v1=${signed.signature}`,
+    `t=,v1=${signed.signature}`,
+    `t=0x${now.toString(16)},v1=${signed.signature}`,
+    `t=1e12,v1=${signed.signature}`,
+    `t=${now},t=${now},v1=${signed.signature}`,
+    `t=${now},v1=${signed.signature},v1=${signed.signature}`,
+    `t=${now},v1=`,
+    `t=9999999999999999999999,v1=${signed.signature}`,
+  ];
+  for (const headerValue of badHeaders) {
+    const res = await signer.verify({ payload, headerValue, nowMs: now });
+    assert.equal(res.valid, false, `Expected invalid for header: ${JSON.stringify(headerValue)}`);
+    assert.equal(res.reason, 'Invalid signature header');
+  }
+  const nonStringHeader = await signer.verify({
+    payload,
+    headerValue: 123 as unknown as string,
+    nowMs: now,
+  });
+  assert.equal(nonStringHeader.valid, false);
+  assert.equal(nonStringHeader.reason, 'Invalid signature header');
+
+  const validSri = 'sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC';
+  const hintTags = renderResourceHintTags([
+    { rel: 'preload', href: '/app.js', as: 'script', integrity: validSri },
+    { rel: 'preload', href: '/bad1.js', as: 'script', integrity: `${validSri}\n` },
+    { rel: 'preload', href: '/bad2.js', as: 'script', integrity: `\r${validSri}` },
+  ]);
+  const tagLines = hintTags.split('\n').map((l) => l.trim());
+  assert.ok(tagLines[0].includes(`integrity="${validSri}"`));
+  assert.ok(tagLines[1].includes('href="/bad1.js"') && !tagLines[1].includes('integrity='));
+  assert.ok(tagLines[2].includes('href="/bad2.js"') && !tagLines[2].includes('integrity='));
+
+  const i18n = createI18n({ defaultLocale: 'en', messages: { en: { hello: 'Hello' } } });
+  assert.ok(i18n.formatCurrency(10, 'USD', 'en-US').includes('10'));
+  assert.throws(() => i18n.formatCurrency(10, 'USD\n', 'en-US'), RangeError);
+  assert.throws(() => i18n.formatCurrency(10, '\rEUR', 'en-US'), RangeError);
+  assert.throws(() => i18n.formatCurrency(10, 123 as unknown as string, 'en-US'), RangeError);
+});
+
+test('ADR-294: shared FNV-1a helpers, preload SRI validation, and normalizeLocale control-char hardening', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fnv1a, fnv1aHex } = await import('../../../src/valdevra/runtimeInternals.ts');
+  const { buildAssetManifest, renderAssetPreloadTags } = await import('../../../src/valdevra/styles.ts');
+  const { normalizeLocale } = await import('../../../src/valdevra/i18n.ts');
+  const { computeWeakEtag } = await import('../../../src/valdevra/edgeHttp.ts');
+
+  // fnv1a / fnv1aHex match exact known test vectors for both string and Uint8Array
+  assert.equal(fnv1aHex(''), '811c9dc5');
+  assert.equal(fnv1aHex('foobar'), 'bf9cf968');
+  assert.equal(fnv1aHex(new TextEncoder().encode('foobar')), 'bf9cf968');
+  assert.equal(fnv1a('foobar'), 0xbf9cf968);
+  assert.equal(computeWeakEtag('foobar'), 'W/"6-bf9cf968"');
+
+  // renderAssetPreloadTags omits invalid or control-char integrity attributes and trims valid SRI
+  const validSri = 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=';
+  const manifest = buildAssetManifest([
+    { path: 'ok.css', content: 'a{}', preload: true, integrity: ` ${validSri} ` },
+    { path: 'bad-ctrl.css', content: 'b{}', preload: true, integrity: `${validSri}\n` },
+    { path: 'bad-algo.css', content: 'c{}', preload: true, integrity: 'fnv1a-12345678' },
+  ]);
+  const preloadLines = renderAssetPreloadTags(manifest).split('\n');
+  assert.equal(preloadLines.length, 3);
+  assert.ok(preloadLines[0].includes(`integrity="${validSri}"`));
+  assert.ok(!preloadLines[1].includes('integrity='));
+  assert.ok(!preloadLines[2].includes('integrity='));
+
+  // normalizeLocale rejects non-string and embedded ASCII control characters
+  assert.equal(normalizeLocale('pt_br'), 'pt-BR');
+  assert.equal(normalizeLocale('en\x00-US'), 'en');
+  assert.equal(normalizeLocale('fr\r\nX-Inject: 1'), 'en');
+  assert.equal(normalizeLocale(123 as unknown as string), 'en');
+
+  // Single-source invariants: no duplicate inline FNV-1a loops outside runtimeInternals.ts
+  const root = process.cwd();
+  const dedupedFiles = [
+    'src/valdevra/styles.ts',
+    'src/valdevra/ssr.ts',
+    'src/valdevra/edgeHttp.ts',
+    'src/valdevra/rsc.ts',
+    'src/valdevra/store.ts',
+    'src/valdevra/staticRender.ts',
+  ];
+  for (const rel of dedupedFiles) {
+    const src = fs.readFileSync(path.resolve(root, rel), 'utf8');
+    assert.ok(!/2166136261|0x811c9dc5|16777619|0x01000193/.test(src), `Found inline FNV-1a constant in ${rel}`);
+  }
+  const rscSrc = fs.readFileSync(path.resolve(root, 'src/valdevra/rsc.ts'), 'utf8');
+  assert.ok(!/function setProp\(/.test(rscSrc), 'rsc.ts should reuse setOwn from runtimeInternals.ts');
+});
+
+test('ADR-295: shared setSafeOwn consolidation, strict action CSRF base64url decoding, and cloudArtifacts base64 reuse', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { setSafeOwn } = await import('../../../src/valdevra/runtimeInternals.ts');
+  const { createActionCsrfManager } = await import('../../../src/valdevra/data.ts');
+
+  // setSafeOwn ignores empty and prototype-polluting keys while defining safe own keys
+  const target: Record<string, unknown> = {};
+  setSafeOwn(target, '', 'empty');
+  setSafeOwn(target, '__proto__', { polluted: true });
+  setSafeOwn(target, 'constructor', 'bad');
+  setSafeOwn(target, 'prototype', 'bad');
+  setSafeOwn(target, 'ok', 'value');
+  assert.deepEqual(Object.keys(target), ['ok']);
+  assert.equal(target.ok, 'value');
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+  // createActionCsrfManager rejects malleated base64url tokens containing standard base64 chars or whitespace
+  const csrf = createActionCsrfManager({ secret: 'adr-295-csrf-secret', ttlSec: 300 });
+  let tokenUserId = 'user-1';
+  let token = await csrf.issueToken(tokenUserId);
+  assert.equal(await csrf.verifyToken(token, tokenUserId), true);
+  let [body, sig] = token.split('.');
+  for (let i = 0; i < 64 && !/[-_]/.test(sig); i++) {
+    tokenUserId = `user-${i + 2}`;
+    token = await csrf.issueToken(tokenUserId);
+    [body, sig] = token.split('.');
+  }
+  assert.equal(await csrf.verifyToken(token, tokenUserId), true);
+  assert.equal(await csrf.verifyToken(`${body}.${sig}=`, tokenUserId), false);
+  assert.equal(await csrf.verifyToken(`${body}.${sig} `, tokenUserId), false);
+  assert.ok(/[-_]/.test(sig), 'Expected at least one URL-safe signature containing - or _');
+  assert.equal(await csrf.verifyToken(`${body}.${sig.replace(/-/g, '+').replace(/_/g, '/')}`, tokenUserId), false);
+  assert.equal(await csrf.verifyToken(`${body} .${sig}`, tokenUserId), false);
+  assert.equal(await csrf.verifyToken(`a.${sig}`, tokenUserId), false);
+  // Guarantee a token with + or / normalization cannot pass even when constructed directly
+  assert.equal(await csrf.verifyToken(`${body}+.${sig}`, tokenUserId), false);
+
+  // Single-source invariants across the 6 refactored modules
+  const root = process.cwd();
+  const dedupedSetSafe = [
+    'src/valdevra/ssr.ts',
+    'src/valdevra/testHttp.ts',
+    'src/valdevra/graphql.ts',
+    'src/valdevra/edgeHttp.ts',
+    'src/valdevra/staticRender.ts',
+    'src/valdevra/cloudArtifacts.ts',
+  ];
+  for (const rel of dedupedSetSafe) {
+    const src = fs.readFileSync(path.resolve(root, rel), 'utf8');
+    assert.ok(
+      !/function (setSafeStringProp|setSafeTestHttpProp|setSafeGraphqlField|setSafeEdgeProperty|setSafeStaticRecord|setSafeCloudHeader)\(/.test(src),
+      `Found duplicate setSafe* helper in ${rel}`
+    );
+  }
+  const cloudSrc = fs.readFileSync(path.resolve(root, 'src/valdevra/cloudArtifacts.ts'), 'utf8');
+  assert.ok(cloudSrc.includes('encodeBytesToBase64(utf8.encode(str))'), 'cloudArtifacts.ts should reuse encodeBytesToBase64');
+});

@@ -134,8 +134,10 @@ export const RTL_LANGUAGE_CODES = new Set([
 
 
 export function normalizeLocale(raw: string): string {
-  const cleaned = raw.trim().replace(/_/g, '-');
-  if (!cleaned) return 'en';
+  if (typeof raw !== 'string') return 'en';
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return 'en';
+  const cleaned = trimmed.replace(/_/g, '-');
   const parts = cleaned.split('-').filter(Boolean);
   if (parts.length === 0) return 'en';
   const lang = parts[0].toLowerCase();
@@ -709,17 +711,6 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     return new Intl.NumberFormat(loc, formatOpts).format(value);
   };
 
-  const isValidCurrencyCode = (currency: string): boolean => {
-    const trimmed = currency.trim().toUpperCase();
-    if (!/^[A-Z]{3}$/.test(trimmed)) return false;
-    try {
-      new Intl.NumberFormat('en', { style: 'currency', currency: trimmed });
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   const formatCurrency: I18nInstance<TCatalog>['formatCurrency'] = (
     value,
     currency,
@@ -727,15 +718,22 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
     formatOpts
   ) => {
     const loc = normalizeLocale(overrideLocale ?? localeSignal.get());
-    const normalizedCurrency = currency.trim().toUpperCase();
-    if (!isValidCurrencyCode(normalizedCurrency)) {
-      throw new RangeError(`Invalid ISO 4217 currency code "${currency}"`);
+    const trimmed =
+      typeof currency === 'string' && !CONTROL_CHAR_RE.test(currency)
+        ? currency.trim().toUpperCase()
+        : '';
+    if (/^[A-Z]{3}$/.test(trimmed)) {
+      try {
+        return new Intl.NumberFormat(loc, {
+          style: 'currency',
+          currency: trimmed,
+          ...formatOpts,
+        }).format(value);
+      } catch {
+        // Fall through to unified RangeError
+      }
     }
-    return new Intl.NumberFormat(loc, {
-      style: 'currency',
-      currency: normalizedCurrency,
-      ...formatOpts,
-    }).format(value);
+    throw new RangeError(`Invalid ISO 4217 currency code "${currency}"`);
   };
 
   const formatDate: I18nInstance<TCatalog>['formatDate'] = (

@@ -1,6 +1,6 @@
 import type { JsonSchemaNode } from '../../validator.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_PROMPT_KEYS } from '../../htmlInternals.ts';
-import { sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
+import { sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
 import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
@@ -497,12 +497,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
           const stringArgs: Record<string, string> = {};
           for (const [k, v] of Object.entries(rawArgs)) {
             if (UNSAFE_PROMPT_KEYS.has(k)) continue;
-            Object.defineProperty(stringArgs, k, {
-              value: String(v ?? ''),
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setOwn(stringArgs, k, String(v ?? ''));
           }
           const result = await entry.get(stringArgs, auth);
           return makeRpcSuccess(id, result);

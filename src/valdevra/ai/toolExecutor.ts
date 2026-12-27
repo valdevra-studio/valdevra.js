@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_DELTA_KEYS } from '../htmlInternals.ts';
-import { sanitizeSafeTimeoutMs } from '../runtimeInternals.ts';
+import { sanitizeSafeTimeoutMs, setOwn } from '../runtimeInternals.ts';
 import { v } from '../validator.ts';
 import type { AiAgent, AiAgentPlugin, AiGuardrail } from './agents.ts';
 import { sortPluginsByPriority } from './agents.ts';
@@ -139,12 +139,7 @@ export function createAgentTool<
       const mergedDelta: Record<string, unknown> = {};
       const setSafeDelta = (key: string, value: unknown) => {
         if (UNSAFE_DELTA_KEYS.has(key)) return;
-        Object.defineProperty(mergedDelta, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(mergedDelta, key, value);
         ctx.setState(key, value);
       };
 

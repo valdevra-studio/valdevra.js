@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
-import { own, readHeaderCI } from './runtimeInternals.ts';
+import { own, readHeaderCI, setOwn } from './runtimeInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
 import type { WhereFilter } from './repository.ts';
@@ -75,12 +75,7 @@ function sanitizeTenantMetadata(
   if (!raw || typeof raw !== 'object') return clean;
   for (const [k, v] of Object.entries(raw)) {
     if (UNSAFE_TENANT_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: v,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+    setOwn(clean, k, v);
   }
   return clean;
 }
@@ -504,20 +499,10 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
   if (where && typeof where === 'object') {
     for (const [k, v] of Object.entries(where as Record<string, unknown>)) {
       if (UNSAFE_TENANT_KEYS.has(k)) continue;
-      Object.defineProperty(scoped, k, {
-        value: v,
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
+      setOwn(scoped, k, v);
     }
   }
-  Object.defineProperty(scoped, tenantField, {
-    value: cleanTenant,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
+  setOwn(scoped, tenantField, cleanTenant);
   return scoped as WhereFilter<TRecord>;
 }
 

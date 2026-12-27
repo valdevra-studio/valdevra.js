@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 479,
-  workspaceTestsPassed: 479,
+  workspaceTestsCount: 488,
+  workspaceTestsPassed: 488,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-292',
-    adrCount: overrides.adrCount ?? 283,
+    latestAdr: overrides.latestAdr ?? 'ADR-298',
+    adrCount: overrides.adrCount ?? 289,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -83,7 +83,7 @@ export function captureAnalyticsSnapshot(
 ): AnalyticsSnapshot {
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
-  const label = options.label ?? 'Live Workspace Audit (ADR-292)';
+  const label = options.label ?? 'Live Workspace Audit (ADR-298)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -360,7 +360,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'Shared utf8Dec & own Helpers Across Server/Testing Modules (ADR-292)',
+          label: 'AI Tree setOwn Consolidation & Agent JSON Cycles (ADR-298)',
         }),
       ];
   const listeners = new Set<

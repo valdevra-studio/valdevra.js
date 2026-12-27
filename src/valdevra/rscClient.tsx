@@ -5,6 +5,7 @@ import {
   UNSAFE_CSS_RE as UNSAFE_FLIGHT_CSS_RE,
   UNSAFE_KEYS as UNSAFE_FLIGHT_KEYS,
 } from './htmlInternals.ts';
+import { own, utf8 } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra React Server Components — Browser-Safe Flight Wire Client
@@ -215,9 +216,7 @@ function isSafeFlightSrcSet(raw: string): boolean {
   return true;
 }
 
-function hasOwn(obj: object, key: string | number): boolean {
-  return Object.prototype.hasOwnProperty.call(obj, key);
-}
+const hasOwn = (obj: object, key: string | number): boolean => own.call(obj, key);
 
 function parseSafeFlightId(raw: string): number | null {
   if (!NON_NEGATIVE_INT_RE.test(raw)) return null;
@@ -353,7 +352,6 @@ export async function consumeRscFlightStream(
       : 50_000;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
   let buffer = '';
   let state = createEmptyDecodedRscPayload();
   let frameCount = 0;
@@ -366,7 +364,7 @@ export async function consumeRscFlightStream(
 
   const exceedsBufferLimit = (text: string): boolean =>
     text.length > maxBufferBytes ||
-    (text.length * 3 > maxBufferBytes && encoder.encode(text).byteLength > maxBufferBytes);
+    (text.length * 3 > maxBufferBytes && utf8.encode(text).byteLength > maxBufferBytes);
 
   try {
     if (aborted) {

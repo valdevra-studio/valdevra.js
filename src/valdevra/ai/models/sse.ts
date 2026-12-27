@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_MODEL_JSON_KEYS } from '../../htmlInternals.ts';
-import { utf8 } from '../../runtimeInternals.ts';
+import { setOwn, utf8 } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -25,12 +25,7 @@ export function sanitizeModelJson<T>(
     const clean: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       if (UNSAFE_MODEL_JSON_KEYS.has(key)) continue;
-      Object.defineProperty(clean, key, {
-        value: sanitizeModelJson(entry, depth + 1, seen),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      setOwn(clean, key, sanitizeModelJson(entry, depth + 1, seen));
     }
     return clean as T;
   } finally {

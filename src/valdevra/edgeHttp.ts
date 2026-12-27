@@ -11,12 +11,13 @@ import { fromBase64Url, timingSafeEqualBytes, toBase64Url } from './cryptoIntern
 import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
 import {
   appendVaryHeader,
+  fnv1a,
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own,
   parseCacheControlDirectives,
   readHeaderCI,
-  setOwn,
+  setSafeOwn as setSafeEdgeProperty,
   toSafeIso,
   utf8,
   utf8Dec,
@@ -64,12 +65,7 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
     } catch {
       decoded = val;
     }
-    Object.defineProperty(out, key, {
-      value: decoded,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    setSafeEdgeProperty(out, key, decoded);
   }
   return out;
 }
@@ -353,12 +349,7 @@ export function cookieCsrfGuard(
 
 export function computeWeakEtag(payload: unknown): string {
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload ?? null);
-  let hash = 2166136261;
-  for (let i = 0; i < serialized.length; i++) {
-    hash ^= serialized.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `W/"${serialized.length}-${(hash >>> 0).toString(16)}"`;
+  return `W/"${serialized.length}-${fnv1a(serialized).toString(16)}"`;
 }
 
 export interface ResponseCacheOptions {
@@ -426,15 +417,7 @@ function normalizeRequestHeaders(headers: Record<string, string> | undefined): R
   const out: Record<string, string> = {};
   if (!headers) return out;
   for (const [k, v] of Object.entries(headers)) {
-    const lower = k.toLowerCase();
-    if (v !== undefined && !UNSAFE_OBJECT_KEYS.has(lower)) {
-      Object.defineProperty(out, lower, {
-        value: String(v),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-    }
+    if (v !== undefined) setSafeEdgeProperty(out, k.toLowerCase(), String(v));
   }
   return out;
 }
@@ -598,18 +581,7 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
     body: unknown,
     nowMs: number
   ): { etag: string; stored: boolean } {
-    const normalizedResHeaders: Record<string, string> = {};
-    for (const [k, v] of Object.entries(resHeaders)) {
-      const lower = k.toLowerCase();
-      if (v !== undefined && !UNSAFE_OBJECT_KEYS.has(lower)) {
-        Object.defineProperty(normalizedResHeaders, lower, {
-          value: String(v),
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-      }
-    }
+    const normalizedResHeaders = normalizeRequestHeaders(resHeaders);
     const responseVary = (normalizedResHeaders['vary'] ?? '')
       .split(',')
       .map((v) => v.trim().toLowerCase())
@@ -1007,12 +979,7 @@ export function resolveStaticAssetCachePolicy(
       ? contentOrEtagInput
       : computeWeakEtag(contentOrEtagInput);
   } else {
-    let hash = 2166136261;
-    for (let i = 0; i < contentOrEtagInput.byteLength; i++) {
-      hash ^= contentOrEtagInput[i];
-      hash = Math.imul(hash, 16777619);
-    }
-    etag = `W/"${contentOrEtagInput.byteLength}-${(hash >>> 0).toString(16)}"`;
+    etag = `W/"${contentOrEtagInput.byteLength}-${fnv1a(contentOrEtagInput).toString(16)}"`;
   }
 
   const lastModified =
@@ -1087,14 +1054,11 @@ function matchPathPattern(
     if (seg.startsWith('*')) {
       const restName = seg.slice(1) || 'wildcard';
       try {
-        if (!UNSAFE_OBJECT_KEYS.has(restName)) {
-          Object.defineProperty(params, restName, {
-            value: uSegs.slice(i).map((s) => decodeURIComponent(s)).join('/'),
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          });
-        }
+        setSafeEdgeProperty(
+          params,
+          restName,
+          uSegs.slice(i).map((s) => decodeURIComponent(s)).join('/')
+        );
       } catch {
         return null;
       }
@@ -1103,15 +1067,7 @@ function matchPathPattern(
     if (seg.startsWith(':')) {
       const paramName = seg.slice(1);
       try {
-        const decoded = decodeURIComponent(uSegs[i]);
-        if (paramName && !UNSAFE_OBJECT_KEYS.has(paramName)) {
-          Object.defineProperty(params, paramName, {
-            value: decoded,
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          });
-        }
+        setSafeEdgeProperty(params, paramName, decodeURIComponent(uSegs[i]));
       } catch {
         return null;
       }
@@ -1164,10 +1120,7 @@ export interface ParsedRequestBodyResult {
   byteLength: number;
 }
 
-function setSafeEdgeProperty(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (!key || UNSAFE_OBJECT_KEYS.has(key)) return;
-  setOwn(target, key, value);
-}
+
 
 function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {
   if (value === null || typeof value !== 'object') return value;
@@ -1890,14 +1843,7 @@ export function createFetchHandler(options: FetchHandlerOptions) {
 
     const reqHeaders: Record<string, string> = {};
     request.headers.forEach((value, key) => {
-      const lowerKey = key.toLowerCase();
-      if (UNSAFE_OBJECT_KEYS.has(lowerKey)) return;
-      Object.defineProperty(reqHeaders, lowerKey, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      setSafeEdgeProperty(reqHeaders, key.toLowerCase(), value);
     });
 
     const baseHeaders: Record<string, string> = {

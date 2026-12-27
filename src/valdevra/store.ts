@@ -1,12 +1,14 @@
 import type { CacheAdapter } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_STORE_KEYS } from './htmlInternals.ts';
 import {
+  fnv1a,
   own as hasOwn,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeSafeTimeoutMs as sanitizeSafeTimerDelay,
   sanitizeShallowRecord,
   setOwn,
+  setSafeOwn as safeDefineStoreProp,
   toSafeIso,
 } from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
@@ -46,9 +48,7 @@ const addFinite = (a: number, b: number): number | null => {
 const safeClockMs = (v: unknown): number =>
   typeof v === 'number' && Number.isFinite(v) ? v : Date.now();
 
-function safeDefineStoreProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (!UNSAFE_STORE_KEYS.has(key)) setOwn(target, key, value);
-}
+
 
 const sanitizeStorePatch = <T extends Record<string, unknown>>(raw: unknown): Partial<T> =>
   sanitizeShallowRecord(raw) as Partial<T>;
@@ -434,12 +434,7 @@ function canonicalSerializePart(part: unknown, seen = new WeakSet<object>(), dep
     return `Date(${Number.isFinite(part.getTime()) ? part.toISOString() : 'invalid'})`;
   }
   if (part instanceof Uint8Array) {
-    let h = 2166136261;
-    for (let i = 0; i < part.byteLength; i++) {
-      h ^= part[i];
-      h = Math.imul(h, 16777619);
-    }
-    return `Bytes(${part.byteLength}:${(h >>> 0).toString(16)})`;
+    return `Bytes(${part.byteLength}:${fnv1a(part).toString(16)})`;
   }
   if (Array.isArray(part)) {
     if (seen.has(part)) return '[Circular]';

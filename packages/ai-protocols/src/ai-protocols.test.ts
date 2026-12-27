@@ -1666,3 +1666,56 @@ test('@valdevra/ai-protocols ADR-291: AI modules reuse shared utf8, utf8Dec, and
   );
 });
 
+test('ADR-296: fetchProtocolWithRedirects rejects non-token header names and security.ts reuses setOwn', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { fetchProtocolWithRedirects } = await import('../../../src/valdevra/ai/protocols/security.ts');
+
+  let seenHeaders: Record<string, string> = {};
+  const mockFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+    seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+    return new Response('ok', { status: 200 });
+  };
+  await fetchProtocolWithRedirects(
+    mockFetch as typeof fetch,
+    'https://api.example.com/resource',
+    {
+      method: 'GET',
+      headers: {
+        'X-Valid-Token': 'abc',
+        'Bad Header': 'nope',
+        'X:Inject': 'nope',
+        'Bad(Name)': 'nope',
+      },
+    }
+  );
+  assert.deepEqual(seenHeaders, { 'X-Valid-Token': 'abc' });
+
+  const secSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/ai/protocols/security.ts'), 'utf8');
+  assert.equal(secSrc.includes('Object.defineProperty('), false);
+  assert.ok(secSrc.includes('setOwn('));
+});
+
+test('ADR-297: sse, guardrails, eval, openapi, and mcp reuse setOwn with zero raw Object.defineProperty', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const files = [
+    'src/valdevra/ai/models/sse.ts',
+    'src/valdevra/ai/evals/guardrails.ts',
+    'src/valdevra/ai/evals/eval.ts',
+    'src/valdevra/ai/protocols/openapi.ts',
+    'src/valdevra/ai/protocols/mcp.ts',
+  ];
+  for (const rel of files) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(
+      src.includes('Object.defineProperty('),
+      false,
+      `Expected no raw Object.defineProperty( in ${rel}`
+    );
+    assert.ok(src.includes('setOwn('), `Expected setOwn( in ${rel}`);
+  }
+  const evalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/ai/evals/eval.ts'), 'utf8');
+  assert.ok(evalSrc.includes('Circular reference detected in judge JSON'));
+});
+

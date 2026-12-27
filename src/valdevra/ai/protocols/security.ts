@@ -3,7 +3,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as DANGEROUS_KEYS,
 } from '../../htmlInternals.ts';
-import { isContentLengthExceeded, sanitizeSafeTimeoutMs, utf8, utf8Dec } from '../../runtimeInternals.ts';
+import { isContentLengthExceeded, sanitizeSafeTimeoutMs, setOwn, utf8, utf8Dec } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -196,12 +196,7 @@ export function sanitizeProtocolHeaders(
     if (!options.allowRestricted && RESTRICTED_HEADER_NAMES.has(key.toLowerCase())) {
       continue;
     }
-    Object.defineProperty(out, key, {
-      value: valueStr,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(out, key, valueStr);
   }
   return out;
 }
@@ -249,17 +244,13 @@ export async function fetchProtocolWithRedirects(
       if (
         DANGEROUS_KEYS.has(k.toLowerCase()) ||
         CONTROL_CHAR_RE.test(k) ||
+        !HTTP_HEADER_TOKEN_RE.test(k) ||
         typeof v !== 'string' ||
         CONTROL_CHAR_RE.test(v)
       ) {
         continue;
       }
-      Object.defineProperty(headers, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(headers, k, v);
     }
   }
 
@@ -329,12 +320,7 @@ export async function fetchProtocolWithRedirects(
       const lower = k.toLowerCase();
       if (crossOrigin && sensitive.has(lower)) continue;
       if (dropBody && (lower === 'content-type' || lower === 'content-length')) continue;
-      Object.defineProperty(nextHeaders, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(nextHeaders, k, v);
     }
 
     if (dropBody) {
@@ -369,12 +355,7 @@ export function sanitizeJsonValue<T = unknown>(
     const clean: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
       if (DANGEROUS_KEYS.has(key)) continue;
-      Object.defineProperty(clean, key, {
-        value: sanitizeJsonValue(val, depth + 1, seen),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(clean, key, sanitizeJsonValue(val, depth + 1, seen));
     }
     return clean as T;
   } finally {

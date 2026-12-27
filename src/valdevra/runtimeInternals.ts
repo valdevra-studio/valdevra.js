@@ -29,6 +29,11 @@ export function setOwn(target: object, key: string, value: unknown): void {
   });
 }
 
+export function setSafeOwn(target: object, key: string, value: unknown): void {
+  if (!key || UNSAFE_KEYS.has(key)) return;
+  setOwn(target, key, value);
+}
+
 export function readHeaderCI(
   headers: Record<string, string | undefined> | undefined,
   lowerName: string
@@ -121,13 +126,18 @@ export function isContentLengthExceeded(
   return !Number.isSafeInteger(declared) || declared > maxBytes;
 }
 
-export function fnv1aHex(input: string): string {
+export function fnv1a(input: string | Uint8Array): number {
   let hash = 0x811c9dc5;
+  const isStr = typeof input === 'string';
   for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
+    hash ^= isStr ? input.charCodeAt(i) : input[i];
     hash = Math.imul(hash, 0x01000193);
   }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return hash >>> 0;
+}
+
+export function fnv1aHex(input: string | Uint8Array): string {
+  return fnv1a(input).toString(16).padStart(8, '0');
 }
 
 export const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -149,6 +159,14 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
     out += i + 2 < bytes.length ? B64_ALPHA[t & 63] : '=';
   }
   return out;
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
 }
 
 export function sanitizeShallowRecord(raw: unknown): Record<string, unknown> {

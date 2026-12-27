@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_POINTER_KEYS } from '../../htmlInternals.ts';
-import { own } from '../../runtimeInternals.ts';
+import { own, setOwn } from '../../runtimeInternals.ts';
 import type { JsonSchemaNode } from '../../validator.ts';
 import { defineTool, type AiTool, type AiToolset } from '../tools.ts';
 import { ValdevraAiError } from '../types.ts';
@@ -112,12 +112,7 @@ function derefSchema(
       const props: Record<string, JsonSchemaNode> = {};
       for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
         if (UNSAFE_POINTER_KEYS.has(pk)) continue;
-        Object.defineProperty(props, pk, {
-          value: derefSchema(doc, pv, seenRefs),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(props, pk, derefSchema(doc, pv, seenRefs));
       }
       nextVal = props;
     } else if (k === 'items' && v && typeof v === 'object') {
@@ -129,12 +124,7 @@ function derefSchema(
     } else {
       nextVal = v;
     }
-    Object.defineProperty(out, k, {
-      value: nextVal,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(out, k, nextVal);
   }
   return out as JsonSchemaNode;
 }
@@ -289,12 +279,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
 
       for (const param of resolvedParams) {
         if (UNSAFE_POINTER_KEYS.has(param.name)) continue;
-        Object.defineProperty(properties, param.name, {
-          value: param.schema ?? { type: 'string' },
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(properties, param.name, param.schema ?? { type: 'string' });
         if (param.required && !required.includes(param.name)) {
           required.push(param.name);
         }
@@ -395,12 +380,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
                 searchParams.set(param.name, String(val));
               }
             } else if (param.in === 'header') {
-              Object.defineProperty(paramHeaders, param.name, {
-                value: String(val),
-                enumerable: true,
-                writable: true,
-                configurable: true,
-              });
+              setOwn(paramHeaders, param.name, String(val));
             }
           }
 

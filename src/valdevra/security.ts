@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
+import { bytesToHex, encodeBytesToBase64 as bytesToBase64, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, sanitizeFiniteInt, sanitizeFiniteNumber, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -13,25 +13,15 @@ export class ValdevraSecurityError extends Error {
   }
 }
 
-
-
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
+function failSec(code: string, message: string, statusCode = 400): never {
+  throw new ValdevraSecurityError(code, message, statusCode);
 }
+
+
+
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i].toString(16).padStart(2, '0');
-  }
-  return hex;
 }
 
 export function constantTimeEqual(a: string | Uint8Array, b: string | Uint8Array): boolean {
@@ -50,13 +40,17 @@ export function constantTimeEqual(a: string | Uint8Array, b: string | Uint8Array
 
 
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
-  const num = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback;
-  return Math.max(min, Math.min(max, num));
+  return Math.max(min, Math.min(max, sanitizeFiniteInt(value, fallback, min)));
 }
 
 function clampFinite(value: number | undefined, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
-  const num = value !== undefined && Number.isFinite(value) ? value : fallback;
-  return Math.max(min, Math.min(max, num));
+  return Math.max(min, Math.min(max, sanitizeFiniteNumber(value, fallback, min)));
+}
+
+function parseSafeDigits(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
 }
 
 function randomTokenHex(byteLength = 16): string {
@@ -123,7 +117,7 @@ function toKebabCase(key: string): string {
 
 function sanitizeCspToken(token: string): string {
   if (CONTROL_CHAR_RE.test(token) || token.includes(';')) {
-    throw new ValdevraSecurityError(
+    failSec(
       'CSP_INJECTION',
       `Invalid CSP directive token containing control or delimiter characters: "${token}"`,
       400
@@ -134,7 +128,7 @@ function sanitizeCspToken(token: string): string {
 
 function sanitizeHeaderValue(name: string, value: string): string {
   if (CONTROL_CHAR_RE.test(value)) {
-    throw new ValdevraSecurityError(
+    failSec(
       'HEADER_INJECTION',
       `Header "${name}" contains illegal control characters`,
       400
@@ -264,7 +258,7 @@ export function buildSecurityHeaders(config: SecurityHeadersConfig = {}): Record
             if (a === 'self') return 'self';
             const clean = sanitizeCspToken(a);
             if (clean.includes('"')) {
-              throw new ValdevraSecurityError('HEADER_INJECTION', 'Quote in Permissions-Policy token', 400);
+              failSec('HEADER_INJECTION', 'Quote in Permissions-Policy token', 400);
             }
             return `"${clean}"`;
           })
@@ -304,7 +298,7 @@ function decodePathFully(input: string): string {
   let converged = false;
   for (let i = 0; i < maxPasses; i++) {
     if (/%00/i.test(current) || CONTROL_CHAR_RE.test(current)) {
-      throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
+      failSec('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
     }
     try {
       const next = decodeURIComponent(current);
@@ -314,14 +308,14 @@ function decodePathFully(input: string): string {
       }
       current = next;
     } catch {
-      throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Malformed URL encoding in path');
+      failSec('PATH_MALFORMED_ENCODING', 'Malformed URL encoding in path');
     }
   }
   if (!converged) {
-    throw new ValdevraSecurityError('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded');
+    failSec('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded');
   }
   if (CONTROL_CHAR_RE.test(current)) {
-    throw new ValdevraSecurityError('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
+    failSec('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
   }
   return current;
 }
@@ -333,16 +327,16 @@ export interface SafePathResolution {
 
 export function resolveSafePath(rootDir: string, untrustedPath: string): SafePathResolution {
   if (!rootDir || !rootDir.trim()) {
-    throw new ValdevraSecurityError('PATH_INVALID_ROOT', 'Root directory must not be empty');
+    failSec('PATH_INVALID_ROOT', 'Root directory must not be empty');
   }
   if (typeof untrustedPath !== 'string' || !untrustedPath.trim()) {
-    throw new ValdevraSecurityError('PATH_EMPTY', 'Target path must not be empty');
+    failSec('PATH_EMPTY', 'Target path must not be empty');
   }
 
   const decoded = decodePathFully(untrustedPath).replace(/\\/g, '/');
 
   if (/^[a-zA-Z]:/.test(decoded) || decoded.startsWith('//') || decoded.startsWith('/')) {
-    throw new ValdevraSecurityError(
+    failSec(
       'PATH_TRAVERSAL',
       `Absolute, UNC, or drive-qualified path is forbidden: "${untrustedPath}"`
     );
@@ -357,7 +351,7 @@ export function resolveSafePath(rootDir: string, untrustedPath: string): SafePat
     if (!seg || seg === '.') continue;
     if (seg === '..') {
       if (combined.length === 0) {
-        throw new ValdevraSecurityError(
+        failSec(
           'PATH_TRAVERSAL',
           `Path traversal escapes root directory: "${untrustedPath}"`,
           403
@@ -370,7 +364,7 @@ export function resolveSafePath(rootDir: string, untrustedPath: string): SafePat
   }
 
   if (combined.length === 0) {
-    throw new ValdevraSecurityError(
+    failSec(
       'PATH_EMPTY',
       `Path resolves directly to root directory rather than a child file: "${untrustedPath}"`,
       400
@@ -768,7 +762,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         ? await validateOutboundUrlAsync(currentUrl, options)
         : validateOutboundUrl(currentUrl, options);
       if (!check.ok || !check.normalizedUrl) {
-        throw new ValdevraSecurityError(
+        failSec(
           check.code ?? 'SSRF_BLOCKED',
           check.reason ?? 'Outbound URL rejected',
           403
@@ -819,7 +813,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         if (!location) return response;
         sanitizeHeaderValue('location', location);
         if (hop === maxRedirects) {
-          throw new ValdevraSecurityError(
+          failSec(
             'TOO_MANY_REDIRECTS',
             `Exceeded maximum safe redirect hops (${maxRedirects})`
           );
@@ -827,7 +821,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         try {
           currentUrl = new URL(location, check.normalizedUrl).toString();
         } catch {
-          throw new ValdevraSecurityError(
+          failSec(
             'INVALID_URL',
             `Malformed redirect Location header: "${location}"`
           );
@@ -838,7 +832,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
       return response;
     }
 
-    throw new ValdevraSecurityError('SSRF_BLOCKED', 'Safe fetch redirect loop exhausted');
+    failSec('SSRF_BLOCKED', 'Safe fetch redirect loop exhausted');
   };
 }
 
@@ -1452,7 +1446,7 @@ export function sanitizeObjectKeys<T>(value: T, options: SanitizeObjectOptions =
 
   function cloneSafe(node: unknown, depth: number): unknown {
     if (depth > maxDepth) {
-      throw new ValdevraSecurityError(
+      failSec(
         'MAX_DEPTH_EXCEEDED',
         `Payload exceeds maximum allowed nesting depth (${maxDepth})`,
         400
@@ -1465,7 +1459,7 @@ export function sanitizeObjectKeys<T>(value: T, options: SanitizeObjectOptions =
       return node;
     }
     if (ancestors.has(node)) {
-      throw new ValdevraSecurityError(
+      failSec(
         'CIRCULAR_REFERENCE',
         'Circular reference detected while sanitizing object payload',
         400
@@ -1498,7 +1492,7 @@ export function safeJsonParse<T = unknown>(raw: string, options: SafeJsonParseOp
   const maxBytes = clampInt(options.maxBytes, 1_048_576, 1, Number.MAX_SAFE_INTEGER);
   const str = String(raw ?? '');
   if (textEncoder.encode(str).byteLength > maxBytes) {
-    throw new ValdevraSecurityError(
+    failSec(
       'JSON_PAYLOAD_TOO_LARGE',
       `JSON payload exceeds maxBytes (${maxBytes})`,
       413
@@ -1508,7 +1502,7 @@ export function safeJsonParse<T = unknown>(raw: string, options: SafeJsonParseOp
   try {
     parsed = JSON.parse(str);
   } catch (err) {
-    throw new ValdevraSecurityError(
+    failSec(
       'JSON_PARSE_ERROR',
       err instanceof Error ? err.message : 'Invalid JSON payload',
       400
@@ -1539,7 +1533,7 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
   const ttlMs = clampFinite(options.ttlMs, 3_600_000, 1_000, Number.MAX_SAFE_INTEGER);
   const cookieName = options.cookieName ?? 'vwf_csrf';
   if (!cookieName || CONTROL_CHAR_RE.test(cookieName) || /[;=\s]/.test(cookieName)) {
-    throw new ValdevraSecurityError(
+    failSec(
       'COOKIE_INJECTION',
       `Invalid CSRF cookieName containing control or delimiter characters: "${cookieName}"`,
       400
@@ -1585,11 +1579,8 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
       return { valid: false, reason: 'Malformed CSRF token structure' };
     }
     const [nonce, rawExp, encSub, sig] = parts;
-    if (!nonce || !/^\d+$/.test(rawExp)) {
-      return { valid: false, reason: 'Invalid CSRF expiry claim' };
-    }
-    const expiresAt = Number(rawExp);
-    if (!Number.isSafeInteger(expiresAt)) {
+    const expiresAt = nonce ? parseSafeDigits(rawExp) : null;
+    if (expiresAt === null) {
       return { valid: false, reason: 'Invalid CSRF expiry claim' };
     }
     if (nowMs > expiresAt) {
@@ -1608,7 +1599,7 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
   ): string {
     const rawPath = opts.path ?? '/';
     if (CONTROL_CHAR_RE.test(rawPath) || rawPath.includes(';')) {
-      throw new ValdevraSecurityError(
+      failSec(
         'COOKIE_INJECTION',
         `Invalid CSRF cookie Path containing control or delimiter characters: "${rawPath}"`,
         400
@@ -1616,7 +1607,7 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     }
     const sameSite = opts.sameSite ?? 'Lax';
     if (sameSite !== 'Strict' && sameSite !== 'Lax' && sameSite !== 'None') {
-      throw new ValdevraSecurityError(
+      failSec(
         'COOKIE_INJECTION',
         `Invalid CSRF cookie SameSite attribute: "${String(sameSite)}"`,
         400
@@ -1655,7 +1646,7 @@ export interface RequestVerifyResult {
 
 export function createRequestSigner(options: RequestSignerOptions) {
   if (!options.secret || options.secret.trim().length < 16) {
-    throw new ValdevraSecurityError(
+    failSec(
       'WEAK_SIGNING_SECRET',
       'Request signer secret must be at least 16 characters',
       400
@@ -1671,7 +1662,7 @@ export function createRequestSigner(options: RequestSignerOptions) {
     headerValue: string;
   }> {
     if (!Number.isFinite(timestampMs)) {
-      throw new ValdevraSecurityError(
+      failSec(
         'INVALID_TIMESTAMP',
         'Request signing timestampMs must be a finite number',
         400
@@ -1701,14 +1692,26 @@ export function createRequestSigner(options: RequestSignerOptions) {
     let ts = input.timestampMs;
     let sig = input.signature;
 
-    if (input.headerValue) {
-      if (CONTROL_CHAR_RE.test(input.headerValue)) {
+    if (input.headerValue !== undefined) {
+      const hdr = input.headerValue;
+      if (typeof hdr !== 'string' || CONTROL_CHAR_RE.test(hdr)) {
         return { valid: false, reason: 'Invalid signature header' };
       }
-      for (const p of input.headerValue.split(',')) {
-        const s = p.trim();
-        if (s.startsWith('t=')) ts = Number(s.slice(2));
-        else if (s.startsWith('v1=')) sig = s.slice(3);
+      let seenTs = false;
+      let seenSig = false;
+      for (const p of hdr.split(',')) {
+        const part = p.trim();
+        if (part.startsWith('t=')) {
+          const parsed = seenTs ? null : parseSafeDigits(part.slice(2));
+          if (parsed === null) return { valid: false, reason: 'Invalid signature header' };
+          ts = parsed;
+          seenTs = true;
+        } else if (part.startsWith('v1=')) {
+          if (seenSig || !(sig = part.slice(3))) {
+            return { valid: false, reason: 'Invalid signature header' };
+          }
+          seenSig = true;
+        }
       }
     }
 

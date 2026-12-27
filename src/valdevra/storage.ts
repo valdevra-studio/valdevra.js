@@ -9,7 +9,15 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_STORAGE_META_KEYS,
 } from './htmlInternals.ts';
-import { isContentLengthExceeded, isIsoExpired, MAX_SAFE_TIMER_MS, utf8, utf8Dec } from './runtimeInternals.ts';
+import {
+  isContentLengthExceeded,
+  isIsoExpired,
+  MAX_SAFE_TIMER_MS,
+  setOwn as defineSafeProp,
+  toSafeIso,
+  utf8,
+  utf8Dec,
+} from './runtimeInternals.ts';
 import { matchesIfNoneMatch } from './ssr.ts';
 import type {
   ArtifactRecordMetadata,
@@ -530,24 +538,33 @@ function randomTokenHex(byteCount = 12): string {
 }
 
 
-function defineSafeProp<T>(target: Record<string, T>, key: string, value: T): void {
-  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
-}
-
-function sanitizeStorageJson<T>(value: T, depth = 0): T {
+function sanitizeStorageJson<T>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): T {
   if (depth > 32) {
     throw new RangeError('Storage JSON exceeds maximum nesting depth');
   }
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeStorageJson(item, depth + 1)) as unknown as T;
+  const obj = value as object;
+  if (seen.has(obj)) {
+    throw new RangeError('Circular reference detected in storage JSON');
   }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_STORAGE_META_KEYS.has(k)) continue;
-    defineSafeProp(clean, k, sanitizeStorageJson(v, depth + 1));
+  seen.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeStorageJson(item, depth + 1, seen)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_STORAGE_META_KEYS.has(k)) continue;
+      defineSafeProp(clean, k, sanitizeStorageJson(v, depth + 1, seen));
+    }
+    return clean as T;
+  } finally {
+    seen.delete(obj);
   }
-  return clean as T;
 }
 
 function sanitizeCustomMetadata(
@@ -1081,7 +1098,7 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
       if (!st.isFile()) return null;
       const bytes = await io.fs.readFile(dataPath);
       const sha256 = await computeSha256(bytes);
-      const iso = new Date(Number.isFinite(st.mtimeMs) ? st.mtimeMs : Date.now()).toISOString();
+      const iso = toSafeIso(st.mtimeMs) ?? new Date().toISOString();
       return {
         key: safeKey,
         sizeBytes: bytes.byteLength,
@@ -2107,11 +2124,11 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
         throw new ValdevraStorageError('VALIDATION_FAILED', 'ttlSeconds must be a finite non-negative number', 400);
       }
       if (ttlSeconds > 0) {
-        const expMs = Date.now() + ttlSeconds * 1000;
-        if (!Number.isFinite(expMs) || expMs > 8_640_000_000_000_000) {
+        const expiresAt = toSafeIso(Date.now() + ttlSeconds * 1000);
+        if (!expiresAt) {
           throw new ValdevraStorageError('VALIDATION_FAILED', 'ttlSeconds exceeds valid date range', 400);
         }
-        return new Date(expMs).toISOString();
+        return expiresAt;
       }
     }
     return null;
@@ -2577,11 +2594,10 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       throw new ValdevraStorageError('VALIDATION_FAILED', 'Signed URL ttlSeconds must be a finite number', 400);
     }
     const ttlSeconds = Math.max(1, Math.floor(rawTtl));
-    const expiresAtMs = Date.now() + ttlSeconds * 1000;
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs > 8_640_000_000_000_000) {
+    const expiresAt = toSafeIso(Date.now() + ttlSeconds * 1000);
+    if (!expiresAt) {
       throw new ValdevraStorageError('VALIDATION_FAILED', 'Signed URL ttlSeconds exceeds valid date range', 400);
     }
-    const expiresAt = new Date(expiresAtMs).toISOString();
 
     const meta = await adapter.head(cleanKey);
     if (action === 'read' && meta) {

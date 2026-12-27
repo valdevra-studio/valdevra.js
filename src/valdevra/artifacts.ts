@@ -4,7 +4,7 @@ import {
   toBase64Url as toBase64UrlBytes,
 } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { isIsoExpired, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isIsoExpired, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -139,23 +139,30 @@ function assertValidArtifactVersion(version: number | undefined): void {
   }
 }
 
-function sanitizeArtifactJson<T>(value: T, depth = 0): T {
+function sanitizeArtifactJson<T>(
+  value: T,
+  depth = 0,
+  ancestors: WeakSet<object> = new WeakSet()
+): T {
   if (depth > 32) throw new RangeError('Artifact JSON exceeds maximum nesting depth');
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeArtifactJson(item, depth + 1)) as unknown as T;
+  if (ancestors.has(value)) {
+    throw new TypeError('Circular reference detected in artifact JSON');
   }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_META_KEYS.has(k)) continue;
-    Object.defineProperty(clean, k, {
-      value: sanitizeArtifactJson(v, depth + 1),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeArtifactJson(item, depth + 1, ancestors)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_META_KEYS.has(k)) continue;
+      setOwn(clean, k, sanitizeArtifactJson(v, depth + 1, ancestors));
+    }
+    return clean as T;
+  } finally {
+    ancestors.delete(value);
   }
-  return clean as T;
 }
 
 function sanitizeArtifactMetadata(
@@ -165,12 +172,7 @@ function sanitizeArtifactMetadata(
   if (!input || typeof input !== 'object') return out;
   for (const [k, v] of Object.entries(input)) {
     if (UNSAFE_META_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: v,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(out, k, v);
   }
   return out;
 }

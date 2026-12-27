@@ -1,6 +1,6 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
-import { own, parseCacheControlDirectives, setOwn, utf8 } from './runtimeInternals.ts';
+import { fnv1aHex as fnvHashHex, own, parseCacheControlDirectives, setSafeOwn as setSafeStaticRecord, utf8 } from './runtimeInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -127,14 +127,7 @@ function isValidStaticTimestamp(ms: number): boolean {
   return Number.isFinite(ms) && Math.abs(ms) <= MAX_STATIC_DATE_MS;
 }
 
-function setSafeStaticRecord(
-  target: Record<string, string>,
-  key: string,
-  value: string
-): void {
-  if (!key || UNSAFE_STATIC_KEYS.has(key)) return;
-  setOwn(target, key, value);
-}
+
 
 function withSafeStaticParam(
   params: Record<string, string>,
@@ -186,14 +179,7 @@ function normalizeRoutePath(rawUrl: string): { pathname: string; query: Record<s
   return { pathname, query };
 }
 
-function fnvHashHex(input: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
+
 
 function materializePattern(pattern: string, params: Record<string, string | undefined>): string {
   const cleanPattern = stripGroups(pattern);

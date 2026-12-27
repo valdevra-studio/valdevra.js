@@ -1,3 +1,4 @@
+import { setOwn } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { toCallbackContext, type AiCallbackContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -219,12 +220,7 @@ export class ParallelAgent extends BaseAgent {
         }
         const finalMsg = deriveNextInputFromEvents(events);
         const text = finalMsg ? extractTextFromParts(finalMsg.parts) : '';
-        Object.defineProperty(branchTexts, sub.name, {
-          value: text,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(branchTexts, sub.name, text);
       } catch (err) {
         if (firstError === null) {
           firstError = err;

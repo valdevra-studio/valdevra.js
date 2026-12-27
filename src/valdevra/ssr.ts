@@ -5,10 +5,9 @@ import {
   escapeJsonForScript,
   isSafeCspNonce,
   safeNonceAttr,
-  UNSAFE_KEYS as UNSAFE_SSR_KEYS,
 } from './htmlInternals.ts';
 import { ValdevraValidationError, type Schema } from './validator.ts';
-import { utf8 } from './runtimeInternals.ts';
+import { fnv1a, setSafeOwn as setSafeStringProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -208,15 +207,7 @@ function safeDecodeSegment(seg: string): string | null {
   }
 }
 
-function setSafeStringProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (!key || UNSAFE_SSR_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
-}
+
 
 function mergeSafeStringProps(
   ...sources: Array<Record<string, string> | undefined>
@@ -584,12 +575,7 @@ export interface CachedRenderArtifact {
 }
 
 function weakHtmlEtag(html: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < html.length; i++) {
-    hash ^= html.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `W/"${html.length}-${(hash >>> 0).toString(16)}"`;
+  return `W/"${html.length}-${fnv1a(html).toString(16)}"`;
 }
 
 export function createRenderCache(options: RenderCacheOptions = {}) {

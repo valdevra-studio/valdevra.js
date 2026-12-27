@@ -1,5 +1,5 @@
-import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { own as hasOwn, utf8 as textEnc } from './runtimeInternals.ts';
+import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
+import { encodeBytesToBase64, fnv1aHex as fnv1aRawHex, own as hasOwn, utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Scoped CSS, CSS Modules & Content-Hashed Asset Infrastructure
@@ -233,13 +233,7 @@ const LAYER_ORDER: Record<StyleLayerKind, number> = {
 };
 
 function fnv1aHex(bytesOrText: string | Uint8Array): string {
-  const bytes = typeof bytesOrText === 'string' ? textEnc.encode(bytesOrText) : bytesOrText;
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < bytes.length; i++) {
-    hash ^= bytes[i];
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return fnv1aRawHex(typeof bytesOrText === 'string' ? textEnc.encode(bytesOrText) : bytesOrText);
 }
 
 function byteLengthOf(input: string | Uint8Array): number {
@@ -1455,12 +1449,7 @@ export async function computeSriSha256(content: string | Uint8Array): Promise<st
   }
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const digest = await cryptoObj.subtle.digest('SHA-256', buffer);
-  const outBytes = new Uint8Array(digest);
-  let bin = '';
-  for (let i = 0; i < outBytes.length; i++) {
-    bin += String.fromCharCode(outBytes[i]);
-  }
-  return `sha256-${btoa(bin)}`;
+  return `sha256-${encodeBytesToBase64(new Uint8Array(digest))}`;
 }
 
 export function buildAssetManifest(
@@ -1619,8 +1608,8 @@ export function renderAssetPreloadTags(manifest: AssetManifest): string {
       if (entry.fetchPriority) {
         attrs.push(`fetchpriority="${escapeAttrValue(entry.fetchPriority)}"`);
       }
-      if (entry.integrity) {
-        attrs.push(`integrity="${escapeAttrValue(entry.integrity)}"`);
+      if (entry.integrity && isSafeIntegrity(entry.integrity)) {
+        attrs.push(`integrity="${escapeAttrValue(entry.integrity.trim())}"`);
       }
       return `<link ${attrs.join(' ')} />`;
     })

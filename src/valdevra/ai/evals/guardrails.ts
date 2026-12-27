@@ -1,4 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GUARDRAIL_KEYS } from '../../htmlInternals.ts';
+import { setOwn } from '../../runtimeInternals.ts';
 import type { AiGuardrail, AiGuardrailVerdict } from '../agents.ts';
 import type { AiCallbackContext } from '../context.ts';
 import type { AiModelResponse } from '../models.ts';
@@ -92,12 +93,7 @@ function redactObjectValues(
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
         if (UNSAFE_GUARDRAIL_KEYS.has(k)) continue;
-        Object.defineProperty(out, k, {
-          value: walk(v, depth + 1),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(out, k, walk(v, depth + 1));
       }
       return out;
     } finally {

@@ -6,7 +6,7 @@ import type {
 import { ValdevraArtifactError } from './artifacts.ts';
 import { toHex } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
+import { encodeBytesToBase64, isContentLengthExceeded, setOwn, setSafeOwn as setSafeCloudHeader, utf8, utf8Dec } from './runtimeInternals.ts';
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? utf8.encode(data) : data;
@@ -33,10 +33,7 @@ function encodeRfc3986(str: string): string {
   return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
-function setSafeCloudHeader(target: Record<string, string>, key: string, value: string): void {
-  if (!key || UNSAFE_CLOUD_KEYS.has(key)) return;
-  setOwn(target, key, value);
-}
+
 
 function sanitizeCloudMeta<T>(
   value: T,
@@ -210,10 +207,7 @@ function encodeObjectKeyPath(objectKey: string): string {
 }
 
 function toBase64Utf8(str: string): string {
-  const bytes = utf8.encode(str);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
+  return encodeBytesToBase64(utf8.encode(str));
 }
 
 function fromBase64Utf8(b64: string): string {

@@ -146,19 +146,17 @@ function decodeBase64ToBytes(input: string): Uint8Array {
     return out;
   }
   const cleaned = input.replace(/=+$/, '');
-  const alphabet = B64_ALPHA;
-  const lookup = new Map<string, number>();
-  for (let i = 0; i < alphabet.length; i++) lookup.set(alphabet[i], i);
+  const idx = (ch: string | undefined) => (ch === undefined ? -1 : B64_ALPHA.indexOf(ch));
   const bytes: number[] = [];
   for (let i = 0; i < cleaned.length; i += 4) {
-    const c0 = lookup.get(cleaned[i]) ?? 0;
-    const c1 = lookup.get(cleaned[i + 1]) ?? 0;
-    const c2 = i + 2 < cleaned.length ? lookup.get(cleaned[i + 2]) : undefined;
-    const c3 = i + 3 < cleaned.length ? lookup.get(cleaned[i + 3]) : undefined;
-    const n = (c0 << 18) | (c1 << 12) | ((c2 ?? 0) << 6) | (c3 ?? 0);
+    const c0 = Math.max(0, idx(cleaned[i]));
+    const c1 = Math.max(0, idx(cleaned[i + 1]));
+    const c2 = idx(cleaned[i + 2]);
+    const c3 = idx(cleaned[i + 3]);
+    const n = (c0 << 18) | (c1 << 12) | (Math.max(0, c2) << 6) | Math.max(0, c3);
     bytes.push((n >> 16) & 0xff);
-    if (c2 !== undefined) bytes.push((n >> 8) & 0xff);
-    if (c3 !== undefined) bytes.push(n & 0xff);
+    if (c2 >= 0) bytes.push((n >> 8) & 0xff);
+    if (c3 >= 0) bytes.push(n & 0xff);
   }
   return new Uint8Array(bytes);
 }
@@ -1992,6 +1990,9 @@ function toBase64UrlBytes(bytes: Uint8Array): string {
 }
 
 function fromBase64UrlBytes(input: string): Uint8Array | null {
+  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
+    return null;
+  }
   try {
     const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
     return decodeBase64ToBytes(padded);

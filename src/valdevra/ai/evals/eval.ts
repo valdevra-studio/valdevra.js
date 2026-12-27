@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_EVAL_KEYS } from '../../htmlInternals.ts';
-import { own } from '../../runtimeInternals.ts';
+import { own, setOwn } from '../../runtimeInternals.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import type { AiModelAdapter } from '../models.ts';
 import { emptyAiUsage, mergeAiUsage, type AiMessage, type AiUsage } from '../types.ts';
@@ -9,23 +9,33 @@ function sanitizeUnitThreshold(value: number | undefined, fallback: number): num
   return Math.min(1, Math.max(0, value));
 }
 
-function sanitizeJudgeJson(value: unknown, depth = 0): unknown {
+function sanitizeJudgeJson(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): unknown {
   if (depth > 16) {
     throw new RangeError('Judge JSON exceeds maximum nesting depth');
   }
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => sanitizeJudgeJson(item, depth + 1));
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_EVAL_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: sanitizeJudgeJson(v, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+  const obj = value as object;
+  if (seen.has(obj)) {
+    throw new RangeError('Circular reference detected in judge JSON');
   }
-  return out;
+  seen.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeJudgeJson(item, depth + 1, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_EVAL_KEYS.has(k)) continue;
+      setOwn(out, k, sanitizeJudgeJson(v, depth + 1, seen));
+    }
+    return out;
+  } finally {
+    seen.delete(obj);
+  }
 }
 
 function safeCompareStringify(value: unknown): string {
@@ -45,12 +55,7 @@ function safeCompareStringify(value: unknown): string {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
           if (UNSAFE_EVAL_KEYS.has(k)) continue;
-          Object.defineProperty(out, k, {
-            value: normalize(v, depth + 1),
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setOwn(out, k, normalize(v, depth + 1));
         }
         return out;
       } finally {
@@ -599,12 +604,7 @@ export async function runAgentEvaluation(options: {
   const metricAverages: Record<string, number> = {};
   for (const [metric, bucket] of metricTotals.entries()) {
     if (UNSAFE_EVAL_KEYS.has(metric)) continue;
-    Object.defineProperty(metricAverages, metric, {
-      value: Number((bucket.sum / Math.max(1, bucket.count)).toFixed(4)),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(metricAverages, metric, Number((bucket.sum / Math.max(1, bucket.count)).toFixed(4)));
   }
 
   return {

@@ -3,7 +3,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_RSC_KEYS,
 } from './htmlInternals.ts';
-import { isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, utf8, utf8Dec } from './runtimeInternals.ts';
+import { fnv1aHex, isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, setOwn as setProp, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -129,17 +129,7 @@ function isClientRef(value: unknown): value is ClientComponentReference {
 }
 
 function digestErrorMessage(message: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < message.length; i++) {
-    hash ^= message.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `VWF-RSC-${(hash >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
-}
-
-
-function setProp(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+  return `VWF-RSC-${fnv1aHex(message).toUpperCase()}`;
 }
 
 const MAX_RSC_PAYLOAD_DEPTH = 32;

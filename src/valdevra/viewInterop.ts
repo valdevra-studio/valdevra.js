@@ -1,4 +1,4 @@
-import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
 import { own } from './runtimeInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
@@ -1367,7 +1367,7 @@ const ALLOWED_PRELOAD_AS = new Set([
   'track',
 ]);
 
-const SRI_TOKEN_RE = /^(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2}(?:\s+(?:sha256|sha384|sha512)-[A-Za-z0-9+/]+={0,2})*$/;
+
 
 function isSafeHintHref(href: string): boolean {
   // eslint-disable-next-line no-control-regex
@@ -1388,10 +1388,7 @@ function isSafeHintHref(href: string): boolean {
   return true;
 }
 
-function isSafeIntegrity(integrity: string): boolean {
-  const trimmed = integrity.trim();
-  return trimmed.length > 0 && trimmed.length <= 512 && SRI_TOKEN_RE.test(trimmed);
-}
+
 
 function isSafeMediaQuery(media: string): boolean {
   return media.length > 0 && media.length <= 256 && !CONTROL_CHAR_RE.test(media);

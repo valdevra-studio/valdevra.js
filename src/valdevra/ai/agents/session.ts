@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_SESSION_KEYS } from '../../htmlInternals.ts';
-import { sanitizeFiniteInt } from '../../runtimeInternals.ts';
+import { sanitizeFiniteInt, setOwn as safeDefineSessionProp } from '../../runtimeInternals.ts';
 import { createScopedStateManager, type StateScopeType } from '../../store.ts';
 import type { AiScopedStateManagerRef } from '../context.ts';
 import type { AiEvent } from '../events.ts';
@@ -67,15 +67,6 @@ function nextSessionId(): string {
 }
 
 
-
-function safeDefineSessionProp(obj: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(obj, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
 
 function parseStateDeltaKey(
   rawKey: string,

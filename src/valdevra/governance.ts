@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { fnv1aHex, own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { bytesToHex, fnv1aHex, own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -119,9 +119,7 @@ async function computeHmacSha256Hex(secret: string, payload: string): Promise<st
     keyBytes.fill(0);
   }
   const sig = await crypto.subtle.sign('HMAC', key, utf8.encode(payload));
-  return Array.from(new Uint8Array(sig))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return bytesToHex(new Uint8Array(sig));
 }
 
 const clampMinInt = (val: unknown, min: number, fallback: number): number =>

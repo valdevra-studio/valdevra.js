@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GRAPHQL_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, own, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isContentLengthExceeded, own, setSafeOwn as setSafeGraphqlField, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { TableDefinition } from './repository.ts';
 
@@ -610,10 +610,7 @@ export interface ParsedGraphqlDocument {
   fragments: Map<string, FragmentNode>;
 }
 
-function setSafeGraphqlField(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (!key || UNSAFE_GRAPHQL_KEYS.has(key)) return;
-  setOwn(target, key, value);
-}
+
 
 function sanitizeGraphqlInput<T = unknown>(value: T, depth = 0): T {
   if (value === null || typeof value !== 'object') return value;
@@ -750,14 +747,7 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
       const name = expect('NAME').value;
       expect('PUNCT', ':');
       const val = parseValue(depth + 1);
-      if (!UNSAFE_GRAPHQL_KEYS.has(name)) {
-        Object.defineProperty(args, name, {
-          value: val,
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-      }
+      setSafeGraphqlField(args, name, val);
     }
     return args;
   }

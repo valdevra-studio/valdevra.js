@@ -1252,6 +1252,36 @@ test('@valdevra/ai-agents ADR-288: session and runner reuse shared sanitizeFinit
   assert.ok(await store.get('t1'));
 });
 
+test('@valdevra/ai-agents ADR-298: entire src/valdevra/ai tree has zero raw Object.defineProperty and llmAgent detects JSON cycles', async () => {
+  const { readdirSync, readFileSync, statSync } = await import('node:fs');
+  const { join, resolve } = await import('node:path');
+  const walk = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) {
+        out.push(...walk(full));
+      } else if (/\.(ts|tsx)$/.test(entry) && !entry.includes('.test.')) {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+  const aiRoot = resolve(process.cwd(), 'src/valdevra/ai');
+  const files = walk(aiRoot);
+  assert.ok(files.length > 20, `Expected AI module files under ${aiRoot}`);
+  for (const file of files) {
+    const src = readFileSync(file, 'utf8');
+    assert.equal(
+      src.includes('Object.defineProperty('),
+      false,
+      `Expected no raw Object.defineProperty( in ${file}`
+    );
+  }
+  const llmSrc = readFileSync(resolve(aiRoot, 'agents/llmAgent.ts'), 'utf8');
+  assert.ok(llmSrc.includes('Circular reference detected in agent JSON'));
+});
+
 
 
 

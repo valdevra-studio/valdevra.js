@@ -10,6 +10,7 @@ import {
   type createCapabilityRegistry,
 } from '../governance.ts';
 import { UNSAFE_KEYS } from '../htmlInternals.ts';
+import { setOwn } from '../runtimeInternals.ts';
 import type { JsonSchemaNode, Schema } from '../validator.ts';
 import type { AiInvocationContext } from './context.ts';
 import type { AiModelToolDeclaration } from './models.ts';
@@ -159,12 +160,7 @@ function inspectZodDefToJsonSchema(schema: unknown): JsonSchemaNode | null {
           if (UNSAFE_KEYS.has(key)) continue;
           const node = inspectZodDefToJsonSchema(fieldSchema) ?? {};
           const { optional: isOptional, ...cleanNode } = node;
-          Object.defineProperty(properties, key, {
-            value: cleanNode,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setOwn(properties, key, cleanNode);
           if (!isOptional) {
             required.push(key);
           }

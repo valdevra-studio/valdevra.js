@@ -1476,5 +1476,15 @@ test('ADR-272: src/components references public @valdevra/valdevra instead of pr
   assert.deepEqual(stale, []);
 });
 
-
+test('ADR-293: rscClient.tsx reuses shared own and utf8 helpers from runtimeInternals.ts', async () => {
+  const fs = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const src = fs.readFileSync(
+    fileURLToPath(new URL('../../../src/valdevra/rscClient.tsx', import.meta.url)),
+    'utf8'
+  );
+  assert.equal(/new TextEncoder\(/.test(src), false);
+  assert.equal(/Object\.prototype\.hasOwnProperty\.call\(/.test(src), false);
+  assert.ok(src.includes("from './runtimeInternals.ts'"));
+});
 
