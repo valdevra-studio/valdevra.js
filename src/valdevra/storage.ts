@@ -1539,7 +1539,11 @@ export function createArtifactStorageAdapter(
     if (typeof art.metadata?.[META_ACTORS_KEY] === 'string') {
       try {
         const parsed = JSON.parse(String(art.metadata[META_ACTORS_KEY]));
-        if (Array.isArray(parsed)) allowedActors = parsed.map(String);
+        if (Array.isArray(parsed)) {
+          allowedActors = parsed.filter(
+            (actor): actor is string => typeof actor === 'string' && actor.length > 0 && !CONTROL_CHAR_RE.test(actor)
+          );
+        }
       } catch {
         allowedActors = undefined;
       }
@@ -1803,12 +1807,14 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
   async function scanAllMetas(): Promise<StorageObjectMetadata[]> {
     const out: StorageObjectMetadata[] = [];
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
     for (let page = 0; page < 100; page++) {
       const res = await adapter.list({ cursor, limit: 250, includeExpired: true });
       for (const obj of res.objects) {
         out.push(obj);
       }
-      if (!res.truncated || !res.cursor) break;
+      if (!res.truncated || typeof res.cursor !== 'string' || !res.cursor || seenCursors.has(res.cursor)) break;
+      seenCursors.add(res.cursor);
       cursor = res.cursor;
     }
     return out;
@@ -1944,12 +1950,14 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
   async function scanAllObjects(includeExpired = true): Promise<StorageObjectMetadata[]> {
     const out: StorageObjectMetadata[] = [];
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
     for (let page = 0; page < 200; page++) {
       const res = await adapter.list({ cursor, limit: 250, includeExpired });
       for (const obj of res.objects) {
         out.push(obj);
       }
-      if (!res.truncated || !res.cursor) break;
+      if (!res.truncated || typeof res.cursor !== 'string' || !res.cursor || seenCursors.has(res.cursor)) break;
+      seenCursors.add(res.cursor);
       cursor = res.cursor;
     }
     return out;
@@ -2456,12 +2464,14 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     const cleanPrefix = normalizeStorageKey(prefix, { allowPrefix: true });
     let removed = 0;
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
     for (let page = 0; page < 200; page++) {
       const res = await adapter.list({ prefix: cleanPrefix, cursor, limit: 200, includeExpired: true });
       for (const obj of res.objects) {
         if (await remove(obj.key, context)) removed += 1;
       }
-      if (!res.truncated || !res.cursor) break;
+      if (!res.truncated || typeof res.cursor !== 'string' || !res.cursor || seenCursors.has(res.cursor)) break;
+      seenCursors.add(res.cursor);
       cursor = res.cursor;
     }
     return removed;

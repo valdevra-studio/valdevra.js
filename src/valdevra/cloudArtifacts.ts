@@ -654,6 +654,7 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
 
     const collected: Array<{ objectKey: string; sizeBytes: number; lastModified: string }> = [];
     let continuationToken: string | undefined;
+    const seenTokens = new Set<string>();
 
     for (let page = 0; page < 100; page++) {
       const url = buildObjectUrl(undefined, {
@@ -682,9 +683,10 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
       }
       const isTruncated = (extractXmlTags(xml, 'IsTruncated')[0] ?? '').toLowerCase() === 'true';
       const nextToken = extractXmlTags(xml, 'NextContinuationToken')[0];
-      if (!isTruncated || !nextToken || nextToken === continuationToken) {
+      if (!isTruncated || !nextToken || nextToken === continuationToken || seenTokens.has(nextToken)) {
         break;
       }
+      seenTokens.add(nextToken);
       continuationToken = nextToken;
     }
 
@@ -954,6 +956,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       metadata?: Record<string, string>;
     }> = [];
     let pageToken: string | undefined;
+    const seenPageTokens = new Set<string>();
 
     for (let page = 0; page < 100; page++) {
       const u = new URL(`${baseEndpoint}/storage/v1/b/${encodeURIComponent(bucket)}/o`);
@@ -995,14 +998,20 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       };
       if (Array.isArray(json.items)) {
         for (const item of json.items) {
-          if (item && typeof item === 'object' && typeof item.name === 'string') {
+          if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.name === 'string') {
             collected.push(item);
           }
         }
       }
-      if (typeof json.nextPageToken !== 'string' || !json.nextPageToken || json.nextPageToken === pageToken) {
+      if (
+        typeof json.nextPageToken !== 'string' ||
+        !json.nextPageToken ||
+        json.nextPageToken === pageToken ||
+        seenPageTokens.has(json.nextPageToken)
+      ) {
         break;
       }
+      seenPageTokens.add(json.nextPageToken);
       pageToken = json.nextPageToken;
     }
 
@@ -1117,7 +1126,18 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     if (!metaRes.ok) {
       throw new ValdevraArtifactError('GCS_GET_FAILED', `GCS metadata read failed for "${key}" (HTTP ${metaRes.status})`);
     }
-    const rawItemJson: unknown = await metaRes.json();
+    const rawMetaText = await readCloudTextWithLimit(
+      metaRes,
+      MAX_CLOUD_LIST_BYTES,
+      'GCS_GET_FAILED',
+      `GCS metadata response for "${key}"`
+    );
+    let rawItemJson: unknown;
+    try {
+      rawItemJson = JSON.parse(rawMetaText) as unknown;
+    } catch {
+      throw new ValdevraArtifactError('GCS_GET_FAILED', `GCS metadata response returned invalid JSON for "${key}"`);
+    }
     if (!rawItemJson || typeof rawItemJson !== 'object' || Array.isArray(rawItemJson)) {
       throw new ValdevraArtifactError('GCS_GET_FAILED', `GCS metadata response was malformed for "${key}"`);
     }

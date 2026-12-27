@@ -341,7 +341,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
           ev.type === 'content_block_start' &&
           evIndex !== undefined &&
           ev.content_block &&
-          typeof ev.content_block === 'object'
+          typeof ev.content_block === 'object' &&
+          !Array.isArray(ev.content_block)
         ) {
           if (ev.content_block.type === 'text') {
             blocks.set(evIndex, {
@@ -383,7 +384,8 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
           ev.type === 'content_block_delta' &&
           evIndex !== undefined &&
           ev.delta &&
-          typeof ev.delta === 'object'
+          typeof ev.delta === 'object' &&
+          !Array.isArray(ev.delta)
         ) {
           const blk = blocks.get(evIndex);
           if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string' && ev.delta.text) {

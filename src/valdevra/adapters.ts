@@ -552,6 +552,7 @@ export function adaptRedisLikeCache(
   async function scanKeysByPattern(qualifiedPattern: string): Promise<string[]> {
     if (typeof client.scan === 'function') {
       const found: string[] = [];
+      const seenCursors = new Set<string>(['0']);
       let cursor: string | number = '0';
       let guard = 0;
       do {
@@ -564,13 +565,16 @@ export function adaptRedisLikeCache(
         const batch: string[] = Array.isArray(res) ? res[1] : res.keys;
         if (Array.isArray(batch)) {
           for (const key of batch) {
-            found.push(key);
+            if (typeof key === 'string') found.push(key);
           }
         }
         if (nextCursor === undefined || nextCursor === null) break;
+        const nextCursorKey = String(nextCursor);
+        if (nextCursorKey === '0' || seenCursors.has(nextCursorKey)) break;
+        seenCursors.add(nextCursorKey);
         cursor = nextCursor;
         guard += 1;
-      } while (String(cursor) !== '0' && guard < 1000);
+      } while (guard < 1000);
       return Array.from(new Set(found));
     }
     if (typeof client.keys === 'function') {

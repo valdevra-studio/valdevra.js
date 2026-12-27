@@ -846,3 +846,18 @@ test('@valdevra/ai-core ADR-315: createMockModel.generateStream guards malformed
   }
   assert.equal(secondDeltas.length, 0);
 });
+
+test('@valdevra/ai-core ADR-325: extractToolJsonSchema caps cyclic _def recursion and ignores array shapes', async () => {
+  const { extractToolJsonSchema } = await import('../../../src/valdevra/ai/tools.ts');
+  const cyclic: { _def: { typeName: string; innerType?: unknown } } = {
+    _def: { typeName: 'ZodOptional' },
+  };
+  cyclic._def.innerType = cyclic;
+  const schema = extractToolJsonSchema(cyclic as never);
+  assert.equal(typeof schema, 'object');
+
+  const arrayShape = { _def: { typeName: 'ZodObject', shape: ['ignored'] } };
+  const objSchema = extractToolJsonSchema(arrayShape as never);
+  assert.deepEqual(objSchema.properties, {});
+});
+

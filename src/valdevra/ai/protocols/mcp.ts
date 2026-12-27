@@ -334,7 +334,10 @@ export function createMcpServer(config: McpServerConfig): McpServer {
           }
 
           const rawArgs =
-            params.arguments !== undefined && typeof params.arguments === 'object' && params.arguments !== null
+            params.arguments !== undefined &&
+            typeof params.arguments === 'object' &&
+            params.arguments !== null &&
+            !Array.isArray(params.arguments)
               ? params.arguments
               : {};
 
@@ -491,7 +494,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             return makeRpcError(id, -32602, `Prompt "${name}" not found`);
           }
           const rawArgs =
-            params.arguments && typeof params.arguments === 'object'
+            params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
               ? (params.arguments as Record<string, unknown>)
               : {};
           const stringArgs: Record<string, string> = {};
@@ -620,6 +623,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
+        !Array.isArray(parsed) &&
         (parsed as { method?: unknown }).method === 'initialize' &&
         !sessionId
       ) {
@@ -1026,9 +1030,11 @@ export function createMcpClient(config: McpClientConfig): McpClient {
       );
       if (result && typeof result === 'object' && !Array.isArray(result)) {
         serverInfo =
-          result.serverInfo && typeof result.serverInfo === 'object' ? result.serverInfo : undefined;
+          result.serverInfo && typeof result.serverInfo === 'object' && !Array.isArray(result.serverInfo)
+            ? result.serverInfo
+            : undefined;
         capabilities =
-          result.capabilities && typeof result.capabilities === 'object'
+          result.capabilities && typeof result.capabilities === 'object' && !Array.isArray(result.capabilities)
             ? result.capabilities
             : undefined;
       }

@@ -1013,7 +1013,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const nextEndpoint =
       input.endpoint !== undefined ? assertSafeEndpoint(input.endpoint) : prev?.endpoint ?? null;
 
-    if (input.credentials) {
+    const validatedCredentials: Array<[string, string]> = [];
+    if (input.credentials !== undefined) {
+      if (!input.credentials || typeof input.credentials !== 'object' || Array.isArray(input.credentials)) {
+        throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credentials must be a plain object');
+      }
       for (const [rawKey, rawVal] of Object.entries(input.credentials)) {
         if (UNSAFE_KEYS.has(rawKey)) continue;
         if (CONTROL_CHAR_RE.test(rawKey)) {
@@ -1021,9 +1025,17 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
         }
         const cleanKey = rawKey.trim();
         if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
-        if (typeof rawVal !== 'string' || rawVal.trim().length === 0) continue;
+        if (typeof rawVal !== 'string') continue;
+        if (CONTROL_CHAR_RE.test(rawVal)) {
+          throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credential value contains illegal control characters');
+        }
+        const cleanVal = rawVal.trim();
+        if (!cleanVal) continue;
+        validatedCredentials.push([cleanKey, cleanVal]);
+      }
+      for (const [cleanKey, cleanVal] of validatedCredentials) {
         const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
-        await secretStore.setSecret(vaultKey, rawVal.trim());
+        await secretStore.setSecret(vaultKey, cleanVal);
         secretManager.invalidate(vaultKey);
       }
     }
@@ -1086,25 +1098,38 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const { projectId, environment } = getScope(input.projectId, input.environment);
     checkPermission(input.grantedPermissions, 'integrations:rotate', input.actorId, manifest.id);
 
-    let rotatedCount = 0;
+    if (!input.credentials || typeof input.credentials !== 'object' || Array.isArray(input.credentials)) {
+      throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credentials must be a plain object');
+    }
+    const validatedCredentials: Array<[string, string]> = [];
     for (const [rawKey, rawVal] of Object.entries(input.credentials)) {
       if (UNSAFE_KEYS.has(rawKey)) continue;
       if (CONTROL_CHAR_RE.test(rawKey)) {
         throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
       }
       const cleanKey = rawKey.trim();
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey) || typeof rawVal !== 'string' || !rawVal.trim()) continue;
-      const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
-      await secretStore.rotateSecret(vaultKey, rawVal.trim());
-      secretManager.invalidate(vaultKey);
-      rotatedCount += 1;
+      if (!cleanKey || UNSAFE_KEYS.has(cleanKey) || typeof rawVal !== 'string') continue;
+      if (CONTROL_CHAR_RE.test(rawVal)) {
+        throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credential value contains illegal control characters');
+      }
+      const cleanVal = rawVal.trim();
+      if (!cleanVal) continue;
+      validatedCredentials.push([cleanKey, cleanVal]);
     }
 
-    if (rotatedCount === 0) {
+    if (validatedCredentials.length === 0) {
       throw new ValdevraSecretError(
         'INVALID_SECRET_VALUE',
         'At least one non-empty credential value is required to rotate'
       );
+    }
+
+    let rotatedCount = 0;
+    for (const [cleanKey, cleanVal] of validatedCredentials) {
+      const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
+      await secretStore.rotateSecret(vaultKey, cleanVal);
+      secretManager.invalidate(vaultKey);
+      rotatedCount += 1;
     }
 
     const stateKey = buildStateKey(projectId, environment, manifest.id);

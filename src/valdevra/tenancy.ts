@@ -118,6 +118,12 @@ export function createTenantRegistry(
   const storageUsage = new Map<string, number>();
 
   function registerTenant(input: RegisterTenantInput): TenantRecord {
+    if (typeof input.slug !== 'string' || CONTROL_CHAR_RE.test(input.slug)) {
+      throw new ValdevraTenantError('INVALID_TENANT', 'Tenant slug contains invalid characters', 400);
+    }
+    if (typeof input.name !== 'string' || CONTROL_CHAR_RE.test(input.name)) {
+      throw new ValdevraTenantError('INVALID_TENANT', 'Tenant name contains invalid characters', 400);
+    }
     const slug = normalizeTenantSlug(input.slug);
     if (!slug || slug.length < 2) {
       throw new ValdevraTenantError('INVALID_TENANT', 'Tenant slug must contain at least 2 valid characters', 400);
@@ -488,6 +494,9 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
   where?: WhereFilter<TRecord>,
   tenantField: keyof TRecord & string = 'tenantId' as keyof TRecord & string
 ): WhereFilter<TRecord> {
+  if (typeof tenantId !== 'string') {
+    throw new ValdevraTenantError('INVALID_TENANT', 'Cannot scope repository query without a non-empty tenantId', 400);
+  }
   const cleanTenant = tenantId.trim();
   if (!cleanTenant || CONTROL_CHAR_RE.test(tenantId)) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Cannot scope repository query without a non-empty tenantId', 400);
@@ -496,7 +505,7 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
     throw new ValdevraTenantError('INVALID_TENANT', `Unsafe tenant field "${tenantField}"`, 400);
   }
   const scoped: Record<string, unknown> = {};
-  if (where && typeof where === 'object') {
+  if (where && typeof where === 'object' && !Array.isArray(where)) {
     for (const [k, v] of Object.entries(where as Record<string, unknown>)) {
       if (UNSAFE_TENANT_KEYS.has(k)) continue;
       setOwn(scoped, k, v);

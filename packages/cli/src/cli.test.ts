@@ -2848,3 +2848,131 @@ test('ADR-308: cli.ts computes a11y and seo minimum scores iteratively without M
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ADR-322: CLI handles null/malformed migrations.json safely and cleans up SSE smoke reader', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-adr322-'));
+  try {
+    const valdevraDir = path.join(tmpDir, '.valdevra');
+    fs.mkdirSync(valdevraDir, { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'migrations'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'migrations', '0001_init.sql'),
+      'CREATE TABLE items (id INT);\n',
+      'utf8'
+    );
+
+    // 1. Null migrations.json does not crash cache inspect or db status
+    fs.writeFileSync(path.join(valdevraDir, 'migrations.json'), 'null', 'utf8');
+    const cacheCode = await runValdevraCli(['cache', 'stats', tmpDir, '--json'], {
+      cwd: tmpDir,
+      log: () => {},
+      error: () => {},
+    });
+    assert.equal(cacheCode, 0);
+
+    const statusNullLogs: string[] = [];
+    const statusNullCode = await runValdevraCli(['migrate', 'status', tmpDir, '--json'], {
+      cwd: tmpDir,
+      log: (l) => statusNullLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(statusNullCode, 0);
+
+    // 2. Malformed entries inside applied[] are filtered without throwing TypeError
+    fs.writeFileSync(
+      path.join(valdevraDir, 'migrations.json'),
+      JSON.stringify({ applied: [null, 42, [], { version: -1, checksum: 'x' }, { version: 1, checksum: 'bad' }] }),
+      'utf8'
+    );
+    const statusLogs: string[] = [];
+    const statusCode = await runValdevraCli(['migrate', 'status', tmpDir, '--json'], {
+      cwd: tmpDir,
+      log: (l) => statusLogs.push(l),
+      error: () => {},
+    });
+    assert.equal(statusCode, 0);
+    assert.ok(statusLogs.join('\n').includes('"status": "DRIFT"'));
+
+    // 3. Verify dev --smoke SSE reader tracks streamDone, single pendingRead, and cancels in finally
+    const cliSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/cli.ts'), 'utf8');
+    assert.ok(cliSrc.includes('let streamDone = false;'));
+    assert.ok(cliSrc.includes('let pendingRead: Promise<void> | null = null;'));
+    assert.ok(cliSrc.includes('await reader.cancel().catch(() => {});'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ADR-323: inspectValdevraProject validates package.json, workspace manifests, and config port bounds', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-adr323-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({
+        name: 123,
+        version: [],
+        type: false,
+        engines: { node: 22 },
+        dependencies: 'oops',
+        devDependencies: ['@valdevra/cli'],
+        peerDependencies: null,
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'valdevra.config.ts'),
+      'export default { appName: "bad-port-app", target: "node", routing: "file-based", port: 999999 };\n',
+      'utf8'
+    );
+    fs.mkdirSync(path.join(tmpDir, 'packages', 'bad-ws'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'packages', 'bad-ws', 'package.json'),
+      JSON.stringify({
+        name: 99,
+        version: {},
+        dependencies: 'not-a-map',
+        peerDependencies: ['ignored'],
+        devDependencies: 42,
+      }),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(tmpDir, 'packages', 'null-ws'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'packages', 'null-ws', 'package.json'), 'null', 'utf8');
+
+    const logs: string[] = [];
+    const code = await runValdevraCli(['inspect', tmpDir, '--json'], {
+      cwd: tmpDir,
+      log: (l) => logs.push(l),
+      error: () => {},
+    });
+    assert.equal(code, 0);
+    const report = JSON.parse(logs.join('\n')) as {
+      config: { packageName?: string; packageVersion?: string; moduleType?: string; port?: number };
+      deps: {
+        packageManagerEngine?: string;
+        runtimeDependencies: string[];
+        devDependencies: string[];
+        workspacePackages: Array<{
+          name: string;
+          version: string;
+          runtimeDependencies: string[];
+          peerDependencies: string[];
+        }>;
+      };
+    };
+    assert.equal(report.config.packageName, undefined);
+    assert.equal(report.config.packageVersion, undefined);
+    assert.equal(report.config.moduleType, undefined);
+    assert.equal(report.config.port, undefined);
+    assert.equal(report.deps.packageManagerEngine, undefined);
+    assert.deepEqual(report.deps.runtimeDependencies, []);
+    assert.deepEqual(report.deps.devDependencies, []);
+    assert.equal(report.deps.workspacePackages.length, 1);
+    assert.equal(report.deps.workspacePackages[0]?.name, '@valdevra/bad-ws');
+    assert.equal(report.deps.workspacePackages[0]?.version, '0.0.0');
+    assert.deepEqual(report.deps.workspacePackages[0]?.runtimeDependencies, []);
+    assert.deepEqual(report.deps.workspacePackages[0]?.peerDependencies, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

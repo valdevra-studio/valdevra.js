@@ -399,7 +399,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       if (job.attempts <= job.maxRetries) {
         const exponent = Math.min(30, Math.max(0, job.attempts - 1));
         const delay = Math.min(24 * 60 * 60 * 1000, baseBackoffMs * Math.pow(2, exponent));
-        job.availableAt = Date.now() + delay;
+        job.availableAt = Math.min(8_640_000_000_000_000, Date.now() + delay);
         job.status = 'retrying';
       } else {
         job.status = 'failed';
@@ -438,7 +438,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   async function processReady(now = Date.now()): Promise<number> {
     const readyNow = Number.isFinite(now) ? now : Date.now();
     let processed = 0;
-    while (true) {
+    for (let round = 0; round < 10_000; round++) {
       const batch = claimReadyBatch(readyNow);
       if (batch.length === 0) break;
       await Promise.all(batch.map((job) => executeClaimedJob(job)));

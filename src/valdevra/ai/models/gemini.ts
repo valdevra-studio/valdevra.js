@@ -357,7 +357,10 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
         }
 
         const candidate =
-          Array.isArray(json.candidates) && json.candidates[0] && typeof json.candidates[0] === 'object'
+          Array.isArray(json.candidates) &&
+          json.candidates[0] &&
+          typeof json.candidates[0] === 'object' &&
+          !Array.isArray(json.candidates[0])
             ? json.candidates[0]
             : undefined;
         if (!candidate) continue;

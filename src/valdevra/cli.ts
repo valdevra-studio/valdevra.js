@@ -391,21 +391,24 @@ function detectMissingValdevraPackages(
     const pkgPath = path.join(cursor, 'package.json');
     if (fs.existsSync(pkgPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
-          dependencies?: Record<string, string>;
-          devDependencies?: Record<string, string>;
-          peerDependencies?: Record<string, string>;
-          optionalDependencies?: Record<string, string>;
-        };
-        for (const section of [
-          pkg.dependencies,
-          pkg.devDependencies,
-          pkg.peerDependencies,
-          pkg.optionalDependencies,
-        ]) {
-          if (section && typeof section === 'object') {
-            for (const name of Object.keys(section)) {
-              if (name.startsWith('@valdevra/')) declared.add(name);
+        const rawPkg: unknown = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (rawPkg && typeof rawPkg === 'object' && !Array.isArray(rawPkg)) {
+          const pkg = rawPkg as {
+            dependencies?: unknown;
+            devDependencies?: unknown;
+            peerDependencies?: unknown;
+            optionalDependencies?: unknown;
+          };
+          for (const section of [
+            pkg.dependencies,
+            pkg.devDependencies,
+            pkg.peerDependencies,
+            pkg.optionalDependencies,
+          ]) {
+            if (section && typeof section === 'object' && !Array.isArray(section)) {
+              for (const name of Object.keys(section)) {
+                if (name.startsWith('@valdevra/')) declared.add(name);
+              }
             }
           }
         }
@@ -643,22 +646,35 @@ export function inspectValdevraProject(
   const pkgPath = path.join(rootDir, 'package.json');
   if (fs.existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
-        name?: string;
-        version?: string;
-        type?: string;
-        engines?: { node?: string };
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-        peerDependencies?: Record<string, string>;
-      };
-      if (pkg.name) config.packageName = pkg.name;
-      if (pkg.version) config.packageVersion = pkg.version;
-      if (pkg.type) config.moduleType = pkg.type;
-      if (pkg.engines?.node) packageManagerEngine = pkg.engines.node;
-      rootDepsList = Object.keys(pkg.dependencies ?? {}).sort();
-      rootDevDepsList = Object.keys(pkg.devDependencies ?? {}).sort();
-      rootPeerDepsList = Object.keys(pkg.peerDependencies ?? {}).sort();
+      const rawPkg: unknown = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (rawPkg && typeof rawPkg === 'object' && !Array.isArray(rawPkg)) {
+        const pkg = rawPkg as {
+          name?: unknown;
+          version?: unknown;
+          type?: unknown;
+          engines?: unknown;
+          dependencies?: unknown;
+          devDependencies?: unknown;
+          peerDependencies?: unknown;
+        };
+        if (typeof pkg.name === 'string' && pkg.name) config.packageName = pkg.name;
+        if (typeof pkg.version === 'string' && pkg.version) config.packageVersion = pkg.version;
+        if (typeof pkg.type === 'string' && pkg.type) config.moduleType = pkg.type;
+        if (
+          pkg.engines &&
+          typeof pkg.engines === 'object' &&
+          !Array.isArray(pkg.engines) &&
+          typeof (pkg.engines as { node?: unknown }).node === 'string' &&
+          (pkg.engines as { node: string }).node
+        ) {
+          packageManagerEngine = (pkg.engines as { node: string }).node;
+        }
+        const keysOf = (map: unknown): string[] =>
+          map && typeof map === 'object' && !Array.isArray(map) ? Object.keys(map).sort() : [];
+        rootDepsList = keysOf(pkg.dependencies);
+        rootDevDepsList = keysOf(pkg.devDependencies);
+        rootPeerDepsList = keysOf(pkg.peerDependencies);
+      }
     } catch {
       // Ignore malformed package.json
     }
@@ -676,7 +692,12 @@ export function inspectValdevraProject(
     if (appMatch) config.appName = appMatch[1];
     if (targetMatch) config.runtimeTarget = targetMatch[1];
     if (routingMatch) config.routingMode = routingMatch[1];
-    if (portMatch) config.port = Number(portMatch[1]);
+    if (portMatch) {
+      const parsedPort = Number(portMatch[1]);
+      if (Number.isSafeInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535) {
+        config.port = parsedPort;
+      }
+    }
     break;
   }
 
@@ -1089,19 +1110,25 @@ export function inspectValdevraProject(
       if (!fs.existsSync(wsPkgPath)) continue;
       try {
         const raw = fs.readFileSync(wsPkgPath, 'utf8');
-        const wsPkg = JSON.parse(raw) as {
-          name?: string;
-          version?: string;
-          dependencies?: Record<string, string>;
-          devDependencies?: Record<string, string>;
-          peerDependencies?: Record<string, string>;
+        const rawWsPkg: unknown = JSON.parse(raw);
+        if (!rawWsPkg || typeof rawWsPkg !== 'object' || Array.isArray(rawWsPkg)) {
+          continue;
+        }
+        const wsPkg = rawWsPkg as {
+          name?: unknown;
+          version?: unknown;
+          dependencies?: unknown;
+          devDependencies?: unknown;
+          peerDependencies?: unknown;
         };
-        const pkgName = wsPkg.name ?? `@valdevra/${entry.name}`;
-        const runtimeDeps = Object.keys(wsPkg.dependencies ?? {}).sort();
-        const peerDeps = Object.keys(wsPkg.peerDependencies ?? {}).sort();
+        const isMap = (val: unknown): val is Record<string, unknown> =>
+          Boolean(val && typeof val === 'object' && !Array.isArray(val));
+        const pkgName = typeof wsPkg.name === 'string' && wsPkg.name ? wsPkg.name : `@valdevra/${entry.name}`;
+        const runtimeDeps = isMap(wsPkg.dependencies) ? Object.keys(wsPkg.dependencies).sort() : [];
+        const peerDeps = isMap(wsPkg.peerDependencies) ? Object.keys(wsPkg.peerDependencies).sort() : [];
         let hasLeak = false;
         for (const depMap of [wsPkg.dependencies, wsPkg.peerDependencies, wsPkg.devDependencies]) {
-          if (!depMap) continue;
+          if (!isMap(depMap)) continue;
           for (const [depName, depRange] of Object.entries(depMap)) {
             if (typeof depRange === 'string' && depRange.startsWith('workspace:')) {
               hasLeak = true;
@@ -1119,7 +1146,7 @@ export function inspectValdevraProject(
         workspacePackageNames.add(pkgName);
         workspacePackages.push({
           name: pkgName,
-          version: wsPkg.version ?? '0.0.0',
+          version: typeof wsPkg.version === 'string' && wsPkg.version ? wsPkg.version : '0.0.0',
           runtimeDependencies: runtimeDeps,
           peerDependencies: peerDeps,
           hasWorkspaceProtocolLeak: hasLeak,
@@ -1677,8 +1704,12 @@ export function inspectValdevraCache(projectDir: string): ValdevraCacheReport {
   if (fs.existsSync(migPath)) {
     migBytes = fs.statSync(migPath).size;
     try {
-      const parsed = JSON.parse(fs.readFileSync(migPath, 'utf8')) as { applied?: unknown[] };
-      migApplied = Array.isArray(parsed.applied) ? parsed.applied.length : 0;
+      const parsed: unknown = JSON.parse(fs.readFileSync(migPath, 'utf8'));
+      const applied =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as { applied?: unknown }).applied
+          : undefined;
+      migApplied = Array.isArray(applied) ? applied.length : 0;
     } catch {
       migApplied = 0;
     }
@@ -4161,41 +4192,70 @@ export async function runValdevraCli(
           const decoder = new TextDecoder();
           let sseText = '';
           if (reader) {
-            const readMore = async () => {
-              const { value } = await reader.read();
-              if (value) sseText += decoder.decode(value, { stream: true });
+            let streamDone = false;
+            let pendingRead: Promise<void> | null = null;
+            const startRead = () => {
+              if (!pendingRead && !streamDone) {
+                pendingRead = reader
+                  .read()
+                  .then(({ value, done }) => {
+                    if (done) streamDone = true;
+                    else if (value) sseText += decoder.decode(value, { stream: true });
+                  })
+                  .catch(() => {
+                    streamDone = true;
+                  })
+                  .finally(() => {
+                    pendingRead = null;
+                  });
+              }
+              return pendingRead;
             };
-            await readMore();
-            const update = devHandle.rebuild(['src/styles/smoke.css']);
-            const deadline = Date.now() + 1500;
-            while (!sseText.includes('event: css-update') && Date.now() < deadline) {
-              await Promise.race([
-                readMore(),
-                new Promise((r) => setTimeout(r, 80)),
-              ]);
+            try {
+              await startRead();
+              const update = devHandle.rebuild(['src/styles/smoke.css']);
+              const deadline = Date.now() + 1500;
+              while (!sseText.includes('event: css-update') && !streamDone && Date.now() < deadline) {
+                const readPromise = startRead();
+                if (!readPromise) break;
+                let timer: ReturnType<typeof setTimeout> | null = null;
+                await Promise.race([
+                  readPromise,
+                  new Promise<void>((r) => {
+                    timer = setTimeout(r, 80);
+                  }),
+                ]);
+                if (timer !== null) clearTimeout(timer);
+              }
+              const state = devHandle.getState();
+              const summary = {
+                mode: 'native-watch-smoke',
+                url: devHandle.url,
+                sseUrl: devHandle.sseUrl,
+                htmlStatus: pageResp.status,
+                hasHmrScript,
+                sseStatus: sseResp.status,
+                sseReceivedCssUpdate: sseText.includes('event: css-update'),
+                revision: state.revision,
+                rebuildKind: update.kind,
+                chunks: update.manifest.chunks.length,
+              };
+              if (parsed.values.json) {
+                log(JSON.stringify(summary, null, 2));
+              } else {
+                log(
+                  `Valdevra Dev Smoke (${devHandle.url}): html=${pageResp.status} hmrScript=${hasHmrScript} sseCssUpdate=${summary.sseReceivedCssUpdate} rev=${state.revision}`
+                );
+              }
+              return pageResp.ok && hasHmrScript && summary.sseReceivedCssUpdate ? 0 : 1;
+            } finally {
+              abortCtrl.abort();
+              try {
+                await reader.cancel().catch(() => {});
+              } finally {
+                reader.releaseLock?.();
+              }
             }
-            abortCtrl.abort();
-            const state = devHandle.getState();
-            const summary = {
-              mode: 'native-watch-smoke',
-              url: devHandle.url,
-              sseUrl: devHandle.sseUrl,
-              htmlStatus: pageResp.status,
-              hasHmrScript,
-              sseStatus: sseResp.status,
-              sseReceivedCssUpdate: sseText.includes('event: css-update'),
-              revision: state.revision,
-              rebuildKind: update.kind,
-              chunks: update.manifest.chunks.length,
-            };
-            if (parsed.values.json) {
-              log(JSON.stringify(summary, null, 2));
-            } else {
-              log(
-                `Valdevra Dev Smoke (${devHandle.url}): html=${pageResp.status} hmrScript=${hasHmrScript} sseCssUpdate=${summary.sseReceivedCssUpdate} rev=${state.revision}`
-              );
-            }
-            return pageResp.ok && hasHmrScript && summary.sseReceivedCssUpdate ? 0 : 1;
           }
           return 1;
         } finally {
@@ -4393,9 +4453,22 @@ export async function runValdevraCli(
     let appliedList: MigrationEntry[] = [];
     if (fs.existsSync(stateFile)) {
       try {
-        const parsedState = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { applied?: MigrationEntry[] };
-        if (parsedState && Array.isArray(parsedState.applied)) {
-          appliedList = parsedState.applied;
+        const parsedState: unknown = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        const rawApplied =
+          parsedState && typeof parsedState === 'object' && !Array.isArray(parsedState)
+            ? (parsedState as { applied?: unknown }).applied
+            : undefined;
+        if (Array.isArray(rawApplied)) {
+          appliedList = rawApplied.filter((entry): entry is MigrationEntry => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+            const rec = entry as Record<string, unknown>;
+            return (
+              typeof rec.version === 'number' &&
+              Number.isSafeInteger(rec.version) &&
+              rec.version >= 0 &&
+              typeof rec.checksum === 'string'
+            );
+          });
         }
       } catch (err) {
         error(`Corrupt migrations state file "${stateFile}": ${err instanceof Error ? err.message : String(err)}`);

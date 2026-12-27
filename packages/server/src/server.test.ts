@@ -12069,14 +12069,12 @@ test('ADR-228: sessionMiddleware uses own-property readHeaderCI and integrations
 
   const { createIntegrationRegistry } = await import('../../../src/valdevra/integrations.ts');
   let capturedHeaders: Record<string, string> = {};
+  const secretStore = createEncryptedSecretStore({ name: 'adr-228-vault' });
   const registry = createIntegrationRegistry({
     manifests: STANDARD_INTEGRATION_MANIFESTS,
-    secretStore: createEncryptedSecretStore({ name: 'adr-228-vault' }),
+    secretStore,
   });
-  await registry.configure({
-    integrationId: 'api:external',
-    credentials: { token: 'tok\x0bval' },
-  });
+  await secretStore.setSecret('int:["default","development","api:external","token"]', 'tok\x0bval');
   await registry.executeExternalApi({
     url: 'https://api.example.com/ok',
     allowedHosts: ['api.example.com'],
@@ -14850,3 +14848,351 @@ test('ADR-316: createGcsArtifactBackend.listAll skips malformed items and stops 
   assert.equal(calls, 1);
   assert.equal(records.length, 1);
 });
+
+test('ADR-319: registerTenant rejects control-char/non-string slug and name, and server.ts blocks GET GraphQL mutations and record-value control chars', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createTenantRegistry, ValdevraTenantError } = await import('../../../src/valdevra/tenancy.ts');
+
+  const registry = createTenantRegistry();
+  for (const badSlug of ['acme\r\n', 'bad\x00slug', 123 as unknown as string]) {
+    assert.throws(
+      () => registry.registerTenant({ slug: badSlug, name: 'Acme' }),
+      (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+    );
+  }
+  for (const badName of ['Acme\r\nCorp', 'Bad\x7fName', 42 as unknown as string]) {
+    assert.throws(
+      () => registry.registerTenant({ slug: 'acme-corp', name: badName }),
+      (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+    );
+  }
+  const ok = registry.registerTenant({ slug: 'Acme Corp!', name: 'Acme Corp' });
+  assert.equal(ok.slug, 'acme-corp');
+  assert.equal(ok.name, 'Acme Corp');
+
+  const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('function hasControlCharsInRecordValues('));
+  assert.ok(serverSrc.includes('parseGraphqlDocument(query)'));
+  assert.ok(serverSrc.includes('GraphQL mutations are not allowed over HTTP GET'));
+  assert.ok(serverSrc.includes('hasControlCharsInRecordValues(rawBody.define)'));
+  assert.ok(serverSrc.includes('hasControlCharsInRecordValues(rawBody.credentials)'));
+  assert.ok(serverSrc.includes('hasControlCharsInRecordValues(rawBody.headers)'));
+});
+
+test('ADR-320: scopeWhereByTenant, atomic integration credentials, GCS cycling pageTokens, GraphQL untyped arrays, and storage allowedActors filtering', async () => {
+  const { scopeWhereByTenant, ValdevraTenantError } = await import('../../../src/valdevra/tenancy.ts');
+  const { createIntegrationRegistry, defineIntegration } = await import('../../../src/valdevra/integrations.ts');
+  const { ValdevraSecretError } = await import('../../../src/valdevra/governance.ts');
+  const { createGcsArtifactBackend } = await import('../../../src/valdevra/cloudArtifacts.ts');
+  const { executeGraphql, defineGraphqlSchema, graphqlQuery } = await import('../../../src/valdevra/graphql.ts');
+  const { createArtifactStorageAdapter } = await import('../../../src/valdevra/storage.ts');
+
+  // 1. Tenancy: reject non-string tenantId and ignore array `where`
+  assert.throws(
+    () => scopeWhereByTenant(123 as unknown as string),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  const scoped = scopeWhereByTenant('acme', ['bad-entry'] as unknown as Record<string, unknown>);
+  assert.deepEqual(scoped, { tenantId: 'acme' });
+
+  // 2. Integrations: validate credentials atomically (no partial write on bad second key) and reject arrays
+  const customDef = defineIntegration({
+    id: 'custom-test-adr320',
+    name: 'Custom Test',
+    category: 'external-api',
+    provider: 'custom',
+    description: 'Test integration',
+    credentialFields: [
+      { key: 'apiKey', label: 'API Key', required: true, authType: 'api-key' },
+      { key: 'secondary', label: 'Secondary', required: false, authType: 'api-key' },
+    ],
+  });
+  const secretStore = createEncryptedSecretStore({ name: 'adr-320-vault' });
+  const registry = createIntegrationRegistry({ manifests: [customDef], secretStore });
+
+  await assert.rejects(
+    () =>
+      registry.configure({
+        integrationId: 'custom-test-adr320',
+        credentials: ['bad'] as unknown as Record<string, string>,
+        grantedPermissions: ['integrations:write'],
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_SECRET_VALUE'
+  );
+  await assert.rejects(
+    () =>
+      registry.configure({
+        integrationId: 'custom-test-adr320',
+        credentials: { apiKey: 'good-key', secondary: 'bad\r\nvalue' },
+        grantedPermissions: ['integrations:write'],
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_SECRET_VALUE'
+  );
+  const statusAfterFailedConfigure = registry.getStatus('custom-test-adr320');
+  assert.equal(statusAfterFailedConfigure?.configured, false);
+
+  await registry.configure({
+    integrationId: 'custom-test-adr320',
+    credentials: { apiKey: 'initial-valid' },
+    grantedPermissions: ['integrations:write'],
+  });
+  await assert.rejects(
+    () =>
+      registry.rotateCredentials({
+        integrationId: 'custom-test-adr320',
+        credentials: { apiKey: 'new-valid', secondary: 'evil\x00val' },
+        grantedPermissions: ['integrations:rotate'],
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_SECRET_VALUE'
+  );
+  const preserved = await registry.resolveCredential('custom-test-adr320', 'apiKey', {
+    grantedPermissions: ['integrations:read'],
+  });
+  assert.equal(preserved, 'initial-valid');
+
+  // 3. GCS listAll: skip array items and break immediately on cycling pageToken A -> B -> A
+  let gcsCalls = 0;
+  const gcs = createGcsArtifactBackend({
+    bucket: 'test-bucket',
+    accessToken: 'tok',
+    prefix: 'app',
+    fetch: async (url) => {
+      gcsCalls += 1;
+      const u = new URL(String(url));
+      const token = u.searchParams.get('pageToken');
+      const arrItem = Object.assign([], { name: 'app/fake.txt.v1' });
+      if (!token) {
+        return new Response(
+          JSON.stringify({
+            items: [arrItem, { name: 'app/one.txt.v1', size: '1', contentType: 'text/plain' }],
+            nextPageToken: 'tok-A',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (token === 'tok-A') {
+        return new Response(
+          JSON.stringify({
+            items: [{ name: 'app/two.txt.v1', size: '1', contentType: 'text/plain' }],
+            nextPageToken: 'tok-B',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [{ name: 'app/three.txt.v1', size: '1', contentType: 'text/plain' }],
+          nextPageToken: 'tok-A',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const gcsItems = await gcs.listAll();
+  assert.equal(gcsCalls, 3);
+  assert.equal(gcsItems.length, 3);
+
+  // 4. GraphQL completeValue: untyped array field with selectionSet is not coerced into index-keyed object
+  const schema = defineGraphqlSchema({
+    query: {
+      items: graphqlQuery({
+        type: 'CustomPayload',
+        resolve: () => [{ id: 1 }, { id: 2 }],
+      }),
+    },
+  });
+  const gqlRes = await executeGraphql({ schema, source: '{ items { id } }' });
+  assert.equal(gqlRes.errors, undefined);
+  assert.ok(Array.isArray(gqlRes.data?.items));
+
+  // 5. Storage artifact bridge: allowedActors filters out non-strings and control characters
+  const artBackend = createAdapterArtifactBackend();
+  await artBackend.put({
+    key: 'docs/spec.txt',
+    version: 1,
+    ownerId: 'alice',
+    contentType: 'text/plain',
+    sizeBytes: 5,
+    digestSha256: 'abc',
+    metadata: {
+      __vwf_acl: 'private',
+      __vwf_actors: JSON.stringify(['alice', 123, null, '', 'bob\r\nevil', 'charlie']),
+    },
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+    data: new TextEncoder().encode('hello'),
+  });
+  const adapter = createArtifactStorageAdapter(artBackend);
+  const meta = await adapter.head('docs/spec.txt');
+  assert.deepEqual(meta?.allowedActors, ['alice', 'charlie']);
+});
+
+test('ADR-321: S3 listObjectKeys, Redis SCAN, and storage scans stop immediately on cycling cursors', async () => {
+  const { createS3ArtifactBackend } = await import('../../../src/valdevra/cloudArtifacts.ts');
+  const { adaptRedisLikeCache } = await import('../../../src/valdevra/adapters.ts');
+  const { createStorageDisk, createMemoryStorageAdapter } = await import('../../../src/valdevra/storage.ts');
+
+  // 1. S3 ListObjectsV2: cycling NextContinuationToken A -> B -> A stops on page 3
+  let s3ListCalls = 0;
+  const s3 = createS3ArtifactBackend({
+    endpoint: 'https://s3.example.com',
+    bucket: 'test-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETEXAMPLE',
+    prefix: 'app',
+    fetch: async (url, init) => {
+      if ((init?.method ?? 'GET').toUpperCase() === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'content-type': 'text/plain', 'content-length': '1' } });
+      }
+      s3ListCalls += 1;
+      const u = new URL(String(url));
+      const token = u.searchParams.get('continuation-token');
+      const next = !token ? 'tok-A' : token === 'tok-A' ? 'tok-B' : 'tok-A';
+      const key = `app/file-${s3ListCalls}.txt.v1`;
+      const xml =
+        `<ListBucketResult><IsTruncated>true</IsTruncated>` +
+        `<Contents><Key>${key}</Key><Size>1</Size><LastModified>2026-12-27T00:00:00.000Z</LastModified></Contents>` +
+        `<NextContinuationToken>${next}</NextContinuationToken></ListBucketResult>`;
+      return new Response(xml, { status: 200, headers: { 'content-type': 'application/xml' } });
+    },
+  });
+  const s3Items = await s3.listAll();
+  assert.equal(s3ListCalls, 3);
+  assert.equal(s3Items.length, 3);
+
+  // 2. Redis SCAN: cycling cursor '10' -> '20' -> '10' stops on call 3 and skips non-string keys
+  let scanCalls = 0;
+  const deletedKeys: string[] = [];
+  const cache = adaptRedisLikeCache(
+    {
+      get: async () => null,
+      set: async () => 'OK',
+      del: async (...keys: string[]) => {
+        deletedKeys.push(...keys);
+        return keys.length;
+      },
+      scan: async (cursor: string | number) => {
+        scanCalls += 1;
+        const c = String(cursor);
+        if (c === '0') return ['10', ['vwf:a', 123 as unknown as string]];
+        if (c === '10') return ['20', ['vwf:b']];
+        return ['10', ['vwf:c']];
+      },
+    },
+    { mode: 'ioredis', prefix: 'vwf:' }
+  );
+  const removedCount = await cache.delByPrefix!('');
+  assert.equal(scanCalls, 3);
+  assert.equal(removedCount, 3);
+  assert.deepEqual(deletedKeys.sort(), ['vwf:a', 'vwf:b', 'vwf:c']);
+
+  // 3. Storage deletePrefix / list: cycling cursor 'c1' -> 'c2' -> 'c1' stops on page 3
+  const baseAdapter = createMemoryStorageAdapter();
+  let listCalls = 0;
+  const cyclicAdapter = {
+    ...baseAdapter,
+    async list(opts?: Parameters<typeof baseAdapter.list>[0]) {
+      listCalls += 1;
+      const cur = opts?.cursor;
+      const next = !cur ? 'c1' : cur === 'c1' ? 'c2' : 'c1';
+      return { objects: [], cursor: next, truncated: true };
+    },
+  };
+  const disk = createStorageDisk({ adapter: cyclicAdapter });
+  const deleted = await disk.deletePrefix('logs/');
+  assert.equal(deleted, 0);
+  assert.equal(listCalls, 3);
+});
+
+test('ADR-322: createJobQueue bounds processReady rounds and clamps retry availableAt to max ECMAScript Date', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createJobQueue } = await import('../../../src/valdevra/jobs.ts');
+
+  const queue = createJobQueue({ concurrency: 1, baseBackoffMs: 100 });
+  let attempts = 0;
+  queue.register('fail-always', () => {
+    attempts += 1;
+    throw new Error('boom');
+  });
+  const job = queue.enqueue('fail-always', {}, { maxRetries: 2 });
+  await queue.processReady();
+  assert.equal(attempts, 1);
+  assert.equal(job.status, 'retrying');
+  assert.ok(Number.isFinite(job.availableAt));
+  assert.ok(job.availableAt <= 8_640_000_000_000_000);
+
+  const jobsSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/jobs.ts'), 'utf8');
+  assert.ok(jobsSrc.includes('for (let round = 0; round < 10_000; round++)'));
+  assert.ok(jobsSrc.includes('job.availableAt = Math.min(8_640_000_000_000_000, Date.now() + delay);'));
+});
+
+test('ADR-324: createGcsArtifactBackend.get() bounds and validates metadata JSON and CLI/audit release reader locks', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createGcsArtifactBackend } = await import('../../../src/valdevra/cloudArtifacts.ts');
+  const { ValdevraArtifactError } = await import('../../../src/valdevra/artifacts.ts');
+
+  const invalidMetaBackend = createGcsArtifactBackend({
+    bucket: 'test-bucket',
+    accessToken: 'tok-ok',
+    fetch: async () => new Response('{not-json', { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  await assert.rejects(
+    async () => invalidMetaBackend.get('report.txt', 1),
+    (err: unknown) =>
+      err instanceof ValdevraArtifactError &&
+      err.code === 'GCS_GET_FAILED' &&
+      /invalid JSON/i.test(err.message)
+  );
+
+  let cancelled = false;
+  const oversizedMetaBackend = createGcsArtifactBackend({
+    bucket: 'test-bucket',
+    accessToken: 'tok-ok',
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-length': String(100 * 1024 * 1024),
+          },
+        }
+      ),
+  });
+  await assert.rejects(
+    async () => oversizedMetaBackend.get('report.txt', 1),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'GCS_GET_FAILED'
+  );
+  assert.equal(cancelled, true);
+
+  const cliSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/cli.ts'), 'utf8');
+  assert.ok(cliSrc.includes('await reader.cancel().catch(() => {});\n              } finally {\n                reader.releaseLock?.();'));
+  const auditSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/audit.ts'), 'utf8');
+  assert.ok(auditSrc.includes('await reader.cancel().catch(() => undefined);\n          } finally {\n            reader.releaseLock?.();'));
+});
+
+test('ADR-326: createWorkflowEngine ignores array step return patches instead of assigning numeric keys', async () => {
+  const wf = createWorkflowEngine<{ ok: boolean }>({
+    name: 'wf-adr-326',
+    steps: [
+      defineWorkflowStep<{ ok: boolean }>({
+        id: 'bad-array-return',
+        run: () => ['should', 'be', 'ignored'] as unknown as Partial<{ ok: boolean }>,
+      }),
+    ],
+  });
+  const result = await wf.run({ ok: true });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.state, { ok: true });
+});
+
+

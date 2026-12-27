@@ -1,6 +1,6 @@
 import { adaptSchema } from '../../adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_AGENT_JSON_KEYS } from '../../htmlInternals.ts';
-import { setOwn } from '../../runtimeInternals.ts';
+import { own, setOwn } from '../../runtimeInternals.ts';
 import {
   BaseAgent,
   sortPluginsByPriority,
@@ -688,20 +688,32 @@ export class LlmAgent extends BaseAgent {
         // Execute tool calls
         const toolResultParts: AiPart[] = [];
         let skipSummarization = false;
-        const ticketByCallId = (ctx.metadata.approvalTicketsByCallId ?? {}) as Record<string, string>;
+        const rawTickets = ctx.metadata.approvalTicketsByCallId;
+        const ticketByCallId =
+          rawTickets && typeof rawTickets === 'object' && !Array.isArray(rawTickets)
+            ? (rawTickets as Record<string, unknown>)
+            : undefined;
 
         for (const tc of toolCalls) {
           try {
+            const rawTicketId =
+              ticketByCallId &&
+              typeof tc.callId === 'string' &&
+              !UNSAFE_AGENT_JSON_KEYS.has(tc.callId) &&
+              own.call(ticketByCallId, tc.callId)
+                ? ticketByCallId[tc.callId]
+                : undefined;
             const execResult = await executor.execute({
               name: tc.name,
               args: tc.args,
               callId: tc.callId,
               invocation: ctx,
-              approvalTicketId: ticketByCallId[tc.callId],
+              approvalTicketId: typeof rawTicketId === 'string' ? rawTicketId : undefined,
             });
             if (
               typeof execResult.output === 'object' &&
               execResult.output !== null &&
+              !Array.isArray(execResult.output) &&
               (execResult.output as { skipSummarization?: boolean }).skipSummarization === true
             ) {
               skipSummarization = true;

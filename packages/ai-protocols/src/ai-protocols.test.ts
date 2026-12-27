@@ -2086,3 +2086,249 @@ test('ADR-318: MCP client discovery/read methods and in-memory A2A guard null an
   );
 });
 
+test('ADR-319: OpenAPI toolset bounds deep schema dereferencing and rejects non-finite numbers and malformed required arrays', async () => {
+  const { createOpenApiToolset } = await import('../../../src/valdevra/ai/protocols/openapi.ts');
+
+  let deepSchema: Record<string, unknown> = { type: 'string' };
+  for (let i = 0; i < 45; i++) {
+    deepSchema = { type: 'object', properties: { child: deepSchema } };
+  }
+
+  const toolset = createOpenApiToolset({
+    baseUrl: 'https://api.example.com',
+    allowedHosts: ['api.example.com'],
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    spec: {
+      openapi: '3.1.0',
+      paths: {
+        '/calc': {
+          post: {
+            operationId: 'calc',
+            requestBody: {
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: 'not-an-array' as never,
+                    properties: {
+                      value: { type: 'number' },
+                      nested: deepSchema,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        '/bad-props': {
+          post: {
+            operationId: 'badProps',
+            requestBody: {
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: ['invalid'] as never,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const tools = await toolset.getTools();
+  const calc = tools.find((t) => t.name === 'calc');
+  assert.ok(calc);
+  const stubCtx = {
+    appName: 'adr319',
+    userId: 'u1',
+    sessionId: 's1',
+    invocationId: 'inv1',
+    state: new Map(),
+    signal: new AbortController().signal,
+  } as never;
+
+  await assert.rejects(
+    () => calc.run({ body: { value: Number.POSITIVE_INFINITY } }, stubCtx),
+    /finite number/i
+  );
+  await assert.rejects(
+    () => calc.run({ body: { value: Number.NEGATIVE_INFINITY } }, stubCtx),
+    /finite number/i
+  );
+  const okOut = await calc.run({ body: { value: 3.14 } }, stubCtx);
+  assert.deepEqual(okOut, { status: 200, data: { ok: true } });
+});
+
+test('@valdevra/ai-protocols ADR-324: MCP client initialize ignores array serverInfo and capabilities', async () => {
+  const client = createMcpClient({
+    transport: {
+      async send(req) {
+        if (req.method === 'initialize') {
+          return {
+            jsonrpc: '2.0',
+            id: req.id!,
+            result: {
+              protocolVersion: '2025-03-26',
+              serverInfo: [],
+              capabilities: [],
+            },
+          };
+        }
+        return { jsonrpc: '2.0', id: req.id!, result: {} };
+      },
+      async close() {},
+    },
+  });
+  await client.initialize();
+  assert.equal(client.serverInfo, undefined);
+  assert.equal(client.capabilities, undefined);
+});
+
+test('@valdevra/ai-protocols ADR-325: A2A validates file parts, status objects, and approvalRequest shapes', async () => {
+  const { a2aMessageToAiMessage } = await import('../../../src/valdevra/ai/protocols/a2a.ts');
+  const converted = a2aMessageToAiMessage({
+    role: 'user',
+    messageId: 'm-1',
+    parts: [
+      { kind: 'file', file: [] as never },
+      { kind: 'file', file: { bytes: 123 as never, uri: 456 as never } },
+      { kind: 'file', file: { bytes: 'QUJD', mimeType: 99 as never, name: 42 as never } },
+    ],
+  });
+  assert.deepEqual(converted.parts, [
+    { type: 'inlineData', mimeType: 'application/octet-stream', dataBase64: 'QUJD', name: undefined },
+  ]);
+
+  const badStatusAgent = createRemoteA2aAgent({
+    name: 'a2a-bad-status',
+    url: 'https://remote.example/a2a',
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: '1', result: { id: 't1', status: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const badRunner = createRunner({ agent: badStatusAgent });
+  await assert.rejects(
+    () => badRunner.run({ userId: 'u1', message: 'hi' }),
+    /Invalid A2A task response payload/i
+  );
+
+  const badApprovalAgent = createRemoteA2aAgent({
+    name: 'a2a-bad-approval',
+    url: 'https://remote.example/a2a',
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: '1',
+          result: {
+            id: 'task-fallback',
+            status: { state: 'input-required', message: { role: 'agent', messageId: 'm2', parts: [{ kind: 'text', text: 'Need ok' }] } },
+            metadata: { approvalRequest: { requestId: 42, toolName: 'bad', callId: 'c1', args: ['x'] } },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      ),
+  });
+  const events: unknown[] = [];
+  const approvalRunner = createRunner({ agent: badApprovalAgent });
+  const runRes = await approvalRunner.run({ userId: 'u1', message: 'hi' });
+  events.push(...runRes.events);
+  const approvalEv = runRes.events.find((e) => e.kind === 'approval_required');
+  assert.ok(approvalEv);
+  assert.equal(approvalEv.actions?.approvalRequest?.requestId, 'task-fallback');
+  assert.equal(approvalEv.actions?.approvalRequest?.toolName, 'a2a-bad-approval');
+  assert.deepEqual(approvalEv.actions?.approvalRequest?.args, {});
+  assert.equal(approvalEv.actions?.approvalRequest?.reason, 'Need ok');
+});
+
+test('@valdevra/ai-protocols ADR-326: MCP, A2A, and OpenAPI reject array arguments, array JSON-RPC bodies, and non-string $ref', async () => {
+  let seenToolArgs: unknown;
+  let seenPromptArgs: unknown;
+  const mcpServer = createMcpServer({
+    name: 'adr-326-mcp',
+    tools: [
+      defineTool({
+        name: 'echo_args',
+        description: 'Echo received args',
+        parameters: v.object({}),
+        execute: async (input) => {
+          seenToolArgs = input;
+          return { ok: true };
+        },
+      }),
+    ],
+    prompts: [
+      {
+        definition: {
+          name: 'greet',
+          description: 'Prompt greeting',
+        },
+        get: async (args) => {
+          seenPromptArgs = args;
+          return { messages: [] };
+        },
+      },
+    ],
+  });
+  await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 't1',
+    method: 'tools/call',
+    params: { name: 'echo_args', arguments: ['not', 'an', 'object'] },
+  });
+  assert.deepEqual(seenToolArgs, {});
+  await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'p1',
+    method: 'prompts/get',
+    params: { name: 'greet', arguments: ['not', 'an', 'object'] },
+  });
+  assert.deepEqual(seenPromptArgs, {});
+
+  const a2a = createA2aServer({
+    runner: createRunner({
+      agent: createLlmAgent({
+        name: 'adr-326-a2a-agent',
+        model: createMockModel({ responses: ['ok'] }),
+      }),
+    }),
+  });
+  const a2aHandler = a2a.createFetchHandler({ rpcPath: '/a2a' });
+  const arrRes = await a2aHandler(
+    new Request('https://example.test/a2a', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify([{ method: 'message/stream' }]),
+    })
+  );
+  const arrJson = (await arrRes.json()) as { error?: { code?: number } };
+  assert.equal(arrJson.error?.code, -32600);
+
+  const toolset = createOpenApiToolset({
+    baseUrl: 'https://api.example.test',
+    allowedHosts: ['api.example.test'],
+    spec: {
+      openapi: '3.1.0',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/items': {
+          post: {
+            operationId: 'createItem',
+            parameters: [null, [], { $ref: 123 }],
+            requestBody: { content: { 'application/json': [] } },
+            responses: { '200': { description: 'ok' } },
+          },
+        },
+      },
+    } as never,
+  });
+  const tools = await toolset.getTools();
+  assert.equal(tools.length, 1);
+});
+

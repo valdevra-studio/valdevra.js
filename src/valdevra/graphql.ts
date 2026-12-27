@@ -1372,7 +1372,7 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
       if (objType) {
         return executeSelectionSet(objType, rawValue, selectionSet, path, false);
       }
-      if (typeof rawValue === 'object' && rawValue !== null) {
+      if (typeof rawValue === 'object' && rawValue !== null && !Array.isArray(rawValue)) {
         return projectPlainObject(rawValue as Record<string, unknown>, selectionSet);
       }
     }

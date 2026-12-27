@@ -1388,3 +1388,21 @@ test('@valdevra/ai-agents ADR-315: PlanReAct planner guards malformed parts and 
   assert.equal(mixed.response.message.parts.length, 1);
 });
 
+test('@valdevra/ai-agents ADR-325: LlmAgent guards approvalTicketsByCallId prototype lookups and array outputs', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const src = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/agents/llmAgent.ts'), 'utf8');
+  assert.ok(src.includes('!UNSAFE_AGENT_JSON_KEYS.has(tc.callId)'));
+  assert.ok(src.includes('own.call(ticketByCallId, tc.callId)'));
+  assert.ok(src.includes('!Array.isArray(execResult.output)'));
+});
+
+test('@valdevra/ai-agents ADR-326: agentAsTool guards state seeding against arrays and unsafe keys', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const src = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/toolExecutor.ts'), 'utf8');
+  assert.ok(src.includes('maybeState && typeof maybeState === \'object\' && !Array.isArray(maybeState)'));
+  assert.ok(src.includes('if (UNSAFE_DELTA_KEYS.has(k)) continue;'));
+});
+
+

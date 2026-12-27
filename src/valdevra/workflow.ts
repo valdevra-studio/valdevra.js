@@ -252,7 +252,7 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
         ctx.signal,
         step.id
       );
-      if (patch && typeof patch === 'object') {
+      if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
         assignSafeStatePatch(ctx.state, patch);
       }
       emit('step:complete', {

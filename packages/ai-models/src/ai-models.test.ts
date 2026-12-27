@@ -1700,3 +1700,106 @@ test('@valdevra/ai-models ADR-318: Gemini extractParts, generate, and generateSt
   assert.equal(gFinal?.model, 'gemini-2.0-flash');
   assert.deepEqual(gFinal?.message.parts, [{ type: 'text', text: 'stream-ok' }]);
 });
+
+test('@valdevra/ai-models ADR-323: SSE/NDJSON parsers release reader lock, ignore undefined chunks, and Gemini/Anthropic reject array entries', async () => {
+  // 1. parseSseStream releases reader lock on early [DONE] return and ignores undefined chunks
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(undefined as unknown as Uint8Array);
+      ctrl.enqueue(new TextEncoder().encode('data: {"n":1}\n\ndata: [DONE]\n\ndata: {"n":2}\n\n'));
+      ctrl.close();
+    },
+  });
+  const sseFrames: string[] = [];
+  for await (const frame of parseSseStream(sseBody)) {
+    sseFrames.push(frame.data);
+  }
+  assert.deepEqual(sseFrames, ['{"n":1}']);
+  assert.equal(sseBody.locked, false);
+
+  // 2. parseNdjsonStream releases reader lock on early break and ignores undefined chunks
+  const ndjsonBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(undefined as unknown as Uint8Array);
+      ctrl.enqueue(new TextEncoder().encode('{"a":1}\n{"a":2}\n'));
+      ctrl.close();
+    },
+  });
+  const ndjsonItems: Array<Record<string, unknown>> = [];
+  for await (const item of parseNdjsonStream<Record<string, unknown>>(ndjsonBody)) {
+    ndjsonItems.push(item);
+    break;
+  }
+  assert.deepEqual(ndjsonItems, [{ a: 1 }]);
+  assert.equal(ndjsonBody.locked, false);
+
+  // 3. Gemini SSE ignores array entries in candidates[0]
+  const gemini = createGeminiModel({
+    apiKey: 'test-key',
+    model: 'gemini-2.0-flash',
+    fetch: async () =>
+      sseResponse([
+        'data: {"candidates":[[]]}\n\n',
+        'data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}\n\n',
+      ]),
+  });
+  let gText = '';
+  for await (const chunk of gemini.generateStream!({ model: gemini.id, messages: [] })) {
+    if (chunk.deltaText) gText += chunk.deltaText;
+  }
+  assert.equal(gText, 'ok');
+
+  // 4. Anthropic SSE ignores array content_block entries
+  const anthropic = createAnthropicModel({
+    apiKey: 'test-key',
+    model: 'claude-3-5-sonnet-latest',
+    fetch: async () =>
+      sseResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":[]}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hi"}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+  });
+  let aText = '';
+  for await (const chunk of anthropic.generateStream!({ model: anthropic.id, messages: [] })) {
+    if (chunk.deltaText) aText += chunk.deltaText;
+  }
+  assert.equal(aText, 'hi');
+});
+
+test('@valdevra/ai-models ADR-324: OpenAI skips array choice/delta and Anthropic skips array content_block_delta.delta', async () => {
+  const openAi = createOpenAiCompatibleModel({
+    apiKey: 'sk-test',
+    model: 'gpt-4o-mini',
+    fetch: async () =>
+      sseResponse([
+        'data: {"choices":[[]]}\n\n',
+        'data: {"choices":[{"delta":[]}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]),
+  });
+  let oText = '';
+  for await (const chunk of openAi.generateStream!({ model: openAi.id, messages: [] })) {
+    if (chunk.deltaText) oText += chunk.deltaText;
+  }
+  assert.equal(oText, 'ok');
+
+  const anthropic = createAnthropicModel({
+    apiKey: 'sk-ant-test',
+    model: 'claude-3-5-sonnet-latest',
+    fetch: async () =>
+      sseResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":[]}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"safe"}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]),
+  });
+  let aText = '';
+  for await (const chunk of anthropic.generateStream!({ model: anthropic.id, messages: [] })) {
+    if (chunk.deltaText) aText += chunk.deltaText;
+  }
+  assert.equal(aText, 'safe');
+});

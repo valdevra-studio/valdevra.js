@@ -379,11 +379,14 @@ export function createOpenAiCompatibleModel(
         }
 
         const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
-        if (!choice || typeof choice !== 'object') continue;
+        if (!choice || typeof choice !== 'object' || Array.isArray(choice)) continue;
         if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
           finishReason = mapFinishReason(choice.finish_reason);
         }
-        const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : undefined;
+        const delta =
+          choice.delta && typeof choice.delta === 'object' && !Array.isArray(choice.delta)
+            ? choice.delta
+            : undefined;
         if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
           fullReasoning += delta.reasoning_content;
           yield {

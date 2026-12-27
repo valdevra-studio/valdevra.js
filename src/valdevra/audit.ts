@@ -827,7 +827,11 @@ export async function runUniversalCoreAudit(runtime: 'browser' | 'node'): Promis
           }
           streamedHtml += decoder.decode();
         } finally {
-          await reader.cancel().catch(() => undefined);
+          try {
+            await reader.cancel().catch(() => undefined);
+          } finally {
+            reader.releaseLock?.();
+          }
         }
         if (!streamedHtml.includes('<em>Ok</em>') || streamedHtml.includes('onerror')) {
           throw new Error('renderViewToStream sanitizedHtml parity check failed');

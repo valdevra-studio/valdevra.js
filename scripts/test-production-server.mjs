@@ -613,7 +613,7 @@ try {
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-318`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-326`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {
@@ -744,6 +744,50 @@ try {
     });
     if (adr248Res.status !== 400) {
       throw new Error(`ADR-248 guard on ${endpoint} did not reject with 400 (got ${adr248Res.status}).`);
+    }
+  }
+
+  // ADR-319: GraphQL GET mutation blocking, POST body/operationName guards, RSC header trim, and record-value control chars
+  const gqlGetMutationRes = await fetch(
+    `http://127.0.0.1:${port}/api/graphql?query=${encodeURIComponent('mutation { registerProject(name: "SmokeApp", target: "edge") { id } }')}`,
+    { signal: AbortSignal.timeout(2_000) }
+  );
+  if (gqlGetMutationRes.status !== 405 || gqlGetMutationRes.headers.get('allow') !== 'POST') {
+    throw new Error(`GET /api/graphql mutation did not return 405 Allow: POST (got ${gqlGetMutationRes.status}, allow=${gqlGetMutationRes.headers.get('allow')}).`);
+  }
+  const gqlBadOpGetRes = await fetch(
+    `http://127.0.0.1:${port}/api/graphql?query=${encodeURIComponent('{ projects { id } }')}&operationName=${encodeURIComponent('Op\r\n')}`,
+    { signal: AbortSignal.timeout(2_000) }
+  );
+  if (gqlBadOpGetRes.status !== 400) {
+    throw new Error(`GET /api/graphql control-char operationName did not return 400 (got ${gqlBadOpGetRes.status}).`);
+  }
+  const rscWsHeaderRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/rsc/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-valdevra-action': '   ' },
+    body: JSON.stringify({ args: {} }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (rscWsHeaderRes.status !== 400) {
+    throw new Error(`POST /api/valdevra/rsc/action whitespace header did not return 400 (got ${rscWsHeaderRes.status}).`);
+  }
+  for (const [endpoint, payload] of [
+    ['/api/graphql', []],
+    ['/api/graphql', { query: '{ projects { id } }', operationName: 'Bad\nOp' }],
+    ['/api/valdevra/compiler/compile', { define: { 'process.env.MODE': 'prod\r\n' }, source: 'export const x = 1;' }],
+    ['/api/valdevra/compiler/bundle', { entry: 'src/main.ts', define: { APP_ENV: 'prod\x00' }, modules: [{ file: 'src/main.ts', source: 'export const x = 1;' }] }],
+    ['/api/valdevra/integrations/configure', { integrationId: 'ai:openai', credentials: { apiKey: 'sk-bad\r\nkey' } }],
+    ['/api/valdevra/integrations/rotate', { integrationId: 'ai:openai', credentials: { apiKey: 'sk-bad\nkey' } }],
+    ['/api/valdevra/integrations/api-proxy', { url: 'https://api.example.com/data', headers: { 'x-token': 'bad\r\nval' } }],
+  ]) {
+    const adr319Res = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (adr319Res.status !== 400) {
+      throw new Error(`ADR-319 guard on ${endpoint} did not reject with 400 (got ${adr319Res.status}).`);
     }
   }
 

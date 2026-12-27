@@ -85,12 +85,15 @@ function resolveJsonPointer(doc: OpenApiDocumentLike, ref: string): unknown {
   return cursor;
 }
 
+const MAX_DEREF_DEPTH = 32;
+
 function derefSchema(
   doc: OpenApiDocumentLike,
   raw: unknown,
-  seenRefs = new Set<string>()
+  seenRefs = new Set<string>(),
+  depth = 0
 ): JsonSchemaNode {
-  if (typeof raw !== 'object' || raw === null) {
+  if (depth > MAX_DEREF_DEPTH || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return {};
   }
   const obj = raw as Record<string, unknown>;
@@ -100,7 +103,7 @@ function derefSchema(
     }
     seenRefs.add(obj.$ref);
     const resolved = resolveJsonPointer(doc, obj.$ref);
-    const inner = derefSchema(doc, resolved, new Set(seenRefs));
+    const inner = derefSchema(doc, resolved, new Set(seenRefs), depth + 1);
     return inner;
   }
 
@@ -108,19 +111,19 @@ function derefSchema(
   for (const [k, v] of Object.entries(obj)) {
     if (UNSAFE_POINTER_KEYS.has(k)) continue;
     let nextVal: unknown;
-    if (k === 'properties' && v && typeof v === 'object') {
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
       const props: Record<string, JsonSchemaNode> = {};
       for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
         if (UNSAFE_POINTER_KEYS.has(pk)) continue;
-        setOwn(props, pk, derefSchema(doc, pv, seenRefs));
+        setOwn(props, pk, derefSchema(doc, pv, seenRefs, depth + 1));
       }
       nextVal = props;
-    } else if (k === 'items' && v && typeof v === 'object') {
-      nextVal = derefSchema(doc, v, seenRefs);
+    } else if (k === 'items' && v && typeof v === 'object' && !Array.isArray(v)) {
+      nextVal = derefSchema(doc, v, seenRefs, depth + 1);
     } else if ((k === 'oneOf' || k === 'anyOf' || k === 'allOf') && Array.isArray(v)) {
-      nextVal = v.map((item) => derefSchema(doc, item, seenRefs));
-    } else if (k === 'additionalProperties' && v && typeof v === 'object') {
-      nextVal = derefSchema(doc, v, seenRefs);
+      nextVal = v.map((item) => derefSchema(doc, item, seenRefs, depth + 1));
+    } else if (k === 'additionalProperties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      nextVal = derefSchema(doc, v, seenRefs, depth + 1);
     } else {
       nextVal = v;
     }
@@ -146,8 +149,8 @@ function validateAgainstJsonSchemaNode(
   if (schema.type === 'string' && typeof value !== 'string') {
     throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be a string`);
   }
-  if (schema.type === 'number' && (typeof value !== 'number' || Number.isNaN(value))) {
-    throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be a number`);
+  if (schema.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
+    throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be a finite number`);
   }
   if (schema.type === 'integer' && (typeof value !== 'number' || !Number.isInteger(value))) {
     throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be an integer`);
@@ -163,15 +166,18 @@ function validateAgainstJsonSchemaNode(
       throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be an object`);
     }
     const obj = value as Record<string, unknown>;
-    for (const reqKey of schema.required ?? []) {
-      if (!own.call(obj, reqKey) || obj[reqKey] === undefined) {
-        throw new ValdevraAiError(
-          'TOOL_VALIDATION_ERROR',
-          `Missing required field "${path}.${reqKey}"`
-        );
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (typeof reqKey !== 'string' || UNSAFE_POINTER_KEYS.has(reqKey)) continue;
+        if (!own.call(obj, reqKey) || obj[reqKey] === undefined) {
+          throw new ValdevraAiError(
+            'TOOL_VALIDATION_ERROR',
+            `Missing required field "${path}.${reqKey}"`
+          );
+        }
       }
     }
-    if (schema.properties) {
+    if (schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)) {
       for (const [k, propSchema] of Object.entries(schema.properties)) {
         if (UNSAFE_POINTER_KEYS.has(k)) continue;
         if (own.call(obj, k) && obj[k] !== undefined) {
@@ -255,11 +261,13 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
 
       const resolvedParams: OpenApiParameterSpec[] = [];
       for (const pRaw of combinedParamsRaw) {
+        if (!pRaw || typeof pRaw !== 'object' || Array.isArray(pRaw)) continue;
+        const pRec = pRaw as Record<string, unknown>;
         const derefed =
-          pRaw && typeof pRaw === 'object' && '$ref' in (pRaw as Record<string, unknown>)
-            ? resolveJsonPointer(doc, String((pRaw as Record<string, unknown>).$ref))
+          '$ref' in pRec && typeof pRec.$ref === 'string'
+            ? resolveJsonPointer(doc, pRec.$ref)
             : pRaw;
-        if (!derefed || typeof derefed !== 'object') continue;
+        if (!derefed || typeof derefed !== 'object' || Array.isArray(derefed)) continue;
         const p = derefed as Record<string, unknown>;
         if (typeof p.name !== 'string' || typeof p.in !== 'string') continue;
         if (p.in !== 'path' && p.in !== 'query' && p.in !== 'header' && p.in !== 'cookie') {
@@ -287,21 +295,30 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
 
       let hasBody = false;
       let bodySchema: JsonSchemaNode | undefined;
-      if (op.requestBody && typeof op.requestBody === 'object') {
+      if (op.requestBody && typeof op.requestBody === 'object' && !Array.isArray(op.requestBody)) {
+        const rbRaw = op.requestBody as Record<string, unknown>;
         const rbDerefed =
-          '$ref' in (op.requestBody as Record<string, unknown>)
-            ? resolveJsonPointer(doc, String((op.requestBody as Record<string, unknown>).$ref))
+          '$ref' in rbRaw && typeof rbRaw.$ref === 'string'
+            ? resolveJsonPointer(doc, rbRaw.$ref)
             : op.requestBody;
-        const rb = rbDerefed as Record<string, unknown> | undefined;
+        const rb =
+          rbDerefed && typeof rbDerefed === 'object' && !Array.isArray(rbDerefed)
+            ? (rbDerefed as Record<string, unknown>)
+            : undefined;
+        const contentRec =
+          rb?.content && typeof rb.content === 'object' && !Array.isArray(rb.content)
+            ? (rb.content as Record<string, unknown>)
+            : undefined;
+        const rawJsonMedia = contentRec?.['application/json'];
         const jsonMedia =
-          (rb?.content as Record<string, unknown> | undefined)?.['application/json'] as
-            | Record<string, unknown>
-            | undefined;
+          rawJsonMedia && typeof rawJsonMedia === 'object' && !Array.isArray(rawJsonMedia)
+            ? (rawJsonMedia as Record<string, unknown>)
+            : undefined;
         if (jsonMedia?.schema) {
           hasBody = true;
           bodySchema = derefSchema(doc, jsonMedia.schema);
           properties.body = bodySchema;
-          if (rb?.required) {
+          if (rb?.required && !required.includes('body')) {
             required.push('body');
           }
         }

@@ -92,12 +92,12 @@ function hasToJsonSchemaAlt(schema: unknown): schema is { toJSONSchema(): JsonSc
   );
 }
 
-function inspectZodDefToJsonSchema(schema: unknown): JsonSchemaNode | null {
-  if (typeof schema !== 'object' || schema === null || !('_def' in schema)) {
+function inspectZodDefToJsonSchema(schema: unknown, depth = 0): JsonSchemaNode | null {
+  if (depth > 32 || typeof schema !== 'object' || schema === null || !('_def' in schema)) {
     return null;
   }
   const def = (schema as { _def?: Record<string, unknown> })._def;
-  if (!def || typeof def !== 'object') return null;
+  if (!def || typeof def !== 'object' || Array.isArray(def)) return null;
 
   const typeName = String(def.typeName ?? def.type ?? '');
   switch (typeName) {
@@ -129,22 +129,22 @@ function inspectZodDefToJsonSchema(schema: unknown): JsonSchemaNode | null {
       const itemSchema = def.type ?? def.element;
       return {
         type: 'array',
-        items: inspectZodDefToJsonSchema(itemSchema) ?? {},
+        items: inspectZodDefToJsonSchema(itemSchema, depth + 1) ?? {},
       };
     }
     case 'ZodOptional':
     case 'optional': {
-      const inner = inspectZodDefToJsonSchema(def.innerType) ?? {};
+      const inner = inspectZodDefToJsonSchema(def.innerType, depth + 1) ?? {};
       return { ...inner, optional: true };
     }
     case 'ZodNullable':
     case 'nullable': {
-      const inner = inspectZodDefToJsonSchema(def.innerType) ?? {};
+      const inner = inspectZodDefToJsonSchema(def.innerType, depth + 1) ?? {};
       return { ...inner, nullable: true };
     }
     case 'ZodDefault':
     case 'default': {
-      const inner = inspectZodDefToJsonSchema(def.innerType) ?? {};
+      const inner = inspectZodDefToJsonSchema(def.innerType, depth + 1) ?? {};
       return { ...inner, optional: true };
     }
     case 'ZodObject':
@@ -155,10 +155,10 @@ function inspectZodDefToJsonSchema(schema: unknown): JsonSchemaNode | null {
           : (def.shape as Record<string, unknown> | undefined);
       const properties: Record<string, JsonSchemaNode> = {};
       const required: string[] = [];
-      if (rawShape && typeof rawShape === 'object') {
+      if (rawShape && typeof rawShape === 'object' && !Array.isArray(rawShape)) {
         for (const [key, fieldSchema] of Object.entries(rawShape)) {
           if (UNSAFE_KEYS.has(key)) continue;
-          const node = inspectZodDefToJsonSchema(fieldSchema) ?? {};
+          const node = inspectZodDefToJsonSchema(fieldSchema, depth + 1) ?? {};
           const { optional: isOptional, ...cleanNode } = node;
           setOwn(properties, key, cleanNode);
           if (!isOptional) {

@@ -154,6 +154,7 @@ export async function* parseSseStream(
       }
       const { done, value } = await reader.read();
       if (done) break;
+      if (!value) continue;
       buffer += decoder.decode(value, { stream: true });
 
       let nlIndex = buffer.indexOf('\n');
@@ -190,6 +191,8 @@ export async function* parseSseStream(
       await reader.cancel();
     } catch {
       // Stream may already be closed
+    } finally {
+      reader.releaseLock?.();
     }
   }
 }
@@ -214,6 +217,7 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
       }
       const { done, value } = await reader.read();
       if (done) break;
+      if (!value) continue;
       const firstNl = value.indexOf(10);
       const pendingBytes = buffer.length > 0 ? utf8.encode(buffer).byteLength : 0;
       const leadBytes = firstNl === -1 ? value.byteLength : firstNl;
@@ -269,6 +273,8 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
       await reader.cancel();
     } catch {
       // Ignore cleanup errors
+    } finally {
+      reader.releaseLock?.();
     }
   }
 }

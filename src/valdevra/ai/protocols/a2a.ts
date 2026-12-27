@@ -202,20 +202,24 @@ export function a2aMessageToAiMessage(msg: A2aMessage): AiMessage {
       parts.push({ type: 'text', text: part.text });
     } else if (part.kind === 'data') {
       parts.push({ type: 'text', text: JSON.stringify(part.data) });
-    } else if (part.kind === 'file' && part.file && typeof part.file === 'object') {
-      if (part.file.bytes) {
+    } else if (part.kind === 'file' && part.file && typeof part.file === 'object' && !Array.isArray(part.file)) {
+      const mimeType = typeof part.file.mimeType === 'string' && part.file.mimeType
+        ? part.file.mimeType
+        : 'application/octet-stream';
+      const name = typeof part.file.name === 'string' ? part.file.name : undefined;
+      if (typeof part.file.bytes === 'string' && part.file.bytes) {
         parts.push({
           type: 'inlineData',
-          mimeType: part.file.mimeType ?? 'application/octet-stream',
+          mimeType,
           dataBase64: part.file.bytes,
-          name: part.file.name,
+          name,
         });
-      } else if (part.file.uri) {
+      } else if (typeof part.file.uri === 'string' && part.file.uri) {
         parts.push({
           type: 'fileData',
-          mimeType: part.file.mimeType ?? 'application/octet-stream',
+          mimeType,
           fileUri: part.file.uri,
-          name: part.file.name,
+          name,
         });
       }
     }
@@ -771,7 +775,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
       }
 
       const rpcMethod =
-        typeof parsed === 'object' && parsed !== null
+        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
           ? (parsed as { method?: unknown }).method
           : undefined;
 
@@ -1191,12 +1195,58 @@ function extractA2aText(parts: unknown, sep = ''): string {
   return texts.join(sep);
 }
 
+function normalizeA2aApprovalRequest(
+  raw: unknown,
+  fallbackId: string,
+  agentName: string,
+  fallbackReason?: string
+): {
+  requestId: string;
+  toolName: string;
+  callId: string;
+  args: Record<string, unknown>;
+  reason?: string;
+} {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>;
+    if (
+      typeof rec.requestId === 'string' &&
+      rec.requestId &&
+      typeof rec.toolName === 'string' &&
+      rec.toolName &&
+      typeof rec.callId === 'string' &&
+      rec.callId
+    ) {
+      return {
+        requestId: rec.requestId,
+        toolName: rec.toolName,
+        callId: rec.callId,
+        args:
+          rec.args && typeof rec.args === 'object' && !Array.isArray(rec.args)
+            ? (rec.args as Record<string, unknown>)
+            : {},
+        reason: typeof rec.reason === 'string' ? rec.reason : fallbackReason,
+      };
+    }
+  }
+  return {
+    requestId: fallbackId,
+    toolName: agentName,
+    callId: fallbackId,
+    args: {},
+    reason: fallbackReason,
+  };
+}
+
 function handleA2aStreamFinalStatus(
   agentName: string,
   ctx: AiInvocationContext,
   ev: A2aStreamStatusEvent,
   accumulated: string
 ): AiEvent {
+  if (!ev.status || typeof ev.status !== 'object' || Array.isArray(ev.status)) {
+    throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A status event payload');
+  }
   if (ev.status.state === 'canceled') {
     throw new ValdevraAiError('CANCELLED', 'Remote A2A task canceled');
   }
@@ -1208,33 +1258,30 @@ function handleA2aStreamFinalStatus(
     const statusParts = Array.isArray(ev.status.message?.parts) ? ev.status.message.parts : [];
     const approvalPart = statusParts.find(
       (p): p is A2aDataPart =>
-        Boolean(p && typeof p === 'object' && p.kind === 'data' && p.data && typeof p.data === 'object' && p.data.approvalRequest)
+        Boolean(
+          p &&
+            typeof p === 'object' &&
+            !Array.isArray(p) &&
+            p.kind === 'data' &&
+            p.data &&
+            typeof p.data === 'object' &&
+            !Array.isArray(p.data) &&
+            p.data.approvalRequest
+        )
     );
-    const approval = approvalPart?.data.approvalRequest as
-      | { requestId: string; toolName: string; callId: string; args?: Record<string, unknown>; reason?: string }
-      | undefined;
-    const reasonText = approval?.reason ?? (extractA2aText(statusParts, '\n') || undefined);
+    const fallbackReason = extractA2aText(statusParts, '\n') || undefined;
     return createAiEvent({
       invocationId: ctx.invocationId,
       sessionId: ctx.sessionId,
       author: agentName,
       kind: 'approval_required',
       actions: {
-        approvalRequest: approval
-          ? {
-              requestId: approval.requestId,
-              toolName: approval.toolName,
-              callId: approval.callId,
-              args: approval.args ?? {},
-              reason: reasonText,
-            }
-          : {
-              requestId: ev.taskId,
-              toolName: agentName,
-              callId: ev.taskId,
-              args: {},
-              reason: reasonText,
-            },
+        approvalRequest: normalizeA2aApprovalRequest(
+          approvalPart?.data.approvalRequest,
+          typeof ev.taskId === 'string' && ev.taskId ? ev.taskId : ctx.invocationId,
+          agentName,
+          fallbackReason
+        ),
       },
     });
   }
@@ -1260,6 +1307,9 @@ function *emitEventsFromTask(
   ctx: AiInvocationContext,
   task: A2aTask
 ): Iterable<AiEvent> {
+  if (!task || typeof task !== 'object' || Array.isArray(task) || !task.status || typeof task.status !== 'object' || Array.isArray(task.status)) {
+    throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A task response payload');
+  }
   if (task.status.state === 'failed' || task.status.state === 'rejected') {
     const errText = extractA2aText(task.status.message?.parts, '\n') || 'Remote A2A task failed';
     throw new ValdevraAiError('AGENT_ERROR', errText);
@@ -1268,30 +1318,22 @@ function *emitEventsFromTask(
     throw new ValdevraAiError('CANCELLED', 'Remote A2A task canceled');
   }
   if (task.status.state === 'input-required') {
-    const req = task.metadata?.approvalRequest as
-      | { requestId: string; toolName: string; callId: string; args?: Record<string, unknown>; reason?: string }
-      | undefined;
+    const rawMeta =
+      task.metadata && typeof task.metadata === 'object' && !Array.isArray(task.metadata)
+        ? task.metadata
+        : undefined;
     yield createAiEvent({
       invocationId: ctx.invocationId,
       sessionId: ctx.sessionId,
       author: agentName,
       kind: 'approval_required',
       actions: {
-        approvalRequest: req
-          ? {
-              requestId: req.requestId,
-              toolName: req.toolName,
-              callId: req.callId,
-              args: req.args ?? {},
-              reason: req.reason,
-            }
-          : {
-              requestId: task.id,
-              toolName: agentName,
-              callId: task.id,
-              args: {},
-              reason: extractA2aText(task.status.message?.parts, '\n'),
-            },
+        approvalRequest: normalizeA2aApprovalRequest(
+          rawMeta?.approvalRequest,
+          typeof task.id === 'string' && task.id ? task.id : ctx.invocationId,
+          agentName,
+          extractA2aText(task.status.message?.parts, '\n')
+        ),
       },
     });
     return;

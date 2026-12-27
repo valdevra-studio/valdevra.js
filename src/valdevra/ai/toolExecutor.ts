@@ -120,8 +120,9 @@ export function createAgentTool<
           });
 
       const maybeState = (input as { state?: Record<string, unknown> }).state;
-      if (maybeState && typeof maybeState === 'object') {
+      if (maybeState && typeof maybeState === 'object' && !Array.isArray(maybeState)) {
         for (const [k, val] of Object.entries(maybeState)) {
+          if (UNSAFE_DELTA_KEYS.has(k)) continue;
           childInv.state.set(k, val);
         }
       }

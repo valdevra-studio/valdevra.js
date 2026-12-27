@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Component Status & Native UI Reconciliation
 
-**Last synchronized:** `2026-12-27` (`ADR-318`)  
+**Last synchronized:** `2026-12-27` (`ADR-326`)  
 **Canonical Registry:** [VALDEVRA-COMPONENT-INVENTORY.md](./VALDEVRA-COMPONENT-INVENTORY.md) | [docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md)  
 **Machine Source:** `src/valdevra/analytics/registry.ts` (`COMPONENT_TREE_DEFINITIONS`)
 
