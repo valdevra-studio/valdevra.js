@@ -1,6 +1,6 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
-import { fnv1aHex as fnvHashHex, own, parseCacheControlDirectives, setSafeOwn as setSafeStaticRecord, utf8 } from './runtimeInternals.ts';
+import { fnv1aHex as fnvHashHex, own, parseCacheControlDirectives, setSafeOwn as setSafeStaticRecord, toSafeIso, utf8 } from './runtimeInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -170,9 +170,14 @@ function normalizeRoutePath(rawUrl: string): { pathname: string; query: Record<s
       const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
       const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : '';
       try {
-        setSafeStaticRecord(query, decodeURIComponent(rawKey), decodeURIComponent(rawVal));
+        const key = decodeURIComponent(rawKey);
+        const val = decodeURIComponent(rawVal);
+        if (CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(val)) continue;
+        setSafeStaticRecord(query, key, val);
       } catch {
-        setSafeStaticRecord(query, rawKey, rawVal);
+        if (!CONTROL_CHAR_RE.test(rawKey) && !CONTROL_CHAR_RE.test(rawVal)) {
+          setSafeStaticRecord(query, rawKey, rawVal);
+        }
       }
     }
   }
@@ -248,7 +253,9 @@ function matchStaticRoutePattern(
       const tail: string[] = [];
       for (let i = uIdx; i < uSegs.length; i++) {
         try {
-          tail.push(decodeURIComponent(uSegs[i]));
+          const decoded = decodeURIComponent(uSegs[i]);
+          if (CONTROL_CHAR_RE.test(decoded)) return null;
+          tail.push(decoded);
         } catch {
           return null;
         }
@@ -264,6 +271,7 @@ function matchStaticRoutePattern(
       if (uIdx < uSegs.length) {
         try {
           const val = decodeURIComponent(uSegs[uIdx]);
+          if (CONTROL_CHAR_RE.test(val)) return null;
           const consumed = walk(pIdx + 1, uIdx + 1, withSafeStaticParam(params, name, val), score + 10);
           if (consumed) return consumed;
         } catch {
@@ -278,6 +286,7 @@ function matchStaticRoutePattern(
     if (seg.startsWith(':')) {
       try {
         const val = decodeURIComponent(uSegs[uIdx]);
+        if (CONTROL_CHAR_RE.test(val)) return null;
         return walk(pIdx + 1, uIdx + 1, withSafeStaticParam(params, seg.slice(1), val), score + 25);
       } catch {
         return null;
@@ -444,7 +453,7 @@ export async function buildStaticSite(options: {
     artifactsByPath,
     manifest: {
       version: '1.0',
-      generatedAt: new Date(baseNow).toISOString(),
+      generatedAt: toSafeIso(baseNow) ?? new Date().toISOString(),
       totalPages: artifacts.length,
       totalBytes,
       buildDurationMs: durationMs,
@@ -988,9 +997,8 @@ export function createIsrEngine(options: CreateIsrEngineOptions) {
       mode: entry.mode,
       etag: entry.etag,
       tags: entry.tags,
-      generatedAt: isValidStaticTimestamp(entry.generatedAt)
-        ? new Date(entry.generatedAt).toISOString()
-        : new Date(isValidStaticTimestamp(nowMs) ? nowMs : Date.now()).toISOString(),
+      generatedAt:
+        toSafeIso(entry.generatedAt) ?? toSafeIso(nowMs) ?? new Date().toISOString(),
       generationCount: entry.generationCount,
       ageSeconds: Number(Math.max(0, (nowMs - entry.generatedAt) / 1000).toFixed(2)),
       revalidateSeconds: entry.revalidateSeconds,

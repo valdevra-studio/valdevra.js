@@ -210,7 +210,12 @@ function toBase64Utf8(str: string): string {
   return encodeBytesToBase64(utf8.encode(str));
 }
 
+const MAX_CLOUD_META_B64_LEN = 65_536;
+
 function fromBase64Utf8(b64: string): string {
+  if (typeof b64 !== 'string' || b64.length > MAX_CLOUD_META_B64_LEN) {
+    throw new RangeError('Cloud artifact metadata base64 payload exceeds maximum size');
+  }
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -671,7 +676,7 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
         const objectKey = extractXmlTags(block, 'Key')[0] ?? '';
         if (!objectKey) continue;
         const rawSize = Number(extractXmlTags(block, 'Size')[0] ?? '0');
-        const sizeBytes = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 0;
+        const sizeBytes = Number.isSafeInteger(rawSize) && rawSize >= 0 ? rawSize : 0;
         const lastModified = extractXmlTags(block, 'LastModified')[0] ?? new Date().toISOString();
         collected.push({ objectKey, sizeBytes, lastModified });
       }
@@ -1026,7 +1031,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       contentType: item.contentType ?? 'application/octet-stream',
       sizeBytes: (() => {
         const parsedSize = Number(item.size ?? '0');
-        return Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
+        return Number.isSafeInteger(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
       })(),
       digestSha256: item.metadata?.['digest-sha256'] ?? '',
       metadata: {},

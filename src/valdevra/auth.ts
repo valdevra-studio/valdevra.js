@@ -1,6 +1,19 @@
 import { fromBase64Url, timingSafeEqualBytes, toBase64Url } from './cryptoInternals.ts';
-import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, isIsoExpired, readHeaderCI, utf8, utf8Dec } from './runtimeInternals.ts';
+import {
+  CONTROL_CHAR_RE,
+  HTTP_HEADER_TOKEN_RE,
+  HTTP_HIER_RE,
+  UNSAFE_KEYS as UNSAFE_AUTH_KEYS,
+} from './htmlInternals.ts';
+import {
+  isContentLengthExceeded,
+  isIsoExpired,
+  readHeaderCI,
+  setOwn,
+  toSafeIso,
+  utf8,
+  utf8Dec,
+} from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import {
   parseCookies,
@@ -27,6 +40,7 @@ async function sha256Hex(input: string): Promise<string> {
   return hex;
 }
 
+const MAX_AUTH_DATE_MS = 8_640_000_000_000_000;
 const MAX_SAFE_TTL_SEC = 100 * 365 * 86_400; // 100 years (well below JS Date max 8.64e15 ms)
 
 function normalizeAuthInt(
@@ -45,38 +59,48 @@ function normalizeFiniteNowMs(
   nowMs: number | undefined,
   fallbackFn: () => number = () => Date.now()
 ): number {
-  if (typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+  if (typeof nowMs === 'number' && Number.isFinite(nowMs) && Math.abs(nowMs) <= MAX_AUTH_DATE_MS) {
     return nowMs;
   }
   const fb = fallbackFn();
-  return typeof fb === 'number' && Number.isFinite(fb) ? fb : Date.now();
+  return typeof fb === 'number' && Number.isFinite(fb) && Math.abs(fb) <= MAX_AUTH_DATE_MS
+    ? fb
+    : Date.now();
 }
 
-function sanitizeAuthValue<T>(value: T, depth = 0): T {
+function sanitizeAuthValue<T>(value: T, depth = 0, ancestors = new WeakSet<object>()): T {
   if (value === null || typeof value !== 'object') {
     return value;
   }
   if (depth > 32) {
     throw new Error('Auth payload exceeds maximum nesting depth');
   }
+  if (ancestors.has(value)) {
+    throw new Error('Auth payload contains circular reference');
+  }
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeAuthValue(item, depth + 1)) as unknown as T;
+    ancestors.add(value);
+    try {
+      return value.map((item) => sanitizeAuthValue(item, depth + 1, ancestors)) as unknown as T;
+    } finally {
+      ancestors.delete(value);
+    }
   }
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) {
     return value;
   }
-  const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_AUTH_KEYS.has(key)) continue;
-    Object.defineProperty(out, key, {
-      value: sanitizeAuthValue(val, depth + 1),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+  ancestors.add(value);
+  try {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_AUTH_KEYS.has(key)) continue;
+      setOwn(out, key, sanitizeAuthValue(val, depth + 1, ancestors));
+    }
+    return out as T;
+  } finally {
+    ancestors.delete(value);
   }
-  return out as T;
 }
 
 const MAX_JWT_PART_BYTES = 64 * 1024;
@@ -252,9 +276,9 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
           ? claims.exp * 1000
           : Number.NaN;
       const expMs =
-        Number.isFinite(rawExpMs) && rawExpMs <= 8_640_000_000_000_000
+        Number.isFinite(rawExpMs) && rawExpMs <= MAX_AUTH_DATE_MS
           ? rawExpMs
-          : safeNow + safeTtlSec * 1000;
+          : Math.min(MAX_AUTH_DATE_MS, safeNow + safeTtlSec * 1000);
       recordRevokedJti(claims.jti, Math.max(expMs, safeNow + 1000));
       return claims.jti;
     }
@@ -475,19 +499,19 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     const rawKey = `${prefix}.${secretPart}`;
     const keyHash = await sha256Hex(rawKey);
     const now = Date.now();
-    if (
-      input.expiresInSec !== undefined &&
-      (typeof input.expiresInSec !== 'number' ||
-        !Number.isFinite(input.expiresInSec) ||
-        input.expiresInSec <= 0 ||
-        now + input.expiresInSec * 1000 > 8_640_000_000_000_000)
-    ) {
+    const rawExpMs =
+      input.expiresInSec !== undefined ? now + input.expiresInSec * 1000 : null;
+    const expiresAt =
+      input.expiresInSec === undefined
+        ? null
+        : typeof input.expiresInSec === 'number' &&
+            Number.isFinite(input.expiresInSec) &&
+            input.expiresInSec > 0
+          ? toSafeIso(rawExpMs)
+          : null;
+    if (input.expiresInSec !== undefined && expiresAt === null) {
       throw new Error('API key expiresInSec must be a positive finite number within valid date range');
     }
-    const expiresAt =
-      input.expiresInSec !== undefined
-        ? new Date(now + input.expiresInSec * 1000).toISOString()
-        : null;
 
     const stored: StoredApiKeyRecord = {
       id,
@@ -1384,7 +1408,7 @@ export function createOneTimeTokenStore<
     const token = `vwt_${generateRandomSecret(32)}`;
     const tokenHash = await sha256Hex(token);
     const tokenId = `tok_${++seq}_${nowMs.toString(36)}`;
-    const expiresAtMs = Math.min(8_640_000_000_000_000, nowMs + ttlSec * 1000);
+    const expiresAtMs = Math.min(MAX_AUTH_DATE_MS, nowMs + ttlSec * 1000);
     const safeMetadata =
       input.metadata !== undefined ? sanitizeAuthValue(input.metadata) : undefined;
 
@@ -1731,7 +1755,7 @@ export function createServerSessionStore<
       idleSec,
       normalizeAuthInt(input.absoluteTtlSec, defaultAbsoluteTtlSec, idleSec, MAX_SAFE_TTL_SEC)
     );
-    const absExpMs = nowMs + absSec * 1000;
+    const absExpMs = Math.min(MAX_AUTH_DATE_MS, nowMs + absSec * 1000);
     const idleExpMs = Math.min(absExpMs, nowMs + idleSec * 1000);
 
     const rawToken = `vses_${generateRandomSecret(32)}`;
@@ -1853,8 +1877,8 @@ export function createServerSessionStore<
 
     const preserveAbs = rotateOptions.preserveAbsoluteExpiry ?? true;
     const nextAbsMs = preserveAbs
-      ? oldStored.absoluteExpiresAtMs
-      : nowMs + defaultAbsoluteTtlSec * 1000;
+      ? Math.min(MAX_AUTH_DATE_MS, oldStored.absoluteExpiresAtMs)
+      : Math.min(MAX_AUTH_DATE_MS, nowMs + defaultAbsoluteTtlSec * 1000);
     const nextIdleMs = Math.min(nextAbsMs, nowMs + defaultIdleTimeoutSec * 1000);
 
     const newRawToken = `vses_${generateRandomSecret(32)}`;
@@ -2209,13 +2233,16 @@ async function fetchOAuthWithRedirects(
   let headers: Record<string, string> = {};
   if (init.headers) {
     for (const [k, v] of Object.entries(init.headers)) {
-      if (UNSAFE_AUTH_KEYS.has(k.toLowerCase())) continue;
-      Object.defineProperty(headers, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      if (
+        UNSAFE_AUTH_KEYS.has(k.toLowerCase()) ||
+        CONTROL_CHAR_RE.test(k) ||
+        !HTTP_HEADER_TOKEN_RE.test(k) ||
+        typeof v !== 'string' ||
+        CONTROL_CHAR_RE.test(v)
+      ) {
+        continue;
+      }
+      setOwn(headers, k, v);
     }
   }
 
@@ -2285,12 +2312,7 @@ async function fetchOAuthWithRedirects(
       const lower = k.toLowerCase();
       if (crossOrigin && OAUTH_SENSITIVE_REDIRECT_HEADERS.has(lower)) continue;
       if (dropBody && (lower === 'content-type' || lower === 'content-length')) continue;
-      Object.defineProperty(nextHeaders, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(nextHeaders, k, v);
     }
 
     if (dropBody) {
@@ -2967,7 +2989,7 @@ export function createOAuth2Client(
 
     const safeMetadata =
       authorizeOptions.metadata !== undefined ? sanitizeAuthValue(authorizeOptions.metadata) : undefined;
-    const expiresAtMs = nowMs + stateTtlSec * 1000;
+    const expiresAtMs = Math.min(MAX_AUTH_DATE_MS, nowMs + stateTtlSec * 1000);
     const stateHash = await sha256Hex(state);
     await stateStore.set(stateHash, {
       stateHash,

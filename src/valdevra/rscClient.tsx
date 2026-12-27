@@ -2,10 +2,11 @@ import React, { createElement, Fragment } from 'react';
 import {
   CONTROL_CHAR_RE,
   CSS_PROP_NAME_RE as FLIGHT_CSS_PROP_RE,
+  HTTP_HEADER_TOKEN_RE,
   UNSAFE_CSS_RE as UNSAFE_FLIGHT_CSS_RE,
   UNSAFE_KEYS as UNSAFE_FLIGHT_KEYS,
 } from './htmlInternals.ts';
-import { own, utf8 } from './runtimeInternals.ts';
+import { own, setOwn, utf8 } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra React Server Components — Browser-Safe Flight Wire Client
@@ -82,12 +83,7 @@ function sanitizeFlightJson<T = unknown>(
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (UNSAFE_FLIGHT_KEYS.has(k)) continue;
-      Object.defineProperty(clean, k, {
-        value: sanitizeFlightJson(v, depth + 1, ancestors),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      setOwn(clean, k, sanitizeFlightJson(v, depth + 1, ancestors));
     }
     return clean as T;
   } finally {
@@ -121,12 +117,7 @@ function unescapeFlightPropValue(
     const clean: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (UNSAFE_FLIGHT_KEYS.has(k)) continue;
-      Object.defineProperty(clean, k, {
-        value: unescapeFlightPropValue(v, depth + 1, ancestors),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      setOwn(clean, k, unescapeFlightPropValue(v, depth + 1, ancestors));
     }
     return clean;
   } finally {
@@ -465,6 +456,13 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
       }
       const cleanKey = rawKey.trim();
       if (!cleanKey || UNSAFE_FLIGHT_KEYS.has(cleanKey.toLowerCase())) continue;
+      if (!HTTP_HEADER_TOKEN_RE.test(cleanKey)) {
+        return {
+          ok: false,
+          actionId,
+          error: `Invalid RSC action header name "${cleanKey}"`,
+        };
+      }
       headers.set(cleanKey, rawVal);
     }
   }
@@ -698,12 +696,7 @@ function reconstructFlightNode(
             continue;
           }
         }
-        Object.defineProperty(cleanProps, k, {
-          value: propValue,
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
+        setOwn(cleanProps, k, propValue);
       }
 
       // Client Reference ($L<chunkId>)

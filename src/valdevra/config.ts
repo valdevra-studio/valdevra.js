@@ -117,9 +117,9 @@ export function createFetchHandler(options:{endpoints:Array<ReturnType<typeof de
   };
 }
 export function parseCookies(header:string|null|undefined):Record<string,string>{
-  const out:Record<string,string>={};if(!header)return out;
-  for(const part of header.split(';')){const i=part.indexOf('=');if(i<=0)continue;const k=part.slice(0,i).trim();if(!k||isUnsafeKey(k))continue;const r=part.slice(i+1).trim();let v=r;try{v=decodeURIComponent(r);}catch{}Object.defineProperty(out,k,{value:v,enumerable:true,configurable:true,writable:true});}
-  return out;
+  const o:Record<string,string>={},c=/[\\x00-\\x1f\\x7f]/;if(!header)return o;
+  for(const p of header.split(';')){const i=p.indexOf('=');if(i<=0||c.test(p))continue;const k=p.slice(0,i).trim();if(!k||isUnsafeKey(k))continue;let v=p.slice(i+1).trim();try{v=decodeURIComponent(v);}catch{}if(!c.test(v))o[k]=v;}
+  return o;
 }
 export function attachGracefulShutdown(server:{close:(cb:()=>void)=>void;closeIdleConnections?:()=>void;closeAllConnections?:()=>void;},hooks:Array<()=>Promise<void>|void>=[]){
   let closing=false;

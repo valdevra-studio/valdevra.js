@@ -745,23 +745,29 @@ function wrapQueryExecutor(
       const result = await executor.query(sql, params);
       return { affectedRows: result.rowCount ?? result.rows?.length ?? 0 };
     },
-    async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
-      await executor.query('BEGIN');
-      try {
-        const result = await fn(adapter);
-        await executor.query('COMMIT');
-        return result;
-      } catch (err) {
-        try {
-          await executor.query('ROLLBACK');
-        } catch {
-          // Preserve original transaction failure error
-        }
-        throw err;
-      }
-    },
+    transaction: <T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>) => runSqlTx(executor, adapter, fn),
   };
   return adapter;
+}
+
+async function runSqlTx<T>(
+  exec: Pick<SqlPoolLike, 'query'>,
+  tx: DatabaseDriverAdapter,
+  fn: (tx: DatabaseDriverAdapter) => Promise<T>
+): Promise<T> {
+  await exec.query('BEGIN');
+  try {
+    const result = await fn(tx);
+    await exec.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await exec.query('ROLLBACK');
+    } catch {
+      // Preserve original transaction failure error
+    }
+    throw err;
+  }
 }
 
 export function adaptSqlPool(
@@ -779,24 +785,11 @@ export function adaptSqlPool(
     execute: base.execute,
     async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
       const client = await connectFn();
-      const txAdapter = wrapQueryExecutor(client, dialect);
-      let begun = false;
       let failed = false;
       try {
-        await client.query('BEGIN');
-        begun = true;
-        const result = await fn(txAdapter);
-        await client.query('COMMIT');
-        return result;
+        return await runSqlTx(client, wrapQueryExecutor(client, dialect), fn);
       } catch (err) {
         failed = true;
-        if (begun) {
-          try {
-            await client.query('ROLLBACK');
-          } catch {
-            // Preserve original transaction failure error
-          }
-        }
         throw err;
       } finally {
         try {
@@ -896,7 +889,6 @@ export function createNodeHttpRequestListener(
     try {
       if (
         CONTROL_CHAR_RE.test(untrimmedHost) ||
-        CONTROL_CHAR_RE.test(rawHost) ||
         rawHost.includes('@') ||
         CONTROL_CHAR_RE.test(target) ||
         target.startsWith('//') ||
@@ -915,9 +907,11 @@ export function createNodeHttpRequestListener(
 
     const headers = new Headers();
     for (const [k, val] of Object.entries(req.headers)) {
+      if (!k || UNSAFE_KEYS.has(k.toLowerCase())) continue;
+      const joined = typeof val === 'string' ? val : Array.isArray(val) ? val.join(', ') : null;
+      if (joined === null || CONTROL_CHAR_RE.test(joined)) continue;
       try {
-        if (typeof val === 'string') headers.set(k, val);
-        else if (Array.isArray(val)) headers.set(k, val.join(', '));
+        headers.set(k, joined);
       } catch {
         // Skip malformed header name/value
       }
@@ -948,13 +942,7 @@ export function createNodeHttpRequestListener(
     webResponse.headers.forEach((value, key) => {
       res.setHeader(key, value);
     });
-    if (
-      method === 'HEAD' ||
-      webResponse.status === 101 ||
-      webResponse.status === 204 ||
-      webResponse.status === 205 ||
-      webResponse.status === 304
-    ) {
+    if (method === 'HEAD' || [101, 204, 205, 304].includes(webResponse.status)) {
       res.end();
       return;
     }

@@ -1282,7 +1282,22 @@ test('@valdevra/ai-agents ADR-298: entire src/valdevra/ai tree has zero raw Obje
   assert.ok(llmSrc.includes('Circular reference detected in agent JSON'));
 });
 
+test('@valdevra/ai-agents ADR-301: hitl.ts reuses shared toSafeIso and clamps extreme finite ttlMs', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const hitlSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/hitl.ts'), 'utf8');
+  assert.ok(hitlSrc.includes('toSafeIso'));
+  assert.equal(hitlSrc.includes('MAX_HITL_DATE_MS'), false);
 
-
-
+  const approvals = createApprovalManager();
+  const ticket = approvals.request({
+    toolName: 'danger',
+    callId: 'c1',
+    invocationId: 'inv1',
+    args: { ok: true },
+    ttlMs: 1e16,
+  });
+  assert.ok(ticket.expiresAt !== null);
+  assert.ok(Number.isFinite(Date.parse(ticket.expiresAt)));
+});
 

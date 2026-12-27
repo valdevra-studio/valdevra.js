@@ -1,5 +1,5 @@
 import type { AuditLog } from '../governance.ts';
-import { isIsoExpired } from '../runtimeInternals.ts';
+import { isIsoExpired, toSafeIso } from '../runtimeInternals.ts';
 import type { AiTool, AiToolContext, AiToolDefinition } from './tools.ts';
 import { defineTool } from './tools.ts';
 import { ValdevraAiError } from './types.ts';
@@ -110,10 +110,11 @@ export function createApprovalManager(
         );
       }
       pruneIfNeeded();
-      const MAX_HITL_DATE_MS = 8_640_000_000_000_000;
       const now = Date.now();
-      const expiresMs = Math.min(MAX_HITL_DATE_MS, now + ttl);
-      const expiresAt = ttl > 0 ? new Date(expiresMs).toISOString() : null;
+      const expiresAt =
+        ttl > 0
+          ? (toSafeIso(now + ttl) ?? new Date(8_640_000_000_000_000).toISOString())
+          : null;
       const ticket: AiApprovalTicket = {
         ticketId,
         toolName: input.toolName,

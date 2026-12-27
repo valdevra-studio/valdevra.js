@@ -757,19 +757,9 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     const merged: Record<string, unknown> = { ...existing };
     for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
       if (UNSAFE_IDENTIFIER_NAMES.has(k) || k === tableDef.primaryKey) continue;
-      Object.defineProperty(merged, k, {
-        value: v,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      setOwn(merged, k, v);
     }
-    Object.defineProperty(merged, tableDef.primaryKey, {
-      value: existing[tableDef.primaryKey],
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+    setOwn(merged, tableDef.primaryKey, existing[tableDef.primaryKey]);
     return merged;
   }
 
@@ -964,12 +954,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           if (!state.select || state.select.length === 0) return { ...r };
           const picked: Record<string, unknown> = {};
           for (const col of state.select) {
-            Object.defineProperty(picked, col, {
-              value: r[col],
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setOwn(picked, col, r[col]);
           }
           return picked as TRecord;
         };
@@ -1025,12 +1010,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           const keyObj: Record<string, unknown> = {};
           const keyParts: unknown[] = [];
           for (const col of groupCols) {
-            Object.defineProperty(keyObj, col, {
-              value: row[col],
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setOwn(keyObj, col, row[col]);
             keyParts.push(row[col]);
           }
           const groupKey = JSON.stringify(keyParts, (_k, v) =>
@@ -1083,12 +1063,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
             }
           }
           const rowOut: Record<string, unknown> = { ...keys };
-          Object.defineProperty(rowOut, alias, {
-            value: val,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setOwn(rowOut, alias, val);
           results.push(rowOut);
         }
         return results;
@@ -3091,12 +3066,7 @@ export function createDatabaseRegistry(): DatabaseRegistry {
       let overall: DatabaseHealthStatus = 'healthy';
       for (const [name, report] of reports) {
         if (!UNSAFE_IDENTIFIER_NAMES.has(name)) {
-          Object.defineProperty(connections, name, {
-            value: report,
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          setOwn(connections, name, report);
         }
         if (report.status === 'unhealthy') {
           overall = 'unhealthy';

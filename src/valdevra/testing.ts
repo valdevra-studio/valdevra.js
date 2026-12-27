@@ -1,6 +1,6 @@
 import type { AdapterTestCaseResult, TestRunnerAdapter } from './adapters.ts';
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { own, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
+import { own, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
 import {
   h,
   mountView,
@@ -543,12 +543,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
     exportJson: () => {
       const sorted: Record<string, string> = {};
       for (const k of Array.from(snapshots.keys()).sort()) {
-        Object.defineProperty(sorted, k, {
-          value: snapshots.get(k)!,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        setOwn(sorted, k, snapshots.get(k)!);
       }
       return JSON.stringify(sorted, null, 2);
     },

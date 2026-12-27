@@ -517,11 +517,11 @@ export function createSecretManager(options: {
     typeof options.defaultTtlSeconds === 'number' && Number.isFinite(options.defaultTtlSeconds)
       ? Math.max(0, options.defaultTtlSeconds)
       : 300;
-  const redactPatterns = [...(options.redactPatterns ?? [])];
+  const redactPatterns = (options.redactPatterns ?? []).map(
+    (p) => new RegExp(p.source, `${p.flags.replace(/[gy]/g, '')}g`)
+  );
   const sensitiveKeySet = new Set(
-    options.sensitiveKeys
-      ? options.sensitiveKeys.map((k) => k.trim().toLowerCase()).filter(Boolean)
-      : Array.from(DEFAULT_SENSITIVE_KEYS)
+    options.sensitiveKeys?.map((k) => k.trim().toLowerCase()).filter(Boolean) ?? DEFAULT_SENSITIVE_KEYS
   );
   const cache = new Map<string, { value: string; provider: string; expiresAt: number | null }>();
   const knownSecrets = new Set<string>();
@@ -539,12 +539,9 @@ export function createSecretManager(options: {
   }
 
   function requireSecretKey(key: string): string {
-    if (typeof key !== 'string' || CONTROL_CHAR_RE.test(key)) {
-      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key contains illegal control characters');
-    }
-    const cleanKey = key.trim();
+    const cleanKey = typeof key === 'string' && !CONTROL_CHAR_RE.test(key) ? key.trim() : '';
     if (!cleanKey) {
-      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key must be non-empty');
+      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Secret key contains illegal control characters');
     }
     return cleanKey;
   }
@@ -652,8 +649,7 @@ export function createSecretManager(options: {
       }
     }
     for (const pattern of redactPatterns) {
-      const re = pattern.global ? pattern : new RegExp(pattern.source, `${pattern.flags}g`);
-      out = out.replace(re, '[REDACTED]');
+      out = out.replace(pattern, '[REDACTED]');
     }
     return out;
   }

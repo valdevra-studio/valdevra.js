@@ -51,11 +51,9 @@ function redactWithRules(
   let out = text;
   const matchedLabels: string[] = [];
   for (const rule of rules) {
-    const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`;
-    const re = new RegExp(rule.pattern.source, flags);
     const replacement = rule.replacement ?? `[REDACTED_${rule.label.toUpperCase()}]`;
     let hit = false;
-    out = out.replace(re, () => {
+    out = out.replace(rule.pattern, () => {
       hit = true;
       return replacement;
     });
@@ -111,7 +109,10 @@ export function createPiiRedactionGuardrail(
   options: PiiGuardrailOptions = {}
 ): AiGuardrail {
   const mode = options.mode ?? 'redact';
-  const rules = options.rules ?? DEFAULT_PII_RULES;
+  const rules = (options.rules ?? DEFAULT_PII_RULES).map((rule) => ({
+    ...rule,
+    pattern: new RegExp(rule.pattern.source, `${rule.pattern.flags.replace(/[gy]/g, '')}g`),
+  }));
   const applyInput = options.applyToInput ?? true;
   const applyOutput = options.applyToOutput ?? true;
   const applyTools = options.applyToTools ?? true;

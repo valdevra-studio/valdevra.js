@@ -4,7 +4,7 @@ import {
   toBase64Url as toBase64UrlBytes,
 } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { isIsoExpired, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isIsoExpired, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -280,11 +280,10 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     const digestSha256 = await computeSha256Hex(bytes);
     let expiresAt: string | null = null;
     if (input.ttlSeconds !== undefined && input.ttlSeconds > 0) {
-      const expMs = Date.now() + input.ttlSeconds * 1000;
-      if (!Number.isFinite(expMs) || expMs > MAX_ARTIFACT_DATE_MS) {
+      expiresAt = toSafeIso(Date.now() + input.ttlSeconds * 1000);
+      if (expiresAt === null) {
         throw new ValdevraArtifactError('INVALID_TTL', 'Artifact ttlSeconds exceeds maximum representable timestamp');
       }
-      expiresAt = new Date(expMs).toISOString();
     }
 
     const record: StoredArtifact = {

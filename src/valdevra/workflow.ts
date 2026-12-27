@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, sanitizeFiniteInt } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
 
 export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -174,12 +174,7 @@ function assignSafeStatePatch<TState extends Record<string, unknown>>(
   if (!patch || typeof patch !== 'object') return;
   for (const [key, val] of Object.entries(patch)) {
     if (UNSAFE_KEYS.has(key)) continue;
-    Object.defineProperty(target, key, {
-      value: val,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    setOwn(target, key, val);
   }
 }
 

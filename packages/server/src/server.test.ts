@@ -14292,7 +14292,332 @@ test('ADR-297: storage.ts reuses setOwn/toSafeIso, guards out-of-range mtimeMs, 
   assert.equal(toSafeIso(0), '1970-01-01T00:00:00.000Z');
 });
 
+test('ADR-299: auth/testHttp/openapi WeakSet cycle guards, OAuth header token guard, and setOwn consolidation', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createJwtManager } = await import('../../../src/valdevra/auth.ts');
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import(
+    '../../../src/valdevra/openapi.ts'
+  );
 
+  // 1. Static invariants: auth.ts, testHttp.ts, workflow.ts have zero raw Object.defineProperty(
+  for (const file of ['auth.ts', 'testHttp.ts', 'workflow.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(
+      src.includes('Object.defineProperty('),
+      false,
+      `Expected no raw Object.defineProperty( in ${file}`
+    );
+  }
+  const authSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/auth.ts'), 'utf8');
+  assert.ok(authSrc.includes('HTTP_HEADER_TOKEN_RE.test(k)'));
+  assert.ok(authSrc.includes('Auth payload contains circular reference'));
 
+  const testHttpSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/testHttp.ts'), 'utf8');
+  assert.ok(testHttpSrc.includes('JSON payload contains circular reference'));
 
+  const testingSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/testing.ts'), 'utf8');
+  assert.ok(testingSrc.includes('setOwn(sorted, k, snapshots.get(k)!)'));
 
+  // 2. Runtime: createJwtManager rejects circular claims explicitly and allows shared non-circular DAG refs
+  const jwt = createJwtManager({ secret: 'adr-299-test-secret-0123456789abcdef' });
+  const circular: { sub: string; self?: unknown } = { sub: 'u1' };
+  circular.self = circular;
+  await assert.rejects(() => jwt.sign(circular), /circular reference/i);
+
+  const sharedLeaf = { role: 'admin' };
+  const token = await jwt.sign({ sub: 'u1', primary: sharedLeaf, backup: sharedLeaf });
+  assert.ok(token.split('.').length === 3);
+
+  // 3. Generated OpenAPI TypeScript client includes WeakSet cycle guard in sanitizeJson
+  const spec = generateOpenApiSpec({ title: 'ADR-299', version: '1.0.0', endpoints: [] });
+  const clientCode = generateTypeScriptClient(spec, []);
+  assert.ok(clientCode.includes('seen = new WeakSet<object>()'));
+  assert.ok(clientCode.includes('JSON response contains circular reference'));
+});
+
+test('ADR-300: repository setOwn consolidation and edgeHttp/graphql WeakSet cycle guards', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { defineTable, createRepository } = await import('../../../src/valdevra/repository.ts');
+
+  // 1. Static invariants: repository.ts retains only the non-enumerable asyncSym defineProperty
+  const repoSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/repository.ts'), 'utf8');
+  const repoDefMatches = repoSrc.match(/Object\.defineProperty\(/g) ?? [];
+  assert.equal(repoDefMatches.length, 1);
+  assert.ok(repoSrc.includes('Object.defineProperty(target, asyncSym,'));
+
+  // 2. edgeHttp.ts and graphql.ts sanitize functions include explicit WeakSet cycle guards
+  const edgeSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/edgeHttp.ts'), 'utf8');
+  assert.ok(edgeSrc.includes('Circular reference detected in JSON payload'));
+  const gqlSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/graphql.ts'), 'utf8');
+  assert.ok(gqlSrc.includes('Circular reference detected in GraphQL input'));
+
+  // 3. Runtime behavior: repository insert, update, select projection, and groupBy aggregate work via setOwn
+  const { v } = await import('../../../src/valdevra/validator.ts');
+  const Items = defineTable({
+    name: 'items_adr300',
+    primaryKey: 'id',
+    schema: v.object({
+      id: v.string(),
+      group: v.string(),
+      amount: v.number(),
+    }),
+  });
+  const repo = createRepository(Items);
+  repo.insert({ id: 'a', group: 'g1', amount: 10 });
+  repo.insert({ id: 'b', group: 'g1', amount: 15 });
+  repo.update('a', { amount: 20 });
+  const projected = repo.query({ select: ['id', 'amount'] }).execute().rows;
+  assert.equal(projected.length, 2);
+  assert.equal(Object.keys(projected[0]).join(','), 'id,amount');
+  const agg = repo.query({}).aggregate({ fn: 'sum', field: 'amount', groupBy: ['group'], alias: 'total' });
+  assert.equal(agg.length, 1);
+  assert.equal(agg[0].group, 'g1');
+  assert.equal(agg[0].total, 35);
+});
+
+test('ADR-301: decoded control-char rejection in edgeHttp/staticRender and safe ISO/date clamping in auth/artifacts', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createFetchHandler } = await import('../../../src/valdevra/edgeHttp.ts');
+  const { createIsrEngine } = await import('../../../src/valdevra/staticRender.ts');
+  const { createServerSessionStore, createApiKeyStore } = await import('../../../src/valdevra/auth.ts');
+  const { createArtifactStore } = await import('../../../src/valdevra/artifacts.ts');
+
+  // 1. Static reuse checks: toSafeIso imported and duplicate MAX_HITL_DATE_MS gone
+  for (const file of ['staticRender.ts', 'auth.ts', 'artifacts.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.ok(src.includes('toSafeIso'), `Expected ${file} to reuse toSafeIso`);
+  }
+
+  // 2. edgeHttp createFetchHandler rejects decoded ASCII control chars in :param and *rest
+  const handler = createFetchHandler({
+    endpoints: [
+      {
+        id: 'item',
+        method: 'GET',
+        path: '/items/:id',
+        summary: 'Item',
+        handler: ({ params }) => ({ id: params.id }),
+      },
+      {
+        id: 'files',
+        method: 'GET',
+        path: '/files/*path',
+        summary: 'Files',
+        handler: ({ params }) => ({ path: params.path }),
+      },
+    ],
+  });
+  assert.equal((await handler(new Request('http://localhost/items/hello%20world'))).status, 200);
+  assert.equal((await handler(new Request('http://localhost/items/bad%00id'))).status, 404);
+  assert.equal((await handler(new Request('http://localhost/items/bad%0d%0aid'))).status, 404);
+  assert.equal((await handler(new Request('http://localhost/files/a/b%00c'))).status, 404);
+
+  // 3. staticRender createIsrEngine rejects control chars in decoded route params and drops control-char query entries
+  const isr = createIsrEngine({
+    routes: [
+      {
+        path: '/docs/:slug',
+        mode: 'ssr',
+        title: 'Doc',
+        loader: (ctx) => ({ slug: ctx.params.slug, query: ctx.query }),
+        render: (data) => JSON.stringify(data),
+      },
+      {
+        path: '/assets/*rest',
+        mode: 'ssr',
+        title: 'Asset',
+        loader: (ctx) => ({ rest: ctx.params.rest }),
+        render: (data) => JSON.stringify(data),
+      },
+    ],
+  });
+  const okRes = await isr.resolve('/docs/valid-slug?ok=1&bad=%0d%0aval&ctrl%00key=x');
+  assert.equal(okRes.status, 200);
+  assert.ok(okRes.html.includes('&quot;ok&quot;:&quot;1&quot;') || okRes.html.includes('"ok":"1"'));
+  assert.equal(okRes.html.includes('bad'), false);
+  assert.equal(okRes.html.includes('ctrl'), false);
+  assert.equal((await isr.resolve('/docs/bad%00slug')).status, 404);
+  assert.equal((await isr.resolve('/assets/a/b%0ac')).status, 404);
+
+  // 4. auth createServerSessionStore clamps out-of-range finite nowMs instead of throwing RangeError
+  const sessions = createServerSessionStore();
+  const created = await sessions.create({ subjectId: 'u1', nowMs: 1e16 });
+  assert.ok(Number.isFinite(Date.parse(created.record.createdAt)));
+  assert.ok(Number.isFinite(Date.parse(created.record.absoluteExpiresAt)));
+
+  const apiKeys = createApiKeyStore();
+  await assert.rejects(
+    () => apiKeys.issue({ ownerId: 'u1', name: 'bad', scopes: ['read'], expiresInSec: 1e16 }),
+    /valid date range/i
+  );
+
+  // 5. artifacts store rejects overflowing ttlSeconds via toSafeIso
+  const store = createArtifactStore();
+  await assert.rejects(
+    () => store.save({ key: 'k1', ownerId: 'u1', data: new Uint8Array([1, 2, 3]), ttlSeconds: 1e16 }),
+    /maximum representable timestamp/i
+  );
+});
+
+test('ADR-302: decoded ASCII control-char rejection in ssr, parseCookies, testHttp Set-Cookie, storage HTTP, and starter template', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { compileAppRoutes } = await import('../../../src/valdevra/ssr.ts');
+  const { parseCookies } = await import('../../../src/valdevra/edgeHttp.ts');
+  const { createTestHttpClient } = await import('../../../src/valdevra/testHttp.ts');
+  const { createStorageDisk } = await import('../../../src/valdevra/storage.ts');
+
+  // 1. SSR compileAppRoutes rejects decoded control chars in params and drops control-char query entries
+  const app = compileAppRoutes(
+    [
+      {
+        path: '/pages/:slug',
+        title: 'Page',
+        loader: (ctx) => ({ slug: ctx.params.slug, query: ctx.query }),
+        renderBody: (data) => JSON.stringify(data),
+      },
+    ],
+    []
+  );
+  const okPage = await app.renderPage('/pages/ok?keep=1&bad=%0d%0ax&evil%00key=y');
+  assert.equal(okPage.status, 200);
+  assert.ok(okPage.html.includes('keep'));
+  assert.equal(okPage.html.includes('bad'), false);
+  assert.equal(okPage.html.includes('evil'), false);
+  const badPage = await app.renderPage('/pages/bad%00slug');
+  assert.equal(badPage.status, 404);
+
+  // 2. edgeHttp parseCookies skips percent-encoded control characters while keeping valid & malformed fallback behavior
+  const cookies = parseCookies('ok=hello%20world; crlf=a%0d%0ab; nul=x%00y; malformed=%E0%A4%A');
+  assert.equal(cookies.ok, 'hello world');
+  assert.equal('crlf' in cookies, false);
+  assert.equal('nul' in cookies, false);
+  assert.equal(cookies.malformed, '%E0%A4%A');
+
+  // 3. testHttp createTestHttpClient ignores Set-Cookie headers whose decoded value contains ASCII control chars
+  const client = createTestHttpClient(async () => {
+    const headers = new Headers();
+    headers.append('set-cookie', 'good=ok%201; Path=/');
+    headers.append('set-cookie', 'bad=a%0d%0ab; Path=/');
+    return new Response('ok', { status: 200, headers });
+  });
+  const res = await client.get('/cookie-test');
+  assert.equal(res.cookies.good, 'ok 1');
+  assert.equal('bad' in res.cookies, false);
+
+  // 4. storage createHttpHandler returns 400 INVALID_KEY for control chars in decoded path or key query param
+  const disk = createStorageDisk({ name: 'adr302-disk' });
+  const httpHandler = disk.createHttpHandler({ basePath: '/files' });
+  const badPathRes = await httpHandler(new Request('http://localhost/files/a%00b.txt'));
+  assert.equal(badPathRes.status, 400);
+  assert.equal(((await badPathRes.json()) as { code?: string }).code, 'INVALID_KEY');
+  const badQueryRes = await httpHandler(new Request('http://localhost/files?key=a%0db.txt'));
+  assert.equal(badQueryRes.status, 400);
+  assert.equal(((await badQueryRes.json()) as { code?: string }).code, 'INVALID_KEY');
+  await disk.close();
+
+  // 5. Generated starter template parseCookies checks control chars before and after decodeURIComponent
+  const configSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/config.ts'), 'utf8');
+  assert.ok(configSrc.includes('c=/[\\\\x00-\\\\x1f\\\\x7f]/'));
+  assert.ok(configSrc.includes('if(!c.test(v))'));
+});
+
+test('ADR-303: HTTP header token & control-char guards in testHttp and adapters plus Number.parseInt consistency', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createTestHttpClient } = await import('../../../src/valdevra/testHttp.ts');
+  const { createNodeHttpRequestListener } = await import('../../../src/valdevra/adapters.ts');
+
+  // 1. testHttp rejects invalid header token names and control-character values
+  const client = createTestHttpClient(async () => new Response('ok', { status: 200 }));
+  await assert.rejects(
+    () => client.get('/ok', { headers: { 'Invalid Header': '1' } }),
+    /Invalid header name/i
+  );
+  await assert.rejects(
+    () => client.get('/ok', { headers: { 'x-test': 'a\r\nb' } }),
+    /control characters/i
+  );
+  const defaultBadClient = createTestHttpClient(async () => new Response('ok', { status: 200 }), {
+    defaultHeaders: { 'Bad:Name': '1' },
+  });
+  await assert.rejects(() => defaultBadClient.get('/ok'), /Invalid header name/i);
+
+  // 2. adapters createNodeHttpRequestListener skips unsafe/invalid/control-char headers
+  let capturedHeaders: Headers | null = null;
+  const listener = createNodeHttpRequestListener(async (req) => {
+    capturedHeaders = req.headers;
+    return new Response('ok', { status: 200 });
+  });
+  const fakeReq = {
+    method: 'GET',
+    url: '/hello',
+    headers: {
+      host: 'localhost',
+      'x-valid': 'ok',
+      'bad header': 'drop',
+      'x-ctrl': 'a\r\nb',
+      constructor: 'drop',
+    },
+    async *[Symbol.asyncIterator]() {},
+  };
+  const fakeRes = {
+    statusCode: 0,
+    headers: {} as Record<string, string>,
+    body: '',
+    setHeader(k: string, v: string) {
+      this.headers[k] = v;
+    },
+    end(chunk?: string | Uint8Array) {
+      if (chunk) this.body += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+    },
+  };
+  await listener(fakeReq as never, fakeRes as never);
+  assert.equal(fakeRes.statusCode, 200);
+  assert.ok(capturedHeaders);
+  const headerKeys = Array.from((capturedHeaders as Headers).keys());
+  assert.equal((capturedHeaders as Headers).get('x-valid'), 'ok');
+  assert.equal(headerKeys.includes('x-ctrl'), false);
+  assert.equal(headerKeys.includes('bad header'), false);
+  assert.equal(headerKeys.includes('constructor'), false);
+
+  // 3. Static check: ai/protocols/security.ts uses Number.parseInt
+  const secSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/protocols/security.ts'), 'utf8');
+  assert.equal(/(?<!\.)\bparseInt\(/.test(secSrc), false);
+});
+
+test('ADR-304: cloudArtifacts bounds base64 metadata header size and enforces safe-integer object sizes', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const cloudSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/cloudArtifacts.ts'), 'utf8');
+  assert.ok(cloudSrc.includes('MAX_CLOUD_META_B64_LEN'));
+  assert.equal(cloudSrc.includes('Number.isFinite(rawSize)'), false);
+  assert.equal(cloudSrc.includes('Number.isFinite(parsedSize)'), false);
+
+  const oversized = 'A'.repeat(65_540);
+  const s3 = createS3ArtifactBackend({
+    bucket: 'adr304-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETEXAMPLE',
+    fetch: async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('list-type=2')) {
+        return new Response(
+          '<ListBucketResult><Contents><Key>file.bin.v1</Key><Size>99999999999999999999</Size></Contents><IsTruncated>false</IsTruncated></ListBucketResult>',
+          { status: 200, headers: { 'content-type': 'application/xml' } }
+        );
+      }
+      return new Response('', {
+        status: 200,
+        headers: { 'x-amz-meta-valdevra-meta-b64': oversized },
+      });
+    },
+  });
+  const listed = await s3.listAll();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]!.sizeBytes, 0);
+});

@@ -65,6 +65,7 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
     } catch {
       decoded = val;
     }
+    if (CONTROL_CHAR_RE.test(decoded)) continue;
     setSafeEdgeProperty(out, key, decoded);
   }
   return out;
@@ -1054,11 +1055,13 @@ function matchPathPattern(
     if (seg.startsWith('*')) {
       const restName = seg.slice(1) || 'wildcard';
       try {
-        setSafeEdgeProperty(
-          params,
-          restName,
-          uSegs.slice(i).map((s) => decodeURIComponent(s)).join('/')
-        );
+        const decodedParts: string[] = [];
+        for (const s of uSegs.slice(i)) {
+          const decoded = decodeURIComponent(s);
+          if (CONTROL_CHAR_RE.test(decoded)) return null;
+          decodedParts.push(decoded);
+        }
+        setSafeEdgeProperty(params, restName, decodedParts.join('/'));
       } catch {
         return null;
       }
@@ -1067,7 +1070,9 @@ function matchPathPattern(
     if (seg.startsWith(':')) {
       const paramName = seg.slice(1);
       try {
-        setSafeEdgeProperty(params, paramName, decodeURIComponent(uSegs[i]));
+        const decoded = decodeURIComponent(uSegs[i]);
+        if (CONTROL_CHAR_RE.test(decoded)) return null;
+        setSafeEdgeProperty(params, paramName, decoded);
       } catch {
         return null;
       }
@@ -1122,7 +1127,11 @@ export interface ParsedRequestBodyResult {
 
 
 
-function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {
+function sanitizeParsedJson<T = unknown>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): T {
   if (value === null || typeof value !== 'object') return value;
   if (depth > 32) {
     throw new ValdevraHttpError(400, 'JSON payload exceeds maximum nesting depth', {
@@ -1130,15 +1139,27 @@ function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {
       expose: true,
     });
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeParsedJson(item, depth + 1)) as unknown as T;
+  const obj = value as object;
+  if (seen.has(obj)) {
+    throw new ValdevraHttpError(400, 'Circular reference detected in JSON payload', {
+      code: 'INVALID_JSON',
+      expose: true,
+    });
   }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_OBJECT_KEYS.has(k)) continue;
-    setSafeEdgeProperty(clean, k, sanitizeParsedJson(v, depth + 1));
+  seen.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeParsedJson(item, depth + 1, seen)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_OBJECT_KEYS.has(k)) continue;
+      setSafeEdgeProperty(clean, k, sanitizeParsedJson(v, depth + 1, seen));
+    }
+    return clean as T;
+  } finally {
+    seen.delete(obj);
   }
-  return clean as T;
 }
 
 function appendFieldValue(target: Record<string, unknown>, key: string, value: unknown): void {

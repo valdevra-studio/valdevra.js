@@ -612,7 +612,11 @@ export interface ParsedGraphqlDocument {
 
 
 
-function sanitizeGraphqlInput<T = unknown>(value: T, depth = 0): T {
+function sanitizeGraphqlInput<T = unknown>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): T {
   if (value === null || typeof value !== 'object') return value;
   if (depth > 32) {
     throw new GraphqlExecutionError(
@@ -620,15 +624,27 @@ function sanitizeGraphqlInput<T = unknown>(value: T, depth = 0): T {
       'BAD_USER_INPUT'
     );
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeGraphqlInput(item, depth + 1)) as unknown as T;
+  const obj = value as object;
+  if (seen.has(obj)) {
+    throw new GraphqlExecutionError(
+      'Circular reference detected in GraphQL input',
+      'BAD_USER_INPUT'
+    );
   }
-  const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_GRAPHQL_KEYS.has(k)) continue;
-    setSafeGraphqlField(clean, k, sanitizeGraphqlInput(v, depth + 1));
+  seen.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeGraphqlInput(item, depth + 1, seen)) as unknown as T;
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_GRAPHQL_KEYS.has(k)) continue;
+      setSafeGraphqlField(clean, k, sanitizeGraphqlInput(v, depth + 1, seen));
+    }
+    return clean as T;
+  } finally {
+    seen.delete(obj);
   }
-  return clean as T;
 }
 
 export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {

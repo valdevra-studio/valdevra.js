@@ -1,9 +1,10 @@
 import { createFetchHandler, type FetchHandlerOptions } from './edgeHttp.ts';
 import {
   CONTROL_CHAR_RE as CONTROL_CHAR_TEST_HTTP_RE,
+  HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
 } from './htmlInternals.ts';
-import { own, setSafeOwn as setSafeTestHttpProp, utf8Dec } from './runtimeInternals.ts';
+import { own, setOwn, setSafeOwn as setSafeTestHttpProp, utf8Dec } from './runtimeInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -118,23 +119,37 @@ function extractSetCookieHeaders(headers: Headers): string[] {
 
 
 
-function sanitizeTestHttpJson(value: unknown, depth = 0): unknown {
+function sanitizeTestHttpJson(
+  value: unknown,
+  depth = 0,
+  ancestors = new WeakSet<object>()
+): unknown {
   if (depth > 32) {
     throw new RangeError('JSON payload exceeds maximum nesting depth');
   }
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => sanitizeTestHttpJson(item, depth + 1));
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (UNSAFE_TEST_HTTP_KEYS.has(k)) continue;
-    Object.defineProperty(out, k, {
-      value: sanitizeTestHttpJson(v, depth + 1),
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
+  if (ancestors.has(value)) {
+    throw new RangeError('JSON payload contains circular reference');
   }
-  return out;
+  if (Array.isArray(value)) {
+    ancestors.add(value);
+    try {
+      return value.map((item) => sanitizeTestHttpJson(item, depth + 1, ancestors));
+    } finally {
+      ancestors.delete(value);
+    }
+  }
+  ancestors.add(value);
+  try {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (UNSAFE_TEST_HTTP_KEYS.has(k)) continue;
+      setOwn(out, k, sanitizeTestHttpJson(v, depth + 1, ancestors));
+    }
+    return out;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 function parseSetCookiePair(headerLine: string): { name: string; value: string; maxAgeZero: boolean } | null {
@@ -153,6 +168,7 @@ function parseSetCookiePair(headerLine: string): { name: string; value: string; 
   } catch {
     value = rawVal;
   }
+  if (CONTROL_CHAR_TEST_HTTP_RE.test(value)) return null;
   const expired = parts.slice(1).some((attr) => {
     const maxAgeMatch = /^max-age\s*=\s*(-?\d+)$/i.exec(attr);
     if (maxAgeMatch !== null) return Number(maxAgeMatch[1]) <= 0;
@@ -281,11 +297,16 @@ export function createTestHttpClient(
     }
 
     const headers = new Headers();
-    for (const [k, v] of Object.entries(clientOptions.defaultHeaders ?? {})) {
-      headers.set(k, v);
-    }
-    for (const [k, v] of Object.entries(options.headers ?? {})) {
-      headers.set(k, v);
+    for (const src of [clientOptions.defaultHeaders, options.headers]) {
+      for (const [rawKey, rawVal] of Object.entries(src ?? {})) {
+        const k = rawKey.trim();
+        if (!k || UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) continue;
+        if (!HTTP_HEADER_TOKEN_RE.test(k)) throw new Error(`Invalid header name "${k}"`);
+        if (typeof rawVal !== 'string' || CONTROL_CHAR_TEST_HTTP_RE.test(rawVal)) {
+          throw new Error(`Invalid header value for "${k}" (control characters)`);
+        }
+        headers.set(k, rawVal);
+      }
     }
     if (options.bearerToken) {
       if (CONTROL_CHAR_TEST_HTTP_RE.test(options.bearerToken)) {
@@ -301,13 +322,11 @@ export function createTestHttpClient(
     for (const [k, v] of Object.entries(options.cookies ?? {})) {
       if (!/[;=]/.test(k) && !CONTROL_CHAR_TEST_HTTP_RE.test(k)) setSafeTestHttpProp(mergedCookies, k, v);
     }
-    if (Object.keys(mergedCookies).length > 0 && !headers.has('cookie')) {
+    const cookieEntries = Object.entries(mergedCookies);
+    if (cookieEntries.length > 0 && !headers.has('cookie')) {
       headers.set(
         'cookie',
-        Object.entries(mergedCookies)
-          .filter(([k]) => !/[;=]/.test(k) && !CONTROL_CHAR_TEST_HTTP_RE.test(k))
-          .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
-          .join('; ')
+        cookieEntries.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ')
       );
     }
 
@@ -450,7 +469,7 @@ export function createTestHttpClient(
     options: (path, opts) => request('OPTIONS', path, opts),
     getCookies: () => Object.fromEntries(jar.entries()),
     setCookie: (name, value) => {
-      if (!name || UNSAFE_TEST_HTTP_KEYS.has(name) || /[;=\r\n\0]/.test(name)) return;
+      if (!name || UNSAFE_TEST_HTTP_KEYS.has(name) || /[;=]/.test(name) || CONTROL_CHAR_TEST_HTTP_RE.test(name)) return;
       jar.set(name, value);
     },
     clearCookies: () => {

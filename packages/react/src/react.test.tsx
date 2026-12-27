@@ -1488,3 +1488,34 @@ test('ADR-293: rscClient.tsx reuses shared own and utf8 helpers from runtimeInte
   assert.ok(src.includes("from './runtimeInternals.ts'"));
 });
 
+test('ADR-300: react.tsx and rscClient.tsx reuse shared setOwn with zero raw Object.defineProperty', async () => {
+  const fs = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  for (const file of ['react.tsx', 'rscClient.tsx']) {
+    const src = fs.readFileSync(
+      fileURLToPath(new URL(`../../../src/valdevra/${file}`, import.meta.url)),
+      'utf8'
+    );
+    assert.equal(src.includes('Object.defineProperty('), false, `Expected zero raw Object.defineProperty( in ${file}`);
+    assert.ok(src.includes('setOwn('), `Expected setOwn( usage in ${file}`);
+  }
+});
+
+test('ADR-303: callRscAction rejects invalid HTTP header token names without throwing', async () => {
+  const { callRscAction } = await import('../../../src/valdevra/rscClient.tsx');
+  let fetched = false;
+  const result = await callRscAction({
+    endpoint: 'https://example.com/_valdevra/action',
+    actionId: 'saveItem',
+    headers: { 'Bad Header Name': 'ok' },
+    fetchImpl: async () => {
+      fetched = true;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.equal(fetched, false);
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /Invalid RSC action header name/i);
+});
+
+

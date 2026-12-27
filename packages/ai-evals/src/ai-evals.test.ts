@@ -598,4 +598,24 @@ test('@valdevra/ai-evals ADR-265: single-pass PII guardrail records matchedLabel
   assert.ok(verdict.reason?.includes('token'));
 });
 
-
+test('@valdevra/ai-evals ADR-304: sticky (/y and /gy) PII rules redact occurrences after index 0', () => {
+  const stickyRule = /TOK_[0-9]+/y;
+  const stickyGlobalRule = /KEY_[0-9]+/gy;
+  stickyRule.lastIndex = 5;
+  stickyGlobalRule.lastIndex = 5;
+  const guard = createPiiRedactionGuardrail({
+    mode: 'redact',
+    rules: [
+      { label: 'tok', pattern: stickyRule, replacement: '[TOK]' },
+      { label: 'key', pattern: stickyGlobalRule, replacement: '[KEY]' },
+    ],
+  });
+  const verdict = guard.evaluateInput!(
+    createTextMessage('user', 'prefix TOK_42 middle KEY_99 and TOK_7'),
+    {} as never
+  ) as { allowed: boolean; modifiedText?: string };
+  assert.equal(verdict.allowed, true);
+  assert.equal(verdict.modifiedText, 'prefix [TOK] middle [KEY] and [TOK]');
+  assert.equal(stickyRule.lastIndex, 5);
+  assert.equal(stickyGlobalRule.lastIndex, 5);
+});

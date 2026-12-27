@@ -39,8 +39,8 @@ function hexGroupsToIpv4(highHex: string, lowHex: string): string | null {
   if (!/^[0-9a-f]{1,4}$/.test(highHex) || !/^[0-9a-f]{1,4}$/.test(lowHex)) {
     return null;
   }
-  const hi = parseInt(highHex, 16);
-  const lo = parseInt(lowHex, 16);
+  const hi = Number.parseInt(highHex, 16);
+  const lo = Number.parseInt(lowHex, 16);
   return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
 }
 

@@ -2978,7 +2978,19 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
                 headers: { 'content-type': 'application/json' },
               });
             }
+            if (CONTROL_CHAR_RE.test(pathTail)) {
+              return new Response(JSON.stringify({ error: 'Object key contains invalid control characters', code: 'INVALID_KEY' }), {
+                status: 400,
+                headers: { 'content-type': 'application/json' },
+              });
+            }
           }
+        }
+        if (keyQuery && CONTROL_CHAR_RE.test(keyQuery)) {
+          return new Response(JSON.stringify({ error: 'Object key contains invalid control characters', code: 'INVALID_KEY' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
         }
         if (keyQuery && pathTail && keyQuery !== pathTail) {
           return new Response(

@@ -474,16 +474,29 @@ export class ValdevraApiClient {
     return encoded ? \`?\${encoded}\` : '';
   }
 
-  private sanitizeJson<T>(value: unknown, depth = 0): T {
+  private sanitizeJson<T>(value: unknown, depth = 0, seen = new WeakSet<object>()): T {
     if (depth > 32) throw new Error('JSON response exceeded maximum nesting depth (32)');
     if (value === null || typeof value !== 'object') return value as T;
-    if (Array.isArray(value)) return value.map((item) => this.sanitizeJson(item, depth + 1)) as unknown as T;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      Object.defineProperty(out, k, { value: this.sanitizeJson(v, depth + 1), enumerable: true, writable: true, configurable: true });
+    if (seen.has(value)) throw new Error('JSON response contains circular reference');
+    if (Array.isArray(value)) {
+      seen.add(value);
+      try {
+        return value.map((item) => this.sanitizeJson(item, depth + 1, seen)) as unknown as T;
+      } finally {
+        seen.delete(value);
+      }
     }
-    return out as T;
+    seen.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        Object.defineProperty(out, k, { value: this.sanitizeJson(v, depth + 1, seen), enumerable: true, writable: true, configurable: true });
+      }
+      return out as T;
+    } finally {
+      seen.delete(value);
+    }
   }
 
 ${methodBlocks.join('\n\n')}

@@ -201,7 +201,8 @@ export function renderSsrDocument(options: {
 
 function safeDecodeSegment(seg: string): string | null {
   try {
-    return decodeURIComponent(seg);
+    const decoded = decodeURIComponent(seg);
+    return CONTROL_CHAR_RE.test(decoded) ? null : decoded;
   } catch {
     return null;
   }

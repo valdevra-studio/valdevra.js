@@ -20286,3 +20286,13 @@ test('ADR-295: shared setSafeOwn consolidation, strict action CSRF base64url dec
   const cloudSrc = fs.readFileSync(path.resolve(root, 'src/valdevra/cloudArtifacts.ts'), 'utf8');
   assert.ok(cloudSrc.includes('encodeBytesToBase64(utf8.encode(str))'), 'cloudArtifacts.ts should reuse encodeBytesToBase64');
 });
+
+test('ADR-304: governance createSecretManager redacts sticky (/y and /gy) patterns after index 0', async () => {
+  const { createSecretManager } = await import('../../../src/valdevra/governance.ts');
+  const sticky = /sk_sticky_[a-z0-9]+/y;
+  const stickyGlobal = /sk_gy_[a-z0-9]+/gy;
+  const secrets = createSecretManager({ redactPatterns: [sticky, stickyGlobal] });
+  const redacted = secrets.redactText('prefix sk_sticky_abc123 mid sk_gy_xyz789 end sk_sticky_def456');
+  assert.equal(redacted, 'prefix [REDACTED] mid [REDACTED] end [REDACTED]');
+});
+
