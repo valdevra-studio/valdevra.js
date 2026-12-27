@@ -1,4 +1,5 @@
 import { stripCommentsLexical } from './compiler.ts';
+import { utf8 } from './runtimeInternals.ts';
 
 export interface BundleModuleInput {
   name: string;
@@ -32,7 +33,7 @@ function stripCommentsAndWhitespace(source: string): string {
 }
 
 function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
+  return utf8.encode(text).length;
 }
 
 export function analyzeBundle(

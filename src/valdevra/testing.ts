@@ -1,6 +1,6 @@
 import type { AdapterTestCaseResult, TestRunnerAdapter } from './adapters.ts';
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
+import { own, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
 import {
   h,
   mountView,
@@ -386,14 +386,14 @@ function deepEqualInternal(
   const recB = b as Record<string, unknown>;
   const keysA = strict
     ? Object.keys(recA)
-    : Object.keys(recA).filter((k) => recA[k] !== undefined || Object.prototype.hasOwnProperty.call(recB, k));
+    : Object.keys(recA).filter((k) => recA[k] !== undefined || own.call(recB, k));
   const keysB = strict
     ? Object.keys(recB)
-    : Object.keys(recB).filter((k) => recB[k] !== undefined || Object.prototype.hasOwnProperty.call(recA, k));
+    : Object.keys(recB).filter((k) => recB[k] !== undefined || own.call(recA, k));
 
   if (keysA.length !== keysB.length) return false;
   for (const key of keysA) {
-    if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+    if (!own.call(recB, key)) return false;
     if (!deepEqualInternal(recA[key], recB[key], strict, seen)) return false;
   }
   return true;
@@ -424,7 +424,7 @@ function matchObjectSubset(actual: unknown, subset: unknown, seen = new WeakSet<
     const recA = actual as Record<string, unknown>;
     const recS = subset as Record<string, unknown>;
     for (const key of Object.keys(recS)) {
-      if (!Object.prototype.hasOwnProperty.call(recA, key)) return false;
+      if (!own.call(recA, key)) return false;
       if (!matchObjectSubset(recA[key], recS[key], seen)) return false;
     }
     return true;
@@ -457,7 +457,7 @@ function getPropertyByPath(root: unknown, path: string | readonly string[]): { f
       cursor = cursor[idx];
       continue;
     }
-    if (!Object.prototype.hasOwnProperty.call(cursor, seg)) {
+    if (!own.call(cursor, seg)) {
       return { found: false, value: undefined };
     }
     cursor = (cursor as Record<string, unknown>)[seg];
@@ -1224,7 +1224,7 @@ export function spyOn<
     throw new Error(`spyOn() requires "${String(methodName)}" to be a method on target`);
   }
 
-  const hasOwn = Object.prototype.hasOwnProperty.call(target, methodName);
+  const hasOwn = own.call(target, methodName);
   const originalDescriptor = Object.getOwnPropertyDescriptor(target, methodName);
   const originalFn = target[methodName] as (...args: unknown[]) => unknown;
 
@@ -1470,7 +1470,7 @@ function formatEachTitle(template: string, row: unknown, index: number): string 
   });
   if (isPlainOrCustomObject(row)) {
     formatted = formatted.replace(/\$([a-zA-Z0-9_]+)/g, (_m, key: string) =>
-      Object.prototype.hasOwnProperty.call(row, key) ? String((row as Record<string, unknown>)[key]) : _m
+      own.call(row, key) ? String((row as Record<string, unknown>)[key]) : _m
     );
   }
   return formatted.replace(/\$#/g, String(index));

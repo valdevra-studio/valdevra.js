@@ -342,7 +342,10 @@ export function createMockModel(options: MockModelOptions = {}): AiModelAdapter 
     generate: buildResponse,
     async *generateStream(request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
       const res = await buildResponse(request);
-      const chunkSize = Math.max(1, options.streamChunkSize ?? 12);
+      const chunkSize =
+        typeof options.streamChunkSize === 'number' && Number.isFinite(options.streamChunkSize)
+          ? Math.max(1, Math.floor(options.streamChunkSize))
+          : 12;
       for (const part of res.message.parts) {
         if (part.type === 'text' && part.text.length > 0) {
           for (let i = 0; i < part.text.length; i += chunkSize) {

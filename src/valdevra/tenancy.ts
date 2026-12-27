@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
-import { readHeaderCI } from './runtimeInternals.ts';
+import { own, readHeaderCI } from './runtimeInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
 import type { WhereFilter } from './repository.ts';
@@ -395,7 +395,7 @@ export function resolveTenantFromRequest(
     } else if (strategy === 'query') {
       const qValRaw = url
         ? url.searchParams.get(queryParam)
-        : queryMap && Object.prototype.hasOwnProperty.call(queryMap, queryParam)
+        : queryMap && own.call(queryMap, queryParam)
         ? queryMap[queryParam]
         : null;
       const qVal = typeof qValRaw === 'string' ? qValRaw : null;

@@ -22,6 +22,7 @@ import {
   readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
+  toFiniteTokenCount,
   type ApiKeySource,
   type FetchLike,
 } from './resilience.ts';
@@ -194,11 +195,6 @@ function safeParseJsonArgs(raw: string): Record<string, unknown> {
   } catch {
     return { _rawArguments: raw };
   }
-}
-
-function toFiniteTokenCount(val: unknown): number {
-  const n = Number(val ?? 0);
-  return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
 function mapUsage(raw: Record<string, unknown> | undefined, pricing?: AiModelPricing): AiUsage {

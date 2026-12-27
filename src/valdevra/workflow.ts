@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, sanitizeFiniteInt } from './runtimeInternals.ts';
 
 export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -213,13 +213,11 @@ function sleepWithAbort(ms: number, signal: AbortSignal, stepId: string): Promis
   });
 }
 
-function normalizePositiveInt(raw: number | undefined, fallback: number): number {
-  return raw !== undefined && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : fallback;
-}
+const normalizePositiveInt = (raw: number | undefined, fallback: number): number =>
+  sanitizeFiniteInt(raw, fallback, 1);
 
-function normalizeNonNegativeInt(raw: number | undefined, fallback: number): number {
-  return raw !== undefined && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : fallback;
-}
+const normalizeNonNegativeInt = (raw: number | undefined, fallback: number): number =>
+  sanitizeFiniteInt(raw, fallback, 0);
 
 async function executeStepWithRetry<TState extends Record<string, unknown>>(
   step: WorkflowStepDefinition<TState>,

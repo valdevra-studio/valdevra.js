@@ -3613,14 +3613,11 @@ export function createRouteRequestHandler(
       if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
         if (csrfProtect) {
           const h = (k: string) => request.headers.get(k);
-          const origin = h('origin');
-          const referer = h('referer');
           const rawHost = (options.trustProxy === true && h('x-forwarded-host')) || h('host');
           const host = rawHost && !CONTROL_CHAR_RE.test(rawHost) ? rawHost.split(',')[0].trim().toLowerCase() : null;
           const rawCustomHeader = h('x-requested-with');
-          const customHeader = rawCustomHeader?.trim();
+          const csrfSrc = h('origin') || h('referer');
           let csrfOk = false;
-          const csrfSrc = origin || referer;
           if (csrfSrc && host) {
             try {
               const trimmedSrc = csrfSrc.trim();
@@ -3633,10 +3630,9 @@ export function createRouteRequestHandler(
               csrfOk = false;
             }
           } else if (
-            !origin &&
-            !referer &&
-            customHeader &&
-            !CONTROL_CHAR_RE.test(rawCustomHeader!)
+            !csrfSrc &&
+            rawCustomHeader?.trim() &&
+            !CONTROL_CHAR_RE.test(rawCustomHeader)
           ) {
             csrfOk = true;
           }
@@ -3683,7 +3679,11 @@ export function createRouteRequestHandler(
           return new Response(null, { status: 303, headers: { location: safeTarget } });
         }
 
-        return jsonRes(actionResult, actionResult.status ?? (actionResult.ok ? 200 : 400));
+        return jsonRes(
+          actionResult,
+          actionResult.status ?? (actionResult.ok ? 200 : 400),
+          actionResult.status === 405 ? { allow: 'GET, HEAD' } : undefined
+        );
       }
 
       if (method !== 'GET' && method !== 'HEAD') {

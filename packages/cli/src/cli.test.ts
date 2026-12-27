@@ -2769,4 +2769,37 @@ test('ADR-284: cli.ts uses formatUrlBaseHost for preview/dev dry-run logs and ba
   assert.ok(formatted.length >= 6, `Expected >= 6 formatUrlBaseHost sites, found ${formatted.length}`);
 });
 
+test('ADR-286: createValdevraDevServer enforces GET/HEAD and empty HEAD bodies on SSE and status routes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vwf-adr286-dev-'));
+  const entryPath = path.join(tmpDir, 'src', 'index.ts');
+  fs.mkdirSync(path.dirname(entryPath), { recursive: true });
+  fs.writeFileSync(entryPath, 'export const ok = true;\n', 'utf8');
+  const devServer = await createValdevraDevServer({ projectDir: tmpDir, port: 0, debounceMs: 25 });
+  try {
+    const headStatus = await fetch(`${devServer.url}/__valdevra/status`, { method: 'HEAD' });
+    assert.equal(headStatus.status, 200);
+    assert.equal(await headStatus.text(), '');
+
+    const postStatus = await fetch(`${devServer.url}/__valdevra/status`, { method: 'POST' });
+    assert.equal(postStatus.status, 405);
+    assert.equal(postStatus.headers.get('allow'), 'GET, HEAD');
+
+    const headSse = await fetch(devServer.sseUrl, { method: 'HEAD' });
+    assert.equal(headSse.status, 200);
+    assert.equal(await headSse.text(), '');
+
+    const postSse = await fetch(devServer.sseUrl, { method: 'POST' });
+    assert.equal(postSse.status, 405);
+    assert.equal(postSse.headers.get('allow'), 'GET, HEAD');
+
+    const statusJson = (await (await fetch(`${devServer.url}/__valdevra/status`)).json()) as {
+      sseClientCount: number;
+    };
+    assert.equal(statusJson.sseClientCount, 0);
+  } finally {
+    await devServer.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

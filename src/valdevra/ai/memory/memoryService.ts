@@ -303,8 +303,14 @@ export function createMemoryService(
     opts: SearchMemoryInput = {}
   ): Promise<AiMemoryHit[]> {
     pruneExpired();
-    const limit = Math.max(1, opts.limit ?? 5);
-    const minScore = opts.minScore ?? 0;
+    const limit =
+      typeof opts.limit === 'number' && Number.isFinite(opts.limit)
+        ? Math.max(1, Math.floor(opts.limit))
+        : 5;
+    const minScore =
+      typeof opts.minScore === 'number' && Number.isFinite(opts.minScore)
+        ? opts.minScore
+        : 0;
     const tagSet = opts.tags ? new Set(opts.tags) : null;
 
     const pool = [...entries.values()].filter((rec) => {

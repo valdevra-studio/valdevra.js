@@ -408,7 +408,14 @@ export class LlmAgent extends BaseAgent {
     });
 
     try {
-      const maxSteps = Math.max(1, this.options.maxSteps ?? ctx.budget.maxSteps);
+      const rawMaxSteps = this.options.maxSteps ?? ctx.budget.maxSteps;
+      const fallbackSteps = Number.isFinite(ctx.budget.maxSteps)
+        ? Math.max(1, Math.floor(ctx.budget.maxSteps))
+        : 1;
+      const maxSteps =
+        typeof rawMaxSteps === 'number' && Number.isFinite(rawMaxSteps)
+          ? Math.max(1, Math.floor(rawMaxSteps))
+          : fallbackSteps;
       const outputJsonSchema = this.options.outputSchema
         ? extractToolJsonSchema(this.options.outputSchema)
         : undefined;

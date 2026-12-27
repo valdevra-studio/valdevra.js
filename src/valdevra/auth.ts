@@ -1,45 +1,12 @@
+import { fromBase64Url, timingSafeEqualBytes, toBase64Url } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, isIsoExpired, readHeaderCI, utf8 } from './runtimeInternals.ts';
+import { isContentLengthExceeded, isIsoExpired, readHeaderCI, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import {
   parseCookies,
   serializeCookie,
   type CookieSerializeOptions,
 } from './edgeHttp.ts';
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(input: string): Uint8Array | null {
-  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
-    return null;
-  }
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
-function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a[i] ^ b[i];
-  }
-  return diff === 0;
-}
 
 function generateRandomSecret(byteCount = 32): string {
   const bytes = new Uint8Array(byteCount);
@@ -125,7 +92,7 @@ function parseJwtJsonObject<T extends Record<string, unknown>>(
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(new TextDecoder().decode(bytes));
+    raw = JSON.parse(utf8Dec.decode(bytes));
   } catch {
     return { ok: false, kind: 'corrupt' };
   }
@@ -187,7 +154,7 @@ async function readOAuthTextWithLimit(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(merged);
+    return utf8Dec.decode(merged);
   }
   let text: string;
   if (typeof res.text === 'function') {
@@ -1271,7 +1238,6 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     }
 
     let matchedIndex = -1;
-    const encoder = new TextEncoder();
 
     for (let i = 0; i < hashedCodes.length; i++) {
       const entry = hashedCodes[i];
@@ -1281,7 +1247,7 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
       const expectedHex = entry.slice(dotIdx + 1);
       const actualHex = await sha256Hex(`${salt}:${normalized}`);
       if (
-        timingSafeEqualBytes(encoder.encode(actualHex), encoder.encode(expectedHex)) &&
+        timingSafeEqualBytes(utf8.encode(actualHex), utf8.encode(expectedHex)) &&
         matchedIndex === -1
       ) {
         matchedIndex = i;
@@ -1740,8 +1706,7 @@ export function createServerSessionStore<
     const candidateHash = await sha256Hex(trimmed);
     const stored = await backend.getByHash(candidateHash);
     if (!stored) return null;
-    const enc = new TextEncoder();
-    if (!timingSafeEqualBytes(enc.encode(candidateHash), enc.encode(stored.tokenHash))) {
+    if (!timingSafeEqualBytes(utf8.encode(candidateHash), utf8.encode(stored.tokenHash))) {
       return null;
     }
     return { tokenHash: candidateHash, stored };
@@ -3202,9 +3167,8 @@ export function createOAuth2Client(
     }
 
     if (expectedNonce !== undefined) {
-      const enc = new TextEncoder();
       const claimNonce = typeof claims.nonce === 'string' ? claims.nonce : '';
-      if (!claimNonce || !timingSafeEqualBytes(enc.encode(claimNonce), enc.encode(expectedNonce))) {
+      if (!claimNonce || !timingSafeEqualBytes(utf8.encode(claimNonce), utf8.encode(expectedNonce))) {
         throw new ValdevraOAuthError('NONCE_MISMATCH', 'OIDC id_token nonce mismatch');
       }
     }
@@ -3327,11 +3291,10 @@ export function createOAuth2Client(
       let metadata: Record<string, unknown> | undefined;
 
       if (overrideContext) {
-        const enc = new TextEncoder();
         if (
           !timingSafeEqualBytes(
-            enc.encode(state),
-            enc.encode(overrideContext.expectedState)
+            utf8.encode(state),
+            utf8.encode(overrideContext.expectedState)
           )
         ) {
           throw new ValdevraOAuthError('INVALID_STATE', 'OAuth state mismatch');

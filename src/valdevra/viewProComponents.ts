@@ -4,7 +4,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS,
 } from './htmlInternals.ts';
-import { sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
+import { own, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 import {
   createRef,
@@ -36,7 +36,7 @@ function readSource<T>(src: T | { get: () => T } | (() => T)): T {
       : (src as T);
 }
 
-const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const hasOwn = (o: object, k: string) => own.call(o, k);
 
 const isOutside = (root: { contains?: (t: Node) => boolean } | null | undefined, node: Node | null): boolean =>
   Boolean(node && root && typeof root.contains === 'function' && !root.contains(node));

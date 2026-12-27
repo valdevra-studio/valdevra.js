@@ -1,5 +1,5 @@
 import type { AuditLog } from '../../governance.ts';
-import { sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
+import { sanitizeFiniteInt, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import {
   sortPluginsByPriority,
   type AiAgent,
@@ -53,11 +53,6 @@ export interface AiRunnerCheckpointStore {
 }
 
 
-
-function sanitizeFiniteInt(value: number | undefined, fallback: number, min: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.floor(value));
-}
 
 export function createMemoryRunnerCheckpointStore(
   options: { maxCheckpoints?: number } = {}

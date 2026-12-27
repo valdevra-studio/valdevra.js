@@ -1,4 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_POINTER_KEYS } from '../../htmlInternals.ts';
+import { own } from '../../runtimeInternals.ts';
 import type { JsonSchemaNode } from '../../validator.ts';
 import { defineTool, type AiTool, type AiToolset } from '../tools.ts';
 import { ValdevraAiError } from '../types.ts';
@@ -78,7 +79,7 @@ function resolveJsonPointer(doc: OpenApiDocumentLike, ref: string): unknown {
   for (const seg of segments) {
     if (UNSAFE_POINTER_KEYS.has(seg)) return undefined;
     if (cursor === null || typeof cursor !== 'object') return undefined;
-    if (!Object.prototype.hasOwnProperty.call(cursor, seg)) return undefined;
+    if (!own.call(cursor, seg)) return undefined;
     cursor = (cursor as Record<string, unknown>)[seg];
   }
   return cursor;
@@ -173,7 +174,7 @@ function validateAgainstJsonSchemaNode(
     }
     const obj = value as Record<string, unknown>;
     for (const reqKey of schema.required ?? []) {
-      if (!Object.prototype.hasOwnProperty.call(obj, reqKey) || obj[reqKey] === undefined) {
+      if (!own.call(obj, reqKey) || obj[reqKey] === undefined) {
         throw new ValdevraAiError(
           'TOOL_VALIDATION_ERROR',
           `Missing required field "${path}.${reqKey}"`
@@ -183,7 +184,7 @@ function validateAgainstJsonSchemaNode(
     if (schema.properties) {
       for (const [k, propSchema] of Object.entries(schema.properties)) {
         if (UNSAFE_POINTER_KEYS.has(k)) continue;
-        if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined) {
+        if (own.call(obj, k) && obj[k] !== undefined) {
           validateAgainstJsonSchemaNode(obj[k], propSchema, `${path}.${k}`);
         }
       }
@@ -373,7 +374,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
 
           for (const param of resolvedParams) {
             if (UNSAFE_POINTER_KEYS.has(param.name)) continue;
-            const val = Object.prototype.hasOwnProperty.call(args, param.name)
+            const val = own.call(args, param.name)
               ? args[param.name]
               : undefined;
             if (val === undefined) continue;

@@ -14104,4 +14104,163 @@ test('ADR-285: responseCache lowercase head/get key sharing and cors lowercase o
   assert.equal(nextCalled, false);
 });
 
+test('ADR-286: matchCronField rejects unsafe integer cron range and exact bounds', async () => {
+  const { matchesCronExpression } = await import('../../../src/valdevra/jobs.ts');
+  const d = new Date('2026-12-27T00:00:00.000Z');
+  assert.throws(() => matchesCronExpression('9007199254740992 * * * *', d));
+  assert.throws(() => matchesCronExpression('0-9007199254740992 * * * *', d));
+  assert.equal(matchesCronExpression('0 * * * *', d), true);
+  assert.equal(matchesCronExpression('0-10/5 * * * *', d), true);
+});
+
+test('ADR-288: cookieCsrfGuard handles lowercase safe methods and server modules share cryptoInternals', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { cookieCsrfGuard } = await import('../../../src/valdevra/edgeHttp.ts');
+  const mw = cookieCsrfGuard();
+
+  for (const m of ['get', 'head', 'options']) {
+    let passed = false;
+    const ctx = {
+      req: { method: m, path: '/api/items', headers: { host: 'app.valdevra.dev' } },
+      res: { status: 200, headers: {}, body: undefined },
+      state: {},
+    };
+    await mw.handler(ctx as never, async () => {
+      passed = true;
+    });
+    assert.equal(passed, true, `Expected lowercase ${m} to pass cookieCsrfGuard`);
+  }
+
+  let postPassed = false;
+  const postCtx = {
+    req: {
+      method: 'post',
+      path: '/api/items',
+      headers: { host: 'app.valdevra.dev', origin: 'https://evil.example' },
+    },
+    res: { status: 200, headers: {}, body: undefined },
+    state: {},
+  };
+  await mw.handler(postCtx as never, async () => {
+    postPassed = true;
+  });
+  assert.equal(postPassed, false);
+  assert.equal(postCtx.res.status, 403);
+
+  for (const file of ['edgeHttp.ts', 'auth.ts', 'storage.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(/function\s+(?:toBase64Url|fromBase64Url|timingSafeEqualBytes|constantTimeEquals)\b/.test(src), false);
+  }
+});
+
+test('ADR-289: artifacts, cloudArtifacts, storage, and workflow share cryptoInternals/runtimeInternals helpers', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { toHex, toBase64Url, fromBase64Url, timingSafeEqualBytes } = await import(
+    '../../../src/valdevra/cryptoInternals.ts'
+  );
+
+  for (const file of ['artifacts.ts', 'cloudArtifacts.ts', 'storage.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(
+      /function\s+(?:toHex|toBase64UrlBytes|fromBase64UrlBytes|timingSafeEqual|constantTimeEquals)\b/.test(src),
+      false,
+      `Expected no duplicate crypto helper in ${file}`
+    );
+  }
+  const cloudSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/cloudArtifacts.ts'), 'utf8');
+  assert.equal(/new TextEncoder\(/.test(cloudSrc), false);
+
+  const bytes = new Uint8Array([0, 15, 255]);
+  assert.equal(toHex(bytes), '000fff');
+  const b64 = toBase64Url(bytes);
+  const back = fromBase64Url(b64);
+  assert.ok(back);
+  assert.equal(timingSafeEqualBytes(bytes, back), true);
+  assert.equal(timingSafeEqualBytes(bytes, new Uint8Array([0, 15, 254])), false);
+});
+
+test('ADR-290: server modules reuse runtimeInternals utf8 encoder with zero local new TextEncoder()', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createSseStream } = await import('../../../src/valdevra/streaming.ts');
+
+  for (const file of [
+    'auth.ts',
+    'realtime.ts',
+    'graphql.ts',
+    'staticRender.ts',
+    'streaming.ts',
+    'middleware.ts',
+    'analyzer.ts',
+    'rsc.ts',
+  ]) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(
+      /new TextEncoder\(/.test(src),
+      false,
+      `Expected no local new TextEncoder() in ${file}`
+    );
+  }
+
+  const sse = createSseStream();
+  assert.equal(sse.send({ event: 'ping', data: { ok: true } }), true);
+  assert.equal(sse.comment('keepalive'), true);
+  sse.close();
+});
+
+test('ADR-292: server and testing modules reuse runtimeInternals utf8Dec and own helpers', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createTestHttpClient } = await import('../../../src/valdevra/testHttp.ts');
+  const { deepEqual } = await import('../../../src/valdevra/testing.ts');
+
+  for (const file of [
+    'auth.ts',
+    'cloudArtifacts.ts',
+    'realtime.ts',
+    'artifacts.ts',
+    'graphql.ts',
+    'testHttp.ts',
+  ]) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(/new TextDecoder\(/.test(src), false, `Expected no local new TextDecoder() in ${file}`);
+  }
+
+  for (const file of [
+    'testHttp.ts',
+    'tenancy.ts',
+    'openapi.ts',
+    'audit.ts',
+    'benchmarks.ts',
+    'testing.ts',
+    'viewInterop.ts',
+  ]) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(
+      src.includes('Object.prototype.hasOwnProperty.call('),
+      false,
+      `Expected no raw Object.prototype.hasOwnProperty.call in ${file}`
+    );
+  }
+
+  // Exercise utf8Dec and own.call through testHttp and deepEqual
+  const client = createTestHttpClient(async () =>
+    new Response(JSON.stringify({ msg: 'café 🌍' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'set-cookie': 'sid=abc; Path=/' },
+    })
+  );
+  const res = await client.get('/probe');
+  res.expectStatus(200).expectCookie('sid', 'abc');
+  assert.deepEqual(await res.json(), { msg: 'café 🌍' });
+  assert.equal(deepEqual(Object.create(null), {}), true);
+  assert.equal(deepEqual({ a: 1 }, { a: 1, b: undefined }, false), true);
+  assert.equal(deepEqual({ a: 1 }, { a: 1, b: undefined }, true), false);
+});
+
+
+
+
 

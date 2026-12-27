@@ -2543,13 +2543,18 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       });
     };
 
-    if (method === 'GET' && url.pathname === basePath) {
-      return jsonResponse({ actions: registry.listManifest() }, 200, { 'cache-control': 'no-store' });
+    if ((method === 'GET' || method === 'HEAD') && url.pathname === basePath) {
+      return method === 'HEAD'
+        ? new Response(null, {
+            status: 200,
+            headers: { 'content-type': JSON_CT, 'cache-control': 'no-store' },
+          })
+        : jsonResponse({ actions: registry.listManifest() }, 200, { 'cache-control': 'no-store' });
     }
 
     if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
       return jsonResponse({ ok: false, error: `Method ${method} not allowed` }, 405, {
-        allow: 'GET, POST, PUT, PATCH, DELETE',
+        allow: 'GET, HEAD, POST, PUT, PATCH, DELETE',
       });
     }
 

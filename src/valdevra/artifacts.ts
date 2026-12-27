@@ -1,5 +1,10 @@
+import {
+  fromBase64Url as fromBase64UrlBytes,
+  timingSafeEqualBytes as timingSafeEqual,
+  toBase64Url as toBase64UrlBytes,
+} from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { isIsoExpired, utf8 } from './runtimeInternals.ts';
+import { isIsoExpired, utf8, utf8Dec } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -95,32 +100,6 @@ export function createMemoryArtifactBackend(): ArtifactStorageBackend {
       return removed;
     },
   };
-}
-
-function toBase64UrlBytes(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64UrlBytes(input: string): Uint8Array | null {
-  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) return null;
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
-    const binary = atob(padded);
-    const out = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
 }
 
 async function importArtifactHmacKey(secret: string): Promise<CryptoKey> {
@@ -444,7 +423,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     if (!payloadBytes) return null;
     try {
       const parsed = sanitizeArtifactJson(
-        JSON.parse(new TextDecoder().decode(payloadBytes))
+        JSON.parse(utf8Dec.decode(payloadBytes))
       ) as SignedArtifactClaims;
       if (
         !parsed ||

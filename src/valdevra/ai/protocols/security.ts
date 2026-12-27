@@ -3,7 +3,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as DANGEROUS_KEYS,
 } from '../../htmlInternals.ts';
-import { isContentLengthExceeded, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
+import { isContentLengthExceeded, sanitizeSafeTimeoutMs, utf8, utf8Dec } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -444,10 +444,10 @@ export async function readBoundedText(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(merged);
+    return utf8Dec.decode(merged);
   }
   const text = await source.text();
-  if (new TextEncoder().encode(text).length > maxBytes) {
+  if (utf8.encode(text).length > maxBytes) {
     throw new ProtocolBodyLimitError(
       `${label} body exceeds maxBytes (${maxBytes})`,
       maxBytes

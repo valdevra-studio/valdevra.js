@@ -5,7 +5,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS,
 } from '../../htmlInternals.ts';
-import { isContentLengthExceeded, sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
+import { isContentLengthExceeded, sanitizeSafeTimeoutMs, setOwn, utf8, utf8Dec } from '../../runtimeInternals.ts';
 import type { Schema } from '../../validator.ts';
 import {
   extractToolJsonSchema,
@@ -32,6 +32,18 @@ export type FetchLike = (
 export type ApiKeySource =
   | string
   | (() => string | Promise<string | null | undefined> | null | undefined);
+
+export function toFiniteTokenCount(val: unknown): number {
+  const n =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && val.trim() !== ''
+        ? Number(val)
+        : 0;
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const floored = Math.floor(n);
+  return Number.isSafeInteger(floored) ? floored : 0;
+}
 
 export async function resolveApiKey(
   source: ApiKeySource | undefined,
@@ -189,7 +201,7 @@ export async function readHttpErrorDetail(res: Response): Promise<string> {
         merged.set(c, offset);
         offset += c.byteLength;
       }
-      const text = new TextDecoder().decode(merged);
+      const text = utf8Dec.decode(merged);
       return text.length > 500 ? `${text.slice(0, 500)}...` : text;
     }
     const text = await res.text();
@@ -249,10 +261,10 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    text = new TextDecoder().decode(merged);
+    text = utf8Dec.decode(merged);
   } else {
     text = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
-    if (new TextEncoder().encode(text).byteLength > safeMax) {
+    if (utf8.encode(text).byteLength > safeMax) {
       throw new ValdevraAiError(
         'MODEL_ERROR',
         `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,

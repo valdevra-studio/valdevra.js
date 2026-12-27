@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GRAPHQL_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, own, setOwn } from './runtimeInternals.ts';
+import { isContentLengthExceeded, own, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { TableDefinition } from './repository.ts';
 
@@ -1635,7 +1635,7 @@ async function readBoundedGraphqlText(
     out.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { tooLarge: false, text: new TextDecoder().decode(out) };
+  return { tooLarge: false, text: utf8Dec.decode(out) };
 }
 
 function isPlainGraphqlRecord(value: unknown): value is Record<string, unknown> {
@@ -1663,7 +1663,7 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
         operationName = url.searchParams.get('operationName') ?? undefined;
         const rawVars = url.searchParams.get('variables');
         if (rawVars !== null && rawVars.trim() !== '') {
-          if (new TextEncoder().encode(rawVars).byteLength > maxBodyBytes) {
+          if (utf8.encode(rawVars).byteLength > maxBodyBytes) {
             return new Response(
               JSON.stringify({ errors: [{ message: 'GraphQL variables payload too large' }] }),
               {

@@ -1218,3 +1218,128 @@ test('@valdevra/ai-models ADR-280: readSafeModelJson rejects unsafe huge (Infini
   );
   assert.equal(cancelled, true);
 });
+
+test('@valdevra/ai-models ADR-286: createMockModel.generateStream guards non-finite and fractional streamChunkSize', async () => {
+  for (const badSize of [Number.NaN, Number.POSITIVE_INFINITY, 2.9]) {
+    const model = createMockModel({
+      id: `adr286-stream-${String(badSize)}`,
+      responses: ['abcdefghijklmno'],
+      streamChunkSize: badSize,
+    });
+    let text = '';
+    for await (const chunk of model.generateStream!({
+      model: model.id,
+      messages: [createTextMessage('user', 'hi')],
+    })) {
+      if (chunk.deltaText) text += chunk.deltaText;
+    }
+    assert.equal(text, 'abcdefghijklmno', `Expected intact text for streamChunkSize=${badSize}`);
+  }
+});
+
+test('@valdevra/ai-models ADR-287: shared toFiniteTokenCount floors fractional values and rejects unsafe/non-numeric counts', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { toFiniteTokenCount } = await import('../../../src/valdevra/ai/models/resilience.ts');
+
+  assert.equal(toFiniteTokenCount(12.9), 12);
+  assert.equal(toFiniteTokenCount('42.7'), 42);
+  assert.equal(toFiniteTokenCount('  '), 0);
+  assert.equal(toFiniteTokenCount(true), 0);
+  assert.equal(toFiniteTokenCount(false), 0);
+  assert.equal(toFiniteTokenCount(-5), 0);
+  assert.equal(toFiniteTokenCount(Number.NaN), 0);
+  assert.equal(toFiniteTokenCount(Number.POSITIVE_INFINITY), 0);
+  assert.equal(toFiniteTokenCount(1e30), 0);
+  assert.equal(toFiniteTokenCount(Number.MAX_SAFE_INTEGER + 1), 0);
+  assert.equal(toFiniteTokenCount(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+
+  for (const file of ['anthropic.ts', 'gemini.ts', 'openai.ts', 'ollama.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/models', file), 'utf8');
+    assert.equal(
+      /function\s+toFiniteTokenCount\b/.test(src),
+      false,
+      `Expected no local toFiniteTokenCount duplicate in ${file}`
+    );
+  }
+
+  const openai = createOpenAiCompatibleModel({
+    model: 'gpt-4o-mini',
+    apiKey: 'sk-test',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+          usage: {
+            prompt_tokens: 10.9,
+            completion_tokens: true,
+            total_tokens: 1e30,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const oRes = await openai.generate({ model: openai.id, messages: [createTextMessage('user', 'hi')] });
+  assert.equal(oRes.usage.inputTokens, 10);
+  assert.equal(oRes.usage.outputTokens, 0);
+  assert.equal(oRes.usage.totalTokens, 0);
+
+  const anthropic = createAnthropicModel({
+    model: 'claude-sonnet-4-5',
+    apiKey: 'ant-test',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { input_tokens: 7.8, output_tokens: Number.MAX_SAFE_INTEGER + 2, cache_read_input_tokens: -3 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const aRes = await anthropic.generate({ model: anthropic.id, messages: [createTextMessage('user', 'hi')] });
+  assert.equal(aRes.usage.inputTokens, 7);
+  assert.equal(aRes.usage.outputTokens, 0);
+  assert.equal(aRes.usage.cachedInputTokens, 0);
+
+  const gemini = createGeminiModel({
+    model: 'gemini-2.5-flash',
+    apiKey: 'gem-test',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }],
+          usageMetadata: { promptTokenCount: '9.9', candidatesTokenCount: '3.2', thoughtsTokenCount: true },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const gRes = await gemini.generate({ model: gemini.id, messages: [createTextMessage('user', 'hi')] });
+  assert.equal(gRes.usage.inputTokens, 9);
+  assert.equal(gRes.usage.outputTokens, 3);
+  assert.equal(gRes.usage.reasoningTokens, 0);
+  assert.equal(gRes.usage.totalTokens, 12);
+
+  const ollama = createOllamaModel({
+    model: 'llama3.2',
+    async fetch() {
+      return new Response(
+        JSON.stringify({
+          done: true,
+          message: { role: 'assistant', content: 'ok' },
+          prompt_eval_count: 11.7,
+          eval_count: 1e30,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const lRes = await ollama.generate({ model: ollama.id, messages: [createTextMessage('user', 'hi')] });
+  assert.equal(lRes.usage.inputTokens, 11);
+  assert.equal(lRes.usage.outputTokens, 0);
+  assert.equal(lRes.usage.totalTokens, 11);
+});
+

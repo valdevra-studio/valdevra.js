@@ -7,6 +7,7 @@ import {
   type SupportedCompressionEncoding,
   type ValdevraRequest,
 } from './middleware.ts';
+import { fromBase64Url, timingSafeEqualBytes, toBase64Url } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
 import {
   appendVaryHeader,
@@ -131,40 +132,6 @@ export function serializeCookie(
   }
   if (options.partitioned) parts.push('Partitioned');
   return parts.join('; ');
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(input: string): Uint8Array | null {
-  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
-    return null;
-  }
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
-function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a[i] ^ b[i];
-  }
-  return diff === 0;
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
@@ -325,7 +292,7 @@ export function cookieCsrfGuard(
   return {
     name: 'cookieCsrfGuard',
     handler: async (ctx, next) => {
-      if (safeMethods.has(ctx.req.method)) {
+      if (safeMethods.has(ctx.req.method.toUpperCase())) {
         await next();
         return;
       }

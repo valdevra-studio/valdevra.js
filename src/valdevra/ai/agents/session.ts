@@ -1,4 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_SESSION_KEYS } from '../../htmlInternals.ts';
+import { sanitizeFiniteInt } from '../../runtimeInternals.ts';
 import { createScopedStateManager, type StateScopeType } from '../../store.ts';
 import type { AiScopedStateManagerRef } from '../context.ts';
 import type { AiEvent } from '../events.ts';
@@ -66,11 +67,6 @@ function nextSessionId(): string {
 }
 
 
-
-function sanitizeFiniteInt(value: number | undefined, fallback: number, min: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.floor(value));
-}
 
 function safeDefineSessionProp(obj: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(obj, key, {

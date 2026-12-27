@@ -1,3 +1,4 @@
+import { own } from './runtimeInternals.ts';
 import { batch, computed, signal } from './signals.ts';
 import { createRouter } from './router.ts';
 import { v } from './validator.ts';
@@ -100,7 +101,7 @@ export function evaluateBenchmarkBudgets(
     }
     const minOps =
       budgets.minOpsPerSec &&
-      Object.prototype.hasOwnProperty.call(budgets.minOpsPerSec, item.id)
+      own.call(budgets.minOpsPerSec, item.id)
         ? budgets.minOpsPerSec[item.id]
         : undefined;
     if (

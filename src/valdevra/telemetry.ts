@@ -1132,14 +1132,15 @@ export function tracingMiddleware(
         return;
       }
 
+      const method = ctx.req.method.toUpperCase();
       const incoming = readHeaderCI(ctx.req.headers, 'traceparent');
       const incomingState = readHeaderCI(ctx.req.headers, 'tracestate');
       const trace = tracer.startTrace(
-        `${ctx.req.method} ${ctx.req.path}`,
+        `${method} ${ctx.req.path}`,
         incoming,
         incomingState
       );
-      trace.setAttribute('http.method', ctx.req.method);
+      trace.setAttribute('http.method', method);
       trace.setAttribute('http.route', ctx.req.path);
       ctx.state.trace = trace;
       ctx.state.traceId = trace.traceId;
@@ -1171,7 +1172,7 @@ export function tracingMiddleware(
         trace.end(failed ? 'error' : 'ok', errMsg);
         metrics?.increment(`http.requests`);
         metrics?.increment(`http.status.${Math.floor(effectiveStatus / 100)}xx`);
-        metrics?.observeLatency(`${ctx.req.method} ${ctx.req.path}`, elapsed);
+        metrics?.observeLatency(`${method} ${ctx.req.path}`, elapsed);
       }
     },
   };

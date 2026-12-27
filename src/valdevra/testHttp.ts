@@ -3,6 +3,7 @@ import {
   CONTROL_CHAR_RE as CONTROL_CHAR_TEST_HTTP_RE,
   UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
 } from './htmlInternals.ts';
+import { own, utf8Dec } from './runtimeInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -101,7 +102,7 @@ function structuralEqual(a: unknown, b: unknown, seen = new WeakMap<object, Weak
   const kb = Object.keys(rb).filter((k) => rb[k] !== undefined);
   if (ka.length !== kb.length) return false;
   return ka.every(
-    (k) => Object.prototype.hasOwnProperty.call(rb, k) && structuralEqual(ra[k], rb[k], seen)
+    (k) => own.call(rb, k) && structuralEqual(ra[k], rb[k], seen)
   );
 }
 
@@ -363,7 +364,7 @@ export function createTestHttpClient(
     }
 
     async function readText(): Promise<string> {
-      return new TextDecoder().decode(await readBytes());
+      return utf8Dec.decode(await readBytes());
     }
 
     async function readJson<T = unknown>(): Promise<T> {
@@ -402,7 +403,7 @@ export function createTestHttpClient(
         return wrapper;
       },
       expectCookie(name: string, expected?: string | RegExp) {
-        if (!Object.prototype.hasOwnProperty.call(parsedCookies, name)) {
+        if (!own.call(parsedCookies, name)) {
           throw new Error(`Expected response Set-Cookie "${name}" to be present`);
         }
         const actual = parsedCookies[name]!;

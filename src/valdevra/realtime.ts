@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, setOwn } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
 
@@ -643,22 +643,22 @@ function normalizeHeaders(headers?: Record<string, string>): Record<string, stri
 
 function extractRawText(raw: unknown): { ok: true; text: string; bytes: number } | { ok: false } {
   if (typeof raw === 'string') {
-    return { ok: true, text: raw, bytes: new TextEncoder().encode(raw).byteLength };
+    return { ok: true, text: raw, bytes: utf8.encode(raw).byteLength };
   }
   if (raw instanceof Uint8Array) {
-    return { ok: true, text: new TextDecoder().decode(raw), bytes: raw.byteLength };
+    return { ok: true, text: utf8Dec.decode(raw), bytes: raw.byteLength };
   }
   if (raw instanceof ArrayBuffer) {
     const view = new Uint8Array(raw);
-    return { ok: true, text: new TextDecoder().decode(view), bytes: view.byteLength };
+    return { ok: true, text: utf8Dec.decode(view), bytes: view.byteLength };
   }
   if (ArrayBuffer.isView(raw)) {
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-    return { ok: true, text: new TextDecoder().decode(view), bytes: view.byteLength };
+    return { ok: true, text: utf8Dec.decode(view), bytes: view.byteLength };
   }
   if (typeof raw === 'object' && raw !== null && 'toString' in raw) {
     const text = String(raw);
-    return { ok: true, text, bytes: new TextEncoder().encode(text).byteLength };
+    return { ok: true, text, bytes: utf8.encode(text).byteLength };
   }
   return { ok: false };
 }

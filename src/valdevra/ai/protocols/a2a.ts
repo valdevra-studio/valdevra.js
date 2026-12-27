@@ -1,3 +1,4 @@
+import { utf8 } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { createInvocationContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -696,12 +697,12 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
       const method = request.method.toUpperCase();
 
       if (
-        method === 'GET' &&
+        (method === 'GET' || method === 'HEAD') &&
         (url.pathname === '/.well-known/agent.json' ||
           url.pathname === '/.well-known/agent-card.json')
       ) {
         const cardUrl = `${url.origin}${rpcPath}`;
-        return new Response(JSON.stringify(getAgentCard(cardUrl)), {
+        return new Response(method === 'HEAD' ? null : JSON.stringify(getAgentCard(cardUrl)), {
           status: 200,
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
@@ -773,7 +774,6 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
           : undefined;
 
       if (rpcMethod === 'message/stream') {
-        const encoder = new TextEncoder();
         const streamAbort = new AbortController();
         const onReqAbort = () => streamAbort.abort();
         if (request.signal.aborted) {
@@ -803,7 +803,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
                     makeA2aRpcError(safeChunk.id ?? null, -32603, 'Failed to serialize A2A stream chunk')
                   );
                 }
-                controller.enqueue(encoder.encode(`data: ${serializedChunk}\n\n`));
+                controller.enqueue(utf8.encode(`data: ${serializedChunk}\n\n`));
               }
             } finally {
               request.signal.removeEventListener('abort', onReqAbort);

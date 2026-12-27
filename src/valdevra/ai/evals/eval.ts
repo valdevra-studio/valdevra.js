@@ -1,4 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_EVAL_KEYS } from '../../htmlInternals.ts';
+import { own } from '../../runtimeInternals.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import type { AiModelAdapter } from '../models.ts';
 import { emptyAiUsage, mergeAiUsage, type AiMessage, type AiUsage } from '../types.ts';
@@ -377,7 +378,7 @@ export function stateAssertionMetric(): AiEvalMetric {
           mismatches.push(key);
           continue;
         }
-        const hasOwnFinal = Object.prototype.hasOwnProperty.call(trace.finalState, key);
+        const hasOwnFinal = own.call(trace.finalState, key);
         const actualVal = hasOwnFinal ? trace.finalState[key] : undefined;
         const expectedVal = expected[key];
         if (

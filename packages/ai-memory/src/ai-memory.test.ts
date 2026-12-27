@@ -363,3 +363,16 @@ test('@valdevra/ai-memory ADR-285: addSession guards fractional and non-finite m
   assert.equal(await svc.addSession(session, { maxTurns: Number.POSITIVE_INFINITY }), 2);
 });
 
+test('@valdevra/ai-memory ADR-286: search guards non-finite and fractional limit and minScore', async () => {
+  const svc = createMemoryService();
+  for (let i = 0; i < 6; i++) {
+    await svc.addEntry({ appName: 'app', userId: 'u1', content: `valdevra guide item ${i}` });
+  }
+  const nanLimit = await svc.search('valdevra guide', { limit: Number.NaN, minScore: Number.NaN });
+  assert.equal(nanLimit.length, 5);
+  const infLimit = await svc.search('valdevra guide', { limit: Number.POSITIVE_INFINITY });
+  assert.equal(infLimit.length, 5);
+  const fracLimit = await svc.search('valdevra guide', { limit: 1.9 });
+  assert.equal(fracLimit.length, 1);
+});
+

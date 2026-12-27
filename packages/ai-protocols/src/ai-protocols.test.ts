@@ -1577,3 +1577,92 @@ test('@valdevra/ai-protocols ADR-281: readBoundedText rejects unsafe-integer con
     assert.equal(okText, 'ok');
   }
 });
+
+test('@valdevra/ai-protocols ADR-286: A2A server handles HEAD requests on well-known agent card endpoints', async () => {
+  const runner = createRunner({
+    appName: 'adr286-a2a',
+    agent: createLlmAgent({
+      name: 'echo',
+      model: createMockModel({ id: 'adr286-a2a-mock', responses: ['ok'] }),
+    }),
+  });
+  const server = createA2aServer({ runner, url: 'https://agent.example.test/a2a' });
+  const handler = server.createFetchHandler({ rpcPath: '/a2a' });
+
+  for (const cardPath of ['/.well-known/agent.json', '/.well-known/agent-card.json']) {
+    const res = await handler(new Request(`https://agent.example.test${cardPath}`, { method: 'HEAD' }));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8');
+    assert.equal(await res.text(), '');
+  }
+});
+
+test('@valdevra/ai-protocols ADR-291: AI modules reuse shared utf8, utf8Dec, and own helpers and preserve multi-byte SSE framing', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { parseSseStream } = await import('../../../src/valdevra/ai/models/sse.ts');
+  const { readBoundedText, ProtocolBodyLimitError } = await import('../../../src/valdevra/ai/protocols/security.ts');
+
+  const noTextEncoderFiles = [
+    'src/valdevra/ai/models/sse.ts',
+    'src/valdevra/ai/models/resilience.ts',
+    'src/valdevra/ai/protocols/a2a.ts',
+    'src/valdevra/ai/protocols/security.ts',
+  ];
+  for (const rel of noTextEncoderFiles) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(src.includes('new TextEncoder('), false, `Unexpected local TextEncoder in ${rel}`);
+  }
+
+  const noLocalDecoderFiles = [
+    'src/valdevra/ai/models/resilience.ts',
+    'src/valdevra/ai/protocols/security.ts',
+    'src/valdevra/ai/memory/tools.ts',
+  ];
+  for (const rel of noLocalDecoderFiles) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(src.includes('new TextDecoder('), false, `Unexpected local TextDecoder in ${rel}`);
+  }
+
+  const noRawHasOwnFiles = [
+    'src/valdevra/ai/memory/rag.ts',
+    'src/valdevra/ai/evals/eval.ts',
+    'src/valdevra/ai/protocols/openapi.ts',
+  ];
+  for (const rel of noRawHasOwnFiles) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+    assert.equal(
+      src.includes('Object.prototype.hasOwnProperty.call('),
+      false,
+      `Unexpected raw Object.prototype.hasOwnProperty.call in ${rel}`
+    );
+  }
+
+  // Verify split multi-byte UTF-8 sequence decodes cleanly across SSE chunks
+  const payload = new TextEncoder().encode('data: hello 🌍\n\n');
+  const splitIdx = payload.indexOf(0xf0) + 2;
+  const sseBody = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(payload.subarray(0, splitIdx));
+      ctrl.enqueue(payload.subarray(splitIdx));
+      ctrl.close();
+    },
+  });
+  const frames: Array<{ data: string }> = [];
+  for await (const frame of parseSseStream(sseBody, { maxBufferBytes: 64 })) {
+    frames.push(frame);
+  }
+  assert.deepEqual(frames, [{ data: 'hello 🌍' }]);
+
+  // Verify readBoundedText enforces UTF-8 byte limits on bodyless Response-like sources
+  const fakeRes = {
+    headers: new Headers(),
+    body: null,
+    text: async () => '🌍🌍',
+  } as unknown as Response;
+  await assert.rejects(
+    () => readBoundedText(fakeRes, 6, 'ADR-291 probe'),
+    (err: unknown) => err instanceof ProtocolBodyLimitError
+  );
+});
+

@@ -621,7 +621,7 @@ function matchCronField(field: string, value: number, min: number, max: number):
       if (!/^\d+$/.test(loRaw) || !/^\d+$/.test(hiRaw)) return false;
       const lo = Number.parseInt(loRaw, 10);
       const hi = Number.parseInt(hiRaw, 10);
-      if (lo > hi) return false;
+      if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || lo > hi) return false;
       if (value >= Math.max(min, lo) && value <= Math.min(max, hi) && (value - lo) % step === 0) {
         return true;
       }
@@ -630,6 +630,7 @@ function matchCronField(field: string, value: number, min: number, max: number):
 
     if (!/^\d+$/.test(rangePart)) return false;
     const exact = Number.parseInt(rangePart, 10);
+    if (!Number.isSafeInteger(exact)) return false;
     if (stepPart !== undefined) {
       if (value >= exact && value <= max && (value - exact) % step === 0) {
         return true;

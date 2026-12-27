@@ -11,6 +11,7 @@ import {
   readHeaderCI as readHeader,
   sanitizeSafeTimeoutMs,
   setOwn,
+  utf8,
 } from './runtimeInternals.ts';
 import {
   buildSecurityHeaders,
@@ -565,7 +566,6 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
       : 1024;
   const supported = options.encodings?.length ? options.encodings : (['gzip', 'deflate'] as const);
   const compressibleTypes = options.compressibleTypes ?? DEFAULT_COMPRESSIBLE_PREFIXES;
-  const encoder = new TextEncoder();
 
   return {
     name: 'compress',
@@ -614,7 +614,7 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
       if (ctx.res.body instanceof Uint8Array) {
         rawBytes = ctx.res.body;
       } else if (typeof ctx.res.body === 'string') {
-        rawBytes = encoder.encode(ctx.res.body);
+        rawBytes = utf8.encode(ctx.res.body);
       } else {
         let json: string | undefined;
         try {
@@ -626,7 +626,7 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
         if (!ctx.res.headers['content-type']) {
           ctx.res.headers['content-type'] = 'application/json; charset=utf-8';
         }
-        rawBytes = encoder.encode(json);
+        rawBytes = utf8.encode(json);
       }
 
       if (rawBytes.byteLength < thresholdBytes) {

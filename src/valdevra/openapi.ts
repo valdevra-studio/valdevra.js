@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_OPENAPI_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { own, setOwn } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointSchema } from './ssr.ts';
 import type { JsonSchemaNode } from './validator.ts';
 
@@ -90,7 +90,7 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
     if (UNSAFE_OPENAPI_KEYS.has(openApiPath) || UNSAFE_OPENAPI_KEYS.has(methodLower)) {
       continue;
     }
-    if (!Object.prototype.hasOwnProperty.call(paths, openApiPath)) {
+    if (!own.call(paths, openApiPath)) {
       setSafeOpenApiProp(paths, openApiPath, {});
     }
 

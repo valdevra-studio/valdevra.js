@@ -20056,3 +20056,74 @@ test('ADR-276: createActionHandler emits Allow on 405 and ignores control-char a
   );
   assert.equal(allowedOrigin.status, 200);
 });
+
+test('ADR-287: createRouteRequestHandler emits Allow: GET, HEAD on 405 when route lacks action', async () => {
+  const r = createRouter([
+    defineTypedRoute({
+      path: '/read-only',
+      loader: async () => ({ ok: true }),
+      renderPage: () => '<p>Read only</p>',
+    }),
+  ]);
+  const handler = createRouteRequestHandler(r);
+  const res = await handler(
+    new Request('https://valdevra.test/read-only', {
+      method: 'POST',
+      headers: {
+        origin: 'https://valdevra.test',
+        host: 'valdevra.test',
+        'content-type': 'application/json',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(res.status, 405);
+  assert.equal(res.headers.get('allow'), 'GET, HEAD');
+});
+
+test('ADR-288: createActionHandler serves HEAD on manifest route and includes HEAD in 405 Allow', async () => {
+  const registry = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'ping',
+        handler: async () => ({ ok: true }),
+      }),
+    ],
+  });
+  const handler = createActionHandler(registry);
+
+  const headRes = await handler(
+    new Request('https://app.valdevra.dev/_valdevra/actions', { method: 'HEAD' })
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), '');
+  assert.equal(headRes.headers.get('cache-control'), 'no-store');
+  assert.match(headRes.headers.get('content-type') ?? '', /application\/json/i);
+
+  const optRes = await handler(
+    new Request('https://app.valdevra.dev/_valdevra/actions', { method: 'OPTIONS' })
+  );
+  assert.equal(optRes.status, 405);
+  assert.equal(optRes.headers.get('allow'), 'GET, HEAD, POST, PUT, PATCH, DELETE');
+});
+
+test('ADR-289: tracingMiddleware normalizes lowercase HTTP method casing', async () => {
+  const { tracingMiddleware } = await import('../../../src/valdevra/telemetry.ts');
+  const tracer = createTracer();
+  const metrics = createMetricsRegistry();
+  const mw = tracingMiddleware(tracer, metrics);
+  const ctx = {
+    req: { method: 'get', path: '/items', headers: {} },
+    res: { status: 200, headers: {}, body: undefined },
+    state: {} as Record<string, unknown>,
+  };
+  await mw.handler(ctx as never, async () => {});
+  const recent = tracer.getTraces().find((r) => r.traceId === ctx.state.traceId)!;
+  assert.ok(recent);
+  assert.equal(recent.spans[0].name, 'GET /items');
+  assert.equal(recent.spans[0].attributes['http.method'], 'GET');
+  assert.ok(metrics.getHistogram('GET /items').count >= 1);
+});
+
+
+

@@ -1,6 +1,6 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
-import { own, parseCacheControlDirectives, setOwn } from './runtimeInternals.ts';
+import { own, parseCacheControlDirectives, setOwn, utf8 } from './runtimeInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -393,7 +393,7 @@ async function renderStaticArtifact(
     jsonData,
     etag,
     contentHash,
-    byteSize: new TextEncoder().encode(html).byteLength,
+    byteSize: utf8.encode(html).byteLength,
     tags: resolvedTags,
     revalidateSeconds,
     staleWhileRevalidateSeconds,

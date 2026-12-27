@@ -5712,12 +5712,23 @@ export async function createValdevraDevServer(
   }
 
   const server = http.createServer((req, res) => {
+    const method = (req.method ?? 'GET').toUpperCase();
     let reqUrl: URL;
     try {
       reqUrl = new URL(req.url ?? '/', `http://${formatUrlBaseHost(host)}`);
     } catch {
       res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'x-content-type-options': 'nosniff' });
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid request URL' }));
+      res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Invalid request URL' }));
+      return;
+    }
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405, {
+        allow: 'GET, HEAD',
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({ error: 'Method Not Allowed', allow: ['GET', 'HEAD'] }));
       return;
     }
 
@@ -5728,6 +5739,10 @@ export async function createValdevraDevServer(
         connection: 'keep-alive',
         'x-content-type-options': 'nosniff',
       });
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
       sseClients.add(res);
       const cleanup = () => {
         sseClients.delete(res);
@@ -5747,35 +5762,26 @@ export async function createValdevraDevServer(
         'x-content-type-options': 'nosniff',
       });
       res.end(
-        JSON.stringify({
-          revision: lastUpdate?.revision ?? 1,
-          lastUpdate: lastUpdate
-            ? {
-                revision: lastUpdate.revision,
-                kind: lastUpdate.kind,
-                changedFiles: lastUpdate.changedFiles,
-                removedFiles: lastUpdate.removedFiles,
-                errorCount: lastUpdate.errorCount,
-                warningCount: lastUpdate.warningCount,
-                durationMs: lastUpdate.durationMs,
-                cacheStats: lastUpdate.cacheStats,
-              }
-            : null,
-          sseClientCount: sseClients.size,
-          outDir,
-        })
+        method === 'HEAD'
+          ? undefined
+          : JSON.stringify({
+              revision: lastUpdate?.revision ?? 1,
+              lastUpdate: lastUpdate
+                ? {
+                    revision: lastUpdate.revision,
+                    kind: lastUpdate.kind,
+                    changedFiles: lastUpdate.changedFiles,
+                    removedFiles: lastUpdate.removedFiles,
+                    errorCount: lastUpdate.errorCount,
+                    warningCount: lastUpdate.warningCount,
+                    durationMs: lastUpdate.durationMs,
+                    cacheStats: lastUpdate.cacheStats,
+                  }
+                : null,
+              sseClientCount: sseClients.size,
+              outDir,
+            })
       );
-      return;
-    }
-
-    const method = (req.method ?? 'GET').toUpperCase();
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405, {
-        allow: 'GET, HEAD',
-        'content-type': 'application/json; charset=utf-8',
-        'x-content-type-options': 'nosniff',
-      });
-      res.end(JSON.stringify({ error: 'Method Not Allowed', allow: ['GET', 'HEAD'] }));
       return;
     }
 
@@ -5835,7 +5841,7 @@ export async function createValdevraDevServer(
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
       });
-      res.end(req.method === 'HEAD' ? undefined : html);
+      res.end(method === 'HEAD' ? undefined : html);
       return;
     }
 
@@ -5844,7 +5850,7 @@ export async function createValdevraDevServer(
         'content-type': 'application/json; charset=utf-8',
         'x-content-type-options': 'nosniff',
       });
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
+      res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
       return;
     }
 
@@ -5857,7 +5863,7 @@ export async function createValdevraDevServer(
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
       });
-      res.end(req.method === 'HEAD' ? undefined : injected);
+      res.end(method === 'HEAD' ? undefined : injected);
       return;
     }
 
@@ -5867,7 +5873,7 @@ export async function createValdevraDevServer(
       'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff',
     });
-    res.end(req.method === 'HEAD' ? undefined : body);
+    res.end(method === 'HEAD' ? undefined : body);
   });
 
   await new Promise<void>((resolve, reject) => {

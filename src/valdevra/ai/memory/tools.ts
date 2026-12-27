@@ -1,3 +1,4 @@
+import { utf8Dec } from '../../runtimeInternals.ts';
 import { v } from '../../validator.ts';
 import type { AiArtifactAccessor, AiMemoryAccessor } from '../context.ts';
 import {
@@ -127,7 +128,7 @@ export function createArtifactTools(options: {
         key: input.key,
         version: res.version,
         contentType: res.contentType,
-        text: new TextDecoder().decode(res.data),
+        text: utf8Dec.decode(res.data),
       };
     },
   });

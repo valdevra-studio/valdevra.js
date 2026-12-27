@@ -3,7 +3,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_RSC_KEYS,
 } from './htmlInternals.ts';
-import { isContentLengthExceeded, MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
+import { isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -182,7 +182,6 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
   signal?: AbortSignal;
   timeoutMs?: number;
 }): RscRenderStreamResult {
-  const encoder = new TextEncoder();
   const traces: FlightFrameTrace[] = [];
   const startMs = performance.now();
   const exposeErrors = options.exposeErrors ?? false;
@@ -255,7 +254,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
             .replace(/\u2029/g, '\\u2029');
         }
         const line = `${chunkId}:${frameTag === 'J' ? '' : frameTag}${json}\n`;
-        const bytes = encoder.encode(line);
+        const bytes = utf8.encode(line);
         traces.push({
           chunkId,
           tag: frameTag,
@@ -556,7 +555,7 @@ async function readActionBody(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { text: new TextDecoder().decode(bytes), tooLarge: false };
+  return { text: utf8Dec.decode(bytes), tooLarge: false };
 }
 
 export function createRscHandler<TContext = Record<string, unknown>>(

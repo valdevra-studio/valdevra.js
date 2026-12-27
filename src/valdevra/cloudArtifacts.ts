@@ -4,26 +4,19 @@ import type {
   StoredArtifact,
 } from './artifacts.ts';
 import { ValdevraArtifactError } from './artifacts.ts';
+import { toHex } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, setOwn } from './runtimeInternals.ts';
-
-function toHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
-}
+import { isContentLengthExceeded, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
-  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const bytes = typeof data === 'string' ? utf8.encode(data) : data;
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const digest = await globalThis.crypto.subtle.digest('SHA-256', buf);
   return toHex(new Uint8Array(digest));
 }
 
 async function hmacSha256Raw(key: Uint8Array | string, data: string): Promise<Uint8Array> {
-  const rawKey = typeof key === 'string' ? new TextEncoder().encode(key) : key;
+  const rawKey = typeof key === 'string' ? utf8.encode(key) : key;
   const keyBuf = rawKey.buffer.slice(rawKey.byteOffset, rawKey.byteOffset + rawKey.byteLength) as ArrayBuffer;
   const cryptoKey = await globalThis.crypto.subtle.importKey(
     'raw',
@@ -32,7 +25,7 @@ async function hmacSha256Raw(key: Uint8Array | string, data: string): Promise<Ui
     false,
     ['sign']
   );
-  const sig = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(data));
+  const sig = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, utf8.encode(data));
   return new Uint8Array(sig);
 }
 
@@ -114,10 +107,10 @@ async function readCloudTextWithLimit(
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return new TextDecoder().decode(merged);
+    return utf8Dec.decode(merged);
   }
   const text = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
-  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+  if (utf8.encode(text).byteLength > maxBytes) {
     throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
   }
   return text;
@@ -217,7 +210,7 @@ function encodeObjectKeyPath(objectKey: string): string {
 }
 
 function toBase64Utf8(str: string): string {
-  const bytes = new TextEncoder().encode(str);
+  const bytes = utf8.encode(str);
   let bin = '';
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
@@ -227,7 +220,7 @@ function fromBase64Utf8(b64: string): string {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  return utf8Dec.decode(bytes);
 }
 
 export interface AwsSigV4Credentials {

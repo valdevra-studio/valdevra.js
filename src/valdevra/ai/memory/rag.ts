@@ -1,3 +1,4 @@
+import { own } from '../../runtimeInternals.ts';
 import type { AiMemoryHit } from '../context.ts';
 import { ValdevraAiError } from '../types.ts';
 import {
@@ -236,7 +237,7 @@ export function createInMemoryVectorStore(
       for (const [k, v] of Object.entries(opts.filter)) {
         if (
           !chunk.metadata ||
-          !Object.prototype.hasOwnProperty.call(chunk.metadata, k) ||
+          !own.call(chunk.metadata, k) ||
           chunk.metadata[k] !== v
         ) {
           return false;

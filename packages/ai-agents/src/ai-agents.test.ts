@@ -1215,6 +1215,44 @@ test('ADR-285: getSession with fractional maxEvents (0.5) returns empty array in
   assert.equal(one.events.length, 1);
 });
 
+test('@valdevra/ai-agents ADR-286: createLlmAgent falls back cleanly when maxSteps is non-finite', async () => {
+  const { createMockModel } = await import('../../ai-core/src/index.ts');
+  const agent = createLlmAgent({
+    name: 'adr286_agent',
+    model: createMockModel({ id: 'adr286-nan-steps', responses: ['step-ok'] }),
+    instruction: 'Reply briefly.',
+    maxSteps: Number.NaN,
+  });
+  const runner = createRunner({ appName: 'adr286-app', agent });
+  const out = await runner.run({ userId: 'u1', sessionId: 's1', message: 'hi' });
+  assert.equal(out.finalText, 'step-ok');
+});
+
+test('@valdevra/ai-agents ADR-288: session and runner reuse shared sanitizeFiniteInt from runtimeInternals', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createMemoryRunnerCheckpointStore } = await import('./index.ts');
+
+  for (const file of ['session.ts', 'runner.ts']) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/agents', file), 'utf8');
+    assert.equal(/function\s+sanitizeFiniteInt\b/.test(src), false, `Duplicate sanitizeFiniteInt in ${file}`);
+  }
+
+  const store = createMemoryRunnerCheckpointStore({ maxCheckpoints: Number.NaN });
+  await store.save({
+    ticketId: 't1',
+    appName: 'adr288',
+    userId: 'u1',
+    sessionId: 's1',
+    status: 'paused',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    events: [],
+  } as never);
+  assert.ok(await store.get('t1'));
+});
+
+
 
 
 

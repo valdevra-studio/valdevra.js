@@ -1,4 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
+import { own } from './runtimeInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -909,7 +910,7 @@ export interface RenderA11yReport {
 }
 
 function readStaticProp(props: Record<string, unknown>, key: string): unknown {
-  if (!Object.prototype.hasOwnProperty.call(props, key)) return undefined;
+  if (!own.call(props, key)) return undefined;
   const val = props[key];
   if (typeof val === 'function') {
     try {

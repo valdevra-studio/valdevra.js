@@ -9,7 +9,7 @@ import {
   scanTagEnd,
   UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS,
 } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, utf8 } from './runtimeInternals.ts';
 
 
 export interface PreloadAsset {
@@ -279,7 +279,6 @@ export interface RenderStreamingSsrOptions {
 
 
 export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
-  const encoder = new TextEncoder();
   const islands = options.islands ?? [];
   const { linkHeader, headTagsHtml } = buildPreloadLinks(options.preload ?? [], {
     nonce: options.nonce,
@@ -310,7 +309,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
     async start(controller) {
       const pushChunk = (phase: string, text: string): boolean => {
         if (cancelled || closed) return false;
-        const bytes = encoder.encode(text);
+        const bytes = utf8.encode(text);
         if (chunkTraces.length >= maxChunkTraces) {
           chunkTraces.shift();
         }
@@ -562,7 +561,6 @@ export function formatSseFrame(payload: SseEventPayload): string {
 }
 
 export function createSseStream(options: CreateSseStreamOptions = {}) {
-  const encoder = new TextEncoder();
   const maxQueueSize = normalizePositiveStreamInt(options.maxQueueSize, 1024);
   const retryMs =
     options.retryMs !== undefined && Number.isFinite(options.retryMs) && options.retryMs >= 0
@@ -668,7 +666,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
         }
         if (retryMs !== undefined) {
           try {
-            controller.enqueue(encoder.encode(`retry: ${retryMs}\n\n`));
+            controller.enqueue(utf8.encode(`retry: ${retryMs}\n\n`));
           } catch {
             closed = true;
             queue.length = 0;
@@ -679,7 +677,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
         if (heartbeatMs !== undefined) {
           heartbeatTimer = setInterval(() => {
             if (queue.length > 0) return;
-            enqueueBytes(encoder.encode(': heartbeat\n\n'));
+            enqueueBytes(utf8.encode(': heartbeat\n\n'));
           }, heartbeatMs);
         }
       },
@@ -729,10 +727,10 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     headers,
     isClosed: () => closed,
     send(payload: SseEventPayload): boolean {
-      return enqueueBytes(encoder.encode(formatSseFrame(payload)));
+      return enqueueBytes(utf8.encode(formatSseFrame(payload)));
     },
     comment(text: string): boolean {
-      return enqueueBytes(encoder.encode(`: ${sanitizeSseField(text)}\n\n`));
+      return enqueueBytes(utf8.encode(`: ${sanitizeSseField(text)}\n\n`));
     },
     close,
     toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {

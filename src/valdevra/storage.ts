@@ -1,4 +1,10 @@
 import {
+  fromBase64Url,
+  timingSafeEqualBytes as constantTimeEquals,
+  toBase64Url,
+  toHex,
+} from './cryptoInternals.ts';
+import {
   CONTROL_CHAR_RE,
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_STORAGE_META_KEYS,
@@ -506,14 +512,6 @@ function attachAsyncDispose<T extends object>(target: T, disposeFn: () => Promis
   return target;
 }
 
-function toHex(bytes: Uint8Array): string {
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i].toString(16).padStart(2, '0');
-  }
-  return hex;
-}
-
 async function computeSha256(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
@@ -523,34 +521,6 @@ async function computeSha256(bytes: Uint8Array): Promise<string> {
 
 function formatWeakOrStrongEtag(sha256: string): string {
   return `"${sha256.slice(0, 32)}"`;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
-function fromBase64Url(input: string): Uint8Array | null {
-  if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
-    return null;
-  }
-  try {
-    const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
-    const bin = atob(padded);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-function constantTimeEquals(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
 }
 
 function randomTokenHex(byteCount = 12): string {

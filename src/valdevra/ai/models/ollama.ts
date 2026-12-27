@@ -19,6 +19,7 @@ import {
   readHttpErrorDetail,
   readSafeModelJson,
   sanitizeModelHeaders,
+  toFiniteTokenCount,
   type FetchLike,
 } from './resilience.ts';
 import { parseNdjsonStream } from './sse.ts';
@@ -106,11 +107,6 @@ function buildPayload(
     }
   }
   return payload;
-}
-
-function toFiniteTokenCount(val: unknown): number {
-  const n = Number(val ?? 0);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
 }
 
 function mapUsage(raw: { prompt_eval_count?: unknown; eval_count?: unknown }): AiUsage {
