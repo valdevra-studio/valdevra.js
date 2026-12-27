@@ -2481,6 +2481,7 @@ export async function verifyJwtWithJwks<
   }
 
   const candidates = keySet.keys.filter((jwk) => {
+    if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return false;
     if (jwk.use && jwk.use !== 'sig') return false;
     if (header.kid && jwk.kid !== header.kid) return false;
     if (jwk.alg && jwk.alg !== alg) return false;

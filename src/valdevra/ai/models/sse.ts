@@ -214,6 +214,15 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
       }
       const { done, value } = await reader.read();
       if (done) break;
+      const firstNl = value.indexOf(10);
+      const pendingBytes = buffer.length > 0 ? utf8.encode(buffer).byteLength : 0;
+      const leadBytes = firstNl === -1 ? value.byteLength : firstNl;
+      if (pendingBytes + leadBytes > maxBufferBytes) {
+        throw new ValdevraAiError(
+          'MODEL_ERROR',
+          `NDJSON stream buffer exceeded maxBufferBytes (${maxBufferBytes})`
+        );
+      }
       buffer += decoder.decode(value, { stream: true });
 
       let nlIndex = buffer.indexOf('\n');

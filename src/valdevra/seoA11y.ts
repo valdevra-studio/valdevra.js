@@ -560,6 +560,12 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
     );
   }
 
+  const checkMetaUrl = (val: string | undefined, code: string, label: string) => {
+    if (val && !isSafeHttpOrRelativeUrl(val)) {
+      pushIssue('error', code, `Unsafe or invalid ${label} "${val}".`, 'Use an https:// URL or root-relative /path.');
+    }
+  };
+
   if (!meta.canonical) {
     pushIssue(
       'warning',
@@ -567,14 +573,8 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
       'Canonical URL is not set.',
       'Specify meta.canonical to prevent duplicate indexing across query variants.'
     );
-  } else if (!isSafeHttpOrRelativeUrl(meta.canonical)) {
-    pushIssue(
-      'error',
-      'SEO_INVALID_CANONICAL',
-      `Unsafe or invalid canonical URL "${meta.canonical}".`,
-      'Use an https:// URL or root-relative /path.'
-    );
   }
+  checkMetaUrl(meta.canonical, 'SEO_INVALID_CANONICAL', 'canonical URL');
 
   if (!meta.openGraph?.image) {
     pushIssue(
@@ -583,32 +583,10 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
       'Open Graph preview image (og:image) is not configured.',
       'Configure openGraph.image for rich social share previews.'
     );
-  } else if (!isSafeHttpOrRelativeUrl(meta.openGraph.image)) {
-    pushIssue(
-      'error',
-      'SEO_INVALID_OG_IMAGE',
-      `Unsafe or invalid Open Graph image URL "${meta.openGraph.image}".`,
-      'Use an https:// URL or root-relative /path for openGraph.image.'
-    );
   }
-
-  if (meta.openGraph?.url && !isSafeHttpOrRelativeUrl(meta.openGraph.url)) {
-    pushIssue(
-      'error',
-      'SEO_INVALID_OG_URL',
-      `Unsafe or invalid Open Graph URL "${meta.openGraph.url}".`,
-      'Use an https:// URL or root-relative /path for openGraph.url.'
-    );
-  }
-
-  if (meta.twitter?.image && !isSafeHttpOrRelativeUrl(meta.twitter.image)) {
-    pushIssue(
-      'error',
-      'SEO_INVALID_TWITTER_IMAGE',
-      `Unsafe or invalid Twitter card image URL "${meta.twitter.image}".`,
-      'Use an https:// URL or root-relative /path for twitter.image.'
-    );
-  }
+  checkMetaUrl(meta.openGraph?.image, 'SEO_INVALID_OG_IMAGE', 'Open Graph image URL');
+  checkMetaUrl(meta.openGraph?.url, 'SEO_INVALID_OG_URL', 'Open Graph URL');
+  checkMetaUrl(meta.twitter?.image, 'SEO_INVALID_TWITTER_IMAGE', 'Twitter card image URL');
 
   if (html) {
     const parsedTags = tokenizeHtmlElements(html);
@@ -997,10 +975,6 @@ interface RgbaColor {
   a: number;
 }
 
-function clampByte(n: number): number {
-  return Math.min(255, Math.max(0, Math.round(n)));
-}
-
 function parseCssColor(raw: string): RgbaColor | null {
   const clean = raw.replace(/!important\s*$/i, '').trim().toLowerCase();
   if (!clean) return null;
@@ -1041,37 +1015,26 @@ function parseCssColor(raw: string): RgbaColor | null {
     if (rgbTokens.length !== 3 && !(slashParts.length === 1 && rgbTokens.length === 4)) {
       return null;
     }
-    const parseChannel = (token: string): number | null => {
-      if (token.endsWith('%')) {
-        const raw = token.slice(0, -1);
-        if (!raw) return null;
-        const pct = Number(raw);
-        return Number.isFinite(pct) ? clampByte((pct / 100) * 255) : null;
-      }
-      const num = Number(token);
-      return Number.isFinite(num) ? clampByte(num) : null;
+    const parseScaled = (token: string, max: number): number | null => {
+      const pct = token.endsWith('%');
+      const raw = pct ? token.slice(0, -1) : token;
+      if (pct && !raw) return null;
+      const num = Number(raw);
+      return Number.isFinite(num) ? Math.min(max, Math.max(0, pct ? (num / 100) * max : num)) : null;
     };
-    const r = parseChannel(rgbTokens[0]);
-    const g = parseChannel(rgbTokens[1]);
-    const b = parseChannel(rgbTokens[2]);
+    const r = parseScaled(rgbTokens[0], 255);
+    const g = parseScaled(rgbTokens[1], 255);
+    const b = parseScaled(rgbTokens[2], 255);
     if (r === null || g === null || b === null) return null;
 
     let a = 1;
     const alphaRaw = slashParts.length === 2 ? slashParts[1].trim() : rgbTokens[3];
     if (alphaRaw !== undefined) {
-      if (alphaRaw.endsWith('%')) {
-        const raw = alphaRaw.slice(0, -1);
-        if (!raw) return null;
-        const pct = Number(raw);
-        if (!Number.isFinite(pct)) return null;
-        a = Math.min(1, Math.max(0, pct / 100));
-      } else {
-        const num = Number(alphaRaw);
-        if (!Number.isFinite(num)) return null;
-        a = Math.min(1, Math.max(0, num));
-      }
+      const parsedAlpha = parseScaled(alphaRaw, 1);
+      if (parsedAlpha === null) return null;
+      a = parsedAlpha;
     }
-    return { r, g, b, a };
+    return { r: Math.round(r), g: Math.round(g), b: Math.round(b), a };
   }
 
   return null;

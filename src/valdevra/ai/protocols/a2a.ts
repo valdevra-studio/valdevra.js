@@ -195,12 +195,14 @@ export interface A2aServer {
 
 export function a2aMessageToAiMessage(msg: A2aMessage): AiMessage {
   const parts: AiPart[] = [];
-  for (const part of msg.parts) {
-    if (part.kind === 'text') {
+  const rawParts = Array.isArray(msg?.parts) ? msg.parts : [];
+  for (const part of rawParts) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.kind === 'text' && typeof part.text === 'string') {
       parts.push({ type: 'text', text: part.text });
     } else if (part.kind === 'data') {
       parts.push({ type: 'text', text: JSON.stringify(part.data) });
-    } else if (part.kind === 'file') {
+    } else if (part.kind === 'file' && part.file && typeof part.file === 'object') {
       if (part.file.bytes) {
         parts.push({
           type: 'inlineData',
@@ -979,10 +981,14 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
             ctx.signal
           )) {
             if (frame.error) {
-              throw new ValdevraAiError('AGENT_ERROR', frame.error.message);
+              const errMsg =
+                typeof frame.error === 'object' && typeof frame.error.message === 'string' && frame.error.message
+                  ? frame.error.message
+                  : 'Remote A2A error';
+              throw new ValdevraAiError('AGENT_ERROR', errMsg);
             }
             const ev = frame.result as A2aStreamEvent | undefined;
-            if (!ev) continue;
+            if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
             if (ev.kind === 'artifact-update') {
               const txt = extractA2aText(ev.artifact?.parts);
               if (txt) {
@@ -1019,7 +1025,11 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
           grantedPermissions: ctx.grantedPermissions,
         });
         if (res.error) {
-          throw new ValdevraAiError('AGENT_ERROR', res.error.message);
+          const errMsg =
+            typeof res.error === 'object' && typeof res.error.message === 'string' && res.error.message
+              ? res.error.message
+              : 'Remote A2A error';
+          throw new ValdevraAiError('AGENT_ERROR', errMsg);
         }
         const task = res.result as A2aTask;
         yield* emitEventsFromTask(this.name, ctx, task);
@@ -1083,10 +1093,14 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
               );
             }
             if (parsed.error) {
-              throw new ValdevraAiError('AGENT_ERROR', parsed.error.message);
+              const errMsg =
+                typeof parsed.error === 'object' && typeof parsed.error.message === 'string' && parsed.error.message
+                  ? parsed.error.message
+                  : 'Remote A2A error';
+              throw new ValdevraAiError('AGENT_ERROR', errMsg);
             }
             const ev = parsed.result as A2aStreamEvent | undefined;
-            if (!ev) continue;
+            if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
             if (ev.kind === 'artifact-update') {
               const txt = extractA2aText(ev.artifact?.parts);
               if (txt) {
@@ -1144,7 +1158,11 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
           );
         }
         if (rpcRes.error) {
-          throw new ValdevraAiError('AGENT_ERROR', rpcRes.error.message);
+          const errMsg =
+            typeof rpcRes.error === 'object' && typeof rpcRes.error.message === 'string' && rpcRes.error.message
+              ? rpcRes.error.message
+              : 'Remote A2A error';
+          throw new ValdevraAiError('AGENT_ERROR', errMsg);
         }
         const task = rpcRes.result as A2aTask;
         yield* emitEventsFromTask(this.name, ctx, task);
@@ -1220,11 +1238,7 @@ function handleA2aStreamFinalStatus(
       },
     });
   }
-  const finalMsgText =
-    ev.status.message?.parts
-      .filter((p): p is A2aTextPart => p.kind === 'text')
-      .map((p) => p.text)
-      .join('') || accumulated;
+  const finalMsgText = extractA2aText(ev.status.message?.parts) || accumulated;
   return createAiEvent({
     invocationId: ctx.invocationId,
     sessionId: ctx.sessionId,
@@ -1247,11 +1261,7 @@ function *emitEventsFromTask(
   task: A2aTask
 ): Iterable<AiEvent> {
   if (task.status.state === 'failed' || task.status.state === 'rejected') {
-    const errText =
-      task.status.message?.parts
-        .filter((p): p is A2aTextPart => p.kind === 'text')
-        .map((p) => p.text)
-        .join('\n') || 'Remote A2A task failed';
+    const errText = extractA2aText(task.status.message?.parts, '\n') || 'Remote A2A task failed';
     throw new ValdevraAiError('AGENT_ERROR', errText);
   }
   if (task.status.state === 'canceled') {
@@ -1280,16 +1290,20 @@ function *emitEventsFromTask(
               toolName: agentName,
               callId: task.id,
               args: {},
-              reason: task.status.message?.parts
-                .filter((p): p is A2aTextPart => p.kind === 'text')
-                .map((p) => p.text)
-                .join('\n'),
+              reason: extractA2aText(task.status.message?.parts, '\n'),
             },
       },
     });
     return;
   }
 
+  const artifactTexts: string[] = [];
+  if (Array.isArray(task.artifacts)) {
+    for (const a of task.artifacts) {
+      const t = extractA2aText(a?.parts, '\n');
+      if (t) artifactTexts.push(t);
+    }
+  }
   const finalAiMsg = task.status.message
     ? a2aMessageToAiMessage({ ...task.status.message, role: 'agent' })
     : {
@@ -1297,12 +1311,7 @@ function *emitEventsFromTask(
         parts: [
           {
             type: 'text' as const,
-            text:
-              task.artifacts
-                ?.flatMap((a) => a.parts)
-                .filter((p): p is A2aTextPart => p.kind === 'text')
-                .map((p) => p.text)
-                .join('\n') ?? '',
+            text: artifactTexts.join('\n'),
           },
         ],
       };

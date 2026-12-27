@@ -760,4 +760,89 @@ test('ADR-264: createScopedAiStateAccessor blocks unsafe prototype keys from sto
   assert.equal(Object.prototype.hasOwnProperty.call(snap, 'app:__proto__'), false);
 });
 
+test('ADR-312: isFinalResponseEvent guards malformed non-array and non-object content.parts', () => {
+  const nonArrayEvent = createAiEvent({
+    invocationId: 'inv-312',
+    sessionId: 'sess-312',
+    author: 'agent',
+    kind: 'model_response',
+    turnComplete: true,
+    content: { role: 'assistant', parts: 'not-an-array' as never },
+  });
+  assert.equal(isFinalResponseEvent(nonArrayEvent), true);
 
+  const nullEntryEvent = createAiEvent({
+    invocationId: 'inv-312',
+    sessionId: 'sess-312',
+    author: 'agent',
+    kind: 'model_response',
+    turnComplete: true,
+    content: {
+      role: 'assistant',
+      parts: [null, 'bad', { type: 'text', text: 'ok' }] as never,
+    },
+  });
+  assert.equal(isFinalResponseEvent(nullEntryEvent), true);
+
+  const toolCallEvent = createAiEvent({
+    invocationId: 'inv-312',
+    sessionId: 'sess-312',
+    author: 'agent',
+    kind: 'model_response',
+    turnComplete: true,
+    content: {
+      role: 'assistant',
+      parts: [null, { type: 'toolCall', callId: 'c1', name: 'ping', args: {} }] as never,
+    },
+  });
+  assert.equal(isFinalResponseEvent(toolCallEvent), false);
+});
+
+test('@valdevra/ai-core ADR-314: extractTextFromParts guards non-array parts, null entries, and non-string text', async () => {
+  const { extractTextFromParts } = await import('../../../src/valdevra/ai/types.ts');
+  assert.equal(extractTextFromParts('not-an-array' as never), '');
+  assert.equal(extractTextFromParts(null as never), '');
+  assert.equal(
+    extractTextFromParts([
+      null,
+      'bad',
+      { type: 'text', text: 123 },
+      { type: 'text', text: '' },
+      { type: 'text', text: 'hello' },
+      { type: 'text', text: ' world' },
+    ] as never),
+    'hello world'
+  );
+});
+
+test('@valdevra/ai-core ADR-315: createMockModel.generateStream guards malformed parts and non-string text', async () => {
+  const { createMockModel } = await import('../../../src/valdevra/ai/models.ts');
+  const model = createMockModel({
+    responses: [
+      {
+        message: {
+          role: 'assistant',
+          parts: [null, { type: 'text', text: 42 }, { type: 'text', text: 'stream-ok' }] as never,
+        },
+      },
+      {
+        message: {
+          role: 'assistant',
+          parts: 'not-an-array' as never,
+        },
+      },
+    ],
+  });
+
+  const deltas: string[] = [];
+  for await (const chunk of model.generateStream!({ model: model.id, messages: [] })) {
+    if (chunk.deltaText) deltas.push(chunk.deltaText);
+  }
+  assert.equal(deltas.join(''), 'stream-ok');
+
+  const secondDeltas: string[] = [];
+  for await (const chunk of model.generateStream!({ model: model.id, messages: [] })) {
+    if (chunk.deltaText) secondDeltas.push(chunk.deltaText);
+  }
+  assert.equal(secondDeltas.length, 0);
+});

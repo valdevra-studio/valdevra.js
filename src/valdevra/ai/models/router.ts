@@ -24,12 +24,19 @@ function supportsRequest(adapter: AiModelAdapter, request: AiModelRequest): bool
   if ((request.tools?.length ?? 0) > 0 && !adapter.capabilities.toolCalling) {
     return false;
   }
-  const hasVision = request.messages.some((m) =>
-    m.parts.some(
-      (p) =>
-        (p.type === 'inlineData' || p.type === 'fileData') &&
-        p.mimeType.startsWith('image/')
-    )
+  const hasVision = request.messages.some(
+    (m) =>
+      Array.isArray(m?.parts) &&
+      m.parts.some(
+        (p) =>
+          Boolean(
+            p &&
+              typeof p === 'object' &&
+              (p.type === 'inlineData' || p.type === 'fileData') &&
+              typeof p.mimeType === 'string' &&
+              p.mimeType.startsWith('image/')
+          )
+      )
   );
   if (hasVision && !adapter.capabilities.vision) {
     return false;

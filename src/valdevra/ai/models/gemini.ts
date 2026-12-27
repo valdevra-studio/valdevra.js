@@ -66,22 +66,34 @@ function mapMessagesToGemini(request: AiModelRequest): {
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
 
   for (const msg of request.messages) {
-    if (msg.role === 'system' || msg.role === 'developer') {
-      for (const p of msg.parts) {
-        if (p.type === 'text' && p.text.trim()) sysTexts.push(p.text);
+    const rawParts = Array.isArray(msg?.parts) ? msg.parts : [];
+    if (msg?.role === 'system' || msg?.role === 'developer') {
+      for (const p of rawParts) {
+        if (p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string' && p.text.trim()) {
+          sysTexts.push(p.text);
+        }
       }
       continue;
     }
 
-    const role: 'user' | 'model' = msg.role === 'assistant' ? 'model' : 'user';
+    const role: 'user' | 'model' = msg?.role === 'assistant' ? 'model' : 'user';
     const parts: Array<Record<string, unknown>> = [];
 
-    for (const part of msg.parts) {
-      if (part.type === 'text' && part.text.length > 0) {
+    for (const part of rawParts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
         parts.push({ text: part.text });
-      } else if (part.type === 'inlineData') {
+      } else if (
+        part.type === 'inlineData' &&
+        typeof part.mimeType === 'string' &&
+        typeof part.dataBase64 === 'string'
+      ) {
         parts.push({ inlineData: { mimeType: part.mimeType, data: part.dataBase64 } });
-      } else if (part.type === 'fileData') {
+      } else if (
+        part.type === 'fileData' &&
+        typeof part.mimeType === 'string' &&
+        typeof part.fileUri === 'string'
+      ) {
         parts.push({ fileData: { mimeType: part.mimeType, fileUri: part.fileUri } });
       } else if (part.type === 'toolCall') {
         parts.push({ functionCall: { name: part.name, args: part.args } });
@@ -192,20 +204,27 @@ function mapUsage(raw: Record<string, unknown> | undefined, pricing?: AiModelPri
 
 function extractParts(rawParts: Array<Record<string, unknown>> | undefined): AiPart[] {
   const parts: AiPart[] = [];
-  for (const part of rawParts ?? []) {
+  if (!Array.isArray(rawParts)) return parts;
+  for (const part of rawParts) {
+    if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
     if (typeof part.text === 'string' && part.text.length > 0) {
       if (part.thought === true) {
         parts.push({ type: 'reasoning', text: part.text });
       } else {
         parts.push({ type: 'text', text: part.text });
       }
-    } else if (part.functionCall && typeof part.functionCall === 'object') {
-      const fc = part.functionCall as { name?: string; args?: Record<string, unknown> };
+    } else if (part.functionCall && typeof part.functionCall === 'object' && !Array.isArray(part.functionCall)) {
+      const fc = part.functionCall as { name?: unknown; args?: unknown };
+      const name = typeof fc.name === 'string' && fc.name ? fc.name : 'unknown_tool';
+      const args =
+        fc.args && typeof fc.args === 'object' && !Array.isArray(fc.args)
+          ? (fc.args as Record<string, unknown>)
+          : {};
       parts.push({
         type: 'toolCall',
         callId: `call_${parts.length + 1}`,
-        name: fc.name ?? 'unknown_tool',
-        args: fc.args ?? {},
+        name,
+        args,
       });
     }
   }
@@ -279,20 +298,27 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
         usageMetadata?: Record<string, unknown>;
       }>(res, provider);
 
-      const candidate = json.candidates?.[0];
+      const candidate =
+        Array.isArray(json.candidates) && json.candidates[0] && typeof json.candidates[0] === 'object'
+          ? json.candidates[0]
+          : undefined;
       const parts = extractParts(candidate?.content?.parts);
       const hasToolCalls = parts.some((p) => p.type === 'toolCall');
       const finishReason: AiFinishReason = hasToolCalls
         ? 'tool_calls'
-        : mapFinishReason(candidate?.finishReason);
+        : mapFinishReason(typeof candidate?.finishReason === 'string' ? candidate.finishReason : undefined);
+      const usageMetadata =
+        json.usageMetadata && typeof json.usageMetadata === 'object' && !Array.isArray(json.usageMetadata)
+          ? json.usageMetadata
+          : undefined;
 
       const message: AiMessage = { role: 'assistant', parts };
       return {
-        model: json.modelVersion ?? options.model,
+        model: typeof json.modelVersion === 'string' && json.modelVersion ? json.modelVersion : options.model,
         provider,
         message,
         finishReason,
-        usage: mapUsage(json.usageMetadata, options.pricing),
+        usage: mapUsage(usageMetadata, options.pricing),
         raw: json,
       };
     },
@@ -324,11 +350,20 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
             `Malformed ${provider} SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
           );
         }
-        if (json.modelVersion) modelName = json.modelVersion;
-        if (json.usageMetadata) usage = mapUsage(json.usageMetadata, options.pricing);
+        if (!json || typeof json !== 'object' || Array.isArray(json)) continue;
+        if (typeof json.modelVersion === 'string' && json.modelVersion) modelName = json.modelVersion;
+        if (json.usageMetadata && typeof json.usageMetadata === 'object' && !Array.isArray(json.usageMetadata)) {
+          usage = mapUsage(json.usageMetadata, options.pricing);
+        }
 
-        const candidate = json.candidates?.[0];
-        if (candidate?.finishReason) finishReason = mapFinishReason(candidate.finishReason);
+        const candidate =
+          Array.isArray(json.candidates) && json.candidates[0] && typeof json.candidates[0] === 'object'
+            ? json.candidates[0]
+            : undefined;
+        if (!candidate) continue;
+        if (typeof candidate.finishReason === 'string' && candidate.finishReason) {
+          finishReason = mapFinishReason(candidate.finishReason);
+        }
 
         for (const p of extractParts(candidate?.content?.parts)) {
           if (p.type === 'text') {
@@ -359,7 +394,7 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
       const finalParts: AiPart[] = [];
       if (reasoningAccum.length > 0) finalParts.push({ type: 'reasoning', text: reasoningAccum });
       if (textAccum.length > 0) finalParts.push({ type: 'text', text: textAccum });
-      finalParts.push(...toolParts);
+      for (const toolPart of toolParts) finalParts.push(toolPart);
 
       yield {
         model: modelName,

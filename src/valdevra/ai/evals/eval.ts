@@ -171,9 +171,9 @@ export function defineEvalDataset(dataset: AiEvalDataset): AiEvalDataset {
 export function extractObservedToolTrajectory(events: readonly AiEvent[]): string[] {
   const tools: string[] = [];
   for (const ev of events) {
-    if (ev.kind === 'tool_result' && ev.content) {
+    if (ev.kind === 'tool_result' && Array.isArray(ev.content?.parts)) {
       for (const part of ev.content.parts) {
-        if (part.type === 'toolResult') {
+        if (part && typeof part === 'object' && part.type === 'toolResult' && typeof part.name === 'string') {
           tools.push(part.name);
         }
       }

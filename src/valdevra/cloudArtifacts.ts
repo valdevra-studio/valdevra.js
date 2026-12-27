@@ -995,10 +995,12 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
       };
       if (Array.isArray(json.items)) {
         for (const item of json.items) {
-          collected.push(item);
+          if (item && typeof item === 'object' && typeof item.name === 'string') {
+            collected.push(item);
+          }
         }
       }
-      if (!json.nextPageToken || json.nextPageToken === pageToken) {
+      if (typeof json.nextPageToken !== 'string' || !json.nextPageToken || json.nextPageToken === pageToken) {
         break;
       }
       pageToken = json.nextPageToken;

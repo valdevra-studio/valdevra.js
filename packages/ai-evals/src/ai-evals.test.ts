@@ -658,3 +658,59 @@ test('@valdevra/ai-evals ADR-309: eval and llmAgent append events and compacted 
   assert.equal(report.caseResults[0].passed, true);
 });
 
+test('@valdevra/ai-evals ADR-315: replay stream, observability report, and tool trajectory guard malformed parts', async () => {
+  const { createReplayModelAdapter } = await import('../../../src/valdevra/ai/evals/replay.ts');
+  const { inspectAgentEvents } = await import('../../../src/valdevra/ai/evals/observability.ts');
+  const { extractObservedToolTrajectory } = await import('../../../src/valdevra/ai/evals/eval.ts');
+  const { createAiEvent } = await import('../../../src/valdevra/ai/events.ts');
+
+  const replay = createReplayModelAdapter({
+    version: 1,
+    agentName: 'demo',
+    recordedAt: '2026-12-27T00:00:00.000Z',
+    modelTurns: [
+      {
+        index: 0,
+        messageCount: 1,
+        requestHash: 'h',
+        response: {
+          model: 'replay:demo',
+          provider: 'replay',
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          message: { role: 'assistant', parts: [null, { type: 'text', text: 99 }, { type: 'text', text: 'ok' }] as never },
+        },
+      },
+    ],
+    toolCalls: [],
+  } as never);
+  const chunks: string[] = [];
+  for await (const chunk of replay.generateStream!({ model: replay.id, messages: [] })) {
+    if (chunk.deltaText) chunks.push(chunk.deltaText);
+  }
+  assert.equal(chunks.join(''), 'ok');
+
+  const events = [
+    createAiEvent({
+      invocationId: 'inv-315',
+      sessionId: 'sess-315',
+      author: 'agent',
+      kind: 'model_response',
+      content: { role: 'assistant', parts: 'not-an-array' as never },
+    }),
+    createAiEvent({
+      invocationId: 'inv-315',
+      sessionId: 'sess-315',
+      author: 'agent',
+      kind: 'tool_result',
+      content: {
+        role: 'tool',
+        parts: [null, { type: 'toolResult', callId: 'c1', name: 123, output: null }, { type: 'toolResult', callId: 'c2', name: 'ping', output: 'pong' }] as never,
+      },
+    }),
+  ];
+  assert.deepEqual(extractObservedToolTrajectory(events), ['ping']);
+  const report = inspectAgentEvents(events);
+  assert.deepEqual(report.toolTrajectory, ['ping']);
+});
+

@@ -233,18 +233,27 @@ export function inspectAgentEvents(events: readonly AiEvent[]): AiExecutionRepor
 
   for (const ev of events) {
     if (ev.invocationId) invocationIds.add(ev.invocationId);
-    const toolCalls =
-      ev.content?.parts
-        .filter((p): p is Extract<(typeof ev.content.parts)[number], { type: 'toolCall' }> => p.type === 'toolCall')
-        .map((p) => p.name) ?? [];
+    const evParts = Array.isArray(ev.content?.parts) ? ev.content.parts : [];
+    const toolCalls = evParts
+      .filter(
+        (p): p is Extract<(typeof evParts)[number], { type: 'toolCall' }> =>
+          Boolean(p && typeof p === 'object' && p.type === 'toolCall' && typeof p.name === 'string')
+      )
+      .map((p) => p.name);
 
     if (toolCalls.length > 0 && ev.kind === 'model_response') {
       for (const name of toolCalls) {
         toolTrajectory.push(name);
       }
-    } else if (ev.kind === 'tool_result' && ev.content) {
-      for (const part of ev.content.parts) {
-        if (part.type === 'toolResult' && !toolTrajectory.includes(part.name)) {
+    } else if (ev.kind === 'tool_result' && evParts.length > 0) {
+      for (const part of evParts) {
+        if (
+          part &&
+          typeof part === 'object' &&
+          part.type === 'toolResult' &&
+          typeof part.name === 'string' &&
+          !toolTrajectory.includes(part.name)
+        ) {
           toolTrajectory.push(part.name);
         }
       }

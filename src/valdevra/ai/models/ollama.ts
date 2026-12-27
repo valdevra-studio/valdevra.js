@@ -39,13 +39,20 @@ function mapOllamaMessages(request: AiModelRequest): Array<Record<string, unknow
     out.push({ role: 'system', content: request.systemInstruction });
   }
   for (const msg of request.messages) {
+    const rawParts = Array.isArray(msg?.parts) ? msg.parts : [];
     const texts: string[] = [];
     const images: string[] = [];
     const toolCalls: Array<Record<string, unknown>> = [];
 
-    for (const part of msg.parts) {
-      if (part.type === 'text') texts.push(part.text);
-      else if (part.type === 'inlineData' && part.mimeType.startsWith('image/')) {
+    for (const part of rawParts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'text' && typeof part.text === 'string') texts.push(part.text);
+      else if (
+        part.type === 'inlineData' &&
+        typeof part.mimeType === 'string' &&
+        part.mimeType.startsWith('image/') &&
+        typeof part.dataBase64 === 'string'
+      ) {
         images.push(part.dataBase64);
       } else if (part.type === 'toolCall') {
         toolCalls.push({
@@ -181,21 +188,27 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
       }>(res, provider);
 
       const parts: AiPart[] = [];
-      if (json.message?.content) parts.push({ type: 'text', text: json.message.content });
-      for (const tc of json.message?.tool_calls ?? []) {
+      if (typeof json.message?.content === 'string' && json.message.content.length > 0) {
+        parts.push({ type: 'text', text: json.message.content });
+      }
+      const toolCalls = Array.isArray(json.message?.tool_calls) ? json.message.tool_calls : [];
+      for (const tc of toolCalls) {
+        if (!tc || typeof tc !== 'object') continue;
         parts.push({
           type: 'toolCall',
           callId: `call_${parts.length + 1}`,
-          name: tc.function?.name ?? 'unknown_tool',
-          args: tc.function?.arguments ?? {},
+          name: typeof tc.function?.name === 'string' && tc.function.name ? tc.function.name : 'unknown_tool',
+          args:
+            tc.function?.arguments && typeof tc.function.arguments === 'object' && !Array.isArray(tc.function.arguments)
+              ? tc.function.arguments
+              : {},
         });
       }
-      const finishReason: AiFinishReason =
-        (json.message?.tool_calls?.length ?? 0) > 0
-          ? 'tool_calls'
-          : json.done_reason === 'length'
-            ? 'length'
-            : 'stop';
+      const finishReason: AiFinishReason = parts.some((p) => p.type === 'toolCall')
+        ? 'tool_calls'
+        : json.done_reason === 'length'
+          ? 'length'
+          : 'stop';
 
       const message: AiMessage = { role: 'assistant', parts };
       return {
@@ -227,30 +240,44 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
         prompt_eval_count?: number;
         eval_count?: number;
       }>(res.body, { signal: request.signal })) {
-        if (chunk.model) modelName = chunk.model;
-        if (chunk.message?.content) {
+        if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) continue;
+        if (typeof chunk.model === 'string' && chunk.model) modelName = chunk.model;
+        if (typeof chunk.message?.content === 'string' && chunk.message.content.length > 0) {
           textAccum += chunk.message.content;
           yield { model: modelName, provider, deltaText: chunk.message.content };
         }
-        for (const tc of chunk.message?.tool_calls ?? []) {
-          const part: Extract<AiPart, { type: 'toolCall' }> = {
-            type: 'toolCall',
-            callId: `call_${toolParts.length + 1}`,
-            name: tc.function?.name ?? 'unknown_tool',
-            args: tc.function?.arguments ?? {},
-          };
-          const idx = toolParts.length;
-          toolParts.push(part);
-          yield {
-            model: modelName,
-            provider,
-            toolCallDelta: {
-              index: idx,
-              callId: part.callId,
-              name: part.name,
-              argsChunk: JSON.stringify(part.args),
-            },
-          };
+        if (Array.isArray(chunk.message?.tool_calls)) {
+          for (const tc of chunk.message.tool_calls) {
+            if (!tc || typeof tc !== 'object' || Array.isArray(tc)) continue;
+            const fnName =
+              typeof tc.function?.name === 'string' && tc.function.name
+                ? tc.function.name
+                : 'unknown_tool';
+            const fnArgs =
+              tc.function?.arguments &&
+              typeof tc.function.arguments === 'object' &&
+              !Array.isArray(tc.function.arguments)
+                ? tc.function.arguments
+                : {};
+            const part: Extract<AiPart, { type: 'toolCall' }> = {
+              type: 'toolCall',
+              callId: `call_${toolParts.length + 1}`,
+              name: fnName,
+              args: fnArgs,
+            };
+            const idx = toolParts.length;
+            toolParts.push(part);
+            yield {
+              model: modelName,
+              provider,
+              toolCallDelta: {
+                index: idx,
+                callId: part.callId,
+                name: part.name,
+                argsChunk: JSON.stringify(part.args),
+              },
+            };
+          }
         }
         if (chunk.done) {
           usage = mapUsage(chunk);
@@ -261,7 +288,7 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
 
       const finalParts: AiPart[] = [];
       if (textAccum) finalParts.push({ type: 'text', text: textAccum });
-      finalParts.push(...toolParts);
+      for (const toolPart of toolParts) finalParts.push(toolPart);
 
       yield {
         model: modelName,

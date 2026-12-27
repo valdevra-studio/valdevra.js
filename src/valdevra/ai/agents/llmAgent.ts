@@ -621,8 +621,9 @@ export class LlmAgent extends BaseAgent {
           response = planned.response;
         }
 
-        const toolCalls = response.message.parts.filter(
-          (p): p is Extract<AiPart, { type: 'toolCall' }> => p.type === 'toolCall'
+        const responseParts = Array.isArray(response.message?.parts) ? response.message.parts : [];
+        const toolCalls = responseParts.filter(
+          (p): p is Extract<AiPart, { type: 'toolCall' }> => Boolean(p && typeof p === 'object' && p.type === 'toolCall')
         );
 
         const responseActions: AiEventActions = {};

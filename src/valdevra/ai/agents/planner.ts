@@ -88,11 +88,14 @@ export function createPlanReActPlanner(options: PlanReActPlannerOptions = {}): A
       const nextParts: AiPart[] = [];
       let extractedNote: string | undefined;
 
-      for (const part of response.message.parts) {
+      const rawParts = Array.isArray(response.message?.parts) ? response.message.parts : [];
+      for (const part of rawParts) {
+        if (!part || typeof part !== 'object') continue;
         if (part.type !== 'text') {
           nextParts.push(part);
           continue;
         }
+        if (typeof part.text !== 'string') continue;
         const parsed = splitReActBlocks(part.text);
         if (parsed.reasoning.length > 0) {
           extractedNote = parsed.reasoning.join('\n');

@@ -911,9 +911,21 @@ export interface McpClient {
 }
 
 function normalizeMcpResultOutput(result: McpToolCallResult): unknown {
+  if (!result || typeof result !== 'object') {
+    return null;
+  }
+  const content = Array.isArray(result.content)
+    ? result.content.filter((part): part is NonNullable<typeof part> => Boolean(part && typeof part === 'object'))
+    : [];
   if (result.isError) {
-    const errText = result.content
-      .map((part) => part.text ?? part.resource?.text ?? '')
+    const errText = content
+      .map((part) =>
+        typeof part.text === 'string'
+          ? part.text
+          : typeof part.resource?.text === 'string'
+            ? part.resource.text
+            : ''
+      )
       .filter(Boolean)
       .join('\n');
     throw new ValdevraAiError(
@@ -924,15 +936,15 @@ function normalizeMcpResultOutput(result: McpToolCallResult): unknown {
   if (result.structuredContent !== undefined) {
     return result.structuredContent;
   }
-  if (result.content.length === 1 && result.content[0].type === 'text') {
-    const text = result.content[0].text ?? '';
+  if (content.length === 1 && content[0].type === 'text') {
+    const text = typeof content[0].text === 'string' ? content[0].text : '';
     try {
       return sanitizeJsonValue(JSON.parse(text)) as unknown;
     } catch {
       return text;
     }
   }
-  return result.content;
+  return content;
 }
 
 export function createMcpClient(config: McpClientConfig): McpClient {
@@ -960,10 +972,18 @@ export function createMcpClient(config: McpClientConfig): McpClient {
       throw new ValdevraAiError('TOOL_EXECUTION_ERROR', `MCP method "${method}" received empty response`);
     }
     if (response.error) {
+      const errObj =
+        typeof response.error === 'object' && response.error !== null
+          ? response.error
+          : undefined;
+      const errCode =
+        typeof errObj?.code === 'number' && Number.isFinite(errObj.code) ? errObj.code : -32000;
+      const errMessage =
+        typeof errObj?.message === 'string' && errObj.message ? errObj.message : 'MCP error';
       throw new ValdevraAiError(
         'TOOL_EXECUTION_ERROR',
-        `MCP error (${response.error.code}): ${response.error.message}`,
-        { cause: response.error.data }
+        `MCP error (${errCode}): ${errMessage}`,
+        { cause: errObj?.data }
       );
     }
     return response.result as T;
@@ -1004,8 +1024,14 @@ export function createMcpClient(config: McpClientConfig): McpClient {
         },
         options
       );
-      serverInfo = result.serverInfo;
-      capabilities = result.capabilities;
+      if (result && typeof result === 'object' && !Array.isArray(result)) {
+        serverInfo =
+          result.serverInfo && typeof result.serverInfo === 'object' ? result.serverInfo : undefined;
+        capabilities =
+          result.capabilities && typeof result.capabilities === 'object'
+            ? result.capabilities
+            : undefined;
+      }
       initialized = true;
       await notify('notifications/initialized');
       return result;
@@ -1013,8 +1039,13 @@ export function createMcpClient(config: McpClientConfig): McpClient {
 
     async listTools(options) {
       await ensureInitialized(options);
-      const res = await request<{ tools: McpToolDefinition[] }>('tools/list', {}, options);
-      return res.tools ?? [];
+      const res = await request<{ tools?: unknown }>('tools/list', {}, options);
+      return res && typeof res === 'object' && Array.isArray(res.tools)
+        ? res.tools.filter(
+            (t): t is McpToolDefinition =>
+              Boolean(t && typeof t === 'object' && !Array.isArray(t) && typeof (t as McpToolDefinition).name === 'string' && (t as McpToolDefinition).name)
+          )
+        : [];
     },
 
     async callTool(name, args = {}, options) {
@@ -1028,33 +1059,58 @@ export function createMcpClient(config: McpClientConfig): McpClient {
 
     async listResources(options) {
       await ensureInitialized(options);
-      const res = await request<{ resources: McpResourceDefinition[] }>('resources/list', {}, options);
-      return res.resources ?? [];
+      const res = await request<{ resources?: unknown }>('resources/list', {}, options);
+      return res && typeof res === 'object' && Array.isArray(res.resources)
+        ? res.resources.filter(
+            (r): r is McpResourceDefinition =>
+              Boolean(r && typeof r === 'object' && !Array.isArray(r) && typeof (r as McpResourceDefinition).uri === 'string' && (r as McpResourceDefinition).uri)
+          )
+        : [];
     },
 
     async readResource(uri, options) {
       await ensureInitialized(options);
-      const res = await request<{ contents: McpResourceContent[] }>(
+      const res = await request<{ contents?: unknown }>(
         'resources/read',
         { uri },
         options
       );
-      return res.contents ?? [];
+      return res && typeof res === 'object' && Array.isArray(res.contents)
+        ? res.contents.filter(
+            (c): c is McpResourceContent => Boolean(c && typeof c === 'object' && !Array.isArray(c))
+          )
+        : [];
     },
 
     async listPrompts(options) {
       await ensureInitialized(options);
-      const res = await request<{ prompts: McpPromptDefinition[] }>('prompts/list', {}, options);
-      return res.prompts ?? [];
+      const res = await request<{ prompts?: unknown }>('prompts/list', {}, options);
+      return res && typeof res === 'object' && Array.isArray(res.prompts)
+        ? res.prompts.filter(
+            (p): p is McpPromptDefinition =>
+              Boolean(p && typeof p === 'object' && !Array.isArray(p) && typeof (p as McpPromptDefinition).name === 'string' && (p as McpPromptDefinition).name)
+          )
+        : [];
     },
 
     async getPrompt(name, args = {}, options) {
       await ensureInitialized(options);
-      return request<{ description?: string; messages: McpPromptMessage[] }>(
+      const res = await request<{ description?: unknown; messages?: unknown }>(
         'prompts/get',
         { name, arguments: args },
         options
       );
+      if (!res || typeof res !== 'object' || Array.isArray(res)) {
+        return { messages: [] };
+      }
+      return {
+        ...(typeof res.description === 'string' ? { description: res.description } : {}),
+        messages: Array.isArray(res.messages)
+          ? res.messages.filter(
+              (m): m is McpPromptMessage => Boolean(m && typeof m === 'object' && !Array.isArray(m))
+            )
+          : [],
+      };
     },
 
     toToolset(options = {}) {

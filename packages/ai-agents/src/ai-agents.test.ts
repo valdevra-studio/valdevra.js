@@ -1301,3 +1301,90 @@ test('@valdevra/ai-agents ADR-301: hitl.ts reuses shared toSafeIso and clamps ex
   assert.ok(Number.isFinite(Date.parse(ticket.expiresAt)));
 });
 
+test('@valdevra/ai-agents ADR-314: session estimators, eventsToMessages, and LlmAgent guard malformed parts', async () => {
+  const { estimatePartTokens, estimateMessageTokens, eventsToMessages } = await import(
+    '../../../src/valdevra/ai/agents/session.ts'
+  );
+  const { createAiEvent } = await import('../../../src/valdevra/ai/events.ts');
+  const { createLlmAgent } = await import('../../../src/valdevra/ai/agents/llmAgent.ts');
+  const { createRunner } = await import('../../../src/valdevra/ai/agents/runner.ts');
+
+  assert.equal(estimatePartTokens(null as never), 0);
+  assert.equal(estimatePartTokens({ type: 'text', text: 123 } as never), 1);
+  assert.equal(estimatePartTokens({ type: 'inlineData', dataBase64: null } as never), 85);
+  assert.equal(estimatePartTokens({ type: 'toolCall', name: 42, args: {} } as never), 4);
+  assert.equal(estimateMessageTokens({ role: 'user', parts: 'bad' as never }), 4);
+
+  const badEvent = createAiEvent({
+    invocationId: 'inv-314',
+    sessionId: 'sess-314',
+    author: 'user',
+    kind: 'user_message',
+    content: { role: 'user', parts: 'not-an-array' as never },
+  });
+  const goodEvent = createAiEvent({
+    invocationId: 'inv-314',
+    sessionId: 'sess-314',
+    author: 'user',
+    kind: 'user_message',
+    content: { role: 'user', parts: [{ type: 'text', text: 'valid' }] },
+  });
+  const msgs = eventsToMessages([badEvent, goodEvent]);
+  assert.equal(msgs.length, 1);
+
+  const agent = createLlmAgent({
+    name: 'malformed-parts-agent',
+    model: {
+      id: 'mock:malformed-parts',
+      provider: 'mock',
+      capabilities: {
+        streaming: false,
+        toolCalling: true,
+        structuredOutput: false,
+        vision: false,
+        audio: false,
+        reasoning: false,
+      },
+      async generate() {
+        return {
+          provider: 'mock',
+          model: 'mock:malformed-parts',
+          finishReason: 'stop',
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          message: { role: 'assistant', parts: [null, { type: 'text', text: 'recovered' }] as never },
+        };
+      },
+    },
+  });
+  const runner = createRunner({ agent });
+  const run = await runner.run({ userId: 'u-314', message: 'hi' });
+  assert.equal(run.finalText, 'recovered');
+});
+
+test('@valdevra/ai-agents ADR-315: PlanReAct planner guards malformed parts and non-string text', async () => {
+  const { createPlanReActPlanner } = await import('../../../src/valdevra/ai/agents/planner.ts');
+  const planner = createPlanReActPlanner();
+  const baseResponse = {
+    provider: 'mock',
+    model: 'mock:plan',
+    finishReason: 'stop' as const,
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+  };
+
+  const nonArray = await planner.processResponse!({} as never, {
+    ...baseResponse,
+    message: { role: 'assistant', parts: 'bad' as never },
+  }, 0);
+  assert.equal(nonArray.response.message.parts, 'bad' as never);
+
+  const mixed = await planner.processResponse!({} as never, {
+    ...baseResponse,
+    message: {
+      role: 'assistant',
+      parts: [null, { type: 'text', text: 42 }, { type: 'text', text: '/*FINAL_ANSWER*/\ndone' }] as never,
+    },
+  }, 0);
+  assert.ok(Array.isArray(mixed.response.message.parts));
+  assert.equal(mixed.response.message.parts.length, 1);
+});
+

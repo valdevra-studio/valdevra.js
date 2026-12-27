@@ -346,8 +346,9 @@ export function createMockModel(options: MockModelOptions = {}): AiModelAdapter 
         typeof options.streamChunkSize === 'number' && Number.isFinite(options.streamChunkSize)
           ? Math.max(1, Math.floor(options.streamChunkSize))
           : 12;
-      for (const part of res.message.parts) {
-        if (part.type === 'text' && part.text.length > 0) {
+      const parts = Array.isArray(res.message?.parts) ? res.message.parts : [];
+      for (const part of parts) {
+        if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
           for (let i = 0; i < part.text.length; i += chunkSize) {
             if (request.signal?.aborted) {
               throw new ValdevraAiError('CANCELLED', `Model stream aborted for "${id}"`);

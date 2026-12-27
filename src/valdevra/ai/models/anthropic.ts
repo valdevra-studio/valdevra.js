@@ -68,20 +68,29 @@ function mapMessagesToAnthropic(request: AiModelRequest): {
   const messages: Array<{ role: 'user' | 'assistant'; content: Array<Record<string, unknown>> }> = [];
 
   for (const msg of request.messages) {
-    if (msg.role === 'system' || msg.role === 'developer') {
-      for (const p of msg.parts) {
-        if (p.type === 'text' && p.text.trim()) systemParts.push(p.text);
+    const rawParts = Array.isArray(msg?.parts) ? msg.parts : [];
+    if (msg?.role === 'system' || msg?.role === 'developer') {
+      for (const p of rawParts) {
+        if (p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string' && p.text.trim()) {
+          systemParts.push(p.text);
+        }
       }
       continue;
     }
 
-    const role: 'user' | 'assistant' = msg.role === 'assistant' ? 'assistant' : 'user';
+    const role: 'user' | 'assistant' = msg?.role === 'assistant' ? 'assistant' : 'user';
     const blocks: Array<Record<string, unknown>> = [];
 
-    for (const part of msg.parts) {
-      if (part.type === 'text' && part.text.length > 0) {
+    for (const part of rawParts) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
         blocks.push({ type: 'text', text: part.text });
-      } else if (part.type === 'inlineData') {
+      } else if (
+        part.type === 'inlineData' &&
+        typeof part.mimeType === 'string' &&
+        part.mimeType.length > 0 &&
+        typeof part.dataBase64 === 'string'
+      ) {
         blocks.push({
           type: 'image',
           source: {
@@ -110,7 +119,7 @@ function mapMessagesToAnthropic(request: AiModelRequest): {
     if (blocks.length === 0) continue;
     const prev = messages[messages.length - 1];
     if (prev && prev.role === role) {
-      prev.content.push(...blocks);
+      for (const block of blocks) prev.content.push(block);
     } else {
       messages.push({ role, content: blocks });
     }
@@ -242,17 +251,19 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
       }>(res, provider);
 
       const parts: AiPart[] = [];
-      for (const block of json.content ?? []) {
-        if (block.type === 'text' && block.text) {
+      const contentBlocks = Array.isArray(json.content) ? json.content : [];
+      for (const block of contentBlocks) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'text' && typeof block.text === 'string' && block.text) {
           parts.push({ type: 'text', text: block.text });
-        } else if (block.type === 'thinking' && block.thinking) {
+        } else if (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking) {
           parts.push({ type: 'reasoning', text: block.thinking });
         } else if (block.type === 'tool_use') {
           parts.push({
             type: 'toolCall',
-            callId: block.id ?? `call_${parts.length + 1}`,
-            name: block.name ?? 'unknown_tool',
-            args: block.input ?? {},
+            callId: typeof block.id === 'string' && block.id ? block.id : `call_${parts.length + 1}`,
+            name: typeof block.name === 'string' && block.name ? block.name : 'unknown_tool',
+            args: block.input && typeof block.input === 'object' && !Array.isArray(block.input) ? block.input : {},
           });
         }
       }
@@ -309,55 +320,103 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
           );
         }
 
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
+
+        const evIndex =
+          typeof ev.index === 'number' && Number.isSafeInteger(ev.index) && ev.index >= 0
+            ? ev.index
+            : undefined;
+
         if (ev.type === 'message_start') {
-          if (ev.message?.model) modelName = ev.message.model;
-          inputTokens = Number(ev.message?.usage?.input_tokens ?? inputTokens);
-          cachedInputTokens = Number(ev.message?.usage?.cache_read_input_tokens ?? cachedInputTokens);
-        } else if (ev.type === 'content_block_start' && ev.index !== undefined && ev.content_block) {
+          if (typeof ev.message?.model === 'string' && ev.message.model) {
+            modelName = ev.message.model;
+          }
+          if (ev.message?.usage?.input_tokens !== undefined) {
+            inputTokens = toFiniteTokenCount(ev.message.usage.input_tokens);
+          }
+          if (ev.message?.usage?.cache_read_input_tokens !== undefined) {
+            cachedInputTokens = toFiniteTokenCount(ev.message.usage.cache_read_input_tokens);
+          }
+        } else if (
+          ev.type === 'content_block_start' &&
+          evIndex !== undefined &&
+          ev.content_block &&
+          typeof ev.content_block === 'object'
+        ) {
           if (ev.content_block.type === 'text') {
-            blocks.set(ev.index, { type: 'text', text: ev.content_block.text ?? '' });
+            blocks.set(evIndex, {
+              type: 'text',
+              text: typeof ev.content_block.text === 'string' ? ev.content_block.text : '',
+            });
           } else if (ev.content_block.type === 'thinking') {
-            blocks.set(ev.index, { type: 'thinking', text: ev.content_block.thinking ?? '' });
+            blocks.set(evIndex, {
+              type: 'thinking',
+              text:
+                typeof ev.content_block.thinking === 'string' ? ev.content_block.thinking : '',
+            });
           } else if (ev.content_block.type === 'tool_use') {
-            blocks.set(ev.index, {
+            const callId =
+              typeof ev.content_block.id === 'string' && ev.content_block.id
+                ? ev.content_block.id
+                : undefined;
+            const name =
+              typeof ev.content_block.name === 'string' && ev.content_block.name
+                ? ev.content_block.name
+                : undefined;
+            blocks.set(evIndex, {
               type: 'tool_use',
-              callId: ev.content_block.id ?? `call_${ev.index + 1}`,
-              name: ev.content_block.name ?? 'unknown_tool',
+              callId: callId ?? `call_${evIndex + 1}`,
+              name: name ?? 'unknown_tool',
               jsonRaw: '',
             });
             yield {
               model: modelName,
               provider,
               toolCallDelta: {
-                index: ev.index,
-                callId: ev.content_block.id,
-                name: ev.content_block.name,
+                index: evIndex,
+                callId,
+                name,
               },
             };
           }
-        } else if (ev.type === 'content_block_delta' && ev.index !== undefined && ev.delta) {
-          const blk = blocks.get(ev.index);
-          if (ev.delta.type === 'text_delta' && ev.delta.text) {
+        } else if (
+          ev.type === 'content_block_delta' &&
+          evIndex !== undefined &&
+          ev.delta &&
+          typeof ev.delta === 'object'
+        ) {
+          const blk = blocks.get(evIndex);
+          if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string' && ev.delta.text) {
             if (blk && blk.type === 'text') blk.text += ev.delta.text;
             yield { model: modelName, provider, deltaText: ev.delta.text };
-          } else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) {
+          } else if (
+            ev.delta.type === 'thinking_delta' &&
+            typeof ev.delta.thinking === 'string' &&
+            ev.delta.thinking
+          ) {
             if (blk && blk.type === 'thinking') blk.text += ev.delta.thinking;
             yield { model: modelName, provider, deltaReasoning: ev.delta.thinking };
-          } else if (ev.delta.type === 'input_json_delta' && ev.delta.partial_json) {
+          } else if (
+            ev.delta.type === 'input_json_delta' &&
+            typeof ev.delta.partial_json === 'string' &&
+            ev.delta.partial_json
+          ) {
             if (blk && blk.type === 'tool_use') blk.jsonRaw += ev.delta.partial_json;
             yield {
               model: modelName,
               provider,
               toolCallDelta: {
-                index: ev.index,
+                index: evIndex,
                 argsChunk: ev.delta.partial_json,
               },
             };
           }
         } else if (ev.type === 'message_delta') {
-          if (ev.delta?.stop_reason) finishReason = mapStopReason(ev.delta.stop_reason);
+          if (typeof ev.delta?.stop_reason === 'string' && ev.delta.stop_reason) {
+            finishReason = mapStopReason(ev.delta.stop_reason);
+          }
           if (ev.usage?.output_tokens !== undefined) {
-            outputTokens = Number(ev.usage.output_tokens);
+            outputTokens = toFiniteTokenCount(ev.usage.output_tokens);
           }
         }
       }

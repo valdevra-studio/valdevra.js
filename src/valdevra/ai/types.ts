@@ -99,9 +99,10 @@ export function createTextMessage(
 }
 
 export function extractTextFromParts(parts: readonly AiPart[]): string {
+  if (!Array.isArray(parts)) return '';
   const chunks: string[] = [];
   for (const part of parts) {
-    if (part.type === 'text' && part.text.length > 0) {
+    if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
       chunks.push(part.text);
     }
   }

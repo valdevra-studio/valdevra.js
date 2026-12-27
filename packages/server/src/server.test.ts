@@ -14751,9 +14751,102 @@ test('ADR-310: adaptRedisLikeCache.mget chunks large key arrays at 500 items wit
     },
     { prefix: 'pfx:' }
   );
-  const values = await redis.mget<string>(keys);
+  const values = await redis.mget!<string>(keys);
   assert.deepEqual(chunkLengths, [500, 500, 250]);
   assert.equal(values.length, 1_250);
   assert.equal(values[0], 'pfx:k:0');
   assert.equal(values[1_249], 'pfx:k:1249');
+});
+
+test('ADR-312: generateTypeScriptClient enforces RFC 9110 header tokens and reuses local setOwn helper', async () => {
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import(
+    '../../../src/valdevra/openapi.ts'
+  );
+  const spec = generateOpenApiSpec({
+    title: 'ADR-312 API',
+    version: '1.0.0',
+    serverUrl: 'https://api.example.com',
+    endpoints: [],
+  });
+  const code = generateTypeScriptClient(spec, []);
+  assert.ok(code.includes('private setOwn('));
+  assert.equal((code.match(/Object\.defineProperty\(/g) ?? []).length, 1);
+  assert.ok(code.includes("/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/"));
+  assert.ok(code.includes('this.setOwn(out, k, String(v));'));
+  assert.ok(code.includes('this.setOwn(out, k, this.sanitizeJson(v, depth + 1, seen));'));
+  const { transformSync } = await import('esbuild');
+  const transpiled = transformSync(code.replace(/\bexport\s+/g, ''), {
+    loader: 'ts',
+    target: 'es2022',
+  }).code;
+  const mod = new Function(`${transpiled}; return ValdevraApiClient;`) as () => new (
+    baseUrl?: string,
+    token?: string
+  ) => {
+    headers: (extra?: Record<string, string>) => Record<string, string>;
+    sanitizeJson: <T>(v: unknown) => T;
+  };
+  const Client = mod();
+  const client = new Client('https://api.example.com', 'tok-1');
+  const hdrs = client.headers({
+    'x-valid-token': 'ok',
+    'X-Bad: inject': 'evil',
+    'Bad Header': 'evil',
+    'x-ctrl': 'bad\nval',
+    '__proto__': 'evil',
+  });
+  assert.equal(hdrs.authorization, 'Bearer tok-1');
+  assert.equal(hdrs['x-valid-token'], 'ok');
+  assert.equal('X-Bad: inject' in hdrs, false);
+  assert.equal('Bad Header' in hdrs, false);
+  assert.equal('x-ctrl' in hdrs, false);
+  const cleaned = client.sanitizeJson<Record<string, unknown>>(
+    JSON.parse('{"__proto__":{"polluted":true},"ok":1}')
+  );
+  assert.equal(cleaned.ok, 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted'), false);
+});
+
+test('ADR-313: verifyJwtWithJwks skips null, primitive, and array entries in remote JWKS key sets', async () => {
+  const { verifyJwtWithJwks } = await import('../../../src/valdevra/auth.ts');
+  const b64u = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj))
+      .toString('base64url');
+  const token = `${b64u({ alg: 'RS256', typ: 'JWT', kid: 'missing-k' })}.${b64u({ sub: 'u1' })}.sig`;
+  const res = await verifyJwtWithJwks(token, {
+    jwks: {
+      keys: [null, 'bad', 42, [], { kty: 'RSA', kid: 'other-k', n: 'abc', e: 'AQAB' }] as never,
+    },
+  });
+  assert.equal(res.valid, false);
+  assert.match(res.reason ?? '', /No matching JWK/);
+});
+
+test('ADR-316: createGcsArtifactBackend.listAll skips malformed items and stops on non-string nextPageToken', async () => {
+  const { createGcsArtifactBackend } = await import('../../../src/valdevra/cloudArtifacts.ts');
+  let calls = 0;
+  const backend = createGcsArtifactBackend({
+    bucket: 'test-bucket',
+    accessToken: 'tok',
+    prefix: 'app',
+    fetch: async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          items: [
+            null,
+            'bad',
+            { name: 123 },
+            { name: 'app/a.txt.v1', size: '5', contentType: 'text/plain' },
+          ],
+          nextPageToken: 999,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  const records = await backend.listAll();
+  assert.equal(calls, 1);
+  assert.equal(records.length, 1);
 });

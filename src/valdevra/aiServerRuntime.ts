@@ -69,8 +69,12 @@ export interface ServerAiPlatform {
 }
 
 function extractTextParts(parts: readonly AiPart[]): string {
+  if (!Array.isArray(parts)) return '';
   return parts
-    .filter((p): p is { type: 'text'; text: string } => p.type === 'text' && typeof p.text === 'string')
+    .filter(
+      (p): p is { type: 'text'; text: string } =>
+        Boolean(p && typeof p === 'object' && p.type === 'text' && typeof p.text === 'string')
+    )
     .map((p) => p.text)
     .join('\n')
     .trim();
@@ -183,7 +187,10 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
     responses: [
       async (req) => {
         const last = req.messages[req.messages.length - 1];
-        const toolResultPart = last?.parts.find((p) => p.type === 'toolResult');
+        const lastParts = Array.isArray(last?.parts) ? last.parts : [];
+        const toolResultPart = lastParts.find(
+          (p) => Boolean(p && typeof p === 'object' && p.type === 'toolResult')
+        );
         if (toolResultPart && toolResultPart.type === 'toolResult') {
           const serializedOutput = safeJsonForSummary(toolResultPart.output);
           const summary =

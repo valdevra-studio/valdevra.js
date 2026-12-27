@@ -311,24 +311,34 @@ function safeJsonLength(value: unknown): number {
 }
 
 export function estimatePartTokens(part: AiPart): number {
+  if (!part || typeof part !== 'object') return 0;
   switch (part.type) {
     case 'text':
     case 'reasoning':
-      return Math.max(1, Math.ceil(part.text.length / 4));
+      return Math.max(1, Math.ceil((typeof part.text === 'string' ? part.text.length : 0) / 4));
     case 'toolCall':
-      return Math.max(4, Math.ceil((part.name.length + safeJsonLength(part.args)) / 4));
+      return Math.max(
+        4,
+        Math.ceil(((typeof part.name === 'string' ? part.name.length : 0) + safeJsonLength(part.args)) / 4)
+      );
     case 'toolResult':
-      return Math.max(4, Math.ceil((part.name.length + safeJsonLength(part.output ?? null)) / 4));
+      return Math.max(
+        4,
+        Math.ceil(((typeof part.name === 'string' ? part.name.length : 0) + safeJsonLength(part.output ?? null)) / 4)
+      );
     case 'inlineData':
-      return Math.max(85, Math.ceil(part.dataBase64.length / 32));
+      return Math.max(85, Math.ceil((typeof part.dataBase64 === 'string' ? part.dataBase64.length : 0) / 32));
     case 'fileData':
     case 'artifactRef':
       return 32;
+    default:
+      return 0;
   }
 }
 
 export function estimateMessageTokens(message: AiMessage): number {
   let tokens = 4;
+  if (!Array.isArray(message?.parts)) return tokens;
   for (const part of message.parts) {
     tokens += estimatePartTokens(part);
   }
@@ -362,7 +372,7 @@ export function eventsToMessages(events: readonly AiEvent[], branch?: string): A
   for (const ev of events) {
     if (ev.partial || ev.kind === 'model_delta') continue;
     if (!isEventVisibleInBranch(ev, branch)) continue;
-    if (!ev.content || ev.content.parts.length === 0) continue;
+    if (!ev.content || !Array.isArray(ev.content.parts) || ev.content.parts.length === 0) continue;
     if (ev.kind === 'user_message' || ev.kind === 'model_response' || ev.kind === 'tool_result') {
       out.push(structuredClone(ev.content));
     }

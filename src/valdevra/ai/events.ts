@@ -111,8 +111,9 @@ export function isFinalResponseEvent(event: AiEvent): boolean {
   if (event.kind === 'run_completed') return true;
   if (event.kind !== 'model_response') return false;
   if (event.actions.transferToAgent || event.actions.approvalRequest) return false;
+  const parts = event.content?.parts;
   const hasToolCalls =
-    event.content?.parts.some((p) => p.type === 'toolCall') ?? false;
+    Array.isArray(parts) && parts.some((p) => Boolean(p && typeof p === 'object' && p.type === 'toolCall'));
   if (hasToolCalls && !event.actions.skipSummarization) return false;
   return event.turnComplete !== false;
 }

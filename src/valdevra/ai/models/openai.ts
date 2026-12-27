@@ -65,7 +65,9 @@ function mapOpenAiMessages(request: AiModelRequest): Array<Record<string, unknow
   }
 
   for (const msg of request.messages) {
-    const toolResults = msg.parts.filter(
+    const rawParts = Array.isArray(msg?.parts) ? msg.parts : [];
+    const parts = rawParts.filter((p): p is AiPart => Boolean(p && typeof p === 'object'));
+    const toolResults = parts.filter(
       (p): p is Extract<AiPart, { type: 'toolResult' }> => p.type === 'toolResult'
     );
     if (msg.role === 'tool' || toolResults.length > 0) {
@@ -76,23 +78,23 @@ function mapOpenAiMessages(request: AiModelRequest): Array<Record<string, unknow
           content: typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output ?? null),
         });
       }
-      const nonToolParts = msg.parts.filter((p) => p.type !== 'toolResult');
+      const nonToolParts = parts.filter((p) => p.type !== 'toolResult');
       if (nonToolParts.length === 0) continue;
     }
 
-    const toolCalls = msg.parts.filter(
+    const toolCalls = parts.filter(
       (p): p is Extract<AiPart, { type: 'toolCall' }> => p.type === 'toolCall'
     );
     const contentParts: Array<Record<string, unknown>> = [];
-    for (const part of msg.parts) {
+    for (const part of parts) {
       if (part.type === 'text') {
         contentParts.push({ type: 'text', text: part.text });
-      } else if (part.type === 'inlineData' && part.mimeType.startsWith('image/')) {
+      } else if (part.type === 'inlineData' && typeof part.mimeType === 'string' && part.mimeType.startsWith('image/')) {
         contentParts.push({
           type: 'image_url',
           image_url: { url: `data:${part.mimeType};base64,${part.dataBase64}` },
         });
-      } else if (part.type === 'fileData' && part.mimeType.startsWith('image/')) {
+      } else if (part.type === 'fileData' && typeof part.mimeType === 'string' && part.mimeType.startsWith('image/')) {
         contentParts.push({
           type: 'image_url',
           image_url: { url: part.fileUri },
@@ -299,7 +301,7 @@ export function createOpenAiCompatibleModel(
         usage?: Record<string, unknown>;
       }>(res, provider);
 
-      const choice = json.choices?.[0];
+      const choice = Array.isArray(json.choices) ? json.choices[0] : undefined;
       const msg = choice?.message;
       const parts: AiPart[] = [];
       if (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.length > 0) {
@@ -308,12 +310,14 @@ export function createOpenAiCompatibleModel(
       if (typeof msg?.content === 'string' && msg.content.length > 0) {
         parts.push({ type: 'text', text: msg.content });
       }
-      for (const tc of msg?.tool_calls ?? []) {
+      const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+      for (const tc of toolCalls) {
+        if (!tc || typeof tc !== 'object') continue;
         parts.push({
           type: 'toolCall',
-          callId: tc.id ?? `call_${parts.length + 1}`,
-          name: tc.function?.name ?? 'unknown_tool',
-          args: safeParseJsonArgs(tc.function?.arguments ?? '{}'),
+          callId: typeof tc.id === 'string' && tc.id ? tc.id : `call_${parts.length + 1}`,
+          name: typeof tc.function?.name === 'string' && tc.function.name ? tc.function.name : 'unknown_tool',
+          args: safeParseJsonArgs(typeof tc.function?.arguments === 'string' ? tc.function.arguments : '{}'),
         });
       }
 
@@ -368,14 +372,18 @@ export function createOpenAiCompatibleModel(
           );
         }
 
-        if (parsed.model) modelName = parsed.model;
-        if (parsed.usage) usage = mapUsage(parsed.usage, options.pricing);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        if (typeof parsed.model === 'string' && parsed.model) modelName = parsed.model;
+        if (parsed.usage && typeof parsed.usage === 'object' && !Array.isArray(parsed.usage)) {
+          usage = mapUsage(parsed.usage, options.pricing);
+        }
 
-        const choice = parsed.choices?.[0];
-        if (choice?.finish_reason) {
+        const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
+        if (!choice || typeof choice !== 'object') continue;
+        if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
           finishReason = mapFinishReason(choice.finish_reason);
         }
-        const delta = choice?.delta;
+        const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : undefined;
         if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
           fullReasoning += delta.reasoning_content;
           yield {
@@ -392,28 +400,38 @@ export function createOpenAiCompatibleModel(
             deltaText: delta.content,
           };
         }
-        for (const tc of delta?.tool_calls ?? []) {
-          const idx = tc.index ?? 0;
-          const existing = toolCalls.get(idx) ?? {
-            callId: `call_${idx + 1}`,
-            name: '',
-            argsRaw: '',
-          };
-          if (tc.id) existing.callId = tc.id;
-          if (tc.function?.name) existing.name += tc.function.name;
-          if (tc.function?.arguments) existing.argsRaw += tc.function.arguments;
-          toolCalls.set(idx, existing);
+        if (Array.isArray(delta?.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            if (!tc || typeof tc !== 'object' || Array.isArray(tc)) continue;
+            const idx =
+              typeof tc.index === 'number' && Number.isSafeInteger(tc.index) && tc.index >= 0
+                ? tc.index
+                : 0;
+            const existing = toolCalls.get(idx) ?? {
+              callId: `call_${idx + 1}`,
+              name: '',
+              argsRaw: '',
+            };
+            const callId = typeof tc.id === 'string' && tc.id ? tc.id : undefined;
+            const fnName = typeof tc.function?.name === 'string' ? tc.function.name : undefined;
+            const fnArgs =
+              typeof tc.function?.arguments === 'string' ? tc.function.arguments : undefined;
+            if (callId) existing.callId = callId;
+            if (fnName) existing.name += fnName;
+            if (fnArgs) existing.argsRaw += fnArgs;
+            toolCalls.set(idx, existing);
 
-          yield {
-            model: modelName,
-            provider,
-            toolCallDelta: {
-              index: idx,
-              callId: tc.id,
-              name: tc.function?.name,
-              argsChunk: tc.function?.arguments,
-            },
-          };
+            yield {
+              model: modelName,
+              provider,
+              toolCallDelta: {
+                index: idx,
+                callId,
+                name: fnName,
+                argsChunk: fnArgs,
+              },
+            };
+          }
         }
       }
 

@@ -448,6 +448,10 @@ export class ValdevraApiClient {
     this.normalizedBaseUrl = rawBase.replace(/\\/+$/, '');
   }
 
+  private setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const out: Record<string, string> = {};
     if (this.token) {
@@ -456,8 +460,9 @@ export class ValdevraApiClient {
     }
     for (const [k, v] of Object.entries(extra)) {
       if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      if (/[\\u0000-\\u001f\\u007f]/.test(k) || /[\\u0000-\\u001f\\u007f]/.test(String(v))) continue;
-      Object.defineProperty(out, k, { value: String(v), enumerable: true, writable: true, configurable: true });
+      if (!/^[!#$%&'*+\\-.^_\`|~0-9A-Za-z]+$/.test(k)) continue;
+      if (/[\\u0000-\\u001f\\u007f]/.test(String(v))) continue;
+      this.setOwn(out, k, String(v));
     }
     return out;
   }
@@ -491,7 +496,7 @@ export class ValdevraApiClient {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
         if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-        Object.defineProperty(out, k, { value: this.sanitizeJson(v, depth + 1, seen), enumerable: true, writable: true, configurable: true });
+        this.setOwn(out, k, this.sanitizeJson(v, depth + 1, seen));
       }
       return out as T;
     } finally {
