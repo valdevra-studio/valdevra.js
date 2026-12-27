@@ -1382,7 +1382,7 @@ function replaceMatchedMaskPositions(
   computeReplacement: (origMatch: string, groups: RegExpExecArray) => string | null
 ): { code: string; count: number } {
   const { masked } = scanLexicalMask(source);
-  const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  const re = new RegExp(pattern.source, `${pattern.flags.replace(/[gy]/g, '')}g`);
   let out = '';
   let lastIdx = 0;
   let count = 0;

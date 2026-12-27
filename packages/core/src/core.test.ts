@@ -559,8 +559,9 @@ test('@valdevra/core Pro SDK v2 guarantees: Symbol DI tokens, scoped asyncDispos
   assert.equal(d2.phase, 'ready');
   assert.equal(initCalls, 1);
 
-  assert.equal(detectRuntimeEnvironment(), 'node');
-  assert.equal(app.context.runtime, 'node');
+  const expectedRuntime = typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined' ? 'bun' : 'node';
+  assert.equal(detectRuntimeEnvironment(), expectedRuntime);
+  assert.equal(app.context.runtime, expectedRuntime);
   const TenantKey = createContextKey<{ id: string; tier: 'free' | 'pro' }>('tenant', {
     id: 'default',
     tier: 'free',
@@ -20296,3 +20297,65 @@ test('ADR-304: governance createSecretManager redacts sticky (/y and /gy) patter
   assert.equal(redacted, 'prefix [REDACTED] mid [REDACTED] end [REDACTED]');
 });
 
+test('ADR-305: router/data reject decoded control characters and compiler strips sticky regex flags', async () => {
+  // 1. router parseSearchParams rejects ASCII control characters in both raw and URLSearchParams inputs
+  const parsedRaw = parseSearchParams('ok=yes&bad%0akey=1&badval=hi%00there&tab=a%09b');
+  assert.deepEqual(parsedRaw, { ok: 'yes' });
+  const parsedObj = parseSearchParams(new URLSearchParams([['ok', '1'], ['bad\n', '2'], ['v', 'x\x00y']]));
+  assert.deepEqual(parsedObj, { ok: '1' });
+
+  // 2. router route matching rejects decoded control characters in :param, :opt?, and *wildcard
+  const r = createRouter([
+    defineTypedRoute({ path: '/users/:id', loader: () => ({ view: 'u' }) }),
+    defineTypedRoute({ path: '/docs/:slug?', loader: () => ({ view: 'd' }) }),
+    defineTypedRoute({ path: '/files/*rest', loader: () => ({ view: 'f' }) }),
+  ]);
+  assert.equal((await r.resolveRequest('/users/alice%00bob')).status, 'not_found');
+  assert.equal((await r.resolveRequest('/docs/page%0aname')).status, 'not_found');
+  assert.equal((await r.resolveRequest('/files/dir/file%0d.txt')).status, 'not_found');
+  assert.equal((await r.resolveRequest('/users/alice')).status, 'matched');
+
+  // 3. data safeDecodeUriSegment rejects decoded control characters in action handler path routing
+  const actReg = createActionRegistry({
+    actions: [defineAction({ id: 'okAct', method: 'POST', handler: async () => ({ ok: true }) })],
+  });
+  const actHandler = createActionHandler(actReg, { requireCsrf: false });
+  const ctrlActRes = await actHandler(
+    new Request('https://app.valdevra.dev/_valdevra/actions/okAct%00evil', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+  );
+  assert.ok(ctrlActRes.status === 400 || ctrlActRes.status === 404);
+
+  // 4. compiler replaceMatchedMaskPositions strips sticky y flag
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const compilerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/compiler.ts'), 'utf8');
+  assert.ok(compilerSrc.includes("pattern.flags.replace(/[gy]/g, '')}g"));
+});
+
+test('ADR-306: createJobQueue clamps huge finite delayMs to ECMAScript max Date range', async () => {
+  const { createJobQueue } = await import('../../../src/valdevra/jobs.ts');
+  const queue = createJobQueue();
+  const job = queue.enqueue('email', { to: 'a@example.com' }, { delayMs: 9_000_000_000_000_000 });
+  assert.equal(job.availableAt, 8_640_000_000_000_000);
+  assert.doesNotThrow(() => new Date(job.availableAt).toISOString());
+  const infJob = queue.enqueue('email', { to: 'b@example.com' }, { delayMs: Number.POSITIVE_INFINITY });
+  assert.ok(Number.isFinite(infJob.availableAt));
+});
+
+test('ADR-308: computeSparklineGeometry handles 150,000 points without RangeError', async () => {
+  const { computeSparklineGeometry } = await import('../../../src/valdevra/viewProComponents.ts');
+  const series = new Array<number>(150_000);
+  for (let i = 0; i < series.length; i++) {
+    series[i] = i === 123_456 ? 999 : i === 42 ? -250 : i % 100;
+  }
+  const geom = computeSparklineGeometry(series, 200, 50, 4);
+  assert.equal(geom.count, 150_000);
+  assert.equal(geom.min, -250);
+  assert.equal(geom.max, 999);
+  assert.equal(geom.latest, 149_999 % 100);
+  assert.ok(geom.points.length > 0);
+});

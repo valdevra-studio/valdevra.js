@@ -3406,8 +3406,13 @@ export function computeSparklineGeometry(
   if (clean.length === 0) {
     return { points: '', areaPoints: '', count: 0, min: 0, max: 0, latest: 0 };
   }
-  const min = Math.min(...clean);
-  const max = Math.max(...clean);
+  let min = clean[0]!;
+  let max = clean[0]!;
+  for (let i = 1; i < clean.length; i++) {
+    const v = clean[i]!;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
   const latest = clean[clean.length - 1]!;
   const span = max - min || 1;
   const innerW = Math.max(1, w - pad * 2);

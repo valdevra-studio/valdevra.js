@@ -301,7 +301,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       attempts: 0,
       maxRetries,
       priority,
-      availableAt: Number.isFinite(now + delayMs) ? now + delayMs : 8_640_000_000_000_000,
+      availableAt: Math.min(8_640_000_000_000_000, now + delayMs),
       createdAt: now,
       updatedAt: now,
       ...(jobOptions.dedupeKey ? { dedupeKey: jobOptions.dedupeKey } : {}),

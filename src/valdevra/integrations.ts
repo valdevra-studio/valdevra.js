@@ -1556,6 +1556,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       response.headers.forEach((v, k) => {
         const lower = k.toLowerCase();
         if (
+          UNSAFE_KEYS.has(lower) ||
           lower === 'set-cookie' ||
           lower === 'cookie' ||
           lower === 'authorization' ||

@@ -1719,3 +1719,37 @@ test('ADR-297: sse, guardrails, eval, openapi, and mcp reuse setOwn with zero ra
   assert.ok(evalSrc.includes('Circular reference detected in judge JSON'));
 });
 
+test('ADR-310: A2A stream handler guards malformed artifact/status part arrays via extractA2aText', async () => {
+  const { createRemoteA2aAgent } = await import('../../../src/valdevra/ai/protocols/a2a.ts');
+  const sseBody = [
+    `data: ${JSON.stringify({ jsonrpc: '2.0', id: '1', result: { kind: 'artifact-update', taskId: 't1', artifact: { artifactId: 'a1', parts: 'not-an-array' } } })}\n\n`,
+    `data: ${JSON.stringify({ jsonrpc: '2.0', id: '1', result: { kind: 'artifact-update', taskId: 't1', artifact: { artifactId: 'a2', parts: [{ kind: 'text', text: 'hello' }, { kind: 'text', text: 123 }] } } })}\n\n`,
+    `data: ${JSON.stringify({ jsonrpc: '2.0', id: '1', result: { kind: 'status-update', taskId: 't1', final: true, status: { state: 'input-required', message: { role: 'agent', parts: [{ kind: 'data', data: null }, { kind: 'text', text: 'confirm' }] } } } })}\n\n`,
+  ].join('');
+  const agent = createRemoteA2aAgent({
+    name: 'remote-a2a-310',
+    url: 'https://agent.example.com',
+    allowedHosts: ['agent.example.com'],
+    streaming: true,
+    fetchImpl: async () =>
+      new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  });
+  const events: Array<{ kind: string; content?: { parts?: Array<{ text?: string }> }; actions?: { approvalRequest?: { reason?: string } } }> = [];
+  for await (const ev of agent.run({
+    invocationId: 'inv-310',
+    sessionId: 'sess-310',
+    userId: 'u1',
+    state: {},
+    input: { role: 'user', parts: [{ type: 'text', text: 'go' }] },
+    metadata: {},
+  } as never)) {
+    events.push(ev as never);
+  }
+  assert.equal(events.some((e) => e.kind === 'model_delta' && e.content?.parts?.[0]?.text === 'hello'), true);
+  assert.equal(
+    events.some((e) => e.kind === 'approval_required' && e.actions?.approvalRequest?.reason === 'confirm'),
+    true
+  );
+});
+
+

@@ -562,7 +562,11 @@ export function adaptRedisLikeCache(
         if (!res || typeof res !== 'object') break;
         const nextCursor: string | number = Array.isArray(res) ? res[0] : res.cursor;
         const batch: string[] = Array.isArray(res) ? res[1] : res.keys;
-        if (Array.isArray(batch)) found.push(...batch);
+        if (Array.isArray(batch)) {
+          for (const key of batch) {
+            found.push(key);
+          }
+        }
         if (nextCursor === undefined || nextCursor === null) break;
         cursor = nextCursor;
         guard += 1;
@@ -605,16 +609,16 @@ export function adaptRedisLikeCache(
     return deleted;
   }
 
+  const decodeHit = <T>(raw: string | null | undefined): T | null => {
+    if (raw === null || raw === undefined) { misses += 1; return null; }
+    hits += 1;
+    return parseRaw<T>(raw);
+  };
+
   return {
     provider: `redis:${mode}`,
     async get<T = unknown>(key: string): Promise<T | null> {
-      const raw = await client.get(qualify(key));
-      if (raw === null || raw === undefined) {
-        misses += 1;
-        return null;
-      }
-      hits += 1;
-      return parseRaw<T>(raw);
+      return decodeHit<T>(await client.get(qualify(key)));
     },
     set,
     async del(key: string): Promise<boolean> {
@@ -630,18 +634,16 @@ export function adaptRedisLikeCache(
     async mget<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
       if (keys.length === 0) return [];
       const qualified = keys.map(qualify);
-      const rawList =
-        typeof client.mget === 'function'
-          ? await client.mget(...qualified)
-          : await Promise.all(qualified.map((qk) => client.get(qk)));
-      return rawList.map((raw) => {
-        if (raw === null || raw === undefined) {
-          misses += 1;
-          return null;
+      const out: Array<T | null> = [];
+      if (typeof client.mget === 'function') {
+        for (let i = 0; i < qualified.length; i += 500) {
+          const chunk = await client.mget(...qualified.slice(i, i + 500));
+          if (Array.isArray(chunk)) for (const v of chunk) out.push(decodeHit<T>(v));
         }
-        hits += 1;
-        return parseRaw<T>(raw);
-      });
+      } else {
+        for (const v of await Promise.all(qualified.map((qk) => client.get(qk)))) out.push(decodeHit<T>(v));
+      }
+      return out;
     },
     async mset<T = unknown>(
       entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>

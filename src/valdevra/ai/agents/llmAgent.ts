@@ -367,7 +367,9 @@ export class LlmAgent extends BaseAgent {
           maxEstimatedTokens: this.options.maxHistoryTokens,
           branch: ctx.branch,
         });
-        messages.push(...compacted.messages);
+        for (const msg of compacted.messages) {
+          messages.push(msg);
+        }
       }
     }
 

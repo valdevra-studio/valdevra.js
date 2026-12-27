@@ -1805,7 +1805,9 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
     let cursor: string | undefined;
     for (let page = 0; page < 100; page++) {
       const res = await adapter.list({ cursor, limit: 250, includeExpired: true });
-      out.push(...res.objects);
+      for (const obj of res.objects) {
+        out.push(obj);
+      }
       if (!res.truncated || !res.cursor) break;
       cursor = res.cursor;
     }
@@ -1944,7 +1946,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     let cursor: string | undefined;
     for (let page = 0; page < 200; page++) {
       const res = await adapter.list({ cursor, limit: 250, includeExpired });
-      out.push(...res.objects);
+      for (const obj of res.objects) {
+        out.push(obj);
+      }
       if (!res.truncated || !res.cursor) break;
       cursor = res.cursor;
     }

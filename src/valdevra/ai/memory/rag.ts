@@ -209,7 +209,9 @@ export function createInMemoryVectorStore(
   ): Promise<number> {
     const allChunks: AiDocumentChunk[] = [];
     for (const doc of docs) {
-      allChunks.push(...chunkDocument(doc, chunkOptions));
+      for (const ch of chunkDocument(doc, chunkOptions)) {
+        allChunks.push(ch);
+      }
     }
     return upsertChunks(allChunks);
   }
@@ -250,7 +252,10 @@ export function createInMemoryVectorStore(
 
     const queryTokens = tokenizeText(query);
     const bm25Scores = scoreBm25(queryTokens, pool);
-    const maxBm25 = Math.max(0, ...bm25Scores);
+    let maxBm25 = 0;
+    for (let i = 0; i < bm25Scores.length; i++) {
+      if (bm25Scores[i] > maxBm25) maxBm25 = bm25Scores[i];
+    }
 
     let queryVec: number[] | undefined;
     if (options.embeddingProvider && query.trim().length > 0) {

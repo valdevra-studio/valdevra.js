@@ -1992,7 +1992,7 @@ export function createServerSessionStore<
       typeof recordOrMaxAgeSec === 'number'
         ? normalizeAuthInt(recordOrMaxAgeSec, defaultIdleTimeoutSec, 0)
         : recordOrMaxAgeSec
-          ? Math.max(0, Math.floor((effectiveExpiryMs({ ...recordOrMaxAgeSec, tokenHash: '' }) - nowFn()) / 1000))
+          ? Math.max(0, Math.floor((effectiveExpiryMs({ ...recordOrMaxAgeSec, tokenHash: '' }) - normalizeFiniteNowMs(undefined, nowFn)) / 1000))
           : defaultIdleTimeoutSec;
 
     return serializeCookie(cookieName, rawToken, {
@@ -2929,7 +2929,7 @@ export function createOAuth2Client(
     metadata?: Record<string, unknown>;
     extraParams?: Record<string, string>;
   } = {}): Promise<OAuthAuthorizeResult> {
-    const nowMs = nowFn();
+    const nowMs = normalizeFiniteNowMs(undefined, nowFn);
     const state = authorizeOptions.state?.trim() || generateRandomSecret(24);
     const rawRedirectUri = authorizeOptions.redirectUri ?? config.redirectUri;
     const redirectUri = rawRedirectUri.trim();
@@ -3261,7 +3261,7 @@ export function createOAuth2Client(
     input: OAuthCallbackInput | string,
     overrideContext?: OAuthCallbackOverrideContext
   ): Promise<OAuthCallbackResult> {
-    const nowMs = nowFn();
+    const nowMs = normalizeFiniteNowMs(undefined, nowFn);
     let code: string | undefined;
     let state: string | undefined;
     let error: string | undefined;
@@ -3414,7 +3414,7 @@ export function createOAuth2Client(
     const tokens = await postTokenEndpoint(params, 'TOKEN_REFRESH_FAILED');
     emitAuthEventSafe(options.onAuthEvent, {
       type: 'oauth:token_refreshed',
-      timestamp: new Date(nowFn()).toISOString(),
+      timestamp: new Date(normalizeFiniteNowMs(undefined, nowFn)).toISOString(),
       provider: config.provider,
     });
     return tokens;

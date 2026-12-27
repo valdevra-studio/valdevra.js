@@ -994,7 +994,9 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
         }>;
       };
       if (Array.isArray(json.items)) {
-        collected.push(...json.items);
+        for (const item of json.items) {
+          collected.push(item);
+        }
       }
       if (!json.nextPageToken || json.nextPageToken === pageToken) {
         break;

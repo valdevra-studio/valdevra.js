@@ -522,7 +522,9 @@ export async function runAgentEvaluation(options: {
         turnOutputs.push(res.finalText);
         finalText = res.finalText;
         finalState = res.state;
-        allEvents.push(...res.events);
+        for (const ev of res.events) {
+          allEvents.push(ev);
+        }
         caseUsage = mergeAiUsage(caseUsage, res.usage);
       }
 

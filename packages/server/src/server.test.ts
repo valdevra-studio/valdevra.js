@@ -14621,3 +14621,139 @@ test('ADR-304: cloudArtifacts bounds base64 metadata header size and enforces sa
   assert.equal(listed.length, 1);
   assert.equal(listed[0]!.sizeBytes, 0);
 });
+
+test('ADR-306: auth OAuth2 client and session cookie helper normalize out-of-range and NaN custom clocks', async () => {
+  const events: Array<{ type: string; timestamp?: string }> = [];
+  const oauth = createOAuth2Client(
+    {
+      provider: 'adr306-mock',
+      clientId: 'cid-306',
+      redirectUri: 'https://app.example.com/cb',
+      authorizationEndpoint: 'https://idp.example.com/auth',
+      tokenEndpoint: 'https://idp.example.com/token',
+      userInfoEndpoint: 'https://idp.example.com/userinfo',
+    },
+    {
+      now: () => 1e16, // Finite but exceeds ECMAScript max Date (±8.64e15)
+      onAuthEvent: (ev) => {
+        events.push({ type: ev.type, timestamp: ev.timestamp });
+      },
+      fetchFn: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/token')) {
+          return new Response(
+            JSON.stringify({ access_token: 'tok-306', token_type: 'Bearer', expires_in: 3600 }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ id: 'u-306', sub: 'u-306', email: 'u@example.com' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    }
+  );
+
+  const authReq = await oauth.createAuthorizationUrl();
+  assert.doesNotThrow(() => Date.parse(authReq.expiresAt));
+  const cbRes = await oauth.handleCallback({ code: 'code-306', state: authReq.state });
+  assert.equal(cbRes.profile.providerAccountId, 'u-306');
+  await oauth.refreshAccessToken('rt-306');
+  assert.ok(events.length >= 3);
+  for (const ev of events) {
+    assert.ok(ev.timestamp && Number.isFinite(Date.parse(ev.timestamp)));
+  }
+
+  const sessions = createServerSessionStore({ now: () => Number.NaN });
+  const created = await sessions.create({ subjectId: 'sess-306' });
+  const setCookie = sessions.buildSetCookieHeader(created.sessionId, created.record);
+  assert.equal(setCookie.includes('Max-Age=NaN'), false);
+  assert.match(setCookie, /Max-Age=\d+/);
+});
+
+test('ADR-307: server.ts hardens x-request-id, error status, and WS headers; integrations filters unsafe response header keys', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('replace(/[\\x00-\\x1f\\x7f]/g, \'\')'));
+  assert.ok(serverSrc.includes('Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600'));
+  assert.ok(serverSrc.includes('UNSAFE_KEYS.has(lower) || CONTROL_CHAR_RE.test(k)'));
+
+  const { createIntegrationRegistry } = await import('../../../src/valdevra/integrations.ts');
+  const registry = createIntegrationRegistry();
+  const out = await registry.executeExternalApi({
+    url: 'https://api.example.com/status',
+    allowedHosts: ['api.example.com'],
+    fetch: async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'x-ok': 'yes',
+          'set-cookie': 'sid=secret',
+          constructor: 'blocked',
+        },
+      }),
+  });
+  assert.equal(out.ok, true);
+  assert.equal(out.headers['x-ok'], 'yes');
+  assert.equal(out.headers['set-cookie'], undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(out.headers, 'constructor'), false);
+});
+
+test('ADR-309: server pagination and GraphQL field collection avoid push-spread stack overflow', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const root = process.cwd();
+  for (const rel of [
+    'src/valdevra/cloudArtifacts.ts',
+    'src/valdevra/storage.ts',
+    'src/valdevra/adapters.ts',
+    'src/valdevra/graphql.ts',
+  ]) {
+    const src = readFileSync(resolve(root, rel), 'utf8');
+    assert.equal(/(?:collected|out|found)\.push\(\.\.\./.test(src), false, `Found push-spread in ${rel}`);
+  }
+
+  const { adaptRedisLikeCache } = await import('../../../src/valdevra/adapters.ts');
+  const hugeBatch = Array.from({ length: 150_000 }, (_, i) => `pfx:k:${i}`);
+  let deleted = 0;
+  const redis = adaptRedisLikeCache(
+    {
+      get: async () => null,
+      set: async () => 'OK',
+      del: async (...keys: string[]) => {
+        deleted += keys.length;
+        return keys.length;
+      },
+      scan: async () => ['0', hugeBatch] as [string, string[]],
+    },
+    { prefix: 'pfx:' }
+  );
+  const removed = await redis.delByPrefix!('k:');
+  assert.equal(removed, 150_000);
+  assert.equal(deleted, 150_000);
+});
+
+test('ADR-310: adaptRedisLikeCache.mget chunks large key arrays at 500 items without RangeError', async () => {
+  const { adaptRedisLikeCache } = await import('../../../src/valdevra/adapters.ts');
+  const keys = Array.from({ length: 1_250 }, (_, i) => `k:${i}`);
+  const chunkLengths: number[] = [];
+  const redis = adaptRedisLikeCache(
+    {
+      get: async () => null,
+      set: async () => 'OK',
+      del: async () => 0,
+      mget: async (...batch: string[]) => {
+        chunkLengths.push(batch.length);
+        return batch.map((k) => JSON.stringify(k));
+      },
+    },
+    { prefix: 'pfx:' }
+  );
+  const values = await redis.mget<string>(keys);
+  assert.deepEqual(chunkLengths, [500, 500, 250]);
+  assert.equal(values.length, 1_250);
+  assert.equal(values[0], 'pfx:k:0');
+  assert.equal(values[1_249], 'pfx:k:1249');
+});

@@ -4,7 +4,7 @@
  * of public package barrels.
  */
 
-import { UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 
 export const utf8 = new TextEncoder();
 export const utf8Dec = new TextDecoder();
@@ -13,6 +13,15 @@ export const toSafeIso = (ms: number | null): string | null =>
   ms !== null && Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000
     ? new Date(ms).toISOString()
     : null;
+
+export function safeDecodeUriSegment(raw: string): string | null {
+  try {
+    const d = decodeURIComponent(raw);
+    return CONTROL_CHAR_RE.test(d) ? null : d;
+  } catch {
+    return null;
+  }
+}
 
 export function isIsoExpired(expiresAt: string | null | undefined, nowMs = Date.now()): boolean {
   if (!expiresAt) return false;

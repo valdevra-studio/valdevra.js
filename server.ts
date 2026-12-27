@@ -130,7 +130,8 @@ import {
   type IntegrationEnvironment,
 } from './src/valdevra/integrations.ts';
 import { createAnalyticsDashboardService } from './src/valdevra/analytics/index.ts';
-import { CONTROL_CHAR_RE, hasHttpUserinfo } from './src/valdevra/htmlInternals.ts';
+import { CONTROL_CHAR_RE, hasHttpUserinfo, UNSAFE_KEYS } from './src/valdevra/htmlInternals.ts';
+import { setOwn } from './src/valdevra/runtimeInternals.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
@@ -1076,7 +1077,7 @@ async function startServer() {
     const rawReqId = req.headers['x-request-id'];
     const rawReqIdStr = Array.isArray(rawReqId) ? rawReqId[0] : rawReqId;
     if (typeof rawReqIdStr === 'string') {
-      const safeReqId = rawReqIdStr.replace(/[\r\n\0]/g, '').slice(0, 128);
+      const safeReqId = rawReqIdStr.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 128);
       if (safeReqId) {
         res.setHeader('x-request-id', safeReqId);
       }
@@ -3498,7 +3499,8 @@ async function startServer() {
           : typeof errObj?.status === 'number'
           ? errObj.status
           : 500;
-      const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+      const status =
+        Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
 
       if (errType === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400)) {
         res.status(400).json({ ok: false, error: 'Malformed JSON request body' });
@@ -3535,7 +3537,11 @@ async function startServer() {
   wss.on('connection', (sock, req) => {
     const headers: Record<string, string> = {};
     for (const [k, val] of Object.entries(req.headers)) {
-      if (typeof val === 'string') headers[k] = val;
+      const lower = k.toLowerCase();
+      if (UNSAFE_KEYS.has(lower) || CONTROL_CHAR_RE.test(k)) continue;
+      const joined = typeof val === 'string' ? val : Array.isArray(val) ? val.join(', ') : '';
+      if (!joined || CONTROL_CHAR_RE.test(joined)) continue;
+      setOwn(headers, lower, joined);
     }
     const conn = realtimeHub.attachConnection(sock, {
       headers,

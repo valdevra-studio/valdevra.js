@@ -11,6 +11,7 @@ import {
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own as hasOwnProp,
+  safeDecodeUriSegment,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeJsonTree as sanitizeRouterPayload,
@@ -682,7 +683,7 @@ export function isSafeRedirectTarget(
 
 
 function setQueryEntry(out: ParsedSearchParams, key: string, val: string): void {
-  if (UNSAFE_ROUTER_KEYS.has(key)) return;
+  if (UNSAFE_ROUTER_KEYS.has(key) || CONTROL_CHAR_RE.test(key) || CONTROL_CHAR_RE.test(val)) return;
   const hasExisting = hasOwnProp.call(out, key);
   const existing = hasExisting ? out[key] : undefined;
   const nextVal =
@@ -708,19 +709,9 @@ export function parseSearchParams(input: string | URLSearchParams): ParsedSearch
     const eqIdx = pair.indexOf('=');
     const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
     const rawVal = eqIdx >= 0 ? pair.slice(eqIdx + 1) : '';
-    let key = rawKey;
-    let val = rawVal;
-    try {
-      key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
-    } catch {
-      key = rawKey;
-    }
-    try {
-      val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
-    } catch {
-      val = rawVal;
-    }
-    setQueryEntry(out, key, val);
+    const key = safeDecodeUriSegment(rawKey.replace(/\+/g, ' '));
+    const val = safeDecodeUriSegment(rawVal.replace(/\+/g, ' '));
+    if (key !== null && val !== null) setQueryEntry(out, key, val);
   }
   return out;
 }
@@ -902,11 +893,9 @@ function matchCompiledSegments(
     if (seg.type === 'wildcard') {
       const decodedTail: string[] = [];
       for (let j = partIdx; j < inputParts.length; j++) {
-        try {
-          decodedTail.push(decodeURIComponent(inputParts[j]));
-        } catch {
-          return null;
-        }
+        const decoded = safeDecodeUriSegment(inputParts[j]);
+        if (decoded === null) return null;
+        decodedTail.push(decoded);
       }
       if (UNSAFE_ROUTER_KEYS.has(seg.value)) return { ...params };
       const next = { ...params };
@@ -916,17 +905,12 @@ function matchCompiledSegments(
 
     if (seg.type === 'optional_param') {
       if (partIdx < inputParts.length) {
-        try {
-          const decoded = decodeURIComponent(inputParts[partIdx]);
-          const next = { ...params };
-          if (!UNSAFE_ROUTER_KEYS.has(seg.value)) {
-            setRouterProp(next, seg.value, decoded);
-          }
-          const consumed = step(segIdx + 1, partIdx + 1, next);
-          if (consumed) return consumed;
-        } catch {
-          return null;
-        }
+        const decoded = safeDecodeUriSegment(inputParts[partIdx]);
+        if (decoded === null) return null;
+        const next = { ...params };
+        if (!UNSAFE_ROUTER_KEYS.has(seg.value)) setRouterProp(next, seg.value, decoded);
+        const consumed = step(segIdx + 1, partIdx + 1, next);
+        if (consumed) return consumed;
       }
       return step(segIdx + 1, partIdx, params);
     }
@@ -936,16 +920,11 @@ function matchCompiledSegments(
     }
 
     if (seg.type === 'param') {
-      try {
-        const decoded = decodeURIComponent(inputParts[partIdx]);
-        const next = { ...params };
-        if (!UNSAFE_ROUTER_KEYS.has(seg.value)) {
-          setRouterProp(next, seg.value, decoded);
-        }
-        return step(segIdx + 1, partIdx + 1, next);
-      } catch {
-        return null;
-      }
+      const decoded = safeDecodeUriSegment(inputParts[partIdx]);
+      if (decoded === null) return null;
+      const next = { ...params };
+      if (!UNSAFE_ROUTER_KEYS.has(seg.value)) setRouterProp(next, seg.value, decoded);
+      return step(segIdx + 1, partIdx + 1, next);
     }
 
     if (seg.value === inputParts[partIdx]) {
@@ -3186,16 +3165,13 @@ export function bindBrowserRouter(
       return;
     }
     if (hash && hash.length > 1 && win!.document?.getElementById) {
-      let hashId = hash.slice(1);
-      try {
-        hashId = decodeURIComponent(hashId);
-      } catch {
-        // Keep raw fragment id when malformed percent-encoding appears
-      }
-      const targetEl = win!.document.getElementById(hashId);
-      if (targetEl?.scrollIntoView) {
-        targetEl.scrollIntoView();
-        return;
+      const hashId = safeDecodeUriSegment(hash.slice(1));
+      if (hashId) {
+        const targetEl = win!.document.getElementById(hashId);
+        if (targetEl?.scrollIntoView) {
+          targetEl.scrollIntoView();
+          return;
+        }
       }
     }
     win!.scrollTo(0, 0);

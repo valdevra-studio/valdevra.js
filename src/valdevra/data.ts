@@ -12,6 +12,7 @@ import {
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own,
+  safeDecodeUriSegment,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeJsonTree,
@@ -2497,13 +2498,6 @@ async function readLimitedText(request: Request, maxBodyBytes: number): Promise<
   return utf8Dec.decode(buf);
 }
 
-function safeDecodeUriSegment(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
-}
 
 export function createActionHandler<TContext = Record<string, unknown>>(
   registry: ActionRegistry<TContext>,

@@ -2566,7 +2566,10 @@ export async function runValdevraCli(
         );
         const errorCount = mergedIssues.filter((i) => i.level === 'error').length;
         const warningCount = mergedIssues.filter((i) => i.level === 'warning').length;
-        const score = Math.min(...fileResults.map((fr) => fr.score));
+        let score = fileResults[0]?.score ?? 100;
+        for (let i = 1; i < fileResults.length; i++) {
+          if (fileResults[i].score < score) score = fileResults[i].score;
+        }
         const checkedElements = fileResults.reduce((sum, fr) => sum + fr.checkedElements, 0);
         const report = {
           passed: errorCount === 0 && fileResults.every((fr) => fr.passed) && (!strictMode || warningCount === 0),
@@ -2610,7 +2613,10 @@ export async function runValdevraCli(
       );
       const seoErrorCount = mergedSeoIssues.filter((i) => i.level === 'error').length;
       const seoWarningCount = mergedSeoIssues.filter((i) => i.level === 'warning').length;
-      const seoScore = Math.min(...fileResults.map((fr) => fr.score));
+      let seoScore = fileResults[0]?.score ?? 100;
+      for (let i = 1; i < fileResults.length; i++) {
+        if (fileResults[i].score < seoScore) seoScore = fileResults[i].score;
+      }
       const seoReport = {
         passed:
           seoErrorCount === 0 &&

@@ -376,3 +376,31 @@ test('@valdevra/ai-memory ADR-286: search guards non-finite and fractional limit
   assert.equal(fracLimit.length, 1);
 });
 
+test('@valdevra/ai-memory ADR-308: memoryService and rag compute maxBm25 and collect chunks iteratively without spread overflow', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const memSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/ai/memory/memoryService.ts'), 'utf8');
+  const ragSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/valdevra/ai/memory/rag.ts'), 'utf8');
+  assert.equal(/Math\.max\([^)]*\.\.\./.test(memSrc), false);
+  assert.equal(/Math\.max\([^)]*\.\.\./.test(ragSrc), false);
+  assert.equal(/allChunks\.push\(\.\.\./.test(ragSrc), false);
+
+  const svc = createMemoryService();
+  await svc.addEntry({ appName: 'app', userId: 'u1', content: 'alpha beta gamma alpha alpha' });
+  await svc.addEntry({ appName: 'app', userId: 'u1', content: 'alpha delta epsilon' });
+  await svc.addEntry({ appName: 'app', userId: 'u1', content: 'unrelated filler text' });
+  const hits = await svc.search('alpha', { limit: 3 });
+  assert.ok(hits.length >= 2);
+  assert.equal(hits[0].score, 1);
+  assert.ok(hits[1].score < hits[0].score && hits[1].score > 0);
+
+  const store = createInMemoryVectorStore();
+  const upserted = await store.upsertDocuments([
+    { id: 'doc-1', content: 'omega zeta theta omega omega. '.repeat(20) },
+    { id: 'doc-2', content: 'unrelated body text for baseline scoring' },
+  ]);
+  assert.ok(upserted >= 2);
+  const ragHits = await store.retrieve('omega', { topK: 3 });
+  assert.ok(ragHits.length >= 1);
+  assert.equal(ragHits[0].score, 1);
+});

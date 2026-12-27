@@ -619,3 +619,42 @@ test('@valdevra/ai-evals ADR-304: sticky (/y and /gy) PII rules redact occurrenc
   assert.equal(stickyRule.lastIndex, 5);
   assert.equal(stickyGlobalRule.lastIndex, 5);
 });
+
+test('@valdevra/ai-evals ADR-309: eval and llmAgent append events and compacted messages iteratively without spread overflow', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const evalSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/evals/eval.ts'), 'utf8');
+  const agentSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/ai/agents/llmAgent.ts'), 'utf8');
+  assert.equal(/allEvents\.push\(\.\.\./.test(evalSrc), false);
+  assert.equal(/messages\.push\(\.\.\./.test(agentSrc), false);
+
+  const { runAgentEvaluation } = await import('../../../src/valdevra/ai/evals/eval.ts');
+  const hugeEvents = Array.from({ length: 150_000 }, (_, i) => ({
+    id: `ev-${i}`,
+    invocationId: 'inv-309',
+    timestamp: '2026-12-27T00:00:00.000Z',
+    author: 'agent',
+    kind: 'model_response' as const,
+    actions: { stateDelta: {} },
+  }));
+  const report = await runAgentEvaluation({
+    dataset: {
+      id: 'adr-309-suite',
+      name: 'ADR-309 suite',
+      cases: [{ id: 'c1', turns: ['hi'], expectedFinalText: 'ok' }],
+    },
+    runner: {
+      run: async () => ({
+        sessionId: 's-309',
+        invocationId: 'inv-309',
+        finalText: 'ok',
+        state: {},
+        events: hugeEvents,
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      }),
+    } as never,
+  });
+  assert.equal(report.totalCases, 1);
+  assert.equal(report.caseResults[0].passed, true);
+});
+

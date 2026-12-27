@@ -1290,11 +1290,15 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
         ) {
           const nextVisited = new Set(visitedFragments);
           nextVisited.add(sel.name);
-          out.push(...collectFields(objectTypeName, frag.selectionSet, nextVisited));
+          for (const field of collectFields(objectTypeName, frag.selectionSet, nextVisited)) {
+            out.push(field);
+          }
         }
       } else if (sel.kind === 'InlineFragment') {
         if (!sel.typeCondition || objectTypeName === '' || sel.typeCondition === objectTypeName) {
-          out.push(...collectFields(objectTypeName, sel.selectionSet, visitedFragments));
+          for (const field of collectFields(objectTypeName, sel.selectionSet, visitedFragments)) {
+            out.push(field);
+          }
         }
       }
     }

@@ -2802,4 +2802,49 @@ test('ADR-286: createValdevraDevServer enforces GET/HEAD and empty HEAD bodies o
   }
 });
 
+test('ADR-308: cli.ts computes a11y and seo minimum scores iteratively without Math.min spread', async () => {
+  const cliSrc = fs.readFileSync(new URL('../../../src/valdevra/cli.ts', import.meta.url), 'utf8');
+  assert.equal(/Math\.min\([^)]*\.\.\./.test(cliSrc), false);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vwf-adr308-cli-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'good.html'),
+      '<!doctype html><html lang="en"><head><title>Good Page Title</title><meta name="description" content="A valid description with more than fifty characters for SEO verification." /><link rel="canonical" href="https://valdevra.dev/" /><meta property="og:image" content="/og.png" /></head><body><main><h1>Good</h1></main></body></html>',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'poor.html'),
+      '<!doctype html><html><head><title>Bad</title></head><body><img src="/x.png" /></body></html>',
+      'utf8'
+    );
+    const a11yLogs: string[] = [];
+    await runValdevraCli(['audit', 'a11y', tmpDir, '--json'], {
+      cwd: tmpDir,
+      log: (l) => a11yLogs.push(l),
+      error: () => {},
+    });
+    const a11yOut = JSON.parse(a11yLogs.join('\n')) as {
+      report: { score: number };
+      files: Array<{ score: number }>;
+    };
+    const expectedA11yMin = a11yOut.files.reduce((m, f) => (f.score < m ? f.score : m), a11yOut.files[0].score);
+    assert.equal(a11yOut.report.score, expectedA11yMin);
+    assert.ok(a11yOut.report.score < 100);
 
+    const seoLogs: string[] = [];
+    await runValdevraCli(['audit', 'seo', tmpDir, '--json'], {
+      cwd: tmpDir,
+      log: (l) => seoLogs.push(l),
+      error: () => {},
+    });
+    const seoOut = JSON.parse(seoLogs.join('\n')) as {
+      report: { score: number };
+      files: Array<{ score: number }>;
+    };
+    const expectedSeoMin = seoOut.files.reduce((m, f) => (f.score < m ? f.score : m), seoOut.files[0].score);
+    assert.equal(seoOut.report.score, expectedSeoMin);
+    assert.ok(seoOut.report.score < 100);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
