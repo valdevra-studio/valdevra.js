@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_IDENTIFIER_NAMES } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
@@ -10,6 +10,21 @@ function assertSafeIdentifier(identifier: string, label: string): string {
     throw new Error(`Invalid SQL ${label} identifier: "${identifier}"`);
   }
   return identifier;
+}
+
+function safeSqlBound(
+  value: number,
+  label: string,
+  min = 0,
+  max = Number.MAX_SAFE_INTEGER,
+  repoErr = false
+): number {
+  const n = Math.floor(value);
+  if (!Number.isSafeInteger(n) || n > max) {
+    const msg = `${label} must be a finite safe integer`;
+    throw repoErr ? new ValdevraRepositoryError('INVALID_QUERY', msg) : new Error(msg);
+  }
+  return Math.max(min, n);
 }
 
 function normalizeRepoInt(
@@ -247,17 +262,11 @@ export function compileSqlQuery<TRecord extends Record<string, unknown>>(options
     sql += ` ORDER BY ${orderCol} ${dir}`;
   }
   if (options.limit !== undefined) {
-    if (!Number.isFinite(options.limit)) {
-      throw new Error('Query limit must be a finite number');
-    }
-    params.push(Math.max(0, Math.floor(options.limit)));
+    params.push(safeSqlBound(options.limit, 'Query limit'));
     sql += ` LIMIT ${placeholderFor(dialect, params.length)}`;
   }
   if (options.offset !== undefined) {
-    if (!Number.isFinite(options.offset)) {
-      throw new Error('Query offset must be a finite number');
-    }
-    params.push(Math.max(0, Math.floor(options.offset)));
+    params.push(safeSqlBound(options.offset, 'Query offset'));
     sql += ` OFFSET ${placeholderFor(dialect, params.length)}`;
   }
 
@@ -301,10 +310,7 @@ export function compileAggregateSql<TRecord extends Record<string, unknown>>(
     sql += ` ORDER BY ${orderCol} ${dir}`;
   }
   if (options.limit !== undefined) {
-    if (!Number.isFinite(options.limit)) {
-      throw new Error('Aggregate query limit must be a finite number');
-    }
-    params.push(Math.max(0, Math.floor(options.limit)));
+    params.push(safeSqlBound(options.limit, 'Aggregate query limit'));
     sql += ` LIMIT ${placeholderFor(dialect, params.length)}`;
   }
 
@@ -345,7 +351,7 @@ export function compileInsertManySql(
   const params: unknown[] = [];
   const tupleStrings = records.map((rec) => {
     const rowPlaceholders = keys.map((col) => {
-      params.push(Object.prototype.hasOwnProperty.call(rec, col) ? rec[col] : undefined);
+      params.push(own.call(rec, col) ? rec[col] : undefined);
       return placeholderFor(dialect, params.length);
     });
     return `(${rowPlaceholders.join(', ')})`;
@@ -537,7 +543,7 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
   if (!where) return true;
   for (const [key, rawCond] of Object.entries(where)) {
     if (rawCond === undefined) continue;
-    const actual = Object.prototype.hasOwnProperty.call(row, key) ? row[key] : undefined;
+    const actual = own.call(row, key) ? row[key] : undefined;
 
     if (!isOperatorObject(rawCond)) {
       if (rawCond === null) {
@@ -633,7 +639,7 @@ function mergeCursorWhere<TRecord extends Record<string, unknown>>(
   if (cursor === undefined || cursor === null) return baseWhere;
   const op = direction === 'desc' ? 'lt' : 'gt';
   const existing =
-    baseWhere && Object.prototype.hasOwnProperty.call(baseWhere, cursorField)
+    baseWhere && own.call(baseWhere, cursorField)
       ? baseWhere[cursorField]
       : undefined;
   if (existing === undefined) {
@@ -856,7 +862,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   ): WhereFilter<TRecord> | undefined {
     if (!tableDef.softDeleteField || includeDeleted) return where;
     const softKey = tableDef.softDeleteField;
-    if (where && Object.prototype.hasOwnProperty.call(where, softKey)) return where;
+    if (where && own.call(where, softKey)) return where;
     return { ...(where ?? {}), [softKey]: { isNull: true } } as WhereFilter<TRecord>;
   }
 
@@ -896,16 +902,10 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         return query({ ...state, orderBy: { field, direction } });
       },
       limit(countLimit: number) {
-        if (!Number.isFinite(countLimit)) {
-          throw new ValdevraRepositoryError('INVALID_QUERY', 'Query limit must be a finite number');
-        }
-        return query({ ...state, limit: Math.max(0, Math.floor(countLimit)) });
+        return query({ ...state, limit: safeSqlBound(countLimit, 'Query limit', 0, Number.MAX_SAFE_INTEGER, true) });
       },
       offset(countOffset: number) {
-        if (!Number.isFinite(countOffset)) {
-          throw new ValdevraRepositoryError('INVALID_QUERY', 'Query offset must be a finite number');
-        }
-        return query({ ...state, offset: Math.max(0, Math.floor(countOffset)) });
+        return query({ ...state, offset: safeSqlBound(countOffset, 'Query offset', 0, Number.MAX_SAFE_INTEGER, true) });
       },
       toSql(targetDialect: SqlDialect = dialect): CompiledSqlResult {
         return compileSqlQuery({
@@ -1122,10 +1122,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           'cursor column'
         ) as keyof TRecord & string;
         const direction = paginateOpts.direction ?? 'asc';
-        if (!Number.isFinite(paginateOpts.limit)) {
-          throw new ValdevraRepositoryError('INVALID_QUERY', 'Pagination limit must be a finite number');
-        }
-        const pageLimit = Math.max(1, Math.floor(paginateOpts.limit));
+        const pageLimit = safeSqlBound(paginateOpts.limit, 'Pagination limit', 1, Number.MAX_SAFE_INTEGER - 1, true);
         const baseWhere = effectiveWhere();
         const cursorWhere = mergeCursorWhere(baseWhere, cursorField, paginateOpts.cursor, direction);
 
@@ -1153,12 +1150,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           if (!state.select || state.select.length === 0) return { ...r };
           const picked: Record<string, unknown> = {};
           for (const col of state.select) {
-            Object.defineProperty(picked, col, {
-              value: r[col],
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            setOwn(picked, col, r[col]);
           }
           return picked as TRecord;
         });
@@ -1183,10 +1175,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
           'cursor column'
         ) as keyof TRecord & string;
         const direction = paginateOpts.direction ?? 'asc';
-        if (!Number.isFinite(paginateOpts.limit)) {
-          throw new ValdevraRepositoryError('INVALID_QUERY', 'Pagination limit must be a finite number');
-        }
-        const pageLimit = Math.max(1, Math.floor(paginateOpts.limit));
+        const pageLimit = safeSqlBound(paginateOpts.limit, 'Pagination limit', 1, Number.MAX_SAFE_INTEGER - 1, true);
         const baseWhere = effectiveWhere();
         const cursorWhere = mergeCursorWhere(baseWhere, cursorField, paginateOpts.cursor, direction);
 

@@ -534,7 +534,10 @@ export function formatSseFrame(payload: SseEventPayload): string {
   if (payload.id !== undefined) lines.push(`id: ${sanitizeSseField(payload.id)}`);
   if (payload.event !== undefined) lines.push(`event: ${sanitizeSseField(payload.event)}`);
   if (payload.retry !== undefined && Number.isFinite(payload.retry) && payload.retry >= 0) {
-    lines.push(`retry: ${Math.floor(payload.retry)}`);
+    const retryInt = Math.floor(payload.retry);
+    if (Number.isSafeInteger(retryInt)) {
+      lines.push(`retry: ${retryInt}`);
+    }
   }
   let serialized: string;
   if (typeof payload.data === 'string') {
@@ -563,7 +566,10 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
   const maxQueueSize = normalizePositiveStreamInt(options.maxQueueSize, 1024);
   const retryMs =
     options.retryMs !== undefined && Number.isFinite(options.retryMs) && options.retryMs >= 0
-      ? Math.floor(options.retryMs)
+      ? (() => {
+          const n = Math.floor(options.retryMs);
+          return Number.isSafeInteger(n) ? n : undefined;
+        })()
       : undefined;
   const heartbeatMs =
     options.heartbeatMs !== undefined && Number.isFinite(options.heartbeatMs) && options.heartbeatMs > 0

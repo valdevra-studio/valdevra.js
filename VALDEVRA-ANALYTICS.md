@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Real-Time Implementation Analytics & Snapshot Architecture
 
-**Last synchronized:** `2026-12-26` (`ADR-280`)  
+**Last synchronized:** `2026-12-27` (`ADR-285`)  
 **Implementation Root:** `src/valdevra/analytics/` (`types.ts`, `scoring.ts`, `registry.ts`, `snapshots.ts`, `index.ts`)  
 **Zero Core Overhead Guarantee:** `@valdevra/core` does **not** import or bundle `src/valdevra/analytics/*`; browser core bundle weights remain unchanged.
 

@@ -219,16 +219,20 @@ function hasOwn(obj: object, key: string | number): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+function parseSafeFlightId(raw: string): number | null {
+  if (!NON_NEGATIVE_INT_RE.test(raw)) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
 export function parseRscFlightLine(line: string): RscFlightFrame | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
   const colonIdx = trimmed.indexOf(':');
   if (colonIdx <= 0) return null;
 
-  const idPart = trimmed.slice(0, colonIdx);
-  if (!NON_NEGATIVE_INT_RE.test(idPart)) return null;
-  const chunkId = Number.parseInt(idPart, 10);
-  if (!Number.isSafeInteger(chunkId) || chunkId < 0) return null;
+  const chunkId = parseSafeFlightId(trimmed.slice(0, colonIdx));
+  if (chunkId === null) return null;
 
   const body = trimmed.slice(colonIdx + 1);
   if (!body) return null;
@@ -542,9 +546,8 @@ function reconstructFlightNode(
       return node.slice(1);
     }
     if (node.startsWith('$@')) {
-      const idStr = node.slice(2);
-      if (!NON_NEGATIVE_INT_RE.test(idStr)) return null;
-      const targetChunk = Number.parseInt(idStr, 10);
+      const targetChunk = parseSafeFlightId(node.slice(2));
+      if (targetChunk === null) return null;
       if (hasOwn(payload.errors, targetChunk)) {
         const errInfo = payload.errors[targetChunk];
         return createElement(
@@ -591,15 +594,17 @@ function reconstructFlightNode(
 
       // Resolve Suspense symbol ($<chunkId>)
       if (/^\$\d+$/.test(rawType)) {
-        const symId = Number.parseInt(rawType.slice(1), 10);
-        if (hasOwn(payload.symbols, symId) && payload.symbols[symId] === 'react.suspense') {
+        const symId = parseSafeFlightId(rawType.slice(1));
+        if (
+          symId !== null &&
+          hasOwn(payload.symbols, symId) &&
+          payload.symbols[symId] === 'react.suspense'
+        ) {
           const children = rawProps.children;
           const fallback = rawProps.fallback;
           const childChunkId =
-            typeof children === 'string' &&
-            children.startsWith('$@') &&
-            NON_NEGATIVE_INT_RE.test(children.slice(2))
-              ? Number.parseInt(children.slice(2), 10)
+            typeof children === 'string' && children.startsWith('$@')
+              ? parseSafeFlightId(children.slice(2))
               : null;
           const isPending =
             childChunkId !== null &&
@@ -705,11 +710,9 @@ function reconstructFlightNode(
 
       // Client Reference ($L<chunkId>)
       if (isClientRef) {
-        const modIdStr = rawType.slice(2);
+        const modId = parseSafeFlightId(rawType.slice(2));
         const modInfo =
-          NON_NEGATIVE_INT_RE.test(modIdStr) && hasOwn(payload.modules, Number.parseInt(modIdStr, 10))
-            ? payload.modules[Number.parseInt(modIdStr, 10)]
-            : undefined;
+          modId !== null && hasOwn(payload.modules, modId) ? payload.modules[modId] : undefined;
         const Comp = modInfo
           ? (hasOwn(clientRegistry, modInfo.id) ? clientRegistry[modInfo.id] : undefined) ??
             (hasOwn(clientRegistry, modInfo.name) ? clientRegistry[modInfo.name] : undefined)

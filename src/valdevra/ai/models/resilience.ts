@@ -5,7 +5,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS,
 } from '../../htmlInternals.ts';
-import { sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
+import { isContentLengthExceeded, sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
 import type { Schema } from '../../validator.ts';
 import {
   extractToolJsonSchema,
@@ -210,17 +210,13 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
     typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 1
       ? Math.floor(maxBytes)
       : MAX_MODEL_JSON_BYTES;
-  const clHeader = res.headers?.get?.('content-length')?.trim();
-  if (clHeader && /^\d+$/.test(clHeader)) {
-    const cl = Number(clHeader);
-    if (!Number.isSafeInteger(cl) || cl > safeMax) {
-      await res.body?.cancel?.().catch(() => {});
-      throw new ValdevraAiError(
-        'MODEL_ERROR',
-        `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,
-        { retryable: false }
-      );
-    }
+  if (isContentLengthExceeded(res.headers?.get?.('content-length'), safeMax)) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new ValdevraAiError(
+      'MODEL_ERROR',
+      `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,
+      { retryable: false }
+    );
   }
   let text: string;
   if (res.body && typeof res.body.getReader === 'function') {

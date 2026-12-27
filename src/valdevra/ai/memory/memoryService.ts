@@ -264,9 +264,15 @@ export function createMemoryService(
       return extractEventText(ev).trim().length > 0;
     });
 
+    const maxTurns =
+      opts.maxTurns !== undefined && Number.isFinite(opts.maxTurns) && opts.maxTurns > 0
+        ? Math.floor(opts.maxTurns)
+        : undefined;
     const slice =
-      opts.maxTurns !== undefined && opts.maxTurns > 0
-        ? candidates.slice(-opts.maxTurns)
+      maxTurns !== undefined
+        ? maxTurns > 0
+          ? candidates.slice(-maxTurns)
+          : []
         : candidates;
 
     let added = 0;

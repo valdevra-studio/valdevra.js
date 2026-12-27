@@ -373,7 +373,7 @@ export function generateTypeScriptClient(
     ];
     args.push(`options?: { ${optionFields.join('; ')} }`);
 
-    const isNoContent = ep.statusCode === 204 || ep.statusCode === 205;
+    const isNoContent = ep.statusCode === 204 || ep.statusCode === 205 || String(ep.method).toUpperCase() === 'HEAD';
     const resType = isNoContent
       ? 'void'
       : ep.responseSchema

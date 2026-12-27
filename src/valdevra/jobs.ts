@@ -606,7 +606,7 @@ function matchCronField(field: string, value: number, min: number, max: number):
     if (stepPart !== undefined) {
       if (!/^\d+$/.test(stepPart)) return false;
       step = Number.parseInt(stepPart, 10);
-      if (step <= 0) return false;
+      if (!Number.isSafeInteger(step) || step <= 0) return false;
     }
 
     if (rangePart === '*') {
@@ -664,8 +664,11 @@ function validateCronFieldSyntax(field: string, expr: string, min: number, max: 
       throw new Error(`Invalid cron step "${trimmed}" in expression "${expr}"`);
     }
     const [rangePart, stepPart] = segments;
-    if (stepPart !== undefined && (!/^\d+$/.test(stepPart) || Number.parseInt(stepPart, 10) <= 0)) {
-      throw new Error(`Invalid cron step "${stepPart}" in expression "${expr}"`);
+    if (stepPart !== undefined) {
+      const stepNum = Number.parseInt(stepPart, 10);
+      if (!/^\d+$/.test(stepPart) || !Number.isSafeInteger(stepNum) || stepNum <= 0) {
+        throw new Error(`Invalid cron step "${stepPart}" in expression "${expr}"`);
+      }
     }
     if (rangePart === '*') continue;
     if (rangePart.includes('-')) {

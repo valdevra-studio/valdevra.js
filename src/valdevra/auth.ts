@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_AUTH_KEYS } from './htmlInternals.ts';
-import { isIsoExpired, readHeaderCI, utf8 } from './runtimeInternals.ts';
+import { isContentLengthExceeded, isIsoExpired, readHeaderCI, utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import {
   parseCookies,
@@ -145,21 +145,17 @@ async function readOAuthTextWithLimit(
   errorCode: OAuthErrorCode,
   label: string
 ): Promise<string> {
-  const clHeader = res.headers?.get?.('content-length');
-  if (clHeader) {
-    const cl = Number(clHeader);
-    if (Number.isFinite(cl) && cl > maxBytes) {
-      try {
-        await res.body?.cancel();
-      } catch {
-        // Ignore cancellation errors on oversized responses
-      }
-      throw new ValdevraOAuthError(
-        errorCode,
-        `${label} exceeded maximum size (${maxBytes} bytes)`,
-        res.status
-      );
+  if (isContentLengthExceeded(res.headers?.get?.('content-length'), maxBytes)) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Ignore cancellation errors on oversized responses
     }
+    throw new ValdevraOAuthError(
+      errorCode,
+      `${label} exceeded maximum size (${maxBytes} bytes)`,
+      res.status
+    );
   }
   if (res.body && typeof res.body.getReader === 'function') {
     const reader = res.body.getReader();

@@ -1190,6 +1190,31 @@ test('ADR-261: createRunner skips timeout timer on pre-aborted signal and clamps
   }
 });
 
+test('ADR-285: getSession with fractional maxEvents (0.5) returns empty array instead of all events', async () => {
+  const sessions = createMemorySessionService();
+  await sessions.createSession({ appName: 'adr285-app', userId: 'u1', sessionId: 's1' });
+  for (let i = 1; i <= 2; i++) {
+    await sessions.appendEvent({
+      appName: 'adr285-app',
+      userId: 'u1',
+      sessionId: 's1',
+      event: createAiEvent({
+        invocationId: `inv_${i}`,
+        sessionId: 's1',
+        author: 'user',
+        kind: 'user_message',
+        content: createTextMessage('user', `msg ${i}`),
+      }),
+    });
+  }
+  const empty = await sessions.getSession({ appName: 'adr285-app', userId: 'u1', sessionId: 's1', maxEvents: 0.5 });
+  assert.ok(empty);
+  assert.equal(empty.events.length, 0);
+  const one = await sessions.getSession({ appName: 'adr285-app', userId: 'u1', sessionId: 's1', maxEvents: 1.9 });
+  assert.ok(one);
+  assert.equal(one.events.length, 1);
+});
+
 
 
 

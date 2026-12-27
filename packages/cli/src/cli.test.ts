@@ -2758,4 +2758,15 @@ test('ADR-267: generateDeployBundle falls back to /api/health on untrimmed contr
   }
 });
 
+test('ADR-284: cli.ts uses formatUrlBaseHost for preview/dev dry-run logs and baseUrl construction', () => {
+  const cliSrc = fs.readFileSync(new URL('../../../src/valdevra/cli.ts', import.meta.url), 'utf8');
+  assert.equal(
+    cliSrc.includes('http://${host}:'),
+    false,
+    'Expected no unbracketed http://${host}: URL templates remaining in src/valdevra/cli.ts'
+  );
+  const formatted = cliSrc.match(/http:\/\/\$\{formatUrlBaseHost\(host\)\}/g) ?? [];
+  assert.ok(formatted.length >= 6, `Expected >= 6 formatUrlBaseHost sites, found ${formatted.length}`);
+});
+
 

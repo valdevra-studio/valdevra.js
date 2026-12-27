@@ -34,7 +34,7 @@ export function readHeaderCI(
   lowerName: string
 ): string | undefined {
   if (!headers) return undefined;
-  if (Object.prototype.hasOwnProperty.call(headers, lowerName)) return headers[lowerName];
+  if (own.call(headers, lowerName)) return headers[lowerName];
   const key = Object.keys(headers).find((h) => h.toLowerCase() === lowerName);
   return key ? headers[key] : undefined;
 }
@@ -109,6 +109,16 @@ export function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0):
 
 export function sanitizeSafeTimeoutMs(value: unknown, fallback: number, min = 10): number {
   return Math.min(MAX_SAFE_TIMER_MS, sanitizeFiniteInt(value, fallback, min));
+}
+
+export function isContentLengthExceeded(
+  rawHeader: string | null | undefined,
+  maxBytes: number
+): boolean {
+  const raw = rawHeader?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return false;
+  const declared = Number(raw);
+  return !Number.isSafeInteger(declared) || declared > maxBytes;
 }
 
 export function fnv1aHex(input: string): string {

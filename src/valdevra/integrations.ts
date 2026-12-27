@@ -10,7 +10,7 @@ import {
   type SecretProvider,
 } from './governance.ts';
 import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isContentLengthExceeded, own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import {
   createSafeFetch,
   safeJsonParse,
@@ -52,16 +52,12 @@ const DEFAULT_MAX_INTEGRATION_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_INTEGRATION_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
-  const rawCl = response.headers.get('content-length')?.trim();
-  if (rawCl && /^\d+$/.test(rawCl)) {
-    const declared = Number(rawCl);
-    if (!Number.isSafeInteger(declared) || declared > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      throw new ValdevraSecretError(
-        'RESPONSE_TOO_LARGE',
-        `External API response exceeded maxResponseBytes (${maxBytes})`
-      );
-    }
+  if (isContentLengthExceeded(response.headers.get('content-length'), maxBytes)) {
+    await response.body?.cancel().catch(() => {});
+    throw new ValdevraSecretError(
+      'RESPONSE_TOO_LARGE',
+      `External API response exceeded maxResponseBytes (${maxBytes})`
+    );
   }
   if (!response.body || typeof response.body.getReader !== 'function') {
     const text = await response.text();

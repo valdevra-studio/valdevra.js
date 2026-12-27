@@ -9,6 +9,7 @@ import {
 import {
   B64_ALPHA,
   encodeBytesToBase64,
+  isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own,
   sanitizeFiniteInt,
@@ -2449,16 +2450,12 @@ function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): bool
 
 async function readLimitedText(request: Request, maxBodyBytes: number): Promise<string> {
   const safeLimit = sanitizeFiniteInt(maxBodyBytes, 1_048_576, 1);
-  const contentLength = request.headers.get('content-length');
-  if (contentLength) {
-    const declared = Number(contentLength);
-    if (Number.isFinite(declared) && declared > safeLimit) {
-      throw new ValdevraDataError(
-        'PAYLOAD_TOO_LARGE',
-        `Action body exceeds maxBodyBytes (${safeLimit})`,
-        413
-      );
-    }
+  if (isContentLengthExceeded(request.headers.get('content-length'), safeLimit)) {
+    throw new ValdevraDataError(
+      'PAYLOAD_TOO_LARGE',
+      `Action body exceeds maxBodyBytes (${safeLimit})`,
+      413
+    );
   }
   if (request.body && typeof request.body.getReader === 'function') {
     const reader = request.body.getReader();
@@ -2572,8 +2569,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
 
     try {
       if (contentType.includes('multipart/form-data')) {
-        const contentLength = request.headers.get('content-length');
-        if (contentLength && Number(contentLength) > maxBodyBytes) {
+        if (isContentLengthExceeded(request.headers.get('content-length'), maxBodyBytes)) {
           throw new ValdevraDataError('PAYLOAD_TOO_LARGE', 'FormData exceeds limit', 413);
         }
         formDataObj = await request.formData();
@@ -2740,15 +2736,9 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       let target = result.redirectTo;
       if (!target) {
         const ref = request.headers.get('referer');
-        if (ref && !CONTROL_CHAR_RE.test(ref) && HTTP_HIER_RE.test(ref.trim())) {
-          try {
-            const refUrl = new URL(ref.trim());
-            if (refUrl.origin === url.origin) {
-              target = `${refUrl.pathname}${refUrl.search}`;
-            }
-          } catch {
-            // ignore
-          }
+        if (isSameOriginUrl(ref, url.origin.toLowerCase())) {
+          const refUrl = new URL(ref!.trim());
+          target = `${refUrl.pathname}${refUrl.search}`;
         }
       }
       if (!target || !isSafeRedirectTarget(target, { allowedOrigins: options.allowedOrigins })) {

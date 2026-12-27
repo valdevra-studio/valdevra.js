@@ -3391,7 +3391,7 @@ export async function runValdevraCli(
       if (parsed.values.json) {
         log(JSON.stringify({ mode: 'dry-run', host, port, artifactDir, ...artifactStats }, null, 2));
       } else {
-        log(`[dry-run] preview: http://${host}:${port} serving ${artifactDir} (${artifactStats.files} file(s), ${artifactStats.bytes} bytes)`);
+        log(`[dry-run] preview: http://${formatUrlBaseHost(host)}:${port} serving ${artifactDir} (${artifactStats.files} file(s), ${artifactStats.bytes} bytes)`);
       }
       return 0;
     }
@@ -3474,7 +3474,7 @@ export async function runValdevraCli(
     });
     const addr = server.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-    const baseUrl = `http://${host}:${boundPort}`;
+    const baseUrl = `http://${formatUrlBaseHost(host)}:${boundPort}`;
 
     if (parsed.values.smoke) {
       try {
@@ -4122,7 +4122,7 @@ export async function runValdevraCli(
           log(JSON.stringify(dryOut, null, 2));
         } else {
           log(
-            `[dry-run] dev (native-watch): http://${host}:${portNum} sse=/__valdevra/hmr target=${compilerTarget} outDir=${outDir} (cwd=${targetDir})`
+            `[dry-run] dev (native-watch): http://${formatUrlBaseHost(host)}:${portNum} sse=/__valdevra/hmr target=${compilerTarget} outDir=${outDir} (cwd=${targetDir})`
           );
         }
         return 0;
@@ -5844,7 +5844,7 @@ export async function createValdevraDevServer(
         'content-type': 'application/json; charset=utf-8',
         'x-content-type-options': 'nosniff',
       });
-      res.end(JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
+      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
       return;
     }
 
@@ -5877,7 +5877,7 @@ export async function createValdevraDevServer(
 
   const addr = server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
-  const baseUrl = `http://${host}:${boundPort}`;
+  const baseUrl = `http://${formatUrlBaseHost(host)}:${boundPort}`;
 
   if (enableWatch) {
     const queueFileChange = (relOrAbs: string) => {

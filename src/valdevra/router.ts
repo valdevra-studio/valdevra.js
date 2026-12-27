@@ -8,6 +8,7 @@ import {
   UNSAFE_KEYS as UNSAFE_ROUTER_KEYS,
 } from './htmlInternals.ts';
 import {
+  isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own as hasOwnProp,
   sanitizeFiniteInt,
@@ -3477,12 +3478,8 @@ async function parseActionRequestPayload(
   maxBodyBytes: number
 ): Promise<{ ok: true; payload: unknown } | { ok: false; status: number; error: string }> {
   const safeLimit = sanitizeFiniteInt(maxBodyBytes, 1_048_576, 1024);
-  const contentLengthHeader = request.headers.get('content-length');
-  if (contentLengthHeader) {
-    const declaredLen = Number(contentLengthHeader);
-    if (Number.isFinite(declaredLen) && declaredLen > safeLimit) {
-      return payloadTooLarge(safeLimit);
-    }
+  if (isContentLengthExceeded(request.headers.get('content-length'), safeLimit)) {
+    return payloadTooLarge(safeLimit);
   }
 
   const contentType = (request.headers.get('content-type') ?? '').toLowerCase();

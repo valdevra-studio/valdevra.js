@@ -235,7 +235,7 @@ export function cors(options: CorsOptions = {}): NamedMiddleware {
         ctx.res.headers['access-control-max-age'] = String(Math.max(0, Math.floor(options.maxAge)));
       }
 
-      if (ctx.req.method === 'OPTIONS') {
+      if (ctx.req.method.toUpperCase() === 'OPTIONS') {
         ctx.res.status = 204;
         return;
       }
@@ -575,7 +575,7 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
       ctx.res.headers['vary'] = appendVaryHeader(ctx.res.headers['vary'], 'Accept-Encoding');
 
       if (
-        ctx.req.method === 'HEAD' ||
+        ctx.req.method.toUpperCase() === 'HEAD' ||
         ctx.res.status === 101 ||
         ctx.res.status === 204 ||
         ctx.res.status === 205 ||
@@ -588,8 +588,16 @@ export function compress(options: CompressOptions = {}): NamedMiddleware {
         return;
       }
 
-      const reqCc = parseCacheControlDirectives(readHeader(ctx.req.headers, 'cache-control'));
-      const resCc = parseCacheControlDirectives(ctx.res.headers['cache-control']);
+      const rawReqCc = readHeader(ctx.req.headers, 'cache-control');
+      const rawResCc = ctx.res.headers['cache-control'];
+      if (
+        (rawReqCc && CONTROL_CHAR_RE.test(rawReqCc)) ||
+        (rawResCc && CONTROL_CHAR_RE.test(rawResCc))
+      ) {
+        return;
+      }
+      const reqCc = parseCacheControlDirectives(rawReqCc);
+      const resCc = parseCacheControlDirectives(rawResCc);
       if (reqCc.has('no-transform') || resCc.has('no-transform')) {
         return;
       }

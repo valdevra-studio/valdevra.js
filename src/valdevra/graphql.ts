@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GRAPHQL_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { isContentLengthExceeded, own, setOwn } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { TableDefinition } from './repository.ts';
 
@@ -695,11 +695,19 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
     }
     if (tok.kind === 'INT') {
       consume();
-      return { kind: 'Int', value: Number.parseInt(tok.value, 10) };
+      const value = Number.parseInt(tok.value, 10);
+      if (!Number.isSafeInteger(value)) {
+        throw new GraphqlSyntaxError(`Int literal out of safe integer range: "${tok.value}"`, tok.pos);
+      }
+      return { kind: 'Int', value };
     }
     if (tok.kind === 'FLOAT') {
       consume();
-      return { kind: 'Float', value: Number.parseFloat(tok.value) };
+      const value = Number.parseFloat(tok.value);
+      if (!Number.isFinite(value)) {
+        throw new GraphqlSyntaxError(`Float literal out of finite range: "${tok.value}"`, tok.pos);
+      }
+      return { kind: 'Float', value };
     }
     if (tok.kind === 'STRING') {
       consume();
@@ -897,8 +905,7 @@ export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
 function resolveAstValue(node: ValueNode, variables: Record<string, unknown>): unknown {
   switch (node.kind) {
     case 'Variable':
-      return !UNSAFE_GRAPHQL_KEYS.has(node.name) &&
-        Object.prototype.hasOwnProperty.call(variables, node.name)
+      return !UNSAFE_GRAPHQL_KEYS.has(node.name) && own.call(variables, node.name)
         ? variables[node.name]
         : undefined;
     case 'Int':
@@ -1219,11 +1226,11 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
         ],
       };
     }
-    const hasVar = Object.prototype.hasOwnProperty.call(coercedVars, varDef.name);
+    const hasVar = own.call(coercedVars, varDef.name);
     if ((!hasVar || coercedVars[varDef.name] === undefined) && varDef.defaultValue !== undefined) {
       setSafeGraphqlField(coercedVars, varDef.name, resolveAstValue(varDef.defaultValue, coercedVars));
     }
-    const resolvedVar = Object.prototype.hasOwnProperty.call(coercedVars, varDef.name)
+    const resolvedVar = own.call(coercedVars, varDef.name)
       ? coercedVars[varDef.name]
       : undefined;
     if (varDef.required && (resolvedVar === undefined || resolvedVar === null)) {
@@ -1387,8 +1394,7 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
         const responseKey = sel.alias ?? sel.name;
         if (UNSAFE_GRAPHQL_KEYS.has(responseKey)) continue;
         const val =
-          !UNSAFE_GRAPHQL_KEYS.has(sel.name) &&
-          Object.prototype.hasOwnProperty.call(record, sel.name)
+          !UNSAFE_GRAPHQL_KEYS.has(sel.name) && own.call(record, sel.name)
             ? record[sel.name]
             : undefined;
         if (val && typeof val === 'object' && !Array.isArray(val) && sel.selectionSet) {
@@ -1475,8 +1481,7 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
     }
 
     const fieldDef =
-      !UNSAFE_GRAPHQL_KEYS.has(fieldNode.name) &&
-      Object.prototype.hasOwnProperty.call(objectType.fields, fieldNode.name)
+      !UNSAFE_GRAPHQL_KEYS.has(fieldNode.name) && own.call(objectType.fields, fieldNode.name)
         ? objectType.fields[fieldNode.name]
         : undefined;
     if (!fieldDef) {
@@ -1508,7 +1513,7 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
           path,
           variableValues: coercedVars,
         })
-      : source && typeof source === 'object' && Object.prototype.hasOwnProperty.call(source, fieldNode.name)
+      : source && typeof source === 'object' && own.call(source, fieldNode.name)
         ? source[fieldNode.name]
         : undefined;
 
@@ -1596,8 +1601,7 @@ async function readBoundedGraphqlText(
   request: Request,
   maxBytes: number
 ): Promise<{ tooLarge: true; text: '' } | { tooLarge: false; text: string }> {
-  const contentLength = Number(request.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+  if (isContentLengthExceeded(request.headers.get('content-length'), maxBytes)) {
     return { tooLarge: true, text: '' };
   }
   if (!request.body) {

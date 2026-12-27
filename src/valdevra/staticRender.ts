@@ -1,6 +1,6 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
-import { parseCacheControlDirectives } from './runtimeInternals.ts';
+import { own, parseCacheControlDirectives, setOwn } from './runtimeInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -133,12 +133,7 @@ function setSafeStaticRecord(
   value: string
 ): void {
   if (!key || UNSAFE_STATIC_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
+  setOwn(target, key, value);
 }
 
 function withSafeStaticParam(
@@ -209,7 +204,7 @@ function materializePattern(pattern: string, params: Record<string, string | und
   for (const part of parts) {
     if (part.startsWith('*')) {
       const key = part.slice(1) || 'wildcard';
-      const val = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined;
+      const val = own.call(params, key) ? params[key] : undefined;
       if (val) {
         resolved.push(
           ...val
@@ -223,7 +218,7 @@ function materializePattern(pattern: string, params: Record<string, string | und
     }
     if (part.startsWith(':') && part.endsWith('?') && part.length > 2) {
       const key = part.slice(1, -1);
-      const val = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined;
+      const val = own.call(params, key) ? params[key] : undefined;
       if (val !== undefined && val !== '') {
         resolved.push(encodeURIComponent(val));
       }
@@ -231,7 +226,7 @@ function materializePattern(pattern: string, params: Record<string, string | und
     }
     if (part.startsWith(':')) {
       const key = part.slice(1);
-      const val = Object.prototype.hasOwnProperty.call(params, key) ? params[key] : undefined;
+      const val = own.call(params, key) ? params[key] : undefined;
       if (val === undefined) {
         throw new Error(`Missing static path parameter "${key}" for pattern "${pattern}"`);
       }

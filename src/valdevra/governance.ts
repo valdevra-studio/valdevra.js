@@ -288,7 +288,8 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
       return true;
     });
     if (filter.limit !== undefined && Number.isFinite(filter.limit) && filter.limit > 0) {
-      matched = matched.slice(-Math.floor(filter.limit));
+      const lim = Math.floor(filter.limit);
+      matched = lim > 0 ? matched.slice(-lim) : [];
     }
     return matched.map(cloneAuditRecord);
   }

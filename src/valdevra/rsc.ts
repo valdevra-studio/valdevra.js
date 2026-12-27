@@ -3,7 +3,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_RSC_KEYS,
 } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS } from './runtimeInternals.ts';
+import { isContentLengthExceeded, MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -523,8 +523,7 @@ async function readActionBody(
   request: Request,
   maxBytes: number
 ): Promise<{ text: string; tooLarge: false } | { text: ''; tooLarge: true }> {
-  const contentLength = Number(request.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+  if (isContentLengthExceeded(request.headers.get('content-length'), maxBytes)) {
     return { text: '', tooLarge: true };
   }
 
@@ -670,7 +669,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
               rawActionId = record.actionId;
               actionId = record.actionId.trim();
             }
-            payload = Object.prototype.hasOwnProperty.call(record, 'args') ? record.args : record;
+            payload = own.call(record, 'args') ? record.args : record;
           } else {
             payload = parsed;
           }

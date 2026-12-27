@@ -5,7 +5,7 @@ import type {
 } from './artifacts.ts';
 import { ValdevraArtifactError } from './artifacts.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { isContentLengthExceeded, setOwn } from './runtimeInternals.ts';
 
 function toHex(bytes: Uint8Array): string {
   let out = '';
@@ -80,17 +80,13 @@ async function readCloudTextWithLimit(
   errorCode: string,
   label: string
 ): Promise<string> {
-  const clHeader = res.headers?.get?.('content-length')?.trim();
-  if (clHeader && /^\d+$/.test(clHeader)) {
-    const cl = Number(clHeader);
-    if (!Number.isSafeInteger(cl) || cl > maxBytes) {
-      try {
-        await res.body?.cancel();
-      } catch {
-        // Ignore cancellation errors on oversized responses
-      }
-      throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
+  if (isContentLengthExceeded(res.headers?.get?.('content-length'), maxBytes)) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Ignore cancellation errors on oversized responses
     }
+    throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
   }
   if (res.body && typeof res.body.getReader === 'function') {
     const reader = res.body.getReader();

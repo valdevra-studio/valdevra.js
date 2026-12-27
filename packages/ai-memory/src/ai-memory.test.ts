@@ -331,3 +331,35 @@ test('@valdevra/ai-memory ADR-225: addEntry rejects invalid or out-of-range ttlS
     );
   }
 });
+
+test('@valdevra/ai-memory ADR-285: addSession guards fractional and non-finite maxTurns', async () => {
+  const svc = createMemoryService();
+  const session = {
+    id: 'sess-adr285',
+    appName: 'app',
+    userId: 'u1',
+    events: [
+      {
+        id: 'e1',
+        invocationId: 'inv-1',
+        timestamp: new Date().toISOString(),
+        actions: { stateDelta: {} },
+        author: 'user',
+        kind: 'user_message' as const,
+        content: { role: 'user' as const, parts: [{ type: 'text' as const, text: 'first turn' }] },
+      },
+      {
+        id: 'e2',
+        invocationId: 'inv-1',
+        timestamp: new Date().toISOString(),
+        actions: { stateDelta: {} },
+        author: 'agent',
+        kind: 'model_response' as const,
+        content: { role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'second turn' }] },
+      },
+    ],
+  };
+  assert.equal(await svc.addSession(session, { maxTurns: 0.5 }), 0);
+  assert.equal(await svc.addSession(session, { maxTurns: Number.POSITIVE_INFINITY }), 2);
+});
+

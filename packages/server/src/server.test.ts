@@ -13639,3 +13639,469 @@ test('ADR-280: storage HEAD listing & limit validation, and unsafe huge content-
   await assert.rejects(async () => s3.listAll(), /exceeded maximum size/i);
   assert.equal(s3Cancelled, true);
 });
+
+test('ADR-281: unified isContentLengthExceeded() rejects unsafe-integer content-length across all server handlers', async () => {
+  const { isContentLengthExceeded } = await import('../../../src/valdevra/runtimeInternals.ts');
+  const unsafeCl = '9'.repeat(400);
+  const boundaryUnsafeCl = '9007199254740992';
+
+  // 0. Helper boundary checks
+  assert.equal(isContentLengthExceeded(unsafeCl, 1024), true);
+  assert.equal(isContentLengthExceeded(boundaryUnsafeCl, 1024), true);
+  assert.equal(isContentLengthExceeded('1025', 1024), true);
+  assert.equal(isContentLengthExceeded('1024', 1024), false);
+  assert.equal(isContentLengthExceeded('abc', 1024), false);
+  assert.equal(isContentLengthExceeded('-5', 1024), false);
+  assert.equal(isContentLengthExceeded('1e5', 1024), false);
+  assert.equal(isContentLengthExceeded(null, 1024), false);
+  assert.equal(isContentLengthExceeded('   ', 1024), false);
+
+  // 1. graphql.ts createGraphqlHandler
+  const { createGraphqlHandler, defineGraphqlSchema, graphqlQuery } = await import('../../../src/valdevra/graphql.ts');
+  const gqlHandler = createGraphqlHandler({
+    schema: defineGraphqlSchema({
+      query: { ping: graphqlQuery({ type: 'String!', resolve: () => 'pong' }) },
+    }),
+    maxBodyBytes: 1024,
+  });
+  const gqlRes = await gqlHandler(
+    new Request('https://edge.valdevra.dev/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': unsafeCl },
+      body: JSON.stringify({ query: '{ ping }' }),
+    })
+  );
+  assert.equal(gqlRes.status, 413);
+
+  // 2. rsc.ts createRscHandler
+  const rscHandler = createRscHandler({
+    resolveRoot: () => ({ $$typeof: 'valdevra.element', type: 'div', props: {}, children: [] }) as never,
+    actions: [{ id: 'ping', handler: async () => 'pong' }],
+    maxActionBodyBytes: 1024,
+  });
+  const rscRes = await rscHandler(
+    new Request('https://edge.valdevra.dev/_rsc', {
+      method: 'POST',
+      headers: {
+        origin: 'https://edge.valdevra.dev',
+        'content-type': 'application/json',
+        'x-valdevra-action': 'ping',
+        'content-length': unsafeCl,
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(rscRes.status, 413);
+
+  // 3. storage.ts signed upload PUT
+  const { createMemoryStorageAdapter, createStorageDisk } = await import('../../../src/valdevra/storage.ts');
+  const disk = createStorageDisk({
+    adapter: createMemoryStorageAdapter(),
+    signingSecret: 'adr-281-secret-signing-key-32bytes!!',
+    validation: { maxFileSizeBytes: 1024 },
+  });
+  const signedUpload = await disk.createSignedUrl({
+    key: 'uploads/huge.txt',
+    baseUrl: 'https://edge.valdevra.dev/storage',
+    action: 'write',
+    maxBytes: 128,
+    contentType: 'text/plain',
+    ttlSeconds: 60,
+  });
+  const storageHandler = disk.createHttpHandler({ basePath: '/storage' });
+  const signedRes = await storageHandler(
+    new Request(signedUpload.url, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain', 'content-length': unsafeCl },
+      body: 'hi',
+    })
+  );
+  assert.equal(signedRes.status, 413);
+  await disk.close();
+
+  // 4. data.ts createActionHandler (JSON and multipart/form-data)
+  const { createActionHandler, createActionRegistry, defineAction } = await import('../../../src/valdevra/data.ts');
+  const registry = createActionRegistry().register(
+    defineAction({
+      id: 'ping',
+      handler: async () => ({ ok: true }),
+    })
+  );
+  const actionHandler = createActionHandler(registry, { maxBodyBytes: 1024, requireCsrf: false });
+  const actionJsonRes = await actionHandler(
+    new Request('https://edge.valdevra.dev/_valdevra/actions/ping', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': unsafeCl },
+      body: '{}',
+    })
+  );
+  assert.equal(actionJsonRes.status, 413);
+  const actionMpRes = await actionHandler(
+    new Request('https://edge.valdevra.dev/_valdevra/actions/ping', {
+      method: 'POST',
+      headers: {
+        'content-type': 'multipart/form-data; boundary=----adr281',
+        'content-length': boundaryUnsafeCl,
+      },
+      body: '------adr281--',
+    })
+  );
+  assert.equal(actionMpRes.status, 413);
+
+  // 5. auth.ts fetchOidcDiscovery cancels body stream on unsafe-integer content-length
+  const { fetchOidcDiscovery } = await import('../../../src/valdevra/auth.ts');
+  let oidcCancelled = false;
+  await assert.rejects(
+    () =>
+      fetchOidcDiscovery('https://idp.example.test', {
+        fetchFn: async () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                oidcCancelled = true;
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json', 'content-length': unsafeCl },
+            }
+          ),
+      }),
+    /exceeded maximum size/i
+  );
+  assert.equal(oidcCancelled, true);
+
+  // 6. edgeHttp.ts parseRequestBody preserves raw string declaredBytes on unsafe-integer content-length
+  const { parseRequestBody } = await import('../../../src/valdevra/edgeHttp.ts');
+  const { ValdevraHttpError } = await import('../../../src/valdevra/telemetry.ts');
+  await assert.rejects(
+    () =>
+      parseRequestBody(
+        new Request('https://edge.valdevra.dev/upload', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'content-length': unsafeCl },
+          body: '{}',
+        }),
+        { maxBodyBytes: 1024 }
+      ),
+    (err: unknown) =>
+      err instanceof ValdevraHttpError &&
+      err.statusCode === 413 &&
+      (err.details as { declaredBytes?: unknown } | undefined)?.declaredBytes === unsafeCl
+  );
+
+  // 7. router.ts createRouteRequestHandler rejects unsafe-integer content-length on route action
+  const { createRouteRequestHandler, createRouter } = await import('../../../src/valdevra/router.ts');
+  const router = createRouter([
+    {
+      path: '/items',
+      action: async () => ({ ok: true }),
+    },
+  ]);
+  const routeHandler = createRouteRequestHandler(router, { maxBodyBytes: 1024, csrfProtect: false });
+  const routeRes = await routeHandler(
+    new Request('https://edge.valdevra.dev/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': unsafeCl },
+      body: '{}',
+    })
+  );
+  assert.equal(routeRes.status, 413);
+});
+
+test('ADR-282: cookieCsrfGuard fails closed on control-char x-forwarded-host, negotiateResponse null-body, compress Cache-Control controls, and GraphQL literal bounds', async () => {
+  // 1. cookieCsrfGuard fails closed on control-char x-forwarded-host (trustProxy: true)
+  const { cookieCsrfGuard, negotiateResponse, compressWebResponse } = await import(
+    '../../../src/valdevra/edgeHttp.ts'
+  );
+  const guard = cookieCsrfGuard({ trustProxy: true });
+  let nextCalled = false;
+  const csrfCtx = {
+    req: {
+      method: 'POST' as const,
+      path: '/api/mutate',
+      headers: {
+        origin: 'https://app.example.test',
+        host: 'app.example.test',
+        'x-forwarded-host': 'evil.example.test\r\nX-Injected: 1',
+      },
+    },
+    res: { status: 200, headers: {} as Record<string, string>, body: undefined as unknown },
+    state: {},
+  };
+  await guard.handler(csrfCtx as never, async () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(csrfCtx.res.status, 403);
+
+  // 2. negotiateResponse handles HEAD and null-body 204/205 without throwing
+  const headRes = negotiateResponse(
+    new Request('https://app.example.test/item', {
+      method: 'HEAD',
+      headers: { accept: 'application/json' },
+    }),
+    { hello: 'world' },
+    { headers: { 'content-length': '999', 'transfer-encoding': 'chunked' } }
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.body, null);
+  assert.equal(headRes.headers.get('content-length'), null);
+  assert.equal(headRes.headers.get('transfer-encoding'), null);
+
+  for (const status of [204, 205]) {
+    const nbRes = negotiateResponse(
+      new Request('https://app.example.test/item', { headers: { accept: 'text/html' } }),
+      { ignored: true },
+      { status, headers: { 'content-length': '50' } }
+    );
+    assert.equal(nbRes.status, status);
+    assert.equal(nbRes.body, null);
+    assert.equal(nbRes.headers.get('content-length'), null);
+  }
+
+  // 3. compressWebResponse skips compression on control-char Cache-Control
+  const largeText = 'valdevra-compressible-'.repeat(100);
+  const cwrRes = await compressWebResponse(
+    {
+      method: 'GET',
+      headers: {
+        get: (name: string) => {
+          const l = name.toLowerCase();
+          if (l === 'accept-encoding') return 'gzip';
+          if (l === 'cache-control') return 'public\r\nno-transform';
+          return null;
+        },
+      },
+    } as unknown as Request,
+    new Response(largeText, {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    }),
+    { thresholdBytes: 16 }
+  );
+  assert.equal(cwrRes.headers.get('content-encoding'), null);
+  assert.equal(await cwrRes.text(), largeText);
+
+  const cwrResBadCc = await compressWebResponse(
+    new Request('https://app.example.test/data', {
+      headers: { 'accept-encoding': 'gzip' },
+    }),
+    new Response(largeText, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public\u007fmax-age=60',
+      },
+    }),
+    { thresholdBytes: 16 }
+  );
+  assert.equal(cwrResBadCc.headers.get('content-encoding'), null);
+  assert.equal(await cwrResBadCc.text(), largeText);
+
+  // 4. compress() middleware skips compression on control-char Cache-Control
+  const { compress } = await import('../../../src/valdevra/middleware.ts');
+  const mw = compress({ thresholdBytes: 16 });
+  const mwCtx = {
+    req: {
+      method: 'GET' as const,
+      path: '/data',
+      headers: {
+        'accept-encoding': 'gzip',
+        'cache-control': 'public\nmax-age=60',
+      },
+    },
+    res: {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' } as Record<string, string>,
+      body: largeText as unknown,
+    },
+    state: {},
+  };
+  await mw.handler(mwCtx as never, async () => {});
+  assert.equal(mwCtx.res.headers['content-encoding'], undefined);
+  assert.equal(mwCtx.res.body, largeText);
+
+  // 5. graphql.ts rejects unsafe Int literals and non-finite Float literals
+  const { parseGraphqlDocument, GraphqlSyntaxError } = await import('../../../src/valdevra/graphql.ts');
+  assert.throws(() => parseGraphqlDocument('{ f(n: 9007199254740992) }'), GraphqlSyntaxError);
+  assert.throws(() => parseGraphqlDocument(`{ f(n: ${'9'.repeat(40)}) }`), GraphqlSyntaxError);
+  assert.throws(() => parseGraphqlDocument('{ f(x: 1e999) }'), GraphqlSyntaxError);
+  const validAst = parseGraphqlDocument('{ f(n: 9007199254740991, x: 3.14) }');
+  assert.equal(validAst.operations.length, 1);
+});
+
+test('ADR-283: cron step overflow, repository safe-integer limit/offset/paginate bounds, and action referer userinfo guard', async () => {
+  // 1. jobs.ts rejects unsafe-integer and Infinity cron steps
+  const { matchesCronExpression } = await import('../../../src/valdevra/jobs.ts');
+  const now = new Date('2026-12-27T00:05:00Z');
+  assert.equal(matchesCronExpression('*/5 * * * *', now), true);
+  assert.throws(() => matchesCronExpression('*/9007199254740992 * * * *', now), /Invalid cron step/i);
+  assert.throws(() => matchesCronExpression(`*/${'9'.repeat(400)} * * * *`, now), /Invalid cron step/i);
+
+  // 2. repository.ts rejects unsafe-integer limit/offset/paginate bounds
+  const { compileSqlQuery, compileAggregateSql, defineTable, createRepository } = await import(
+    '../../../src/valdevra/repository.ts'
+  );
+  assert.throws(
+    () => compileSqlQuery({ table: 'items', limit: 1e20 }),
+    /safe integer/i
+  );
+  assert.throws(
+    () => compileSqlQuery({ table: 'items', offset: Number.MAX_SAFE_INTEGER + 1 }),
+    /safe integer/i
+  );
+  assert.throws(
+    () => compileAggregateSql({ table: 'items', fn: 'count', limit: 1e20 }),
+    /safe integer/i
+  );
+  const { v } = await import('../../../src/valdevra/validator.ts');
+  const itemsTable = defineTable<{ id: number; name: string }>({
+    name: 'items',
+    primaryKey: 'id',
+    schema: v.object({ id: v.number(), name: v.string() }),
+  });
+  const repo = createRepository(itemsTable);
+  assert.throws(() => repo.query().limit(1e20), /safe integer/i);
+  assert.throws(() => repo.query().offset(1e20), /safe integer/i);
+  assert.throws(
+    () => repo.query().paginate({ limit: Number.MAX_SAFE_INTEGER }),
+    /safe integer/i
+  );
+  await assert.rejects(
+    () =>
+      repo.query().paginateOn(
+        { dialect: 'postgres', query: async () => ({ rows: [], rowCount: 0 }) } as never,
+        { limit: Number.MAX_SAFE_INTEGER }
+      ),
+    /safe integer/i
+  );
+
+  // 3. data.ts createActionHandler ignores Referer with embedded userinfo during form redirect fallback
+  const { createActionHandler, createActionRegistry, defineAction } = await import(
+    '../../../src/valdevra/data.ts'
+  );
+  const registry = createActionRegistry().register(
+    defineAction({
+      id: 'save',
+      csrf: false,
+      handler: async () => ({ saved: true }),
+    })
+  );
+  const handler = createActionHandler(registry, {
+    requireCsrf: false,
+    defaultRedirectPath: '/safe-home',
+  });
+  const res = await handler(
+    new Request('https://edge.valdevra.dev/_valdevra/actions/save', {
+      method: 'POST',
+      headers: {
+        accept: 'text/html',
+        'content-type': 'application/json',
+        referer: 'https://user:pass@edge.valdevra.dev/from-ref',
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get('location'), '/safe-home');
+});
+
+test('ADR-284: SSE retry safe-integer guard, audit fractional limit, OpenAPI HEAD client, and lowercase head compress bypass', async () => {
+  // 1. streaming.ts omits non-safe-integer retry values (no invalid scientific notation like 1e+21)
+  const { formatSseFrame, createSseStream } = await import('../../../src/valdevra/streaming.ts');
+  assert.equal(formatSseFrame({ data: 'ok', retry: 1e21 }), 'data: ok\n\n');
+  assert.equal(formatSseFrame({ data: 'ok', retry: 500.9 }), 'retry: 500\ndata: ok\n\n');
+  const sse = createSseStream({ retryMs: 1e21 });
+  sse.close();
+  const sseText = await sse.toResponse().text();
+  assert.ok(!sseText.includes('retry:'), `Expected no invalid retry frame, got: ${sseText}`);
+
+  // 2. governance.ts createAuditLog().query({ limit: 0.5 }) returns [] instead of all events via slice(-0)
+  const { createAuditLog } = await import('../../../src/valdevra/governance.ts');
+  const audit = createAuditLog();
+  audit.record({ category: 'auth', action: 'login', outcome: 'allowed' });
+  audit.record({ category: 'auth', action: 'logout', outcome: 'allowed' });
+  assert.deepEqual(audit.query({ limit: 0.5 }), []);
+  assert.equal(audit.query({ limit: 1.9 }).length, 1);
+
+  // 3. openapi.ts generateTypeScriptClient emits Promise<void> and skips res.json() for HEAD endpoints
+  const { generateTypeScriptClient } = await import('../../../src/valdevra/openapi.ts');
+  const { defineEndpoint } = await import('../../../src/valdevra/ssr.ts');
+  const headEndpoints = [
+    defineEndpoint({
+      id: 'checkHealth',
+      method: 'HEAD' as unknown as 'GET',
+      path: '/health',
+      summary: 'Check health',
+      handler: () => undefined,
+    }),
+  ];
+  const headClient = generateTypeScriptClient(
+    {
+      openapi: '3.1.0',
+      info: { title: 'Test', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {},
+      components: { securitySchemes: {}, schemas: {} },
+    },
+    headEndpoints
+  );
+  assert.ok(headClient.includes('async checkHealth('));
+  assert.ok(headClient.includes('): Promise<void> {'));
+  assert.ok(!headClient.includes('res.json()'));
+
+  // 4. middleware.ts compress() skips compression for lowercase 'head' requests
+  const { compress } = await import('../../../src/valdevra/middleware.ts');
+  const mw = compress({ thresholdBytes: 1 });
+  const ctx = {
+    req: { method: 'head', path: '/data', headers: { 'accept-encoding': 'gzip' } },
+    res: { status: 200, headers: { 'content-type': 'text/plain' }, body: 'hello world' },
+    state: {},
+  };
+  await mw.handler(ctx as never, async () => {});
+  assert.equal(ctx.res.headers['content-encoding' as keyof typeof ctx.res.headers], undefined);
+});
+
+test('ADR-285: responseCache lowercase head/get key sharing and cors lowercase options preflight', async () => {
+  // 1. edgeHttp.ts createResponseCache normalizes lowercase 'get' and 'head' to the same cache key
+  const { responseCache } = await import('../../../src/valdevra/edgeHttp.ts');
+  let hits = 0;
+  const cache = responseCache({ ttlMs: 10_000 });
+  const getCtx = {
+    req: { method: 'get', path: '/cached', headers: {} },
+    res: { status: 200, headers: {}, body: null as unknown },
+    state: {},
+  };
+  await cache.handler(getCtx as never, async () => {
+    hits += 1;
+    getCtx.res.body = 'payload';
+    getCtx.res.headers = { 'cache-control': 'public, max-age=60' };
+  });
+  const headCtx = {
+    req: { method: 'head', path: '/cached', headers: {} },
+    res: { status: 200, headers: {}, body: null as unknown },
+    state: {},
+  };
+  await cache.handler(headCtx as never, async () => {
+    hits += 1;
+  });
+  assert.equal(hits, 1);
+
+  // 2. middleware.ts cors() handles lowercase 'options' preflight with 204
+  const { cors } = await import('../../../src/valdevra/middleware.ts');
+  const corsMw = cors({ origin: 'https://app.valdevra.dev' });
+  let nextCalled = false;
+  const optCtx = {
+    req: { method: 'options', path: '/api', headers: { origin: 'https://app.valdevra.dev' } },
+    res: { status: 200, headers: {}, body: undefined },
+    state: {},
+  };
+  await corsMw.handler(optCtx as never, async () => {
+    nextCalled = true;
+  });
+  assert.equal(optCtx.res.status, 204);
+  assert.equal(nextCalled, false);
+});
+
+

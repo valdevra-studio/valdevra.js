@@ -10,7 +10,9 @@ import {
 import { CONTROL_CHAR_RE, escapeHtmlText, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_OBJECT_KEYS } from './htmlInternals.ts';
 import {
   appendVaryHeader,
+  isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
+  own,
   parseCacheControlDirectives,
   readHeaderCI,
   setOwn,
@@ -334,15 +336,11 @@ export function cookieCsrfGuard(
       const origin = getHeaderCI('origin');
       const referer = getHeaderCI('referer');
       const csrfSrc = origin || referer;
-      const rawForwardedHost = trustProxy ? getHeaderCI('x-forwarded-host') : undefined;
-      const rawHostHeader = getHeaderCI('host');
-      const forwardedHost =
-        rawForwardedHost && !CONTROL_CHAR_RE.test(rawForwardedHost)
-          ? rawForwardedHost.split(',')[0]?.trim()
-          : undefined;
+      const rawHost = (trustProxy && getHeaderCI('x-forwarded-host')) || getHeaderCI('host');
       const host =
-        forwardedHost ||
-        (rawHostHeader && !CONTROL_CHAR_RE.test(rawHostHeader) ? rawHostHeader.trim() : undefined);
+        rawHost && !CONTROL_CHAR_RE.test(rawHost)
+          ? rawHost.split(',')[0]?.trim() || undefined
+          : undefined;
       const customVal = getHeaderCI(customHeader);
       const hasCustomHeader =
         typeof customVal === 'string' && customVal.trim().length > 0 && !CONTROL_CHAR_RE.test(customVal);
@@ -541,7 +539,8 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
   let revalidationErrors = 0;
 
   const defaultKeyFn = (req: ValdevraRequest) => {
-    const normalizedMethod = req.method === 'HEAD' ? 'GET' : req.method;
+    const upperMethod = req.method.toUpperCase();
+    const normalizedMethod = upperMethod === 'HEAD' ? 'GET' : upperMethod;
     const rawPath = req.path;
     const qIdx = rawPath.indexOf('?');
     const basePath = qIdx >= 0 ? rawPath.slice(0, qIdx) : rawPath;
@@ -1224,7 +1223,7 @@ function sanitizeParsedJson<T = unknown>(value: T, depth = 0): T {
 
 function appendFieldValue(target: Record<string, unknown>, key: string, value: unknown): void {
   if (UNSAFE_OBJECT_KEYS.has(key)) return;
-  if (Object.prototype.hasOwnProperty.call(target, key)) {
+  if (own.call(target, key)) {
     const existing = target[key];
     if (Array.isArray(existing)) {
       existing.push(value);
@@ -1290,15 +1289,14 @@ export async function parseRequestBody(
   const contentType = rawContentType.split(';')[0].trim().toLowerCase();
 
   const declaredLenRaw = request.headers.get('content-length');
-  if (declaredLenRaw !== null) {
-    const declaredLen = Number(declaredLenRaw);
-    if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
-      throw new ValdevraHttpError(413, 'Payload Too Large', {
-        code: 'PAYLOAD_TOO_LARGE',
-        expose: true,
-        details: { maxBodyBytes, declaredBytes: declaredLen },
-      });
-    }
+  if (isContentLengthExceeded(declaredLenRaw, maxBodyBytes)) {
+    const rawTrimmed = declaredLenRaw?.trim() ?? '';
+    const rawNum = Number(rawTrimmed);
+    throw new ValdevraHttpError(413, 'Payload Too Large', {
+      code: 'PAYLOAD_TOO_LARGE',
+      expose: true,
+      details: { maxBodyBytes, declaredBytes: Number.isSafeInteger(rawNum) ? rawNum : rawTrimmed },
+    });
   }
 
   if (request.body === null) {
@@ -1734,6 +1732,24 @@ export function negotiateResponse(
     );
   }
 
+  const isNullBody =
+    request.method.toUpperCase() === 'HEAD' ||
+    status === 101 ||
+    status === 204 ||
+    status === 205 ||
+    status === 304;
+  if (isNullBody) {
+    for (const k of Object.keys(headers)) {
+      const lk = k.toLowerCase();
+      if (lk === 'content-length' || lk === 'transfer-encoding') {
+        delete headers[k];
+      }
+    }
+    if (status === 101 || status === 204 || status === 205 || status === 304) {
+      return new Response(null, { status, headers });
+    }
+  }
+
   const chosen = matched ?? supported[0] ?? 'application/json';
   if (chosen === 'text/html') {
     headers['content-type'] = 'text/html; charset=utf-8';
@@ -1742,7 +1758,7 @@ export function negotiateResponse(
       : typeof data === 'string'
         ? data
         : `<pre>${escapeHtmlText(JSON.stringify(data ?? null, null, 2))}</pre>`;
-    return new Response(html, { status, headers });
+    return new Response(isNullBody ? null : html, { status, headers });
   }
   if (chosen === 'text/plain') {
     headers['content-type'] = 'text/plain; charset=utf-8';
@@ -1751,11 +1767,11 @@ export function negotiateResponse(
       : typeof data === 'string'
         ? data
         : JSON.stringify(data ?? null);
-    return new Response(text, { status, headers });
+    return new Response(isNullBody ? null : text, { status, headers });
   }
 
   headers['content-type'] = 'application/json; charset=utf-8';
-  return new Response(JSON.stringify(data ?? null), { status, headers });
+  return new Response(isNullBody ? null : JSON.stringify(data ?? null), { status, headers });
 }
 
 export async function compressWebResponse(
@@ -1788,12 +1804,18 @@ export async function compressWebResponse(
     });
   }
 
-  const reqCc = parseCacheControlDirectives(request.headers.get('cache-control') ?? undefined);
-  const resCc = parseCacheControlDirectives(headers.get('cache-control') ?? undefined);
+  const rawReqCc = request.headers.get('cache-control') ?? undefined;
+  const rawResCc = headers.get('cache-control') ?? undefined;
+  const reqCcCtrl = Boolean(rawReqCc && CONTROL_CHAR_RE.test(rawReqCc));
+  const resCcCtrl = Boolean(rawResCc && CONTROL_CHAR_RE.test(rawResCc));
+  const reqCc = reqCcCtrl ? null : parseCacheControlDirectives(rawReqCc);
+  const resCc = resCcCtrl ? null : parseCacheControlDirectives(rawResCc);
   const contentType = (headers.get('content-type') ?? '').toLowerCase();
   if (
-    reqCc.has('no-transform') ||
-    resCc.has('no-transform') ||
+    reqCcCtrl ||
+    resCcCtrl ||
+    reqCc?.has('no-transform') ||
+    resCc?.has('no-transform') ||
     contentType.includes('text/event-stream')
   ) {
     return new Response(response.body, {

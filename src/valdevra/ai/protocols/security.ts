@@ -3,7 +3,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as DANGEROUS_KEYS,
 } from '../../htmlInternals.ts';
-import { sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
+import { isContentLengthExceeded, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -400,15 +400,15 @@ export async function readBoundedText(
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
     throw new ValdevraAiError('INVALID_CONFIG', `${label} maxBytes must be a positive finite number`);
   }
-  const contentLength = Number(source.headers.get('content-length'));
-  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+  const rawContentLength = source.headers.get('content-length');
+  if (isContentLengthExceeded(rawContentLength, maxBytes)) {
     try {
       await source.body?.cancel();
     } catch {
       // Best-effort cancellation
     }
     throw new ProtocolBodyLimitError(
-      `${label} size ${contentLength} exceeds maxBytes (${maxBytes})`,
+      `${label} size ${rawContentLength?.trim()} exceeds maxBytes (${maxBytes})`,
       maxBytes
     );
   }

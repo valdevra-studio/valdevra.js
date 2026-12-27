@@ -1545,3 +1545,35 @@ test('@valdevra/ai-protocols ADR-279: MCP client handles 205 Reset Content and f
   assert.equal(ok.status, 200);
   assert.deepEqual(capturedHeaders, { 'x-safe': 'yes' });
 });
+
+test('@valdevra/ai-protocols ADR-281: readBoundedText rejects unsafe-integer content-length and defers malformed values to byte counting', async () => {
+  const { readBoundedText, ProtocolBodyLimitError } = await import(
+    '../../../src/valdevra/ai/protocols/security.ts'
+  );
+
+  for (const unsafeCl of ['9007199254740992', '9'.repeat(400)]) {
+    let cancelled = false;
+    const res = new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      { status: 200, headers: { 'content-length': unsafeCl } }
+    );
+    await assert.rejects(
+      () => readBoundedText(res, 1024, 'Test protocol response'),
+      (err: unknown) => err instanceof ProtocolBodyLimitError
+    );
+    assert.equal(cancelled, true, `Expected stream cancellation for content-length=${unsafeCl}`);
+  }
+
+  for (const malformedCl of ['abc', '-5', '1e5']) {
+    const okText = await readBoundedText(
+      new Response('ok', { status: 200, headers: { 'content-length': malformedCl } }),
+      1024,
+      'Test protocol response'
+    );
+    assert.equal(okText, 'ok');
+  }
+});

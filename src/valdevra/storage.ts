@@ -3,7 +3,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_STORAGE_META_KEYS,
 } from './htmlInternals.ts';
-import { isIsoExpired, MAX_SAFE_TIMER_MS, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isContentLengthExceeded, isIsoExpired, MAX_SAFE_TIMER_MS, utf8, utf8Dec } from './runtimeInternals.ts';
 import { matchesIfNoneMatch } from './ssr.ts';
 import type {
   ArtifactRecordMetadata,
@@ -3038,8 +3038,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
 
           const effectiveMaxBytes =
             claims.maxBytes !== undefined ? Math.min(claims.maxBytes, maxFileSizeBytes) : maxFileSizeBytes;
-          const declaredLen = Number(request.headers.get('content-length'));
-          if (Number.isFinite(declaredLen) && declaredLen > effectiveMaxBytes) {
+          if (isContentLengthExceeded(request.headers.get('content-length'), effectiveMaxBytes)) {
             return new Response(
               JSON.stringify({ error: `Payload exceeds signed maxBytes (${effectiveMaxBytes}B)` }),
               { status: 413, headers: { 'content-type': 'application/json' } }
@@ -3138,15 +3137,11 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
           return serveDownloadResponse(request, keyFromUrl, { actor });
         }
         if (method === 'PUT' || method === 'POST') {
-          const rawCl = request.headers.get('content-length')?.trim();
-          if (rawCl && /^\d+$/.test(rawCl)) {
-            const declaredLen = Number(rawCl);
-            if (!Number.isSafeInteger(declaredLen) || declaredLen > maxFileSizeBytes) {
-              return new Response(
-                JSON.stringify({ error: `Payload exceeds maxFileSizeBytes (${maxFileSizeBytes}B)` }),
-                { status: 413, headers: { 'content-type': 'application/json' } }
-              );
-            }
+          if (isContentLengthExceeded(request.headers.get('content-length'), maxFileSizeBytes)) {
+            return new Response(
+              JSON.stringify({ error: `Payload exceeds maxFileSizeBytes (${maxFileSizeBytes}B)` }),
+              { status: 413, headers: { 'content-type': 'application/json' } }
+            );
           }
           const bytes = request.body
             ? await readStreamWithLimit(request.body, maxFileSizeBytes)

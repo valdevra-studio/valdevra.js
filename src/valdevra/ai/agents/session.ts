@@ -195,7 +195,9 @@ export function createMemorySessionService(
         : undefined;
     const slice =
       boundedMaxEvents !== undefined && record.events.length > boundedMaxEvents
-        ? record.events.slice(-boundedMaxEvents)
+        ? boundedMaxEvents > 0
+          ? record.events.slice(-boundedMaxEvents)
+          : []
         : record.events;
     return {
       id: record.id,
