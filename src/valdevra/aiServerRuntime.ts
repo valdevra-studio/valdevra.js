@@ -1,4 +1,5 @@
 import { CONTROL_CHAR_RE } from './htmlInternals.ts';
+import { isPlainObject as isPlainRecord } from './runtimeInternals.ts';
 import { v } from './validator.ts';
 import type { AuditLog } from './governance.ts';
 import { createCapabilityRegistry, defineCapability } from './governance.ts';
@@ -91,10 +92,6 @@ function safeJsonForSummary(value: unknown): string {
 
 const MAX_SERVER_AI_PROMPT_CHARS = 16_384;
 const MAX_SERVER_AI_NOTE_CHARS = 2_048;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 function normalizeAiIdentifier(raw: unknown, label: string, fallback?: string): string {
   if (raw === undefined && fallback !== undefined) return fallback;

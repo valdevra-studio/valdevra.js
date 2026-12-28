@@ -1,11 +1,12 @@
-import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { bytesToHex, fnv1aHex, own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { CONTROL_CHAR_RE } from './htmlInternals.ts';
+import { bytesToHex, fnv1aHex, own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, sanitizeShallowRecord, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
   type ZodLikeSchema,
 } from './adapters.ts';
 import type { Schema } from './validator.ts';
+import { constantTimeEqual } from './security.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Structured, Tamper-Evident Security Audit Log (FNV-1a + Optional HMAC-SHA256)
@@ -95,15 +96,6 @@ function computeAuditEventHash(
   return `${fnv1aHex(payload)}${fnv1aHex(payload.split('').reverse().join(''))}`;
 }
 
-function timingSafeEqualStr(a: string, b: string): boolean {
-  const len = Math.max(a.length, b.length);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < len; i++) {
-    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  }
-  return diff === 0;
-}
-
 async function computeHmacSha256Hex(secret: string, payload: string): Promise<string> {
   const keyBytes = utf8.encode(secret);
   let key: CryptoKey;
@@ -121,9 +113,6 @@ async function computeHmacSha256Hex(secret: string, payload: string): Promise<st
   const sig = await crypto.subtle.sign('HMAC', key, utf8.encode(payload));
   return bytesToHex(new Uint8Array(sig));
 }
-
-const clampMinInt = (val: unknown, min: number, fallback: number): number =>
-  sanitizeFiniteInt(val, fallback, min);
 
 function formatSchemaIssues(errors: Array<{ path: string; message: string }>): string[] {
   return errors.map((e) => `${e.path}: ${e.message}`);
@@ -150,15 +139,10 @@ function emitGovAudit(
   });
 }
 
-function cloneAuditMeta(
+const cloneAuditMeta = (
   meta: Record<string, string | number | boolean>
-): Record<string, string | number | boolean> {
-  const out: Record<string, string | number | boolean> = {};
-  for (const [k, v] of Object.entries(meta)) {
-    if (!UNSAFE_META_KEYS.has(k)) setSafeProp(out, k, v);
-  }
-  return out;
-}
+): Record<string, string | number | boolean> =>
+  sanitizeShallowRecord(meta) as Record<string, string | number | boolean>;
 
 function sanitizeEventInput(input: AuditEventInput): AuditEventInput {
   return {
@@ -180,7 +164,7 @@ function cloneAuditRecord(e: AuditEventRecord): AuditEventRecord {
 }
 
 export function createAuditLog(options: { maxEvents?: number; signingSecret?: string } = {}) {
-  const maxEvents = clampMinInt(options.maxEvents, 10, 500);
+  const maxEvents = sanitizeFiniteInt(options.maxEvents, 500, 10);
   const signingSecret = options.signingSecret;
   const events: AuditEventRecord[] = [];
   const listeners = new Set<(event: AuditEventRecord) => void>();
@@ -355,7 +339,7 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
         secret,
         `${ev.seq}:${ev.timestamp}:${ev.previousHash}:${ev.hash}`
       );
-      if (!timingSafeEqualStr(ev.hmac, expectedSig)) return failCrypto(i, ev.seq, 'invalid_hmac');
+      if (!constantTimeEqual(ev.hmac, expectedSig)) return failCrypto(i, ev.seq, 'invalid_hmac');
       signedCount += 1;
     }
 
@@ -845,7 +829,7 @@ export function createCapabilityRegistry(options: {
   maxConcurrentTotal?: number;
   hooks?: CapabilityRegistryHooks;
 } = {}) {
-  const maxConcurrentTotal = clampMinInt(options.maxConcurrentTotal, 1, 64);
+  const maxConcurrentTotal = sanitizeFiniteInt(options.maxConcurrentTotal, 64, 1);
   const entries = new Map<
     string,
     {
@@ -947,7 +931,7 @@ export function createCapabilityRegistry(options: {
 
   function checkRateLimit(cleanId: string, policy: CapabilityRateLimitPolicy, actorId?: string): void {
     const safeWindowMs = Number.isFinite(policy.windowMs) ? Math.max(1, policy.windowMs) : 60_000;
-    const safeMaxCalls = clampMinInt(policy.maxCalls, 1, 1);
+    const safeMaxCalls = sanitizeFiniteInt(policy.maxCalls, 1, 1);
     const key = JSON.stringify([cleanId, actorId ?? 'anonymous']);
     const now = Date.now();
     if (rateBuckets.size > 1024) {
@@ -998,7 +982,7 @@ export function createCapabilityRegistry(options: {
     }
 
     const capMaxConcurrent =
-      def.maxConcurrent !== undefined ? clampMinInt(def.maxConcurrent, 1, 1) : undefined;
+      def.maxConcurrent !== undefined ? sanitizeFiniteInt(def.maxConcurrent, 1, 1) : undefined;
     if (capMaxConcurrent !== undefined && record.active >= capMaxConcurrent) {
       denyCap(cleanId, 'QUOTA_EXCEEDED', `Capability "${cleanId}" concurrency quota (${capMaxConcurrent}) exceeded`, `Capability concurrency quota (${capMaxConcurrent}) exceeded`, invokeOpts.actorId);
     }

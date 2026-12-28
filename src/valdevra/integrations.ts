@@ -10,7 +10,7 @@ import {
   type SecretProvider,
 } from './governance.ts';
 import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, own, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isContentLengthExceeded, isPlainObject, own, sanitizeShallowRecord, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 import {
   createSafeFetch,
   safeJsonParse,
@@ -160,22 +160,36 @@ export interface SecretRefOptions {
 }
 
 export function secretRef(key: string, options: SecretRefOptions = {}): CredentialRef {
+  const safeOptions: SecretRefOptions = isPlainObject(options) ? options : {};
   const cleanKey = normalizeIdentifier(key, 'INVALID_SECRET_KEY', 'Credential reference key');
   const integrationId =
-    options.integrationId !== undefined
-      ? normalizeIdentifier(options.integrationId, 'INVALID_SCOPE', 'Integration id')
+    safeOptions.integrationId !== undefined
+      ? normalizeIdentifier(safeOptions.integrationId, 'INVALID_SCOPE', 'Integration id')
       : undefined;
   const projectId =
-    options.projectId !== undefined
-      ? normalizeIdentifier(options.projectId, 'INVALID_SCOPE', 'Project id')
+    safeOptions.projectId !== undefined
+      ? normalizeIdentifier(safeOptions.projectId, 'INVALID_SCOPE', 'Project id')
       : undefined;
+  let environment: IntegrationEnvironment | undefined;
+  if (safeOptions.environment !== undefined) {
+    if (
+      typeof safeOptions.environment !== 'string' ||
+      !(INTEGRATION_ENVIRONMENTS as readonly string[]).includes(safeOptions.environment)
+    ) {
+      throw new ValdevraSecretError(
+        'INVALID_ENVIRONMENT',
+        `Unsupported integration environment "${String(safeOptions.environment)}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
+      );
+    }
+    environment = safeOptions.environment as IntegrationEnvironment;
+  }
   return Object.freeze({
     __type: 'valdevra.secret_ref',
     key: cleanKey,
     ...(integrationId ? { integrationId } : {}),
     ...(projectId ? { projectId } : {}),
-    ...(options.environment ? { environment: options.environment } : {}),
-    required: options.required ?? true,
+    ...(environment ? { environment } : {}),
+    required: typeof safeOptions.required === 'boolean' ? safeOptions.required : true,
   });
 }
 
@@ -242,8 +256,14 @@ export interface IntegrationDefinition<TOptions extends Record<string, unknown> 
 export function defineIntegration<TOptions extends Record<string, unknown> = Record<string, unknown>>(
   def: IntegrationDefinition<TOptions>
 ): IntegrationDefinition<TOptions> {
+  if (!isPlainObject(def)) {
+    throw new ValdevraSecretError('INVALID_INTEGRATION', 'Integration definition must be a plain object');
+  }
   normalizeIdentifier(def.id, 'INVALID_INTEGRATION', 'Integration id');
   normalizeIdentifier(def.name, 'INVALID_INTEGRATION', 'Integration name');
+  if (!Array.isArray(def.credentialFields)) {
+    throw new ValdevraSecretError('INVALID_INTEGRATION', 'Integration credentialFields must be an array');
+  }
   return def;
 }
 
@@ -269,6 +289,7 @@ interface EncryptedSecretEntry {
 }
 
 export function maskSecretValue(value: string): string {
+  if (typeof value !== 'string') return '';
   const len = value.length;
   if (len === 0) return '';
   if (len <= 6) return '••••••';
@@ -291,14 +312,26 @@ function normalizeScopePart(value: string, fallback: string): string {
   return cleaned;
 }
 
-function sanitizePlainOptions(input: Record<string, unknown> | undefined): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input)) {
-    if (UNSAFE_KEYS.has(k)) continue;
-    setOwn(out, k, v);
+function validateCredentialEntries(credentials: unknown): Array<[string, string]> {
+  if (!isPlainObject(credentials)) {
+    throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credentials must be a plain object');
   }
-  return out;
+  const validated: Array<[string, string]> = [];
+  for (const [rawKey, rawVal] of Object.entries(credentials)) {
+    if (UNSAFE_KEYS.has(rawKey)) continue;
+    if (CONTROL_CHAR_RE.test(rawKey)) {
+      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
+    }
+    const cleanKey = rawKey.trim();
+    if (!cleanKey || UNSAFE_KEYS.has(cleanKey) || typeof rawVal !== 'string') continue;
+    if (CONTROL_CHAR_RE.test(rawVal)) {
+      throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credential value contains illegal control characters');
+    }
+    const cleanVal = rawVal.trim();
+    if (!cleanVal) continue;
+    validated.push([cleanKey, cleanVal]);
+  }
+  return validated;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -333,7 +366,13 @@ export interface EncryptedSecretStore extends SecretProvider {
 export function createEncryptedSecretStore(
   options: EncryptedSecretStoreOptions = {}
 ): EncryptedSecretStore {
-  const name = options.name ?? 'encrypted-vault';
+  const safeOptions: EncryptedSecretStoreOptions = isPlainObject(options) ? options : {};
+  const name =
+    typeof safeOptions.name === 'string' && safeOptions.name.trim()
+      ? safeOptions.name
+      : 'encrypted-vault';
+  const masterKeyOption = safeOptions.masterKey;
+  const auditLog = safeOptions.auditLog;
   const entries = new Map<string, EncryptedSecretEntry>();
   let keyPromise: Promise<CryptoKey> | null = null;
 
@@ -352,8 +391,8 @@ export function createEncryptedSecretStore(
     if (keyPromise) return keyPromise;
     const pending = (async () => {
       const subtle = getCryptoSubtle();
-      if (options.masterKey instanceof Uint8Array) {
-        if (options.masterKey.byteLength !== 32) {
+      if (masterKeyOption instanceof Uint8Array) {
+        if (masterKeyOption.byteLength !== 32) {
           throw new ValdevraSecretError(
             'INVALID_MASTER_KEY',
             'AES-256-GCM masterKey Uint8Array must be exactly 32 bytes'
@@ -361,14 +400,25 @@ export function createEncryptedSecretStore(
         }
         return subtle.importKey(
           'raw',
-          toArrayBuffer(options.masterKey),
+          toArrayBuffer(masterKeyOption),
           { name: 'AES-GCM' },
           false,
           ['encrypt', 'decrypt']
         );
       }
-      if (options.masterKey) {
-        return options.masterKey;
+      if (masterKeyOption !== undefined) {
+        if (
+          typeof masterKeyOption === 'object' &&
+          masterKeyOption !== null &&
+          'algorithm' in masterKeyOption &&
+          'type' in masterKeyOption
+        ) {
+          return masterKeyOption as CryptoKey;
+        }
+        throw new ValdevraSecretError(
+          'INVALID_MASTER_KEY',
+          'AES-256-GCM masterKey must be a 32-byte Uint8Array or CryptoKey'
+        );
       }
       const generatedBytes = new Uint8Array(32);
       try {
@@ -447,7 +497,7 @@ export function createEncryptedSecretStore(
     };
     entries.set(cleanKey, entry);
 
-    options.auditLog?.record({
+    auditLog?.record({
       category: 'secret',
       action: isRotation ? 'vault:rotate' : 'vault:write',
       outcome: 'allowed',
@@ -512,7 +562,7 @@ export function createEncryptedSecretStore(
       entry.iv = new Uint8Array(0);
       entry.revoked = true;
       entry.updatedAt = nowIso();
-      options.auditLog?.record({
+      auditLog?.record({
         category: 'secret',
         action: 'vault:revoke',
         outcome: 'allowed',
@@ -528,6 +578,7 @@ export function createEncryptedSecretStore(
       return entry ? toMeta(cleanKey, entry) : null;
     },
     listMetadata: (prefix = '') => {
+      if (typeof prefix !== 'string') return [];
       const out: EncryptedSecretMetadata[] = [];
       for (const [k, entry] of entries) {
         if (prefix && !k.startsWith(prefix)) continue;
@@ -803,14 +854,14 @@ export interface CreateIntegrationRegistryOptions {
   requirePermissions?: boolean;
 }
 
-function assertValidEnvironment(env: string | undefined, fallback: IntegrationEnvironment): IntegrationEnvironment {
-  if (!env) return fallback;
-  if ((INTEGRATION_ENVIRONMENTS as readonly string[]).includes(env)) {
+function assertValidEnvironment(env: unknown, fallback: IntegrationEnvironment): IntegrationEnvironment {
+  if (env === undefined || env === '') return fallback;
+  if (typeof env === 'string' && (INTEGRATION_ENVIRONMENTS as readonly string[]).includes(env)) {
     return env as IntegrationEnvironment;
   }
   throw new ValdevraSecretError(
     'INVALID_ENVIRONMENT',
-    `Unsupported integration environment "${env}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
+    `Unsupported integration environment "${String(env)}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
   );
 }
 
@@ -832,12 +883,13 @@ function buildStateKey(
 }
 
 export function createIntegrationRegistry(options: CreateIntegrationRegistryOptions = {}) {
-  const defaultProjectId = normalizeScopePart(options.defaultProjectId ?? 'default', 'default');
-  const defaultEnvironment = options.defaultEnvironment ?? 'development';
-  const requirePermissions = options.requirePermissions ?? false;
-  const auditLog = options.auditLog;
+  const safeOptions: CreateIntegrationRegistryOptions = isPlainObject(options) ? options : {};
+  const defaultProjectId = normalizeScopePart(safeOptions.defaultProjectId ?? 'default', 'default');
+  const defaultEnvironment = assertValidEnvironment(safeOptions.defaultEnvironment, 'development');
+  const requirePermissions = safeOptions.requirePermissions ?? false;
+  const auditLog = safeOptions.auditLog;
   const secretStore =
-    options.secretStore ?? createEncryptedSecretStore({ name: 'integration-vault', auditLog });
+    safeOptions.secretStore ?? createEncryptedSecretStore({ name: 'integration-vault', auditLog });
   const secretManager = createSecretManager({
     providers: [secretStore],
     defaultTtlSeconds: 0,
@@ -850,12 +902,18 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   function register<TOptions extends Record<string, unknown>>(
     def: IntegrationDefinition<TOptions>
   ): void {
-    const cleanId = normalizeIdentifier(def.id, 'INVALID_INTEGRATION', 'Integration id');
-    manifests.set(cleanId, def as unknown as IntegrationDefinition);
+    const validated = defineIntegration(def);
+    const cleanId = normalizeIdentifier(validated.id, 'INVALID_INTEGRATION', 'Integration id');
+    manifests.set(cleanId, validated as unknown as IntegrationDefinition);
   }
 
-  for (const manifest of options.manifests ?? []) {
-    register(manifest);
+  if (safeOptions.manifests !== undefined) {
+    if (!Array.isArray(safeOptions.manifests)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'Integration manifests must be an array');
+    }
+    for (const manifest of safeOptions.manifests) {
+      register(manifest);
+    }
   }
 
   function requireManifest(integrationId: string): IntegrationDefinition {
@@ -879,8 +937,10 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     actorId?: string,
     resource?: string
   ): void {
-    if (!requirePermissions && !granted) return;
-    const set = new Set(granted ?? []);
+    if (!requirePermissions && granted === undefined) return;
+    const set = new Set(
+      Array.isArray(granted) ? granted.filter((p): p is string => typeof p === 'string') : []
+    );
     if (set.has('*') || set.has('integrations:admin') || set.has(required)) return;
     auditLog?.record({
       category: 'permission',
@@ -958,7 +1018,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       configured,
       status,
       endpoint: state?.endpoint ?? manifest.defaultEndpoint ?? null,
-      options: state ? sanitizePlainOptions(state.options) : {},
+      options: state ? sanitizeShallowRecord(state.options) : {},
       permissions: state ? [...state.permissions] : [...(manifest.permissions ?? [])],
       credentials: creds,
       lastTest: state?.lastTest ?? null,
@@ -967,7 +1027,13 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   }
 
   function assertSafeEndpoint(raw: string | null | undefined): string | null {
-    if (!raw) return null;
+    if (raw === null || raw === undefined || raw === '') return null;
+    if (typeof raw !== 'string') {
+      throw new ValdevraSecretError(
+        'INVALID_ENDPOINT',
+        'Rejected integration endpoint URL: must be a string'
+      );
+    }
     if (CONTROL_CHAR_RE.test(raw)) {
       throw new ValdevraSecretError(
         'INVALID_ENDPOINT',
@@ -990,6 +1056,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   }
 
   async function configure(input: ConfigureIntegrationInput): Promise<IntegrationStatus> {
+    if (!isPlainObject(input)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'Configure input must be a plain object');
+    }
     const manifest = requireManifest(input.integrationId);
     const { projectId, environment } = getScope(input.projectId, input.environment);
     checkPermission(input.grantedPermissions, 'integrations:write', input.actorId, manifest.id);
@@ -997,9 +1066,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const stateKey = buildStateKey(projectId, environment, manifest.id);
     const prev = states.get(stateKey);
 
-    let nextOptions = prev ? sanitizePlainOptions(prev.options) : {};
+    let nextOptions = prev ? sanitizeShallowRecord(prev.options) : {};
     if (input.options) {
-      nextOptions = { ...nextOptions, ...sanitizePlainOptions(input.options) };
+      nextOptions = { ...nextOptions, ...sanitizeShallowRecord(input.options) };
     }
     if (manifest.optionsSchema) {
       const parsed = await adaptSchema(manifest.optionsSchema).safeParseAsync(nextOptions);
@@ -1007,7 +1076,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
         const msg = parsed.errors.map((e) => `${e.path}: ${e.message}`).join('; ');
         throw new ValdevraSecretError('INVALID_OPTIONS', `Integration options invalid: ${msg}`);
       }
-      nextOptions = sanitizePlainOptions(parsed.data as Record<string, unknown>);
+      nextOptions = sanitizeShallowRecord(parsed.data as Record<string, unknown>);
     }
 
     const nextEndpoint =
@@ -1040,26 +1109,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
           })()
         : prev?.permissions ?? [...(manifest.permissions ?? [])];
 
-    const validatedCredentials: Array<[string, string]> = [];
+    let validatedCredentials: Array<[string, string]> = [];
     if (input.credentials !== undefined) {
-      if (!input.credentials || typeof input.credentials !== 'object' || Array.isArray(input.credentials)) {
-        throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credentials must be a plain object');
-      }
-      for (const [rawKey, rawVal] of Object.entries(input.credentials)) {
-        if (UNSAFE_KEYS.has(rawKey)) continue;
-        if (CONTROL_CHAR_RE.test(rawKey)) {
-          throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
-        }
-        const cleanKey = rawKey.trim();
-        if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
-        if (typeof rawVal !== 'string') continue;
-        if (CONTROL_CHAR_RE.test(rawVal)) {
-          throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credential value contains illegal control characters');
-        }
-        const cleanVal = rawVal.trim();
-        if (!cleanVal) continue;
-        validatedCredentials.push([cleanKey, cleanVal]);
-      }
+      validatedCredentials = validateCredentialEntries(input.credentials);
       for (const [cleanKey, cleanVal] of validatedCredentials) {
         const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
         await secretStore.setSecret(vaultKey, cleanVal);
@@ -1103,28 +1155,14 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     actorId?: string;
     grantedPermissions?: readonly string[];
   }): Promise<IntegrationStatus> {
+    if (!isPlainObject(input)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'Rotate credentials input must be a plain object');
+    }
     const manifest = requireManifest(input.integrationId);
     const { projectId, environment } = getScope(input.projectId, input.environment);
     checkPermission(input.grantedPermissions, 'integrations:rotate', input.actorId, manifest.id);
 
-    if (!input.credentials || typeof input.credentials !== 'object' || Array.isArray(input.credentials)) {
-      throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credentials must be a plain object');
-    }
-    const validatedCredentials: Array<[string, string]> = [];
-    for (const [rawKey, rawVal] of Object.entries(input.credentials)) {
-      if (UNSAFE_KEYS.has(rawKey)) continue;
-      if (CONTROL_CHAR_RE.test(rawKey)) {
-        throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential key contains illegal control characters');
-      }
-      const cleanKey = rawKey.trim();
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey) || typeof rawVal !== 'string') continue;
-      if (CONTROL_CHAR_RE.test(rawVal)) {
-        throw new ValdevraSecretError('INVALID_SECRET_VALUE', 'Credential value contains illegal control characters');
-      }
-      const cleanVal = rawVal.trim();
-      if (!cleanVal) continue;
-      validatedCredentials.push([cleanKey, cleanVal]);
-    }
+    const validatedCredentials = validateCredentialEntries(input.credentials);
 
     if (validatedCredentials.length === 0) {
       throw new ValdevraSecretError(
@@ -1150,7 +1188,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       integrationId: manifest.id,
       enabled: prev?.enabled ?? true,
       endpoint: prev?.endpoint ?? null,
-      options: prev ? sanitizePlainOptions(prev.options) : {},
+      options: prev ? sanitizeShallowRecord(prev.options) : {},
       permissions: prev?.permissions ?? [...(manifest.permissions ?? [])],
       lastTest: prev?.lastTest ?? null,
       updatedAt: now,
@@ -1176,12 +1214,18 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     actorId?: string;
     grantedPermissions?: readonly string[];
   }): IntegrationStatus {
+    if (!isPlainObject(input)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'Revoke credentials input must be a plain object');
+    }
     const manifest = requireManifest(input.integrationId);
     const { projectId, environment } = getScope(input.projectId, input.environment);
     checkPermission(input.grantedPermissions, 'integrations:revoke', input.actorId, manifest.id);
 
+    if (input.keys !== undefined && !Array.isArray(input.keys)) {
+      throw new ValdevraSecretError('INVALID_SECRET_KEY', 'Credential keys must be an array');
+    }
     const targetKeys =
-      input.keys && input.keys.length > 0
+      Array.isArray(input.keys) && input.keys.length > 0
         ? input.keys
         : manifest.credentialFields.map((f) => f.key);
     let revokedCount = 0;
@@ -1231,6 +1275,12 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     actorId?: string;
     grantedPermissions?: readonly string[];
   }): IntegrationStatus {
+    if (!isPlainObject(input)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'setEnabled input must be a plain object');
+    }
+    if (typeof input.enabled !== 'boolean') {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'enabled must be a boolean');
+    }
     const manifest = requireManifest(input.integrationId);
     const { projectId, environment } = getScope(input.projectId, input.environment);
     checkPermission(input.grantedPermissions, 'integrations:write', input.actorId, manifest.id);
@@ -1243,7 +1293,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       integrationId: manifest.id,
       enabled: input.enabled,
       endpoint: prev?.endpoint ?? null,
-      options: prev ? sanitizePlainOptions(prev.options) : {},
+      options: prev ? sanitizeShallowRecord(prev.options) : {},
       permissions: prev?.permissions ?? [...(manifest.permissions ?? [])],
       lastTest: prev?.lastTest ?? null,
       updatedAt: nowIso(),
@@ -1272,11 +1322,13 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       allowDisabled?: boolean;
     } = {}
   ): Promise<string | null> {
+    const safeCtx = isPlainObject(ctx) ? ctx : {};
     const manifest = requireManifest(integrationId);
-    const { projectId, environment } = getScope(ctx.projectId, ctx.environment);
+    const cleanKey = normalizeIdentifier(key, 'INVALID_SECRET_KEY', 'Credential key');
+    const { projectId, environment } = getScope(safeCtx.projectId, safeCtx.environment);
     const state = states.get(buildStateKey(projectId, environment, manifest.id));
 
-    if (!ctx.allowDisabled && state && !state.enabled) {
+    if (!safeCtx.allowDisabled && state && !state.enabled) {
       throw new ValdevraSecretError(
         'INTEGRATION_DISABLED',
         `Integration "${manifest.id}" is disabled in "${projectId}/${environment}"`
@@ -1284,19 +1336,19 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     }
 
     for (const perm of state?.permissions ?? manifest.permissions ?? []) {
-      checkPermission(ctx.grantedPermissions, perm, ctx.actorId, manifest.id);
+      checkPermission(safeCtx.grantedPermissions, perm, safeCtx.actorId, manifest.id);
     }
 
-    const vaultKey = buildVaultKey(projectId, environment, manifest.id, key);
+    const vaultKey = buildVaultKey(projectId, environment, manifest.id, cleanKey);
     const envelope = await secretManager.resolveSecret(vaultKey, {
-      actorId: ctx.actorId,
+      actorId: safeCtx.actorId,
       bypassCache: true,
     });
     if (!envelope) {
-      if (ctx.required) {
+      if (safeCtx.required) {
         throw new ValdevraSecretError(
           'CREDENTIAL_NOT_FOUND',
-          `Required credential "${key}" for integration "${manifest.id}" is not configured in "${projectId}/${environment}"`
+          `Required credential "${cleanKey}" for integration "${manifest.id}" is not configured in "${projectId}/${environment}"`
         );
       }
       return null;
@@ -1316,16 +1368,17 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     if (!isSecretRef(ref)) {
       throw new ValdevraSecretError('INVALID_SECRET_REF', 'Expected a valid CredentialRef from secretRef()');
     }
+    const safeCtx = isPlainObject(ctx) ? ctx : {};
     if (ref.integrationId) {
       return resolveCredential(ref.integrationId, ref.key, {
-        projectId: ref.projectId ?? ctx.projectId,
-        environment: ref.environment ?? ctx.environment,
+        projectId: ref.projectId ?? safeCtx.projectId,
+        environment: ref.environment ?? safeCtx.environment,
         required: ref.required,
-        actorId: ctx.actorId,
-        grantedPermissions: ctx.grantedPermissions,
+        actorId: safeCtx.actorId,
+        grantedPermissions: safeCtx.grantedPermissions,
       });
     }
-    const env = await secretManager.resolveSecret(ref.key, { actorId: ctx.actorId, bypassCache: true });
+    const env = await secretManager.resolveSecret(ref.key, { actorId: safeCtx.actorId, bypassCache: true });
     if (!env && ref.required) {
       throw new ValdevraSecretError('SECRET_NOT_FOUND', `Required secret reference "${ref.key}" was not found`);
     }
@@ -1353,6 +1406,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     actorId?: string;
     grantedPermissions?: readonly string[];
   }): Promise<IntegrationTestResult> {
+    if (!isPlainObject(input)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'testConnection input must be a plain object');
+    }
     const manifest = requireManifest(input.integrationId);
     const { projectId, environment } = getScope(input.projectId, input.environment);
     checkPermission(input.grantedPermissions, 'integrations:read', input.actorId, manifest.id);
@@ -1368,10 +1424,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     if (manifest.validate) {
       const validation = await manifest.validate(status.options, present);
       if (!validation.ok) {
+        const errorText = Array.isArray(validation.errors) ? validation.errors.join('; ') : '';
         result = {
           ok: false,
           latencyMs: Number((performance.now() - started).toFixed(2)),
-          message: secretManager.redactText(validation.errors.join('; ') || 'Validation failed'),
+          message: secretManager.redactText(errorText || 'Validation failed'),
           checkedAt: nowIso(),
         };
         const stateKey = buildStateKey(projectId, environment, manifest.id);
@@ -1391,7 +1448,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       };
     } else if (manifest.testConnection) {
       try {
-        const granted = new Set(input.grantedPermissions ?? []);
+        const granted = new Set(
+          Array.isArray(input.grantedPermissions)
+            ? input.grantedPermissions.filter((p): p is string => typeof p === 'string')
+            : []
+        );
         const rawRes = await manifest.testConnection(status.options, {
           integrationId: manifest.id,
           projectId,
@@ -1452,6 +1513,15 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
   }
 
   async function executeExternalApi(req: ExternalApiRequest): Promise<ExternalApiResponse> {
+    if (!isPlainObject(req)) {
+      throw new ValdevraSecretError('INVALID_INTEGRATION', 'External API request must be a plain object');
+    }
+    if (req.allowedHosts !== undefined && !Array.isArray(req.allowedHosts)) {
+      throw new ValdevraSecretError('SSRF_BLOCKED', 'allowedHosts must be an array of hostnames');
+    }
+    if (req.fetch !== undefined && typeof req.fetch !== 'function') {
+      throw new ValdevraSecretError('EXTERNAL_API_ERROR', 'Custom fetch implementation must be a function');
+    }
     const urlCheck = validateOutboundUrl(req.url, {
       allowedHosts: req.allowedHosts,
       allowHttp: req.allowHttp ?? false,
@@ -1466,7 +1536,8 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
 
     const parsedUrl = new URL(req.url);
     const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(req.headers ?? {})) {
+    const rawHeaders = isPlainObject(req.headers) ? req.headers : {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
       if (typeof v !== 'string') continue;
       const lower = k.trim().toLowerCase();
       if (
@@ -1541,7 +1612,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       }
     }
 
-    const method = (req.method ?? 'GET').toUpperCase();
+    const rawMethod = req.method === undefined ? 'GET' : req.method;
+    if (typeof rawMethod !== 'string' || !rawMethod.trim()) {
+      throw new ValdevraSecretError('INVALID_METHOD', 'HTTP method must be a non-empty string');
+    }
+    const method = rawMethod.trim().toUpperCase();
     const init: RequestInit = { method, headers };
     if (req.body !== undefined && method !== 'GET' && method !== 'HEAD') {
       if (typeof req.body === 'string') {
@@ -1651,10 +1726,11 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     environment?: IntegrationEnvironment;
     category?: IntegrationCategory;
   } = {}): IntegrationStatus[] {
-    const { projectId, environment } = getScope(filter.projectId, filter.environment);
+    const safeFilter = isPlainObject(filter) ? filter : {};
+    const { projectId, environment } = getScope(safeFilter.projectId, safeFilter.environment);
     const out: IntegrationStatus[] = [];
     for (const manifest of manifests.values()) {
-      if (filter.category && manifest.category !== filter.category) continue;
+      if (safeFilter.category && manifest.category !== safeFilter.category) continue;
       out.push(buildStatus(manifest, projectId, environment));
     }
     return out;
@@ -1664,8 +1740,9 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     integrationId: string,
     scope: { projectId?: string; environment?: IntegrationEnvironment } = {}
   ): IntegrationStatus {
+    const safeScope = isPlainObject(scope) ? scope : {};
     const manifest = requireManifest(integrationId);
-    const { projectId, environment } = getScope(scope.projectId, scope.environment);
+    const { projectId, environment } = getScope(safeScope.projectId, safeScope.environment);
     return buildStatus(manifest, projectId, environment);
   }
 

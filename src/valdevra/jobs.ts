@@ -1,4 +1,4 @@
-import { MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
 
 export type EventListenerFn<T> = (payload: T) => void | Promise<void>;
 
@@ -14,10 +14,6 @@ export interface EventBusEmitResult {
   fulfilled: number;
   rejected: number;
   errors: unknown[];
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 export function createEventBus<TEvents extends Record<string, unknown>>() {

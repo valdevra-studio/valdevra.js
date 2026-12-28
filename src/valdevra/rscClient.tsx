@@ -6,7 +6,7 @@ import {
   UNSAFE_CSS_RE as UNSAFE_FLIGHT_CSS_RE,
   UNSAFE_KEYS as UNSAFE_FLIGHT_KEYS,
 } from './htmlInternals.ts';
-import { own, setOwn, utf8 } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, own, setOwn, utf8 } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra React Server Components — Browser-Safe Flight Wire Client
@@ -59,10 +59,6 @@ const URL_BEARING_PROPS = new Set([
 const SRCSET_PROPS = new Set(['srcset', 'imagesrcset']);
 const NON_NEGATIVE_INT_RE = /^\d+$/;
 const MAX_FLIGHT_RECONSTRUCT_DEPTH = 64;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function sanitizeFlightJson<T = unknown>(
   value: T,

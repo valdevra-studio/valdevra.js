@@ -3,32 +3,20 @@ import {
   UNSAFE_KEYS as UNSAFE_TELEMETRY_KEYS,
 } from './htmlInternals.ts';
 import {
-  bytesToHex,
+  randomHex,
   readHeaderCI,
   sanitizeFiniteInt,
   sanitizeSafeTimeoutMs,
+  sanitizeShallowRecord,
   setOwn,
 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { ValdevraValidationError } from './validator.ts';
 
-function sanitizeAttributes(
+const sanitizeAttributes = (
   attrs?: Record<string, TraceAttributeValue>
-): Record<string, TraceAttributeValue> {
-  const out: Record<string, TraceAttributeValue> = {};
-  if (!attrs) return out;
-  for (const [k, v] of Object.entries(attrs)) {
-    if (UNSAFE_TELEMETRY_KEYS.has(k)) continue;
-    setOwn(out, k, v);
-  }
-  return out;
-}
-
-function randomHex(byteLength: number): string {
-  const bytes = new Uint8Array(byteLength);
-  globalThis.crypto.getRandomValues(bytes);
-  return bytesToHex(bytes);
-}
+): Record<string, TraceAttributeValue> =>
+  sanitizeShallowRecord(attrs) as Record<string, TraceAttributeValue>;
 
 function toUnixNanoString(epochMs: number): string {
   const safeMs = Number.isFinite(epochMs) ? epochMs : Date.now();

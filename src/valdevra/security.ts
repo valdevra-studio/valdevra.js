@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { bytesToHex, encodeBytesToBase64 as bytesToBase64, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, sanitizeFiniteInt, sanitizeFiniteNumber, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
+import { bytesToHex, encodeBytesToBase64 as bytesToBase64, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt, sanitizeFiniteNumber, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -54,9 +54,7 @@ function parseSafeDigits(raw: string): number | null {
 }
 
 function randomTokenHex(byteLength = 16): string {
-  const buf = new Uint8Array(clampInt(byteLength, 16, 8, 64));
-  globalThis.crypto.getRandomValues(buf);
-  return bytesToHex(buf);
+  return randomHex(clampInt(byteLength, 16, 8, 64));
 }
 
 async function importHmacKey(secret: string, algorithm: 'SHA-256' | 'SHA-512' = 'SHA-256'): Promise<CryptoKey> {

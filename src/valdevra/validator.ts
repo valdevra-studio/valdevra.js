@@ -1,14 +1,14 @@
 import { BAD_HTTP_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { own, setOwn } from './runtimeInternals.ts';
+import { isPlainObject as isObjRecord, own, setOwn } from './runtimeInternals.ts';
 
 const hasOwn = (obj: object, key: PropertyKey): boolean => own.call(obj, key);
-const isObjRecord = (val: unknown): val is Record<string, unknown> =>
-  typeof val === 'object' && val !== null && !Array.isArray(val);
 const isUnsafeObjKey = (key: string): boolean => UNSAFE_KEYS.has(key);
 const errResult = (path: string, message: string, code: string) => ({
   success: false as const,
   errors: [{ path: path || 'root', message, code }],
 });
+const finalize = <T>(errors: ValidationIssue[], data: T): SafeParseResult<T> =>
+  errors.length > 0 ? { success: false, errors } : { success: true, data };
 
 export interface ValidationIssue {
   path: string;
@@ -595,8 +595,7 @@ export class StringSchema extends BaseSchema<string> {
         errors.push({ ...issue, path: path || 'root' });
       }
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: normalized };
+    return finalize(errors, normalized);
   }
 }
 
@@ -714,8 +713,7 @@ export class NumberSchema extends BaseSchema<number> {
         errors.push({ ...issue, path: path || 'root' });
       }
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: input };
+    return finalize(errors, input);
   }
 }
 
@@ -963,8 +961,7 @@ export class ArraySchema<T> extends BaseSchema<T[]> {
         result.push(parsed.data);
       }
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: result };
+    return finalize(errors, result);
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<T[]>> {
@@ -993,8 +990,7 @@ export class ArraySchema<T> extends BaseSchema<T[]> {
       if (!parsed.success) errors.push(...parsed.errors);
       else result.push(parsed.data);
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: result };
+    return finalize(errors, result);
   }
 }
 
@@ -1156,8 +1152,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
       }
     }
 
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: output as ShapeOutput<S> };
+    return finalize(errors, output as ShapeOutput<S>);
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<ShapeOutput<S>>> {
@@ -1193,8 +1188,7 @@ export class ObjectSchema<S extends Record<string, Schema<unknown>>> extends Bas
       }
     }
 
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: output as ShapeOutput<S> };
+    return finalize(errors, output as ShapeOutput<S>);
   }
 }
 
@@ -1400,8 +1394,7 @@ export class TupleSchema<T extends readonly Schema<any>[]> extends BaseSchema<Tu
       if (!parsed.success) errors.push(...parsed.errors);
       else out.push(parsed.data);
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: out as unknown as TupleOutput<T> };
+    return finalize(errors, out as unknown as TupleOutput<T>);
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<TupleOutput<T>>> {
@@ -1422,8 +1415,7 @@ export class TupleSchema<T extends readonly Schema<any>[]> extends BaseSchema<Tu
       if (!parsed.success) errors.push(...parsed.errors);
       else out.push(parsed.data);
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: out as unknown as TupleOutput<T> };
+    return finalize(errors, out as unknown as TupleOutput<T>);
   }
 }
 
@@ -1518,8 +1510,7 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
         setOwn(output, k, parsed.data);
       }
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: output };
+    return finalize(errors, output);
   }
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<Record<string, V>>> {
     if (!isObjRecord(input)) return errResult(path, 'Expected record object', 'invalid_type');
@@ -1538,8 +1529,7 @@ export class RecordSchema<V> extends BaseSchema<Record<string, V>> {
       if (!parsed.success) errors.push(...parsed.errors);
       else setOwn(output, k, parsed.data);
     }
-    if (errors.length > 0) return { success: false, errors };
-    return { success: true, data: output };
+    return finalize(errors, output);
   }
 }
 

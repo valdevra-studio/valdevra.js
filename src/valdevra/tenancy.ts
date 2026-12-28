@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
-import { own, readHeaderCI, setOwn } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, own, readHeaderCI, setOwn } from './runtimeInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
 import type { WhereFilter } from './repository.ts';
@@ -103,10 +103,6 @@ export interface RegisterTenantInput {
 
 export interface CreateTenantRegistryOptions {
   maxTenants?: number;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 export function createTenantRegistry(

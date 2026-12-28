@@ -412,8 +412,46 @@ function matchObjectSubset(actual: unknown, subset: unknown, seen = new WeakSet<
   seen.add(subset);
 
   try {
-    if (subset instanceof Date || subset instanceof RegExp) {
+    if (subset instanceof Date || subset instanceof RegExp || subset instanceof Error || ArrayBuffer.isView(subset)) {
       return deepEqual(actual, subset, false);
+    }
+    if (subset instanceof Set) {
+      if (!(actual instanceof Set)) return false;
+      const actualItems = Array.from(actual.values());
+      const used = new Array<boolean>(actualItems.length).fill(false);
+      for (const sItem of subset.values()) {
+        let matched = false;
+        for (let i = 0; i < actualItems.length; i++) {
+          if (!used[i] && deepEqual(actualItems[i], sItem, false)) {
+            used[i] = true;
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) return false;
+      }
+      return true;
+    }
+    if (subset instanceof Map) {
+      if (!(actual instanceof Map)) return false;
+      const actualEntries = Array.from(actual.entries());
+      const used = new Array<boolean>(actualEntries.length).fill(false);
+      for (const [sk, sv] of subset.entries()) {
+        let matched = false;
+        for (let i = 0; i < actualEntries.length; i++) {
+          if (
+            !used[i] &&
+            deepEqual(actualEntries[i][0], sk, false) &&
+            matchObjectSubset(actualEntries[i][1], sv, seen)
+          ) {
+            used[i] = true;
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) return false;
+      }
+      return true;
     }
     if (Array.isArray(subset)) {
       if (!Array.isArray(actual) || actual.length !== subset.length) return false;
@@ -501,8 +539,9 @@ function loadSafeSnapshots(target: Map<string, string>, source: Record<string, u
 }
 
 export function createSnapshotStore(options: SnapshotStoreOptions = {}): SnapshotStore {
+  const safeOptions: SnapshotStoreOptions = isPlainOrCustomObject(options) ? options : {};
   const snapshots = new Map<string, string>();
-  if (options.initial) loadSafeSnapshots(snapshots, options.initial);
+  if (isPlainOrCustomObject(safeOptions.initial)) loadSafeSnapshots(snapshots, safeOptions.initial);
   let matched = 0;
   let created = 0;
   let updated = 0;
@@ -510,7 +549,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
 
   return {
     match(name: string, value: unknown): SnapshotMatchResult {
-      const cleanName = name.trim();
+      const cleanName = typeof name === 'string' ? name.trim() : '';
       if (!cleanName) {
         throw new Error('Snapshot name must not be empty');
       }
@@ -525,7 +564,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
         matched += 1;
         return { matched: true, name: cleanName, expected, received };
       }
-      if (options.updateSnapshots) {
+      if (safeOptions.updateSnapshots) {
         snapshots.set(cleanName, received);
         updated += 1;
         return { matched: true, name: cleanName, expected, received, updated: true };
@@ -536,6 +575,9 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
     get: (name) => snapshots.get(name),
     has: (name) => snapshots.has(name),
     set: (name, serialized) => {
+      if (typeof name !== 'string' || !name.trim()) {
+        throw new Error('Snapshot name must not be empty');
+      }
       snapshots.set(name, serialized);
     },
     delete: (name) => snapshots.delete(name),
@@ -1447,13 +1489,27 @@ interface DescribeScope {
   afterEach: Array<() => Promise<void> | void>;
 }
 
+function safeFormatValue(val: unknown): string {
+  try {
+    return String(val);
+  } catch {
+    return serializeSnapshotValue(val, 0);
+  }
+}
+
 function formatEachTitle(template: string, row: unknown, index: number): string {
   const args = Array.isArray(row) ? row : [row];
   let argIdx = 0;
-  let formatted = template.replace(/%([sdj%])/g, (match, spec) => {
+  let formatted = template.replace(/%([sdj%])/g, (_match, spec) => {
     if (spec === '%') return '%';
     const val = args[argIdx++];
-    if (spec === 'd') return String(Number(val));
+    if (spec === 'd') {
+      try {
+        return String(Number(val));
+      } catch {
+        return 'NaN';
+      }
+    }
     if (spec === 'j') {
       try {
         return JSON.stringify(val);
@@ -1461,11 +1517,11 @@ function formatEachTitle(template: string, row: unknown, index: number): string 
         return serializeSnapshotValue(val, 0);
       }
     }
-    return String(val);
+    return safeFormatValue(val);
   });
   if (isPlainOrCustomObject(row)) {
     formatted = formatted.replace(/\$([a-zA-Z0-9_]+)/g, (_m, key: string) =>
-      own.call(row, key) ? String((row as Record<string, unknown>)[key]) : _m
+      own.call(row, key) ? safeFormatValue((row as Record<string, unknown>)[key]) : _m
     );
   }
   return formatted.replace(/\$#/g, String(index));
@@ -1518,7 +1574,8 @@ async function runWithTimeout(
 }
 
 export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOptions = {}): TestSuite {
-  const defaultTimeoutMs = suiteOptions.defaultTimeoutMs ?? 5000;
+  const safeSuiteOpts: TestSuiteOptions = isPlainOrCustomObject(suiteOptions) ? suiteOptions : {};
+  const defaultTimeoutMs = safeSuiteOpts.defaultTimeoutMs ?? 5000;
   const registered: RegisteredCase[] = [];
   const beforeAllHooks: Array<() => Promise<void> | void> = [];
   const afterAllHooks: Array<() => Promise<void> | void> = [];
@@ -1534,6 +1591,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
     fn?: TestCaseFn,
     options: TestCaseOptions = {}
   ): void {
+    const safeOpts: TestCaseOptions = isPlainOrCustomObject(options) ? options : {};
     const prefixes = scopes.map((s) => s.prefix).filter(Boolean);
     const fullName = prefixes.length > 0 ? `${prefixes.join(' > ')} > ${name}` : name;
     const scopeBeforeEach = scopes.flatMap((s) => s.beforeEach);
@@ -1542,8 +1600,8 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
       name: fullName,
       fn,
       mode,
-      timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
-      tags: options.tags ? [...options.tags] : [],
+      timeoutMs: safeOpts.timeoutMs ?? defaultTimeoutMs,
+      tags: Array.isArray(safeOpts.tags) ? safeOpts.tags.filter((t): t is string => typeof t === 'string') : [],
       scopeBeforeEach,
       scopeAfterEach,
     });
@@ -1557,12 +1615,13 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
   itFn.only = (name, fn, options) => addCase(name, 'only', fn, options);
   itFn.todo = (name, options) => addCase(name, 'todo', undefined, options);
   itFn.each = <TRow>(rows: readonly TRow[]) => {
+    const safeRows = Array.isArray(rows) ? rows : [];
     return (
       nameTemplate: string,
       fn: (row: TRow, ctx: TestContext) => Promise<void> | void,
       options?: TestCaseOptions
     ) => {
-      rows.forEach((row, index) => {
+      safeRows.forEach((row, index) => {
         const title = formatEachTitle(nameTemplate, row, index);
         addCase(title, 'normal', (ctx) => fn(row, ctx), options);
       });
@@ -1579,6 +1638,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
   }
 
   async function run(options: TestRunOptions = {}): Promise<TestRunReport> {
+    const safeRunOpts: TestRunOptions = isPlainOrCustomObject(options) ? options : {};
     const suiteStart = performance.now();
     const cases: TestCaseResult[] = [];
     let passed = 0;
@@ -1587,13 +1647,13 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
     let todo = 0;
 
     const hasOnly = registered.some((c) => c.mode === 'only');
-    const snapshotStore = options.snapshotStore ?? suiteOptions.snapshotStore;
+    const snapshotStore = safeRunOpts.snapshotStore ?? safeSuiteOpts.snapshotStore;
 
     const matchesFilter = (entry: RegisteredCase): boolean => {
-      if (options.tag && !entry.tags.includes(options.tag)) return false;
-      if (!options.filter) return true;
-      if (typeof options.filter === 'string') return entry.name.includes(options.filter);
-      return stripGy(options.filter).test(entry.name);
+      if (safeRunOpts.tag && !entry.tags.includes(safeRunOpts.tag)) return false;
+      if (!safeRunOpts.filter) return true;
+      if (typeof safeRunOpts.filter === 'string') return entry.name.includes(safeRunOpts.filter);
+      return stripGy(safeRunOpts.filter).test(entry.name);
     };
 
     let hasRunError = false;
@@ -1669,7 +1729,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
             error: testError instanceof Error ? testError.message : String(testError),
             tags: entry.tags,
           });
-          if (options.bail) break;
+          if (safeRunOpts.bail) break;
         } else {
           passed += 1;
           cases.push({

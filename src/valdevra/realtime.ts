@@ -1,11 +1,7 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
 
 function sanitizeRealtimeJson<T>(val: T, depth = 0): T {
   if (depth > 24) {

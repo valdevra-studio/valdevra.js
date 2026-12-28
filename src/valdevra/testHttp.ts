@@ -4,7 +4,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
 } from './htmlInternals.ts';
-import { own, setOwn, setSafeOwn as setSafeTestHttpProp, utf8Dec } from './runtimeInternals.ts';
+import { isPlainObject, own, setOwn, setSafeOwn as setSafeTestHttpProp, utf8Dec } from './runtimeInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -89,6 +89,19 @@ function structuralEqual(a: unknown, b: unknown, seen = new WeakMap<object, Weak
   }
   if (a instanceof RegExp || b instanceof RegExp) {
     return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+  }
+  if (a instanceof Error || b instanceof Error) {
+    return a instanceof Error && b instanceof Error && a.name === b.name && a.message === b.message;
+  }
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+    if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) return false;
+    if (a.byteLength !== b.byteLength) return false;
+    const va = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const vb = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    for (let i = 0; i < va.length; i += 1) {
+      if (va[i] !== vb[i]) return false;
+    }
+    return true;
   }
   const objA = a as object;
   const objB = b as object;
@@ -261,14 +274,11 @@ function buildFetchFromPipeline(
       finalHandler
     );
 
+    const rawRes = result?.response;
     const outHeaders = new Headers();
-    if (
-      result.response.headers &&
-      typeof result.response.headers === 'object' &&
-      !Array.isArray(result.response.headers)
-    ) {
-      for (const [k, v] of Object.entries(result.response.headers)) {
-        if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) {
+    if (isPlainObject(rawRes?.headers)) {
+      for (const [k, v] of Object.entries(rawRes.headers)) {
+        if (typeof v === 'string' && !UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) {
           try {
             outHeaders.set(k, v);
           } catch {
@@ -278,17 +288,18 @@ function buildFetchFromPipeline(
       }
     }
 
-    const status = result.response.status;
+    const status = typeof rawRes?.status === 'number' ? rawRes.status : 500;
+    const resBody = rawRes?.body;
     const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
     let serialized: BodyInit | null = null;
-    if (method !== 'HEAD' && !isNullBodyStatus && result.response.body !== undefined) {
-      if (typeof result.response.body === 'string' || result.response.body instanceof Uint8Array) {
-        serialized = result.response.body as BodyInit;
+    if (method !== 'HEAD' && !isNullBodyStatus && resBody !== undefined) {
+      if (typeof resBody === 'string' || resBody instanceof Uint8Array) {
+        serialized = resBody as BodyInit;
       } else {
         if (!outHeaders.has('content-type')) {
           outHeaders.set('content-type', 'application/json; charset=utf-8');
         }
-        serialized = JSON.stringify(result.response.body);
+        serialized = JSON.stringify(resBody);
       }
     }
 
@@ -303,8 +314,14 @@ export function createTestHttpClient(
   target: TestHttpTarget,
   clientOptions: TestHttpClientOptions = {}
 ): TestHttpClient {
-  const baseUrl = clientOptions.baseUrl ?? 'https://test.valdevra.local';
-  const useCookieJar = clientOptions.cookieJar ?? true;
+  const safeClientOptions = isPlainObject(clientOptions)
+    ? (clientOptions as TestHttpClientOptions)
+    : {};
+  const baseUrl =
+    typeof safeClientOptions.baseUrl === 'string' && safeClientOptions.baseUrl.trim()
+      ? safeClientOptions.baseUrl
+      : 'https://test.valdevra.local';
+  const useCookieJar = safeClientOptions.cookieJar ?? true;
   const jar = new Map<string, string>();
 
   const fetchHandler = isFetchTargetFn(target)
@@ -318,9 +335,10 @@ export function createTestHttpClient(
     rawPath: string,
     options: TestHttpRequestOptions = {}
   ): Promise<TestHttpResponse> {
+    const safeOptions = isPlainObject(options) ? (options as TestHttpRequestOptions) : {};
     const url = new URL(rawPath, baseUrl);
-    if (options.query && typeof options.query === 'object' && !Array.isArray(options.query)) {
-      for (const [k, v] of Object.entries(options.query)) {
+    if (isPlainObject(safeOptions.query)) {
+      for (const [k, v] of Object.entries(safeOptions.query)) {
         if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k)) {
           url.searchParams.set(k, String(v));
         }
@@ -328,8 +346,8 @@ export function createTestHttpClient(
     }
 
     const headers = new Headers();
-    for (const src of [clientOptions.defaultHeaders, options.headers]) {
-      if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+    for (const src of [safeClientOptions.defaultHeaders, safeOptions.headers]) {
+      if (!isPlainObject(src)) continue;
       for (const [rawKey, rawVal] of Object.entries(src)) {
         const k = rawKey.trim();
         if (!k || UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) continue;
@@ -340,19 +358,22 @@ export function createTestHttpClient(
         headers.set(k, rawVal);
       }
     }
-    if (options.bearerToken) {
-      if (CONTROL_CHAR_TEST_HTTP_RE.test(options.bearerToken)) {
+    if (safeOptions.bearerToken) {
+      if (
+        typeof safeOptions.bearerToken !== 'string' ||
+        CONTROL_CHAR_TEST_HTTP_RE.test(safeOptions.bearerToken)
+      ) {
         throw new Error('Invalid bearerToken: control characters are not allowed');
       }
-      headers.set('authorization', `Bearer ${options.bearerToken}`);
+      headers.set('authorization', `Bearer ${safeOptions.bearerToken}`);
     }
 
     const mergedCookies: Record<string, string> = {};
     if (useCookieJar) {
       for (const [k, v] of jar.entries()) setSafeTestHttpProp(mergedCookies, k, v);
     }
-    if (options.cookies && typeof options.cookies === 'object' && !Array.isArray(options.cookies)) {
-      for (const [k, v] of Object.entries(options.cookies)) {
+    if (isPlainObject(safeOptions.cookies)) {
+      for (const [k, v] of Object.entries(safeOptions.cookies)) {
         if (
           typeof v === 'string' &&
           !/[;=]/.test(k) &&
@@ -371,14 +392,17 @@ export function createTestHttpClient(
       );
     }
 
-    let body: BodyInit | undefined = options.body;
-    if (options.json !== undefined) {
-      body = JSON.stringify(options.json);
+    let body: BodyInit | undefined = safeOptions.body;
+    if (safeOptions.json !== undefined) {
+      body = JSON.stringify(safeOptions.json);
       if (!headers.has('content-type')) {
         headers.set('content-type', 'application/json');
       }
-    } else if (options.form !== undefined) {
-      body = new URLSearchParams(options.form).toString();
+    } else if (safeOptions.form !== undefined) {
+      if (!isPlainObject(safeOptions.form)) {
+        throw new TypeError('Request form payload must be a plain object');
+      }
+      body = new URLSearchParams(safeOptions.form).toString();
       if (!headers.has('content-type')) {
         headers.set('content-type', 'application/x-www-form-urlencoded');
       }
@@ -441,6 +465,9 @@ export function createTestHttpClient(
         return wrapper;
       },
       expectHeader(name: string, expected?: string | RegExp) {
+        if (typeof name !== 'string' || !name) {
+          throw new TypeError('Header name must be a non-empty string');
+        }
         const key = name.toLowerCase();
         const actual = responseHeaders[key];
         if (actual === undefined) {
@@ -455,8 +482,8 @@ export function createTestHttpClient(
         return wrapper;
       },
       expectCookie(name: string, expected?: string | RegExp) {
-        if (!own.call(parsedCookies, name)) {
-          throw new Error(`Expected response Set-Cookie "${name}" to be present`);
+        if (typeof name !== 'string' || !name || !own.call(parsedCookies, name)) {
+          throw new Error(`Expected response Set-Cookie "${String(name)}" to be present`);
         }
         const actual = parsedCookies[name]!;
         if (typeof expected === 'string' && actual !== expected) {
@@ -489,8 +516,12 @@ export function createTestHttpClient(
           if (!txt.includes(expectedOrPattern)) {
             throw new Error(`Expected response text to contain ${JSON.stringify(expectedOrPattern)}, received ${JSON.stringify(txt)}`);
           }
-        } else if (!expectedOrPattern.test(txt)) {
-          throw new Error(`Expected response text to match ${String(expectedOrPattern)}, received ${JSON.stringify(txt)}`);
+        } else if (expectedOrPattern instanceof RegExp) {
+          if (!expectedOrPattern.test(txt)) {
+            throw new Error(`Expected response text to match ${String(expectedOrPattern)}, received ${JSON.stringify(txt)}`);
+          }
+        } else {
+          throw new TypeError('expectText requires a string or RegExp matcher');
         }
         return txt;
       },

@@ -3,7 +3,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as DANGEROUS_KEYS,
 } from '../../htmlInternals.ts';
-import { isContentLengthExceeded, sanitizeSafeTimeoutMs, setOwn, utf8, utf8Dec } from '../../runtimeInternals.ts';
+import { isContentLengthExceeded, isPlainObject, sanitizeSafeTimeoutMs, setOwn, utf8, utf8Dec } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -72,6 +72,7 @@ export function validateProtocolUrl(
   rawUrl: string,
   options: ProtocolUrlValidationOptions = {}
 ): URL {
+  const safeOptions = isPlainObject(options) ? options : {};
   if (typeof rawUrl !== 'string' || CONTROL_CHAR_RE.test(rawUrl)) {
     throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${rawUrl}"`);
   }
@@ -94,7 +95,7 @@ export function validateProtocolUrl(
   }
 
   const protocol = parsed.protocol.toLowerCase();
-  if (options.requireHttps) {
+  if (safeOptions.requireHttps) {
     if (protocol !== 'https:') {
       throw new ValdevraAiError(
         'TOOL_PERMISSION_DENIED',
@@ -114,27 +115,32 @@ export function validateProtocolUrl(
     throw new ValdevraAiError('INVALID_CONFIG', 'Protocol URL missing hostname');
   }
 
-  if (options.allowedHosts && options.allowedHosts.length > 0) {
-    const allowed = new Set(
-      options.allowedHosts.map((h) => {
-        if (typeof h !== 'string' || CONTROL_CHAR_RE.test(h)) {
-          throw new ValdevraAiError('INVALID_CONFIG', 'Invalid control characters in allowedHosts entry');
-        }
-        return h.trim().toLowerCase().replace(/\.+$/, '');
-      })
-    );
-    const normalizedHostWithPort = parsed.port
-      ? `${normalizedHostname}:${parsed.port}`
-      : normalizedHostname;
-    if (!allowed.has(normalizedHostname) && !allowed.has(normalizedHostWithPort)) {
-      throw new ValdevraAiError(
-        'TOOL_PERMISSION_DENIED',
-        `Host "${hostname}" is not in the configured allowedHosts list`
+  if (safeOptions.allowedHosts !== undefined) {
+    if (!Array.isArray(safeOptions.allowedHosts)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'allowedHosts must be an array of hostnames');
+    }
+    if (safeOptions.allowedHosts.length > 0) {
+      const allowed = new Set(
+        safeOptions.allowedHosts.map((h) => {
+          if (typeof h !== 'string' || CONTROL_CHAR_RE.test(h)) {
+            throw new ValdevraAiError('INVALID_CONFIG', 'Invalid control characters in allowedHosts entry');
+          }
+          return h.trim().toLowerCase().replace(/\.+$/, '');
+        })
       );
+      const normalizedHostWithPort = parsed.port
+        ? `${normalizedHostname}:${parsed.port}`
+        : normalizedHostname;
+      if (!allowed.has(normalizedHostname) && !allowed.has(normalizedHostWithPort)) {
+        throw new ValdevraAiError(
+          'TOOL_PERMISSION_DENIED',
+          `Host "${hostname}" is not in the configured allowedHosts list`
+        );
+      }
     }
   }
 
-  if (!options.allowPrivateNetwork) {
+  if (!safeOptions.allowPrivateNetwork) {
     if (
       PRIVATE_HOSTNAME_EXACT.has(normalizedHostname) ||
       normalizedHostname.endsWith('.localhost') ||
@@ -176,8 +182,12 @@ export function sanitizeProtocolHeaders(
   options: { allowRestricted?: boolean } = {}
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  if (!headers) return out;
+  if (!isPlainObject(headers)) return out;
+  const safeOptions = isPlainObject(options) ? options : {};
   for (const [rawKey, rawVal] of Object.entries(headers)) {
+    if (typeof rawVal !== 'string' && typeof rawVal !== 'number' && typeof rawVal !== 'boolean') {
+      continue;
+    }
     const valueStr = String(rawVal);
     if (CONTROL_CHAR_RE.test(rawKey) || CONTROL_CHAR_RE.test(valueStr)) {
       throw new ValdevraAiError(
@@ -193,7 +203,7 @@ export function sanitizeProtocolHeaders(
         `Invalid HTTP header name "${key}"`
       );
     }
-    if (!options.allowRestricted && RESTRICTED_HEADER_NAMES.has(key.toLowerCase())) {
+    if (!safeOptions.allowRestricted && RESTRICTED_HEADER_NAMES.has(key.toLowerCase())) {
       continue;
     }
     setOwn(out, key, valueStr);
@@ -218,16 +228,21 @@ export async function fetchProtocolWithRedirects(
   init: RequestInit & { headers?: Record<string, string> },
   options: ProtocolRedirectFetchOptions = {}
 ): Promise<Response> {
-  const initialValidated = validateProtocolUrl(initialUrl, options);
-  const rawMax = options.maxRedirects;
+  if (typeof fetchFn !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'fetchFn must be a function');
+  }
+  const safeInit = isPlainObject(init) ? init : {};
+  const safeOptions = isPlainObject(options) ? options : {};
+  const initialValidated = validateProtocolUrl(initialUrl, safeOptions);
+  const rawMax = safeOptions.maxRedirects;
   const maxRedirects =
     typeof rawMax === 'number' && Number.isFinite(rawMax)
       ? Math.max(0, Math.min(10, Math.floor(rawMax)))
       : 3;
 
   const sensitive = new Set(DEFAULT_SENSITIVE_REDIRECT_HEADERS);
-  if (options.sensitiveHeaders) {
-    for (const h of options.sensitiveHeaders) {
+  if (Array.isArray(safeOptions.sensitiveHeaders)) {
+    for (const h of safeOptions.sensitiveHeaders) {
       if (typeof h === 'string') {
         const clean = h.trim().toLowerCase();
         if (clean) sensitive.add(clean);
@@ -236,11 +251,14 @@ export async function fetchProtocolWithRedirects(
   }
 
   let currentUrl = initialValidated;
-  let method = (init.method ?? 'GET').toUpperCase();
-  let body = init.body;
+  let method =
+    typeof safeInit.method === 'string' && safeInit.method.trim()
+      ? safeInit.method.trim().toUpperCase()
+      : 'GET';
+  let body = safeInit.body as RequestInit['body'];
   let headers: Record<string, string> = {};
-  if (init.headers) {
-    for (const [k, v] of Object.entries(init.headers)) {
+  if (isPlainObject(safeInit.headers)) {
+    for (const [k, v] of Object.entries(safeInit.headers)) {
       if (
         DANGEROUS_KEYS.has(k.toLowerCase()) ||
         CONTROL_CHAR_RE.test(k) ||
@@ -256,7 +274,7 @@ export async function fetchProtocolWithRedirects(
 
   for (let hop = 0; ; hop++) {
     const res = await fetchFn(currentUrl.toString(), {
-      ...init,
+      ...(safeInit as RequestInit),
       method,
       headers,
       ...(body !== undefined ? { body } : {}),
@@ -267,7 +285,7 @@ export async function fetchProtocolWithRedirects(
       return res;
     }
 
-    const location = res.headers.get('location');
+    const location = typeof res.headers?.get === 'function' ? res.headers.get('location') : null;
     try {
       await res.body?.cancel();
     } catch {
@@ -302,8 +320,8 @@ export async function fetchProtocolWithRedirects(
         `Protocol redirect (${res.status}) contained invalid Location URL`
       );
     }
-    const nextUrl = validateProtocolUrl(resolved.toString(), options);
-    if (options.sameOriginOnly && nextUrl.origin !== initialValidated.origin) {
+    const nextUrl = validateProtocolUrl(resolved.toString(), safeOptions);
+    if (safeOptions.sameOriginOnly && nextUrl.origin !== initialValidated.origin) {
       throw new ValdevraAiError(
         'TOOL_PERMISSION_DENIED',
         `Protocol redirect escaped allowed origin "${initialValidated.origin}"`
@@ -381,6 +399,9 @@ export async function readBoundedText(
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
     throw new ValdevraAiError('INVALID_CONFIG', `${label} maxBytes must be a positive finite number`);
   }
+  if (!source || typeof source !== 'object' || typeof source.headers?.get !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', `${label} must provide a readable response with headers`);
+  }
   const rawContentLength = source.headers.get('content-length');
   if (isContentLengthExceeded(rawContentLength, maxBytes)) {
     try {
@@ -444,12 +465,14 @@ export function combineAbortSignals(
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const onExternal = () => controller.abort(external?.reason);
-  if (external) {
-    if (external.aborted) {
-      controller.abort(external.reason);
-    } else {
-      external.addEventListener('abort', onExternal, { once: true });
+  const safeExternal =
+    external && typeof external === 'object' && 'aborted' in external ? external : undefined;
+  const onExternal = () => controller.abort(safeExternal?.reason);
+  if (safeExternal) {
+    if (safeExternal.aborted) {
+      controller.abort(safeExternal.reason);
+    } else if (typeof safeExternal.addEventListener === 'function') {
+      safeExternal.addEventListener('abort', onExternal, { once: true });
     }
   }
   if (!controller.signal.aborted && timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
@@ -463,7 +486,9 @@ export function combineAbortSignals(
     signal: controller.signal,
     dispose() {
       if (timer !== undefined) clearTimeout(timer);
-      external?.removeEventListener('abort', onExternal);
+      if (safeExternal && typeof safeExternal.removeEventListener === 'function') {
+        safeExternal.removeEventListener('abort', onExternal);
+      }
     },
   };
 }

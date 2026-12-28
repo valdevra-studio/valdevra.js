@@ -43,10 +43,10 @@ export function setSafeOwn(target: object, key: string, value: unknown): void {
   setOwn(target, key, value);
 }
 
-export function readHeaderCI(
-  headers: Record<string, string | undefined> | undefined,
+export function readHeaderCI<T = string>(
+  headers: Record<string, T | undefined> | undefined,
   lowerName: string
-): string | undefined {
+): T | undefined {
   if (!headers) return undefined;
   if (own.call(headers, lowerName)) return headers[lowerName];
   const key = Object.keys(headers).find((h) => h.toLowerCase() === lowerName);
@@ -178,10 +178,20 @@ export function bytesToHex(bytes: Uint8Array): string {
   return hex;
 }
 
+export function randomHex(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 export function sanitizeShallowRecord(raw: unknown): Record<string, unknown> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  if (!isPlainObject(raw)) return {};
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries(raw)) {
     if (!UNSAFE_KEYS.has(k)) setOwn(out, k, v);
   }
   return out;

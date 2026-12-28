@@ -1,6 +1,6 @@
 import type { LogLevel } from './env.ts';
-import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, utf8 } from './runtimeInternals.ts';
+import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { isPlainObject as isPlain, MAX_SAFE_TIMER_MS, readHeaderCI, utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { safeJsonParse } from './security.ts';
 import type { SafeParseResult, Schema, ValidationIssue } from './validator.ts';
@@ -47,42 +47,39 @@ export function adaptLogger(
   target: ValdevraLoggerAdapter | PinoLikeLogger | WinstonLikeLogger,
   options: { style?: 'valdevra' | 'pino' | 'winston' } = {}
 ): ValdevraLoggerAdapter {
+  if (!target || typeof target !== 'object') {
+    throw new TypeError('Invalid logger');
+  }
   const style =
-    options.style ??
+    ((isPlain(options) ? options.style : undefined) as 'valdevra' | 'pino' | 'winston' | undefined) ??
     (isWinstonLogger(target) ? 'winston' : isPinoLogger(target) ? 'pino' : 'valdevra');
 
   const make = (
     emit: (level: LogLevel, msg: string, ctx?: Record<string, unknown>) => void,
-    child?: (bindings: Record<string, unknown>) => ValdevraLoggerAdapter
+    childFn?: (bindings: Record<string, unknown>) => ValdevraLoggerAdapter | PinoLikeLogger | WinstonLikeLogger
   ): ValdevraLoggerAdapter => ({
     debug: (m, c) => emit('debug', m, c),
     info: (m, c) => emit('info', m, c),
     warn: (m, c) => emit('warn', m, c),
     error: (m, c) => emit('error', m, c),
-    child,
+    child: childFn ? (b) => adaptLogger(childFn.call(target, b), { style }) : undefined,
   });
 
   if (style === 'winston') {
     const w = target as WinstonLikeLogger;
-    return make(
-      (level, msg, ctx) => w.log(level, msg, ctx),
-      w.child ? (bindings) => adaptLogger(w.child!(bindings), { style: 'winston' }) : undefined
-    );
+    return make((level, msg, ctx) => w.log(level, msg, ctx), w.child);
   }
 
   if (style === 'pino') {
     const p = target as PinoLikeLogger;
     return make(
       (level, msg, ctx) => (ctx && Object.keys(ctx).length > 0 ? p[level](ctx, msg) : p[level](msg)),
-      p.child ? (bindings) => adaptLogger(p.child!(bindings), { style: 'pino' }) : undefined
+      p.child
     );
   }
 
   const vLogger = target as ValdevraLoggerAdapter;
-  return make(
-    (level, msg, ctx) => vLogger[level](msg, ctx),
-    vLogger.child ? (bindings) => adaptLogger(vLogger.child!(bindings), { style: 'valdevra' }) : undefined
-  );
+  return make((level, msg, ctx) => vLogger[level](msg, ctx), vLogger.child);
 }
 
 export function createConsoleLoggerAdapter(minLevel: LogLevel = 'info'): ValdevraLoggerAdapter {
@@ -154,39 +151,21 @@ function formatStandardPath(
     .join('.');
 }
 
-function isStandardSchema<T>(input: unknown): input is StandardSchemaV1<unknown, T> {
-  return (
-    typeof input === 'object' &&
-    input !== null &&
-    '~standard' in input &&
-    typeof (input as { '~standard'?: { validate?: unknown } })['~standard']?.validate === 'function'
-  );
-}
-
-function isValdevraSchema<T>(input: unknown): input is Schema<T> {
-  return (
-    typeof input === 'object' &&
-    input !== null &&
-    '_type' in input &&
-    typeof (input as Schema<T>).safeParse === 'function'
-  );
-}
-
 export function adaptSchema<T>(
   schema: Schema<T> | StandardSchemaV1<unknown, T> | ZodLikeSchema<T>
 ): ValidationAdapter<T> {
-  if (isValdevraSchema<T>(schema)) {
+  if (!schema || typeof schema !== 'object') {
+    throw new TypeError('Invalid schema');
+  }
+  if ('_type' in schema && typeof (schema as Schema<T>).safeParse === 'function') {
+    const s = schema as Schema<T>;
     return {
       vendor: 'valdevra',
       async safeParseAsync(input: unknown) {
-        return typeof schema.safeParseAsync === 'function'
-          ? schema.safeParseAsync(input)
-          : schema.safeParse(input);
+        return typeof s.safeParseAsync === 'function' ? s.safeParseAsync(input) : s.safeParse(input);
       },
       async parseAsync(input: unknown) {
-        return typeof schema.parseAsync === 'function'
-          ? schema.parseAsync(input)
-          : schema.parse(input);
+        return typeof s.parseAsync === 'function' ? s.parseAsync(input) : s.parse(input);
       },
     };
   }
@@ -215,26 +194,35 @@ export function adaptSchema<T>(
     },
   });
 
-  if (isStandardSchema<T>(schema)) {
-    const std = schema['~standard'];
+  const failVal = (
+    issues?: ReadonlyArray<{ readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>; readonly message: string }>
+  ): SafeParseResult<T> => ({
+    success: false,
+    errors: toErrors(Array.isArray(issues) && issues.length ? issues : [{ path: [], message: 'Validation failed' }]),
+  });
+
+  if ('~standard' in schema && typeof (schema as { '~standard'?: { validate?: unknown } })['~standard']?.validate === 'function') {
+    const std = (schema as StandardSchemaV1<unknown, T>)['~standard'];
     return makeAdapter(std.vendor, async (input) => {
       const result = await std.validate(input);
+      if (!result || typeof result !== 'object') return failVal();
       return !result.issues
         ? { success: true, data: result.value }
-        : { success: false, errors: toErrors(result.issues) };
+        : Array.isArray(result.issues) && result.issues.length === 0
+          ? { success: false, errors: [] }
+          : failVal(result.issues);
     });
   }
 
   // Fallback: Zod-style .safeParse(input)
   const zodLike = schema as ZodLikeSchema<T>;
+  if (typeof zodLike.safeParse !== 'function') {
+    throw new TypeError('Invalid schema');
+  }
   return makeAdapter('zod-compatible', async (input) => {
     const res = zodLike.safeParse(input);
-    if (res.success) return { success: true, data: res.data };
-    const rawIssues =
-      res.error?.issues && res.error.issues.length > 0
-        ? res.error.issues
-        : [{ path: [], message: 'Validation failed' }];
-    return { success: false, errors: toErrors(rawIssues) };
+    if (!res || typeof res !== 'object') return failVal();
+    return res.success ? { success: true, data: res.data } : failVal(res.error?.issues);
   });
 }
 
@@ -463,6 +451,7 @@ export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}
     del,
     has,
     async mget<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
+      if (!Array.isArray(keys)) return [];
       const out: Array<T | null> = [];
       for (const k of keys) {
         out.push(await get<T>(k));
@@ -472,11 +461,13 @@ export function createMemoryCacheAdapter(options: MemoryCacheAdapterOptions = {}
     async mset<T = unknown>(
       entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>
     ): Promise<void> {
+      if (!Array.isArray(entries)) return;
       for (const entry of entries) {
         await set(entry.key, entry.value, entry.ttlSeconds);
       }
     },
     async delByPrefix(prefix: string): Promise<number> {
+      if (typeof prefix !== 'string') return 0;
       let removed = 0;
       for (const k of Array.from(store.keys())) {
         if (k.startsWith(prefix)) {
@@ -578,7 +569,8 @@ export function adaptRedisLikeCache(
       return Array.from(new Set(found));
     }
     if (typeof client.keys === 'function') {
-      return await client.keys(qualifiedPattern);
+      const res = await client.keys(qualifiedPattern);
+      return Array.isArray(res) ? res.filter((k): k is string => typeof k === 'string') : [];
     }
     return [];
   }
@@ -636,7 +628,7 @@ export function adaptRedisLikeCache(
       return (await client.get(qualify(key))) !== null;
     },
     async mget<T = unknown>(keys: readonly string[]): Promise<Array<T | null>> {
-      if (keys.length === 0) return [];
+      if (!Array.isArray(keys) || keys.length === 0) return [];
       const qualified = keys.map(qualify);
       const out: Array<T | null> = [];
       if (typeof client.mget === 'function') {
@@ -652,6 +644,7 @@ export function adaptRedisLikeCache(
     async mset<T = unknown>(
       entries: ReadonlyArray<{ key: string; value: T; ttlSeconds?: number }>
     ): Promise<void> {
+      if (!Array.isArray(entries)) return;
       await Promise.all(entries.map((entry) => set(entry.key, entry.value, entry.ttlSeconds)));
     },
     delByPrefix,
@@ -744,12 +737,12 @@ function wrapQueryExecutor(
       params: readonly unknown[] = []
     ): Promise<DatabaseQueryResult<Row>> {
       const result = await executor.query(sql, params);
-      const rows = (result.rows ?? []) as Row[];
-      return { rows, rowCount: result.rowCount ?? rows.length };
+      const rows = (Array.isArray(result?.rows) ? result.rows : []) as Row[];
+      return { rows, rowCount: result?.rowCount ?? rows.length };
     },
     async execute(sql: string, params: readonly unknown[] = []): Promise<{ affectedRows: number }> {
       const result = await executor.query(sql, params);
-      return { affectedRows: result.rowCount ?? result.rows?.length ?? 0 };
+      return { affectedRows: result?.rowCount ?? (Array.isArray(result?.rows) ? result.rows.length : 0) };
     },
     transaction: <T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>) => runSqlTx(executor, adapter, fn),
   };
@@ -817,29 +810,19 @@ export interface AuthProviderAdapter<TPrincipal = Record<string, unknown>> {
   verifyToken(token: string): Promise<TPrincipal | null>;
 }
 
-function getHeaderCI(
-  headers: Record<string, string | string[] | undefined> | undefined,
-  target: string
-): string | string[] | undefined {
-  if (!headers) return undefined;
-  for (const [k, val] of Object.entries(headers)) {
-    if (k.toLowerCase() === target) return val;
-  }
-  return undefined;
-}
-
 export function authenticateWithProvider<TPrincipal = Record<string, unknown>>(
   provider: AuthProviderAdapter<TPrincipal>,
   options: { stateKey?: string } = {}
 ): NamedMiddleware {
-  const stateKey = options.stateKey ?? 'user';
-  if (UNSAFE_KEYS.has(stateKey)) {
-    throw new RangeError(`Unsafe auth stateKey "${stateKey}"`);
+  const safeOptions = isPlain(options) ? options : {};
+  const stateKey = safeOptions.stateKey ?? 'user';
+  if (typeof stateKey !== 'string' || !stateKey || CONTROL_CHAR_RE.test(stateKey) || UNSAFE_KEYS.has(stateKey)) {
+    throw new RangeError('Invalid stateKey');
   }
   return {
     name: `auth:${provider.name}`,
     handler: async (ctx, next) => {
-      const raw = getHeaderCI(ctx.req.headers, 'authorization');
+      const raw = readHeaderCI(ctx.req.headers, 'authorization');
       const rawAuth = typeof raw === 'string' ? raw : '';
       const m = !CONTROL_CHAR_RE.test(rawAuth) ? /^Bearer\s+(.*)$/i.exec(rawAuth) : null;
       const token = m?.[1]?.trim() ?? '';
@@ -885,36 +868,51 @@ export interface NodeServerResponseLike {
 export function createNodeHttpRequestListener(
   fetchHandler: (request: Request) => Promise<Response>
 ): (req: NodeIncomingMessageLike, res: NodeServerResponseLike) => Promise<void> {
+  const send400 = (res: NodeServerResponseLike) => {
+    res.statusCode = 400;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end('{"error":"Invalid request URL or Host header"}');
+  };
   return async (req, res) => {
-    const method = (req.method ?? 'GET').toUpperCase();
-    const hostHeader = getHeaderCI(req.headers, 'host');
+    const rawMethod = req.method ?? 'GET';
+    const method = typeof rawMethod === 'string' ? rawMethod.toUpperCase() : '';
+    const reqHeaders = isPlain(req.headers) ? (req.headers as NodeIncomingMessageLike['headers']) : {};
+    const hostHeader = readHeaderCI(reqHeaders, 'host');
     const untrimmedHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader) ?? '';
-    const rawHost = untrimmedHost.trim() || 'localhost';
+    const rawHost = typeof untrimmedHost === 'string' ? untrimmedHost.trim() || 'localhost' : '';
     let url: URL;
     const target = req.url ?? '/';
     try {
       if (
+        !HTTP_HEADER_TOKEN_RE.test(method) ||
+        typeof untrimmedHost !== 'string' ||
         CONTROL_CHAR_RE.test(untrimmedHost) ||
         rawHost.includes('@') ||
+        typeof target !== 'string' ||
         CONTROL_CHAR_RE.test(target) ||
         target.startsWith('//') ||
         target.startsWith('/\\') ||
         target.startsWith('\\')
       ) {
-        throw new TypeError('Invalid request target');
+        throw new TypeError();
       }
       url = new URL(target, `http://${rawHost}`);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new TypeError();
     } catch {
-      res.statusCode = 400;
-      res.setHeader('content-type', 'application/json; charset=utf-8');
-      res.end('{"error":"Invalid request URL or Host header"}');
+      send400(res);
       return;
     }
 
     const headers = new Headers();
-    for (const [k, val] of Object.entries(req.headers)) {
-      if (!k || UNSAFE_KEYS.has(k.toLowerCase())) continue;
-      const joined = typeof val === 'string' ? val : Array.isArray(val) ? val.join(', ') : null;
+    for (const [k, val] of Object.entries(reqHeaders)) {
+      const lk = k.toLowerCase();
+      if (!k || UNSAFE_KEYS.has(lk)) continue;
+      const joined =
+        typeof val === 'string'
+          ? val
+          : Array.isArray(val)
+            ? val.filter((item): item is string => typeof item === 'string').join(lk === 'cookie' ? '; ' : ', ')
+            : null;
       if (joined === null || CONTROL_CHAR_RE.test(joined)) continue;
       try {
         headers.set(k, joined);
@@ -941,7 +939,13 @@ export function createNodeHttpRequestListener(
       }
     }
 
-    const webRequest = new Request(url.toString(), { method, headers, body });
+    let webRequest: Request;
+    try {
+      webRequest = new Request(url.toString(), { method, headers, body });
+    } catch {
+      send400(res);
+      return;
+    }
     const webResponse = await fetchHandler(webRequest);
 
     res.statusCode = webResponse.status;

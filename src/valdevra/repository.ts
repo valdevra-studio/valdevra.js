@@ -1,14 +1,10 @@
 import { UNSAFE_KEYS as UNSAFE_IDENTIFIER_NAMES } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
 const SAFE_SQL_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const ALLOWED_AGGREGATE_OPS = new Set<string>(['count', 'sum', 'avg', 'min', 'max']);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function assertPlainRecord(value: unknown, label: string, repoErr = false): Record<string, unknown> {
   if (!isPlainRecord(value)) {

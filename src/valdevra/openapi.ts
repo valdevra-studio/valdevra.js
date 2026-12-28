@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_OPENAPI_KEYS } from './htmlInternals.ts';
-import { own, setOwn } from './runtimeInternals.ts';
+import { isPlainObject, own, setOwn } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointSchema } from './ssr.ts';
 import type { JsonSchemaNode } from './validator.ts';
 
@@ -28,7 +28,7 @@ export interface GenerateOpenApiOptions {
 }
 
 function toOpenApiPath(expressPath: string): string {
-  return expressPath.replace(/:([a-zA-Z0-9_]+)/g, '{$1}');
+  return (typeof expressPath === 'string' ? expressPath : '').replace(/:([a-zA-Z0-9_]+)/g, '{$1}');
 }
 
 function extractSchemaJson(schema?: EndpointSchema<any>): JsonSchemaNode | null {
@@ -89,13 +89,20 @@ function setSafeOpenApiProp<T>(target: Record<string, T>, key: string, value: T)
 }
 
 export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpec {
+  if (!isPlainObject(options)) {
+    throw new TypeError('generateOpenApiSpec requires a plain options object');
+  }
   const paths: Record<string, Record<string, unknown>> = {};
   const componentSchemas: Record<string, unknown> = {};
+  const endpoints = Array.isArray(options.endpoints) ? options.endpoints : [];
 
-  for (const ep of options.endpoints) {
+  for (const ep of endpoints) {
+    if (!isPlainObject(ep) || typeof ep.path !== 'string' || typeof ep.method !== 'string') {
+      continue;
+    }
     const openApiPath = toOpenApiPath(ep.path);
     const methodLower = ep.method.toLowerCase();
-    if (UNSAFE_OPENAPI_KEYS.has(openApiPath) || UNSAFE_OPENAPI_KEYS.has(methodLower)) {
+    if (!openApiPath || !methodLower || UNSAFE_OPENAPI_KEYS.has(openApiPath) || UNSAFE_OPENAPI_KEYS.has(methodLower)) {
       continue;
     }
     if (!own.call(paths, openApiPath)) {
@@ -193,9 +200,9 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
       description: options.description ?? 'Auto-compiled by Valdevra.js Pro OpenAPI Generator',
     },
     servers:
-      options.servers && options.servers.length > 0
+      Array.isArray(options.servers) && options.servers.length > 0
         ? options.servers
-        : [{ url: options.serverUrl ?? 'http://localhost:3000', description: 'Primary Runtime' }],
+        : [{ url: typeof options.serverUrl === 'string' ? options.serverUrl : 'http://localhost:3000', description: 'Primary Runtime' }],
     paths,
     components: {
       securitySchemes: {
@@ -373,9 +380,18 @@ export function generateTypeScriptClient(
   spec: OpenApiSpec,
   endpoints: EndpointDefinition<any, any, any, any>[]
 ): string {
+  if (!isPlainObject(spec) || !isPlainObject(spec.info)) {
+    throw new TypeError('generateTypeScriptClient requires a valid OpenApiSpec object');
+  }
   const seenMethods = new Set<string>();
-  const methodBlocks = endpoints.map((ep, idx) => {
-    const safeMethodName = toSafeClientMethodName(ep.id || `endpoint${idx}`, seenMethods, idx);
+  const safeEndpoints = Array.isArray(endpoints)
+    ? endpoints.filter(
+        (ep) => isPlainObject(ep) && typeof ep.path === 'string' && typeof ep.method === 'string'
+      )
+    : [];
+  const methodBlocks = safeEndpoints.map((ep, idx) => {
+    const rawId = typeof ep.id === 'string' && ep.id.trim() ? ep.id : `endpoint${idx}`;
+    const safeMethodName = toSafeClientMethodName(rawId, seenMethods, idx);
     const paramNames = Array.from(
       new Set(Array.from(ep.path.matchAll(/:([a-zA-Z0-9_]+)/g)).map((m) => m[1]))
     );
@@ -477,7 +493,7 @@ export class ValdevraApiClient {
   private readonly normalizedBaseUrl: string;
 
   constructor(
-    private readonly baseUrl = ${JSON.stringify(spec.servers[0]?.url ?? '')},
+    private readonly baseUrl = ${JSON.stringify((Array.isArray(spec.servers) ? spec.servers[0]?.url : undefined) ?? '')},
     private readonly token?: string
   ) {
     const rawBase = String(this.baseUrl ?? '');

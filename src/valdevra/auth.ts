@@ -6,8 +6,10 @@ import {
   UNSAFE_KEYS as UNSAFE_AUTH_KEYS,
 } from './htmlInternals.ts';
 import {
+  bytesToHex,
   isContentLengthExceeded,
   isIsoExpired,
+  isPlainObject,
   readHeaderCI,
   setOwn,
   toSafeIso,
@@ -28,16 +30,8 @@ function generateRandomSecret(byteCount = 32): string {
 }
 
 async function sha256Hex(input: string): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest(
-    'SHA-256',
-    utf8.encode(input)
-  );
-  const bytes = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    hex += bytes[i].toString(16).padStart(2, '0');
-  }
-  return hex;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', utf8.encode(input));
+  return bytesToHex(new Uint8Array(digest));
 }
 
 const MAX_AUTH_DATE_MS = 8_640_000_000_000_000;
@@ -130,6 +124,19 @@ function parseJwtJsonObject<T extends Record<string, unknown>>(
   }
 }
 
+function jwtParseErrorReason(
+  kind: 'too_large' | 'corrupt' | 'non_object' | 'depth',
+  label = 'JWT payload'
+): string {
+  return kind === 'too_large'
+    ? `${label} exceeds maximum byte size`
+    : kind === 'depth'
+      ? `${label} exceeds maximum nesting depth`
+      : kind === 'non_object'
+        ? `Malformed ${label} JSON object`
+        : `Corrupt ${label} JSON payload`;
+}
+
 async function readOAuthTextWithLimit(
   res: Response,
   maxBytes: number,
@@ -219,14 +226,23 @@ export interface JwtManagerOptions {
 }
 
 export function createJwtManager(options: JwtManagerOptions = {}) {
-  const secret = options.secret?.trim() || generateRandomSecret(32);
+  const safeOptions = isPlainObject(options) ? (options as JwtManagerOptions) : {};
+  const secret =
+    typeof safeOptions.secret === 'string' && safeOptions.secret.trim()
+      ? safeOptions.secret.trim()
+      : generateRandomSecret(32);
   const verifySecrets = [
     secret,
-    ...(options.rotatedSecrets ?? []).map((s) => s.trim()).filter(Boolean),
+    ...(Array.isArray(safeOptions.rotatedSecrets)
+      ? safeOptions.rotatedSecrets
+          .filter((s): s is string => typeof s === 'string')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []),
   ];
-  const defaultTtlSec = normalizeAuthInt(options.defaultTtlSec, 3600, 1);
-  const clockToleranceSec = normalizeAuthInt(options.clockToleranceSec, 0, 0);
-  const autoJti = options.autoJti ?? true;
+  const defaultTtlSec = normalizeAuthInt(safeOptions.defaultTtlSec, 3600, 1);
+  const clockToleranceSec = normalizeAuthInt(safeOptions.clockToleranceSec, 0, 0);
+  const autoJti = safeOptions.autoJti ?? true;
   const maxRevokedEntries = 50_000;
   const revokedJtis = new Map<string, number>();
 
@@ -309,15 +325,15 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
         : Math.min(MAX_SAFE_TTL_SEC, defaultTtlSec);
     const iat = Math.floor(safeNow / 1000);
     const headerJson = JSON.stringify({ alg: 'HS256', typ: 'JWT' });
-    const sanitizedClaims = sanitizeAuthValue(claims);
+    const sanitizedClaims = isPlainObject(claims) ? sanitizeAuthValue(claims) : ({ sub: '' } as TClaims);
     const generatedJti = sanitizedClaims.jti ?? (autoJti ? `jti_${generateRandomSecret(12)}` : undefined);
     const payload: Record<string, unknown> = {
       ...sanitizedClaims,
       ...(generatedJti ? { jti: generatedJti } : {}),
       iat,
       exp: iat + safeTtl,
-      ...(options.issuer ? { iss: options.issuer } : {}),
-      ...(options.audience ? { aud: options.audience } : {}),
+      ...(safeOptions.issuer ? { iss: safeOptions.issuer } : {}),
+      ...(safeOptions.audience ? { aud: safeOptions.audience } : {}),
     };
     const encodedHeader = toBase64Url(utf8.encode(headerJson));
     const encodedPayload = toBase64Url(utf8.encode(JSON.stringify(payload)));
@@ -357,27 +373,11 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
 
     const parsedHeader = parseJwtJsonObject<{ alg: string; typ: string }>(headerBytes);
     if (!parsedHeader.ok) {
-      const reason =
-        parsedHeader.kind === 'too_large'
-          ? 'JWT payload exceeds maximum byte size'
-          : parsedHeader.kind === 'depth'
-            ? 'JWT payload exceeds maximum nesting depth'
-            : parsedHeader.kind === 'non_object'
-              ? 'Malformed JWT JSON object'
-              : 'Corrupt JWT JSON payload';
-      return { valid: false, reason };
+      return { valid: false, reason: jwtParseErrorReason(parsedHeader.kind) };
     }
     const parsedClaims = parseJwtJsonObject<TClaims>(payloadBytes);
     if (!parsedClaims.ok) {
-      const reason =
-        parsedClaims.kind === 'too_large'
-          ? 'JWT payload exceeds maximum byte size'
-          : parsedClaims.kind === 'depth'
-            ? 'JWT payload exceeds maximum nesting depth'
-            : parsedClaims.kind === 'non_object'
-              ? 'Malformed JWT JSON object'
-              : 'Corrupt JWT JSON payload';
-      return { valid: false, reason };
+      return { valid: false, reason: jwtParseErrorReason(parsedClaims.kind) };
     }
     const header = parsedHeader.value;
     const claims = parsedClaims.value;
@@ -413,10 +413,10 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     ) {
       return { valid: false, reason: 'JWT token expired' };
     }
-    if (options.issuer && claims.iss !== options.issuer) {
+    if (safeOptions.issuer && claims.iss !== safeOptions.issuer) {
       return { valid: false, reason: 'JWT issuer mismatch' };
     }
-    if (options.audience && claims.aud !== options.audience) {
+    if (safeOptions.audience && claims.aud !== safeOptions.audience) {
       return { valid: false, reason: 'JWT audience mismatch' };
     }
     if (typeof claims.jti === 'string' && isRevoked(claims.jti, safeNow)) {
@@ -501,12 +501,20 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     roles?: string[];
     expiresInSec?: number;
   }): Promise<{ rawKey: string; record: ApiKeyPublicRecord }> {
-    const id = `key_${++seq}_${Date.now().toString(36)}`;
-    const shortId = generateRandomSecret(6).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || `k${seq}`;
-    const prefix = `${keyPrefix}_${shortId}`;
-    const secretPart = generateRandomSecret(24);
-    const rawKey = `${prefix}.${secretPart}`;
-    const keyHash = await sha256Hex(rawKey);
+    if (!isPlainObject(input)) {
+      throw new TypeError('API key issue input must be a plain object');
+    }
+    const ownerId = typeof input.ownerId === 'string' ? input.ownerId : '';
+    const name = typeof input.name === 'string' ? input.name : '';
+    if (!ownerId.trim() || !name.trim()) {
+      throw new Error('API key requires non-empty ownerId and name');
+    }
+    const scopes = Array.isArray(input.scopes)
+      ? input.scopes.filter((s): s is string => typeof s === 'string')
+      : [];
+    const roles = Array.isArray(input.roles)
+      ? input.roles.filter((r): r is string => typeof r === 'string')
+      : ['service'];
     const now = Date.now();
     const rawExpMs =
       input.expiresInSec !== undefined ? now + input.expiresInSec * 1000 : null;
@@ -522,13 +530,19 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
       throw new Error('API key expiresInSec must be a positive finite number within valid date range');
     }
 
+    const id = `key_${++seq}_${now.toString(36)}`;
+    const shortId = generateRandomSecret(6).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || `k${seq}`;
+    const prefix = `${keyPrefix}_${shortId}`;
+    const secretPart = generateRandomSecret(24);
+    const rawKey = `${prefix}.${secretPart}`;
+    const keyHash = await sha256Hex(rawKey);
     const stored: StoredApiKeyRecord = {
       id,
-      ownerId: input.ownerId,
-      name: input.name,
+      ownerId,
+      name,
       prefix,
-      scopes: [...input.scopes],
-      roles: [...(input.roles ?? ['service'])],
+      scopes,
+      roles,
       createdAt: new Date(now).toISOString(),
       expiresAt,
       revokedAt: null,
@@ -579,6 +593,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
   }
 
   function revoke(id: string): boolean {
+    if (typeof id !== 'string') return false;
     const existing = recordsById.get(id);
     if (!existing || existing.revokedAt) return false;
     existing.revokedAt = new Date().toISOString();
@@ -773,6 +788,7 @@ export function requireScopes(
   mode: 'all' | 'any' = 'all'
 ): NamedMiddleware {
   const required = (Array.isArray(requiredScopes) ? requiredScopes : [requiredScopes])
+    .filter((s): s is string => typeof s === 'string')
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -785,7 +801,7 @@ export function requireScopes(
         ctx.res.body = { error: 'Unauthenticated subject' };
         return;
       }
-      const held = new Set(subject.scopes ?? []);
+      const held = new Set(Array.isArray(subject.scopes) ? subject.scopes : []);
       const ok =
         required.length === 0 ||
         (mode === 'any'
@@ -838,7 +854,7 @@ export function createPasswordHasher(options: PasswordHasherOptions = {}) {
   }
 
   async function hashPassword(password: string): Promise<string> {
-    if (!password || password.length === 0) {
+    if (typeof password !== 'string' || password.length === 0) {
       throw new Error('Password must not be empty');
     }
     const salt = new Uint8Array(saltBytes);
@@ -848,7 +864,9 @@ export function createPasswordHasher(options: PasswordHasherOptions = {}) {
   }
 
   async function verifyPassword(password: string, encodedHash: string): Promise<boolean> {
-    if (!password || !encodedHash) return false;
+    if (typeof password !== 'string' || !password || typeof encodedHash !== 'string' || !encodedHash) {
+      return false;
+    }
     const parts = encodedHash.split('$');
     // Expected format: ["", "valdevra-pbkdf2", "sha256", "<iters>", "<saltB64>", "<hashB64>"]
     if (parts.length !== 6 || parts[1] !== 'valdevra-pbkdf2' || parts[2] !== 'sha256') {
@@ -1032,6 +1050,7 @@ function encodeBase32(bytes: Uint8Array): string {
 }
 
 function decodeBase32(raw: string): Uint8Array | null {
+  if (typeof raw !== 'string') return null;
   const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, '').replace(/=+$/g, '');
   if (!cleaned) return null;
   let bits = 0;
@@ -1100,8 +1119,10 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
   const lastAcceptedSteps = new Map<string, number>();
 
   function generateSecret(accountName: string, issuerOverride?: string): TotpSecretResult {
-    const cleanAccount = accountName.trim() || 'user@valdevra.dev';
-    const issuer = (issuerOverride ?? defaultIssuer).trim() || defaultIssuer;
+    const cleanAccount =
+      (typeof accountName === 'string' ? accountName.trim() : '') || 'user@valdevra.dev';
+    const issuer =
+      (typeof issuerOverride === 'string' ? issuerOverride.trim() : '') || defaultIssuer;
     const raw = new Uint8Array(secretBytes);
     globalThis.crypto.getRandomValues(raw);
     const secret = encodeBase32(raw);
@@ -1265,18 +1286,20 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     candidateCode: string,
     hashedCodes: readonly string[]
   ): Promise<RecoveryCodeVerifyResult> {
+    const safeHashedCodes = Array.isArray(hashedCodes) ? hashedCodes : [];
     if (typeof candidateCode !== 'string') {
-      return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
+      return { valid: false, matchedIndex: -1, remainingHashes: [...safeHashedCodes] };
     }
     const normalized = candidateCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!normalized) {
-      return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
+      return { valid: false, matchedIndex: -1, remainingHashes: [...safeHashedCodes] };
     }
 
     let matchedIndex = -1;
 
-    for (let i = 0; i < hashedCodes.length; i++) {
-      const entry = hashedCodes[i];
+    for (let i = 0; i < safeHashedCodes.length; i++) {
+      const entry = safeHashedCodes[i];
+      if (typeof entry !== 'string') continue;
       const dotIdx = entry.indexOf('.');
       if (dotIdx <= 0) continue;
       const salt = entry.slice(0, dotIdx);
@@ -1291,10 +1314,10 @@ export function createTotpManager(options: TotpManagerOptions = {}) {
     }
 
     if (matchedIndex === -1) {
-      return { valid: false, matchedIndex: -1, remainingHashes: [...hashedCodes] };
+      return { valid: false, matchedIndex: -1, remainingHashes: [...safeHashedCodes] };
     }
 
-    const remainingHashes = hashedCodes.filter((_, idx) => idx !== matchedIndex);
+    const remainingHashes = safeHashedCodes.filter((_, idx) => idx !== matchedIndex);
     return { valid: true, matchedIndex, remainingHashes };
   }
 
@@ -1401,8 +1424,11 @@ export function createOneTimeTokenStore<
     metadata?: TMetadata;
     nowMs?: number;
   }): Promise<{ token: string; record: OneTimeTokenPublicRecord<TMetadata> }> {
-    const subjectId = input.subjectId.trim();
-    const purpose = input.purpose.trim();
+    if (!isPlainObject(input)) {
+      throw new TypeError('One-time token input must be a plain object');
+    }
+    const subjectId = typeof input.subjectId === 'string' ? input.subjectId.trim() : '';
+    const purpose = typeof input.purpose === 'string' ? input.purpose.trim() : '';
     if (!subjectId || !purpose) {
       throw new Error('One-time token requires non-empty subjectId and purpose');
     }
@@ -1487,11 +1513,14 @@ export function createOneTimeTokenStore<
     if (safeNow >= stored.expiresAtMs) {
       return { ok: false, code: 'TOKEN_EXPIRED', reason: 'Verification token expired' };
     }
-    if (expectedPurpose !== undefined && stored.purpose !== expectedPurpose.trim()) {
+    if (
+      expectedPurpose !== undefined &&
+      (typeof expectedPurpose !== 'string' || stored.purpose !== expectedPurpose.trim())
+    ) {
       return {
         ok: false,
         code: 'TOKEN_PURPOSE_MISMATCH',
-        reason: `Token purpose "${stored.purpose}" does not match expected "${expectedPurpose}"`,
+        reason: `Token purpose "${stored.purpose}" does not match expected "${String(expectedPurpose)}"`,
       };
     }
     return { ok: true, stored };
@@ -1766,7 +1795,10 @@ export function createServerSessionStore<
     absoluteTtlSec?: number;
     nowMs?: number;
   }): Promise<{ sessionId: string; record: SessionPublicRecord<TData> }> {
-    const subjectId = input.subjectId.trim();
+    if (!isPlainObject(input)) {
+      throw new TypeError('Server session create input must be a plain object');
+    }
+    const subjectId = typeof input.subjectId === 'string' ? input.subjectId.trim() : '';
     if (!subjectId) {
       throw new Error('Server session requires a non-empty subjectId');
     }
@@ -1967,7 +1999,7 @@ export function createServerSessionStore<
   }
 
   async function revokeByPublicId(publicId: string, nowMs = nowFn()): Promise<boolean> {
-    if (!backend.getByPublicId) return false;
+    if (!backend.getByPublicId || typeof publicId !== 'string') return false;
     const safeNow = normalizeFiniteNowMs(nowMs, nowFn);
     const stored = await backend.getByPublicId(publicId);
     if (!stored) return false;
@@ -2441,34 +2473,21 @@ export async function verifyJwtWithJwks<
 
   const parsedHeader = parseJwtJsonObject<{ alg?: string; kid?: string; typ?: string }>(headerBytes);
   if (!parsedHeader.ok) {
-    const reason =
-      parsedHeader.kind === 'too_large'
-        ? 'JWT payload exceeds maximum byte size'
-        : parsedHeader.kind === 'depth'
-          ? 'JWT payload exceeds maximum nesting depth'
-          : parsedHeader.kind === 'non_object'
-            ? 'Malformed JWT JSON object'
-            : 'Corrupt JWT JSON payload';
-    return { valid: false, reason };
+    return { valid: false, reason: jwtParseErrorReason(parsedHeader.kind) };
   }
   const parsedClaims = parseJwtJsonObject<TClaims>(payloadBytes);
   if (!parsedClaims.ok) {
-    const reason =
-      parsedClaims.kind === 'too_large'
-        ? 'JWT payload exceeds maximum byte size'
-        : parsedClaims.kind === 'depth'
-          ? 'JWT payload exceeds maximum nesting depth'
-          : parsedClaims.kind === 'non_object'
-            ? 'Malformed JWT JSON object'
-            : 'Corrupt JWT JSON payload';
-    return { valid: false, reason };
+    return { valid: false, reason: jwtParseErrorReason(parsedClaims.kind) };
   }
   const header = parsedHeader.value;
   const claims = parsedClaims.value;
 
   const alg = header.alg;
-  const allowedAlgs = options.allowedAlgs ?? DEFAULT_ALLOWED_JWKS_ALGS;
-  if (!alg || alg.toLowerCase() === 'none' || !allowedAlgs.includes(alg as SupportedJwksAlg)) {
+  const safeOpts = isPlainObject(options) ? (options as VerifyJwtWithJwksOptions) : {};
+  const allowedAlgs = Array.isArray(safeOpts.allowedAlgs)
+    ? safeOpts.allowedAlgs
+    : DEFAULT_ALLOWED_JWKS_ALGS;
+  if (typeof alg !== 'string' || !alg || alg.toLowerCase() === 'none' || !allowedAlgs.includes(alg as SupportedJwksAlg)) {
     return {
       valid: false,
       header,
@@ -2521,7 +2540,9 @@ export async function verifyJwtWithJwks<
   const candidates = keySet.keys.filter((jwk) => {
     if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return false;
     if (jwk.use && jwk.use !== 'sig') return false;
-    if (header.kid && jwk.kid !== header.kid) return false;
+    if (header.kid !== undefined && (typeof header.kid !== 'string' || jwk.kid !== header.kid)) {
+      return false;
+    }
     if (jwk.alg && jwk.alg !== alg) return false;
     return mapJwksAlgToWebCrypto(alg, jwk) !== null;
   });
@@ -2530,9 +2551,10 @@ export async function verifyJwtWithJwks<
     return {
       valid: false,
       header,
-      reason: header.kid
-        ? `No matching JWK found for kid "${header.kid}" and alg "${alg}"`
-        : `No matching JWK found for alg "${alg}"`,
+      reason:
+        typeof header.kid === 'string' && header.kid
+          ? `No matching JWK found for kid "${header.kid}" and alg "${alg}"`
+          : `No matching JWK found for alg "${alg}"`,
     };
   }
 
@@ -2969,10 +2991,14 @@ export function createOAuth2Client(
     extraParams?: Record<string, string>;
   } = {}): Promise<OAuthAuthorizeResult> {
     const nowMs = normalizeFiniteNowMs(undefined, nowFn);
-    const state = authorizeOptions.state?.trim() || generateRandomSecret(24);
-    const rawRedirectUri = authorizeOptions.redirectUri ?? config.redirectUri;
-    const redirectUri = rawRedirectUri.trim();
-    if (!redirectUri || CONTROL_CHAR_RE.test(rawRedirectUri)) {
+    const safeAuthOpts = isPlainObject(authorizeOptions) ? authorizeOptions : {};
+    const state =
+      typeof safeAuthOpts.state === 'string' && safeAuthOpts.state.trim()
+        ? safeAuthOpts.state.trim()
+        : generateRandomSecret(24);
+    const rawRedirectUri = safeAuthOpts.redirectUri ?? config.redirectUri;
+    const redirectUri = typeof rawRedirectUri === 'string' ? rawRedirectUri.trim() : '';
+    if (!redirectUri || typeof rawRedirectUri !== 'string' || CONTROL_CHAR_RE.test(rawRedirectUri)) {
       throw new ValdevraOAuthError('INVALID_REDIRECT_URI', 'OAuth redirectUri is missing or contains control characters');
     }
     if (redirectUri.startsWith('/')) {
@@ -2993,9 +3019,17 @@ export function createOAuth2Client(
         throw new ValdevraOAuthError('INVALID_REDIRECT_URI', `Invalid OAuth redirectUri: "${redirectUri}"`);
       }
     }
-    const scopes = authorizeOptions.scopes ?? config.scopes ?? [];
+    const rawScopes = Array.isArray(safeAuthOpts.scopes)
+      ? safeAuthOpts.scopes
+      : Array.isArray(config.scopes)
+        ? config.scopes
+        : [];
+    const scopes = rawScopes.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()));
     const codeVerifier = usePkce ? generateRandomSecret(32) : undefined;
-    const nonce = isOidc ? authorizeOptions.nonce?.trim() || generateRandomSecret(16) : undefined;
+    const nonce = isOidc
+      ? (typeof safeAuthOpts.nonce === 'string' ? safeAuthOpts.nonce.trim() : '') ||
+        generateRandomSecret(16)
+      : undefined;
 
     const url = new URL(assertSafeEndpointUrl(config.authorizationEndpoint, allowInsecureLocalhost).toString());
     url.searchParams.set('response_type', 'code');
@@ -3016,18 +3050,22 @@ export function createOAuth2Client(
     if (nonce) {
       url.searchParams.set('nonce', nonce);
     }
-    if (authorizeOptions.loginHint) {
-      url.searchParams.set('login_hint', authorizeOptions.loginHint);
+    if (typeof safeAuthOpts.loginHint === 'string' && safeAuthOpts.loginHint) {
+      url.searchParams.set('login_hint', safeAuthOpts.loginHint);
     }
-    for (const [k, val] of Object.entries(config.extraAuthParams ?? {})) {
-      url.searchParams.set(k, val);
+    if (isPlainObject(config.extraAuthParams)) {
+      for (const [k, val] of Object.entries(config.extraAuthParams)) {
+        if (typeof val === 'string') url.searchParams.set(k, val);
+      }
     }
-    for (const [k, val] of Object.entries(authorizeOptions.extraParams ?? {})) {
-      url.searchParams.set(k, val);
+    if (isPlainObject(safeAuthOpts.extraParams)) {
+      for (const [k, val] of Object.entries(safeAuthOpts.extraParams)) {
+        if (typeof val === 'string') url.searchParams.set(k, val);
+      }
     }
 
     const safeMetadata =
-      authorizeOptions.metadata !== undefined ? sanitizeAuthValue(authorizeOptions.metadata) : undefined;
+      safeAuthOpts.metadata !== undefined ? sanitizeAuthValue(safeAuthOpts.metadata) : undefined;
     const expiresAtMs = Math.min(MAX_AUTH_DATE_MS, nowMs + stateTtlSec * 1000);
     const stateHash = await sha256Hex(state);
     await stateStore.set(stateHash, {
@@ -3157,15 +3195,7 @@ export function createOAuth2Client(
     }
     const parsedClaims = parseJwtJsonObject<OidcIdTokenClaims>(payloadBytes);
     if (!parsedClaims.ok) {
-      const msg =
-        parsedClaims.kind === 'too_large'
-          ? 'OIDC id_token exceeds maximum byte size'
-          : parsedClaims.kind === 'depth'
-            ? 'OIDC id_token exceeds maximum nesting depth'
-            : parsedClaims.kind === 'non_object'
-              ? 'Malformed OIDC id_token claims object'
-              : 'Corrupt OIDC id_token JSON payload';
-      throw new ValdevraOAuthError('INVALID_ID_TOKEN', msg);
+      throw new ValdevraOAuthError('INVALID_ID_TOKEN', jwtParseErrorReason(parsedClaims.kind, 'OIDC id_token'));
     }
     const claims = parsedClaims.value;
 
@@ -3307,23 +3337,37 @@ export function createOAuth2Client(
     let errorDescription: string | undefined;
 
     if (typeof input === 'string') {
-      const parsedUrl = new URL(input, 'https://callback.local');
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input, 'https://callback.local');
+      } catch {
+        throw new ValdevraOAuthError('INVALID_STATE', 'Malformed OAuth callback URL');
+      }
       code = parsedUrl.searchParams.get('code') ?? undefined;
       state = parsedUrl.searchParams.get('state') ?? undefined;
       error = parsedUrl.searchParams.get('error') ?? undefined;
       errorDescription = parsedUrl.searchParams.get('error_description') ?? undefined;
-    } else if (input.url) {
-      const parsedUrl = new URL(input.url, 'https://callback.local');
-      code = input.code ?? parsedUrl.searchParams.get('code') ?? undefined;
-      state = input.state ?? parsedUrl.searchParams.get('state') ?? undefined;
-      error = input.error ?? parsedUrl.searchParams.get('error') ?? undefined;
+    } else if (isPlainObject(input) && typeof input.url === 'string') {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.url, 'https://callback.local');
+      } catch {
+        throw new ValdevraOAuthError('INVALID_STATE', 'Malformed OAuth callback URL');
+      }
+      code = typeof input.code === 'string' ? input.code : parsedUrl.searchParams.get('code') ?? undefined;
+      state = typeof input.state === 'string' ? input.state : parsedUrl.searchParams.get('state') ?? undefined;
+      error = typeof input.error === 'string' ? input.error : parsedUrl.searchParams.get('error') ?? undefined;
       errorDescription =
-        input.errorDescription ?? parsedUrl.searchParams.get('error_description') ?? undefined;
+        typeof input.errorDescription === 'string'
+          ? input.errorDescription
+          : parsedUrl.searchParams.get('error_description') ?? undefined;
+    } else if (isPlainObject(input)) {
+      code = typeof input.code === 'string' ? input.code : undefined;
+      state = typeof input.state === 'string' ? input.state : undefined;
+      error = typeof input.error === 'string' ? input.error : undefined;
+      errorDescription = typeof input.errorDescription === 'string' ? input.errorDescription : undefined;
     } else {
-      code = input.code;
-      state = input.state;
-      error = input.error;
-      errorDescription = input.errorDescription;
+      throw new ValdevraOAuthError('INVALID_STATE', 'Malformed OAuth callback input');
     }
 
     try {
@@ -3353,6 +3397,8 @@ export function createOAuth2Client(
 
       if (overrideContext) {
         if (
+          typeof overrideContext.expectedState !== 'string' ||
+          !overrideContext.expectedState ||
           !timingSafeEqualBytes(
             utf8.encode(state),
             utf8.encode(overrideContext.expectedState)
@@ -3439,6 +3485,9 @@ export function createOAuth2Client(
     refreshToken: string,
     extraParams: Record<string, string> = {}
   ): Promise<OAuthTokenSet> {
+    if (typeof refreshToken !== 'string' || CONTROL_CHAR_RE.test(refreshToken)) {
+      throw new ValdevraOAuthError('TOKEN_REFRESH_FAILED', 'Refresh token must not be empty');
+    }
     const clean = refreshToken.trim();
     if (!clean) {
       throw new ValdevraOAuthError('TOKEN_REFRESH_FAILED', 'Refresh token must not be empty');
@@ -3447,8 +3496,10 @@ export function createOAuth2Client(
       grant_type: 'refresh_token',
       refresh_token: clean,
     });
-    for (const [k, val] of Object.entries(extraParams)) {
-      params.set(k, val);
+    if (isPlainObject(extraParams)) {
+      for (const [k, val] of Object.entries(extraParams)) {
+        if (typeof val === 'string') params.set(k, val);
+      }
     }
     const tokens = await postTokenEndpoint(params, 'TOKEN_REFRESH_FAILED');
     emitAuthEventSafe(options.onAuthEvent, {
@@ -3464,6 +3515,7 @@ export function createOAuth2Client(
     tokenTypeHint?: 'access_token' | 'refresh_token'
   ): Promise<boolean> {
     if (!config.revocationEndpoint) return false;
+    if (typeof token !== 'string' || !token.trim() || CONTROL_CHAR_RE.test(token)) return false;
     const url = assertSafeEndpointUrl(config.revocationEndpoint, allowInsecureLocalhost).toString();
     const params = new URLSearchParams({ token });
     if (tokenTypeHint) params.set('token_type_hint', tokenTypeHint);

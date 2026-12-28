@@ -6,7 +6,7 @@ import type {
 import { ValdevraArtifactError } from './artifacts.ts';
 import { toHex } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { encodeBytesToBase64, isContentLengthExceeded, setOwn, setSafeOwn as setSafeCloudHeader, utf8, utf8Dec } from './runtimeInternals.ts';
+import { encodeBytesToBase64, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, utf8, utf8Dec } from './runtimeInternals.ts';
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? utf8.encode(data) : data;
@@ -148,10 +148,6 @@ function parseHttpUrlStrict(raw: string | URL, label: string, protocolLabel = 'h
     throw new ValdevraArtifactError('INVALID_CONFIG', `${label} must not contain embedded credentials`);
   }
   return parsed;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {

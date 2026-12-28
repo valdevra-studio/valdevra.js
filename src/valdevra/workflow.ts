@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
 
 export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -72,10 +72,6 @@ export class ValdevraWorkflowError extends Error {
     this.code = code;
     this.stepId = stepId;
   }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function assertValidStep<TState extends Record<string, unknown>>(

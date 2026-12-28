@@ -20359,3 +20359,66 @@ test('ADR-308: computeSparklineGeometry handles 150,000 points without RangeErro
   assert.equal(geom.latest, 149_999 % 100);
   assert.ok(geom.points.length > 0);
 });
+
+test('ADR-348: testing matchObjectSubset built-in guards, safe it.each formatting, SnapshotStore/TestSuite guards, and core adapter guards', async () => {
+  // 1. matchObjectSubset must not falsely pass on Set, Map, Error, or TypedArray subsets
+  assert.throws(() => expect({ a: 1 }).toMatchObject(new Set(['missing']) as unknown as Record<string, unknown>));
+  assert.throws(() => expect({ a: 1 }).toMatchObject(new Map([['x', 1]]) as unknown as Record<string, unknown>));
+  assert.throws(() => expect({ a: 1 }).toMatchObject(new Error('boom') as unknown as Record<string, unknown>));
+  assert.throws(() => expect({ a: 1 }).toMatchObject(new Uint8Array([1, 2]) as unknown as Record<string, unknown>));
+  expect(new Set([1, 2, 3])).toMatchObject(new Set([1, 3]) as unknown as Record<string, unknown>);
+  assert.throws(() => expect(new Set([1, 2])).toMatchObject(new Set([1, 4]) as unknown as Record<string, unknown>));
+  expect(new Map([['user', { id: 1, role: 'admin' }], ['extra', { ok: true }]])).toMatchObject(
+    new Map([['user', { id: 1 }]]) as unknown as Record<string, unknown>
+  );
+  assert.throws(() =>
+    expect(new Map([['user', { id: 1 }]])).toMatchObject(
+      new Map([['user', { id: 2 }]]) as unknown as Record<string, unknown>
+    )
+  );
+  expect(new Error('exact')).toMatchObject(new Error('exact') as unknown as Record<string, unknown>);
+  assert.throws(() => expect(new Error('one')).toMatchObject(new Error('two') as unknown as Record<string, unknown>));
+
+  // 2. SnapshotStore guards invalid options and non-string/empty names
+  const snaps = createSnapshotStore(null as unknown as Record<string, unknown>);
+  assert.throws(() => snaps.match(123 as unknown as string, { ok: true }), /Snapshot name/i);
+  assert.throws(() => snaps.set('   ', 'val'), /Snapshot name/i);
+  assert.equal(snaps.match('valid', { ok: true }).created, true);
+
+  // 3. createTestSuite guards null/array options, non-array tags/rows, and null-prototype rows in it.each
+  const suite = createTestSuite('adr-348', null as unknown as Record<string, unknown>);
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  nullProto.label = 'alpha';
+  suite.it.each('bad-rows' as unknown as unknown[])('ignored %s', () => {});
+  suite.it.each([nullProto])('row %s $label', () => {}, { tags: 'not-array' as unknown as string[] });
+  const report = await suite.run(null as unknown as Record<string, unknown>);
+  assert.equal(report.passed, 1);
+  assert.equal(report.failed, 0);
+
+  // 4. adapters.ts guards adaptLogger, adaptSchema, createMemoryCacheAdapter, adaptRedisLikeCache
+  assert.throws(() => adaptLogger(null as unknown as Parameters<typeof adaptLogger>[0]), TypeError);
+  assert.throws(() => adaptSchema(null as unknown as Parameters<typeof adaptSchema>[0]), TypeError);
+  assert.throws(() => adaptSchema({} as unknown as Parameters<typeof adaptSchema>[0]), TypeError);
+  const badStd = adaptSchema({
+    '~standard': { version: 1, vendor: 'bad', validate: () => null as unknown as { value: unknown } },
+  });
+  assert.equal((await badStd.safeParseAsync('x')).success, false);
+  const badZod = adaptSchema({ safeParse: () => null as unknown as { success: true; data: unknown } });
+  assert.equal((await badZod.safeParseAsync('x')).success, false);
+
+  const mem = createMemoryCacheAdapter();
+  assert.deepEqual(await mem.mget!('bad' as unknown as string[]), []);
+  await mem.mset!('bad' as unknown as Array<{ key: string; value: unknown }>);
+  assert.equal(await mem.delByPrefix!(123 as unknown as string), 0);
+
+  const redis = adaptRedisLikeCache({
+    get: async () => null,
+    set: async () => 'OK',
+    del: async () => 0,
+    keys: async () => 'not-array' as unknown as string[],
+  });
+  assert.deepEqual(await redis.keys!('*'), []);
+  assert.deepEqual(await redis.mget!('bad' as unknown as string[]), []);
+  await redis.mset!('bad' as unknown as Array<{ key: string; value: unknown }>);
+});
+

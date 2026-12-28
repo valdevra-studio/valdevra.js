@@ -12,6 +12,7 @@ import {
 import {
   isContentLengthExceeded,
   isIsoExpired,
+  isPlainObject as isPlainRecord,
   MAX_SAFE_TIMER_MS,
   setOwn as defineSafeProp,
   toSafeIso,
@@ -506,10 +507,6 @@ const BLOCKED_DEFAULT_EXTENSIONS = new Set([
   'com',
   'scr',
 ]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function attachAsyncDispose<T extends object>(target: T, disposeFn: () => Promise<void>): T {
   const asyncDisposeSymbol = (Symbol as { asyncDispose?: symbol }).asyncDispose;

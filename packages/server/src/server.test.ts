@@ -17070,3 +17070,509 @@ test('ADR-346: repository and storage enforce boundary guards on aggregate ops, 
   await disk.close();
 });
 
+test('ADR-348: server adapters harden createNodeHttpRequestListener, adaptSqlPool, and authenticateWithProvider', async () => {
+  const { adaptSqlPool, authenticateWithProvider, createNodeHttpRequestListener } = await import(
+    './adapters.ts'
+  );
+
+  // 1. createNodeHttpRequestListener rejects invalid HTTP method and non-HTTP URL schemes with 400
+  let seenCookie = '';
+  const listener = createNodeHttpRequestListener(async (req) => {
+    seenCookie = req.headers.get('cookie') ?? '';
+    return new Response(JSON.stringify({ ok: true, method: req.method }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+
+  const makeMockRes = () => {
+    const headers = new Map<string, string>();
+    let body = '';
+    return {
+      statusCode: 0,
+      setHeader(k: string, v: string) {
+        headers.set(k.toLowerCase(), v);
+      },
+      end(chunk?: Uint8Array | string) {
+        body = chunk === undefined ? '' : typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+      },
+      headers,
+      body: () => body,
+    };
+  };
+
+  async function* emptyBody() {
+    // no chunks
+  }
+
+  const badMethodRes = makeMockRes();
+  await listener({ method: 'BAD\r\nMETHOD', url: '/', headers: { host: 'localhost' }, [Symbol.asyncIterator]: emptyBody }, badMethodRes);
+  assert.equal(badMethodRes.statusCode, 400);
+
+  const badSchemeRes = makeMockRes();
+  await listener({ method: 'GET', url: 'javascript:alert(1)', headers: { host: 'localhost' }, [Symbol.asyncIterator]: emptyBody }, badSchemeRes);
+  assert.equal(badSchemeRes.statusCode, 400);
+
+  const nullHeadersRes = makeMockRes();
+  await listener({ method: 'GET', url: '/ok', headers: null as unknown as Record<string, string>, [Symbol.asyncIterator]: emptyBody }, nullHeadersRes);
+  assert.equal(nullHeadersRes.statusCode, 200);
+
+  // RFC 6265 multi-cookie joining uses '; ' rather than ', '
+  const cookieRes = makeMockRes();
+  await listener(
+    {
+      method: 'GET',
+      url: '/cookies',
+      headers: { host: 'localhost', cookie: ['sid=abc', 'theme=dark', 123 as unknown as string] },
+      [Symbol.asyncIterator]: emptyBody,
+    },
+    cookieRes
+  );
+  assert.equal(cookieRes.statusCode, 200);
+  assert.equal(seenCookie, 'sid=abc; theme=dark');
+
+  // 2. adaptSqlPool tolerates null/undefined query result objects
+  const db = adaptSqlPool({
+    query: async () => undefined as unknown as { rows?: Array<Record<string, unknown>>; rowCount?: number },
+  });
+  assert.deepEqual(await db.query('SELECT 1'), { rows: [], rowCount: 0 });
+  assert.deepEqual(await db.execute('DELETE FROM t WHERE 1=0'), { affectedRows: 0 });
+
+  // 3. authenticateWithProvider rejects empty or control-char stateKey and handles null options
+  assert.throws(
+    () => authenticateWithProvider({ name: 'demo', verifyToken: async () => null }, { stateKey: '' }),
+    RangeError
+  );
+  assert.throws(
+    () => authenticateWithProvider({ name: 'demo', verifyToken: async () => null }, { stateKey: 'user\n' }),
+    RangeError
+  );
+  const mw = authenticateWithProvider(
+    { name: 'demo', verifyToken: async () => ({ id: 'u1' }) },
+    null as unknown as { stateKey?: string }
+  );
+  assert.equal(mw.name, 'auth:demo');
+});
+
+test('ADR-349: auth boundary guards and JWKS non-string alg/kid safety', async () => {
+  const {
+    ValdevraOAuthError,
+    createApiKeyStore,
+    createOAuth2Client,
+    createOneTimeTokenStore,
+    createPasswordHasher,
+    createServerSessionStore,
+    createTotpManager,
+    requireScopes,
+    verifyJwtWithJwks,
+  } = await import('../../../src/valdevra/auth.ts');
+
+  const b64u = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+
+  // 1. verifyJwtWithJwks returns { valid: false } instead of throwing on non-string alg or kid
+  const jwks = { keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', kid: 'k1' }] };
+  const badAlgJwt = `${b64u({ alg: 123, typ: 'JWT', kid: 456 })}.${b64u({ sub: 'u1' })}.sig`;
+  const badAlgRes = await verifyJwtWithJwks(badAlgJwt, { jwks });
+  assert.equal(badAlgRes.valid, false);
+  const badKidJwt = `${b64u({ alg: 'RS256', typ: 'JWT', kid: 789 })}.${b64u({ sub: 'u1' })}.sig`;
+  const badKidRes = await verifyJwtWithJwks(badKidJwt, { jwks, allowedAlgs: 'RS256' as unknown as ['RS256'] });
+  assert.equal(badKidRes.valid, false);
+
+  // 2. OAuth2 client guards authorizeOptions, callback URL/input/overrideContext, refresh, and revoke
+  const oauth = createOAuth2Client({
+    provider: 'demo',
+    clientId: 'cid',
+    authorizationEndpoint: 'https://auth.example.com/authorize',
+    tokenEndpoint: 'https://auth.example.com/token',
+    revocationEndpoint: 'https://auth.example.com/revoke',
+    redirectUri: 'https://app.example.com/cb',
+    scopes: ['read'],
+  });
+  const authRes = await oauth.createAuthorizationUrl(null as unknown as Record<string, never>);
+  assert.ok(authRes.url.includes('scope=read'));
+
+  await assert.rejects(
+    () => oauth.handleCallback('http://[invalid-url'),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_STATE'
+  );
+  await assert.rejects(
+    () => oauth.handleCallback(null as unknown as { code?: string }),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_STATE'
+  );
+  await assert.rejects(
+    () => oauth.handleCallback({ code: 'abc', state: 'undefined' }, {} as { expectedState: string }),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'INVALID_STATE'
+  );
+  await assert.rejects(
+    () => oauth.refreshAccessToken(123 as unknown as string),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'TOKEN_REFRESH_FAILED'
+  );
+  await assert.rejects(
+    () => oauth.refreshAccessToken('tok\r\nbad'),
+    (err: unknown) => err instanceof ValdevraOAuthError && err.code === 'TOKEN_REFRESH_FAILED'
+  );
+  assert.equal(await oauth.revokeToken(123 as unknown as string), false);
+  assert.equal(await oauth.revokeToken('tok\n'), false);
+
+  // 3. createApiKeyStore rejects null / empty ownerId or name, avoids splitting string scopes/roles, guards revoke
+  const apiKeys = createApiKeyStore();
+  await assert.rejects(
+    () => apiKeys.issue(null as unknown as { ownerId: string; name: string; scopes: string[] }),
+    TypeError
+  );
+  await assert.rejects(
+    () => apiKeys.issue({ ownerId: '   ', name: 'svc', scopes: [] }),
+    /ownerId/
+  );
+  const issued = await apiKeys.issue({
+    ownerId: 'owner-1',
+    name: 'svc',
+    scopes: 'admin' as unknown as string[],
+    roles: 'admin' as unknown as string[],
+  });
+  assert.deepEqual(issued.record.scopes, []);
+  assert.deepEqual(issued.record.roles, ['service']);
+  assert.equal(apiKeys.revoke(123 as unknown as string), false);
+
+  // 4. requireScopes ignores non-string entries and non-array subject.scopes
+  const scopeMw = requireScopes(['logs:read', 123 as unknown as string]);
+  let scopeNextCalled = false;
+  const ctx: { state: Record<string, unknown>; res: { status: number; body: unknown } } = {
+    state: { user: { id: 'u1', scopes: 'logs:read' } },
+    res: { status: 200, body: null },
+  };
+  await scopeMw.handler(ctx as never, async () => {
+    scopeNextCalled = true;
+  });
+  assert.equal(scopeNextCalled, false);
+  assert.equal(ctx.res.status, 403);
+
+  // 5. createPasswordHasher rejects non-string passwords and encoded hashes safely
+  const hasher = createPasswordHasher({ iterations: 10_000 });
+  await assert.rejects(() => hasher.hashPassword(123 as unknown as string), /Password must not be empty/);
+  assert.equal(await hasher.verifyPassword(123 as unknown as string, '$valdevra-pbkdf2$sha256$10000$a$b'), false);
+  assert.equal(await hasher.verifyPassword('secret', null as unknown as string), false);
+
+  // 6. createTotpManager handles non-array hashedCodes and non-string entries safely
+  const totp = createTotpManager();
+  const recRes = await totp.verifyRecoveryCode('ABCD-EFGH', 'not-an-array' as unknown as string[]);
+  assert.equal(recRes.valid, false);
+  assert.deepEqual(recRes.remainingHashes, []);
+  const recEntryRes = await totp.verifyRecoveryCode('ABCD-EFGH', [123 as unknown as string]);
+  assert.equal(recEntryRes.valid, false);
+
+  // 7. createOneTimeTokenStore & createServerSessionStore reject null inputs and guard string parameters
+  const ott = createOneTimeTokenStore();
+  await assert.rejects(() => ott.issue(null as unknown as { subjectId: string; purpose: string }), TypeError);
+  const issuedOtt = await ott.issue({ subjectId: 'u1', purpose: 'verify' });
+  const ottCheck = await ott.verify(issuedOtt.token, 123 as unknown as string);
+  assert.equal(ottCheck.valid, false);
+
+  const sessions = createServerSessionStore();
+  await assert.rejects(() => sessions.create(null as unknown as { subjectId: string }), TypeError);
+  assert.equal(await sessions.revokeByPublicId(123 as unknown as string), false);
+});
+
+test('ADR-350: GraphQL and OpenAPI boundary guards and non-string/non-object input safety', async () => {
+  const {
+    GraphqlSyntaxError,
+    createDataLoader,
+    createGraphqlHandler,
+    defineGraphqlSchema,
+    executeGraphql,
+    parseGraphqlDocument,
+    schemaToGraphqlFields,
+    tableToGraphqlObjectType,
+  } = await import('../../../src/valdevra/graphql.ts');
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import(
+    '../../../src/valdevra/openapi.ts'
+  );
+
+  // 1. createDataLoader rejects non-function batchLoadFn and guards null options / non-array loadMany
+  assert.throws(
+    () => createDataLoader('not-a-fn' as unknown as (keys: readonly string[]) => Promise<string[]>),
+    TypeError
+  );
+  const loader = createDataLoader(
+    async (keys: readonly string[]) => keys.map((k) => k.toUpperCase()),
+    null as unknown as { cache?: boolean }
+  );
+  assert.deepEqual(await loader.loadMany('bad' as unknown as string[]), []);
+  assert.equal(await loader.load('ok'), 'OK');
+
+  // 2. schemaToGraphqlFields & tableToGraphqlObjectType handle malformed inputs safely
+  assert.deepEqual(schemaToGraphqlFields(null as never), {});
+  assert.throws(() => tableToGraphqlObjectType(null as never), TypeError);
+
+  // 3. defineGraphqlSchema requires plain query object and tolerates malformed optional maps
+  assert.throws(() => defineGraphqlSchema(null as never), TypeError);
+  assert.throws(() => defineGraphqlSchema({ query: null } as never), TypeError);
+  const schema = defineGraphqlSchema({
+    enums: { Role: { name: 'Role', values: 'ADMIN' as unknown as string[] } },
+    types: { Broken: null as never },
+    query: {
+      ping: { type: 'String!', resolve: () => 'pong' },
+    },
+  });
+  assert.ok(schema.printSdl().includes('enum Role'));
+
+  // 4. parseGraphqlDocument throws GraphqlSyntaxError on non-string input
+  assert.throws(() => parseGraphqlDocument(123 as unknown as string), GraphqlSyntaxError);
+
+  // 5. executeGraphql fails closed with structured errors on malformed options/source/operationName
+  const badExec = await executeGraphql(null as never);
+  assert.equal(badExec.data, null);
+  assert.equal(badExec.errors?.[0]?.extensions?.code, 'INVALID_REQUEST');
+
+  const badSource = await executeGraphql({ schema, source: 42 as unknown as string });
+  assert.equal(badSource.data, null);
+  assert.equal(badSource.errors?.[0]?.extensions?.code, 'GRAPHQL_SYNTAX_ERROR');
+
+  const badOp = await executeGraphql({
+    schema,
+    source: '{ ping }',
+    operationName: 99 as unknown as string,
+  });
+  assert.equal(badOp.data, null);
+  assert.equal(badOp.errors?.[0]?.extensions?.code, 'UNKNOWN_OPERATION');
+
+  // 6. createGraphqlHandler rejects null options/schema, non-POST/GET methods, and non-string operationName
+  assert.throws(() => createGraphqlHandler(null as never), TypeError);
+  assert.throws(() => createGraphqlHandler({ schema: null } as never), TypeError);
+  const gqlHandler = createGraphqlHandler({ schema });
+  const badMethodRes = await gqlHandler({ method: undefined } as unknown as Request);
+  assert.equal(badMethodRes.status, 405);
+  const badOpRes = await gqlHandler(
+    new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ ping }', operationName: 123 }),
+    })
+  );
+  assert.equal(badOpRes.status, 400);
+
+  // 7. generateOpenApiSpec & generateTypeScriptClient guard malformed options/spec/endpoints
+  assert.throws(() => generateOpenApiSpec(null as never), TypeError);
+  const spec = generateOpenApiSpec({
+    title: 'Demo',
+    version: '1.0.0',
+    servers: 'bad' as unknown as Array<{ url: string }>,
+    endpoints: [
+      null as never,
+      { id: 'bad', method: 123, path: '/skip' } as never,
+      { id: 'health', method: 'GET', path: '/health', summary: 'Health check' } as never,
+    ],
+  });
+  assert.ok(spec.paths['/health']?.get);
+  assert.equal(spec.servers[0]?.url, 'http://localhost:3000');
+
+  assert.throws(() => generateTypeScriptClient(null as never, []), TypeError);
+  const clientCode = generateTypeScriptClient(
+    { ...spec, servers: 'bad' as unknown as Array<{ url: string }> },
+    [null as never, { id: '  ', method: 'GET', path: '/health', summary: 'Health' } as never]
+  );
+  assert.ok(clientCode.includes('async endpoint0('));
+});
+
+test('ADR-351: testHttp boundary guards, typed-array/Error structuralEqual, and null pipeline response handling', async () => {
+  const { createTestHttpClient } = await import('../../../src/valdevra/testHttp.ts');
+
+  // 1. Null clientOptions and null request options fall back cleanly
+  const client = createTestHttpClient(
+    async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === '/ok') {
+        return new Response(JSON.stringify({ ok: true, items: [1, 2] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-test': 'yes' },
+        });
+      }
+      return new Response('hello world', { status: 200 });
+    },
+    null as unknown as { baseUrl?: string }
+  );
+
+  const okRes = await client.get('/ok', null as unknown as Record<string, never>);
+  okRes.expectStatus(200).expectHeader('x-test', 'yes');
+  assert.throws(() => okRes.expectHeader(123 as unknown as string), TypeError);
+  assert.throws(() => okRes.expectCookie(123 as unknown as string), /Set-Cookie/);
+
+  const textRes = await client.get('/text');
+  await assert.rejects(() => textRes.expectText(123 as unknown as string), TypeError);
+  assert.equal(await textRes.expectText('hello'), 'hello world');
+
+  // 2. Non-string bearerToken and non-plain form payload fail closed
+  await assert.rejects(
+    () => client.post('/ok', { bearerToken: 123 as unknown as string }),
+    /bearerToken/
+  );
+  await assert.rejects(
+    () => client.post('/ok', { form: 'not-an-object' as unknown as Record<string, string> }),
+    TypeError
+  );
+
+  // 3. structuralEqual rejects mismatched typed arrays and Errors (via expectJson)
+  await assert.rejects(
+    () => okRes.expectJson({ ok: true, items: new Uint8Array([1, 2]) }),
+    /Expected JSON/
+  );
+  await assert.rejects(
+    () => okRes.expectJson(new Error('boom')),
+    /Expected JSON/
+  );
+
+  // 4. buildFetchFromPipeline handles missing response object and non-string header values safely
+  const pipeClient = createTestHttpClient({
+    pipeline: {
+      handle: async () =>
+        ({
+          response: {
+            status: 200,
+            headers: { 'x-str': 'ok', 'x-num': 42 as unknown as string },
+            body: { fromPipeline: true },
+          },
+        }) as never,
+    },
+  });
+  const pipeRes = await pipeClient.get('/pipe');
+  pipeRes.expectStatus(200).expectHeader('x-str', 'ok');
+  assert.equal(pipeRes.headers['x-num'], undefined);
+
+  const nullPipeClient = createTestHttpClient({
+    pipeline: {
+      handle: async () => ({}) as never,
+    },
+  });
+  const nullPipeRes = await nullPipeClient.get('/missing');
+  nullPipeRes.expectStatus(500);
+});
+
+test('ADR-352: integrations and ai/protocols/security boundary guards prevent null crashes and non-array confusion', async () => {
+  const {
+    secretRef,
+    defineIntegration,
+    maskSecretValue,
+    createEncryptedSecretStore,
+    createIntegrationRegistry,
+    STANDARD_INTEGRATION_MANIFESTS,
+  } = await import('../../../src/valdevra/integrations.ts');
+  const {
+    validateProtocolUrl,
+    sanitizeProtocolHeaders,
+    fetchProtocolWithRedirects,
+    readBoundedText,
+    combineAbortSignals,
+  } = await import('../../../src/valdevra/ai/protocols/security.ts');
+
+  // 1. secretRef, defineIntegration, maskSecretValue
+  const ref = secretRef('apiKey', null as never);
+  assert.equal(ref.required, true);
+  assert.throws(() => secretRef('apiKey', { environment: 'prod' as never }), /INVALID_ENVIRONMENT|Unsupported integration environment/);
+  assert.throws(() => secretRef('apiKey', { environment: '' as never }), /Unsupported integration environment/);
+  assert.throws(() => defineIntegration(null as never), /plain object/);
+  assert.throws(
+    () => defineIntegration({ id: 'x', name: 'X', category: 'custom', provider: 'p', description: 'd', credentialFields: 'bad' as never }),
+    /credentialFields must be an array/
+  );
+  assert.equal(maskSecretValue(123 as never), '');
+
+  // 2. createEncryptedSecretStore guards
+  const vault = createEncryptedSecretStore(null as never);
+  assert.deepEqual(vault.listMetadata(123 as never), []);
+  const badKeyVault = createEncryptedSecretStore({ masterKey: 'not-a-key' as never });
+  await assert.rejects(() => badKeyVault.setSecret('k', 'v'), /masterKey must be/);
+
+  // 3. createIntegrationRegistry guards & non-array permission/keys confusion
+  assert.throws(() => createIntegrationRegistry({ defaultEnvironment: 'prod' as never }), /Unsupported integration environment/);
+  assert.throws(() => createIntegrationRegistry({ manifests: 'bad' as never }), /manifests must be an array/);
+
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    requirePermissions: true,
+  });
+  await assert.rejects(() => registry.configure(null as never), /plain object/);
+  await assert.rejects(
+    () =>
+      registry.configure({
+        integrationId: 'api:external',
+        grantedPermissions: '*' as never,
+      }),
+    /Missing required permission/
+  );
+  await assert.rejects(() => registry.rotateCredentials(null as never), /plain object/);
+  assert.throws(() => registry.revokeCredentials(null as never), /plain object/);
+  assert.throws(
+    () =>
+      registry.revokeCredentials({
+        integrationId: 'api:external',
+        keys: 'token' as never,
+        grantedPermissions: ['*'],
+      }),
+    /Credential keys must be an array/
+  );
+  assert.throws(() => registry.setEnabled(null as never), /plain object/);
+  assert.throws(
+    () => registry.setEnabled({ integrationId: 'api:external', enabled: 'yes' as never, grantedPermissions: ['*'] }),
+    /enabled must be a boolean/
+  );
+  await assert.rejects(
+    () => registry.resolveCredential('api:external', 123 as never, null as never),
+    /Credential key/
+  );
+  await assert.rejects(() => registry.testConnection(null as never), /plain object/);
+  await assert.rejects(() => registry.executeExternalApi(null as never), /plain object/);
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/v1',
+        allowedHosts: 'api.example.com' as never,
+      }),
+    /allowedHosts must be an array/
+  );
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/v1',
+        method: 123 as never,
+      }),
+    /HTTP method must be a non-empty string/
+  );
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/v1',
+        fetch: 'not-a-fn' as never,
+      }),
+    /Custom fetch implementation must be a function/
+  );
+
+  // 4. ai/protocols/security.ts guards
+  assert.throws(() => validateProtocolUrl('https://127.0.0.1/mcp', null as never), /Blocked private/);
+  assert.throws(
+    () => validateProtocolUrl('https://api.example.com/mcp', { allowedHosts: 'api.example.com' as never }),
+    /allowedHosts must be an array/
+  );
+  assert.deepEqual(sanitizeProtocolHeaders(['x-a', 'b'] as never, null as never), {});
+  assert.deepEqual(
+    sanitizeProtocolHeaders({ 'x-num': 42, 'x-obj': { a: 1 }, 'x-sym': Symbol('s') } as never),
+    { 'x-num': '42' }
+  );
+  await assert.rejects(
+    () => fetchProtocolWithRedirects('bad' as never, 'https://api.example.com/mcp', {}),
+    /fetchFn must be a function/
+  );
+  const okFetchRes = await fetchProtocolWithRedirects(
+    async (_url, init) => {
+      assert.equal(init?.method, 'GET');
+      return new Response('ok', { status: 200 });
+    },
+    'https://api.example.com/mcp',
+    { method: 123 as never, headers: ['bad'] as never },
+    { sensitiveHeaders: 'authorization' as never }
+  );
+  assert.equal(okFetchRes.status, 200);
+  await assert.rejects(() => readBoundedText(null as never, 1024), /readable response with headers/);
+  const combined = combineAbortSignals({ aborted: false } as never, 5000);
+  combined.dispose();
+});

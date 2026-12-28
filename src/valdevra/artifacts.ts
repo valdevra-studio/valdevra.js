@@ -4,7 +4,7 @@ import {
   toBase64Url as toBase64UrlBytes,
 } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { isIsoExpired, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isIsoExpired, isPlainObject as isPlainRecord, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -50,10 +50,6 @@ async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
     hex += arr[i].toString(16).padStart(2, '0');
   }
   return hex;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function toMetaOnly(record: StoredArtifact): ArtifactRecordMetadata {

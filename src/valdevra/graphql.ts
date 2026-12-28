@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GRAPHQL_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, own, setSafeOwn as setSafeGraphqlField, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isContentLengthExceeded, isPlainObject, own, setSafeOwn as setSafeGraphqlField, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { TableDefinition } from './repository.ts';
 
@@ -102,8 +102,15 @@ export function createDataLoader<K, V>(
   batchLoadFn: (keys: readonly K[]) => Promise<Array<V | Error>>,
   options: { cache?: boolean; maxBatchSize?: number } = {}
 ): DataLoader<K, V> {
-  const enableCache = options.cache !== false;
-  const maxBatchSize = normalizePositiveLimit(options.maxBatchSize, 250);
+  if (typeof batchLoadFn !== 'function') {
+    throw new TypeError('DataLoader batchLoadFn must be a function');
+  }
+  const safeOptions = isPlainObject(options) ? options : {};
+  const enableCache = safeOptions.cache !== false;
+  const maxBatchSize = normalizePositiveLimit(
+    typeof safeOptions.maxBatchSize === 'number' ? safeOptions.maxBatchSize : undefined,
+    250
+  );
   const cache = new Map<K, Promise<V>>();
   let queue: Array<{
     key: K;
@@ -183,6 +190,7 @@ export function createDataLoader<K, V>(
     load,
 
     loadMany(keys: K[]): Promise<Array<V | Error>> {
+      if (!Array.isArray(keys)) return Promise.resolve([]);
       return Promise.all(
         keys.map((k) =>
           load(k).catch((err) => (err instanceof Error ? err : new Error(String(err))))
@@ -227,10 +235,9 @@ function mapJsonPropertyToGraphqlType(prop: Record<string, unknown>, required: b
   } else if (t === 'boolean') {
     base = 'Boolean';
   } else if (t === 'array') {
-    const items =
-      prop.items && typeof prop.items === 'object'
-        ? (prop.items as Record<string, unknown>)
-        : { type: 'string' };
+    const items = isPlainObject(prop.items)
+      ? prop.items
+      : { type: 'string' };
     base = `[${mapJsonPropertyToGraphqlType(items, true)}]`;
   } else if (t === 'object') {
     base = 'JSON';
@@ -241,18 +248,17 @@ function mapJsonPropertyToGraphqlType(prop: Record<string, unknown>, required: b
 export function schemaToGraphqlFields<TContext = any>(
   schema: Schema<Record<string, unknown>>
 ): Record<string, GraphqlFieldDefinition<any, TContext>> {
+  if (!schema || typeof schema.toJsonSchema !== 'function') return {};
   const json = schema.toJsonSchema();
-  const props = json.properties ?? {};
-  const requiredSet = new Set(json.required ?? []);
+  const props = isPlainObject(json?.properties) ? json.properties : {};
+  const requiredSet = new Set(Array.isArray(json?.required) ? json.required : []);
   const fields: Record<string, GraphqlFieldDefinition<any, TContext>> = {};
 
   for (const [key, propNode] of Object.entries(props)) {
-    fields[key] = {
-      type: mapJsonPropertyToGraphqlType(
-        propNode as unknown as Record<string, unknown>,
-        requiredSet.has(key)
-      ),
-    };
+    if (UNSAFE_GRAPHQL_KEYS.has(key) || !isPlainObject(propNode)) continue;
+    setSafeGraphqlField(fields, key, {
+      type: mapJsonPropertyToGraphqlType(propNode, requiredSet.has(key)),
+    });
   }
   return fields;
 }
@@ -261,14 +267,19 @@ export function tableToGraphqlObjectType<T extends Record<string, unknown>, TCon
   table: TableDefinition<T>,
   typeName?: string
 ): GraphqlObjectType<T, TContext> {
+  if (!isPlainObject(table)) {
+    throw new TypeError('GraphQL table definition must be a plain object');
+  }
+  const rawName = typeof table.name === 'string' ? table.name : '';
   const pascal =
-    typeName ??
-    table.name
-      .replace(/s$/, '')
-      .split(/[-_]/g)
-      .filter(Boolean)
-      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-      .join('');
+    typeof typeName === 'string' && typeName.trim()
+      ? typeName.trim()
+      : rawName
+          .replace(/s$/, '')
+          .split(/[-_]/g)
+          .filter(Boolean)
+          .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+          .join('');
 
   return {
     name: pascal || 'Record',
@@ -300,18 +311,27 @@ export interface CompiledGraphqlSchema<TContext = any> {
 export function defineGraphqlSchema<TContext = any>(
   definition: GraphqlSchemaDefinition<TContext>
 ): CompiledGraphqlSchema<TContext> {
+  if (!isPlainObject(definition) || !isPlainObject(definition.query)) {
+    throw new TypeError('GraphQL schema definition requires a plain query object');
+  }
   const types = new Map<string, GraphqlObjectType<any, TContext>>();
   const enums = new Map<string, GraphqlEnumType>();
   const inputs = new Map<string, GraphqlInputType>();
 
-  for (const [key, obj] of Object.entries(definition.types ?? {})) {
-    types.set(obj.name || key, obj);
+  if (isPlainObject(definition.types)) {
+    for (const [key, obj] of Object.entries(definition.types)) {
+      if (isPlainObject(obj)) types.set(obj.name || key, obj as unknown as GraphqlObjectType<any, TContext>);
+    }
   }
-  for (const [key, en] of Object.entries(definition.enums ?? {})) {
-    enums.set(en.name || key, en);
+  if (isPlainObject(definition.enums)) {
+    for (const [key, en] of Object.entries(definition.enums)) {
+      if (isPlainObject(en)) enums.set(en.name || key, en as unknown as GraphqlEnumType);
+    }
   }
-  for (const [key, inp] of Object.entries(definition.inputs ?? {})) {
-    inputs.set(inp.name || key, inp);
+  if (isPlainObject(definition.inputs)) {
+    for (const [key, inp] of Object.entries(definition.inputs)) {
+      if (isPlainObject(inp)) inputs.set(inp.name || key, inp as unknown as GraphqlInputType);
+    }
   }
 
   const queryType: GraphqlObjectType<undefined, TContext> = {
@@ -321,7 +341,7 @@ export function defineGraphqlSchema<TContext = any>(
   types.set('Query', queryType);
 
   let mutationType: GraphqlObjectType<undefined, TContext> | null = null;
-  if (definition.mutation && Object.keys(definition.mutation).length > 0) {
+  if (isPlainObject(definition.mutation) && Object.keys(definition.mutation).length > 0) {
     mutationType = {
       name: 'Mutation',
       fields: { ...definition.mutation },
@@ -330,28 +350,37 @@ export function defineGraphqlSchema<TContext = any>(
   }
 
   function formatArgs(args?: Record<string, GraphqlArgumentSpec>): string {
-    if (!args || Object.keys(args).length === 0) return '';
-    const parts = Object.entries(args).map(([argName, spec]) =>
-      spec.defaultValue !== undefined
-        ? `${argName}: ${spec.type} = ${JSON.stringify(spec.defaultValue)}`
-        : `${argName}: ${spec.type}`
-    );
-    return `(${parts.join(', ')})`;
+    if (!isPlainObject(args) || Object.keys(args).length === 0) return '';
+    const parts = Object.entries(args)
+      .filter((entry): entry is [string, GraphqlArgumentSpec] => isPlainObject(entry[1]))
+      .map(([argName, spec]) =>
+        spec.defaultValue !== undefined
+          ? `${argName}: ${spec.type} = ${JSON.stringify(spec.defaultValue)}`
+          : `${argName}: ${spec.type}`
+      );
+    return parts.length > 0 ? `(${parts.join(', ')})` : '';
   }
 
   function printSdl(): string {
     const blocks: string[] = ['scalar JSON'];
     for (const en of enums.values()) {
-      blocks.push(`enum ${en.name} {\n  ${en.values.join('\n  ')}\n}`);
+      const vals = Array.isArray(en.values) ? en.values.filter((v): v is string => typeof v === 'string') : [];
+      blocks.push(`enum ${en.name} {\n  ${vals.join('\n  ')}\n}`);
     }
     for (const inp of inputs.values()) {
-      const lines = Object.entries(inp.fields).map(([k, v]) => `  ${k}: ${v.type}`);
+      const lines = isPlainObject(inp.fields)
+        ? Object.entries(inp.fields)
+            .filter((entry): entry is [string, GraphqlArgumentSpec] => isPlainObject(entry[1]))
+            .map(([k, v]) => `  ${k}: ${v.type}`)
+        : [];
       blocks.push(`input ${inp.name} {\n${lines.join('\n')}\n}`);
     }
     for (const obj of types.values()) {
-      const lines = Object.entries(obj.fields).map(
-        ([k, f]) => `  ${k}${formatArgs(f.args)}: ${f.type}`
-      );
+      const lines = isPlainObject(obj.fields)
+        ? Object.entries(obj.fields)
+            .filter((entry): entry is [string, GraphqlFieldDefinition<any, TContext>] => isPlainObject(entry[1]))
+            .map(([k, f]) => `  ${k}${formatArgs(f.args)}: ${f.type}`)
+        : [];
       blocks.push(`type ${obj.name} {\n${lines.join('\n')}\n}`);
     }
     return blocks.join('\n\n');
@@ -648,6 +677,9 @@ function sanitizeGraphqlInput<T = unknown>(
 }
 
 export function parseGraphqlDocument(source: string): ParsedGraphqlDocument {
+  if (typeof source !== 'string') {
+    throw new GraphqlSyntaxError('GraphQL document source must be a string', 0);
+  }
   const tokens = tokenizeGraphql(source);
   const MAX_PARSE_DEPTH = 64;
   let cursor = 0;
@@ -951,7 +983,7 @@ function shouldIncludeByDirectives(
 
 function stripTypeWrappers(typeStr: string): { namedType: string; isList: boolean; nonNull: boolean } {
   let nonNull = false;
-  let cur = typeStr.trim();
+  let cur = typeof typeStr === 'string' ? typeStr.trim() : '';
   if (cur.endsWith('!')) {
     nonNull = true;
     cur = cur.slice(0, -1);
@@ -1058,7 +1090,7 @@ function buildIntrospectionObject(
       name: en.name,
       description: en.description ?? null,
       fields: null,
-      enumValues: en.values.map((v) => ({ name: v })),
+      enumValues: (Array.isArray(en.values) ? en.values : []).map((v) => ({ name: v })),
     };
   }
   const obj = schema.types.get(typeName);
@@ -1068,15 +1100,19 @@ function buildIntrospectionObject(
       name: obj.name,
       description: obj.description ?? null,
       enumValues: null,
-      fields: Object.entries(obj.fields).map(([fieldName, def]) => {
-        const { namedType, isList, nonNull } = stripTypeWrappers(def.type);
-        return {
-          name: fieldName,
-          description: def.description ?? null,
-          args: Object.entries(def.args ?? {}).map(([argName, argDef]) => ({
-            name: argName,
-            type: { name: stripTypeWrappers(argDef.type).namedType, kind: 'SCALAR' },
-          })),
+      fields: Object.entries(isPlainObject(obj.fields) ? obj.fields : {})
+        .filter((entry): entry is [string, GraphqlFieldDefinition<any, any>] => isPlainObject(entry[1]))
+        .map(([fieldName, def]) => {
+          const { namedType, isList, nonNull } = stripTypeWrappers(def.type);
+          return {
+            name: fieldName,
+            description: def.description ?? null,
+            args: Object.entries(isPlainObject(def.args) ? def.args : {})
+              .filter((argEntry): argEntry is [string, GraphqlArgumentSpec] => isPlainObject(argEntry[1]))
+              .map(([argName, argDef]) => ({
+                name: argName,
+                type: { name: stripTypeWrappers(argDef.type).namedType, kind: 'SCALAR' },
+              })),
           type: {
             name: isList ? null : namedType,
             kind: nonNull ? 'NON_NULL' : isList ? 'LIST' : 'OBJECT',
@@ -1106,6 +1142,17 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
   maxComplexity?: number;
   exposeErrors?: boolean;
 }): Promise<GraphqlExecutionResult> {
+  if (!isPlainObject(options) || !isPlainObject(options.schema) || !isPlainObject(options.schema.query)) {
+    return {
+      data: null,
+      errors: [
+        {
+          message: 'Invalid GraphQL execution request or schema',
+          extensions: { code: 'INVALID_REQUEST' },
+        },
+      ],
+    };
+  }
   const exposeErrors = options.exposeErrors !== false;
   const start = performance.now();
   const errors: GraphqlFormattedError[] = [];
@@ -1120,6 +1167,22 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
         {
           message: err instanceof Error ? err.message : 'Invalid GraphQL syntax',
           extensions: { code: 'GRAPHQL_SYNTAX_ERROR' },
+        },
+      ],
+    };
+  }
+
+  if (
+    options.operationName !== undefined &&
+    options.operationName !== null &&
+    typeof options.operationName !== 'string'
+  ) {
+    return {
+      data: null,
+      errors: [
+        {
+          message: 'GraphQL operationName must be a string',
+          extensions: { code: 'UNKNOWN_OPERATION' },
         },
       ],
     };
@@ -1205,7 +1268,7 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
     if (
       options.variableValues !== undefined &&
       options.variableValues !== null &&
-      !isPlainGraphqlRecord(options.variableValues)
+      !isPlainObject(options.variableValues)
     ) {
       throw new GraphqlExecutionError('GraphQL variables must be a plain object', 'BAD_USER_INPUT');
     }
@@ -1655,20 +1718,19 @@ async function readBoundedGraphqlText(
   return { tooLarge: false, text: utf8Dec.decode(out) };
 }
 
-function isPlainGraphqlRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export function createGraphqlHandler<TContext = Record<string, unknown>>(
   options: CreateGraphqlHandlerOptions<TContext>
 ): (request: Request) => Promise<Response> {
+  if (!isPlainObject(options) || !isPlainObject(options.schema)) {
+    throw new TypeError('createGraphqlHandler requires a plain options object with a valid schema');
+  }
   const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
     throw new RangeError('maxBodyBytes must be a positive safe integer');
   }
 
   return async (request: Request): Promise<Response> => {
-    const method = request.method.toUpperCase();
+    const method = typeof request?.method === 'string' ? request.method.toUpperCase() : '';
     let query = '';
     let variableValues: Record<string, unknown> | undefined;
     let operationName: string | undefined;
@@ -1691,7 +1753,7 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
           }
           const parsedVars = JSON.parse(rawVars) as unknown;
           if (parsedVars !== null) {
-            if (!isPlainGraphqlRecord(parsedVars)) {
+            if (!isPlainObject(parsedVars)) {
               throw new Error('GraphQL variables must be a JSON object');
             }
             variableValues = sanitizeGraphqlInput(parsedVars);
@@ -1715,7 +1777,7 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
           query = text;
         } else {
           const rawParsed = JSON.parse(text || '{}') as unknown;
-          if (!isPlainGraphqlRecord(rawParsed)) {
+          if (!isPlainObject(rawParsed)) {
             throw new Error('GraphQL JSON body must be an object');
           }
           const parsed = sanitizeGraphqlInput(rawParsed) as {
@@ -1725,10 +1787,17 @@ export function createGraphqlHandler<TContext = Record<string, unknown>>(
           };
           query = typeof parsed.query === 'string' ? parsed.query : '';
           if (parsed.variables !== undefined && parsed.variables !== null) {
-            if (!isPlainGraphqlRecord(parsed.variables)) {
+            if (!isPlainObject(parsed.variables)) {
               throw new Error('GraphQL variables must be a JSON object');
             }
             variableValues = parsed.variables;
+          }
+          if (
+            parsed.operationName !== undefined &&
+            parsed.operationName !== null &&
+            typeof parsed.operationName !== 'string'
+          ) {
+            throw new Error('GraphQL operationName must be a string');
           }
           operationName =
             typeof parsed.operationName === 'string' ? parsed.operationName : undefined;
