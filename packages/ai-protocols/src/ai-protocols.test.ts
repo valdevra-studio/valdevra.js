@@ -2569,5 +2569,31 @@ test('@valdevra/ai-protocols ADR-354: OpenAPI toolset blocks non-array filter/me
   );
 });
 
+test('ADR-371: MCP tool catch formats unstringifiable thrown errors safely', async () => {
+  const nullProtoTool = defineTool({
+    name: 'throwNullProto',
+    description: 'Throws a null-prototype object',
+    parameters: v.object({}),
+    execute: async () => {
+      throw Object.create(null);
+    },
+  });
+  const server = createMcpServer({
+    name: 'safe-err-server',
+    version: '1.0.0',
+    tools: [nullProtoTool],
+  });
+  const res = await server.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'throwNullProto', arguments: {} },
+  });
+  assert.ok(res && 'result' in res);
+  const toolResult = res.result as { isError?: boolean; content?: Array<{ text?: string }> };
+  assert.equal(toolResult.isError, true);
+  assert.equal(toolResult.content?.[0]?.text, 'Unknown error');
+});
+
 
 

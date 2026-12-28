@@ -29,6 +29,7 @@ import type { AiModelRegistry } from '../models.ts';
 import {
   ValdevraAiError,
   createTextMessage,
+  formatAiErrorMessage,
   type AiMessage,
   type AiUsage,
 } from '../types.ts';
@@ -82,7 +83,7 @@ export function createMemoryRunnerCheckpointStore(
       } catch (err) {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
-          `Checkpoint must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+          `Checkpoint must be structured-cloneable: ${formatAiErrorMessage(err)}`,
           { cause: err }
         );
       }
@@ -367,7 +368,7 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
           } catch (err) {
             throw new ValdevraAiError(
               'INVALID_CONFIG',
-              `Approval request args must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+              `Approval request args must be structured-cloneable: ${formatAiErrorMessage(err)}`,
               { cause: err }
             );
           }

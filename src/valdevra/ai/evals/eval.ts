@@ -2,7 +2,14 @@ import { UNSAFE_KEYS as UNSAFE_EVAL_KEYS } from '../../htmlInternals.ts';
 import { isPlainObject, own, setOwn } from '../../runtimeInternals.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import type { AiModelAdapter } from '../models.ts';
-import { emptyAiUsage, mergeAiUsage, ValdevraAiError, type AiMessage, type AiUsage } from '../types.ts';
+import {
+  emptyAiUsage,
+  formatAiErrorMessage,
+  mergeAiUsage,
+  ValdevraAiError,
+  type AiMessage,
+  type AiUsage,
+} from '../types.ts';
 
 function sanitizeUnitThreshold(value: number | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -663,7 +670,7 @@ export async function runAgentEvaluation(options: {
         latencyMs: Number((performance.now() - caseStart).toFixed(2)),
         usage: caseUsage,
         scores: [],
-        error: err instanceof Error ? err.message : String(err),
+        error: formatAiErrorMessage(err),
       });
     }
   }

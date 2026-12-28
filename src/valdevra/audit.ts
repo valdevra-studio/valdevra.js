@@ -1,5 +1,5 @@
 import { getValdevraDefaultBundleReport } from './analyzer.ts';
-import { own } from './runtimeInternals.ts';
+import { formatErrorMessage, own } from './runtimeInternals.ts';
 import { buildZipArchive, defineConfig, generateProjectFiles } from './config.ts';
 import { createContainer, createToken, ValdevraDIError } from './di.ts';
 import {
@@ -91,7 +91,7 @@ async function runAuditCheck(
       ...meta,
       status: 'failed',
       durationMs: Number((performance.now() - start).toFixed(2)),
-      detail: err instanceof Error ? err.message : String(err),
+      detail: formatErrorMessage(err),
     };
   }
 }

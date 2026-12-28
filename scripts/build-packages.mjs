@@ -537,7 +537,7 @@ async function main() {
     }
   }
 
-  // 12. @valdevra/valdevra (single unified public package preserving modular subpaths & shared runtime)
+  // 12. valdevra (single unified public package preserving modular subpaths & shared runtime)
   {
     const srcDir = path.join(packagesDir, 'valdevra', 'src');
     const distDir = path.join(packagesDir, 'valdevra', 'dist');
@@ -713,7 +713,7 @@ async function main() {
   }
 
   fs.rmSync(tmpDtsDir, { recursive: true, force: true });
-  console.log(`Built unified @valdevra/valdevra and ${pkgNames.length - 1} internal workspace packages into packages/*/dist`);
+  console.log(`Built unified valdevra and ${pkgNames.length - 1} internal workspace packages into packages/*/dist`);
 }
 
 main().catch((err) => {

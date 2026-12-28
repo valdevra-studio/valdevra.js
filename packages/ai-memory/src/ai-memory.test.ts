@@ -621,3 +621,153 @@ test('@valdevra/ai-memory ADR-358: RAG chunking, vector store, and hybrid retrie
   assert.equal(hits[0].id, 'h1');
 });
 
+test('@valdevra/ai-memory ADR-367: artifactsBridge and memory/artifact/retrieval tools guard malformed options, contracts, and return shapes', async () => {
+  const {
+    createArtifactAccessor: createAcc,
+    createMemoryArtifactAccessor: createMemAcc,
+  } = await import('../../../src/valdevra/ai/memory/artifactsBridge.ts');
+  const {
+    createLoadMemoryTool: createLoadTool,
+    createSaveMemoryTool: createSaveTool,
+    createArtifactTools: createArtTools,
+    createArtifactToolset: createArtToolset,
+    createRetrievalTool: createRetTool,
+  } = await import('../../../src/valdevra/ai/memory/tools.ts');
+
+  // artifactsBridge option & contract guards
+  assert.throws(() => createAcc(null as never), /plain object/);
+  assert.throws(() => createAcc({ store: {} as never, ownerId: 'alice' }), /save, load, and listVersions/);
+  assert.throws(
+    () =>
+      createAcc({
+        store: { save: async () => ({}) as never, load: async () => null, listVersions: () => [] },
+        ownerId: '   ',
+      }),
+    /ownerId/
+  );
+  assert.throws(
+    () =>
+      createAcc({
+        store: { save: async () => ({}) as never, load: async () => null, listVersions: () => [] },
+        ownerId: 'alice',
+        defaultTtlSeconds: Number.NaN,
+      }),
+    /defaultTtlSeconds/
+  );
+  assert.throws(() => createMemAcc(null as never), /plain object/);
+  assert.throws(() => createMemAcc({ ownerId: '   ' }), /ownerId/);
+
+  // artifactsBridge runtime input & store return shape guards
+  const badStore = createAcc({
+    store: {
+      save: async () => ({ key: 123, version: Number.NaN }) as never,
+      load: async () => ({ data: 'not-bytes', contentType: 'text/plain', version: 1 }) as never,
+      listVersions: async () => [
+        null as never,
+        { ownerId: 'alice', version: 0 } as never,
+        { ownerId: 'alice', version: 1.5 } as never,
+        { ownerId: 'bob', version: 2 } as never,
+        { ownerId: 'alice', version: 3 } as never,
+      ],
+    },
+    ownerId: 'alice',
+  });
+  await assert.rejects(() => badStore.save({ key: '  ', data: 'x' }), /artifact key/);
+  await assert.rejects(() => badStore.save({ key: 'k', data: 42 as never }), /string or Uint8Array/);
+  await assert.rejects(() => badStore.save({ key: 'k', data: 'ok' }), /invalid record/);
+  await assert.rejects(() => badStore.load('k', 0), /positive safe integer/);
+  await assert.rejects(() => badStore.load('k', 1), /invalid artifact/);
+  assert.deepEqual(await badStore.listVersions('k'), [3]);
+
+  const nonArrayVersionsStore = createAcc({
+    store: {
+      save: async () => ({ key: 'k', version: 1 }) as never,
+      load: async () => null,
+      listVersions: async () => 'bad' as never,
+    },
+    ownerId: 'alice',
+  });
+  assert.deepEqual(await nonArrayVersionsStore.listVersions('k'), []);
+
+  // tools option & contract guards
+  assert.throws(() => createLoadTool(null as never), /plain object/);
+  assert.throws(() => createLoadTool({ memory: {} as never }), /search function/);
+  assert.throws(() => createLoadTool({ name: '   ' }), /load_memory name/);
+  assert.throws(() => createSaveTool(null as never), /plain object/);
+  assert.throws(() => createSaveTool({ memoryService: {} as never }), /addEntry function/);
+  assert.throws(() => createArtTools(null as never), /plain object/);
+  assert.throws(() => createArtTools({ artifacts: {} as never }), /save, load, and listVersions/);
+  assert.throws(() => createArtToolset(null as never), /plain object/);
+  assert.throws(() => createArtToolset({ id: '   ' }), /artifact toolset id/);
+  assert.throws(() => createRetTool(null as never), /plain object/);
+  assert.throws(() => createRetTool({ retriever: {} as never }), /retrieve function/);
+
+  // load_memory clamps defaultLimit & filters non-object hits
+  let seenLimit: number | undefined;
+  const loadTool = createLoadTool({
+    defaultLimit: 999,
+    memory: {
+      search: async (_q, opts) => {
+        seenLimit = opts?.limit;
+        return [null as never, { id: 'm1', content: 'ok', score: 0.5 }];
+      },
+    },
+  });
+  const loadRes = await loadTool.run(
+    { query: 'test', limit: undefined, namespace: undefined },
+    { callId: 'c1' } as never
+  );
+  assert.equal(seenLimit, 25);
+  assert.equal(loadRes.count, 1);
+
+  // save_memory rejects malformed return record
+  const saveTool = createSaveTool({
+    memoryService: { addEntry: async () => null as never } as never,
+  });
+  await assert.rejects(
+    () =>
+      saveTool.run(
+        { content: 'fact', namespace: undefined, tags: undefined },
+        { callId: 'c2' } as never
+      ),
+    /invalid record/
+  );
+
+  // artifact tools guard invalid binary data & non-array/invalid versions
+  const artTools = createArtTools({
+    artifacts: {
+      save: async (inp) => ({ key: inp.key, version: 1 }),
+      load: async () => ({ data: 'bad' as never, contentType: 'text/plain', version: 1 }),
+      listVersions: async () => [0, 1, 2.5, '3' as never, 4],
+    },
+  });
+  await assert.rejects(
+    () => artTools.loadArtifact.run({ key: 'a' }, { callId: 'c3' } as never),
+    /invalid binary data/
+  );
+  const verRes = await artTools.listArtifactVersions.run(
+    { key: 'a' },
+    { callId: 'c4' } as never
+  );
+  assert.deepEqual(verRes.versions, [1, 4]);
+
+  // retrieval tool clamps defaultTopK, filters malformed hits, normalizes citations
+  let seenTopK: number | undefined;
+  const retTool = createRetTool({
+    defaultTopK: 0,
+    retriever: {
+      id: 'ret',
+      retrieve: async (_q, opts) => {
+        seenTopK = opts?.topK;
+        return [
+          null as never,
+          { id: 'c1', content: 'doc', score: Number.NaN, metadata: null as never },
+        ];
+      },
+    },
+  });
+  const retRes = await retTool.run({ query: 'q', topK: undefined }, { callId: 'c5' } as never);
+  assert.equal(seenTopK, 1);
+  assert.equal(retRes.hits.length, 1);
+  assert.deepEqual(retRes.citations, [{ id: 'c1', source: 'c1', score: 0 }]);
+});

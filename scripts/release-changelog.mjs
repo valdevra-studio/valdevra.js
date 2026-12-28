@@ -16,7 +16,7 @@ export function updateChangelogForRelease(markdown, nextVersion, dateIso = new D
   const section = [
     `${heading} — Automated Release (${dateIso})`,
     '',
-    '> Release prepared by `.github/workflows/release.yml` for `@valdevra/valdevra`. See the GitHub Release notes for the complete commit list.',
+    '> Release prepared by `.github/workflows/release.yml` for `valdevra`. See the GitHub Release notes for the complete commit list.',
     '',
   ].join('\n');
 

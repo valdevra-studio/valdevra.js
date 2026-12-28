@@ -22,18 +22,18 @@ import {
 import { SelectSheet } from './SelectSheet';
 
 const CLI_COMMAND_RECIPES = [
-  { id: 'init', label: 'Init', cmd: 'npx @valdevra/valdevra init . --target edge' },
-  { id: 'format', label: 'Format', cmd: 'npx @valdevra/valdevra format --check && npx @valdevra/valdevra format --write' },
-  { id: 'lint', label: 'Lint', cmd: 'npx @valdevra/valdevra lint --json' },
-  { id: 'build', label: 'Build', cmd: 'npx @valdevra/valdevra build --target client --minify' },
-  { id: 'analyze', label: 'Analyze', cmd: 'npx @valdevra/valdevra analyze --json' },
-  { id: 'audit', label: 'Audit', cmd: 'npx @valdevra/valdevra audit security --strict && npx @valdevra/valdevra audit a11y --strict && npx @valdevra/valdevra audit seo --strict' },
-  { id: 'upgrade', label: 'Upgrade', cmd: 'npx @valdevra/valdevra upgrade --dry-run --json' },
-  { id: 'docs', label: 'Docs', cmd: 'npx @valdevra/valdevra docs router' },
-  { id: 'preview', label: 'Preview', cmd: 'npx @valdevra/valdevra preview --dir dist --port 4173' },
-  { id: 'bench', label: 'Bench', cmd: 'npx @valdevra/valdevra bench --json' },
-  { id: 'cache', label: 'Cache', cmd: 'npx @valdevra/valdevra cache stats && npx @valdevra/valdevra cache prune' },
-  { id: 'doctor', label: 'Doctor', cmd: 'npx @valdevra/valdevra doctor' },
+  { id: 'init', label: 'Init', cmd: 'npx valdevra init . --target edge' },
+  { id: 'format', label: 'Format', cmd: 'npx valdevra format --check && npx valdevra format --write' },
+  { id: 'lint', label: 'Lint', cmd: 'npx valdevra lint --json' },
+  { id: 'build', label: 'Build', cmd: 'npx valdevra build --target client --minify' },
+  { id: 'analyze', label: 'Analyze', cmd: 'npx valdevra analyze --json' },
+  { id: 'audit', label: 'Audit', cmd: 'npx valdevra audit security --strict && npx valdevra audit a11y --strict && npx valdevra audit seo --strict' },
+  { id: 'upgrade', label: 'Upgrade', cmd: 'npx valdevra upgrade --dry-run --json' },
+  { id: 'docs', label: 'Docs', cmd: 'npx valdevra docs router' },
+  { id: 'preview', label: 'Preview', cmd: 'npx valdevra preview --dir dist --port 4173' },
+  { id: 'bench', label: 'Bench', cmd: 'npx valdevra bench --json' },
+  { id: 'cache', label: 'Cache', cmd: 'npx valdevra cache stats && npx valdevra cache prune' },
+  { id: 'doctor', label: 'Doctor', cmd: 'npx valdevra doctor' },
 ] as const;
 
 export function CliView() {
@@ -669,13 +669,13 @@ export function CliView() {
             <div className="vwf-scrollbar flex min-h-0 flex-1 overflow-auto bg-[#0b0f17]">
               <div
                 aria-hidden="true"
-                className="hidden select-none border-r border-slate-800/70 bg-[#090c12] px-3 py-4 text-right font-mono text-xs leading-relaxed text-slate-600 tabular-nums sm:block"
+                className="sticky left-0 z-10 hidden shrink-0 select-none border-r border-slate-800/70 bg-[#090c12] px-3 py-4 text-right font-mono text-xs leading-relaxed text-slate-600 tabular-nums sm:block"
               >
                 {activeFile.content.split('\n').map((_, idx) => (
                   <div key={idx}>{idx + 1}</div>
                 ))}
               </div>
-              <pre className="min-w-0 flex-1 p-4 font-mono text-xs leading-relaxed text-slate-200">
+              <pre className="shrink-0 grow p-4 pr-8 font-mono text-xs leading-relaxed text-slate-200">
                 <code>{activeFile.content}</code>
               </pre>
             </div>

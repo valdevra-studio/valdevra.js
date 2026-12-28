@@ -12,19 +12,10 @@ import { extractEventText, type AiEvent } from '../events.ts';
 import {
   ValdevraAiError,
   emptyAiUsage,
+  formatAiErrorMessage,
   mergeAiUsage,
   type AiUsage,
 } from '../types.ts';
-
-function formatErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
-  try {
-    return String(error);
-  } catch {
-    return '[Unstringifiable error]';
-  }
-}
 
 function normalizeUsage(raw: unknown): AiUsage | null {
   if (!isPlainObject(raw)) return null;
@@ -269,7 +260,7 @@ export function createAiObservabilityPlugin(
         return;
       }
       const agentName = typeof ctx.agentName === 'string' && ctx.agentName ? ctx.agentName : 'unknown';
-      const errMsg = formatErrorMessage(error);
+      const errMsg = formatAiErrorMessage(error);
       const mSpan = activeModelSpans.get(ctx.invocationId);
       if (mSpan) {
         activeModelSpans.delete(ctx.invocationId);

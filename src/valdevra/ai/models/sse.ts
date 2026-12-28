@@ -1,6 +1,6 @@
 import { UNSAFE_KEYS as UNSAFE_MODEL_JSON_KEYS } from '../../htmlInternals.ts';
 import { isPlainObject, setOwn, utf8 } from '../../runtimeInternals.ts';
-import { ValdevraAiError } from '../types.ts';
+import { ValdevraAiError, formatAiErrorMessage } from '../types.ts';
 
 const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
 
@@ -282,7 +282,7 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
           } catch (err) {
             throw new ValdevraAiError(
               'MODEL_ERROR',
-              `Malformed NDJSON model stream line: ${err instanceof Error ? err.message : String(err)}`
+              `Malformed NDJSON model stream line: ${formatAiErrorMessage(err)}`
             );
           }
           yield sanitizeModelJson(parsed);
@@ -303,7 +303,7 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
       } catch (err) {
         throw new ValdevraAiError(
           'MODEL_ERROR',
-          `Malformed trailing NDJSON model stream line: ${err instanceof Error ? err.message : String(err)}`
+          `Malformed trailing NDJSON model stream line: ${formatAiErrorMessage(err)}`
         );
       }
       yield sanitizeModelJson(parsedRest);

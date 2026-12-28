@@ -1168,6 +1168,16 @@ test('@valdevra/ai-core ADR-366: types, models, and agents guard malformed input
   assert.equal(agentReg.get(123 as never), undefined);
   assert.equal(agentReg.unregister(null as never), false);
   assert.throws(() => agentReg.resolve(null as never), /AGENT_NOT_FOUND|not registered/);
+
+  const { formatAiErrorMessage } = await import('../../../src/valdevra/ai/types.ts');
+  assert.equal(formatAiErrorMessage(new Error('boom')), 'boom');
+  assert.equal(formatAiErrorMessage('plain'), 'plain');
+  assert.equal(formatAiErrorMessage(Symbol('s')), 'Symbol(s)');
+  assert.equal(formatAiErrorMessage(Object.create(null)), 'Unknown error');
+  assert.equal(
+    formatAiErrorMessage({ toString() { throw new Error('no'); } }),
+    'Unknown error'
+  );
 });
 
 

@@ -212,7 +212,7 @@ test('VALDEVRA_DOCS_CATALOG TypeScript extraction unescapes examples and skips s
   const fixture = `const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
   {
     id: 'cli',
-    example: \`npx @valdevra/valdevra init .\\n\`,
+    example: \`npx valdevra init .\\n\`,
   },
   {
     id: 'router',
@@ -220,7 +220,7 @@ test('VALDEVRA_DOCS_CATALOG TypeScript extraction unescapes examples and skips s
   },
   {
     id: 'deploy',
-    example: \`npx @valdevra/valdevra deploy cloudflare-workers --write\\n\`,
+    example: \`npx valdevra deploy cloudflare-workers --write\\n\`,
   },
   {
     id: 'testing',

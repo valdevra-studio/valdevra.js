@@ -111,7 +111,7 @@ function main() {
   );
   const nextVersion = computeNextVersion(unifiedPkg.version, rawArg, prereleaseTag);
   const { sdkRange } = bumpWorkspaceVersion(nextVersion);
-  console.log(`Updated @valdevra/valdevra and all internal workspaces -> ${nextVersion} (codegen default ${sdkRange})`);
+  console.log(`Updated valdevra and all internal workspaces -> ${nextVersion} (codegen default ${sdkRange})`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -2,7 +2,7 @@ import type { AuditLog } from '../governance.ts';
 import { isIsoExpired, isPlainObject, toSafeIso } from '../runtimeInternals.ts';
 import type { AiTool, AiToolContext, AiToolDefinition } from './tools.ts';
 import { defineTool } from './tools.ts';
-import { ValdevraAiError } from './types.ts';
+import { ValdevraAiError, formatAiErrorMessage } from './types.ts';
 
 export type AiApprovalStatus = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
 
@@ -128,7 +128,7 @@ export function createApprovalManager(
       } catch (err) {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
-          `Approval ticket args must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`
+          `Approval ticket args must be structured-cloneable: ${formatAiErrorMessage(err)}`
         );
       }
       pruneIfNeeded();

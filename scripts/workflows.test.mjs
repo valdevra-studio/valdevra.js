@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { computeNextVersion, updateInternalPeerRanges } from './bump-version.mjs';
 import { updateChangelogForRelease } from './release-changelog.mjs';
 import {
+  EXPECTED_PUBLIC_PACKAGE_NAME,
   EXPECTED_REPOSITORY_URL,
   PRIVATE_INTERNAL_WORKSPACES,
   PUBLISH_ORDER,
@@ -25,10 +26,13 @@ test('CI workflow grants read-only repository access', () => {
   assert.match(workflow, /\npermissions:\n  contents: read\n/);
 });
 
-test('CI, release, and publish workflows scan dependency advisories', () => {
+test('CI, release, and publish workflows scan dependency advisories and pin Node 24 compatible actions', () => {
   for (const name of ['ci.yml', 'release.yml', 'publish.yml']) {
     const workflow = readWorkflow(name);
     assert.match(workflow, /- name: Dependency advisory audit\n\s+run: bun audit/);
+    assert.doesNotMatch(workflow, /actions\/checkout@v[0-6]\b|actions\/setup-node@v[0-6]\b/);
+    assert.match(workflow, /uses: actions\/checkout@v7\b/);
+    assert.match(workflow, /uses: actions\/setup-node@v7\b/);
   }
 });
 
@@ -81,10 +85,14 @@ test('release workflow automates version bump, changelog, verification, tag, and
   assert.doesNotMatch(workflow, /id-token: write|NODE_AUTH_TOKEN|secrets\.NPM_TOKEN/);
   assert.match(workflow, /permissions:\n      contents: write\n/);
   assert.match(workflow, /scripts\/bump-version\.mjs/);
+  assert.match(workflow, /bun install --lockfile-only/);
+  assert.match(workflow, /git add [^\n]*\bbun\.lock\b/);
   assert.match(workflow, /scripts\/release-changelog\.mjs/);
   assert.match(workflow, /npm run release:dry-run/);
   assert.match(workflow, /gh release create "\$\{TAG\}"/);
   assert.match(workflow, /--prerelease/);
+  assert.match(workflow, /Publish valdevra to npm/);
+  assert.doesNotMatch(workflow, /@valdevra\/valdevra/);
 
   const sanitized = workflow
     .replace(/^\s*BUMP_INPUT: \$\{\{\s*inputs\.bump\s*\}\}\s*$/gm, '')
@@ -92,7 +100,7 @@ test('release workflow automates version bump, changelog, verification, tag, and
   assert.doesNotMatch(sanitized, /\$\{\{\s*inputs\.(bump|prerelease_tag)/);
 });
 
-test('publish workflow publishes unified @valdevra/valdevra via npm Trusted Publishing (OIDC) with no static tokens', () => {
+test('publish workflow publishes unified valdevra via npm Trusted Publishing (OIDC) with no static tokens', () => {
   const workflow = readWorkflow('publish.yml');
 
   assert.match(workflow, /\npermissions:\n  contents: read\n/);
@@ -121,7 +129,7 @@ test('publish workflow publishes unified @valdevra/valdevra via npm Trusted Publ
   assert.match(publishJob, /npm install -g npm@latest/);
   assert.match(publishJob, /11\.5\.1/);
   assert.match(publishJob, /scripts\/publish-packages\.mjs --trusted --tag "\$\{DIST_TAG:-auto\}"/);
-  assert.match(publishJob, /npm view "@valdevra\/valdevra@\$\{VERSION\}"/);
+  assert.match(publishJob, /npm view "valdevra@\$\{VERSION\}"/);
 
   const workflowWithoutSafeTagEnv = workflow.replace(
     /^\s*DIST_TAG: \$\{\{\s*inputs\.dist_tag\s*\}\}\s*$/gm,
@@ -130,7 +138,7 @@ test('publish workflow publishes unified @valdevra/valdevra via npm Trusted Publ
   assert.doesNotMatch(workflowWithoutSafeTagEnv, /\$\{\{\s*inputs\.dist_tag/);
 });
 
-test('only @valdevra/valdevra is public while all 11 internal workspaces remain private', () => {
+test('only valdevra is public while all 11 internal workspaces remain private', () => {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootPath, 'package.json'), 'utf8'));
   assert.equal(rootPkg.repository?.url, EXPECTED_REPOSITORY_URL);
   assert.equal(rootPkg.homepage, 'https://github.com/valdevra/valdevra.js#readme');
@@ -168,15 +176,30 @@ test('publish-packages helpers validate dist-tags, npm OIDC versions, private in
   assert.doesNotThrow(() => validatePrivateInternalManifest({ name: '@valdevra/core', private: true }, 'core'));
   assert.throws(() => validatePrivateInternalManifest({ name: '@valdevra/core', private: false }, 'core'));
 
+  assert.equal(EXPECTED_PUBLIC_PACKAGE_NAME, 'valdevra');
   const valid = {
-    name: '@valdevra/valdevra',
+    name: 'valdevra',
+    main: './dist/index.js',
+    types: './dist/index.d.ts',
+    bin: { valdevra: 'dist/cli/bin.js' },
+    files: ['dist', 'README.md', 'LICENSE'],
+    exports: {
+      '.': { types: './dist/index.d.ts', default: './dist/index.js' },
+      './package.json': './package.json',
+    },
     publishConfig: { access: 'public' },
     repository: { type: 'git', url: EXPECTED_REPOSITORY_URL, directory: 'packages/valdevra' },
     dependencies: {},
     peerDependencies: { react: '^18.0.0 || ^19.0.0' },
   };
   assert.doesNotThrow(() => validatePublishManifest(valid, 'valdevra'));
+  assert.throws(() => validatePublishManifest({ ...valid, name: '@valdevra/valdevra' }, 'valdevra'));
   assert.throws(() => validatePublishManifest({ ...valid, name: '@other/valdevra' }, 'valdevra'));
+  assert.throws(() =>
+    validatePublishManifest({ ...valid, exports: { '.': './dist/index.js' } }, 'valdevra')
+  );
+  assert.throws(() => validatePublishManifest({ ...valid, bin: { other: 'dist/cli/bin.js' } }, 'valdevra'));
+  assert.throws(() => validatePublishManifest({ ...valid, files: ['dist'] }, 'valdevra'));
   assert.throws(() => validatePublishManifest({ ...valid, dependencies: { lodash: '^4.0.0' } }, 'valdevra'));
   assert.throws(() =>
     validatePublishManifest({ ...valid, peerDependencies: { '@valdevra/core': '^1.1.2' } }, 'valdevra')

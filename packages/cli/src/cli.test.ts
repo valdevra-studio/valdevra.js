@@ -99,7 +99,7 @@ test('@valdevra/cli: version, doctor, create, generate resource & generate plugi
       error: (e) => errors.push(e),
     });
     assert.equal(infoCode, 0);
-    assert.ok(logs.some((l) => l.includes('Public Package: @valdevra/valdevra')));
+    assert.ok(logs.some((l) => l.includes('Public Package: valdevra')));
     assert.ok(logs.some((l) => l.includes('Internal Workspaces (private): @valdevra/types')));
 
     const testLogs: string[] = [];
@@ -1391,10 +1391,10 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
     assert.equal(initReport.packageJsonUpdated, false);
     assert.equal(fs.readFileSync(path.join(existingDir, 'src/custom.ts'), 'utf8'), 'export const keepMe = true;\n');
     const initConfigSource = fs.readFileSync(path.join(existingDir, 'valdevra.config.ts'), 'utf8');
-    assert.ok(initConfigSource.includes("from '@valdevra/valdevra'"), `expected @valdevra/valdevra import in valdevra.config.ts:\n${initConfigSource}`);
+    assert.ok(initConfigSource.includes("from 'valdevra'"), `expected valdevra import in valdevra.config.ts:\n${initConfigSource}`);
     assert.ok(!initConfigSource.includes('./src/lib/valdevra-core.ts'), 'init valdevra.config.ts must not reference absent local shim');
     const initModuleSource = fs.readFileSync(path.join(existingDir, 'src/modules/app.module.ts'), 'utf8');
-    assert.ok(initModuleSource.includes("from '@valdevra/valdevra'"));
+    assert.ok(initModuleSource.includes("from 'valdevra'"));
 
     // Re-running init without --force skips all created files safely
     const secondInit = initValdevraProject(existingDir);
@@ -1423,7 +1423,7 @@ test('CLI Category 27 workflows: init, generate module, format/fmt, upgrade & do
       dependencies: Record<string, string>;
     };
     assert.equal(updatedPkg.scripts.custom, 'echo ok');
-    assert.ok(updatedPkg.dependencies['@valdevra/valdevra']);
+    assert.ok(updatedPkg.dependencies['valdevra']);
 
     // Init on brand-new directory creates package.json automatically
     const freshInitDir = path.join(tmpRoot, 'fresh-init');
@@ -2042,6 +2042,21 @@ test('Phase 50 CLI: valdevra test and typecheck parse flags, validate options, a
     assert.equal(runOut.exitCode, 0);
     assert.match(runOut.stdout, /math add/);
 
+    // Isolated temp directory with .tsx test must still resolve the repo tsx loader as a file:// URL (Node 20/22.12 parity)
+    const tsxDryLogs: string[] = [];
+    const tsxDryCode = await runValdevraCli(
+      ['test', tmpRoot, 'sample.test.tsx', '--dry-run', '--json'],
+      { cwd: tmpRoot, log: (l) => tsxDryLogs.push(l), error: () => {} }
+    );
+    assert.equal(tsxDryCode, 0);
+    const tsxDryOut = JSON.parse(tsxDryLogs.join('\n')) as {
+      runner: string;
+      args: string[];
+    };
+    assert.equal(tsxDryOut.runner, 'node+tsx');
+    assert.equal(tsxDryOut.args[0], '--import');
+    assert.match(tsxDryOut.args[1], /^file:\/\/.*\/node_modules\/tsx\/dist\/loader\.mjs$/);
+
     // Invalid option values fail closed
     const errLogs: string[] = [];
     assert.equal(
@@ -2447,9 +2462,9 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
     );
     assert.ok(
       pluginLogs.some(
-        (l) => l.includes('private workspace package(s) (@valdevra/core)') && l.includes('npm install @valdevra/valdevra')
+        (l) => l.includes('Valdevra package(s) (@valdevra/core)') && l.includes('npm install valdevra')
       ),
-      `expected accurate private-workspace @valdevra/core hint, got: ${pluginLogs.join(' | ')}`
+      `expected accurate @valdevra/core hint, got: ${pluginLogs.join(' | ')}`
     );
 
     const gqlLogs: string[] = [];
@@ -2463,9 +2478,9 @@ test('Phase 52: create/init/generate/workflow commands validate options fail-clo
     );
     assert.ok(
       gqlLogs.some(
-        (l) => l.includes('private workspace package(s) (@valdevra/server)') && l.includes('npm install @valdevra/valdevra')
+        (l) => l.includes('Valdevra package(s) (@valdevra/server)') && l.includes('npm install valdevra')
       ),
-      `expected accurate private-workspace @valdevra/server hint, got: ${gqlLogs.join(' | ')}`
+      `expected accurate @valdevra/server hint, got: ${gqlLogs.join(' | ')}`
     );
 
     // 5. Declaring @valdevra/core in package.json suppresses the hint
@@ -2608,24 +2623,24 @@ test('Phase 65: all 18 scaffold generators and starter project compile cleanly u
     ...codegen.generateResourceScaffold({ resourceName: 'Order', fields: sampleFields }),
     ...codegen.generateApiScaffold({ apiName: 'HealthCheck', method: 'GET', apiPath: '/api/health' }),
     ...codegen.generateSchemaScaffold({ schemaName: 'Customer', fields: sampleFields }),
-    ...codegen.generatePluginScaffold({ pluginId: 'request-timer', name: 'Request Timer', coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateRouteScaffold({ routeName: 'pricing', routePath: '/pricing', isr: true, revalidateSeconds: 30, serverImportPath: '@valdevra/valdevra/server' }),
-    ...codegen.generateRouteScaffold({ routeName: 'docs', routePath: '/docs', layout: true, action: true, serverImportPath: '@valdevra/valdevra/server' }),
-    ...codegen.generateComponentScaffold({ componentName: 'StatusBanner', coreImportPath: '@valdevra/valdevra', reactImportPath: '@valdevra/valdevra/react' }),
-    ...codegen.generateMiddlewareScaffold({ middlewareName: 'RequestId', coreImportPath: '@valdevra/valdevra/server' }),
-    ...codegen.generateAgentScaffold({ agentName: 'BillingHelper', model: 'openai:gpt-4o-mini', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core', coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateAiToolScaffold({ toolName: 'IssueRefund', fields: sampleFields, requireApproval: true, aiCoreImportPath: '@valdevra/valdevra/ai/core', coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateWorkflowScaffold({ workflowName: 'ReleaseCheck', mode: 'graph', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
-    ...codegen.generateWorkflowScaffold({ workflowName: 'SeqCheck', mode: 'sequential', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
-    ...codegen.generateWorkflowScaffold({ workflowName: 'ParCheck', mode: 'parallel', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
-    ...codegen.generateEvalScaffold({ evalName: 'SupportSuite', aiEvalsImportPath: '@valdevra/valdevra/ai/evals', aiAgentsImportPath: '@valdevra/valdevra/ai/agents', aiCoreImportPath: '@valdevra/valdevra/ai/core' }),
-    ...codegen.generateMcpServerScaffold({ serverName: 'WorkspaceTools', aiProtocolsImportPath: '@valdevra/valdevra/ai/protocols', aiCoreImportPath: '@valdevra/valdevra/ai/core', coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateGraphqlScaffold({ schemaName: 'Invoice', serverImportPath: '@valdevra/valdevra/server' }),
-    ...codegen.generateRscScaffold({ componentName: 'SummaryPanel', serverImportPath: '@valdevra/valdevra/server' }),
-    ...codegen.generateViewScaffold({ viewName: 'TaskCard', coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateFormScaffold({ formName: 'LoginForm', fields: sampleFields, coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateI18nScaffold({ catalogName: 'billing', locales: ['en', 'es'], coreImportPath: '@valdevra/valdevra' }),
-    ...codegen.generateModuleScaffold({ moduleName: 'MetricsFeed', coreImportPath: '@valdevra/valdevra' }),
+    ...codegen.generatePluginScaffold({ pluginId: 'request-timer', name: 'Request Timer', coreImportPath: 'valdevra' }),
+    ...codegen.generateRouteScaffold({ routeName: 'pricing', routePath: '/pricing', isr: true, revalidateSeconds: 30, serverImportPath: 'valdevra/server' }),
+    ...codegen.generateRouteScaffold({ routeName: 'docs', routePath: '/docs', layout: true, action: true, serverImportPath: 'valdevra/server' }),
+    ...codegen.generateComponentScaffold({ componentName: 'StatusBanner', coreImportPath: 'valdevra', reactImportPath: 'valdevra/react' }),
+    ...codegen.generateMiddlewareScaffold({ middlewareName: 'RequestId', coreImportPath: 'valdevra/server' }),
+    ...codegen.generateAgentScaffold({ agentName: 'BillingHelper', model: 'openai:gpt-4o-mini', aiAgentsImportPath: 'valdevra/ai/agents', aiCoreImportPath: 'valdevra/ai/core', coreImportPath: 'valdevra' }),
+    ...codegen.generateAiToolScaffold({ toolName: 'IssueRefund', fields: sampleFields, requireApproval: true, aiCoreImportPath: 'valdevra/ai/core', coreImportPath: 'valdevra' }),
+    ...codegen.generateWorkflowScaffold({ workflowName: 'ReleaseCheck', mode: 'graph', aiAgentsImportPath: 'valdevra/ai/agents', aiCoreImportPath: 'valdevra/ai/core' }),
+    ...codegen.generateWorkflowScaffold({ workflowName: 'SeqCheck', mode: 'sequential', aiAgentsImportPath: 'valdevra/ai/agents', aiCoreImportPath: 'valdevra/ai/core' }),
+    ...codegen.generateWorkflowScaffold({ workflowName: 'ParCheck', mode: 'parallel', aiAgentsImportPath: 'valdevra/ai/agents', aiCoreImportPath: 'valdevra/ai/core' }),
+    ...codegen.generateEvalScaffold({ evalName: 'SupportSuite', aiEvalsImportPath: 'valdevra/ai/evals', aiAgentsImportPath: 'valdevra/ai/agents', aiCoreImportPath: 'valdevra/ai/core' }),
+    ...codegen.generateMcpServerScaffold({ serverName: 'WorkspaceTools', aiProtocolsImportPath: 'valdevra/ai/protocols', aiCoreImportPath: 'valdevra/ai/core', coreImportPath: 'valdevra' }),
+    ...codegen.generateGraphqlScaffold({ schemaName: 'Invoice', serverImportPath: 'valdevra/server' }),
+    ...codegen.generateRscScaffold({ componentName: 'SummaryPanel', serverImportPath: 'valdevra/server' }),
+    ...codegen.generateViewScaffold({ viewName: 'TaskCard', coreImportPath: 'valdevra' }),
+    ...codegen.generateFormScaffold({ formName: 'LoginForm', fields: sampleFields, coreImportPath: 'valdevra' }),
+    ...codegen.generateI18nScaffold({ catalogName: 'billing', locales: ['en', 'es'], coreImportPath: 'valdevra' }),
+    ...codegen.generateModuleScaffold({ moduleName: 'MetricsFeed', coreImportPath: 'valdevra' }),
   ];
 
   assert.equal(allFiles.length, 57);

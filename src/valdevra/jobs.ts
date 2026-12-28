@@ -1,4 +1,4 @@
-import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
+import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
 
 export type EventListenerFn<T> = (payload: T) => void | Promise<void>;
 
@@ -414,7 +414,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
         return;
       }
 
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatErrorMessage(err);
       job.lastError = msg;
       job.updatedAt = Date.now();
       if (job.attempts <= job.maxRetries) {
@@ -865,7 +865,7 @@ export function createScheduler(options: SchedulerOptions = {}) {
     } catch (err) {
       task.lastRunAt = nowMs;
       task.lastStatus = 'error';
-      task.lastError = err instanceof Error ? err.message : String(err);
+      task.lastError = formatErrorMessage(err);
       try {
         if (typeof safeOptions.onError === 'function') {
           safeOptions.onError(task.name, err);

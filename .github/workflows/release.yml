@@ -34,13 +34,13 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22.x
 
@@ -69,6 +69,7 @@ jobs:
           else
             node scripts/bump-version.mjs "${BUMP_INPUT}"
           fi
+          bun install --lockfile-only
           NEXT_VERSION=$(node -e "console.log(require('./packages/valdevra/package.json').version)")
           IS_PRE=$(node -e "console.log(require('./packages/valdevra/package.json').version.includes('-') ? 'true' : 'false')")
           echo "next=${NEXT_VERSION}" >> "${GITHUB_OUTPUT}"
@@ -96,7 +97,7 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md packages/*/package.json src/valdevra/runtime.ts src/valdevra/codegen.ts
+          git add CHANGELOG.md bun.lock packages/*/package.json src/valdevra/runtime.ts src/valdevra/codegen.ts
           git commit -m "chore(release): ${TAG}"
           git tag -a "${TAG}" -m "Valdevra.js ${TAG}"
           git push origin main --follow-tags
@@ -105,4 +106,4 @@ jobs:
           else
             gh release create "${TAG}" --title "${TAG}" --generate-notes
           fi
-          echo "Created GitHub Release ${TAG}. Now publish to npm via Publish @valdevra/valdevra to npm (Trusted Publishing requires a direct top-level publish.yml run)."
+          echo "Created GitHub Release ${TAG}. Now publish to npm via Publish valdevra to npm (Trusted Publishing requires a direct top-level publish.yml run)."

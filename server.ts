@@ -132,7 +132,7 @@ import {
 import { createAnalyticsDashboardService } from './src/valdevra/analytics/index.ts';
 import { parseGraphqlDocument } from './src/valdevra/graphql.ts';
 import { CONTROL_CHAR_RE, hasHttpUserinfo, UNSAFE_KEYS } from './src/valdevra/htmlInternals.ts';
-import { setOwn } from './src/valdevra/runtimeInternals.ts';
+import { formatErrorMessage, setOwn } from './src/valdevra/runtimeInternals.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = defineEnv({
@@ -156,17 +156,6 @@ function resolveSafeOrigin(req: express.Request, fallbackPort: number): string {
   const safeHost = hostMatch && isPortValid ? rawHost : `localhost:${fallbackPort}`;
   const protocol = req.protocol === 'https' ? 'https' : 'http';
   return `${protocol}://${safeHost}`;
-}
-
-function formatErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (typeof err === 'string') return err;
-  if (typeof err === 'symbol') return err.toString();
-  try {
-    return String(err);
-  } catch {
-    return 'Unknown error';
-  }
 }
 
 function sanitizeIncomingHeaders(rawHeaders: http.IncomingHttpHeaders): Record<string, string> {
@@ -3570,7 +3559,7 @@ async function startServer() {
         immutable: true,
       })
     );
-    app.all('/assets/*', (_req, res) => {
+    app.use('/assets', (_req, res) => {
       res.setHeader('cache-control', 'no-store');
       res.status(404).type('text/plain').send('Asset not found');
     });
@@ -3583,13 +3572,17 @@ async function startServer() {
         },
       })
     );
-    app.all('/api/*', (req, res) => {
+    app.use('/api', (req, res) => {
       res.status(404).json({
         error: 'Not Found',
         path: sanitizeRequestPathForLog(req.originalUrl),
       });
     });
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
       res.setHeader('cache-control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });

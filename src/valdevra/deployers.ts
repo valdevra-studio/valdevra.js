@@ -136,7 +136,7 @@ VALDEVRA_APP = "${appSlug}"
 VALDEVRA_ROUTING = "${routingSafe}"
 VALDEVRA_HEALTH_PATH = "${healthPath}"
 
-# Optional R2 / KV bindings for tenant sessions and @valdevra/valdevra/server artifacts:
+# Optional R2 / KV bindings for tenant sessions and valdevra/server artifacts:
 # [[r2_buckets]]
 # binding = "ARTIFACTS_BUCKET"
 # bucket_name = "${appSlug}-artifacts"
@@ -342,7 +342,7 @@ export function createDeploymentPlan(options: GenerateDeployBundleOptions): Depl
     {
       check: 'Zero External Runtime Dependencies',
       status: 'pass',
-      detail: '@valdevra/valdevra Web Fetch bundles require zero runtime npm packages',
+      detail: 'valdevra Web Fetch bundles require zero runtime npm packages',
     },
     {
       check: 'Health Endpoint Readiness',

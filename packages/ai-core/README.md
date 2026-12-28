@@ -6,10 +6,10 @@ Built on top of `@valdevra/core` with zero Node.js built-ins (`node:*`), zero Re
 
 ## Install
 
-`@valdevra/ai-core` is a private internal workspace distributed via `@valdevra/valdevra/ai/core` in [`@valdevra/valdevra`](../valdevra/README.md):
+`@valdevra/ai-core` is a private internal workspace distributed via `valdevra/ai/core` in [`valdevra`](../valdevra/README.md):
 
 ```bash
-npm install @valdevra/valdevra
+npm install valdevra
 ```
 
 ## Capabilities

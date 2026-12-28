@@ -4,9 +4,11 @@ import http from 'node:http';
 import { builtinModules } from 'node:module';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import zlib from 'node:zlib';
 import { UNSAFE_KEYS as UNSAFE_CLI_KEYS } from './htmlInternals.ts';
+import { formatErrorMessage } from './runtimeInternals.ts';
 
 const NODE_BUILTIN_SET = new Set(builtinModules.map((m) => m.replace(/^node:/, '')));
 import { analyzeBundle, type BundleReport } from './analyzer.ts';
@@ -398,6 +400,22 @@ function findAncestorFile(startDir: string, segments: string[]): string | null {
   }
 }
 
+const CLI_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function findRuntimeToolFile(targetDir: string, segments: string[]): string | null {
+  const roots = new Set([path.resolve(targetDir), path.resolve(process.cwd()), CLI_MODULE_DIR]);
+  for (const root of roots) {
+    const found = findAncestorFile(root, segments);
+    if (found) return found;
+  }
+  return null;
+}
+
+function nodeSupportsNativeTsStrip(version: string = process.versions.node): boolean {
+  const [major, minor] = version.split('.').map((n) => Number(n));
+  return major >= 24 || (major === 23 && minor >= 6) || (major === 22 && minor >= 18);
+}
+
 function normalizeCompilerTarget(raw: string): CompilerTarget | null {
   if (typeof raw !== 'string') return null;
   const normalized = raw.trim().toLowerCase();
@@ -412,7 +430,7 @@ function detectMissingValdevraPackages(
   files: Array<{ path: string; content: string }>
 ): string[] {
   const referenced = new Set<string>();
-  const importRe = /(?:from\s+|import\s*\(\s*|import\s+)['"](@valdevra\/[a-z0-9-]+)(?:\/[^'"]*)?['"]/g;
+  const importRe = /(?:from\s+|import\s*\(\s*|import\s+)['"](valdevra|@valdevra\/[a-z0-9-]+)(?:\/[^'"]*)?['"]/g;
   for (const file of files) {
     let match: RegExpExecArray | null;
     while ((match = importRe.exec(file.content)) !== null) {
@@ -443,7 +461,7 @@ function detectMissingValdevraPackages(
           ]) {
             if (section && typeof section === 'object' && !Array.isArray(section)) {
               for (const name of Object.keys(section)) {
-                if (name.startsWith('@valdevra/')) declared.add(name);
+                if (name === 'valdevra' || name.startsWith('@valdevra/')) declared.add(name);
               }
             }
           }
@@ -487,7 +505,7 @@ function writeAndReportScaffold(
   const missing = detectMissingValdevraPackages(outDir, scaffold);
   if (missing.length > 0) {
     log(
-      `Note: Generated files reference private workspace package(s) (${missing.join(', ')}). For published installs run: npm install @valdevra/valdevra (with subpath imports) or declare them in this monorepo.`
+      `Note: Generated files reference Valdevra package(s) (${missing.join(', ')}). For published installs run: npm install valdevra (with subpath imports) or declare them in this monorepo.`
     );
   }
 }
@@ -1907,13 +1925,13 @@ export function initValdevraProject(
 
   const starterModuleFiles = generateModuleScaffold({
     moduleName: 'app',
-    coreImportPath: '@valdevra/valdevra',
+    coreImportPath: 'valdevra',
   });
 
   const candidateFiles: Array<{ path: string; content: string }> = [
     {
       path: 'valdevra.config.ts',
-      content: generateConfigSource(resolvedConfig, '@valdevra/valdevra'),
+      content: generateConfigSource(resolvedConfig, 'valdevra'),
     },
     {
       path: '.env.example',
@@ -1955,7 +1973,7 @@ export function initValdevraProject(
         test: 'node --test',
       },
       dependencies: {
-        '@valdevra/valdevra': `^${VALDEVRA_RELEASE}`,
+        valdevra: `^${VALDEVRA_RELEASE}`,
       },
     };
     fs.writeFileSync(pkgPath, JSON.stringify(newPkg, null, 2) + '\n', 'utf8');
@@ -1967,8 +1985,8 @@ export function initValdevraProject(
       nextPkg.dependencies && typeof nextPkg.dependencies === 'object' && !Array.isArray(nextPkg.dependencies)
         ? { ...(nextPkg.dependencies as Record<string, string>) }
         : {};
-    if (!existingDeps['@valdevra/valdevra'] && !existingDeps['@valdevra/core']) {
-      existingDeps['@valdevra/valdevra'] = `^${VALDEVRA_RELEASE}`;
+    if (!existingDeps['valdevra'] && !existingDeps['@valdevra/valdevra'] && !existingDeps['@valdevra/core']) {
+      existingDeps['valdevra'] = `^${VALDEVRA_RELEASE}`;
       nextPkg.dependencies = existingDeps;
       fs.writeFileSync(pkgPath, JSON.stringify(nextPkg, null, 2) + '\n', 'utf8');
       overwrittenFiles.push('package.json');
@@ -2294,7 +2312,7 @@ export function checkValdevraUpgrade(
       const record = group as Record<string, string>;
 
       for (const [depName, spec] of Object.entries(record)) {
-        if (!depName.startsWith('@valdevra/') || UNSAFE_CLI_KEYS.has(depName) || typeof spec !== 'string') continue;
+        if ((depName !== 'valdevra' && !depName.startsWith('@valdevra/')) || UNSAFE_CLI_KEYS.has(depName) || typeof spec !== 'string') continue;
 
         if (spec.startsWith('workspace:')) {
           const finding: ValdevraUpgradeFinding = {
@@ -2406,7 +2424,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     id: 'overview',
     title: 'Framework Overview & Zero-Dependency Architecture',
     packageName: '@valdevra/core',
-    summary: 'Full-stack TypeScript web framework + opt-in AI distributed as unified @valdevra/valdevra (11 private internal workspaces, 0 external runtime dependencies).',
+    summary: 'Full-stack TypeScript web framework + opt-in AI distributed as unified valdevra (11 private internal workspaces, 0 external runtime dependencies).',
     keyExports: ['createValdevraApp', 'defineConfig', 'defineModule', 'definePlugin'],
     cliCommands: ['valdevra create <name>', 'valdevra init [dir]', 'valdevra doctor'],
     example: `import { createValdevraApp } from '@valdevra/core';\n\nconst app = createValdevraApp({ config: { appName: 'edge-service', target: 'edge' } });\nawait app.start();\n`,
@@ -2425,7 +2443,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
       'valdevra upgrade [--write|--dry-run]',
       'valdevra docs [topic] [--search <q>]',
     ],
-    example: `npx @valdevra/valdevra init .\nnpx @valdevra/valdevra generate module telemetry-sync\nnpx @valdevra/valdevra format --write\n`,
+    example: `npx valdevra init .\nnpx valdevra generate module telemetry-sync\nnpx valdevra format --write\n`,
     docFile: 'packages/cli/README.md',
   },
   {
@@ -2555,7 +2573,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Zero-config manifest compilers for Cloudflare Workers, Vercel Edge, Deno Deploy, Fly.io, and Docker Node 22.18+.',
     keyExports: ['createDeploymentPlan', 'generateDeployBundle'],
     cliCommands: ['valdevra deploy <platform> [--write] [--region iad]'],
-    example: `npx @valdevra/valdevra deploy cloudflare-workers --write --region iad\n`,
+    example: `npx valdevra deploy cloudflare-workers --write --region iad\n`,
     docFile: 'COMPATIBILITY.md',
   },
   {
@@ -2565,7 +2583,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Zero-dependency provider adapters, HITL tools, multi-agent graphs, hybrid BM25/vector RAG, MCP/A2A protocols, guardrails, and trace evals.',
     keyExports: ['createLlmAgent', 'createRunner', 'defineTool', 'createMcpServer', 'createA2aServer', 'runAgentEvaluation'],
     cliCommands: ['valdevra generate agent <name>', 'valdevra generate tool <name>', 'valdevra generate mcp-server <name>', 'valdevra inspect ai'],
-    example: `import { createLlmAgent, createMockModel, createRunner } from '@valdevra/valdevra/ai';\n\nconst runner = createRunner({ agent: createLlmAgent({ name: 'triage', model: createMockModel({ responses: ['Ready'] }) }) });\n`,
+    example: `import { createLlmAgent, createMockModel, createRunner } from 'valdevra/ai';\n\nconst runner = createRunner({ agent: createLlmAgent({ name: 'triage', model: createMockModel({ responses: ['Ready'] }) }) });\n`,
     docFile: 'packages/ai-agents/README.md',
   },
 ];
@@ -2705,7 +2723,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: auditOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const strictMode = Boolean(parsed.values.strict);
@@ -2998,7 +3016,7 @@ export async function runValdevraCli(
   if (command === 'info') {
     log(`Valdevra Web Framework Pro (VWF) — Release ${VALDEVRA_RELEASE} (SDK ${VALDEVRA_SDK_VERSION})`);
     log(`Node.js: v${process.versions.node} (${process.platform}/${process.arch})`);
-    log('Public Package: @valdevra/valdevra (unified ESM/types/CLI, 0 external runtime deps)');
+    log('Public Package: valdevra (unified ESM/types/CLI, 0 external runtime deps)');
     log('Internal Workspaces (private): @valdevra/types · @valdevra/core · @valdevra/react (peer: react) · @valdevra/server (optional express/ws) · @valdevra/cli');
     log('AI Workspaces (private, opt-in): @valdevra/ai-core · @valdevra/ai-models · @valdevra/ai-agents · @valdevra/ai-memory · @valdevra/ai-protocols · @valdevra/ai-evals (all 0 deps)');
     log('Adapters: Models (OpenAI/Anthropic/Gemini/Ollama/Mock) · Protocols (MCP/OpenAPI/A2A) · Logger (Pino/Winston) · Validation (Standard Schema v1/Zod/Valibot) · Cache (Memory/Redis)');
@@ -3032,7 +3050,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: testOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
 
@@ -3086,16 +3104,14 @@ export async function runValdevraCli(
             .map((f) => path.relative(targetDir, f));
     const hasTsxTests = testSourceFiles.some((f) => /\.tsx$/i.test(f));
     const hasTsTests = testSourceFiles.some((f) => /\.[cm]?tsx?$/i.test(f));
-    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map((n) => Number(n));
-    const supportsNativeTsStrip =
-      nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 18);
+    const supportsNativeTsStrip = nodeSupportsNativeTsStrip();
 
     const nodeArgs: string[] = [];
     let runner: 'node' | 'node+tsx' = 'node';
     if (hasTsxTests || (hasTsTests && !supportsNativeTsStrip)) {
-      const tsxLoader = findAncestorFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
+      const tsxLoader = findRuntimeToolFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
       if (tsxLoader) {
-        nodeArgs.push('--import', tsxLoader);
+        nodeArgs.push('--import', pathToFileURL(tsxLoader).href);
         runner = 'node+tsx';
       }
     }
@@ -3190,7 +3206,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: typecheckOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -3209,7 +3225,7 @@ export async function runValdevraCli(
     }
 
     const tscArgs = projectPath ? ['-p', projectPath, '--noEmit'] : ['--noEmit'];
-    const tscJs = findAncestorFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
+    const tscJs = findRuntimeToolFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
     const execCmd = tscJs ? process.execPath : 'tsc';
     const execArgs = tscJs ? [tscJs, ...tscArgs] : tscArgs;
 
@@ -3274,14 +3290,14 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: lintOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
     const report = lintValdevraProject(targetDir);
     let typecheckStatus: number | null = null;
     if (parsed.values.typecheck) {
-      const tscJs = findAncestorFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
+      const tscJs = findRuntimeToolFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
       const cmd = tscJs ? process.execPath : 'tsc';
       const args = tscJs ? [tscJs, '--noEmit'] : ['--noEmit'];
       const result = spawnSync(cmd, args, { cwd: targetDir, encoding: 'utf8' });
@@ -3323,7 +3339,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: benchOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const filter = parsed.values.filter?.trim() || undefined;
@@ -3343,7 +3359,7 @@ export async function runValdevraCli(
     try {
       snapshot = await captureBenchmarkSnapshot({ filter, warmup: parsed.values.warmup });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const budgetEval = evaluateBenchmarkBudgets(snapshot.benchmarks, {
@@ -3409,7 +3425,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: analyzeOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -3478,7 +3494,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: cacheOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const action = (parsed.positionals[0] ?? 'stats').toLowerCase();
@@ -3553,7 +3569,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: previewOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const projectDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -3771,7 +3787,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: buildOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -3986,7 +4002,7 @@ export async function runValdevraCli(
       return result.status ?? 1;
     }
 
-    const tscJs = findAncestorFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
+    const tscJs = findRuntimeToolFile(targetDir, ['node_modules', 'typescript', 'bin', 'tsc']);
     const cmd = tscJs ? process.execPath : 'tsc';
     const args = tscJs ? [tscJs, '--noEmit'] : ['--noEmit'];
     const result = spawnSync(cmd, args, {
@@ -4026,7 +4042,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: inspectOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const knownTargets = new Set<InspectTarget>([
@@ -4183,7 +4199,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: createOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const rawName = parsed.positionals[0]?.trim();
@@ -4255,7 +4271,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: devOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -4442,9 +4458,8 @@ export async function runValdevraCli(
     let spawnCmd = process.execPath;
     let spawnArgs: string[] = [];
 
-    const ancestorTsxLoader = findAncestorFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
-    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map((n) => Number(n));
-    const supportsNativeTsStrip = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 18);
+    const ancestorTsxLoader = findRuntimeToolFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
+    const supportsNativeTsStrip = nodeSupportsNativeTsStrip();
 
     if (isDev) {
       if (fs.existsSync(tsServer) && fs.existsSync(tsxBin)) {
@@ -4454,7 +4469,7 @@ export async function runValdevraCli(
         spawnCmd = process.execPath;
         spawnArgs =
           !supportsNativeTsStrip && ancestorTsxLoader
-            ? ['--import', ancestorTsxLoader, '--watch', tsServer]
+            ? ['--import', pathToFileURL(ancestorTsxLoader).href, '--watch', tsServer]
             : ['--watch', tsServer];
       } else if (fs.existsSync(viteBin)) {
         spawnCmd = viteBin;
@@ -4471,7 +4486,7 @@ export async function runValdevraCli(
         spawnCmd = process.execPath;
         spawnArgs =
           !supportsNativeTsStrip && ancestorTsxLoader
-            ? ['--import', ancestorTsxLoader, tsServer]
+            ? ['--import', pathToFileURL(ancestorTsxLoader).href, tsServer]
             : [tsServer];
       } else {
         error(`No dist/server.js or server.ts found in ${targetDir}`);
@@ -4527,7 +4542,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: migRest, allowPositionals: true, options: migrateOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const projectDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -4537,7 +4552,7 @@ export async function runValdevraCli(
         migDir = resolveSafePath(projectDir, parsed.values.dir).resolvedPath;
       } catch (err) {
         error(
-          `Refusing unsafe migrations directory "${parsed.values.dir}": ${err instanceof Error ? err.message : String(err)}`
+          `Refusing unsafe migrations directory "${parsed.values.dir}": ${formatErrorMessage(err)}`
         );
         return 1;
       }
@@ -4625,7 +4640,7 @@ export async function runValdevraCli(
           });
         }
       } catch (err) {
-        error(`Corrupt migrations state file "${stateFile}": ${err instanceof Error ? err.message : String(err)}`);
+        error(`Corrupt migrations state file "${stateFile}": ${formatErrorMessage(err)}`);
         return 1;
       }
     }
@@ -5346,7 +5361,7 @@ export async function runValdevraCli(
     );
     return 1;
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
   }
@@ -5374,7 +5389,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: initOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -5433,7 +5448,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: formatOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const writeMode = Boolean(parsed.values.write) && !parsed.values.check;
@@ -5494,7 +5509,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: upgradeOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const targetDir = path.resolve(cwd, parsed.positionals[0] ?? '.');
@@ -5539,7 +5554,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: docsOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const projectDir = path.resolve(cwd, parsed.values.dir ?? '.');
@@ -5614,7 +5629,7 @@ export async function runValdevraCli(
     try {
       parsed = parseArgs({ args: rest, allowPositionals: true, options: deployOptions });
     } catch (err) {
-      error(err instanceof Error ? err.message : String(err));
+      error(formatErrorMessage(err));
       return 1;
     }
     const rawHealthPath = parsed.values['health-path'];

@@ -119,7 +119,7 @@ const bundles = [
     maxGzipBytes: 32 * 1024,
   },
   {
-    name: '@valdevra/valdevra',
+    name: 'valdevra',
     entry: 'packages/valdevra/src/index.ts',
     output: '.tmp-unified-index.mjs',
     minify: true,
@@ -128,7 +128,7 @@ const bundles = [
     maxGzipBytes: 150 * 1024,
   },
   {
-    name: '@valdevra/valdevra/view',
+    name: 'valdevra/view',
     entry: 'packages/valdevra/src/view.ts',
     output: '.tmp-unified-view.mjs',
     minify: true,
@@ -137,7 +137,7 @@ const bundles = [
     maxGzipBytes: 32 * 1024,
   },
   {
-    name: '@valdevra/valdevra/ui',
+    name: 'valdevra/ui',
     entry: 'packages/valdevra/src/ui.ts',
     output: '.tmp-unified-ui.mjs',
     minify: true,
@@ -146,7 +146,7 @@ const bundles = [
     maxGzipBytes: 32 * 1024,
   },
   {
-    name: '@valdevra/valdevra/ai',
+    name: 'valdevra/ai',
     entry: 'packages/valdevra/src/ai/index.ts',
     output: '.tmp-unified-ai.mjs',
     minify: true,
@@ -155,7 +155,7 @@ const bundles = [
     maxGzipBytes: 110 * 1024,
   },
   {
-    name: '@valdevra/valdevra/react',
+    name: 'valdevra/react',
     entry: 'packages/valdevra/src/react/index.tsx',
     output: '.tmp-unified-react.mjs',
     external: ['react', 'react-dom'],
@@ -182,7 +182,7 @@ function findValdevraExternalImports(metafile) {
   const hits = [];
   for (const outputMeta of Object.values(metafile?.outputs ?? {})) {
     for (const imp of outputMeta.imports ?? []) {
-      if (imp.path.startsWith('@valdevra/')) {
+      if (imp.path === 'valdevra' || imp.path.startsWith('valdevra/') || imp.path.startsWith('@valdevra/')) {
         hits.push(`${imp.kind}:${imp.path}`);
       }
     }
@@ -227,7 +227,7 @@ try {
       const valdevraImports = findValdevraExternalImports(buildResult.metafile);
       if (valdevraImports.length > 0) {
         throw new Error(
-          `Unified browser ESM bundle ${bundle.name} leaked external @valdevra/* imports (${valdevraImports.join(', ')}).`
+          `Unified browser ESM bundle ${bundle.name} leaked external valdevra/@valdevra/* imports (${valdevraImports.join(', ')}).`
         );
       }
     }
@@ -255,7 +255,7 @@ try {
   }
 
   console.log(
-    `Verified ${bundles.length} browser ESM bundles (0 node:* imports; @valdevra/valdevra zero @valdevra/* leaks; @valdevra/core root ${(coreRootMetrics.minBytes / 1024).toFixed(2)} KB min / ${(coreRootMetrics.gzipBytes / 1024).toFixed(2)} KB gz; max core subpath ${(maxSubpathMinBytes / 1024).toFixed(2)} KB min).`
+    `Verified ${bundles.length} browser ESM bundles (0 node:* imports; valdevra zero external valdevra/@valdevra/* leaks; @valdevra/core root ${(coreRootMetrics.minBytes / 1024).toFixed(2)} KB min / ${(coreRootMetrics.gzipBytes / 1024).toFixed(2)} KB gz; max core subpath ${(maxSubpathMinBytes / 1024).toFixed(2)} KB min).`
   );
 
   const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);

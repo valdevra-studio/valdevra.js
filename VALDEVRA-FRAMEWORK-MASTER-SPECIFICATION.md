@@ -5,7 +5,7 @@
 
 ## 1. Mission
 
-Valdevra.js is an independent, TypeScript-first, full-stack web framework supporting small sites, interactive SPAs, full-stack applications, modular enterprise systems, and opt-in AI workflows — with **zero external runtime dependencies** across unified public `@valdevra/valdevra` and all `11` private internal `@valdevra/*` workspaces (`12` total).
+Valdevra.js is an independent, TypeScript-first, full-stack web framework supporting small sites, interactive SPAs, full-stack applications, modular enterprise systems, and opt-in AI workflows — with **zero external runtime dependencies** across unified public `valdevra` and all `11` private internal `@valdevra/*` workspaces (`12` total).
 
 ## 2. Eight Permanent Engineering Values
 

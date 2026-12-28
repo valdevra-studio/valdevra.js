@@ -1,4 +1,4 @@
-name: Publish @valdevra/valdevra to npm
+name: Publish valdevra to npm
 
 on:
   release:
@@ -30,10 +30,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22.x
 
@@ -60,7 +60,7 @@ jobs:
         run: node scripts/publish-packages.mjs --dry-run --tag "${DIST_TAG:-auto}"
 
   publish:
-    name: Publish @valdevra/valdevra via npm Trusted Publishing
+    name: Publish valdevra via npm Trusted Publishing
     needs: verify
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
@@ -70,10 +70,10 @@ jobs:
       id-token: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22.x
 
@@ -103,10 +103,10 @@ jobs:
             bun install --frozen-lockfile
           fi
 
-      - name: Build unified @valdevra/valdevra package
+      - name: Build unified valdevra package
         run: npm run build:packages
 
-      - name: Publish @valdevra/valdevra via OIDC Trusted Publishing
+      - name: Publish valdevra via OIDC Trusted Publishing
         env:
           DIST_TAG: ${{ inputs.dist_tag }}
         run: node scripts/publish-packages.mjs --trusted --tag "${DIST_TAG:-auto}"
@@ -114,4 +114,4 @@ jobs:
       - name: Confirm published package metadata
         run: |
           VERSION=$(node -e "console.log(require('./packages/valdevra/package.json').version)")
-          npm view "@valdevra/valdevra@${VERSION}" name version dist-tags --json
+          npm view "valdevra@${VERSION}" name version dist-tags --json

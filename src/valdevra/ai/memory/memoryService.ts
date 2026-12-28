@@ -1,7 +1,7 @@
 import { isIsoExpired, isPlainObject, toSafeIso } from '../../runtimeInternals.ts';
 import type { AiMemoryAccessor, AiMemoryHit } from '../context.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
-import { ValdevraAiError } from '../types.ts';
+import { ValdevraAiError, formatAiErrorMessage } from '../types.ts';
 
 export interface AiEmbeddingProvider {
   readonly id?: string;
@@ -261,7 +261,7 @@ export function createMemoryService(
     } catch (err) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
-        `Memory entry metadata must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+        `Memory entry metadata must be structured-cloneable: ${formatAiErrorMessage(err)}`,
         { cause: err }
       );
     }

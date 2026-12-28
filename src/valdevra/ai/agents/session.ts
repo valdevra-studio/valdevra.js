@@ -3,7 +3,7 @@ import { isPlainObject, sanitizeFiniteInt, setOwn as safeDefineSessionProp } fro
 import { createScopedStateManager, type StateScopeType } from '../../store.ts';
 import type { AiScopedStateManagerRef } from '../context.ts';
 import type { AiEvent } from '../events.ts';
-import { ValdevraAiError, type AiMessage, type AiPart } from '../types.ts';
+import { ValdevraAiError, formatAiErrorMessage, type AiMessage, type AiPart } from '../types.ts';
 
 export interface AiSession {
   readonly id: string;
@@ -226,7 +226,7 @@ export function createMemorySessionService(
       } catch (err) {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
-          `Session metadata must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+          `Session metadata must be structured-cloneable: ${formatAiErrorMessage(err)}`,
           { cause: err }
         );
       }
@@ -325,7 +325,7 @@ export function createMemorySessionService(
       } catch (err) {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
-          `Session event must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+          `Session event must be structured-cloneable: ${formatAiErrorMessage(err)}`,
           { cause: err }
         );
       }

@@ -7,7 +7,7 @@ import {
   safeNonceAttr,
 } from './htmlInternals.ts';
 import { ValdevraValidationError, type Schema } from './validator.ts';
-import { fnv1a, setSafeOwn as setSafeStringProp, utf8 } from './runtimeInternals.ts';
+import { fnv1a, formatErrorMessage, setSafeOwn as setSafeStringProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -163,7 +163,7 @@ function serializeSsrStateJson(state: unknown): string {
     return escapeJsonForScript(json ?? 'null');
   } catch (err) {
     throw new Error(
-      `Failed to serialize SSR state as JSON: ${err instanceof Error ? err.message : String(err)}`
+      `Failed to serialize SSR state as JSON: ${formatErrorMessage(err)}`
     );
   }
 }

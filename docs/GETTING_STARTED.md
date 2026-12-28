@@ -4,19 +4,19 @@ This guide helps you choose a runtime, install the packages you need, and build 
 
 ## 1. Choose a starting point
 
-Install the single unified package **`@valdevra/valdevra`** (`0` external runtime dependencies) and import only the modular subpaths you need:
+Install the single unified package **`valdevra`** (`0` external runtime dependencies) and import only the modular subpaths you need:
 
-- **Portable server or Edge API:** use `@valdevra/valdevra` and `@valdevra/valdevra/server`.
-- **React UI:** use `@valdevra/valdevra/react` (and `@valdevra/valdevra/react/server` for SSR) with compatible `react` / `react-dom` 18 or 19 peer dependencies.
-- **AI features:** import from `@valdevra/valdevra/ai` (or `./ai/core`, `./ai/models`, `./ai/agents`, `./ai/memory`, `./ai/protocols`, `./ai/evals`). Keep provider credentials on the server; do not put secrets in browser bundles.
-- **Scaffold a full application:** run `npx @valdevra/valdevra create ...`. The generated Node starter requires Node.js `>=22.18.0` because it runs TypeScript directly with Node's native type stripping.
+- **Portable server or Edge API:** use `valdevra` and `valdevra/server`.
+- **React UI:** use `valdevra/react` (and `valdevra/react/server` for SSR) with compatible `react` / `react-dom` 18 or 19 peer dependencies.
+- **AI features:** import from `valdevra/ai` (or `./ai/core`, `./ai/models`, `./ai/agents`, `./ai/memory`, `./ai/protocols`, `./ai/evals`). Keep provider credentials on the server; do not put secrets in browser bundles.
+- **Scaffold a full application:** run `npx valdevra create ...`. The generated Node starter requires Node.js `>=22.18.0` because it runs TypeScript directly with Node's native type stripping.
 
 The framework repository itself supports Node.js `^20.19.0 || >=22.12.0`. A package's version in a source checkout does not guarantee that version is already published; check the npm registry before depending on a newly prepared release.
 
 ## 2. Install Valdevra.js
 
 ```bash
-npm install @valdevra/valdevra
+npm install valdevra
 ```
 
 ## 3. Define a validated endpoint
@@ -24,8 +24,8 @@ npm install @valdevra/valdevra
 The Fetch handler accepts standard Web `Request` objects and returns standard `Response` objects, so the same endpoint logic can be mounted in a Node adapter or an Edge runtime.
 
 ```ts
-import { v } from '@valdevra/valdevra';
-import { createFetchHandler, defineEndpoint } from '@valdevra/valdevra/server';
+import { v } from 'valdevra';
+import { createFetchHandler, defineEndpoint } from 'valdevra/server';
 
 const createTask = defineEndpoint({
   id: 'create-task',
@@ -58,17 +58,17 @@ Add authentication, authorization, rate limits, and persistence according to you
 
 ## 4. Add optional integrations
 
-Install React peer dependencies only in applications that use React. The browser-safe entry point is `@valdevra/valdevra/react`; server rendering helpers are isolated in `@valdevra/valdevra/react/server`.
+Install React peer dependencies only in applications that use React. The browser-safe entry point is `valdevra/react`; server rendering helpers are isolated in `valdevra/react/server`.
 
-Import AI helpers from `@valdevra/valdevra/ai/*` only where needed. Provider adapters use Web `fetch`, but provider API keys must remain in trusted server-side code or a secret manager.
+Import AI helpers from `valdevra/ai/*` only where needed. Provider adapters use Web `fetch`, but provider API keys must remain in trusted server-side code or a secret manager.
 
 ## 5. Test accessibility, SEO, and server probes
 
-Use `@valdevra/valdevra/testing` and `@valdevra/valdevra/view` to assert semantic accessibility rules (headings, landmarks, forms, dialogs, tables, iframes, and meta-refresh guards) and SEO metadata/JSON-LD validity in unit tests alongside your endpoints:
+Use `valdevra/testing` and `valdevra/view` to assert semantic accessibility rules (headings, landmarks, forms, dialogs, tables, iframes, and meta-refresh guards) and SEO metadata/JSON-LD validity in unit tests alongside your endpoints:
 
 ```ts
-import { expect, renderTestView } from '@valdevra/valdevra/testing';
-import { defineComponent, h } from '@valdevra/valdevra/view';
+import { expect, renderTestView } from 'valdevra/testing';
+import { defineComponent, h } from 'valdevra/view';
 
 const StatusBanner = defineComponent((props: { heading: string }) =>
   h('main', null, h('h1', null, props.heading), h('button', { type: 'button' }, 'Acknowledge'))
@@ -94,14 +94,14 @@ In Node.js production mode (`npm run build && npm run start`), the server also e
 For a CLI-generated project (verified end-to-end by `npm run docs:check`):
 
 ```bash
-npx @valdevra/valdevra create demo-app --target node --port 4321
+npx valdevra create demo-app --target node --port 4321
 cd demo-app
-npx @valdevra/valdevra generate resource Task --fields title:string,done:boolean
-npx @valdevra/valdevra generate view TaskCard
-npx @valdevra/valdevra lint --json
-npx @valdevra/valdevra build --target client --compile-only --json
-npx @valdevra/valdevra preview --smoke --json
-npx @valdevra/valdevra audit security --json
+npx valdevra generate resource Task --fields title:string,done:boolean
+npx valdevra generate view TaskCard
+npx valdevra lint --json
+npx valdevra build --target client --compile-only --json
+npx valdevra preview --smoke --json
+npx valdevra audit security --json
 ```
 
 To run the generated server locally with Node.js `>=22.18.0`, install dependencies inside the starter and launch `npm run dev` (or `npm test` for its built-in Node test).

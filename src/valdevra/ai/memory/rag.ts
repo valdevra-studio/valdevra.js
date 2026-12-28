@@ -1,6 +1,6 @@
 import { isPlainObject, own } from '../../runtimeInternals.ts';
 import type { AiMemoryHit } from '../context.ts';
-import { ValdevraAiError } from '../types.ts';
+import { ValdevraAiError, formatAiErrorMessage } from '../types.ts';
 import {
   buildTermFrequency,
   cosineSimilarity,
@@ -71,7 +71,7 @@ function cloneMetadata(meta: Record<string, unknown> | undefined): Record<string
   } catch (err) {
     throw new ValdevraAiError(
       'INVALID_CONFIG',
-      `Document metadata must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`
+      `Document metadata must be structured-cloneable: ${formatAiErrorMessage(err)}`
     );
   }
 }

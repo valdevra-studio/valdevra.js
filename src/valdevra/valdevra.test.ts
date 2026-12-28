@@ -1369,7 +1369,7 @@ test('Clean Architecture Boundaries: @valdevra/core isolates React & Node built-
   assert.equal(corePkg.sideEffects, false);
 
   // Verify no workspace uses pnpm-only workspace:* protocol, internal workspaces remain private,
-  // and @valdevra/valdevra is the sole unified public npm package.
+  // and valdevra is the sole unified public npm package.
   for (const pkgName of ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli', 'valdevra']) {
     const rawPkg = fs.readFileSync(path.resolve(`packages/${pkgName}/package.json`), 'utf8');
     assert.equal(rawPkg.includes('workspace:'), false, `packages/${pkgName}/package.json must not lock out npm with workspace:*`);

@@ -227,7 +227,7 @@ const CAPABILITIES: CapabilityItem[] = [
     layer: 'rendering',
     title: 'Independent Component & Rendering Engine',
     summary: 'Zero-React signal DOM mounting, partial islands, Suspense & native SSR.',
-    detail: 'Compiles defineComponent(), Show, For, ErrorBoundary, context, and O(1) DOM updates natively inside @valdevra/valdevra.',
+    detail: 'Compiles defineComponent(), Show, For, ErrorBoundary, context, and O(1) DOM updates natively inside valdevra.',
     featuredSpan: 'lg:col-span-1',
   },
   {
@@ -285,7 +285,7 @@ const CODE_EXAMPLES: Array<{
     id: 'config',
     filename: 'valdevra.config.ts',
     label: 'Minimal Full-Stack Config',
-    code: `import { defineConfig } from '@valdevra/valdevra';
+    code: `import { defineConfig } from 'valdevra';
 
 export default defineConfig({
   appName: 'edge-commerce',
@@ -303,8 +303,8 @@ export default defineConfig({
     id: 'endpoint',
     filename: 'src/routes/orders.ts',
     label: 'Typed Endpoint & Schema',
-    code: `import { v } from '@valdevra/valdevra';
-import { defineEndpoint } from '@valdevra/valdevra/server';
+    code: `import { v } from 'valdevra';
+import { defineEndpoint } from 'valdevra/server';
 
 export const createOrder = defineEndpoint({
   id: 'createOrder',
@@ -325,7 +325,7 @@ export const createOrder = defineEndpoint({
     id: 'view',
     filename: 'src/views/counter.view.ts',
     label: 'Native Signal Component',
-    code: `import { computed, defineComponent, h, signal } from '@valdevra/valdevra';
+    code: `import { computed, defineComponent, h, signal } from 'valdevra';
 
 export const ClusterMeter = defineComponent(() => {
   const nodes = signal(4);
@@ -362,7 +362,7 @@ export function OverviewView({
     };
   }, []);
 
-  const cliSnippet = 'npx @valdevra/valdevra create my-pro-app --target node';
+  const cliSnippet = 'npx valdevra create my-pro-app --target node';
 
   const handleCopyCli = async () => {
     try {

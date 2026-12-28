@@ -9,7 +9,7 @@ import {
   type AiToolContext,
   type AiToolset,
 } from '../tools.ts';
-import { ValdevraAiError } from '../types.ts';
+import { ValdevraAiError, formatAiErrorMessage } from '../types.ts';
 import {
   ProtocolBodyLimitError,
   combineAbortSignals,
@@ -467,7 +467,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             } satisfies McpToolCallResult);
           } catch (err) {
             const message = invocation.redactText(
-              err instanceof Error ? err.message : String(err)
+              formatAiErrorMessage(err)
             );
             return makeRpcSuccess(id, {
               content: [{ type: 'text', text: message }],
@@ -536,7 +536,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
           return makeRpcError(id, -32601, `Method "${method}" not found`);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatAiErrorMessage(err);
       return makeRpcError(id, -32603, msg);
     }
   }
@@ -853,7 +853,7 @@ export function createStreamableHttpMcpTransport(
             } catch (err) {
               throw new ValdevraAiError(
                 'TOOL_EXECUTION_ERROR',
-                `Malformed JSON-RPC SSE frame from MCP server: ${err instanceof Error ? err.message : String(err)}`
+                `Malformed JSON-RPC SSE frame from MCP server: ${formatAiErrorMessage(err)}`
               );
             }
             if (request.id !== undefined && parsed.id === request.id) {
@@ -875,7 +875,7 @@ export function createStreamableHttpMcpTransport(
         } catch (err) {
           throw new ValdevraAiError(
             'TOOL_EXECUTION_ERROR',
-            `Malformed JSON-RPC response from MCP server: ${err instanceof Error ? err.message : String(err)}`
+            `Malformed JSON-RPC response from MCP server: ${formatAiErrorMessage(err)}`
           );
         }
       } finally {

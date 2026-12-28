@@ -8,11 +8,11 @@ Repository: [`https://github.com/valdevra/valdevra.js`](https://github.com/valde
 
 Start with the [Getting Started guide](./docs/GETTING_STARTED.md), or choose a package below.
 
-## Unified Public Package (`@valdevra/valdevra`)
+## Unified Public Package (`valdevra`)
 
-Valdevra.js publishes as **one unified public npm package — [`@valdevra/valdevra`](./packages/valdevra)** — with **0 external runtime dependencies** and optional peer dependencies (`react`, `react-dom`, `express`, `ws`). The `11` internal packages below stay `"private": true` inside this repository to preserve strict modular boundaries.
+Valdevra.js publishes as **one unified public npm package — [`valdevra`](./packages/valdevra)** — with **0 external runtime dependencies** and optional peer dependencies (`react`, `react-dom`, `express`, `ws`). The `11` internal packages below stay `"private": true` inside this repository to preserve strict modular boundaries.
 
-| Internal Workspace (`private`) | Unified Subpath(s) in `@valdevra/valdevra` | Purpose | Runtime Deps |
+| Internal Workspace (`private`) | Unified Subpath(s) in `valdevra` | Purpose | Runtime Deps |
 | --- | --- | --- | --- |
 | [`@valdevra/types`](./packages/types) | `./types` | Shared strict TypeScript contracts (`VwfApplication`, SQL, Telemetry, Auth, Streaming, Codegen, AI contracts) | `0` |
 | [`@valdevra/core`](./packages/core) | `.`, `./core`, plus `21` subpaths (`./signals`, `./ui`, `./form`, `./router`, `./data`, ...) | VWF Kernel (`createValdevraApp`), Native View Engine, 67 opt-in UI components (`./ui`), Multi-Layer Caching, Forms, Compiler, Scoped CSS, i18n, SEO/A11y, Security, Governance, Integrations, Signals, Validator, DI, Telemetry, Testing, Config | `0` |
@@ -30,21 +30,21 @@ Valdevra.js publishes as **one unified public npm package — [`@valdevra/valdev
 
 ```bash
 # Install the single unified package (zero external runtime dependencies)
-npm install @valdevra/valdevra
+npm install valdevra
 ```
 
 ```ts
 // Modular subpath imports from one install (tree-shaken, shared signal graph)
-import { signal, computed } from '@valdevra/valdevra/signals';
-import { v } from '@valdevra/valdevra/validator';
-import { createForm } from '@valdevra/valdevra/form';
-import { createFetchHandler } from '@valdevra/valdevra/server';
-import { createRunner } from '@valdevra/valdevra/ai';
+import { signal, computed } from 'valdevra/signals';
+import { v } from 'valdevra/validator';
+import { createForm } from 'valdevra/form';
+import { createFetchHandler } from 'valdevra/server';
+import { createRunner } from 'valdevra/ai';
 ```
 
 ```bash
 # Scaffold a new project with the bundled CLI
-npx @valdevra/valdevra create my-pro-app --target node
+npx valdevra create my-pro-app --target node
 ```
 
 ## Run the Studio server
@@ -54,7 +54,7 @@ Use `npm run dev` for local development. For production, run `npm run build` to 
 ## Verification & Release Checks
 
 ```bash
-# Build self-contained ESM dist bundles & .d.ts declarations for @valdevra/valdevra and 11 internal workspaces
+# Build self-contained ESM dist bundles & .d.ts declarations for valdevra and 11 internal workspaces
 npm run build:packages
 
 # Strict TypeScript verification across all 12 workspace packages and VWF engines
@@ -64,7 +64,7 @@ npm run typecheck:strict && npm run lint
 npm run test:workspaces
 npm run test:compatibility
 
-# Pack @valdevra/valdevra + 11 internal tarballs and verify isolated NodeNext TypeScript + Node + CJS consumer install
+# Pack valdevra + 11 internal tarballs and verify isolated NodeNext TypeScript + Node + CJS consumer install
 npm run pack:check
 
 # Validate documentation links, shell references, and TypeScript examples
@@ -79,7 +79,7 @@ npm run benchmark:baseline
 # Example: prepare the next patch version across all packages & SDK constants
 npm run version:packages -- 1.1.2
 
-# Preview publishing unified @valdevra/valdevra; this is a dry run
+# Preview publishing unified valdevra; this is a dry run
 node scripts/publish-packages.mjs --dry-run
 ```
 
@@ -91,7 +91,7 @@ node scripts/publish-packages.mjs --dry-run
 - [docs/CORE_SDK.md](./docs/CORE_SDK.md) — `@valdevra/core` v1.1.2 SDK contract specification (`21` modular subpaths)
 - [docs/CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) — 16-group Capability Audit Matrix (Core VWF, Native View Engine, Forms, Compiler, CSS/i18n/SEO/A11y, Security, Workflows, Artifacts, AI Agents, MCP/A2A & Evals)
 - [docs/TDR.md](./docs/TDR.md) — Technical Decision Records (TDR-001 to TDR-040)
-- [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across `@valdevra/valdevra` and 11 internal workspaces
+- [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md) — Core, Optional, and Peer dependency inventory across `valdevra` and 11 internal workspaces
 - [docs/PERFORMANCE.md](./docs/PERFORMANCE.md) — Reproducible local microbenchmark method, results, and limitations
 - [COMPATIBILITY.md](./COMPATIBILITY.md) — Verified Node.js/TypeScript/Edge matrix, peer dependencies, and adapter contracts
 - [ROADMAP.md](./ROADMAP.md) — Evidence-based Subsystem Status Matrix (`PLANNED` through `RELEASED`)

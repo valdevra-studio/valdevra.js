@@ -223,8 +223,8 @@ export function BenchmarksView() {
             {fastestSuite ? (
               <>
                 <span>{fastestSuite.opsPerSec.toLocaleString()} ops/s</span>
-                <span className="block text-[11px] font-normal text-slate-500 sm:ml-1.5 sm:inline sm:text-xs dark:text-slate-400">
-                  ({fastestSuite.id})
+                <span className="mt-0.5 block truncate text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                  {fastestSuite.id}
                 </span>
               </>
             ) : (

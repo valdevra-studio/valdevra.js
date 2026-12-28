@@ -27,6 +27,7 @@ import type {
 import {
   ValdevraAiError,
   extractTextFromParts,
+  formatAiErrorMessage,
   type AiUsage,
 } from '../types.ts';
 import { sanitizeModelJson } from './sse.ts';
@@ -304,7 +305,7 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
   } catch (err) {
     throw new ValdevraAiError(
       'MODEL_ERROR',
-      `Malformed ${providerName} JSON response: ${err instanceof Error ? err.message : String(err)}`,
+      `Malformed ${providerName} JSON response: ${formatAiErrorMessage(err)}`,
       { retryable: false, cause: err }
     );
   }
@@ -548,7 +549,7 @@ export async function generateStructuredObject<T>(options: {
     try {
       parsedJson = sanitizeModelJson(JSON.parse(rawText));
     } catch (err) {
-      lastErrorMsg = `Invalid JSON returned by model: ${err instanceof Error ? err.message : String(err)}`;
+      lastErrorMsg = `Invalid JSON returned by model: ${formatAiErrorMessage(err)}`;
       if (attempt < maxRepairAttempts) {
         messages = [
           ...messages,

@@ -6,6 +6,7 @@ import { execNpm } from './npm-cli.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const EXPECTED_NPM_SCOPE = '@valdevra/';
+export const EXPECTED_PUBLIC_PACKAGE_NAME = 'valdevra';
 export const EXPECTED_REPOSITORY_URL = 'git+https://github.com/valdevra/valdevra.js.git';
 export const PUBLISH_ORDER = ['valdevra'];
 export const PRIVATE_INTERNAL_WORKSPACES = [
@@ -52,7 +53,7 @@ export function validatePrivateInternalManifest(pkg, dirName) {
   }
   if (pkg.private !== true) {
     throw new Error(
-      `Internal workspace "${dirName}" (${pkg.name ?? dirName}) must set "private": true so only @valdevra/valdevra is published.`
+      `Internal workspace "${dirName}" (${pkg.name ?? dirName}) must set "private": true so only ${EXPECTED_PUBLIC_PACKAGE_NAME} is published.`
     );
   }
 }
@@ -64,7 +65,8 @@ export function validatePublishManifest(pkg, dirName) {
   if (pkg.private) {
     throw new Error(`Refusing to publish private package ${pkg.name ?? dirName}`);
   }
-  const expectedName = `${EXPECTED_NPM_SCOPE}${dirName}`;
+  const expectedName =
+    dirName === 'valdevra' ? EXPECTED_PUBLIC_PACKAGE_NAME : `${EXPECTED_NPM_SCOPE}${dirName}`;
   if (pkg.name !== expectedName) {
     throw new Error(`Expected package "${dirName}" to be named "${expectedName}", got "${pkg.name}".`);
   }
@@ -80,6 +82,25 @@ export function validatePublishManifest(pkg, dirName) {
     throw new Error(
       `Package ${pkg.name} repository.directory must equal "packages/${dirName}", got "${pkg.repository?.directory}".`
     );
+  }
+  if (dirName === 'valdevra') {
+    if (pkg.main !== './dist/index.js') {
+      throw new Error(`Package ${pkg.name} must set main to "./dist/index.js".`);
+    }
+    if (pkg.types !== './dist/index.d.ts') {
+      throw new Error(`Package ${pkg.name} must set types to "./dist/index.d.ts".`);
+    }
+    if (pkg.bin?.valdevra !== 'dist/cli/bin.js') {
+      throw new Error(`Package ${pkg.name} must expose bin.valdevra -> "dist/cli/bin.js".`);
+    }
+    if (pkg.exports?.['./package.json'] !== './package.json') {
+      throw new Error(`Package ${pkg.name} must export "./package.json": "./package.json".`);
+    }
+    for (const requiredFile of ['dist', 'README.md', 'LICENSE']) {
+      if (!Array.isArray(pkg.files) || !pkg.files.includes(requiredFile)) {
+        throw new Error(`Package ${pkg.name} files[] must include "${requiredFile}".`);
+      }
+    }
   }
   const runtimeDeps = Object.keys(pkg.dependencies ?? {});
   if (runtimeDeps.length > 0) {
@@ -155,7 +176,7 @@ function main() {
     console.log(`Trusted Publishing OIDC preflight passed (npm ${npmVersion}).`);
   }
 
-  // Guard: ensure all internal workspace packages stay private so only @valdevra/valdevra is published.
+  // Guard: ensure all internal workspace packages stay private so only `valdevra` is published.
   for (const internalName of PRIVATE_INTERNAL_WORKSPACES) {
     const internalPkg = JSON.parse(
       fs.readFileSync(path.join(rootDir, 'packages', internalName, 'package.json'), 'utf8')

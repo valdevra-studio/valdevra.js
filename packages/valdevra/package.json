@@ -1,5 +1,5 @@
 {
-  "name": "@valdevra/valdevra",
+  "name": "valdevra",
   "version": "1.1.2",
   "description": "Unified, modular, zero-external-dependency full-stack TypeScript web & AI agent framework with portable core, server, optional React 18/19 bindings, and CLI.",
   "license": "MIT",
@@ -45,6 +45,7 @@
     "LICENSE"
   ],
   "exports": {
+    "./package.json": "./package.json",
     ".": {
       "types": "./dist/index.d.ts",
       "browser": "./dist/index.js",

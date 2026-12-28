@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
 
 export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -280,7 +280,7 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
         emit('step:retry', {
           stepId: step.id,
           attempt,
-          detail: err instanceof Error ? err.message : String(err),
+          detail: formatErrorMessage(err),
         });
         const rawWait = baseDelayMs * Math.pow(2, attempt - 1);
         const safeWait = Number.isFinite(rawWait)
@@ -292,7 +292,7 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
           stepId: step.id,
           attempt,
           durationMs: Number((performance.now() - startPerf).toFixed(3)),
-          detail: err instanceof Error ? err.message : String(err),
+          detail: formatErrorMessage(err),
         });
         throw err;
       }
@@ -388,7 +388,7 @@ export async function runSequential<TState extends Record<string, unknown>>(
   } catch (err) {
     const cancelled = err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED';
     emit(cancelled ? 'workflow:cancelled' : 'workflow:error', {
-      detail: err instanceof Error ? err.message : String(err),
+      detail: formatErrorMessage(err),
     });
     return {
       runId,
@@ -399,7 +399,7 @@ export async function runSequential<TState extends Record<string, unknown>>(
       state,
       events,
       updatedAt: new Date().toISOString(),
-      error: err instanceof Error ? err.message : String(err),
+      error: formatErrorMessage(err),
     };
   } finally {
     unlinkSignal();
@@ -464,7 +464,7 @@ export async function runParallel<TState extends Record<string, unknown>>(
       const cancelled =
         firstError instanceof ValdevraWorkflowError && firstError.code === 'WORKFLOW_CANCELLED';
       emit(cancelled ? 'workflow:cancelled' : 'workflow:error', {
-        detail: firstError instanceof Error ? firstError.message : String(firstError),
+        detail: formatErrorMessage(firstError),
       });
       return {
         runId,
@@ -475,7 +475,7 @@ export async function runParallel<TState extends Record<string, unknown>>(
         state,
         events,
         updatedAt: new Date().toISOString(),
-        error: firstError instanceof Error ? firstError.message : String(firstError),
+        error: formatErrorMessage(firstError),
       };
     }
 
@@ -557,7 +557,7 @@ export async function runLoop<TState extends Record<string, unknown>>(
   } catch (err) {
     const cancelled = err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED';
     emit(cancelled ? 'workflow:cancelled' : 'workflow:error', {
-      detail: err instanceof Error ? err.message : String(err),
+      detail: formatErrorMessage(err),
     });
     return {
       runId,
@@ -568,7 +568,7 @@ export async function runLoop<TState extends Record<string, unknown>>(
       state,
       events,
       updatedAt: new Date().toISOString(),
-      error: err instanceof Error ? err.message : String(err),
+      error: formatErrorMessage(err),
       iterations,
     };
   } finally {
@@ -638,7 +638,7 @@ export async function runBranch<TState extends Record<string, unknown>>(
     return await runSequential([], initialState, { ...safeOptions, runId });
   } catch (err) {
     const cancelled = err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED';
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatErrorMessage(err);
     if (cancelled) return buildCancelled(msg);
     return {
       runId,
@@ -774,7 +774,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
           state: structuredClone(state),
           events: [...events],
           updatedAt: new Date().toISOString(),
-          ...(failedErr ? { error: failedErr instanceof Error ? failedErr.message : String(failedErr) } : {}),
+          ...(failedErr ? { error: formatErrorMessage(failedErr) } : {}),
         });
       }
 
@@ -795,7 +795,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
           : 'failed'
         : 'completed';
       emit(failedErr ? (cancelled ? 'workflow:cancelled' : 'workflow:error') : 'workflow:complete', {
-        ...(failedErr ? { detail: failedErr instanceof Error ? failedErr.message : String(failedErr) } : {}),
+        ...(failedErr ? { detail: formatErrorMessage(failedErr) } : {}),
       });
 
       const finalSnapshot: WorkflowCheckpoint<TState> = {
@@ -807,7 +807,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
         state,
         events,
         updatedAt: new Date().toISOString(),
-        ...(failedErr ? { error: failedErr instanceof Error ? failedErr.message : String(failedErr) } : {}),
+        ...(failedErr ? { error: formatErrorMessage(failedErr) } : {}),
       };
       await checkpointStore.save(finalSnapshot);
       return finalSnapshot;

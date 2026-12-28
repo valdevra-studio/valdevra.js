@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_IDENTIFIER_NAMES } from './htmlInternals.ts';
-import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
@@ -1954,7 +1954,7 @@ export function createConnectionPool(
       return entry;
     } catch (err) {
       if (err instanceof ValdevraDatabaseError) throw err;
-      throw new ValdevraDatabaseError('CONNECTION_FAILED', `Failed to create database connection: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      throw new ValdevraDatabaseError('CONNECTION_FAILED', `Failed to create database connection: ${formatErrorMessage(err)}`, { cause: err });
     } finally {
       pendingCreations -= 1;
       checkDrainCompletion();
@@ -2708,7 +2708,7 @@ export function createInstrumentedDriver(
             durationMs,
             slow: durationMs >= slowQueryMs,
             ok: false,
-            errorMessage: err instanceof Error ? err.message : String(err),
+            errorMessage: formatErrorMessage(err),
             timestamp: new Date().toISOString(),
           });
           throw err;
@@ -2743,7 +2743,7 @@ export function createInstrumentedDriver(
             durationMs,
             slow: durationMs >= slowQueryMs,
             ok: false,
-            errorMessage: err instanceof Error ? err.message : String(err),
+            errorMessage: formatErrorMessage(err),
             timestamp: new Date().toISOString(),
           });
           throw err;
@@ -2777,7 +2777,7 @@ export function createInstrumentedDriver(
             durationMs,
             slow: durationMs >= slowQueryMs,
             ok: false,
-            errorMessage: err instanceof Error ? err.message : String(err),
+            errorMessage: formatErrorMessage(err),
             timestamp: new Date().toISOString(),
           });
           throw err;
@@ -2960,7 +2960,7 @@ export function createReadWriteDatabase(options: ReadWriteDatabaseOptions): Read
         lastErr = err;
         st.healthy = false;
         st.failures += 1;
-        st.lastError = err instanceof Error ? err.message : String(err);
+        st.lastError = formatErrorMessage(err);
         st.unhealthyUntil = now() + replicaCooldownMs;
         const hasMoreReplicas = c < candidates.length - 1;
         options.onReplicaFailover?.({
@@ -2976,7 +2976,7 @@ export function createReadWriteDatabase(options: ReadWriteDatabaseOptions): Read
     }
     throw new ValdevraDatabaseError(
       'REPLICA_UNAVAILABLE',
-      `All read replicas failed: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`,
+      `All read replicas failed: ${formatErrorMessage(lastErr)}`,
       { cause: lastErr }
     );
   }
@@ -3582,7 +3582,7 @@ export async function checkDatabaseHealth(
       dialect: target.dialect,
       latencyMs,
       checkedAt,
-      error: err instanceof Error ? err.message : String(err),
+      error: formatErrorMessage(err),
       ...(poolStats ? { pool: poolStats } : {}),
       ...(replicaStats ? { replicas: replicaStats } : {}),
     };

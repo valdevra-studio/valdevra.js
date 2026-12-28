@@ -10,6 +10,7 @@ import {
   UNSAFE_KEYS as UNSAFE_STORAGE_META_KEYS,
 } from './htmlInternals.ts';
 import {
+  formatErrorMessage,
   isContentLengthExceeded,
   isIsoExpired,
   isPlainObject as isPlainRecord,
@@ -1016,7 +1017,7 @@ async function resolveNodeFsRuntime(): Promise<{
     throw new ValdevraStorageError(
       'INVALID_CONFIG',
       `Local disk storage requires a Node.js filesystem runtime or an explicit fs adapter: ${
-        err instanceof Error ? err.message : String(err)
+        formatErrorMessage(err)
       }`,
       500
     );
@@ -3474,7 +3475,7 @@ export async function checkStorageHealth(
       disk: disk.name,
       kind: disk.kind,
       latencyMs: Number((performance.now() - startedAt).toFixed(2)),
-      message: err instanceof Error ? err.message : String(err),
+      message: formatErrorMessage(err),
       checkedAt: new Date().toISOString(),
     };
   } finally {

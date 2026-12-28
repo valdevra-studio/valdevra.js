@@ -272,7 +272,7 @@ export function runExecutableDocsExamples(
     },
     {
       file: 'README.md',
-      match: /@valdevra\/valdevra\/signals/,
+      match: /from ['"]valdevra\/signals['"]/,
     },
     {
       file: path.join('packages', 'core', 'README.md'),

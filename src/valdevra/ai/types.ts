@@ -1,4 +1,4 @@
-import { isPlainObject, sanitizeFiniteNumber, sanitizeShallowRecord } from '../runtimeInternals.ts';
+import { formatErrorMessage, isPlainObject, sanitizeFiniteNumber, sanitizeShallowRecord } from '../runtimeInternals.ts';
 
 export type AiMessageRole = 'system' | 'developer' | 'user' | 'assistant' | 'tool';
 
@@ -167,4 +167,8 @@ export function mergeAiUsage(a: AiUsage, b: Partial<AiUsage> | undefined): AiUsa
     reasoningTokens,
     estimatedCostUsd,
   };
+}
+
+export function formatAiErrorMessage(error: unknown): string {
+  return formatErrorMessage(error);
 }

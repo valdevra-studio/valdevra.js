@@ -7,7 +7,7 @@ import {
 import { createAiEvent, type AiEvent } from './events.ts';
 import type { AiModelRequest, AiModelResponse } from './models.ts';
 import type { AiTool, AiToolContext, AiToolset } from './tools.ts';
-import { ValdevraAiError, type AiMessage } from './types.ts';
+import { ValdevraAiError, formatAiErrorMessage, type AiMessage } from './types.ts';
 
 export interface AiAgentRunConfig {
   maxSteps?: number;
@@ -206,17 +206,6 @@ export abstract class BaseAgent implements AiAgent {
   }
 }
 
-function formatErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (typeof err === 'string') return err;
-  if (typeof err === 'symbol') return err.toString();
-  try {
-    return String(err);
-  } catch {
-    return 'Unknown error';
-  }
-}
-
 export function sortPluginsByPriority(plugins: readonly AiAgentPlugin[]): AiAgentPlugin[] {
   if (!Array.isArray(plugins)) return [];
   return plugins
@@ -285,7 +274,7 @@ export function createLoggingAiPlugin(options: { id?: string } = {}): AiAgentPlu
       });
     },
     onError(ctx, error) {
-      const message = ctx.redactText(formatErrorMessage(error));
+      const message = ctx.redactText(formatAiErrorMessage(error));
       ctx.logger.error('ai:run:error', { agent: ctx.agentName, error: message });
     },
     onRunEnd(ctx, events) {

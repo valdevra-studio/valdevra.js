@@ -39,6 +39,7 @@ import {
   ValdevraAiError,
   createTextMessage,
   extractTextFromParts,
+  formatAiErrorMessage,
   type AiMessage,
   type AiPart,
 } from '../types.ts';
@@ -341,7 +342,7 @@ export class LlmAgent extends BaseAgent {
       } catch (err) {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
-          `Agent "${this.name}" input must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+          `Agent "${this.name}" input must be structured-cloneable: ${formatAiErrorMessage(err)}`,
           { cause: err }
         );
       }
@@ -701,7 +702,7 @@ export class LlmAgent extends BaseAgent {
             } catch (err) {
               throw new ValdevraAiError(
                 'MODEL_ERROR',
-                `Agent "${this.name}" expected JSON matching outputSchema: ${err instanceof Error ? err.message : String(err)}`
+                `Agent "${this.name}" expected JSON matching outputSchema: ${formatAiErrorMessage(err)}`
               );
             }
             const checked = await validator.safeParseAsync(parsedJson);
@@ -824,7 +825,7 @@ export class LlmAgent extends BaseAgent {
               callId: tc.callId,
               name: tc.name,
               output: {
-                error: ctx.redactText(err instanceof Error ? err.message : String(err)),
+                error: ctx.redactText(formatAiErrorMessage(err)),
               },
               isError: true,
             });

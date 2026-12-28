@@ -66,7 +66,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
     setActiveTab(INSPECTOR_TABS[nextIndex]);
   };
 
-  // Live Interactive Preview Demo powered by real @valdevra/valdevra store + signals
+  // Live Interactive Preview Demo powered by real valdevra store + signals
   const [previewStore] = useState(() =>
     createStore({
       name: 'studio-demo-cart',
@@ -185,7 +185,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
             Valdevra.js Pro Studio
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Edit and execute live TypeScript modules against the in-browser @valdevra/valdevra runtime.
+            Edit and execute live TypeScript modules against the in-browser valdevra runtime.
           </p>
         </div>
 
@@ -303,8 +303,9 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
               onChange={(e) => setCode(e.target.value)}
               onScroll={(e) => setEditorScrollTop(e.currentTarget.scrollTop)}
               spellCheck={false}
+              wrap="off"
               rows={12}
-              className="vwf-scrollbar h-full min-h-0 w-full flex-1 resize-none bg-[#0b0f17] p-3.5 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 sm:p-4 sm:text-sm"
+              className="vwf-scrollbar h-full min-h-0 w-full flex-1 resize-none overflow-x-auto whitespace-pre bg-[#0b0f17] p-3.5 pb-6 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 sm:p-4 sm:pb-6 sm:text-sm"
             />
           </div>
         </section>
@@ -322,7 +323,7 @@ export function StudioView({ isDark, onToggleTheme }: StudioViewProps) {
               role="tablist"
               aria-label="Inspector views"
               aria-orientation="horizontal"
-              className="vwf-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-lg bg-slate-100 p-1 dark:bg-slate-800/80"
+              className="vwf-scrollbar flex min-w-0 flex-1 flex-wrap items-center gap-0.5 rounded-lg bg-slate-100 p-1 lg:flex-nowrap lg:overflow-x-auto dark:bg-slate-800/80"
             >
               <button
                 ref={(element) => {

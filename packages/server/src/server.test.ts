@@ -9450,7 +9450,7 @@ test('ADR-178: CLI prototype guards, comment-safe inspection, format containment
       dependencies: Record<string, string>;
     };
     assert.equal(Array.isArray(updatedPkg.dependencies), false);
-    assert.equal(typeof updatedPkg.dependencies['@valdevra/valdevra'], 'string');
+    assert.equal(typeof updatedPkg.dependencies['valdevra'], 'string');
 
     // 4. checkValdevraUpgrade skips non-object JSON manifests
     const badPkgDir = path.join(tmpRoot, 'bad-pkg');
@@ -17575,4 +17575,21 @@ test('ADR-352: integrations and ai/protocols/security boundary guards prevent nu
   await assert.rejects(() => readBoundedText(null as never, 1024), /readable response with headers/);
   const combined = combineAbortSignals({ aborted: false } as never, 5000);
   combined.dispose();
+});
+
+test('ADR-372: workflow formats unstringifiable thrown errors via shared formatErrorMessage', async () => {
+  const wf = await runSequential(
+    [
+      {
+        id: 'boom',
+        run: async () => {
+          throw Object.create(null);
+        },
+      },
+    ],
+    {}
+  );
+  assert.equal(wf.status, 'failed');
+  assert.equal(wf.error, 'Unknown error');
+  assert.ok(wf.events.some((ev) => ev.type === 'workflow:error' && ev.detail === 'Unknown error'));
 });

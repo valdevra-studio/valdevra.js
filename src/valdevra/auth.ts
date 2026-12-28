@@ -7,6 +7,7 @@ import {
 } from './htmlInternals.ts';
 import {
   bytesToHex,
+  formatErrorMessage,
   isContentLengthExceeded,
   isIsoExpired,
   isPlainObject,
@@ -3475,7 +3476,7 @@ export function createOAuth2Client(
         type: 'oauth:callback_failed',
         timestamp: new Date(nowMs).toISOString(),
         provider: config.provider,
-        reason: err instanceof Error ? err.message : String(err),
+        reason: formatErrorMessage(err),
       });
       throw err;
     }

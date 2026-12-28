@@ -1,6 +1,6 @@
 import { computeWeakEtag, matchesIfNoneMatch } from './edgeHttp.ts';
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_STATIC_KEYS } from './htmlInternals.ts';
-import { fnv1aHex as fnvHashHex, own, parseCacheControlDirectives, setSafeOwn as setSafeStaticRecord, toSafeIso, utf8 } from './runtimeInternals.ts';
+import { fnv1aHex as fnvHashHex, formatErrorMessage, own, parseCacheControlDirectives, setSafeOwn as setSafeStaticRecord, toSafeIso, utf8 } from './runtimeInternals.ts';
 import { escapeHtml, renderSsrDocument } from './ssr.ts';
 import { renderViewToString, type ViewChild } from './view.ts';
 
@@ -340,7 +340,7 @@ async function renderStaticArtifact(
   try {
     jsonData = JSON.stringify(data ?? null);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatErrorMessage(err);
     throw new TypeError(`Route "${routePath}" loader returned non-serializable data: ${msg}`);
   }
 

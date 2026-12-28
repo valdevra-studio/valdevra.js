@@ -23,7 +23,7 @@ export const STUDIO_PRESETS: SandboxPreset[] = [
     title: 'Reactive Store & Signals',
     subtitle: 'Fine-grained DAG updates with time-travel undo/redo',
     filename: 'src/cart.ts',
-    code: `import { signal, computed, createStore, batch } from '@valdevra/valdevra';
+    code: `import { signal, computed, createStore, batch } from 'valdevra';
 
 const taxRate = signal(0.08, { name: 'taxRate' });
 
@@ -70,7 +70,7 @@ return {
     title: 'Zero-Config Router & Guards',
     subtitle: 'Parametric resolution, wildcards, guards, and loaders',
     filename: 'src/routes.ts',
-    code: `import { createRouter, defineRoute } from '@valdevra/valdevra';
+    code: `import { createRouter, defineRoute } from 'valdevra';
 
 let hasSession = false;
 
@@ -122,7 +122,7 @@ return {
     title: 'Edge Pipeline & Validator',
     subtitle: 'CORS, bearerAuth, rateLimit, and zero-dep schema parsing',
     filename: 'src/api/deploy.ts',
-    code: `import { createPipeline, cors, bearerAuth, validateBody, v } from '@valdevra/valdevra';
+    code: `import { createPipeline, cors, bearerAuth, validateBody, v } from 'valdevra';
 
 const DeploySchema = v.object({
   service: v.string().trim().min(3),
@@ -173,7 +173,7 @@ return {
     title: 'SWR Query Cache & Config',
     subtitle: 'Request deduplication, staleTimeMs, and defineConfig',
     filename: 'src/cache.ts',
-    code: `import { createQueryClient, defineConfig } from '@valdevra/valdevra';
+    code: `import { createQueryClient, defineConfig } from 'valdevra';
 
 const config = defineConfig({
   appName: 'Edge Telemetry API',
@@ -208,7 +208,7 @@ return {
     title: 'DI Container & Service Graph',
     subtitle: 'Singleton, scoped, and transient service resolution',
     filename: 'src/services/container.ts',
-    code: `import { createContainer, createToken } from '@valdevra/valdevra';
+    code: `import { createContainer, createToken } from 'valdevra';
 
 const ConfigToken = createToken('Config');
 const LoggerToken = createToken('Logger');
@@ -243,7 +243,7 @@ return {
     title: 'OpenAPI 3.1 & SDK Compiler',
     subtitle: 'Generate OpenAPI spec and typed Fetch SDK from schemas',
     filename: 'src/api/openapi.ts',
-    code: `import { defineEndpoint, generateOpenApiSpec, generateTypeScriptClient, v } from '@valdevra/valdevra';
+    code: `import { defineEndpoint, generateOpenApiSpec, generateTypeScriptClient, v } from 'valdevra';
 
 const CreateProjectReq = v.object({
   name: v.string().min(2),
@@ -283,7 +283,7 @@ return { spec, sdkPreview: sdk };`,
     title: 'SSR & Test Suite Compiler',
     subtitle: 'Compile HTML SSR output and run built-in assertions',
     filename: 'src/ssr/app.ts',
-    code: `import { definePage, compileAppRoutes, createTestSuite, expect } from '@valdevra/valdevra';
+    code: `import { definePage, compileAppRoutes, createTestSuite, expect } from 'valdevra';
 
 const homePage = definePage({
   path: '/',
@@ -325,7 +325,7 @@ return {
   createScheduler,
   createEventBus,
   v,
-} from '@valdevra/valdevra';
+} from 'valdevra';
 
 const sessions = createSessionManager({ ttlSec: 900, crossOriginPreview: true });
 const cookieHeader = await sessions.issueSetCookieHeader({ sub: 'dev_99', plan: 'pro' });
@@ -390,7 +390,7 @@ return {
   errorBoundary,
   createPipeline,
   v,
-} from '@valdevra/valdevra';
+} from 'valdevra';
 
 const DeploymentTable = defineTable({
   name: 'deployments',
@@ -466,7 +466,7 @@ return {
   createPipeline,
   renderStreamingSsr,
   generateResourceScaffold,
-} from '@valdevra/valdevra';
+} from 'valdevra';
 
 const app = createValdevraApp({ config: { appName: 'vwf-edge-pro', target: 'edge' } });
 app.registerModule({ id: 'auth-module', version: '1.0.0' });
@@ -543,10 +543,10 @@ return {
     title: 'Native View, Reactive Form & Compiler',
     subtitle: 'Zero-React defineComponent(), signal createForm(), and <vwf-template> SourceMap v3 compilation',
     filename: 'src/ui/checkout.tsx',
-    code: `import { defineComponent, h, Show, For, renderViewToString } from '@valdevra/valdevra/view';
-import { createForm } from '@valdevra/valdevra/form';
-import { compileValdevraSource } from '@valdevra/valdevra/compiler';
-import { v } from '@valdevra/valdevra/validator';
+    code: `import { defineComponent, h, Show, For, renderViewToString } from 'valdevra/view';
+import { createForm } from 'valdevra/form';
+import { compileValdevraSource } from 'valdevra/compiler';
+import { v } from 'valdevra/validator';
 
 const SummaryView = defineComponent(
   (props) =>
@@ -604,10 +604,10 @@ return {
     title: 'Scoped CSS, i18n, Security & Tag Cache',
     subtitle: 'Deterministic style scoping, RTL localization, SSRF checks & bounded tag LRU invalidation',
     filename: 'src/platform/hardening.ts',
-    code: `import { scopeCss } from '@valdevra/valdevra/styles';
-import { createI18n } from '@valdevra/valdevra/i18n';
-import { validateOutboundUrl, resolveSafePath, generateCspNonce } from '@valdevra/valdevra/security';
-import { createTagCache } from '@valdevra/valdevra/store';
+    code: `import { scopeCss } from 'valdevra/styles';
+import { createI18n } from 'valdevra/i18n';
+import { validateOutboundUrl, resolveSafePath, generateCspNonce } from 'valdevra/security';
+import { createTagCache } from 'valdevra/store';
 
 const scoped = scopeCss('.panel { padding: 12px; }', 'DeployPanel');
 const i18n = createI18n({
@@ -645,7 +645,7 @@ return {
 function stripImportsForSandbox(source: string): string {
   return source
     .replace(
-      /^\s*import\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]@valdevra\/(?:valdevra|core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols)(?:\/[a-z0-9-]+){0,2}['"];?(?:[ \t]*\/\/[^\r\n]*)?\s*$/gm,
+      /^\s*import\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"](?:valdevra|@valdevra\/(?:valdevra|core|server|types|react|cli|ai-core|ai-models|ai-memory|ai-agents|ai-evals|ai-protocols))(?:\/[a-z0-9-]+){0,2}['"];?(?:[ \t]*\/\/[^\r\n]*)?\s*$/gm,
       ''
     )
     .trim();

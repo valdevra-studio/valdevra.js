@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as esbuild from 'esbuild';
@@ -1083,14 +1084,16 @@ console.log('REACT_PACK_SMOKE_OK');
     assert.ok(cjsOut.includes('CJS_OK'));
   }
 
-  // 6. Verify unified @valdevra/valdevra tarball completely standalone (ZERO sibling @valdevra/* packages!)
+  // 6. Verify unified unscoped `valdevra` tarball completely standalone (ZERO sibling @valdevra/* packages!)
   {
     const unifiedDir = path.join(rootDir, 'packages', 'valdevra');
     const unifiedPkg = JSON.parse(fs.readFileSync(path.join(unifiedDir, 'package.json'), 'utf8'));
-    assert.equal(unifiedPkg.name, '@valdevra/valdevra');
-    assert.equal(unifiedPkg.version, expectedVersion, 'Version mismatch on @valdevra/valdevra');
-    assert.equal(Boolean(unifiedPkg.private), false, '@valdevra/valdevra must not be private');
+    assert.equal(unifiedPkg.name, 'valdevra');
+    assert.equal(unifiedPkg.version, expectedVersion, 'Version mismatch on valdevra');
+    assert.equal(Boolean(unifiedPkg.private), false, 'valdevra must not be private');
     assert.equal(unifiedPkg.publishConfig?.access, 'public');
+    assert.equal(unifiedPkg.bin?.valdevra, 'dist/cli/bin.js');
+    assert.equal(unifiedPkg.exports?.['./package.json'], './package.json');
     assert.deepEqual(Object.keys(unifiedPkg.dependencies ?? {}), []);
 
     for (const internalName of pkgNames) {
@@ -1111,19 +1114,20 @@ console.log('REACT_PACK_SMOKE_OK');
     const jsonStart = out.indexOf('[\n');
     const parsed = JSON.parse(jsonStart >= 0 ? out.slice(jsonStart) : out);
     const info = parsed[0];
-    assert.ok(info?.filename, 'npm pack failed for @valdevra/valdevra');
+    assert.ok(info?.filename, 'npm pack failed for valdevra');
+    assert.equal(info.filename, `valdevra-${expectedVersion}.tgz`, 'Unexpected tarball filename');
     const files = info.files.map((f) => f.path);
     for (const required of ['package.json', 'README.md', 'LICENSE', 'dist/index.js', 'dist/index.d.ts', 'dist/cli/bin.js']) {
-      assert.ok(files.includes(required), `@valdevra/valdevra tarball missing ${required}`);
+      assert.ok(files.includes(required), `valdevra tarball missing ${required}`);
     }
     assert.equal(
       files.some((f) => f.includes('.test.')),
       false,
-      '@valdevra/valdevra tarball must exclude test files'
+      'valdevra tarball must exclude test files'
     );
 
     const unifiedConsumerDir = path.join(packRoot, 'unified-consumer');
-    const unifiedExtractDir = path.join(unifiedConsumerDir, 'node_modules', '@valdevra', 'valdevra');
+    const unifiedExtractDir = path.join(unifiedConsumerDir, 'node_modules', 'valdevra');
     fs.mkdirSync(unifiedExtractDir, { recursive: true });
     execFileSync('tar', ['-xzf', path.join(tarballsDir, info.filename), '--strip-components=1', '-C', unifiedExtractDir], {
       stdio: 'inherit',
@@ -1169,23 +1173,23 @@ console.log('REACT_PACK_SMOKE_OK');
     );
     fs.writeFileSync(
       path.join(unifiedConsumerDir, 'smoke-unified.ts'),
-      `import { createValdevraApp, createToken, signal as rootSignal, computed, effect, v } from '@valdevra/valdevra';
-import { createValdevraApp as coreCreateApp } from '@valdevra/valdevra/core';
-import type { VwfApplication } from '@valdevra/valdevra/types';
-import { signal as subSignal } from '@valdevra/valdevra/signals';
-import { v as subV } from '@valdevra/valdevra/validator';
-import { ProgressRing, computeProgressRingMetrics } from '@valdevra/valdevra/ui';
-import { createIntegrationRegistry, secretRef, isSecretRef } from '@valdevra/valdevra/integrations';
-import { createModelRegistry, createMockModel, createSimpleTextAgent, createRunner, createMemoryService, createMcpServer, defineEvalDataset } from '@valdevra/valdevra/ai';
-import { defineTool } from '@valdevra/valdevra/ai/core';
-import { createModelRouter } from '@valdevra/valdevra/ai/models';
-import { createMemorySessionService } from '@valdevra/valdevra/ai/agents';
-import { createInMemoryVectorStore } from '@valdevra/valdevra/ai/memory';
-import { createMcpClient, createInMemoryMcpTransport } from '@valdevra/valdevra/ai/protocols';
-import { createPromptInjectionGuardrail } from '@valdevra/valdevra/ai/evals';
-import { createFetchHandler, defineEndpoint } from '@valdevra/valdevra/server';
-import { createMemoryArtifactBackend } from '@valdevra/valdevra/server/adapters';
-import { runValdevraCli } from '@valdevra/valdevra/cli';
+      `import { createValdevraApp, createToken, signal as rootSignal, computed, effect, v } from 'valdevra';
+import { createValdevraApp as coreCreateApp } from 'valdevra/core';
+import type { VwfApplication } from 'valdevra/types';
+import { signal as subSignal } from 'valdevra/signals';
+import { v as subV } from 'valdevra/validator';
+import { ProgressRing, computeProgressRingMetrics } from 'valdevra/ui';
+import { createIntegrationRegistry, secretRef, isSecretRef } from 'valdevra/integrations';
+import { createModelRegistry, createMockModel, createSimpleTextAgent, createRunner, createMemoryService, createMcpServer, defineEvalDataset } from 'valdevra/ai';
+import { defineTool } from 'valdevra/ai/core';
+import { createModelRouter } from 'valdevra/ai/models';
+import { createMemorySessionService } from 'valdevra/ai/agents';
+import { createInMemoryVectorStore } from 'valdevra/ai/memory';
+import { createMcpClient, createInMemoryMcpTransport } from 'valdevra/ai/protocols';
+import { createPromptInjectionGuardrail } from 'valdevra/ai/evals';
+import { createFetchHandler, defineEndpoint } from 'valdevra/server';
+import { createMemoryArtifactBackend } from 'valdevra/server/adapters';
+import { runValdevraCli } from 'valdevra/cli';
 
 if (rootSignal !== subSignal) throw new Error('Shared signal graph broken between root and ./signals');
 if (createValdevraApp !== coreCreateApp) throw new Error('Root and ./core createValdevraApp diverged');
@@ -1250,9 +1254,9 @@ console.log('UNIFIED_PACK_SMOKE_OK');
     fs.writeFileSync(
       path.join(unifiedConsumerDir, 'smoke-unified-react.tsx'),
       `import React from 'react';
-import { createValdevraApp, createToken } from '@valdevra/valdevra';
-import { ValdevraProvider, useService } from '@valdevra/valdevra/react';
-import { renderReactElementToSsrDocument } from '@valdevra/valdevra/react/server';
+import { createValdevraApp, createToken } from 'valdevra';
+import { ValdevraProvider, useService } from 'valdevra/react';
+import { renderReactElementToSsrDocument } from 'valdevra/react/server';
 
 const Label = createToken<string>('label');
 const app = createValdevraApp({ config: { appName: 'unified-react-pack' } });
@@ -1286,7 +1290,7 @@ console.log('UNIFIED_REACT_SMOKE_OK');
     );
     assert.ok(unifiedReactOut.includes('UNIFIED_REACT_SMOKE_OK'));
 
-    // CLI binary from standalone @valdevra/valdevra tarball (plain node, no tsx!)
+    // CLI binary from standalone valdevra tarball (plain node, no tsx!)
     const unifiedCliBin = path.join(unifiedExtractDir, 'dist', 'cli', 'bin.js');
     assert.ok(fs.readFileSync(unifiedCliBin, 'utf8').startsWith('#!/usr/bin/env node\n'));
     const unifiedCliVer = execFileSync(process.execPath, [unifiedCliBin, '--version'], {
@@ -1295,7 +1299,7 @@ console.log('UNIFIED_REACT_SMOKE_OK');
     });
     assert.ok(unifiedCliVer.includes(expectedVersion));
 
-    // Verify portable subpaths bundle for browser with zero node:* / react-dom / express / ws / @valdevra/* imports
+    // Verify portable subpaths bundle for browser with zero node:* / react-dom / express / ws / valdevra / @valdevra/* imports
     for (const sub of [
       'index.js',
       'core.js',
@@ -1339,14 +1343,14 @@ console.log('UNIFIED_REACT_SMOKE_OK');
         write: false,
         logLevel: 'silent',
       });
-      assert.ok(bOut.outputFiles[0].text.length > 0, `@valdevra/valdevra/${sub} browser bundle empty`);
+      assert.ok(bOut.outputFiles[0].text.length > 0, `valdevra/${sub} browser bundle empty`);
       const leaked = Object.values(bOut.metafile.outputs).some((o) =>
-        o.imports.some((imp) => /^(?:node:|react-dom\/server|express$|ws$|@valdevra\/)/.test(imp.path))
+        o.imports.some((imp) => /^(?:node:|react-dom\/server|express$|ws$|valdevra(?:\/|$)|@valdevra\/)/.test(imp.path))
       );
-      assert.equal(leaked, false, `@valdevra/valdevra/${sub} leaked Node/SSR/server/@valdevra/* import`);
+      assert.equal(leaked, false, `valdevra/${sub} leaked Node/SSR/server/valdevra/@valdevra/* import`);
     }
 
-    // Verify Node/Server/CLI entries have zero real @valdevra/* external imports (only relative dist imports + optional peers)
+    // Verify Node/Server/CLI entries have zero real valdevra/@valdevra/* external imports (only relative dist imports + optional peers)
     for (const nodeSub of ['server/index.js', 'server/adapters.js', 'cli/index.js']) {
       const nOut = await esbuild.build({
         entryPoints: [path.join(unifiedExtractDir, 'dist', nodeSub)],
@@ -1359,9 +1363,9 @@ console.log('UNIFIED_REACT_SMOKE_OK');
         logLevel: 'silent',
       });
       const leakedPkg = Object.values(nOut.metafile.outputs).some((o) =>
-        o.imports.some((imp) => imp.path.startsWith('@valdevra/'))
+        o.imports.some((imp) => /^(?:valdevra(?:\/|$)|@valdevra\/)/.test(imp.path))
       );
-      assert.equal(leakedPkg, false, `@valdevra/valdevra/${nodeSub} leaked real @valdevra/* import`);
+      assert.equal(leakedPkg, false, `valdevra/${nodeSub} leaked real valdevra/@valdevra/* import`);
     }
 
     if (majorNode >= 22) {
@@ -1369,11 +1373,97 @@ console.log('UNIFIED_REACT_SMOKE_OK');
         process.execPath,
         [
           '-e',
-          `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(unifiedConsumerDir, 'package.json'))}); const root = r('@valdevra/valdevra'); const sigs = r('@valdevra/valdevra/signals'); const ai = r('@valdevra/valdevra/ai'); const srv = r('@valdevra/valdevra/server'); const cli = r('@valdevra/valdevra/cli'); if (root.signal !== sigs.signal || typeof ai.createRunner !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof cli.runValdevraCli !== 'function') process.exit(1); console.log('UNIFIED_CJS_OK');`,
+          `const { createRequire } = require('node:module'); const r = createRequire(${JSON.stringify(path.join(unifiedConsumerDir, 'package.json'))}); const pkg = r('valdevra/package.json'); if (pkg.name !== 'valdevra') process.exit(1); const root = r('valdevra'); const sigs = r('valdevra/signals'); const ai = r('valdevra/ai'); const srv = r('valdevra/server'); const cli = r('valdevra/cli'); if (root.signal !== sigs.signal || typeof ai.createRunner !== 'function' || typeof srv.createFetchHandler !== 'function' || typeof cli.runValdevraCli !== 'function') process.exit(1); console.log('UNIFIED_CJS_OK');`,
         ],
         { cwd: unifiedConsumerDir, encoding: 'utf8' }
       );
       assert.ok(uCjsOut.includes('UNIFIED_CJS_OK'));
+    }
+
+    // 7. Real isolated `npm install <tarball>` in a clean temp directory OUTSIDE the repo (ZERO optional peers!)
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-npm-install-'));
+    try {
+      const tarballPath = path.join(tarballsDir, info.filename);
+      fs.writeFileSync(
+        path.join(isolatedDir, 'package.json'),
+        JSON.stringify({ name: 'external-valdevra-consumer', private: true, type: 'module' }, null, 2),
+        'utf8'
+      );
+      execNpm(['install', '--no-audit', '--no-fund', '--ignore-scripts', tarballPath], {
+        cwd: isolatedDir,
+        stdio: 'inherit',
+      });
+
+      const installedPkgJson = JSON.parse(
+        fs.readFileSync(path.join(isolatedDir, 'node_modules', 'valdevra', 'package.json'), 'utf8')
+      );
+      assert.equal(installedPkgJson.name, 'valdevra');
+      assert.equal(installedPkgJson.version, expectedVersion);
+
+      const binPath = path.join(isolatedDir, 'node_modules', '.bin', process.platform === 'win32' ? 'valdevra.cmd' : 'valdevra');
+      assert.ok(fs.existsSync(binPath), 'npm install did not create node_modules/.bin/valdevra');
+
+      const cliVer = execFileSync(process.execPath, [path.join(isolatedDir, 'node_modules', 'valdevra', 'dist', 'cli', 'bin.js'), '--version'], {
+        cwd: isolatedDir,
+        encoding: 'utf8',
+      });
+      assert.ok(cliVer.includes(expectedVersion), `Expected version ${expectedVersion} from installed bin, got: ${cliVer}`);
+
+      const cliInfo = execFileSync(process.execPath, [path.join(isolatedDir, 'node_modules', 'valdevra', 'dist', 'cli', 'bin.js'), 'info'], {
+        cwd: isolatedDir,
+        encoding: 'utf8',
+      });
+      assert.ok(cliInfo.toLowerCase().includes('valdevra'), `Unexpected valdevra info output: ${cliInfo}`);
+
+      const initDir = path.join(isolatedDir, 'scaffolded-app');
+      fs.mkdirSync(initDir, { recursive: true });
+      execFileSync(
+        process.execPath,
+        [path.join(isolatedDir, 'node_modules', 'valdevra', 'dist', 'cli', 'bin.js'), 'init', '.', '--target', 'edge'],
+        { cwd: initDir, stdio: 'inherit' }
+      );
+      const scaffoldPkg = JSON.parse(fs.readFileSync(path.join(initDir, 'package.json'), 'utf8'));
+      assert.ok(
+        scaffoldPkg.dependencies?.valdevra,
+        `Scaffolded app package.json should depend on unscoped "valdevra", got: ${JSON.stringify(scaffoldPkg.dependencies)}`
+      );
+
+      const esmVerify = `
+import { createRequire } from 'node:module';
+import { createValdevraApp, signal } from 'valdevra';
+import { signal as subSignal } from 'valdevra/signals';
+import { createRunner } from 'valdevra/ai';
+import { createFetchHandler } from 'valdevra/server';
+import { runValdevraCli } from 'valdevra/cli';
+const require = createRequire(import.meta.url);
+const pkg = require('valdevra/package.json');
+if (pkg.name !== 'valdevra' || pkg.version !== ${JSON.stringify(expectedVersion)}) {
+  throw new Error('Unexpected valdevra/package.json');
+}
+if (signal !== subSignal) throw new Error('Shared signal graph mismatch');
+if (typeof createValdevraApp !== 'function' || typeof createRunner !== 'function' || typeof createFetchHandler !== 'function' || typeof runValdevraCli !== 'function') {
+  throw new Error('Missing expected exports');
+}
+console.log('ISOLATED_NPM_INSTALL_OK');
+`;
+      const esmOut = execFileSync(process.execPath, ['--input-type=module', '-e', esmVerify], {
+        cwd: isolatedDir,
+        encoding: 'utf8',
+      });
+      assert.ok(esmOut.includes('ISOLATED_NPM_INSTALL_OK'));
+      if (majorNode >= 22) {
+        const cjsExtOut = execFileSync(
+          process.execPath,
+          [
+            '-e',
+            `const v = require('valdevra'); const s = require('valdevra/signals'); if (v.signal !== s.signal) process.exit(1); console.log('ISOLATED_CJS_OK');`,
+          ],
+          { cwd: isolatedDir, encoding: 'utf8' }
+        );
+        assert.ok(cjsExtOut.includes('ISOLATED_CJS_OK'));
+      }
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
     }
 
     packedFiles.valdevra = { size: info.size, unpackedSize: info.unpackedSize, count: files.length };

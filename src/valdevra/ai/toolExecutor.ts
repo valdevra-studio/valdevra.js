@@ -17,17 +17,7 @@ import {
   type AiToolSchemaInput,
   type AiToolset,
 } from './tools.ts';
-import { createTextMessage, ValdevraAiError, type AiMessage } from './types.ts';
-
-function formatErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
-  try {
-    return String(error);
-  } catch {
-    return '[Unstringifiable error]';
-  }
-}
+import { createTextMessage, formatAiErrorMessage, ValdevraAiError, type AiMessage } from './types.ts';
 
 function safeJsonStringify(value: unknown): string {
   try {
@@ -561,7 +551,7 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
         progressEvents,
       };
     } catch (err) {
-      const safeMsg = inv.redactText(formatErrorMessage(err));
+      const safeMsg = inv.redactText(formatAiErrorMessage(err));
       inv.auditLog?.record({
         category: 'capability',
         action: 'ai:tool_execute',

@@ -5,6 +5,7 @@ import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
   ValdevraAiError,
+  formatAiErrorMessage,
   type AiMessage,
   type AiPart,
 } from '../types.ts';
@@ -570,7 +571,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         } satisfies A2aStreamStatusEvent,
       };
     } catch (err) {
-      const rawErrMsg = err instanceof Error ? err.message : String(err);
+      const rawErrMsg = formatAiErrorMessage(err);
       const msgText = exposeErrors ? rawErrMsg : 'Internal A2A server error';
       const errMsg: A2aMessage = {
         kind: 'message',
@@ -931,7 +932,7 @@ export async function fetchA2aAgentCard(
     } catch (err) {
       throw new ValdevraAiError(
         'AGENT_ERROR',
-        `Malformed A2A agent card JSON: ${err instanceof Error ? err.message : String(err)}`
+        `Malformed A2A agent card JSON: ${formatAiErrorMessage(err)}`
       );
     }
     if (!isPlainObject(parsed) || typeof parsed.name !== 'string' || typeof parsed.url !== 'string') {
@@ -1134,7 +1135,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
             } catch (err) {
               throw new ValdevraAiError(
                 'AGENT_ERROR',
-                `Malformed A2A SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
+                `Malformed A2A SSE JSON frame: ${formatAiErrorMessage(err)}`
               );
             }
             if (parsed.error) {
@@ -1199,7 +1200,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         } catch (err) {
           throw new ValdevraAiError(
             'AGENT_ERROR',
-            `Malformed A2A JSON-RPC response: ${err instanceof Error ? err.message : String(err)}`
+            `Malformed A2A JSON-RPC response: ${formatAiErrorMessage(err)}`
           );
         }
         if (rpcRes.error) {

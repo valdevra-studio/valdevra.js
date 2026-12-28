@@ -1,4 +1,4 @@
-import { utf8Dec } from '../../runtimeInternals.ts';
+import { isPlainObject, sanitizeFiniteInt, utf8Dec } from '../../runtimeInternals.ts';
 import { v } from '../../validator.ts';
 import type { AiArtifactAccessor, AiMemoryAccessor } from '../context.ts';
 import {
@@ -11,18 +11,62 @@ import { ValdevraAiError } from '../types.ts';
 import type { AiMemoryService } from './memoryService.ts';
 import type { AiRetriever } from './rag.ts';
 
+function clampPositiveInt(value: unknown, fallback: number, max: number): number {
+  return Math.min(max, sanitizeFiniteInt(value, fallback, 1));
+}
+
+function assertOptionalNonEmptyString(
+  value: unknown,
+  fallback: string,
+  label: string
+): string {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', `${label} must be a non-empty string`);
+  }
+  return value;
+}
+
+function isValidArtifactAccessor(value: unknown): value is AiArtifactAccessor {
+  return (
+    isPlainObject(value) &&
+    typeof value.save === 'function' &&
+    typeof value.load === 'function' &&
+    typeof value.listVersions === 'function'
+  );
+}
+
 export function createLoadMemoryTool(options: {
   name?: string;
   description?: string;
   memory?: AiMemoryAccessor;
   defaultLimit?: number;
 } = {}) {
-  const defaultLimit = options.defaultLimit ?? 5;
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createLoadMemoryTool options must be a plain object'
+    );
+  }
+  if (
+    options.memory !== undefined &&
+    (!isPlainObject(options.memory) || typeof options.memory.search !== 'function')
+  ) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'load_memory memory accessor must provide a search function'
+    );
+  }
+  const name = assertOptionalNonEmptyString(options.name, 'load_memory', 'load_memory name');
+  const description = assertOptionalNonEmptyString(
+    options.description,
+    'Search long-term memory for relevant user facts, preferences, or prior session context.',
+    'load_memory description'
+  );
+  const defaultLimit = clampPositiveInt(options.defaultLimit, 5, 25);
   return defineTool({
-    name: options.name ?? 'load_memory',
-    description:
-      options.description ??
-      'Search long-term memory for relevant user facts, preferences, or prior session context.',
+    name,
+    description,
     parameters: v.object({
       query: v.string().min(1),
       limit: v.number().int().min(1).max(25).optional(),
@@ -30,17 +74,18 @@ export function createLoadMemoryTool(options: {
     }),
     async execute(input, ctx) {
       const mem = ctx.invocation?.memory ?? options.memory;
-      if (!mem) {
+      if (!mem || !isPlainObject(mem) || typeof mem.search !== 'function') {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
           'No memory accessor configured on InvocationContext or load_memory tool'
         );
       }
-      const hits = await mem.search(input.query, {
+      const rawHits = await mem.search(input.query, {
         limit: input.limit ?? defaultLimit,
         userId: ctx.invocation?.userId,
         namespace: input.namespace,
       });
+      const hits = Array.isArray(rawHits) ? rawHits.filter((h) => isPlainObject(h)) : [];
       return { hits, count: hits.length };
     },
   });
@@ -52,8 +97,34 @@ export function createSaveMemoryTool(options: {
   appName?: string;
   defaultNamespace?: string;
 }) {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createSaveMemoryTool options must be a plain object'
+    );
+  }
+  if (
+    !isPlainObject(options.memoryService) ||
+    typeof options.memoryService.addEntry !== 'function'
+  ) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'save_memory requires a memoryService with an addEntry function'
+    );
+  }
+  const name = assertOptionalNonEmptyString(options.name, 'save_memory', 'save_memory name');
+  const appName = assertOptionalNonEmptyString(
+    options.appName,
+    'valdevra-ai',
+    'save_memory appName'
+  );
+  const defaultNamespace = assertOptionalNonEmptyString(
+    options.defaultNamespace,
+    'facts',
+    'save_memory defaultNamespace'
+  );
   return defineTool({
-    name: options.name ?? 'save_memory',
+    name,
     description: 'Persist an important fact or preference into long-term memory.',
     parameters: v.object({
       content: v.string().min(1),
@@ -62,12 +133,22 @@ export function createSaveMemoryTool(options: {
     }),
     async execute(input, ctx) {
       const saved = await options.memoryService.addEntry({
-        appName: ctx.invocation?.appName ?? options.appName ?? 'valdevra-ai',
+        appName: ctx.invocation?.appName ?? appName,
         userId: ctx.invocation?.userId ?? ctx.actorId ?? 'anonymous',
-        namespace: input.namespace ?? options.defaultNamespace ?? 'facts',
+        namespace: input.namespace ?? defaultNamespace,
         content: input.content,
         tags: input.tags,
       });
+      if (
+        !isPlainObject(saved) ||
+        typeof saved.id !== 'string' ||
+        typeof saved.namespace !== 'string'
+      ) {
+        throw new ValdevraAiError(
+          'TOOL_EXECUTION_ERROR',
+          'memoryService.addEntry returned an invalid record'
+        );
+      }
       return { id: saved.id, namespace: saved.namespace, createdAt: saved.createdAt };
     },
   });
@@ -81,9 +162,23 @@ export function createArtifactTools(options: {
   listArtifactVersions: AiTool<any, any>;
   all: AiTool<any, any>[];
 } {
-  const resolveArtifacts = (ctx: { invocation?: { artifacts?: AiArtifactAccessor } }): AiArtifactAccessor => {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createArtifactTools options must be a plain object'
+    );
+  }
+  if (options.artifacts !== undefined && !isValidArtifactAccessor(options.artifacts)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'artifact tools accessor must provide save, load, and listVersions functions'
+    );
+  }
+  const resolveArtifacts = (ctx: {
+    invocation?: { artifacts?: AiArtifactAccessor };
+  }): AiArtifactAccessor => {
     const acc = ctx.invocation?.artifacts ?? options.artifacts;
-    if (!acc) {
+    if (!isValidArtifactAccessor(acc)) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
         'No artifact accessor configured on InvocationContext or artifact tools'
@@ -123,6 +218,12 @@ export function createArtifactTools(options: {
       if (!res) {
         return { found: false, key: input.key };
       }
+      if (!isPlainObject(res) || !(res.data instanceof Uint8Array)) {
+        throw new ValdevraAiError(
+          'TOOL_EXECUTION_ERROR',
+          'Artifact accessor load returned invalid binary data'
+        );
+      }
       return {
         found: true,
         key: input.key,
@@ -141,7 +242,12 @@ export function createArtifactTools(options: {
     }),
     async execute(input, ctx) {
       const acc = resolveArtifacts(ctx);
-      const versions = await acc.listVersions(input.key);
+      const rawVersions = await acc.listVersions(input.key);
+      const versions = Array.isArray(rawVersions)
+        ? rawVersions.filter(
+            (ver) => typeof ver === 'number' && Number.isSafeInteger(ver) && ver >= 1
+          )
+        : [];
       return { key: input.key, versions };
     },
   });
@@ -158,8 +264,19 @@ export function createArtifactToolset(options: {
   id?: string;
   artifacts?: AiArtifactAccessor;
 } = {}): AiToolset {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createArtifactToolset options must be a plain object'
+    );
+  }
+  const id = assertOptionalNonEmptyString(
+    options.id,
+    'valdevra:artifacts',
+    'artifact toolset id'
+  );
   const bundle = createArtifactTools({ artifacts: options.artifacts });
-  return createStaticToolset(options.id ?? 'valdevra:artifacts', bundle.all);
+  return createStaticToolset(id, bundle.all);
 }
 
 export function createRetrievalTool(options: {
@@ -168,27 +285,57 @@ export function createRetrievalTool(options: {
   retriever: AiRetriever;
   defaultTopK?: number;
 }) {
-  const defaultTopK = options.defaultTopK ?? 5;
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createRetrievalTool options must be a plain object'
+    );
+  }
+  if (
+    !isPlainObject(options.retriever) ||
+    typeof options.retriever.retrieve !== 'function'
+  ) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'retrieve_knowledge requires a retriever with a retrieve function'
+    );
+  }
+  const name = assertOptionalNonEmptyString(
+    options.name,
+    'retrieve_knowledge',
+    'retrieve_knowledge name'
+  );
+  const description = assertOptionalNonEmptyString(
+    options.description,
+    'Retrieve grounded knowledge chunks and source citations matching a query.',
+    'retrieve_knowledge description'
+  );
+  const defaultTopK = clampPositiveInt(options.defaultTopK, 5, 20);
   return defineTool({
-    name: options.name ?? 'retrieve_knowledge',
-    description:
-      options.description ??
-      'Retrieve grounded knowledge chunks and source citations matching a query.',
+    name,
+    description,
     parameters: v.object({
       query: v.string().min(1),
       topK: v.number().int().min(1).max(20).optional(),
     }),
     async execute(input) {
-      const hits = await options.retriever.retrieve(input.query, {
+      const rawHits = await options.retriever.retrieve(input.query, {
         topK: input.topK ?? defaultTopK,
       });
+      const hits = Array.isArray(rawHits) ? rawHits.filter((h) => isPlainObject(h)) : [];
       return {
         hits,
-        citations: hits.map((h) => ({
-          id: h.id,
-          source: h.metadata?.source ?? h.metadata?.title ?? h.id,
-          score: h.score,
-        })),
+        citations: hits.map((h) => {
+          const meta = isPlainObject(h.metadata) ? h.metadata : undefined;
+          const id = typeof h.id === 'string' ? h.id : '';
+          const score =
+            typeof h.score === 'number' && Number.isFinite(h.score) ? h.score : 0;
+          return {
+            id,
+            source: meta?.source ?? meta?.title ?? id,
+            score,
+          };
+        }),
       };
     },
   });

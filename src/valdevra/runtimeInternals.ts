@@ -207,3 +207,14 @@ export function sanitizeJsonTree<T>(value: T, depth = 0): T {
   }
   return clean as T;
 }
+
+export function formatErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (typeof error === 'symbol') return error.toString();
+  try {
+    return String(error);
+  } catch {
+    return 'Unknown error';
+  }
+}

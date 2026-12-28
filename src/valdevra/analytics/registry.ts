@@ -100,7 +100,7 @@ export const CANONICAL_DOMAINS: readonly DomainDefinition[] = Object.freeze([
     primaryModules: ['packages/*', 'scripts/build-packages.mjs', 'scripts/verify-pack.mjs', 'scripts/check-declarations.mjs'],
     status: 'VERIFIED',
     blockers: [],
-    architectureNotes: 'Unified public @valdevra/valdevra + 11 private internal workspaces (12 total), 0 external runtime deps, 0 workspace: leaks, strict .d.ts & tarball consumer tests.',
+    architectureNotes: 'Unified public valdevra + 11 private internal workspaces (12 total), 0 external runtime deps, 0 workspace: leaks, strict .d.ts & tarball consumer tests.',
   },
   {
     id: 'DOM-03',
@@ -585,8 +585,8 @@ export const FRAMEWORK_REQUIREMENTS: readonly FrameworkRequirementRecord[] = Obj
     parentId: 'DOM-02',
     kind: 'functionality',
     priority: 'P0',
-    title: 'Unified @valdevra/valdevra + 11 internal workspaces with zero external runtime dependencies',
-    summary: 'Build, declare, and pack @valdevra/valdevra (public) and 11 private internal workspaces cleanly with ESM and CJS compatibility.',
+    title: 'Unified valdevra + 11 internal workspaces with zero external runtime dependencies',
+    summary: 'Build, declare, and pack valdevra (public) and 11 private internal workspaces cleanly with ESM and CJS compatibility.',
     requiredEvidence: ['DOCUMENTED', 'IMPLEMENTED', 'UNIT_TESTED', 'INTEGRATION_TESTED', 'COMPATIBILITY_VERIFIED'],
     actualEvidence: ['DOCUMENTED', 'IMPLEMENTED', 'UNIT_TESTED', 'INTEGRATION_TESTED', 'COMPATIBILITY_VERIFIED'],
     status: 'VERIFIED',
@@ -1395,7 +1395,7 @@ export const FRAMEWORK_REQUIREMENTS: readonly FrameworkRequirementRecord[] = Obj
     weights: W_P2_ECO,
     sourceFiles: ['package.json', '.github/workflows/release.yml', '.github/workflows/publish.yml', 'docs/PUBLISHING.md'],
     testFiles: ['scripts/verify-pack.mjs', 'scripts/workflows.test.mjs'],
-    blockers: ['Initial bootstrap publish and npm Trusted Publisher registration on @valdevra/valdevra pending'],
+    blockers: ['Initial bootstrap publish and npm Trusted Publisher registration on valdevra pending'],
   }),
 
   // DOM-37 AI Platform Engine

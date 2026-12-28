@@ -10,6 +10,7 @@ import {
 } from '../models.ts';
 import {
   ValdevraAiError,
+  formatAiErrorMessage,
   type AiFinishReason,
   type AiMessage,
   type AiPart,
@@ -364,7 +365,7 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
         } catch (err) {
           throw new ValdevraAiError(
             'MODEL_ERROR',
-            `Malformed ${provider} SSE JSON frame: ${err instanceof Error ? err.message : String(err)}`
+            `Malformed ${provider} SSE JSON frame: ${formatAiErrorMessage(err)}`
           );
         }
         if (!isPlainObject(json)) continue;
