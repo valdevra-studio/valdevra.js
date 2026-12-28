@@ -690,6 +690,16 @@ function formatSandboxLogArg(arg: unknown, pretty = false): string {
 export async function executeValdevraSnippet(code: string): Promise<SandboxExecutionResult> {
   const logs: string[] = [];
   const start = performance.now();
+  if (typeof code !== 'string') {
+    return {
+      ok: false,
+      logs,
+      returnValue: null,
+      signals: [],
+      durationMs: Number((performance.now() - start).toFixed(2)),
+      error: 'Snippet code must be a string',
+    };
+  }
   valdevraCore.clearSignalRegistry();
 
   const MAX_SANDBOX_LOGS = 500;

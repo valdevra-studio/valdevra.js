@@ -74,12 +74,28 @@ export class ValdevraWorkflowError extends Error {
   }
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function assertValidStep<TState extends Record<string, unknown>>(
+  step: unknown
+): asserts step is WorkflowStepDefinition<TState> {
+  if (!isPlainRecord(step)) {
+    throw new ValdevraWorkflowError('INVALID_STEP', 'Workflow step must be an object');
+  }
+  if (typeof step.id !== 'string' || !step.id.trim()) {
+    throw new ValdevraWorkflowError('INVALID_STEP', 'Workflow step id must be non-empty');
+  }
+  if (typeof step.run !== 'function') {
+    throw new ValdevraWorkflowError('INVALID_STEP', `Workflow step "${step.id}" must provide a run() function`, step.id);
+  }
+}
+
 export function defineWorkflowStep<TState extends Record<string, unknown> = Record<string, unknown>>(
   step: WorkflowStepDefinition<TState>
 ): WorkflowStepDefinition<TState> {
-  if (!step.id.trim()) {
-    throw new ValdevraWorkflowError('INVALID_STEP', 'Workflow step id must be non-empty');
-  }
+  assertValidStep<TState>(step);
   return step;
 }
 
@@ -219,6 +235,7 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
   ctx: WorkflowStepContext<TState>,
   emit: (type: WorkflowEventRecord['type'], extra?: Partial<WorkflowEventRecord>) => void
 ): Promise<'completed' | 'skipped'> {
+  assertValidStep<TState>(step);
   if (ctx.signal.aborted) {
     throw new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Workflow cancelled before "${step.id}"`, step.id);
   }
@@ -333,11 +350,18 @@ export async function runSequential<TState extends Record<string, unknown>>(
   initialState: TState,
   options: { runId?: string; signal?: AbortSignal } = {}
 ): Promise<WorkflowCheckpoint<TState>> {
-  const runId = options.runId ?? `wf_seq_${Date.now().toString(36)}`;
+  if (!Array.isArray(steps)) {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'Workflow steps must be an array');
+  }
+  const safeOptions = isPlainRecord(options) ? (options as { runId?: string; signal?: AbortSignal }) : {};
+  const runId =
+    typeof safeOptions.runId === 'string' && safeOptions.runId.trim()
+      ? safeOptions.runId
+      : `wf_seq_${Date.now().toString(36)}`;
   const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
   const controller = new AbortController();
-  const unlinkSignal = linkAbortSignal(options.signal, controller);
+  const unlinkSignal = linkAbortSignal(safeOptions.signal, controller);
 
   const { ctx, emit, isStopped } = makeInternalContext(runId, state, controller, events);
   const completedStepIds: string[] = [];
@@ -391,13 +415,22 @@ export async function runParallel<TState extends Record<string, unknown>>(
   initialState: TState,
   options: { runId?: string; concurrency?: number; failFast?: boolean; signal?: AbortSignal } = {}
 ): Promise<WorkflowCheckpoint<TState>> {
-  const runId = options.runId ?? `wf_par_${Date.now().toString(36)}`;
-  const concurrency = normalizePositiveInt(options.concurrency, Math.max(1, steps.length));
-  const failFast = options.failFast ?? true;
+  if (!Array.isArray(steps)) {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'Workflow steps must be an array');
+  }
+  const safeOptions = isPlainRecord(options)
+    ? (options as { runId?: string; concurrency?: number; failFast?: boolean; signal?: AbortSignal })
+    : {};
+  const runId =
+    typeof safeOptions.runId === 'string' && safeOptions.runId.trim()
+      ? safeOptions.runId
+      : `wf_par_${Date.now().toString(36)}`;
+  const concurrency = normalizePositiveInt(safeOptions.concurrency, Math.max(1, steps.length));
+  const failFast = safeOptions.failFast ?? true;
   const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
   const controller = new AbortController();
-  const unlinkSignal = linkAbortSignal(options.signal, controller);
+  const unlinkSignal = linkAbortSignal(safeOptions.signal, controller);
 
   const { ctx, emit } = makeInternalContext(runId, state, controller, events);
   const completedStepIds: string[] = [];
@@ -477,8 +510,19 @@ export async function runLoop<TState extends Record<string, unknown>>(
   },
   initialState: TState
 ): Promise<WorkflowCheckpoint<TState> & { iterations: number }> {
+  if (!isPlainRecord(options)) {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'runLoop requires an options object');
+  }
+  assertValidStep<TState>(options.step);
+  if (typeof options.until !== 'function') {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'runLoop requires an until() predicate function');
+  }
+  const workflowName = typeof options.name === 'string' && options.name.trim() ? options.name : 'loop';
   const maxIterations = normalizePositiveInt(options.maxIterations, 10);
-  const runId = options.runId ?? `wf_loop_${Date.now().toString(36)}`;
+  const runId =
+    typeof options.runId === 'string' && options.runId.trim()
+      ? options.runId
+      : `wf_loop_${Date.now().toString(36)}`;
   const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
   const controller = new AbortController();
@@ -505,7 +549,7 @@ export async function runLoop<TState extends Record<string, unknown>>(
     emit('workflow:complete');
     return {
       runId,
-      workflowName: options.name,
+      workflowName,
       status: 'completed',
       completedStepIds,
       skippedStepIds,
@@ -521,7 +565,7 @@ export async function runLoop<TState extends Record<string, unknown>>(
     });
     return {
       runId,
-      workflowName: options.name,
+      workflowName,
       status: cancelled ? 'cancelled' : 'failed',
       completedStepIds,
       skippedStepIds,
@@ -544,7 +588,16 @@ export async function runBranch<TState extends Record<string, unknown>>(
   initialState: TState,
   options: { fallback?: WorkflowStepDefinition<TState>; runId?: string; signal?: AbortSignal } = {}
 ): Promise<WorkflowCheckpoint<TState>> {
-  const runId = options.runId ?? `wf_br_${Date.now().toString(36)}`;
+  if (!Array.isArray(branches)) {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'runBranch branches must be an array');
+  }
+  const safeOptions = isPlainRecord(options)
+    ? (options as { fallback?: WorkflowStepDefinition<TState>; runId?: string; signal?: AbortSignal })
+    : {};
+  const runId =
+    typeof safeOptions.runId === 'string' && safeOptions.runId.trim()
+      ? safeOptions.runId
+      : `wf_br_${Date.now().toString(36)}`;
   const buildCancelled = (detail: string): WorkflowCheckpoint<TState> => ({
     runId,
     workflowName: 'branch',
@@ -564,26 +617,29 @@ export async function runBranch<TState extends Record<string, unknown>>(
     updatedAt: new Date().toISOString(),
     error: detail,
   });
-  if (options.signal?.aborted) {
+  if (safeOptions.signal?.aborted) {
     return buildCancelled('Workflow branch cancelled before evaluation');
   }
   try {
     for (const branch of branches) {
-      if (options.signal?.aborted) {
+      if (!isPlainRecord(branch) || typeof branch.when !== 'function') {
+        throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'Each branch must define a when() predicate and step');
+      }
+      if (safeOptions.signal?.aborted) {
         return buildCancelled('Workflow branch cancelled during evaluation');
       }
       const matched = await branch.when(initialState);
-      if (options.signal?.aborted) {
+      if (safeOptions.signal?.aborted) {
         return buildCancelled('Workflow branch cancelled during evaluation');
       }
       if (matched) {
-        return await runSequential([branch.step], initialState, { ...options, runId });
+        return await runSequential([branch.step], initialState, { ...safeOptions, runId });
       }
     }
-    if (options.fallback) {
-      return await runSequential([options.fallback], initialState, { ...options, runId });
+    if (safeOptions.fallback) {
+      return await runSequential([safeOptions.fallback], initialState, { ...safeOptions, runId });
     }
-    return await runSequential([], initialState, { ...options, runId });
+    return await runSequential([], initialState, { ...safeOptions, runId });
   } catch (err) {
     const cancelled = err instanceof ValdevraWorkflowError && err.code === 'WORKFLOW_CANCELLED';
     const msg = err instanceof Error ? err.message : String(err);
@@ -616,8 +672,15 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
   concurrency?: number;
   checkpointStore?: WorkflowCheckpointStore<TState>;
 }) {
+  if (!isPlainRecord(options)) {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'createWorkflowEngine requires an options object');
+  }
+  if (!Array.isArray(options.steps)) {
+    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'createWorkflowEngine requires a steps array');
+  }
   const stepMap = new Map<string, WorkflowStepDefinition<TState>>();
   for (const step of options.steps) {
+    assertValidStep<TState>(step);
     if (stepMap.has(step.id)) {
       throw new ValdevraWorkflowError('DUPLICATE_STEP', `Duplicate workflow step id "${step.id}"`, step.id);
     }
@@ -641,7 +704,8 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
       throw new ValdevraWorkflowError('MISSING_DEPENDENCY', `Missing workflow dependency "${id}"`, id);
     }
     visiting.add(id);
-    for (const dep of step.dependsOn ?? []) {
+    const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
+    for (const dep of deps) {
       validateDag(dep, [...stack, id]);
     }
     visiting.delete(id);
@@ -675,7 +739,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
       while (remaining.size > 0 && !failedErr && !isStopped() && !controller.signal.aborted) {
         const ready = Array.from(remaining)
           .map((id) => stepMap.get(id)!)
-          .filter((s) => (s.dependsOn ?? []).every((d) => alreadyDone.has(d)));
+          .filter((s) => (Array.isArray(s.dependsOn) ? s.dependsOn : []).every((d) => alreadyDone.has(d)));
 
         if (ready.length === 0) break;
 
@@ -759,7 +823,11 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
   return {
     name: options.name,
     run: (initialState: TState, runOpts: { runId?: string; signal?: AbortSignal } = {}) => {
-      const runId = runOpts.runId ?? `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const safeRunOpts = isPlainRecord(runOpts) ? (runOpts as { runId?: string; signal?: AbortSignal }) : {};
+      const runId =
+        typeof safeRunOpts.runId === 'string' && safeRunOpts.runId.trim()
+          ? safeRunOpts.runId
+          : `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       return executeGraph(
         runId,
         structuredClone(initialState),
@@ -767,23 +835,29 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
         [],
         [],
         [],
-        runOpts.signal
+        safeRunOpts.signal
       );
     },
     resume: async (runId: string, resumeOpts: { patchState?: Partial<TState>; signal?: AbortSignal } = {}) => {
+      if (typeof runId !== 'string' || !runId.trim()) {
+        throw new ValdevraWorkflowError('INVALID_RUN_ID', 'Workflow runId must be a non-empty string');
+      }
+      const safeResumeOpts = isPlainRecord(resumeOpts)
+        ? (resumeOpts as { patchState?: Partial<TState>; signal?: AbortSignal })
+        : {};
       const cp = await checkpointStore.get(runId);
       if (!cp) {
         throw new ValdevraWorkflowError('CHECKPOINT_NOT_FOUND', `No workflow checkpoint for runId "${runId}"`);
       }
       if (cp.status === 'completed') return cp;
-      if (!cp.state || typeof cp.state !== 'object' || Array.isArray(cp.state)) {
+      if (!isPlainRecord(cp.state)) {
         throw new ValdevraWorkflowError(
           'INVALID_CHECKPOINT',
           `Workflow checkpoint for runId "${runId}" has non-object state`
         );
       }
       const mergedState = structuredClone(cp.state) as TState;
-      assignSafeStatePatch(mergedState, resumeOpts.patchState);
+      assignSafeStatePatch(mergedState, safeResumeOpts.patchState);
       const completedIds = Array.isArray(cp.completedStepIds)
         ? cp.completedStepIds.filter((s): s is string => typeof s === 'string')
         : [];
@@ -799,9 +873,10 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
         completedIds,
         skippedIds,
         priorEvents,
-        resumeOpts.signal
+        safeResumeOpts.signal
       );
     },
-    getCheckpoint: (runId: string) => checkpointStore.get(runId),
+    getCheckpoint: (runId: string) =>
+      typeof runId === 'string' && runId.trim() ? checkpointStore.get(runId) : null,
   };
 }

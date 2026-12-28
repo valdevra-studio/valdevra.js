@@ -61,11 +61,14 @@ export function defineClientReference<TProps = Record<string, unknown>>(options:
   name: string;
   chunks?: string[];
 }): ClientComponentReference<TProps> {
+  const safeChunks = Array.isArray(options.chunks)
+    ? [...options.chunks]
+    : [`client/${options.id}.js`];
   return {
     $$typeof: VALDEVRA_RSC_CLIENT_REF,
     id: options.id,
     name: options.name,
-    chunks: options.chunks ?? [`client/${options.id}.js`],
+    chunks: safeChunks,
   };
 }
 
@@ -74,7 +77,11 @@ export function rscElement<TProps extends Record<string, unknown> = Record<strin
   props?: (TProps & { key?: string | null }) | null,
   ...children: RscNode[]
 ): RscElementNode {
-  const { key = null, ...rest } = (props ?? {}) as Record<string, unknown> & { key?: string | null };
+  const safeProps =
+    props && typeof props === 'object' && !Array.isArray(props)
+      ? (props as Record<string, unknown> & { key?: string | null })
+      : ({} as Record<string, unknown> & { key?: string | null });
+  const { key = null, ...rest } = safeProps;
   const mergedProps: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rest)) {
     if (!UNSAFE_RSC_KEYS.has(k)) setProp(mergedProps, k, v);
@@ -411,7 +418,11 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
                 serializedType = String(value.type);
               }
 
-              const serializedProps = await serializeProps(value.props, depth, ancestors);
+              const safeElementProps =
+                value.props && typeof value.props === 'object' && !Array.isArray(value.props)
+                  ? value.props
+                  : {};
+              const serializedProps = await serializeProps(safeElementProps, depth, ancestors);
               return ['$', serializedType, value.key ?? null, serializedProps];
             }
             const out: Record<string, unknown> = {};
@@ -551,13 +562,20 @@ async function readActionBody(
 export function createRscHandler<TContext = Record<string, unknown>>(
   options: CreateRscHandlerOptions<TContext>
 ): (request: Request) => Promise<Response> {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('createRscHandler: options must be a plain object');
+  }
   const maxActionBodyBytes = options.maxActionBodyBytes ?? 1024 * 1024;
   if (!Number.isSafeInteger(maxActionBodyBytes) || maxActionBodyBytes < 1) {
     throw new RangeError('maxActionBodyBytes must be a positive safe integer');
   }
 
   const actionMap = new Map<string, RscServerActionDefinition<any, any, TContext>>();
-  for (const action of options.actions ?? []) {
+  const actionsList = Array.isArray(options.actions) ? options.actions : [];
+  for (const action of actionsList) {
+    if (!action || typeof action !== 'object' || Array.isArray(action)) {
+      throw new TypeError('RSC server action definition must be an object');
+    }
     const rawId = typeof action.id === 'string' ? action.id : '';
     const normalizedId = rawId.trim();
     if (!normalizedId) {
@@ -576,9 +594,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
     if (request.method.toUpperCase() === 'POST') {
       const rawOrigin = request.headers.get('origin') ?? '';
       const rawReferer = request.headers.get('referer') ?? '';
-      const origin = rawOrigin.trim();
-      const referer = rawReferer.trim();
-      if (origin || referer) {
+      if (rawOrigin || rawReferer) {
         let requestOrigin: string;
         try {
           if (CONTROL_CHAR_RE.test(request.url) || !HTTP_HIER_RE.test(request.url.trim())) {
@@ -592,7 +608,7 @@ export function createRscHandler<TContext = Record<string, unknown>>(
           });
         }
         const parseOrigin = (raw: string): string | null => {
-          if (CONTROL_CHAR_RE.test(raw)) return null;
+          if (typeof raw !== 'string' || CONTROL_CHAR_RE.test(raw)) return null;
           const trimmed = raw.trim();
           if (!HTTP_HIER_RE.test(trimmed)) return null;
           try {
@@ -604,11 +620,11 @@ export function createRscHandler<TContext = Record<string, unknown>>(
           }
         };
         const allowedLower = new Set(
-          (options.allowedOrigins ?? [])
+          (Array.isArray(options.allowedOrigins) ? options.allowedOrigins : [])
             .map(parseOrigin)
             .filter((o): o is string => o !== null)
         );
-        const candidate = parseOrigin(origin ? rawOrigin : rawReferer);
+        const candidate = parseOrigin(rawOrigin ? rawOrigin : rawReferer);
         if (!candidate || (candidate !== requestOrigin && !allowedLower.has(candidate))) {
           return new Response(JSON.stringify({ ok: false, error: 'Cross-origin RSC action denied' }), {
             status: 403,

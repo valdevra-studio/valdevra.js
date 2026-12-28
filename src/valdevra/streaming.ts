@@ -4,6 +4,7 @@ import {
   escapeJsonForScript,
   hasHttpUserinfo,
   HTML_COMMENT_RE,
+  HTTP_HEADER_TOKEN_RE,
   HTTP_HIER_RE,
   safeNonceAttr,
   scanTagEnd,
@@ -37,10 +38,13 @@ export function buildPreloadLinks(
   linkHeader: string;
   headTagsHtml: string;
 } {
-  const safeAssets = assets
+  const safeInput = Array.isArray(assets) ? assets : [];
+  const safeOptions =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const safeAssets = safeInput
     .filter((a) => typeof a?.href === 'string' && ALLOWED_PRELOAD_AS.has(a.as) && isSafeAssetHref(a.href))
     .map((a) => ({ ...a, href: a.href.trim() }));
-  const nonceAttr = safeNonceAttr(options.nonce);
+  const nonceAttr = safeNonceAttr(safeOptions.nonce);
   const linkHeader = safeAssets
     .map((a) => {
       const rel = a.as === 'script' ? 'modulepreload' : 'preload';
@@ -279,10 +283,11 @@ export interface RenderStreamingSsrOptions {
 
 
 export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
-  const islands = options.islands ?? [];
-  const { linkHeader, headTagsHtml } = buildPreloadLinks(options.preload ?? [], {
-    nonce: options.nonce,
-  });
+  const islands = Array.isArray(options.islands) ? options.islands : [];
+  const { linkHeader, headTagsHtml } = buildPreloadLinks(
+    Array.isArray(options.preload) ? options.preload : [],
+    { nonce: options.nonce }
+  );
   const maxChunkTraces = normalizePositiveStreamInt(options.maxChunkTraces, 512);
   const timeoutMs =
     options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
@@ -368,7 +373,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         }
       }
 
-      const rawLang = options.lang ?? '';
+      const rawLang = typeof options.lang === 'string' ? options.lang : '';
       const safeLang = escapeHtml((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
       const shellDoc = `<!doctype html>
 <html lang="${safeLang}">
@@ -516,22 +521,25 @@ export interface CreateSseStreamOptions {
 }
 
 function sanitizeSseField(value: string): string {
-  return value.replace(/[\r\n\0]/g, '');
+  return typeof value === 'string' ? value.replace(/[\r\n\0]/g, '') : '';
 }
 
 function assertSafeHttpHeaderEntry(name: string, value: string): void {
-  if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
+  if (!HTTP_HEADER_TOKEN_RE.test(name)) {
     throw new Error(`Invalid SSE response header name "${name}"`);
   }
-  if (CONTROL_CHAR_RE.test(value)) {
+  if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) {
     throw new Error(`Invalid SSE response header value for "${name}": forbidden control characters`);
   }
 }
 
 export function formatSseFrame(payload: SseEventPayload): string {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new TypeError('formatSseFrame: payload must be a plain object');
+  }
   const lines: string[] = [];
-  if (payload.id !== undefined) lines.push(`id: ${sanitizeSseField(payload.id)}`);
-  if (payload.event !== undefined) lines.push(`event: ${sanitizeSseField(payload.event)}`);
+  if (typeof payload.id === 'string') lines.push(`id: ${sanitizeSseField(payload.id)}`);
+  if (typeof payload.event === 'string') lines.push(`event: ${sanitizeSseField(payload.event)}`);
   if (payload.retry !== undefined && Number.isFinite(payload.retry) && payload.retry >= 0) {
     const retryInt = Math.floor(payload.retry);
     if (Number.isSafeInteger(retryInt)) {
@@ -734,13 +742,18 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     },
     close,
     toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {
+      const safeInit = init && typeof init === 'object' && !Array.isArray(init) ? init : {};
+      const safeHeaders =
+        safeInit.headers && typeof safeInit.headers === 'object' && !Array.isArray(safeInit.headers)
+          ? safeInit.headers
+          : {};
       const mergedHeaders = new Headers(headers);
-      for (const [k, v] of Object.entries(init.headers ?? {})) {
+      for (const [k, v] of Object.entries(safeHeaders)) {
         if (UNSAFE_SSE_HEADER_KEYS.has(k.toLowerCase())) continue;
         assertSafeHttpHeaderEntry(k, v);
         mergedHeaders.set(k, v);
       }
-      const status = init.status ?? 200;
+      const status = safeInit.status ?? 200;
       if (status === 101 || status === 204 || status === 205 || status === 304) {
         abortClose();
         mergedHeaders.delete('content-length');

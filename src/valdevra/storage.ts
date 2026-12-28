@@ -507,6 +507,10 @@ const BLOCKED_DEFAULT_EXTENSIONS = new Set([
   'scr',
 ]);
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function attachAsyncDispose<T extends object>(target: T, disposeFn: () => Promise<void>): T {
   const asyncDisposeSymbol = (Symbol as { asyncDispose?: symbol }).asyncDispose;
   if (asyncDisposeSymbol) {
@@ -797,8 +801,9 @@ export function normalizeStorageKey(rawKey: string, options: { allowPrefix?: boo
 }
 
 export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBytes?: number } = {}): ObjectStorageAdapter {
-  const name = options.name?.trim() || 'memory';
-  const chunkSizeBytes = normalizePositiveStorageInt(options.chunkSizeBytes, DEFAULT_CHUNK_SIZE, 256);
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const name = typeof safeOptions.name === 'string' ? safeOptions.name.trim() || 'memory' : 'memory';
+  const chunkSizeBytes = normalizePositiveStorageInt(safeOptions.chunkSizeBytes as number | undefined, DEFAULT_CHUNK_SIZE, 256);
   const store = new Map<string, StorageObject>();
   let closed = false;
 
@@ -813,6 +818,9 @@ export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBy
     kind: 'memory',
     async put(input) {
       ensureOpen();
+      if (!isPlainRecord(input)) {
+        throw new ValdevraStorageError('VALIDATION_FAILED', 'Storage put input must be a plain object', 400);
+      }
       const key = normalizeStorageKey(input.key);
       const now = new Date().toISOString();
       const existing = store.get(key);
@@ -883,11 +891,13 @@ export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBy
     },
     async list(listOptions = {}) {
       ensureOpen();
-      const cleanPrefix = listOptions.prefix
-        ? normalizeStorageKey(listOptions.prefix, { allowPrefix: true })
-        : '';
-      const includeExpired = Boolean(listOptions.includeExpired);
-      const limit = normalizeStorageListLimit(listOptions.limit);
+      const safeOpts = isPlainRecord(listOptions) ? listOptions : {};
+      const cleanPrefix =
+        typeof safeOpts.prefix === 'string' && safeOpts.prefix
+          ? normalizeStorageKey(safeOpts.prefix, { allowPrefix: true })
+          : '';
+      const includeExpired = Boolean(safeOpts.includeExpired);
+      const limit = normalizeStorageListLimit(safeOpts.limit as number | undefined);
       const nowMs = Date.now();
 
       const all = Array.from(store.values())
@@ -899,7 +909,7 @@ export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBy
         .sort((a, b) => a.key.localeCompare(b.key))
         .map(({ data: _d, ...meta }) => cloneMeta(meta));
 
-      const parsedCursor = listOptions.cursor ? Number(listOptions.cursor) : 0;
+      const parsedCursor = typeof safeOpts.cursor === 'string' && safeOpts.cursor ? Number(safeOpts.cursor) : 0;
       const startIdx = Number.isFinite(parsedCursor) && parsedCursor > 0 ? Math.floor(parsedCursor) : 0;
       const page = all.slice(startIdx, startIdx + limit);
       const nextIdx = startIdx + page.length;
@@ -917,6 +927,9 @@ export function createMemoryStorageAdapter(options: { name?: string; chunkSizeBy
     },
     async deleteMany(keys) {
       ensureOpen();
+      if (!Array.isArray(keys)) {
+        throw new ValdevraStorageError('VALIDATION_FAILED', 'deleteMany keys must be an array', 400);
+      }
       let deleted = 0;
       for (const k of keys) {
         if (await this.delete(k)) deleted += 1;
@@ -1014,12 +1027,19 @@ async function resolveNodeFsRuntime(): Promise<{
 }
 
 export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): ObjectStorageAdapter {
-  const rootDirRaw = options.rootDir?.trim();
+  if (!isPlainRecord(options)) {
+    throw new ValdevraStorageError('INVALID_CONFIG', 'Local storage adapter options must be a plain object', 400);
+  }
+  if (typeof options.rootDir !== 'string' || CONTROL_CHAR_RE.test(options.rootDir)) {
+    throw new ValdevraStorageError('INVALID_CONFIG', 'Local storage adapter requires non-empty rootDir without control characters', 400);
+  }
+  const rootDirRaw = options.rootDir.trim();
   if (!rootDirRaw) {
     throw new ValdevraStorageError('INVALID_CONFIG', 'Local storage adapter requires non-empty rootDir', 400);
   }
-  const name = options.name?.trim() || 'local';
-  const metaDirName = options.metaDirName?.trim() || DEFAULT_META_DIR;
+  const name = typeof options.name === 'string' ? options.name.trim() || 'local' : 'local';
+  const metaDirName =
+    typeof options.metaDirName === 'string' ? options.metaDirName.trim() || DEFAULT_META_DIR : DEFAULT_META_DIR;
   const chunkSizeBytes = normalizePositiveStorageInt(options.chunkSizeBytes, DEFAULT_CHUNK_SIZE, 256);
   let closed = false;
 
@@ -1431,6 +1451,9 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
       return removed;
     },
     async deleteMany(keys) {
+      if (!Array.isArray(keys)) {
+        throw new ValdevraStorageError('VALIDATION_FAILED', 'deleteMany keys must be an array', 400);
+      }
       let deleted = 0;
       for (const k of keys) {
         if (await this.delete(k)) deleted += 1;
@@ -1506,9 +1529,10 @@ export function createArtifactStorageAdapter(
   },
   options: { name?: string; kind?: StorageBackendKind; chunkSizeBytes?: number } = {}
 ): ObjectStorageAdapter {
-  const name = options.name?.trim() || 'artifact-bridge';
-  const kind = options.kind ?? 'artifact-bridge';
-  const chunkSizeBytes = normalizePositiveStorageInt(options.chunkSizeBytes, DEFAULT_CHUNK_SIZE, 256);
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const name = typeof safeOptions.name === 'string' ? safeOptions.name.trim() || 'artifact-bridge' : 'artifact-bridge';
+  const kind = (safeOptions.kind as StorageBackendKind | undefined) ?? 'artifact-bridge';
+  const chunkSizeBytes = normalizePositiveStorageInt(safeOptions.chunkSizeBytes as number | undefined, DEFAULT_CHUNK_SIZE, 256);
 
   function toStorageMeta(art: ArtifactRecordMetadata): StorageObjectMetadata {
     const custom: Record<string, string | number | boolean> = {};
@@ -1711,6 +1735,9 @@ export function createArtifactStorageAdapter(
       return count > 0;
     },
     async deleteMany(keys) {
+      if (!Array.isArray(keys)) {
+        throw new ValdevraStorageError('VALIDATION_FAILED', 'deleteMany keys must be an array', 400);
+      }
       let deleted = 0;
       for (const k of keys) {
         if (await this.delete(k)) deleted += 1;
@@ -1885,26 +1912,36 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
 }
 
 export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk {
-  const adapter = options.adapter ?? createMemoryStorageAdapter({ name: options.name ?? 'default' });
-  const name = options.name?.trim() || adapter.name || 'default';
-  const defaultAcl: StorageAcl = options.defaultAcl ?? 'private';
-  const validation = options.validation ?? {};
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const adapter =
+    (safeOptions.adapter as ObjectStorageAdapter | undefined) ??
+    createMemoryStorageAdapter({ name: typeof safeOptions.name === 'string' ? safeOptions.name : 'default' });
+  const name = (typeof safeOptions.name === 'string' ? safeOptions.name.trim() : '') || adapter.name || 'default';
+  const defaultAcl: StorageAcl = (safeOptions.defaultAcl as StorageAcl | undefined) ?? 'private';
+  const validation = isPlainRecord(safeOptions.validation) ? (safeOptions.validation as StorageValidationPolicy) : {};
   const maxFileSizeBytes = normalizePositiveStorageInt(validation.maxFileSizeBytes, 25 * 1024 * 1024);
   const maxTotalBytes =
     validation.maxTotalBytes === undefined
       ? undefined
       : normalizePositiveStorageInt(validation.maxTotalBytes, 100 * 1024 * 1024);
-  const allowedMimes = validation.allowedMimeTypes?.map((m) => m.toLowerCase());
-  const blockedMimes = new Set(validation.blockedMimeTypes?.map((m) => m.toLowerCase()) ?? []);
+  const allowedMimes = Array.isArray(validation.allowedMimeTypes)
+    ? validation.allowedMimeTypes.filter((m): m is string => typeof m === 'string').map((m) => m.toLowerCase())
+    : undefined;
+  const blockedMimes = new Set(
+    Array.isArray(validation.blockedMimeTypes)
+      ? validation.blockedMimeTypes.filter((m): m is string => typeof m === 'string').map((m) => m.toLowerCase())
+      : []
+  );
   const blockedExts = new Set(
-    (validation.blockedExtensions ?? Array.from(BLOCKED_DEFAULT_EXTENSIONS)).map((e) =>
-      e.replace(/^\./, '').toLowerCase()
-    )
+    (Array.isArray(validation.blockedExtensions)
+      ? validation.blockedExtensions.filter((e): e is string => typeof e === 'string')
+      : Array.from(BLOCKED_DEFAULT_EXTENSIONS)
+    ).map((e) => e.replace(/^\./, '').toLowerCase())
   );
   const requireMagicByteMatch = validation.requireMagicByteMatch ?? true;
-  const defaultSigningSecret = options.signingSecret?.trim() || '';
-  const defaultSignedUrlTtlSeconds = normalizePositiveStorageInt(options.defaultSignedUrlTtlSeconds, 300);
-  const lifecycleRules = [...(options.lifecycleRules ?? [])];
+  const defaultSigningSecret = typeof safeOptions.signingSecret === 'string' ? safeOptions.signingSecret.trim() : '';
+  const defaultSignedUrlTtlSeconds = normalizePositiveStorageInt(safeOptions.defaultSignedUrlTtlSeconds as number | undefined, 300);
+  const lifecycleRules = Array.isArray(safeOptions.lifecycleRules) ? [...safeOptions.lifecycleRules] : [];
   const consumedTokenIds = new Map<string, number>();
 
   let closed = false;
@@ -1969,8 +2006,8 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     target: StorageObjectMetadata | { key: string; ownerId?: string; tenantId?: string; acl?: StorageAcl }
   ): Promise<void> {
     const ctx: StorageAccessContext = { ...(context ?? {}), action };
-    if (options.authorize) {
-      const allowed = await options.authorize(action, ctx, target);
+    if (typeof safeOptions.authorize === 'function') {
+      const allowed = await (safeOptions.authorize as StorageAuthorizeHook)(action, ctx, target);
       if (!allowed) {
         ops.authDenials += 1;
         throw new ValdevraStorageError('FORBIDDEN', `Access denied for "${action}" on "${target.key}"`, 403);
@@ -2126,7 +2163,12 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
 
   function computeExpiresAt(ttlSeconds?: number, explicitExpiresAt?: string | null): string | null {
     if (explicitExpiresAt !== undefined) {
-      if (explicitExpiresAt !== null && !Number.isFinite(Date.parse(explicitExpiresAt))) {
+      if (
+        explicitExpiresAt !== null &&
+        (typeof explicitExpiresAt !== 'string' ||
+          CONTROL_CHAR_RE.test(explicitExpiresAt) ||
+          !Number.isFinite(Date.parse(explicitExpiresAt)))
+      ) {
         throw new ValdevraStorageError('VALIDATION_FAILED', 'expiresAt must be a valid ISO timestamp', 400);
       }
       return explicitExpiresAt;
@@ -2151,6 +2193,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     ensureOpen();
     ops.puts += 1;
     try {
+      if (!isPlainRecord(input)) {
+        throw new ValdevraStorageError('VALIDATION_FAILED', 'Storage put options must be a plain object', 400);
+      }
       const cleanKey = normalizeStorageKey(input.key);
       const existing = await adapter.head(cleanKey);
       const acl = input.acl ?? existing?.acl ?? defaultAcl;
@@ -2276,6 +2321,10 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
 
   async function uploadFile(input: StorageUploadFileInput): Promise<StorageObjectMetadata> {
     ensureOpen();
+    if (!isPlainRecord(input) || typeof input.filename !== 'string' || !(input.bytes instanceof Uint8Array)) {
+      ops.validationRejections += 1;
+      throw new ValdevraStorageError('VALIDATION_FAILED', 'uploadFile requires a plain object with string filename and Uint8Array bytes', 400);
+    }
     const check = validateUploadFile({
       filename: input.filename,
       bytes: input.bytes,
@@ -2360,7 +2409,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       }
       const full = await adapter.get(cleanKey);
       if (!full) return null;
-      const sliced = sliceToStream(full.data, optionsArg.range, options.chunkSizeBytes);
+      const sliced = sliceToStream(full.data, optionsArg.range, safeOptions.chunkSizeBytes as number | undefined);
       return {
         metadata: meta,
         stream: sliced.stream,
@@ -2405,7 +2454,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     ensureOpen();
     ops.lists += 1;
     try {
-      if (options.authorize && listOptions.context) {
+      if (typeof safeOptions.authorize === 'function' && listOptions.context) {
         const prefixKey = listOptions.prefix ? normalizeStorageKey(listOptions.prefix, { allowPrefix: true }) : '*';
         await checkAccess('list', listOptions.context, { key: prefixKey });
       }
@@ -2452,6 +2501,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
   }
 
   async function deleteMany(keys: string[], context?: StorageAccessContext): Promise<number> {
+    if (!Array.isArray(keys)) {
+      throw new ValdevraStorageError('VALIDATION_FAILED', 'deleteMany keys must be an array', 400);
+    }
     let removed = 0;
     for (const key of keys) {
       if (await remove(key, context)) removed += 1;
@@ -2601,6 +2653,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
 
   async function createSignedUrl(input: StorageSignedUrlOptions): Promise<StorageSignedUrlResult> {
     ensureOpen();
+    if (!isPlainRecord(input)) {
+      throw new ValdevraStorageError('VALIDATION_FAILED', 'createSignedUrl options must be a plain object', 400);
+    }
     const cleanKey = normalizeStorageKey(input.key);
     const action = input.action ?? 'read';
     const rawTtl = input.ttlSeconds ?? defaultSignedUrlTtlSeconds;
@@ -2728,7 +2783,10 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       secret?: string;
     } = {}
   ): Promise<SignedStorageClaims | null> {
-    const secret = verifyOptions.secret?.trim() || defaultSigningSecret;
+    const safeVerifyOptions = isPlainRecord(verifyOptions) ? verifyOptions : {};
+    const secret =
+      (typeof safeVerifyOptions.secret === 'string' ? safeVerifyOptions.secret.trim() : '') ||
+      defaultSigningSecret;
     if (!secret || typeof token !== 'string' || !token) return null;
     const dot = token.lastIndexOf('.');
     if (dot <= 0) return null;
@@ -2787,13 +2845,14 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     }
 
     if (claims.singleUse) {
+      if (typeof claims.jti !== 'string' || !claims.jti) return null;
       for (const [id, exp] of consumedTokenIds.entries()) {
         if (exp <= nowSec) consumedTokenIds.delete(id);
       }
       if (consumedTokenIds.has(claims.jti)) {
         throw new ValdevraStorageError('TOKEN_REPLAYED', 'Single-use signed storage token has already been used', 403);
       }
-      if (verifyOptions.consume !== false) {
+      if (safeVerifyOptions.consume !== false) {
         consumedTokenIds.set(claims.jti, claims.exp);
       }
     }
@@ -2812,8 +2871,10 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
         const trimmed = rawUrl.trim();
         if (!HTTP_HIER_RE.test(trimmed)) return null;
         parsed = new URL(trimmed);
-      } else {
+      } else if (rawUrl && typeof rawUrl === 'object' && 'searchParams' in rawUrl && typeof rawUrl.protocol === 'string') {
         parsed = rawUrl;
+      } else {
+        return null;
       }
       if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
         return null;
@@ -2923,7 +2984,7 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       : (async () => {
           const obj = await adapter.get(cleanKey);
           if (!obj) return null;
-          const sliced = sliceToStream(obj.data, byteRange, options.chunkSizeBytes);
+          const sliced = sliceToStream(obj.data, byteRange, safeOptions.chunkSizeBytes as number | undefined);
           return {
             metadata: meta,
             stream: sliced.stream,
@@ -2952,8 +3013,9 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
     ) => Promise<StorageAccessContext | undefined> | StorageAccessContext | undefined;
     allowDirectAuthenticatedRoutes?: boolean;
   } = {}) {
-    const basePath = (handlerOptions.basePath ?? '/storage').replace(/\/+$/, '');
-    const allowDirect = handlerOptions.allowDirectAuthenticatedRoutes ?? true;
+    const safeHandlerOptions = isPlainRecord(handlerOptions) ? handlerOptions : {};
+    const basePath = (typeof safeHandlerOptions.basePath === 'string' ? safeHandlerOptions.basePath : '/storage').replace(/\/+$/, '');
+    const allowDirect = (safeHandlerOptions.allowDirectAuthenticatedRoutes as boolean | undefined) ?? true;
 
     return async function storageHttpHandler(request: Request): Promise<Response> {
       try {
@@ -3106,7 +3168,10 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
           });
         }
 
-        const actor = handlerOptions.resolveActor ? await handlerOptions.resolveActor(request) : undefined;
+        const actor =
+          typeof safeHandlerOptions.resolveActor === 'function'
+            ? await (safeHandlerOptions.resolveActor as (request: Request) => Promise<StorageAccessContext | undefined> | StorageAccessContext | undefined)(request)
+            : undefined;
         if (!keyFromUrl) {
           if (method === 'GET' || method === 'HEAD') {
             const prefix = url.searchParams.get('prefix') ?? undefined;
@@ -3326,12 +3391,13 @@ export async function checkStorageHealth(
   disk: StorageDisk,
   options: StorageHealthOptions = {}
 ): Promise<StorageHealthReport> {
+  const safeOptions = isPlainRecord(options) ? options : {};
   const startedAt = performance.now();
-  const timeoutMs = Math.min(MAX_SAFE_TIMER_MS, normalizePositiveStorageInt(options.timeoutMs, 2000, 10));
+  const timeoutMs = Math.min(MAX_SAFE_TIMER_MS, normalizePositiveStorageInt(safeOptions.timeoutMs as number | undefined, 2000, 10));
   const degradedThreshold =
-    options.degradedUtilizationThreshold !== undefined &&
-    Number.isFinite(options.degradedUtilizationThreshold)
-      ? Math.min(1, Math.max(0.01, options.degradedUtilizationThreshold))
+    typeof safeOptions.degradedUtilizationThreshold === 'number' &&
+    Number.isFinite(safeOptions.degradedUtilizationThreshold)
+      ? Math.min(1, Math.max(0.01, safeOptions.degradedUtilizationThreshold))
       : 0.9;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -3339,7 +3405,7 @@ export async function checkStorageHealth(
     if (typeof disk.adapter.ping === 'function') {
       await disk.adapter.ping();
     }
-    if (options.roundtripTest) {
+    if (safeOptions.roundtripTest) {
       const probeKey = `__health__/${randomTokenHex(8)}.txt`;
       const probeBytes = utf8.encode('ok');
       const sha256 = await computeSha256(probeBytes);
@@ -3443,6 +3509,7 @@ export function createStorageRegistry(): StorageRegistry {
 
   const registry: StorageRegistry = {
     register(name, disk, options = {}) {
+      const safeOpts = isPlainRecord(options) ? options : {};
       const cleanName = typeof name === 'string' ? name.trim() : '';
       if (!cleanName || UNSAFE_STORAGE_META_KEYS.has(cleanName)) {
         throw new ValdevraStorageError(
@@ -3452,17 +3519,17 @@ export function createStorageRegistry(): StorageRegistry {
         );
       }
       disks.set(cleanName, disk);
-      if (options.default || defaultName === null) {
+      if (safeOpts.default || defaultName === null) {
         defaultName = cleanName;
       }
       return registry;
     },
     get(name) {
-      const key = name?.trim() || defaultName;
+      const key = (typeof name === 'string' ? name.trim() : '') || defaultName;
       return key ? disks.get(key) : undefined;
     },
     require(name) {
-      const targetName = name?.trim() || defaultName || '<default>';
+      const targetName = (typeof name === 'string' ? name.trim() : '') || defaultName || '<default>';
       const found = registry.get(name);
       if (!found) {
         throw new ValdevraStorageError('DISK_NOT_FOUND', `Storage disk "${targetName}" is not registered`, 404);
@@ -3470,7 +3537,7 @@ export function createStorageRegistry(): StorageRegistry {
       return found;
     },
     has(name) {
-      return disks.has(name.trim());
+      return typeof name === 'string' && disks.has(name.trim());
     },
     list() {
       return Array.from(disks.entries()).map(([name, disk]) => ({
@@ -3480,14 +3547,15 @@ export function createStorageRegistry(): StorageRegistry {
       }));
     },
     setDefault(name) {
-      const cleanName = name.trim();
-      if (!disks.has(cleanName)) {
-        throw new ValdevraStorageError('DISK_NOT_FOUND', `Storage disk "${cleanName}" is not registered`, 404);
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+      if (!cleanName || !disks.has(cleanName)) {
+        throw new ValdevraStorageError('DISK_NOT_FOUND', `Storage disk "${String(name)}" is not registered`, 404);
       }
       defaultName = cleanName;
       return registry;
     },
     unregister(name) {
+      if (typeof name !== 'string') return false;
       const cleanName = name.trim();
       const deleted = disks.delete(cleanName);
       if (deleted && defaultName === cleanName) {

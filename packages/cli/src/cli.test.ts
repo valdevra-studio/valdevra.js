@@ -11,6 +11,8 @@ import {
   createValdevraDevServer,
   formatValdevraProject,
   initValdevraProject,
+  inspectValdevraCache,
+  inspectValdevraProject,
   lintValdevraProject,
   lookupValdevraDocs,
   runValdevraCli,
@@ -18,6 +20,7 @@ import {
 import { VALDEVRA_RELEASE } from '../../../src/valdevra/runtime.ts';
 import * as codegen from '../../../src/valdevra/codegen.ts';
 import { defineConfig, generateProjectFiles } from '../../../src/valdevra/config.ts';
+import { timingSafeEqualBytes, toBase64Url, toHex } from '../../../src/valdevra/cryptoInternals.ts';
 import { generateDeployBundle, type DeployPlatform } from '../../../src/valdevra/deployers.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -2972,6 +2975,121 @@ test('ADR-323: inspectValdevraProject validates package.json, workspace manifest
     assert.equal(report.deps.workspacePackages[0]?.version, '0.0.0');
     assert.deepEqual(report.deps.workspacePackages[0]?.runtimeDependencies, []);
     assert.deepEqual(report.deps.workspacePackages[0]?.peerDependencies, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ADR-347: CLI exported APIs, dev server, and cryptoInternals enforce boundary guards', async () => {
+  const errors: string[] = [];
+  const badArgvCode1 = await runValdevraCli('not-an-array' as unknown as string[], {
+    error: (msg) => errors.push(msg),
+  });
+  const badArgvCode2 = await runValdevraCli(['--version', 123 as unknown as string], {
+    error: (msg) => errors.push(msg),
+  });
+  assert.equal(badArgvCode1, 1);
+  assert.equal(badArgvCode2, 1);
+  assert.equal(errors.length, 2);
+
+  // Non-plain io falls back safely
+  const badIoCode = await runValdevraCli(['--version'], [] as unknown as { cwd?: string });
+  assert.equal(badIoCode, 0);
+
+  // Invalid / control-char projectDir fails loudly with TypeError
+  for (const badDir of ['', '   ', '/tmp/bad\x00dir', 42 as unknown as string]) {
+    assert.throws(() => inspectValdevraProject(badDir), TypeError);
+    assert.throws(() => analyzeValdevraProject(badDir), TypeError);
+    assert.throws(() => lintValdevraProject(badDir), TypeError);
+    assert.throws(() => inspectValdevraCache(badDir), TypeError);
+    assert.throws(() => initValdevraProject(badDir), TypeError);
+    assert.throws(() => formatValdevraProject(badDir), TypeError);
+    assert.throws(() => checkValdevraUpgrade(badDir), TypeError);
+    assert.throws(() => lookupValdevraDocs(badDir), TypeError);
+  }
+
+  // createValdevraDevServer rejects malformed options / control chars
+  await assert.rejects(() => createValdevraDevServer(null as unknown as { projectDir: string }), TypeError);
+  await assert.rejects(
+    () => createValdevraDevServer({ projectDir: '/tmp/ok', host: '127.0.0.1\r\nX-Injected: 1' }),
+    TypeError
+  );
+  await assert.rejects(
+    () => createValdevraDevServer({ projectDir: '/tmp/ok', outDir: 'dist\x00bad' }),
+    TypeError
+  );
+
+  // cryptoInternals reject non-Uint8Array inputs cleanly
+  assert.throws(() => toBase64Url('abc' as unknown as Uint8Array), TypeError);
+  assert.throws(() => toHex([1, 2] as unknown as Uint8Array), TypeError);
+  assert.equal(timingSafeEqualBytes('a' as unknown as Uint8Array, new Uint8Array([97])), false);
+  assert.equal(timingSafeEqualBytes(new Uint8Array([1, 2]), new Uint8Array([1, 2])), true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-adr347-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'dist', 'fake.js'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'styles.css'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'index.ts'), 'export const value = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'adr347-app', version: '1.0.0', engines: [] }),
+      'utf8'
+    );
+
+    const inspected = inspectValdevraProject(tmpDir, 99 as unknown as 'all');
+    assert.equal(inspected.target, 'all');
+
+    const analyzed = analyzeValdevraProject(tmpDir, {
+      target: 'bogus' as unknown as 'client',
+      entry: 123 as unknown as string,
+      budgetKb: Number.NaN,
+    });
+    assert.equal(analyzed.target, 'client');
+    assert.equal(analyzed.entry, 'src/index.ts');
+    assert.equal(analyzed.buildArtifacts.length, 0);
+
+    const formatted = formatValdevraProject(tmpDir, {
+      paths: [42 as unknown as string, 'src/index.ts', 'styles.css'],
+    });
+    assert.equal(formatted.passed, true);
+    assert.equal(formatted.filesChecked, 1);
+
+    const upgraded = checkValdevraUpgrade(tmpDir, [] as unknown as { write?: boolean });
+    assert.equal(upgraded.mode, 'check');
+    assert.ok(upgraded.findings.some((f) => f.code === 'VWF_UPGRADE_ENGINES_NODE'));
+
+    const docs = lookupValdevraDocs(tmpDir, {
+      search: 123 as unknown as string,
+      topic: {} as unknown as string,
+    });
+    assert.ok(docs.topics.length > 0);
+
+    const inited = initValdevraProject(tmpDir, {
+      appName: 42 as unknown as string,
+      target: 'invalid' as unknown as 'edge',
+      routing: 'invalid' as unknown as 'file-based',
+      port: -1,
+    });
+    assert.equal(inited.appName, 'adr347-app');
+    assert.equal(inited.target, 'edge');
+    assert.equal(inited.routing, 'file-based');
+    assert.equal(inited.port, 3000);
+
+    const dev = await createValdevraDevServer({
+      projectDir: tmpDir,
+      port: 0,
+      watch: false,
+      target: 'bogus' as unknown as 'client',
+      debounceMs: Number.NaN,
+      log: 'nope' as unknown as (line: string) => void,
+    });
+    try {
+      const res = await fetch(`${dev.url}/__valdevra/status`);
+      assert.equal(res.status, 200);
+    } finally {
+      await dev.stop();
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

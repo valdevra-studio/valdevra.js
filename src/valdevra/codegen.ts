@@ -78,7 +78,13 @@ function normalizeUniqueFields(
   defaultFields: ScaffoldFieldSpec[],
   fallbackName: string
 ): ScaffoldFieldSpec[] {
-  const source = fields && fields.length > 0 ? fields : defaultFields;
+  const validFields = Array.isArray(fields)
+    ? fields.filter(
+        (f): f is ScaffoldFieldSpec =>
+          Boolean(f) && typeof f === 'object' && !Array.isArray(f) && typeof f.name === 'string'
+      )
+    : [];
+  const source = validFields.length > 0 ? validFields : defaultFields;
   const seen = new Set<string>();
   return source.map((f) => {
     const base = sanitizeIdentifier(f.name, fallbackName);
@@ -153,10 +159,12 @@ function fieldToValidatorExpression(field: ScaffoldFieldSpec): string {
   } else if (field.type === 'boolean') {
     expr = 'v.boolean()';
   } else if (field.type === 'enum') {
-    const vals = (field.enumValues && field.enumValues.length > 0
-      ? field.enumValues
-      : ['active', 'archived']
-    ).map((val) => `'${escapeSingleQuoted(val)}'`);
+    const cleanEnums = Array.isArray(field.enumValues)
+      ? field.enumValues.filter((val): val is string => typeof val === 'string')
+      : [];
+    const vals = (cleanEnums.length > 0 ? cleanEnums : ['active', 'archived']).map(
+      (val) => `'${escapeSingleQuoted(val)}'`
+    );
     expr = `v.enum([${vals.join(', ')}])`;
   }
 
@@ -170,7 +178,9 @@ function sampleValueForField(field: ScaffoldFieldSpec): string {
   if (field.type === 'string') {
     const base = `sample_${sanitizeIdentifier(field.name, 'field')}`;
     const minLen =
-      field.min !== undefined && Number.isFinite(field.min) ? Math.max(0, Math.floor(field.min)) : 0;
+      field.min !== undefined && Number.isFinite(field.min)
+        ? Math.min(1024, Math.max(0, Math.floor(field.min)))
+        : 0;
     const maxLen =
       field.max !== undefined && Number.isFinite(field.max) ? Math.max(0, Math.floor(field.max)) : undefined;
     let out = base.length < minLen ? base.padEnd(minLen, 'x') : base;
@@ -189,7 +199,10 @@ function sampleValueForField(field: ScaffoldFieldSpec): string {
     return String(num);
   }
   if (field.type === 'boolean') return 'true';
-  const firstEnum = field.enumValues?.[0] ?? 'active';
+  const cleanEnums = Array.isArray(field.enumValues)
+    ? field.enumValues.filter((val): val is string => typeof val === 'string')
+    : [];
+  const firstEnum = cleanEnums[0] ?? 'active';
   return `'${escapeSingleQuoted(firstEnum)}'`;
 }
 
@@ -197,7 +210,10 @@ function tsTypeForField(field: ScaffoldFieldSpec): string {
   if (field.type === 'number') return 'number';
   if (field.type === 'boolean') return 'boolean';
   if (field.type === 'enum') {
-    return (field.enumValues?.length ? field.enumValues : ['active', 'archived'])
+    const cleanEnums = Array.isArray(field.enumValues)
+      ? field.enumValues.filter((val): val is string => typeof val === 'string')
+      : [];
+    return (cleanEnums.length ? cleanEnums : ['active', 'archived'])
       .map((x) => `'${escapeSingleQuoted(x)}'`)
       .join(' | ');
   }
@@ -372,7 +388,10 @@ export function generatePluginScaffold(spec: PluginScaffoldSpec): GeneratedScaff
   const sdkVersion = escapeSingleQuoted(spec.sdkVersion ?? '^1.0.0');
   const safeName = escapeSingleQuoted(spec.name);
   const safeAuthor = escapeSingleQuoted(spec.author ?? 'Valdevra SDK Developer');
-  const permissions = spec.permissions && spec.permissions.length > 0 ? spec.permissions : ['telemetry:read'];
+  const rawPermissions = Array.isArray(spec.permissions)
+    ? spec.permissions.filter((p): p is string => typeof p === 'string' && p.length > 0)
+    : [];
+  const permissions = rawPermissions.length > 0 ? rawPermissions : ['telemetry:read'];
   const extensionPointId = escapeSingleQuoted(spec.extensionPointId?.trim() || 'vwf:middleware');
   const permissionsLiteral = permissions.map((p) => `'${escapeSingleQuoted(p)}'`).join(', ');
 
@@ -1573,10 +1592,17 @@ export function generateI18nScaffold(spec: I18nScaffoldSpec): GeneratedScaffoldF
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const camel = toCamelCase(slug.replace(/-/g, '_'));
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
-  const locales =
-    spec.locales && spec.locales.length > 0
-      ? Array.from(new Set(spec.locales.map((l) => l.trim()).filter(Boolean)))
-      : ['en', 'es', 'ar'];
+  const cleanLocales = Array.isArray(spec.locales)
+    ? Array.from(
+        new Set(
+          spec.locales
+            .filter((l): l is string => typeof l === 'string')
+            .map((l) => l.trim())
+            .filter(Boolean)
+        )
+      )
+    : [];
+  const locales = cleanLocales.length > 0 ? cleanLocales : ['en', 'es', 'ar'];
   const defaultLocale = locales[0] ?? 'en';
   const safeDefaultLocale = escapeSingleQuoted(defaultLocale);
 
@@ -1672,9 +1698,12 @@ export function generateModuleScaffold(spec: ModuleScaffoldSpec): GeneratedScaff
   const pascal = toPascalCase(slug.replace(/-/g, '_'));
   const coreImport = escapeSingleQuoted(spec.coreImportPath ?? '@valdevra/core');
   const version = escapeSingleQuoted(spec.version ?? '1.0.0');
-  const dependencies = (spec.dependencies ?? [])
-    .map((d) => d.trim())
-    .filter(Boolean);
+  const dependencies = Array.isArray(spec.dependencies)
+    ? spec.dependencies
+        .filter((d): d is string => typeof d === 'string')
+        .map((d) => d.trim())
+        .filter(Boolean)
+    : [];
   const depsArrayLiteral = dependencies.map((d) => `'${escapeSingleQuoted(d)}'`).join(', ');
 
   const moduleFile = `import { createToken, defineModule } from '${coreImport}';

@@ -150,7 +150,14 @@ function parseHttpUrlStrict(raw: string | URL, label: string, protocolLabel = 'h
   return parsed;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
+  if (typeof raw !== 'string') {
+    throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must be a string URL`);
+  }
   if (CONTROL_CHAR_RE.test(raw)) {
     throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} endpoint must not contain control characters`);
   }
@@ -175,6 +182,9 @@ function assertSigV4Method(raw: string): string {
 }
 
 function assertSigV4Credentials(creds: AwsSigV4Credentials): void {
+  if (!isPlainRecord(creds)) {
+    throw new ValdevraArtifactError('INVALID_CREDENTIALS', 'SigV4 credentials must be an object');
+  }
   if (
     typeof creds.accessKeyId !== 'string' ||
     !creds.accessKeyId.trim() ||
@@ -275,6 +285,9 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   credentialScope: string;
   signature: string;
 }> {
+  if (!isPlainRecord(options)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'signAwsV4Request requires an options object');
+  }
   const targetUrl = parseHttpUrlStrict(options.url, 'SigV4 URL', 'http:// or https://');
   const method = assertSigV4Method(options.method);
   const service = assertSigV4ScopeSegment(options.service ?? 's3', 'service');
@@ -284,10 +297,11 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   const payloadHash = await sha256Hex(options.body ?? new Uint8Array(0));
 
   const mergedHeaders: Record<string, string> = {};
-  for (const [k, v] of Object.entries(options.headers ?? {})) {
+  const inputHeaders = isPlainRecord(options.headers) ? options.headers : {};
+  for (const [k, v] of Object.entries(inputHeaders)) {
     const cleanKey = sanitizeSigV4HeaderName(k);
     if (!cleanKey || cleanKey === 'authorization') continue;
-    setSafeCloudHeader(mergedHeaders, cleanKey, sanitizeSigV4HeaderValue(v));
+    setSafeCloudHeader(mergedHeaders, cleanKey, sanitizeSigV4HeaderValue(String(v ?? '')));
   }
   mergedHeaders['host'] = targetUrl.host;
   mergedHeaders['x-amz-date'] = amzDate;
@@ -340,6 +354,9 @@ export async function createAwsV4PresignedUrl(options: {
   headers?: Record<string, string>;
   now?: Date;
 }): Promise<string> {
+  if (!isPlainRecord(options)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'createAwsV4PresignedUrl requires an options object');
+  }
   const targetUrl = parseHttpUrlStrict(options.url, 'SigV4 URL', 'http:// or https://');
   const method = assertSigV4Method(options.method ?? 'GET');
   const service = assertSigV4ScopeSegment(options.service ?? 's3', 'service');
@@ -356,7 +373,8 @@ export async function createAwsV4PresignedUrl(options: {
   const credentialScope = `${shortDate}/${region}/${service}/aws4_request`;
 
   const signedHeaderMap: Record<string, string> = {};
-  for (const [k, v] of Object.entries(options.headers ?? {})) {
+  const inputHeaders = isPlainRecord(options.headers) ? options.headers : {};
+  for (const [k, v] of Object.entries(inputHeaders)) {
     const cleanKey = sanitizeSigV4HeaderName(k);
     if (cleanKey) setSafeCloudHeader(signedHeaderMap, cleanKey, sanitizeSigV4HeaderValue(String(v)));
   }
@@ -527,7 +545,8 @@ function parseVersionedObjectKey(
   prefix: string,
   fullObjectKey: string
 ): { logicalKey: string; version: number } | null {
-  const cleanPrefix = prefix.replace(/^\/+|\/+$/g, '');
+  if (typeof fullObjectKey !== 'string') return null;
+  const cleanPrefix = typeof prefix === 'string' ? prefix.replace(/^\/+|\/+$/g, '') : '';
   let trimmed = fullObjectKey.replace(/^\/+/, '');
   if (cleanPrefix) {
     const expected = `${cleanPrefix}/`;
@@ -559,12 +578,16 @@ function extractXmlTags(xml: string, tag: string): string[] {
 }
 
 export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3ArtifactBackend {
+  if (!isPlainRecord(config)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'createS3ArtifactBackend requires a config object');
+  }
   const bucket = assertSafeBucketName(config.bucket, 'S3');
   const region = assertSigV4ScopeSegment(config.region || 'us-east-1', 'region');
-  const validatedEndpoint = config.endpoint?.trim()
-    ? assertSafeEndpointUrl(config.endpoint, 'S3')
-    : undefined;
-  const prefix = config.prefix ?? '';
+  const validatedEndpoint =
+    config.endpoint !== undefined && (typeof config.endpoint !== 'string' || config.endpoint.trim())
+      ? assertSafeEndpointUrl(config.endpoint, 'S3')
+      : undefined;
+  const prefix = typeof config.prefix === 'string' ? config.prefix : '';
   const fetchFn = config.fetch ?? globalThis.fetch;
   const forcePathStyle = config.forcePathStyle ?? Boolean(validatedEndpoint);
   const credentials: AwsSigV4Credentials = {
@@ -582,7 +605,7 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
     if (forcePathStyle) {
       const keySegment = objectKey ? `/${encodeObjectKeyPath(objectKey)}` : '';
       base.pathname = `${base.pathname.replace(/\/+$/, '')}/${encodeRfc3986(bucket)}${keySegment}`;
-    } else if (config.endpoint?.trim()) {
+    } else if (validatedEndpoint) {
       const subUrl = new URL(base.toString());
       subUrl.hostname = `${bucket}.${subUrl.hostname}`;
       subUrl.pathname = objectKey ? `/${encodeObjectKeyPath(objectKey)}` : '/';
@@ -716,6 +739,9 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
   }
 
   async function put(record: StoredArtifact): Promise<void> {
+    if (!isPlainRecord(record)) {
+      throw new ValdevraArtifactError('INVALID_ARTIFACT', 'S3 put() requires an artifact record object');
+    }
     const { data, ...metaOnly } = record;
     const objectKey = buildVersionedObjectKey(prefix, record.key, record.version);
     const res = await s3Fetch('PUT', buildObjectUrl(objectKey), {
@@ -886,11 +912,15 @@ export interface GcsArtifactBackend extends ArtifactStorageBackend {
 }
 
 export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsArtifactBackend {
+  if (!isPlainRecord(config)) {
+    throw new ValdevraArtifactError('INVALID_CONFIG', 'createGcsArtifactBackend requires a config object');
+  }
   const bucket = assertSafeBucketName(config.bucket, 'GCS');
-  const baseEndpoint = config.endpoint?.trim()
-    ? assertSafeEndpointUrl(config.endpoint, 'GCS')
-    : 'https://storage.googleapis.com';
-  const prefix = config.prefix ?? '';
+  const baseEndpoint =
+    config.endpoint !== undefined && (typeof config.endpoint !== 'string' || config.endpoint.trim())
+      ? assertSafeEndpointUrl(config.endpoint, 'GCS')
+      : 'https://storage.googleapis.com';
+  const prefix = typeof config.prefix === 'string' ? config.prefix : '';
   const fetchFn = config.fetch ?? globalThis.fetch;
 
   async function resolveToken(): Promise<string> {
@@ -1054,6 +1084,9 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
   }
 
   async function put(record: StoredArtifact): Promise<void> {
+    if (!isPlainRecord(record)) {
+      throw new ValdevraArtifactError('INVALID_ARTIFACT', 'GCS put() requires an artifact record object');
+    }
     const tok = await resolveToken();
     const { data, ...metaOnly } = record;
     const objectName = buildVersionedObjectKey(prefix, record.key, record.version);

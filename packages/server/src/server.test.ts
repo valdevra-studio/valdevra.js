@@ -15864,7 +15864,1209 @@ test('ADR-338: testHttp rejects mismatched RegExp/Set/Map in expectJson(), guard
   assert.equal('0' in badHdrRes.headers, false);
 });
 
+test('ADR-339: analyzer, deployers, benchmarks, and codegen fail closed on malformed inputs and prevent NaN/OOM bypasses', async () => {
+  // 1. analyzer.ts: non-array modules, malformed module entries, non-string imports, null options
+  const { analyzeBundle, getValdevraDefaultBundleReport } = await import('../../../src/valdevra/analyzer.ts');
+  const emptyReport = analyzeBundle(123 as unknown as string, 'not-an-array' as unknown as []);
+  assert.equal(emptyReport.entry, '');
+  assert.equal(emptyReport.modules.length, 0);
 
+  const filteredReport = analyzeBundle('src/entry.ts', [
+    null as unknown as { name: string; code: string; imports: string[] },
+    [] as unknown as { name: string; code: string; imports: string[] },
+    { name: 'bad-code.ts', code: 42 as unknown as string, imports: [] },
+    { name: 'src/entry.ts', code: 'export const ok = 1;', imports: [99 as unknown as string, 'src/dep.ts'] },
+    { name: 'src/dep.ts', code: 'export const dep = 2;', imports: 'bad' as unknown as string[] },
+  ]);
+  assert.equal(filteredReport.modules.length, 2);
+  assert.equal(filteredReport.reachableModules, 2);
+  assert.deepEqual(filteredReport.modules[0].imports, ['src/dep.ts']);
+  assert.deepEqual(filteredReport.modules[1].imports, []);
 
+  const defaultReport = getValdevraDefaultBundleReport(null as unknown as Record<string, never>);
+  assert.ok(defaultReport.reachableModules >= 4);
 
+  // 2. deployers.ts: non-object options, boolean port, non-string slug/healthPath, untrimmed control-char compat date
+  assert.throws(
+    () => generateDeployBundle(null as unknown as Parameters<typeof generateDeployBundle>[0]),
+    TypeError
+  );
+  const badPlan = createDeploymentPlan({
+    platform: 'cloudflare-workers',
+    config: {
+      appName: ['evil'] as unknown as string,
+      target: 'edge',
+      routing: 42 as never,
+      port: true as unknown as number,
+    } as unknown as Parameters<typeof generateDeployBundle>[0]['config'],
+    compatibilityDate: '2026-06-01\n',
+    healthPath: { toString() { throw new Error('boom'); } } as unknown as string,
+  });
+  assert.equal(badPlan.appName, 'valdevra-app');
+  const wrangler = badPlan.files.find((f) => f.path === 'wrangler.toml')?.content ?? '';
+  assert.match(wrangler, /compatibility_date = "2026-01-15"/);
+  assert.match(wrangler, /VALDEVRA_HEALTH_PATH = "\/api\/health"/);
+  const badDocker = generateDeployBundle({
+    platform: 'docker-node',
+    config: { appName: 'svc', target: 'node', port: true as unknown as number } as unknown as Parameters<
+      typeof generateDeployBundle
+    >[0]['config'],
+  });
+  assert.match(badDocker.find((f) => f.path === 'Dockerfile')?.content ?? '', /EXPOSE 3000/);
+
+  // 3. benchmarks.ts: maxTotalElapsedMs-only fails closed on NaN/negative elapsedMs; guards non-array/null inputs
+  const { evaluateBenchmarkBudgets } = await import('../../../src/valdevra/benchmarks.ts');
+  const nanTotalEval = evaluateBenchmarkBudgets(
+    [
+      null as unknown as Parameters<typeof evaluateBenchmarkBudgets>[0][number],
+      { id: 's1', suite: 'S1', iterations: 1, elapsedMs: Number.NaN, opsPerSec: 10, avgLatencyUs: 0 },
+    ],
+    { maxTotalElapsedMs: 100 }
+  );
+  assert.equal(nanTotalEval.passed, false);
+  assert.equal(nanTotalEval.violations.length, 1);
+  assert.equal(nanTotalEval.violations[0].metric, 'elapsedMs');
+  const badBenchInput = evaluateBenchmarkBudgets(
+    'nope' as unknown as [],
+    null as unknown as Record<string, never>
+  );
+  assert.equal(badBenchInput.passed, true);
+  assert.equal(badBenchInput.totalElapsedMs, 0);
+
+  // 4. codegen.ts: non-array fields/enums/permissions/locales/dependencies & huge min clamp
+  const codegen = await import('../../../src/valdevra/codegen.ts');
+  const resFiles = codegen.generateResourceScaffold({
+    resourceName: 'Widget',
+    fields: [
+      null as unknown as { name: string; type: 'string' },
+      { name: 'status', type: 'enum', enumValues: [123 as unknown as string, 'ready'] },
+      { name: 'notes', type: 'string', min: 1e9 },
+    ],
+  });
+  const schemaContent = resFiles.find((f) => f.path.endsWith('.schema.ts'))?.content ?? '';
+  assert.ok(schemaContent.includes("v.enum(['ready'])"));
+  const testContent = resFiles.find((f) => f.path.endsWith('.test.ts'))?.content ?? '';
+  assert.ok(testContent.length < 5000);
+
+  const pluginFiles = codegen.generatePluginScaffold({
+    pluginId: 'safe-plugin',
+    name: 'Safe Plugin',
+    permissions: [42 as unknown as string, ''] as string[],
+  });
+  assert.ok(pluginFiles[0].content.includes("permissions: ['telemetry:read']"));
+
+  const i18nFiles = codegen.generateI18nScaffold({
+    catalogName: 'ui',
+    locales: [null as unknown as string, '   '] as string[],
+  });
+  assert.ok(i18nFiles[0].content.includes('["en","es","ar"]'));
+
+  const modFiles = codegen.generateModuleScaffold({
+    moduleName: 'billing',
+    dependencies: 'not-an-array' as unknown as string[],
+  });
+  assert.equal(modFiles[0].content.includes('dependencies:'), false);
+});
+
+test('ADR-340: rsc and streaming harden malformed inputs, clone client chunks, block whitespace/tab Origin fallback, and guard SSE headers', async () => {
+  // 1. rsc.ts: chunk clone/filter, non-object/array props, null element props, non-object handler options, and rawOrigin bypass
+  const rsc = await import('../../../src/valdevra/rsc.ts');
+  const rawChunks = ['client/a.js'];
+  const ref = rsc.defineClientReference({ id: 'card', name: 'Card', chunks: rawChunks });
+  rawChunks.push('client/evil.js');
+  assert.deepEqual(ref.chunks, ['client/a.js']);
+  const nonArrRef = rsc.defineClientReference({
+    id: 'fallback',
+    name: 'Fallback',
+    chunks: 'not-an-array' as unknown as string[],
+  });
+  assert.deepEqual(nonArrRef.chunks, ['client/fallback.js']);
+
+  const arrPropsEl = rsc.rscElement('div', ['bad'] as unknown as Record<string, unknown>, 'ok');
+  assert.equal('0' in arrPropsEl.props, false);
+  assert.equal(arrPropsEl.props.children, 'ok');
+
+  const craftedNullProps = {
+    $$typeof: 'valdevra.rsc.element',
+    type: 'section',
+    key: null,
+    props: null,
+  } as unknown as Parameters<typeof rsc.renderRscFlightStream>[0]['root'];
+  const flightText = await rsc.renderRscFlightStream({ root: craftedNullProps }).collectText();
+  assert.ok(flightText.includes('["$","section",null,{}]'));
+
+  assert.throws(
+    () => rsc.createRscHandler(null as unknown as Parameters<typeof rsc.createRscHandler>[0]),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      rsc.createRscHandler({
+        resolveRoot: () => 'ok',
+        actions: [null as unknown as { id: string; handler: () => unknown }],
+      }),
+    TypeError
+  );
+
+  const handler = rsc.createRscHandler({
+    resolveRoot: () => 'ok',
+    allowedOrigins: [123 as unknown as string, 'https://allowed.example'],
+    actions: [{ id: 'ping', handler: () => ({ pong: true }) }],
+  });
+  const spoofedReq = {
+    method: 'POST',
+    url: 'https://app.example/api/rsc',
+    headers: new Map([
+      ['origin', '\t'],
+      ['referer', 'https://app.example/page'],
+      ['x-valdevra-action', 'ping'],
+    ]),
+    body: null,
+  } as unknown as Request;
+  const spoofRes = await handler(spoofedReq);
+  assert.equal(spoofRes.status, 403);
+
+  // 2. streaming.ts: non-array preload/islands, non-string lang, invalid SSE payload/id/event/headers
+  const streaming = await import('../../../src/valdevra/streaming.ts');
+  const emptyLinks = streaming.buildPreloadLinks(
+    null as unknown as Parameters<typeof streaming.buildPreloadLinks>[0],
+    null as unknown as Parameters<typeof streaming.buildPreloadLinks>[1]
+  );
+  assert.equal(emptyLinks.linkHeader, '');
+  assert.equal(emptyLinks.headTagsHtml, '');
+
+  const ssrHtml = await streaming
+    .renderStreamingSsr({
+      title: 'Safe',
+      lang: 99 as unknown as string,
+      shellHtml: '<p>ok</p>',
+      preload: 'bad' as unknown as [],
+      islands: 'bad' as unknown as [],
+    })
+    .collectText();
+  assert.ok(ssrHtml.includes('<html lang="en">'));
+
+  assert.throws(
+    () => streaming.formatSseFrame(null as unknown as Parameters<typeof streaming.formatSseFrame>[0]),
+    TypeError
+  );
+  const frame = streaming.formatSseFrame({
+    id: 123 as unknown as string,
+    event: ['bad'] as unknown as string,
+    data: { ok: true },
+  });
+  assert.equal(frame.startsWith('data: {"ok":true}\n\n'), true);
+
+  const sse = streaming.createSseStream();
+  sse.comment(42 as unknown as string);
+  const badRes = sse.toResponse({
+    status: 204,
+    headers: ['not-headers'] as unknown as Record<string, string>,
+  });
+  assert.equal(badRes.status, 204);
+  assert.equal(badRes.headers.has('0'), false);
+  const sse2 = streaming.createSseStream();
+  assert.throws(() =>
+    sse2.toResponse({ headers: { 'x-num': 123 as unknown as string } })
+  );
+  sse2.close();
+});
+
+test('@valdevra/server ADR-341: ssr and staticRender boundary guards and cached tag isolation', async () => {
+  // 1. matchesIfNoneMatch and renderSsrDocument handle non-string inputs cleanly
+  assert.equal(matchesIfNoneMatch(123 as unknown as string, '"abc"'), false);
+  assert.equal(matchesIfNoneMatch('"abc"', 123 as unknown as string), false);
+  const ssrDoc = renderSsrDocument({
+    title: 'Boundary',
+    lang: 42 as unknown as string,
+    headTags: ['<bad>'] as unknown as string,
+    bodyHtml: '<p>ok</p>',
+    state: { ok: true },
+  });
+  assert.ok(ssrDoc.includes('<html lang="en">'));
+  assert.equal(ssrDoc.includes('<bad>'), false);
+
+  // 2. compileAppRoutes guards pages/endpoints arrays, non-string rawPath, and array explicitParams/Query
+  const badApp = compileAppRoutes(
+    'not-an-array' as unknown as [],
+    null as unknown as []
+  );
+  assert.deepEqual(badApp.getManifest(), { pages: [], endpoints: [] });
+  const badPathRes = await badApp.renderPage(99 as unknown as string);
+  assert.equal(badPathRes.status, 404);
+
+  let seenParams: Record<string, string> | null = null;
+  let seenQuery: Record<string, string> | null = null;
+  const appWithPage = compileAppRoutes(
+    [
+      {
+        path: '/hello',
+        title: 'Hello',
+        loader: ({ params, query }) => {
+          seenParams = params;
+          seenQuery = query;
+          return { ok: true };
+        },
+        renderBody: () => '<p>hi</p>',
+      },
+    ],
+    []
+  );
+  const pageRes = await appWithPage.renderPage(
+    '/hello',
+    ['bad'] as unknown as Record<string, string>,
+    'bad' as unknown as Record<string, string>
+  );
+  assert.equal(pageRes.status, 200);
+  assert.deepEqual(seenParams, {});
+  assert.deepEqual(seenQuery, {});
+
+  // 3. mountEndpoints ignores non-array endpoints, non-object headers/query/params, and non-string header arrays
+  let capturedCtx: {
+    headers?: Record<string, string>;
+    query?: Record<string, string>;
+    params?: Record<string, string>;
+  } | null = null;
+  type ExpressHandler = Parameters<Parameters<typeof mountEndpoints>[0]['get']>[1];
+  const handlers: Array<(req: Record<string, unknown>, res: { status(code: number): unknown; json(body: unknown): unknown }) => unknown> = [];
+  const mockApp = {
+    get: (_p: string, h: ExpressHandler) =>
+      handlers.push(h as unknown as (req: Record<string, unknown>, res: { status(code: number): unknown; json(body: unknown): unknown }) => unknown),
+    post: () => {},
+    put: () => {},
+    patch: () => {},
+    delete: () => {},
+  };
+  assert.equal(mountEndpoints(mockApp, null as unknown as []), 0);
+  assert.equal(
+    mountEndpoints(
+      mockApp,
+      [
+        null as unknown as Parameters<typeof mountEndpoints>[1][number],
+        {
+          id: 'ep1',
+          method: 'GET',
+          path: '/ep',
+          summary: 'ok',
+          handler: (ctx) => {
+            capturedCtx = ctx;
+            return { ok: true };
+          },
+        },
+      ],
+      ['bad-options'] as unknown as Parameters<typeof mountEndpoints>[2]
+    ),
+    1
+  );
+  let resStatus = 0;
+  await handlers[0](
+    {
+      headers: { 'x-arr': [123], 'x-ok': ['val'] },
+      query: ['bad'],
+      params: 'bad',
+    },
+    {
+      status(code: number) {
+        resStatus = code;
+        return this;
+      },
+      json() {},
+    }
+  );
+  assert.equal(resStatus, 200);
+  assert.deepEqual(capturedCtx, {
+    params: {},
+    query: {},
+    body: undefined,
+    headers: { 'x-ok': 'val' },
+  });
+
+  // 4. createRenderCache ignores non-string/non-array tags and validates non-string contentType/cacheControl
+  const rc = createRenderCache([] as unknown as Parameters<typeof createRenderCache>[0]);
+  const rcEntry = await rc.getOrRenderHtml('k-adr341', () => '<p>safe</p>', {
+    tags: [123 as unknown as string, '  valid  '],
+  });
+  assert.deepEqual(rcEntry.artifact.tags, ['valid']);
+  const rcArrOpts = await rc.getOrRenderHtml(
+    'k-adr341-b',
+    () => '<p>safe</p>',
+    ['bad'] as unknown as Parameters<typeof rc.getOrRenderHtml>[2]
+  );
+  assert.deepEqual(rcArrOpts.artifact.tags, []);
+  assert.throws(() =>
+    rc.toResponse(new Request('http://localhost/k'), rcEntry, {
+      contentType: 123 as unknown as string,
+    })
+  );
+  assert.throws(() =>
+    rc.toResponse(new Request('http://localhost/k'), rcEntry, {
+      cacheControl: ['bad'] as unknown as string,
+    })
+  );
+  const rcOkRes = rc.toResponse(
+    new Request('http://localhost/k'),
+    rcEntry,
+    null as unknown as Parameters<typeof rc.toResponse>[2]
+  );
+  assert.equal(rcOkRes.status, 200);
+  assert.equal(rcOkRes.headers.get('x-valdevra-tags'), 'valid');
+  rc.close();
+
+  // 5. buildStaticSite & createIsrEngine guard malformed inputs and isolate cached tags
+  await assert.rejects(
+    () => buildStaticSite(null as unknown as Parameters<typeof buildStaticSite>[0]),
+    TypeError
+  );
+  const built = await buildStaticSite({
+    routes: [
+      null as unknown as Parameters<typeof buildStaticSite>[0]['routes'][number],
+      defineStaticRoute({
+        path: '/static-guard',
+        title: 'Guard',
+        tags: () => 'not-an-array' as unknown as string[],
+        render: () => '<p>ok</p>',
+      }),
+      defineStaticRoute({
+        path: '/dyn/:slug',
+        title: 'Dyn',
+        tags: ['t1', 999 as unknown as string],
+        getStaticPaths: () =>
+          [null, ['bad'], { slug: 'ok', extra: 123 }] as unknown as Array<Record<string, string>>,
+        render: () => '<p>dyn</p>',
+      }),
+      defineStaticRoute({
+        path: '/bad-paths/:slug',
+        title: 'Bad',
+        getStaticPaths: () => 'not-array' as unknown as Array<Record<string, string>>,
+        render: () => '<p>never</p>',
+      }),
+    ],
+  });
+  assert.equal(built.artifacts.length, 2);
+  assert.deepEqual(built.artifacts[0].tags, []);
+  assert.deepEqual(built.artifacts[1].tags, ['t1']);
+  assert.equal(built.artifacts[1].routePath, '/dyn/ok');
+
+  assert.throws(
+    () => createIsrEngine([] as unknown as Parameters<typeof createIsrEngine>[0]),
+    TypeError
+  );
+  const isr = createIsrEngine({
+    routes: [
+      defineStaticRoute({
+        path: '/isr-tag',
+        title: 'ISR',
+        tags: ['alpha'],
+        render: () => '<p>isr</p>',
+      }),
+    ],
+    initialArtifacts: [
+      null as unknown as NonNullable<Parameters<typeof createIsrEngine>[0]['initialArtifacts']>[number],
+    ],
+  });
+  const badUrlRes = await isr.resolve(123 as unknown as string);
+  assert.equal(badUrlRes.status, 400);
+  const firstRes = await isr.resolve('/isr-tag', ['bad'] as unknown as Parameters<typeof isr.resolve>[1]);
+  assert.equal(firstRes.status, 200);
+  firstRes.tags.push('mutated');
+  const snap = isr.getCachedSnapshot();
+  assert.deepEqual(snap[0].tags, ['alpha']);
+  snap[0].tags.push('mutated-again');
+  assert.deepEqual(isr.getCachedSnapshot()[0].tags, ['alpha']);
+  const revalBad = await isr.revalidatePath(42 as unknown as string);
+  assert.deepEqual(revalBad, { invalidated: false, rebuilt: false, path: '/' });
+  const fetchRes = isr.toFetchResponse(firstRes, null as unknown as Parameters<typeof isr.toFetchResponse>[1]);
+  assert.equal(fetchRes.status, 200);
+});
+
+test('@valdevra/server ADR-342: edgeHttp and sandbox boundary guards', async () => {
+  const edge = await import('../../../src/valdevra/edgeHttp.ts');
+  const { executeValdevraSnippet } = await import('../../../src/valdevra/sandbox.ts');
+
+  // 1. parseCookies & serializeCookie reject non-string inputs cleanly
+  assert.deepEqual(edge.parseCookies(123 as unknown as string), {});
+  assert.throws(() => edge.serializeCookie(123 as unknown as string, 'ok'));
+  assert.throws(() => edge.serializeCookie('sid', 123 as unknown as string), TypeError);
+  assert.throws(() =>
+    edge.serializeCookie('sid', 'val', { path: 123 as unknown as string })
+  );
+  assert.throws(() =>
+    edge.serializeCookie('sid', 'val', { domain: ['bad'] as unknown as string })
+  );
+  assert.throws(() =>
+    edge.serializeCookie('sid', 'val', { maxAge: '60' as unknown as number })
+  );
+  assert.throws(() =>
+    edge.serializeCookie('sid', 'val', { expires: 'not-date' as unknown as Date })
+  );
+  const okCookie = edge.serializeCookie(
+    'sid',
+    'abc',
+    ['bad'] as unknown as Parameters<typeof edge.serializeCookie>[2]
+  );
+  assert.equal(okCookie, 'sid=abc; Path=/; HttpOnly');
+
+  // 2. cookieCsrfGuard handles non-object options safely
+  const csrf = edge.cookieCsrfGuard([] as unknown as Parameters<typeof edge.cookieCsrfGuard>[0]);
+  const pipe = createPipeline().use(csrf);
+  const csrfBlocked = await pipe.handle({
+    method: 'POST',
+    path: '/x',
+    headers: { host: 'app.test', origin: 'https://evil.test' },
+  });
+  assert.equal(csrfBlocked.response.status, 403);
+
+  // 3. responseCache guards options, dynamic tag return, varyHeaders, req.query, and invalidation args
+  const rc = edge.responseCache({
+    varyHeaders: [123 as unknown as string, 'Accept-Language'],
+    tags: () => 'not-array' as unknown as string[],
+    cacheControl: 'public, max-age=10\r\nx: 1',
+  });
+  const rcPipe = createPipeline().use(rc);
+  const rcOut = await rcPipe.handle(
+    {
+      method: 'GET',
+      path: '/cached',
+      headers: ['bad'] as unknown as Record<string, string>,
+      query: ['bad'] as unknown as Record<string, string>,
+    },
+    (ctx) => {
+      ctx.res.status = 200;
+      ctx.res.body = { ok: true };
+    }
+  );
+  assert.equal(rcOut.response.status, 200);
+  assert.equal(rcOut.response.headers['cache-control'].includes('\r'), false);
+  assert.equal(rc.invalidate(123 as unknown as string), false);
+  assert.equal(rc.invalidatePrefix(123 as unknown as string), 0);
+  assert.equal(rc.invalidateTag(123 as unknown as string), 0);
+
+  // 4. Static asset policy & response validate non-string paths, lastModified, and contentType
+  assert.equal(edge.isImmutableAssetPath(42 as unknown as string), false);
+  const policy = edge.resolveStaticAssetCachePolicy(
+    '/app.css',
+    'body{}',
+    { lastModified: { bad: true } as unknown as string }
+  );
+  assert.equal(policy.lastModified, undefined);
+  assert.throws(() =>
+    edge.createStaticAssetResponse(
+      new Request('http://localhost/app.css'),
+      '/app.css',
+      'body{}',
+      { contentType: 123 as unknown as string }
+    )
+  );
+  assert.throws(() =>
+    edge.createStaticAssetResponse(
+      new Request('http://localhost/app.css'),
+      '/app.css',
+      'body{}',
+      { contentType: 'text/css\r\nX-Bad: 1' }
+    )
+  );
+
+  // 5. Negotiation helpers reject non-array lists and non-string headers safely
+  assert.equal(edge.negotiateAccept(42 as unknown as string, ['application/json']), 'application/json');
+  assert.equal(edge.negotiateAccept('*/*', 'bad' as unknown as string[]), null);
+  assert.equal(edge.negotiateEncoding(42 as unknown as string, ['gzip']), null);
+  assert.equal(edge.negotiateEncoding('gzip', 'bad' as unknown as []), null);
+  assert.equal(edge.negotiateLanguage(42 as unknown as string, ['en']), 'en');
+  assert.equal(edge.negotiateLanguage('en', 'bad' as unknown as string[]), null);
+  const negRes = edge.negotiateResponse(
+    new Request('http://localhost/data'),
+    { ok: true },
+    [] as unknown as Parameters<typeof edge.negotiateResponse>[2]
+  );
+  assert.equal(negRes.status, 200);
+
+  // 6. createFetchHandler rejects non-object/array options and ignores malformed endpoints/middlewares
+  assert.throws(
+    () => edge.createFetchHandler([] as unknown as Parameters<typeof edge.createFetchHandler>[0]),
+    TypeError
+  );
+  const fetchHandler = edge.createFetchHandler({
+    pages: 'bad' as unknown as [],
+    endpoints: [null as unknown as Parameters<typeof edge.createFetchHandler>[0]['endpoints'] extends Array<infer T> | undefined ? T : never],
+    middlewares: 'bad' as unknown as [],
+    compress: [] as unknown as boolean,
+  });
+  const nf = await fetchHandler(new Request('http://localhost/missing'));
+  assert.equal(nf.status, 404);
+
+  // 7. attachGracefulShutdown tolerates non-object options and non-function hooks
+  const gs = edge.attachGracefulShutdown(
+    { close: (cb) => cb() },
+    { hooks: [null as unknown as () => void, () => {}] }
+  );
+  await gs.shutdown('SIGTERM');
+  gs.detach();
+
+  // 8. executeValdevraSnippet fails cleanly on non-string code
+  const badSnippet = await executeValdevraSnippet(123 as unknown as string);
+  assert.equal(badSnippet.ok, false);
+  assert.equal(badSnippet.error, 'Snippet code must be a string');
+});
+
+test('ADR-343: aiServerRuntime and workflow enforce boundary guards on options, callbacks, identifiers, notes, and steps', async () => {
+  const { createAuditLog } = await import('../../../src/valdevra/governance.ts');
+  const { createServerAiPlatform } = await import('../../../src/valdevra/aiServerRuntime.ts');
+  const wf = await import('../../../src/valdevra/workflow.ts');
+
+  const auditLog = createAuditLog({ maxEvents: 20 });
+
+  // 1. createServerAiPlatform validates options, release, auditLog, and callbacks
+  assert.throws(
+    () => createServerAiPlatform([] as unknown as Parameters<typeof createServerAiPlatform>[0]),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      createServerAiPlatform({
+        release: '1.1.2\r\nX-Bad: 1',
+        auditLog,
+        getProjects: () => [],
+        getHealthSummary: () => ({ ok: true, status: 'healthy', uptimeSec: 0, requestsServed: 0, wsClients: 0 }),
+      }),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      createServerAiPlatform({
+        release: '1.1.2',
+        auditLog: {} as unknown as typeof auditLog,
+        getProjects: () => [],
+        getHealthSummary: () => ({ ok: true, status: 'healthy', uptimeSec: 0, requestsServed: 0, wsClients: 0 }),
+      }),
+    TypeError
+  );
+
+  const ai = createServerAiPlatform({
+    release: '1.1.2',
+    auditLog,
+    getProjects: () =>
+      [
+        null,
+        { id: 123, name: null, target: 'edge', region: 'eu-west', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'prj_ok', name: 'valdevra-edge', target: 'edge', region: 'eu-west', createdAt: '2026-01-01T00:00:00Z' },
+      ] as unknown as Array<{ id: string; name: string; target: string; region: string; createdAt: string }>,
+    getHealthSummary: () => null as unknown as { ok: boolean; status: string; uptimeSec: number; requestsServed: number; wsClients: number },
+  });
+
+  // 2. Malformed project & health callback payloads do not crash MCP tool calls
+  const mcpLookup = await ai.mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'lookup-bad',
+    method: 'tools/call',
+    params: { name: 'lookup_project', arguments: { query: 'valdevra' } },
+  });
+  assert.ok(JSON.stringify(mcpLookup?.result).includes('valdevra-edge'));
+
+  const mcpHealth = await ai.mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'health-null',
+    method: 'tools/call',
+    params: { name: 'check_cluster_health', arguments: {} },
+  });
+  assert.ok(mcpHealth?.result);
+
+  // 3. runTurn and approveTurn reject non-object inputs, control characters in identifiers, and bad/oversized notes
+  await assert.rejects(
+    () => ai.runTurn(null as unknown as Parameters<typeof ai.runTurn>[0]),
+    TypeError
+  );
+  await assert.rejects(
+    () => ai.runTurn({ userId: 'dev\nadmin', message: 'hello' }),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => ai.runTurn({ sessionId: 'sess\rbad', message: 'hello' }),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => ai.approveTurn({ sessionId: 's1\u0000x', ticketId: 't1', approved: true }),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => ai.approveTurn({ sessionId: 's1', ticketId: 't1', reviewerId: 'rev\t1', approved: true }),
+    /control characters/i
+  );
+  await assert.rejects(
+    () => ai.approveTurn({ sessionId: 's1', ticketId: 't1', approved: true, note: 42 as unknown as string }),
+    /note must be a string/i
+  );
+  await assert.rejects(
+    () => ai.approveTurn({ sessionId: 's1', ticketId: 't1', approved: true, note: 'n'.repeat(3000) }),
+    RangeError
+  );
+
+  // 4. Workflow helpers reject malformed steps, non-array lists, and invalid engine/resume args
+  assert.throws(
+    () => wf.defineWorkflowStep(null as unknown as Parameters<typeof wf.defineWorkflowStep>[0]),
+    wf.ValdevraWorkflowError
+  );
+  assert.throws(
+    () => wf.defineWorkflowStep({ id: 'no-run' } as unknown as Parameters<typeof wf.defineWorkflowStep>[0]),
+    wf.ValdevraWorkflowError
+  );
+  await assert.rejects(
+    () => wf.runSequential('bad' as unknown as [], {}),
+    wf.ValdevraWorkflowError
+  );
+  await assert.rejects(
+    () => wf.runParallel('bad' as unknown as [], {}),
+    wf.ValdevraWorkflowError
+  );
+  await assert.rejects(
+    () => wf.runLoop([] as unknown as Parameters<typeof wf.runLoop>[0], {}),
+    wf.ValdevraWorkflowError
+  );
+  await assert.rejects(
+    () => wf.runBranch('bad' as unknown as [], {}),
+    wf.ValdevraWorkflowError
+  );
+  assert.throws(
+    () => wf.createWorkflowEngine({ name: 'bad', steps: 'not-array' as unknown as [] }),
+    wf.ValdevraWorkflowError
+  );
+
+  const engine = wf.createWorkflowEngine<{ count: number }>({
+    name: 'adr343-wf',
+    steps: [
+      {
+        id: 'step-a',
+        dependsOn: 'bad-deps' as unknown as string[],
+        run: (ctx) => ({ count: ctx.state.count + 1 }),
+      },
+    ],
+  });
+  const okRun = await engine.run({ count: 0 }, [] as unknown as { runId?: string });
+  assert.equal(okRun.status, 'completed');
+  assert.equal(okRun.state.count, 1);
+  assert.equal(await engine.getCheckpoint('   '), null);
+  await assert.rejects(() => engine.resume(''), wf.ValdevraWorkflowError);
+  const badSeq = await wf.runSequential(
+    [null as unknown as Parameters<typeof wf.defineWorkflowStep<{ count: number }>>[0]],
+    { count: 0 }
+  );
+  assert.equal(badSeq.status, 'failed');
+  assert.match(badSeq.error ?? '', /must be an object/i);
+});
+
+test('ADR-344: cloudArtifacts, jobs, and tenancy enforce boundary guards on options, credentials, records, callbacks, and scoping helpers', async () => {
+  const cloud = await import('../../../src/valdevra/cloudArtifacts.ts');
+  const { ValdevraArtifactError } = await import('../../../src/valdevra/artifacts.ts');
+  const jobs = await import('../../../src/valdevra/jobs.ts');
+  const tenancy = await import('../../../src/valdevra/tenancy.ts');
+
+  // 1. cloudArtifacts guards options, credentials, endpoints, headers, and put() records
+  await assert.rejects(
+    () => cloud.signAwsV4Request([] as unknown as Parameters<typeof cloud.signAwsV4Request>[0]),
+    ValdevraArtifactError
+  );
+  await assert.rejects(
+    () =>
+      cloud.signAwsV4Request({
+        method: 'GET',
+        url: 'https://example.com/a',
+        region: 'us-east-1',
+        credentials: null as unknown as Parameters<typeof cloud.signAwsV4Request>[0]['credentials'],
+      }),
+    ValdevraArtifactError
+  );
+  await assert.rejects(
+    () => cloud.createAwsV4PresignedUrl(null as unknown as Parameters<typeof cloud.createAwsV4PresignedUrl>[0]),
+    ValdevraArtifactError
+  );
+  assert.throws(
+    () => cloud.createS3ArtifactBackend([] as unknown as Parameters<typeof cloud.createS3ArtifactBackend>[0]),
+    ValdevraArtifactError
+  );
+  assert.throws(
+    () =>
+      cloud.createS3ArtifactBackend({
+        bucket: 'bkt',
+        region: 'us-east-1',
+        accessKeyId: 'AKIA',
+        secretAccessKey: 'SECRET',
+        endpoint: 123 as unknown as string,
+      }),
+    ValdevraArtifactError
+  );
+  assert.throws(
+    () => cloud.createGcsArtifactBackend(null as unknown as Parameters<typeof cloud.createGcsArtifactBackend>[0]),
+    ValdevraArtifactError
+  );
+  assert.throws(
+    () =>
+      cloud.createGcsArtifactBackend({
+        bucket: 'bkt',
+        accessToken: 'tok',
+        endpoint: ['bad'] as unknown as string,
+      }),
+    ValdevraArtifactError
+  );
+  const s3 = cloud.createS3ArtifactBackend({
+    bucket: 'bkt',
+    region: 'us-east-1',
+    accessKeyId: 'AKIA',
+    secretAccessKey: 'SECRET',
+    prefix: 42 as unknown as string,
+  });
+  await assert.rejects(
+    async () => s3.put(null as unknown as Parameters<typeof s3.put>[0]),
+    ValdevraArtifactError
+  );
+  const gcs = cloud.createGcsArtifactBackend({
+    bucket: 'bkt',
+    accessToken: 'tok',
+    prefix: 42 as unknown as string,
+  });
+  await assert.rejects(
+    async () => gcs.put([] as unknown as Parameters<typeof gcs.put>[0]),
+    ValdevraArtifactError
+  );
+  const signedWithBadHeaders = await cloud.signAwsV4Request({
+    method: 'GET',
+    url: 'https://example.com/obj',
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'AKIA', secretAccessKey: 'SECRET' },
+    headers: ['bad'] as unknown as Record<string, string>,
+  });
+  assert.ok(signedWithBadHeaders.headers.authorization.startsWith('AWS4-HMAC-SHA256'));
+
+  // 2. jobs guards queue options/topic/handler/statuses/jobId, cron, and scheduler (createEventBus untouched for 0 B core budget)
+  const q = jobs.createJobQueue([] as unknown as Parameters<typeof jobs.createJobQueue>[0]);
+  assert.throws(() => q.register('', () => {}), TypeError);
+  assert.throws(() => q.register('email', null as unknown as () => void), TypeError);
+  assert.throws(() => q.enqueue('   ', {}), TypeError);
+  const job = q.enqueue('email', { to: 'a@b.c' }, [] as unknown as Parameters<typeof q.enqueue>[2]);
+  assert.equal(job.status, 'queued');
+  assert.equal(q.cancelJob(123 as unknown as string), false);
+  assert.equal(q.retryDeadLetter(123 as unknown as string), false);
+  assert.equal(q.cancelJob(job.id), true);
+  // String statuses must not iterate characters into a Set
+  assert.equal(q.purge({ statuses: 'completed' as unknown as Array<'completed'> }), 1);
+
+  assert.throws(() => jobs.matchesCronExpression(123 as unknown as string, new Date()), /Invalid 5-field cron/i);
+  assert.equal(jobs.matchesCronExpression('* * * * *', 'not-date' as unknown as Date), false);
+
+  const sched = jobs.createScheduler([] as unknown as Parameters<typeof jobs.createScheduler>[0]);
+  assert.throws(() => sched.schedule(123 as unknown as string, 100, () => {}), /non-empty/i);
+  assert.throws(() => sched.schedule('task', 100, null as unknown as () => void), TypeError);
+  assert.throws(() => sched.schedule('task', 'bad' as unknown as number, () => {}), /Invalid 5-field cron/i);
+
+  // 3. tenancy guards registry/options/input, resolveTenantFromRequest, middleware, and scoping helpers
+  const reg = tenancy.createTenantRegistry(
+    'not-array' as unknown as [],
+    [] as unknown as Parameters<typeof tenancy.createTenantRegistry>[1]
+  );
+  assert.throws(
+    () => reg.registerTenant(null as unknown as Parameters<typeof reg.registerTenant>[0]),
+    tenancy.ValdevraTenantError
+  );
+  const created = reg.registerTenant({
+    slug: 'acme',
+    name: 'Acme',
+    allowedRegions: ['eu-west', 123 as unknown as string],
+    quotas: [] as unknown as Parameters<typeof reg.registerTenant>[0]['quotas'],
+  });
+  assert.deepEqual(created.allowedRegions, ['eu-west']);
+  assert.throws(
+    () =>
+      tenancy.resolveTenantFromRequest(
+        { path: '/t/acme', headers: {}, query: {} },
+        null as unknown as Parameters<typeof tenancy.resolveTenantFromRequest>[1]
+      ),
+    tenancy.ValdevraTenantError
+  );
+  assert.equal(
+    tenancy.resolveTenantFromRequest(
+      { path: 42 as unknown as string, headers: {}, query: 'bad' as unknown as Record<string, string> },
+      { registry: reg, strategies: 'bad' as unknown as [] }
+    ),
+    null
+  );
+  assert.throws(
+    () => tenancy.tenantMiddleware([] as unknown as Parameters<typeof tenancy.tenantMiddleware>[0]),
+    tenancy.ValdevraTenantError
+  );
+  assert.throws(
+    () => tenancy.scopeArtifactKeyForTenant(123 as unknown as string, 'a.txt'),
+    tenancy.ValdevraTenantError
+  );
+  assert.throws(
+    () => tenancy.scopeArtifactKeyForTenant('acme', null as unknown as string),
+    tenancy.ValdevraTenantError
+  );
+  assert.throws(
+    () => tenancy.scopeCacheKeyForTenant(123 as unknown as string, 'k'),
+    tenancy.ValdevraTenantError
+  );
+  assert.throws(
+    () => tenancy.getTenantSchemaPrefix(123 as unknown as string),
+    tenancy.ValdevraTenantError
+  );
+});
+
+test('ADR-345: artifacts and realtime enforce boundary guards on options, payloads, records, scaling envelopes, and callbacks', async () => {
+  const artifacts = await import('../../../src/valdevra/artifacts.ts');
+  const realtime = await import('../../../src/valdevra/realtime.ts');
+
+  // 1. artifacts guards backend put, store options, save/load/openReadStream/listByOwner, and token/URL helpers
+  const mem = artifacts.createMemoryArtifactBackend();
+  assert.throws(
+    () => mem.put(null as unknown as Parameters<typeof mem.put>[0]),
+    artifacts.ValdevraArtifactError
+  );
+  assert.throws(
+    () =>
+      mem.put({
+        key: 123,
+        data: new Uint8Array(),
+      } as unknown as Parameters<typeof mem.put>[0]),
+    artifacts.ValdevraArtifactError
+  );
+
+  const store = artifacts.createArtifactStore(
+    [] as unknown as Parameters<typeof artifacts.createArtifactStore>[0]
+  );
+  await assert.rejects(
+    async () => store.save(null as unknown as Parameters<typeof store.save>[0]),
+    artifacts.ValdevraArtifactError
+  );
+  await assert.rejects(
+    async () =>
+      store.save({
+        key: 'doc.txt',
+        ownerId: 123 as unknown as string,
+        data: 'hello',
+      }),
+    artifacts.ValdevraArtifactError
+  );
+  await assert.rejects(
+    async () =>
+      store.save({
+        key: 'doc.txt',
+        ownerId: 'alice',
+        data: 42 as unknown as string,
+      }),
+    artifacts.ValdevraArtifactError
+  );
+  const saved = await store.save({
+    key: 'doc.txt',
+    ownerId: 'alice',
+    data: 'hello',
+    contentType: 123 as unknown as string,
+    sessionId: 456 as unknown as string,
+  });
+  assert.equal(saved.contentType, 'application/octet-stream');
+  assert.equal(saved.sessionId, undefined);
+  assert.deepEqual(await store.listByOwner(123 as unknown as string), []);
+  const stream = await store.openReadStream(
+    'doc.txt',
+    null as unknown as Parameters<typeof store.openReadStream>[1]
+  );
+  assert.ok(stream);
+  await stream.cancel();
+  await assert.rejects(
+    async () => store.load(123 as unknown as string),
+    artifacts.ValdevraArtifactError
+  );
+  await assert.rejects(
+    async () =>
+      store.createSignedAccessToken(
+        null as unknown as Parameters<typeof store.createSignedAccessToken>[0]
+      ),
+    artifacts.ValdevraArtifactError
+  );
+  await assert.rejects(
+    async () =>
+      store.createSignedAccessToken({
+        key: 'doc.txt',
+        actorId: 123 as unknown as string,
+        secret: 's',
+      }),
+    artifacts.ValdevraArtifactError
+  );
+  assert.equal(await store.verifySignedAccessToken('bad', 123 as unknown as string), null);
+  await assert.rejects(
+    async () =>
+      store.createSignedAccessUrl(
+        [] as unknown as Parameters<typeof store.createSignedAccessUrl>[0]
+      ),
+    artifacts.ValdevraArtifactError
+  );
+
+  // 2. realtime guards client options, switchRoom, memory adapter subscribe, hub options, envelopes, publishToRoom, SSE, and snapshots
+  assert.throws(
+    () =>
+      realtime.createChannelClient(
+        [] as unknown as Parameters<typeof realtime.createChannelClient>[0]
+      ),
+    TypeError
+  );
+  const client = realtime.createChannelClient({
+    url: 'ws://localhost:3000/ws',
+    room: 'lobby',
+    clientId: 'c1',
+    displayName: 'C1',
+  });
+  client.switchRoom(123 as unknown as string);
+  assert.equal(client.getRoom(), 'lobby');
+
+  const adapter = realtime.createMemoryRealtimeAdapter();
+  assert.throws(
+    () => adapter.subscribe('bad' as unknown as () => void),
+    TypeError
+  );
+
+  const hub = realtime.createRealtimeHub({
+    instanceId: 42 as unknown as string,
+    scalingAdapter: adapter,
+    publishRateLimit: [] as unknown as { windowMs: number; maxMessages: number },
+    now: 'bad' as unknown as () => number,
+  });
+  // Malformed remote envelopes must be ignored safely
+  adapter.publish(null as unknown as Parameters<typeof adapter.publish>[0]);
+  adapter.publish({
+    originInstanceId: 'other',
+    room: 'r1',
+    message: { type: 'channel:event', room: 'r1', record: null },
+  } as unknown as Parameters<typeof adapter.publish>[0]);
+
+  assert.equal(
+    hub.publishToRoom(123 as unknown as string, { event: 'msg' }),
+    null
+  );
+  assert.equal(
+    hub.publishToRoom('r1', null as unknown as Parameters<typeof hub.publishToRoom>[1]),
+    null
+  );
+  assert.equal(
+    hub.publishToRoom('r1', { event: 123 as unknown as string }),
+    null
+  );
+  const pubOk = hub.publishToRoom('r1', {
+    event: 'msg',
+    id: 1 as unknown as string,
+    senderId: 2 as unknown as string,
+    senderName: 3 as unknown as string,
+  });
+  assert.ok(pubOk);
+  assert.equal(pubOk.senderId, 'system');
+  assert.equal(pubOk.senderName, 'Valdevra Server');
+  assert.equal(hub.getRoomSnapshot(123 as unknown as string), null);
+  assert.equal(hub.pruneStaleConnections('not-num' as unknown as number), 0);
+
+  const sseRes = await hub.createSseSubscription(
+    'r1',
+    [] as unknown as Parameters<typeof hub.createSseSubscription>[1]
+  );
+  assert.equal(sseRes.ok, true);
+  if (sseRes.ok) sseRes.close();
+  await hub.close();
+});
+
+test('ADR-346: repository and storage enforce boundary guards on aggregate ops, records, arrays, strings, control chars, and single-use tokens', async () => {
+  const repository = await import('../../../src/valdevra/repository.ts');
+  const storage = await import('../../../src/valdevra/storage.ts');
+  const { v } = await import('../../../src/valdevra/validator.ts');
+
+  // 1. repository guards SQL compilers, strict aggregate op allowlist, arrays, strings, runners, and database registry
+  assert.throws(
+    () =>
+      repository.compileAggregateSql({
+        table: 'items',
+        fn: 'DROP TABLE items; --' as unknown as 'count',
+      }),
+    /Invalid aggregate operation/
+  );
+  assert.throws(
+    () => repository.compileSqlQuery(null as unknown as Parameters<typeof repository.compileSqlQuery>[0]),
+    /plain object/
+  );
+  assert.throws(
+    () => repository.compileInsertSql('items', [] as unknown as Record<string, unknown>),
+    /plain object/
+  );
+  assert.throws(
+    () => repository.compileInsertManySql('items', 'not-array' as unknown as Array<Record<string, unknown>>),
+    /empty records array/
+  );
+  assert.throws(
+    () => repository.compileInsertManySql('items', [null as unknown as Record<string, unknown>]),
+    /plain object/
+  );
+  assert.throws(
+    () => repository.compileUpdateSql('items', null as unknown as Record<string, unknown>, 'id', '1'),
+    /plain object/
+  );
+  assert.throws(
+    () =>
+      repository.compileSqlQuery({
+        table: 'items',
+        where: { name: { in: 'abc' as unknown as string[] } },
+      }),
+    /must be an array/
+  );
+  assert.throws(
+    () =>
+      repository.compileSqlQuery({
+        table: 'items',
+        where: { name: { contains: 123 as unknown as string } },
+      }),
+    /must be a string/
+  );
+  assert.throws(
+    () =>
+      repository.defineTable({
+        name: 'items',
+        primaryKey: 'id',
+        schema: v.object({ id: v.string() }),
+        uniqueFields: 'id' as unknown as Array<'id'>,
+      }),
+    /must be an array/
+  );
+
+  const table = repository.defineTable<{ id: string; name: string; score: number }>({
+    name: 'adr346_items',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), name: v.string(), score: v.number() }),
+  });
+  const repo = repository.createRepository(
+    table,
+    [] as unknown as Parameters<typeof repository.createRepository<{ id: string; name: string; score: number }>>[1]
+  );
+  repo.insert({ id: 'i1', name: 'alpha', score: 10 });
+  assert.throws(
+    () => repo.insertMany('bad' as unknown as unknown[]),
+    repository.ValdevraRepositoryError
+  );
+  assert.throws(
+    () => repo.query().select('id' as unknown as Array<'id'>),
+    repository.ValdevraRepositoryError
+  );
+  assert.throws(
+    () => repo.query().aggregate({ fn: 'EXEC' as unknown as 'count' }),
+    repository.ValdevraRepositoryError
+  );
+  assert.throws(
+    () => repo.query().paginate(null as unknown as Parameters<ReturnType<typeof repo.query>['paginate']>[0]),
+    repository.ValdevraRepositoryError
+  );
+  assert.equal(
+    repo.query().where({ name: { in: 'alpha' as unknown as string[] } }).count(),
+    0
+  );
+  assert.equal(
+    repo.query().where({ name: { contains: 123 as unknown as string } }).count(),
+    0
+  );
+  assert.throws(
+    () => repository.createMigrationRunner(null as unknown as []),
+    repository.ValdevraRepositoryError
+  );
+  assert.throws(
+    () => repository.createSeedRunner('bad' as unknown as []),
+    repository.ValdevraRepositoryError
+  );
+  const dbReg = repository.createDatabaseRegistry();
+  assert.equal(dbReg.get(123 as unknown as string), null);
+  assert.equal(dbReg.has(123 as unknown as string), false);
+  assert.throws(() => dbReg.require(123 as unknown as string), repository.ValdevraDatabaseError);
+
+  // 2. storage guards adapters, disk options, uploadFile, deleteMany, expiresAt, single-use jti, health, and registry
+  const mem = storage.createMemoryStorageAdapter(null as unknown as { name?: string });
+  assert.equal(mem.name, 'memory');
+  await assert.rejects(
+    async () => mem.put(null as unknown as Parameters<typeof mem.put>[0]),
+    storage.ValdevraStorageError
+  );
+  await assert.rejects(
+    async () => mem.deleteMany!('abc' as unknown as string[]),
+    storage.ValdevraStorageError
+  );
+  assert.throws(
+    () => storage.createLocalStorageAdapter({ rootDir: '/tmp/ok\n' }),
+    storage.ValdevraStorageError
+  );
+  assert.throws(
+    () => storage.createLocalStorageAdapter(null as unknown as { rootDir: string }),
+    storage.ValdevraStorageError
+  );
+
+  const disk = storage.createStorageDisk({
+    adapter: mem,
+    signingSecret: 'adr346-secret',
+    validation: [] as unknown as Parameters<typeof storage.createStorageDisk>[0] extends { validation?: infer V } ? V : never,
+  });
+  await assert.rejects(
+    async () => disk.put(null as unknown as Parameters<typeof disk.put>[0]),
+    storage.ValdevraStorageError
+  );
+  await assert.rejects(
+    async () =>
+      disk.put({
+        key: 'a.txt',
+        data: 'ok',
+        expiresAt: '2026-01-01T00:00:00Z\r\n' as string,
+      }),
+    storage.ValdevraStorageError
+  );
+  await assert.rejects(
+    async () =>
+      disk.uploadFile({
+        filename: 123 as unknown as string,
+        bytes: new Uint8Array([1, 2, 3]),
+      }),
+    storage.ValdevraStorageError
+  );
+  await assert.rejects(
+    async () => disk.deleteMany('abc' as unknown as string[]),
+    storage.ValdevraStorageError
+  );
+  await assert.rejects(
+    async () => disk.createSignedUrl(null as unknown as Parameters<typeof disk.createSignedUrl>[0]),
+    storage.ValdevraStorageError
+  );
+  // Single-use token without valid string jti must be rejected (null)
+  const { toBase64Url } = await import('../../../src/valdevra/cryptoInternals.ts');
+  const encoder = new TextEncoder();
+  const badClaims = {
+    v: 1,
+    disk: disk.name,
+    key: 'a.txt',
+    action: 'read',
+    exp: Math.floor(Date.now() / 1000) + 60,
+    singleUse: true,
+    jti: '',
+  };
+  const payloadB64 = toBase64Url(encoder.encode(JSON.stringify(badClaims)));
+  const hmacKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    encoder.encode('adr346-secret'),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = new Uint8Array(await globalThis.crypto.subtle.sign('HMAC', hmacKey, encoder.encode(payloadB64)));
+  const forgedNoJtiToken = `${payloadB64}.${toBase64Url(sig)}`;
+  assert.equal(await disk.verifySignedToken(forgedNoJtiToken), null);
+  assert.equal(await disk.verifySignedUrl({} as unknown as URL), null);
+
+  // Null options in createStorageDisk, createHttpHandler, checkStorageHealth, and non-string registry keys
+  const nullOptDisk = storage.createStorageDisk(null as unknown as Parameters<typeof storage.createStorageDisk>[0]);
+  const nullOptHandler = nullOptDisk.createHttpHandler(null as unknown as Parameters<typeof nullOptDisk.createHttpHandler>[0]);
+  assert.equal((await nullOptHandler(new Request('http://localhost/storage'))).status, 200);
+  const health = await storage.checkStorageHealth(nullOptDisk, null as unknown as Parameters<typeof storage.checkStorageHealth>[1]);
+  assert.equal(health.status, 'healthy');
+  await nullOptDisk.close();
+
+  const stReg = storage.createStorageRegistry();
+  assert.equal(stReg.has(123 as unknown as string), false);
+  assert.equal(stReg.unregister(123 as unknown as string), false);
+  assert.throws(() => stReg.setDefault(123 as unknown as string), storage.ValdevraStorageError);
+  await disk.close();
+});
 

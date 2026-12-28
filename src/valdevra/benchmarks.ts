@@ -58,51 +58,72 @@ export function evaluateBenchmarkBudgets(
   results: readonly BenchmarkResult[],
   budgets: BenchmarkBudgetThreshold = {}
 ): BenchmarkBudgetEvaluation {
+  const safeResults = Array.isArray(results) ? results : [];
+  const safeBudgets =
+    budgets && typeof budgets === 'object' && !Array.isArray(budgets) ? budgets : {};
+  const minOpsMap =
+    safeBudgets.minOpsPerSec &&
+    typeof safeBudgets.minOpsPerSec === 'object' &&
+    !Array.isArray(safeBudgets.minOpsPerSec)
+      ? safeBudgets.minOpsPerSec
+      : undefined;
+  const hasTotalBudget =
+    safeBudgets.maxTotalElapsedMs !== undefined &&
+    Number.isFinite(safeBudgets.maxTotalElapsedMs) &&
+    safeBudgets.maxTotalElapsedMs >= 0;
+  const hasSuiteBudget =
+    safeBudgets.maxSuiteElapsedMs !== undefined &&
+    Number.isFinite(safeBudgets.maxSuiteElapsedMs) &&
+    safeBudgets.maxSuiteElapsedMs >= 0;
+
   const violations: BenchmarkBudgetEvaluation['violations'] = [];
   let rawTotalElapsed = 0;
-  for (const item of results) {
+  for (const item of safeResults) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     if (Number.isFinite(item.elapsedMs) && item.elapsedMs >= 0) {
       rawTotalElapsed += item.elapsedMs;
     }
   }
   const totalElapsedMs = Number(rawTotalElapsed.toFixed(2));
 
-  if (
-    budgets.maxTotalElapsedMs !== undefined &&
-    Number.isFinite(budgets.maxTotalElapsedMs) &&
-    budgets.maxTotalElapsedMs >= 0 &&
-    totalElapsedMs > budgets.maxTotalElapsedMs
-  ) {
+  if (hasTotalBudget && totalElapsedMs > safeBudgets.maxTotalElapsedMs!) {
     violations.push({
       suiteId: 'all',
       metric: 'totalElapsedMs',
       actual: totalElapsedMs,
-      limit: budgets.maxTotalElapsedMs,
-      message: `Total elapsed ${totalElapsedMs} ms exceeded budget ${budgets.maxTotalElapsedMs} ms`,
+      limit: safeBudgets.maxTotalElapsedMs!,
+      message: `Total elapsed ${totalElapsedMs} ms exceeded budget ${safeBudgets.maxTotalElapsedMs} ms`,
     });
   }
 
-  for (const item of results) {
-    if (
-      budgets.maxSuiteElapsedMs !== undefined &&
-      Number.isFinite(budgets.maxSuiteElapsedMs) &&
-      budgets.maxSuiteElapsedMs >= 0 &&
-      (!Number.isFinite(item.elapsedMs) || item.elapsedMs < 0 || item.elapsedMs > budgets.maxSuiteElapsedMs)
-    ) {
+  for (const item of safeResults) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const suiteId = typeof item.id === 'string' ? item.id : 'unknown';
+    const invalidElapsed = !Number.isFinite(item.elapsedMs) || item.elapsedMs < 0;
+    if (hasSuiteBudget && (invalidElapsed || item.elapsedMs > safeBudgets.maxSuiteElapsedMs!)) {
       violations.push({
-        suiteId: item.id,
+        suiteId,
         metric: 'elapsedMs',
         actual: item.elapsedMs,
-        limit: budgets.maxSuiteElapsedMs,
-        message: !Number.isFinite(item.elapsedMs) || item.elapsedMs < 0
-          ? `Suite "${item.id}" reported invalid elapsedMs (${String(item.elapsedMs)})`
-          : `Suite "${item.id}" took ${item.elapsedMs} ms (> ${budgets.maxSuiteElapsedMs} ms)`,
+        limit: safeBudgets.maxSuiteElapsedMs!,
+        message: invalidElapsed
+          ? `Suite "${suiteId}" reported invalid elapsedMs (${String(item.elapsedMs)})`
+          : `Suite "${suiteId}" took ${item.elapsedMs} ms (> ${safeBudgets.maxSuiteElapsedMs} ms)`,
+      });
+    } else if (!hasSuiteBudget && hasTotalBudget && invalidElapsed) {
+      violations.push({
+        suiteId,
+        metric: 'elapsedMs',
+        actual: item.elapsedMs,
+        limit: safeBudgets.maxTotalElapsedMs!,
+        message: `Suite "${suiteId}" reported invalid elapsedMs (${String(item.elapsedMs)})`,
       });
     }
     const minOps =
-      budgets.minOpsPerSec &&
-      own.call(budgets.minOpsPerSec, item.id)
-        ? budgets.minOpsPerSec[item.id]
+      minOpsMap &&
+      typeof item.id === 'string' &&
+      own.call(minOpsMap, item.id)
+        ? minOpsMap[item.id]
         : undefined;
     if (
       minOps !== undefined &&
@@ -111,13 +132,13 @@ export function evaluateBenchmarkBudgets(
       (!Number.isFinite(item.opsPerSec) || item.opsPerSec < minOps)
     ) {
       violations.push({
-        suiteId: item.id,
+        suiteId,
         metric: 'opsPerSec',
         actual: item.opsPerSec,
         limit: minOps,
         message: !Number.isFinite(item.opsPerSec)
-          ? `Suite "${item.id}" reported invalid opsPerSec (${String(item.opsPerSec)})`
-          : `Suite "${item.id}" achieved ${item.opsPerSec} ops/s (< ${minOps} ops/s)`,
+          ? `Suite "${suiteId}" reported invalid opsPerSec (${String(item.opsPerSec)})`
+          : `Suite "${suiteId}" achieved ${item.opsPerSec} ops/s (< ${minOps} ops/s)`,
       });
     }
   }
@@ -132,8 +153,10 @@ export function evaluateBenchmarkBudgets(
 export async function runValdevraBenchmarks(
   options: BenchmarkRunOptions = {}
 ): Promise<BenchmarkResult[]> {
-  const filter = options.filter?.trim().toLowerCase() ?? '';
-  const warmup = options.warmup === true;
+  const safeOpts =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const filter = typeof safeOpts.filter === 'string' ? safeOpts.filter.trim().toLowerCase() : '';
+  const warmup = safeOpts.warmup === true;
   const shouldRun = (id: string, suite: string): boolean =>
     !filter || id.toLowerCase().includes(filter) || suite.toLowerCase().includes(filter);
   const results: BenchmarkResult[] = [];

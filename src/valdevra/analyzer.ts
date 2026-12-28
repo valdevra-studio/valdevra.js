@@ -40,16 +40,28 @@ export function analyzeBundle(
   entryModuleName: string,
   modules: BundleModuleInput[]
 ): BundleReport {
+  const safeEntry = typeof entryModuleName === 'string' ? entryModuleName : '';
+  const safeModules = Array.isArray(modules) ? modules : [];
   const byName = new Map<string, BundleModuleInput>();
-  for (const mod of modules) {
-    byName.set(mod.name, mod);
+  for (const mod of safeModules) {
+    if (!mod || typeof mod !== 'object' || Array.isArray(mod)) continue;
+    if (typeof mod.name !== 'string' || typeof mod.code !== 'string') continue;
+    const safeImports = Array.isArray(mod.imports)
+      ? mod.imports.filter((dep): dep is string => typeof dep === 'string')
+      : [];
+    byName.set(mod.name, {
+      name: mod.name,
+      code: mod.code,
+      imports: safeImports,
+      ...(mod.sideEffects === true ? { sideEffects: true } : {}),
+    });
   }
   const uniqueModules = Array.from(byName.values());
   const reachable = new Set<string>();
 
   const queue: string[] = [];
-  if (byName.has(entryModuleName)) {
-    queue.push(entryModuleName);
+  if (byName.has(safeEntry)) {
+    queue.push(safeEntry);
   }
   // Side-effectful modules and their transitive dependencies stay reachable
   for (const mod of uniqueModules) {
@@ -107,7 +119,7 @@ export function analyzeBundle(
     totalMinifiedBytes > 0 ? Number(((deadBytes / totalMinifiedBytes) * 100).toFixed(1)) : 0;
 
   return {
-    entry: entryModuleName,
+    entry: safeEntry,
     totalRawBytes,
     totalMinifiedBytes: activeMinifiedBytes,
     totalGzipEstimateBytes: activeGzip,
@@ -123,9 +135,11 @@ export function getValdevraDefaultBundleReport(options: {
   includeOpenApi?: boolean;
   includeUnusedLegacy?: boolean;
 } = {}): BundleReport {
+  const opts =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const entryImports = ['valdevra/signals', 'valdevra/router', 'valdevra/validator', 'valdevra/di'];
-  if (options.includeRealtime !== false) entryImports.push('valdevra/realtime');
-  if (options.includeOpenApi !== false) entryImports.push('valdevra/openapi');
+  if (opts.includeRealtime !== false) entryImports.push('valdevra/realtime');
+  if (opts.includeOpenApi !== false) entryImports.push('valdevra/openapi');
 
   const modules: BundleModuleInput[] = [
     {
@@ -165,7 +179,7 @@ export function getValdevraDefaultBundleReport(options: {
     },
   ];
 
-  if (options.includeUnusedLegacy) {
+  if (opts.includeUnusedLegacy) {
     modules.push({
       name: 'valdevra/legacy-xml-adapter',
       imports: [],

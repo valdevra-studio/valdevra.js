@@ -16,6 +16,10 @@ export interface EventBusEmitResult {
   errors: unknown[];
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 export function createEventBus<TEvents extends Record<string, unknown>>() {
   const listeners = new Map<keyof TEvents, Set<EventListenerFn<any>>>();
   const anyListeners = new Set<(trace: EventBusTrace<TEvents>) => void | Promise<void>>();
@@ -201,18 +205,23 @@ function normalizeNonNegativeQueueInt(value: number | undefined, fallback: numbe
 
 
 export function createJobQueue(options: JobQueueOptions = {}) {
-  const concurrency = normalizePositiveQueueInt(options.concurrency, 4, 1);
-  const defaultMaxRetries = normalizeNonNegativeQueueInt(options.defaultMaxRetries, 2);
-  const baseBackoffMs = normalizePositiveQueueInt(options.baseBackoffMs, 25, 1);
-  const maxDeadLetters = normalizePositiveQueueInt(options.maxDeadLetters, 50, 1);
+  const safeOptions = isPlainRecord(options) ? (options as JobQueueOptions) : {};
+  const concurrency = normalizePositiveQueueInt(safeOptions.concurrency, 4, 1);
+  const defaultMaxRetries = normalizeNonNegativeQueueInt(safeOptions.defaultMaxRetries, 2);
+  const baseBackoffMs = normalizePositiveQueueInt(safeOptions.baseBackoffMs, 25, 1);
+  const maxDeadLetters = normalizePositiveQueueInt(safeOptions.maxDeadLetters, 50, 1);
   const defaultTimeoutMs =
-    options.defaultTimeoutMs !== undefined && Number.isFinite(options.defaultTimeoutMs) && options.defaultTimeoutMs > 0
-      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(options.defaultTimeoutMs)))
+    safeOptions.defaultTimeoutMs !== undefined &&
+    Number.isFinite(safeOptions.defaultTimeoutMs) &&
+    safeOptions.defaultTimeoutMs > 0
+      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(safeOptions.defaultTimeoutMs)))
       : undefined;
-  const maxRetainedJobs = normalizePositiveQueueInt(options.maxRetainedJobs, 1000, 1);
+  const maxRetainedJobs = normalizePositiveQueueInt(safeOptions.maxRetainedJobs, 1000, 1);
   const retentionMs =
-    options.retentionMs !== undefined && Number.isFinite(options.retentionMs) && options.retentionMs > 0
-      ? options.retentionMs
+    safeOptions.retentionMs !== undefined &&
+    Number.isFinite(safeOptions.retentionMs) &&
+    safeOptions.retentionMs > 0
+      ? safeOptions.retentionMs
       : undefined;
 
   const handlers = new Map<
@@ -259,6 +268,12 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       ctx: JobHandlerContext
     ) => Promise<unknown> | unknown
   ) {
+    if (typeof topic !== 'string' || !topic.trim()) {
+      throw new TypeError('Job topic must be a non-empty string');
+    }
+    if (typeof handler !== 'function') {
+      throw new TypeError('Job handler must be a function');
+    }
     handlers.set(topic, (payload, job, ctx) =>
       handler(payload as TPayload, job as JobRecord<TPayload>, ctx)
     );
@@ -269,29 +284,37 @@ export function createJobQueue(options: JobQueueOptions = {}) {
     payload: TPayload,
     jobOptions: EnqueueJobOptions = {}
   ): JobRecord<TPayload> {
-    if (jobOptions.dedupeKey) {
-      const existingId = dedupeIndex.get(jobOptions.dedupeKey);
+    if (typeof topic !== 'string' || !topic.trim()) {
+      throw new TypeError('Job topic must be a non-empty string');
+    }
+    const safeJobOptions = isPlainRecord(jobOptions) ? (jobOptions as EnqueueJobOptions) : {};
+    const dedupeKey =
+      typeof safeJobOptions.dedupeKey === 'string' && safeJobOptions.dedupeKey
+        ? safeJobOptions.dedupeKey
+        : undefined;
+    if (dedupeKey) {
+      const existingId = dedupeIndex.get(dedupeKey);
       if (existingId) {
         const existing = jobs.get(existingId);
         if (existing && !TERMINAL_JOB_STATUSES.has(existing.status)) {
           return existing as JobRecord<TPayload>;
         }
-        dedupeIndex.delete(jobOptions.dedupeKey);
+        dedupeIndex.delete(dedupeKey);
       }
     }
 
     const now = Date.now();
     const maxRetries =
-      jobOptions.maxRetries !== undefined && Number.isFinite(jobOptions.maxRetries)
-        ? Math.max(0, Math.floor(jobOptions.maxRetries))
+      safeJobOptions.maxRetries !== undefined && Number.isFinite(safeJobOptions.maxRetries)
+        ? Math.max(0, Math.floor(safeJobOptions.maxRetries))
         : defaultMaxRetries;
     const priority =
-      jobOptions.priority !== undefined && Number.isFinite(jobOptions.priority)
-        ? jobOptions.priority
+      safeJobOptions.priority !== undefined && Number.isFinite(safeJobOptions.priority)
+        ? safeJobOptions.priority
         : 0;
     const delayMs =
-      jobOptions.delayMs !== undefined && Number.isFinite(jobOptions.delayMs)
-        ? Math.max(0, jobOptions.delayMs)
+      safeJobOptions.delayMs !== undefined && Number.isFinite(safeJobOptions.delayMs)
+        ? Math.max(0, safeJobOptions.delayMs)
         : 0;
     const record: JobRecord<TPayload> = {
       id: `job_${++seq}_${now.toString(36)}`,
@@ -304,9 +327,11 @@ export function createJobQueue(options: JobQueueOptions = {}) {
       availableAt: Math.min(8_640_000_000_000_000, now + delayMs),
       createdAt: now,
       updatedAt: now,
-      ...(jobOptions.dedupeKey ? { dedupeKey: jobOptions.dedupeKey } : {}),
-      ...(jobOptions.timeoutMs !== undefined && Number.isFinite(jobOptions.timeoutMs) && jobOptions.timeoutMs > 0
-        ? { timeoutMs: Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(jobOptions.timeoutMs))) }
+      ...(dedupeKey ? { dedupeKey } : {}),
+      ...(safeJobOptions.timeoutMs !== undefined &&
+      Number.isFinite(safeJobOptions.timeoutMs) &&
+      safeJobOptions.timeoutMs > 0
+        ? { timeoutMs: Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(safeJobOptions.timeoutMs))) }
         : {}),
     };
     jobs.set(record.id, record);
@@ -325,9 +350,9 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   }
 
   function notifySettled(job: JobRecord): void {
-    if (!options.onJobSettled) return;
+    if (typeof safeOptions.onJobSettled !== 'function') return;
     try {
-      options.onJobSettled(job);
+      safeOptions.onJobSettled(job);
     } catch {
       // Isolate observer failures so settled jobs are never retried or dead-lettered
     }
@@ -470,6 +495,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   }
 
   function cancelJob(jobId: string, reason = 'Cancelled by caller'): boolean {
+    if (typeof jobId !== 'string') return false;
     const job = jobs.get(jobId);
     if (!job || TERMINAL_JOB_STATUSES.has(job.status)) return false;
 
@@ -492,6 +518,7 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   }
 
   function retryDeadLetter(jobId: string): boolean {
+    if (typeof jobId !== 'string') return false;
     const idx = deadLetters.findIndex((d) => d.id === jobId);
     if (idx === -1) return false;
     const [deadRecord] = deadLetters.splice(idx, 1);
@@ -516,12 +543,20 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   }
 
   function purge(purgeOpts: JobPurgeOptions = {}): number {
-    const allowed = new Set<JobStatus>(purgeOpts.statuses ?? ['completed', 'failed', 'cancelled']);
-    const now = purgeOpts.now !== undefined && Number.isFinite(purgeOpts.now) ? purgeOpts.now : Date.now();
-    if (purgeOpts.maxAgeMs !== undefined && !Number.isFinite(purgeOpts.maxAgeMs)) {
+    const safePurgeOpts = isPlainRecord(purgeOpts) ? (purgeOpts as JobPurgeOptions) : {};
+    const statusList = Array.isArray(safePurgeOpts.statuses)
+      ? safePurgeOpts.statuses
+      : ['completed', 'failed', 'cancelled'];
+    const allowed = new Set<JobStatus>(statusList as JobStatus[]);
+    const now =
+      safePurgeOpts.now !== undefined && Number.isFinite(safePurgeOpts.now)
+        ? safePurgeOpts.now
+        : Date.now();
+    if (safePurgeOpts.maxAgeMs !== undefined && !Number.isFinite(safePurgeOpts.maxAgeMs)) {
       throw new RangeError('Job queue purge maxAgeMs must be a finite number');
     }
-    const maxAgeMs = purgeOpts.maxAgeMs !== undefined ? Math.max(0, purgeOpts.maxAgeMs) : undefined;
+    const maxAgeMs =
+      safePurgeOpts.maxAgeMs !== undefined ? Math.max(0, safePurgeOpts.maxAgeMs) : undefined;
     let removed = 0;
 
     for (const [id, job] of Array.from(jobs.entries())) {
@@ -543,11 +578,12 @@ export function createJobQueue(options: JobQueueOptions = {}) {
   }
 
   function stop(stopOpts: { abortActive?: boolean } = {}) {
+    const safeStopOpts = isPlainRecord(stopOpts) ? (stopOpts as { abortActive?: boolean }) : {};
     if (timer) {
       clearInterval(timer);
       timer = null;
     }
-    if (stopOpts.abortActive) {
+    if (safeStopOpts.abortActive) {
       for (const job of Array.from(jobs.values())) {
         if (job.status === 'active') {
           cancelJob(job.id, 'Queue stopped');
@@ -699,6 +735,9 @@ function validateCronFieldSyntax(field: string, expr: string, min: number, max: 
 }
 
 export function matchesCronExpression(expr: string, date: Date): boolean {
+  if (typeof expr !== 'string') {
+    throw new Error(`Invalid 5-field cron expression "${String(expr)}"`);
+  }
   const trimmed = expr.trim();
   const normalized = own.call(CRON_ALIASES, trimmed) ? CRON_ALIASES[trimmed] : trimmed;
   const fields = normalized.split(/\s+/);
@@ -715,7 +754,7 @@ export function matchesCronExpression(expr: string, date: Date): boolean {
   for (let i = 0; i < fields.length; i++) {
     validateCronFieldSyntax(fields[i], expr, bounds[i][0], bounds[i][1]);
   }
-  if (!Number.isFinite(date.getTime())) {
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
     return false;
   }
 
@@ -760,6 +799,7 @@ interface InternalTask {
 }
 
 export function createScheduler(options: SchedulerOptions = {}) {
+  const safeOptions = isPlainRecord(options) ? (options as SchedulerOptions) : {};
   const tasks = new Map<string, InternalTask>();
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -768,14 +808,17 @@ export function createScheduler(options: SchedulerOptions = {}) {
     cronOrMs: string | number,
     handler: (now: Date) => Promise<void> | void
   ) {
-    const cleanName = String(name ?? '').trim();
+    const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName) {
       throw new Error('Scheduled task name must be non-empty');
+    }
+    if (typeof handler !== 'function') {
+      throw new TypeError('Scheduled task handler must be a function');
     }
     const isCron = typeof cronOrMs === 'string';
     if (isCron) {
       matchesCronExpression(cronOrMs, new Date());
-    } else if (!Number.isFinite(cronOrMs) || cronOrMs <= 0) {
+    } else if (typeof cronOrMs !== 'number' || !Number.isFinite(cronOrMs) || cronOrMs <= 0) {
       throw new Error(`Invalid scheduler intervalMs: ${String(cronOrMs)}`);
     }
     const intervalMs = isCron ? null : Math.max(10, Math.floor(cronOrMs));
@@ -828,7 +871,9 @@ export function createScheduler(options: SchedulerOptions = {}) {
       task.lastStatus = 'error';
       task.lastError = err instanceof Error ? err.message : String(err);
       try {
-        options.onError?.(task.name, err);
+        if (typeof safeOptions.onError === 'function') {
+          safeOptions.onError(task.name, err);
+        }
       } catch {
         // Isolate observer failures so remaining scheduled tasks still execute
       }

@@ -137,7 +137,15 @@ function splitIfNoneMatchTokens(header: string): string[] {
 }
 
 export function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
-  if (!ifNoneMatch || CONTROL_CHAR_RE.test(ifNoneMatch) || CONTROL_CHAR_RE.test(etag)) return false;
+  if (
+    typeof ifNoneMatch !== 'string' ||
+    typeof etag !== 'string' ||
+    !ifNoneMatch ||
+    CONTROL_CHAR_RE.test(ifNoneMatch) ||
+    CONTROL_CHAR_RE.test(etag)
+  ) {
+    return false;
+  }
   const trimmed = ifNoneMatch.trim();
   if (!trimmed) return false;
   if (trimmed === '*') return true;
@@ -171,7 +179,7 @@ export function renderSsrDocument(options: {
 }): string {
   const safeTitle = escapeHtml(options.title);
   const safeDesc = escapeHtml(options.description ?? 'Rendered with Valdevra.js Pro SSR');
-  const rawLang = options.lang ?? '';
+  const rawLang = typeof options.lang === 'string' ? options.lang : '';
   const safeLang = escapeHtml((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
   const nonceAttr = safeNonceAttr(options.nonce);
   const serializedState = serializeSsrStateJson(options.state);
@@ -183,7 +191,7 @@ export function renderSsrDocument(options: {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
     <meta name="description" content="${safeDesc}" />
-    ${options.headTags ?? ''}
+    ${typeof options.headTags === 'string' ? options.headTags : ''}
     <style${nonceAttr}>
       body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
       main { max-width: 720px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }
@@ -215,7 +223,7 @@ function mergeSafeStringProps(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const src of sources) {
-    if (!src) continue;
+    if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
     for (const [k, v] of Object.entries(src)) {
       if (typeof v === 'string') setSafeStringProp(out, k, v);
     }
@@ -289,14 +297,21 @@ export function compileAppRoutes(
   pages: PageDefinition<any>[],
   endpoints: EndpointDefinition<any, any, any, any>[]
 ) {
+  const safePages = Array.isArray(pages)
+    ? pages.filter((p) => p && typeof p === 'object' && !Array.isArray(p) && typeof p.path === 'string')
+    : [];
+  const safeEndpoints = Array.isArray(endpoints)
+    ? endpoints.filter((e) => e && typeof e === 'object' && !Array.isArray(e) && typeof e.path === 'string')
+    : [];
+
   function getManifest(): CompiledRouteManifest {
     return {
-      pages: pages.map((p) => ({
+      pages: safePages.map((p) => ({
         path: p.path,
         title: p.title,
         hasLoader: Boolean(p.loader),
       })),
-      endpoints: endpoints.map((e) => ({
+      endpoints: safeEndpoints.map((e) => ({
         id: e.id,
         method: e.method,
         path: e.path,
@@ -312,13 +327,14 @@ export function compileAppRoutes(
     explicitQuery: Record<string, string> = {}
   ): Promise<SsrRenderOutput> {
     const start = performance.now();
+    const safeRawPath = typeof rawPath === 'string' ? rawPath : '';
     let matched: PageDefinition<any> | undefined;
     let bestScore = -1;
     let resolvedParams: Record<string, string> = mergeSafeStringProps(explicitParams);
     let resolvedQuery: Record<string, string> = mergeSafeStringProps(explicitQuery);
 
-    for (const candidate of pages) {
-      const matchResult = matchPagePattern(candidate.path, rawPath);
+    for (const candidate of safePages) {
+      const matchResult = matchPagePattern(candidate.path, safeRawPath);
       if (matchResult && matchResult.score > bestScore) {
         bestScore = matchResult.score;
         matched = candidate;
@@ -330,14 +346,14 @@ export function compileAppRoutes(
     if (!matched) {
       const notFoundHtml = renderSsrDocument({
         title: '404 — Route Not Found',
-        bodyHtml: `<main><h1>404 Not Found</h1><p>No SSR route matched <code>${escapeHtml(rawPath)}</code>.</p></main>`,
-        state: { status: 404, path: rawPath },
+        bodyHtml: `<main><h1>404 Not Found</h1><p>No SSR route matched <code>${escapeHtml(safeRawPath)}</code>.</p></main>`,
+        state: { status: 404, path: safeRawPath },
       });
       return {
         html: notFoundHtml,
         title: '404 — Route Not Found',
         status: 404,
-        initialData: { status: 404, path: rawPath },
+        initialData: { status: 404, path: safeRawPath },
         renderDurationMs: Number((performance.now() - start).toFixed(3)),
         headers: { 'content-type': 'text/html; charset=utf-8', 'x-valdevra-ssr': 'miss' },
       };
@@ -347,8 +363,8 @@ export function compileAppRoutes(
       const data = matched.loader
         ? await matched.loader({ params: resolvedParams, query: resolvedQuery })
         : null;
-      const hashIdx = rawPath.indexOf('#');
-      const cleanRawPath = hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath;
+      const hashIdx = safeRawPath.indexOf('#');
+      const cleanRawPath = hashIdx >= 0 ? safeRawPath.slice(0, hashIdx) : safeRawPath;
       const bodyHtml = matched.renderBody(data, { path: cleanRawPath, params: resolvedParams });
       const html = renderSsrDocument({
         title: matched.title,
@@ -376,14 +392,14 @@ export function compileAppRoutes(
         title: '500 — Server Render Error',
         lang: matched.lang,
         nonce: matched.nonce,
-        bodyHtml: `<main><h1>500 Server Render Error</h1><p>Failed to render route <code>${escapeHtml(rawPath)}</code>.</p></main>`,
-        state: { status: 500, path: rawPath },
+        bodyHtml: `<main><h1>500 Server Render Error</h1><p>Failed to render route <code>${escapeHtml(safeRawPath)}</code>.</p></main>`,
+        state: { status: 500, path: safeRawPath },
       });
       return {
         html: errorHtml,
         title: '500 — Server Render Error',
         status: 500,
-        initialData: { status: 500, path: rawPath },
+        initialData: { status: 500, path: safeRawPath },
         renderDurationMs: Number((performance.now() - start).toFixed(3)),
         headers: {
           'content-type': 'text/html; charset=utf-8',
@@ -394,8 +410,8 @@ export function compileAppRoutes(
   }
 
   return {
-    pages,
-    endpoints,
+    pages: safePages,
+    endpoints: safeEndpoints,
     getManifest,
     renderPage,
   };
@@ -432,10 +448,14 @@ export function mountEndpoints(
   endpoints: EndpointDefinition<any, any, any, any>[],
   options: MountEndpointsOptions = {}
 ): number {
+  const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const safeEndpoints = Array.isArray(endpoints) ? endpoints : [];
   let mounted = 0;
 
-  for (const ep of endpoints) {
-    if (!ep.handler) continue;
+  for (const ep of safeEndpoints) {
+    if (!ep || typeof ep !== 'object' || Array.isArray(ep) || !ep.handler || typeof ep.method !== 'string') {
+      continue;
+    }
     const methodKey = ep.method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
     const registrar = app[methodKey];
     if (typeof registrar !== 'function') continue;
@@ -443,15 +463,19 @@ export function mountEndpoints(
     registrar.call(app, ep.path, async (req: ExpressLikeRequest, res: ExpressLikeResponse) => {
       try {
         const normalizedHeaders: Record<string, string> = {};
-        for (const [k, v] of Object.entries(req.headers ?? {})) {
-          const lowerKey = k.toLowerCase();
-          if (typeof v === 'string') setSafeStringProp(normalizedHeaders, lowerKey, v);
-          else if (Array.isArray(v) && v.length > 0) setSafeStringProp(normalizedHeaders, lowerKey, String(v[0]));
+        if (req.headers && typeof req.headers === 'object' && !Array.isArray(req.headers)) {
+          for (const [k, v] of Object.entries(req.headers)) {
+            const lowerKey = k.toLowerCase();
+            if (typeof v === 'string') setSafeStringProp(normalizedHeaders, lowerKey, v);
+            else if (Array.isArray(v) && v.length > 0 && typeof v[0] === 'string') {
+              setSafeStringProp(normalizedHeaders, lowerKey, v[0]);
+            }
+          }
         }
 
         let verifiedUser: Record<string, unknown> | undefined;
         if (ep.authRequired) {
-          if (!options.verifyAuth) {
+          if (!safeOptions.verifyAuth) {
             res.status(401).json({ error: 'Authentication required (no auth verifier configured)' });
             return;
           }
@@ -464,7 +488,7 @@ export function mountEndpoints(
             res.status(401).json({ error: 'Missing Bearer authorization token' });
             return;
           }
-          const claims = await options.verifyAuth(token);
+          const claims = await safeOptions.verifyAuth(token);
           if (!claims) {
             res.status(403).json({ error: 'Invalid or expired token' });
             return;
@@ -483,8 +507,10 @@ export function mountEndpoints(
         }
 
         let query: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(req.query ?? {})) {
-          if (typeof v === 'string') setSafeStringProp(query, k, v);
+        if (req.query && typeof req.query === 'object' && !Array.isArray(req.query)) {
+          for (const [k, v] of Object.entries(req.query)) {
+            if (typeof v === 'string') setSafeStringProp(query, k, v);
+          }
         }
         if (ep.querySchema) {
           const parsedQuery = await adaptSchema(ep.querySchema).safeParseAsync(query);
@@ -496,8 +522,10 @@ export function mountEndpoints(
         }
 
         const safeParams: Record<string, string> = {};
-        for (const [k, v] of Object.entries(req.params ?? {})) {
-          if (typeof v === 'string') setSafeStringProp(safeParams, k, v);
+        if (req.params && typeof req.params === 'object' && !Array.isArray(req.params)) {
+          for (const [k, v] of Object.entries(req.params)) {
+            if (typeof v === 'string') setSafeStringProp(safeParams, k, v);
+          }
         }
 
         let validatedHeaders: unknown = normalizedHeaders;
@@ -539,7 +567,7 @@ export function mountEndpoints(
           return;
         }
         if (err instanceof ValdevraHttpError) {
-          const expose = err.expose || options.exposeInternalErrors === true;
+          const expose = err.expose || safeOptions.exposeInternalErrors === true;
           res.status(err.statusCode).json({
             error: expose ? err.message : 'Internal endpoint execution error',
             code: err.code,
@@ -547,7 +575,7 @@ export function mountEndpoints(
           });
           return;
         }
-        const exposeInternal = options.exposeInternalErrors === true;
+        const exposeInternal = safeOptions.exposeInternalErrors === true;
         res.status(500).json({
           error:
             exposeInternal && err instanceof Error
@@ -580,20 +608,24 @@ function weakHtmlEtag(html: string): string {
 }
 
 export function createRenderCache(options: RenderCacheOptions = {}) {
-  const defaultNamespace = options.namespace ?? 'render';
-  const cache = createTagCache(options);
+  const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const defaultNamespace = safeOptions.namespace ?? 'render';
+  const cache = createTagCache(safeOptions);
 
-  const normalizeRenderTag = (t: unknown) => String(t).replace(CONTROL_CHAR_GLOBAL_RE, '').trim();
+  const normalizeRenderTag = (t: unknown) =>
+    typeof t === 'string' ? t.replace(CONTROL_CHAR_GLOBAL_RE, '').trim() : '';
 
   async function getOrRenderHtml(
     key: string,
     renderFn: () => Promise<string> | string,
     opts: TagCacheSetOptions = {}
   ): Promise<{ artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
-    const namespace = opts.namespace ?? defaultNamespace;
+    const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+    const namespace = safeOpts.namespace ?? defaultNamespace;
+    const rawTags = Array.isArray(safeOpts.tags) ? safeOpts.tags : [];
     const tags = Array.from(
       new Set(
-        (opts.tags ?? [])
+        rawTags
           .map(normalizeRenderTag)
           .filter(Boolean)
       )
@@ -606,11 +638,11 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
           html,
           etag: weakHtmlEtag(html),
           tags,
-          renderedAt: (options.now ?? Date.now)(),
+          renderedAt: (safeOptions.now ?? Date.now)(),
           byteSize: utf8.encode(html).byteLength,
         };
       },
-      { ...opts, namespace, tags }
+      { ...safeOpts, namespace, tags }
     );
     return { artifact: value, source };
   }
@@ -635,11 +667,17 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
     result: { artifact: CachedRenderArtifact; source: 'hit' | 'swr' | 'miss' | 'deduped' },
     optionsOut: { status?: number; cacheControl?: string; contentType?: string } = {}
   ): Response {
-    const contentType = optionsOut.contentType ?? 'text/html; charset=utf-8';
-    if (CONTROL_CHAR_RE.test(contentType)) {
+    const safeOut =
+      optionsOut && typeof optionsOut === 'object' && !Array.isArray(optionsOut) ? optionsOut : {};
+    const contentType =
+      safeOut.contentType === undefined ? 'text/html; charset=utf-8' : safeOut.contentType;
+    if (typeof contentType !== 'string' || CONTROL_CHAR_RE.test(contentType)) {
       throw new Error('Invalid render cache content-type header value');
     }
-    if (optionsOut.cacheControl !== undefined && CONTROL_CHAR_RE.test(optionsOut.cacheControl)) {
+    if (
+      safeOut.cacheControl !== undefined &&
+      (typeof safeOut.cacheControl !== 'string' || CONTROL_CHAR_RE.test(safeOut.cacheControl))
+    ) {
       throw new Error('Invalid render cache cache-control header value');
     }
 
@@ -654,10 +692,10 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
         ? 'STALE'
         : 'MISS'
     );
-    if (optionsOut.cacheControl) {
-      headers.set('cache-control', optionsOut.cacheControl);
+    if (safeOut.cacheControl) {
+      headers.set('cache-control', safeOut.cacheControl);
     }
-    if (result.artifact.tags.length > 0) {
+    if (Array.isArray(result.artifact.tags) && result.artifact.tags.length > 0) {
       headers.set('x-valdevra-tags', result.artifact.tags.join(','));
     }
 
@@ -671,7 +709,7 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
       headers.delete('transfer-encoding');
       return new Response(null, { status: 304, headers });
     }
-    const status = optionsOut.status ?? 200;
+    const status = safeOut.status ?? 200;
     const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
     if (method === 'HEAD' || isNullBodyStatus) {
       headers.delete('content-length');

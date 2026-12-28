@@ -210,7 +210,26 @@ Commands:
   --help, -h                  Show this help message
 `;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function assertProjectDir(projectDir: unknown): string {
+  if (typeof projectDir !== 'string' || !projectDir.trim() || /[\x00-\x1f\x7f]/.test(projectDir)) {
+    throw new TypeError('Valdevra CLI: projectDir must be a non-empty string without control characters.');
+  }
+  return path.resolve(projectDir);
+}
+
 function ensureInsideDir(rootDir: string, relativePath: string): string {
+  if (typeof rootDir !== 'string' || !rootDir.trim()) {
+    throw new TypeError('Target root directory must be a non-empty string.');
+  }
+  if (typeof relativePath !== 'string' || /[\x00-\x1f\x7f]/.test(relativePath)) {
+    throw new Error(`Refusing unsafe relative path: "${String(relativePath)}"`);
+  }
   const resolvedRoot = path.resolve(rootDir);
   const resolvedTarget = path.resolve(resolvedRoot, relativePath);
   if (
@@ -224,6 +243,9 @@ function ensureInsideDir(rootDir: string, relativePath: string): string {
 
 
 function decodeSafeRequestPath(rawPathname: string): string {
+  if (typeof rawPathname !== 'string') {
+    throw new Error('Unsafe path encoding');
+  }
   let decodedPath = rawPathname;
   let converged = false;
   for (let i = 0; i < 8; i++) {
@@ -241,11 +263,15 @@ function decodeSafeRequestPath(rawPathname: string): string {
 }
 
 function formatUrlBaseHost(host: string): string {
+  if (typeof host !== 'string') return '';
   const trimmed = host.trim();
   return trimmed.includes(':') && !trimmed.startsWith('[') ? `[${trimmed}]` : trimmed;
 }
 
 function assertRealPathInsideRoot(rootDir: string, filePath: string): string {
+  if (typeof rootDir !== 'string' || typeof filePath !== 'string') {
+    throw new Error('Path escapes root via symlink');
+  }
   const realRoot = fs.realpathSync(rootDir);
   const realFile = fs.realpathSync(filePath);
   const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
@@ -289,7 +315,8 @@ function loadProjectCompilerAliases(
       // Ignore malformed optional tsconfig.json comments/trailing commas
     }
   }
-  for (const item of cliAliases ?? []) {
+  for (const item of Array.isArray(cliAliases) ? cliAliases : []) {
+    if (typeof item !== 'string') continue;
     const eqIdx = item.indexOf('=');
     if (eqIdx <= 0) continue;
     const key = item.slice(0, eqIdx).trim();
@@ -302,9 +329,10 @@ function loadProjectCompilerAliases(
 }
 
 function parseCliDefineFlags(flags?: string[]): Record<string, CompilerDefineValue> | undefined {
-  if (!flags || flags.length === 0) return undefined;
+  if (!Array.isArray(flags) || flags.length === 0) return undefined;
   const out: Record<string, CompilerDefineValue> = Object.create(null) as Record<string, CompilerDefineValue>;
   for (const item of flags) {
+    if (typeof item !== 'string') continue;
     const eqIdx = item.indexOf('=');
     if (eqIdx <= 0) continue;
     const key = item.slice(0, eqIdx).trim();
@@ -331,8 +359,14 @@ function writeScaffoldFiles(
   files: Array<{ path: string; content: string }>,
   overwrite = true
 ): string[] {
+  if (!Array.isArray(files)) {
+    throw new TypeError('writeScaffoldFiles: files must be an array.');
+  }
   const written: string[] = [];
   for (const file of files) {
+    if (!isPlainRecord(file) || typeof file.path !== 'string' || typeof file.content !== 'string') {
+      throw new TypeError('writeScaffoldFiles: each file entry must have string path and content.');
+    }
     const absPath = ensureInsideDir(targetDir, file.path);
     if (!overwrite && fs.existsSync(absPath)) {
       throw new Error(`File already exists: ${file.path} (pass --force to overwrite)`);
@@ -345,6 +379,7 @@ function writeScaffoldFiles(
 }
 
 function parseDecimalIntInRange(raw: string, min: number, max: number): number | null {
+  if (typeof raw !== 'string' || !Number.isFinite(min) || !Number.isFinite(max)) return null;
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const num = Number(trimmed);
@@ -364,6 +399,7 @@ function findAncestorFile(startDir: string, segments: string[]): string | null {
 }
 
 function normalizeCompilerTarget(raw: string): CompilerTarget | null {
+  if (typeof raw !== 'string') return null;
   const normalized = raw.trim().toLowerCase();
   if (normalized === 'client') return 'client';
   if (normalized === 'server' || normalized === 'node') return 'server';
@@ -457,7 +493,7 @@ function writeAndReportScaffold(
 }
 
 function parseFieldSpecs(rawFields?: string): ScaffoldFieldSpec[] {
-  if (!rawFields || !rawFields.trim()) {
+  if (typeof rawFields !== 'string' || !rawFields.trim()) {
     return [{ name: 'title', type: 'string', required: true, min: 2 }];
   }
   return rawFields
@@ -635,7 +671,8 @@ export function inspectValdevraProject(
   projectDir: string,
   target: InspectTarget = 'all'
 ): ValdevraInspectReport {
-  const rootDir = path.resolve(projectDir);
+  const rootDir = assertProjectDir(projectDir);
+  const safeTarget: InspectTarget = typeof target === 'string' ? target : 'all';
   const config: ValdevraInspectReport['config'] = {};
 
   let rootDepsList: string[] = [];
@@ -683,8 +720,13 @@ export function inspectValdevraProject(
   for (const candidate of ['valdevra.config.ts', 'valdevra.config.mts', 'valdevra.config.js', 'valdevra.config.mjs']) {
     const cfgPath = path.join(rootDir, candidate);
     if (!fs.existsSync(cfgPath)) continue;
+    let raw = '';
+    try {
+      raw = fs.readFileSync(cfgPath, 'utf8');
+    } catch {
+      continue;
+    }
     config.configFile = candidate;
-    const raw = fs.readFileSync(cfgPath, 'utf8');
     const appMatch = raw.match(/['"]?appName['"]?\s*:\s*['"`]([^'"`]+)['"`]/);
     const targetMatch = raw.match(/['"]?target['"]?\s*:\s*['"`](edge|node|static)['"`]/);
     const routingMatch = raw.match(/['"]?routing['"]?\s*:\s*['"`](file-based|declarative)['"`]/);
@@ -1104,7 +1146,13 @@ export function inspectValdevraProject(
 
   const packagesDir = path.join(rootDir, 'packages');
   if (fs.existsSync(packagesDir)) {
-    for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+    let packageEntries: fs.Dirent[] = [];
+    try {
+      packageEntries = fs.readdirSync(packagesDir, { withFileTypes: true });
+    } catch {
+      packageEntries = [];
+    }
+    for (const entry of packageEntries) {
       if (!entry.isDirectory()) continue;
       const wsPkgPath = path.join(packagesDir, entry.name, 'package.json');
       if (!fs.existsSync(wsPkgPath)) continue;
@@ -1168,7 +1216,7 @@ export function inspectValdevraProject(
   const undeclaredExternalImports = externalImportsUsed.filter((pkg) => !declaredAll.has(pkg));
 
   return {
-    target,
+    target: safeTarget,
     rootDir,
     release: VALDEVRA_RELEASE,
     sdkVersion: VALDEVRA_SDK_VERSION,
@@ -1268,22 +1316,37 @@ export function analyzeValdevraProject(
   projectDir: string,
   options: AnalyzeProjectOptions = {}
 ): ValdevraAnalyzeReport {
-  const rootDir = path.resolve(projectDir);
-  const target: CompilerTarget = options.target ?? 'client';
-  const rawBudget = Number(options.budgetKb ?? 500);
+  const rootDir = assertProjectDir(projectDir);
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const target: CompilerTarget =
+    typeof safeOptions.target === 'string'
+      ? (normalizeCompilerTarget(safeOptions.target) ?? 'client')
+      : 'client';
+  const rawBudget = Number(safeOptions.budgetKb ?? 500);
   const budgetKb = Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 500;
   const budgetBytes = Math.max(1, Math.round(budgetKb * 1024));
 
   const sourceFiles = collectProjectSourceFiles(rootDir);
   const aliases = loadProjectCompilerAliases(rootDir);
-  const modules = sourceFiles.map((abs) => ({
-    file: path.relative(rootDir, abs).replace(/\\/g, '/'),
-    source: fs.readFileSync(abs, 'utf8'),
-  }));
+  const modules: Array<{ file: string; source: string }> = [];
+  for (const abs of sourceFiles) {
+    try {
+      modules.push({
+        file: path.relative(rootDir, abs).replace(/\\/g, '/'),
+        source: fs.readFileSync(abs, 'utf8'),
+      });
+    } catch {
+      // Skip unreadable or concurrently deleted source files
+    }
+  }
 
   const fileSet = new Set(modules.map((m) => m.file));
+  const explicitEntry =
+    typeof safeOptions.entry === 'string' && safeOptions.entry.trim()
+      ? safeOptions.entry.trim()
+      : undefined;
   const entryCandidate =
-    options.entry ??
+    explicitEntry ??
     ['src/main.ts', 'src/main.tsx', 'src/App.tsx', 'src/index.ts'].find((candidate) =>
       fileSet.has(candidate)
     ) ??
@@ -1297,8 +1360,8 @@ export function analyzeValdevraProject(
     minify: true,
     sourceMaps: false,
     aliases,
-    treeShakeExports: options.treeShake ? true : undefined,
-    splitSharedChunks: options.sharedChunks !== false,
+    treeShakeExports: safeOptions.treeShake ? true : undefined,
+    splitSharedChunks: safeOptions.sharedChunks !== false,
   });
 
   const resolveRelEdge = (fromRel: string, spec: string): string | null => {
@@ -1335,20 +1398,30 @@ export function analyzeValdevraProject(
     const absArtifactDir = path.join(rootDir, relArtifactDir);
     if (!fs.existsSync(absArtifactDir)) continue;
     const walkArtifacts = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walkArtifacts(full);
-        } else if (/\.(?:js|mjs|css)$/i.test(entry.name)) {
-          const buf = fs.readFileSync(full);
-          const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
-          buildArtifacts.push({
-            dir: relArtifactDir,
-            file: path.relative(absArtifactDir, full).replace(/\\/g, '/'),
-            rawBytes: buf.byteLength,
-            gzipBytes,
-            exceedsBudget: buf.byteLength > budgetBytes,
-          });
+        } else if (entry.isFile() && /\.(?:js|mjs|css)$/i.test(entry.name)) {
+          try {
+            const buf = fs.readFileSync(full);
+            const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+            buildArtifacts.push({
+              dir: relArtifactDir,
+              file: path.relative(absArtifactDir, full).replace(/\\/g, '/'),
+              rawBytes: buf.byteLength,
+              gzipBytes,
+              exceedsBudget: buf.byteLength > budgetBytes,
+            });
+          } catch {
+            // Skip unreadable or concurrently deleted build artifacts
+          }
         }
       }
     };
@@ -1445,7 +1518,7 @@ export function analyzeValdevraProject(
 }
 
 export function lintValdevraProject(projectDir: string): ValdevraLintReport {
-  const rootDir = path.resolve(projectDir);
+  const rootDir = assertProjectDir(projectDir);
   const sourceFiles = collectProjectSourceFiles(rootDir);
   const issues: ValdevraLintIssue[] = [];
   const edgeMap = new Map<string, string[]>();
@@ -1625,11 +1698,22 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
   // 6. Workspace package & env hygiene checks
   const pkgsDir = path.join(rootDir, 'packages');
   if (fs.existsSync(pkgsDir)) {
-    for (const entry of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(pkgsDir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const pkgJsonPath = path.join(pkgsDir, entry.name, 'package.json');
       if (!fs.existsSync(pkgJsonPath)) continue;
-      const raw = fs.readFileSync(pkgJsonPath, 'utf8');
+      let raw = '';
+      try {
+        raw = fs.readFileSync(pkgJsonPath, 'utf8');
+      } catch {
+        continue;
+      }
       if (raw.includes('"workspace:')) {
         issues.push({
           level: 'error',
@@ -1645,7 +1729,14 @@ export function lintValdevraProject(projectDir: string): ValdevraLintReport {
   const envPath = path.join(rootDir, '.env');
   const gitignorePath = path.join(rootDir, '.gitignore');
   if (fs.existsSync(envPath)) {
-    const gi = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf8') : '';
+    let gi = '';
+    if (fs.existsSync(gitignorePath)) {
+      try {
+        gi = fs.readFileSync(gitignorePath, 'utf8');
+      } catch {
+        gi = '';
+      }
+    }
     if (!/^\s*\.env\b/m.test(gi)) {
       issues.push({
         level: 'warning',
@@ -1677,14 +1768,24 @@ function measureDirStats(dirPath: string): { files: number; bytes: number; chunk
   let bytes = 0;
   let chunks = 0;
   const walk = (dir: string) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.isFile()) {
-        files += 1;
-        bytes += fs.statSync(full).size;
-        if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs')) chunks += 1;
+        try {
+          bytes += fs.statSync(full).size;
+          files += 1;
+          if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs')) chunks += 1;
+        } catch {
+          // Skip unreadable or concurrently deleted cache entries
+        }
       }
     }
   };
@@ -1693,7 +1794,7 @@ function measureDirStats(dirPath: string): { files: number; bytes: number; chunk
 }
 
 export function inspectValdevraCache(projectDir: string): ValdevraCacheReport {
-  const rootDir = path.resolve(projectDir);
+  const rootDir = assertProjectDir(projectDir);
   const cacheDir = path.join(rootDir, '.valdevra');
   const exists = fs.existsSync(cacheDir);
   const runtimeCache = measureDirStats(path.join(cacheDir, 'cache'));
@@ -1702,8 +1803,8 @@ export function inspectValdevraCache(projectDir: string): ValdevraCacheReport {
   let migApplied = 0;
   let migBytes = 0;
   if (fs.existsSync(migPath)) {
-    migBytes = fs.statSync(migPath).size;
     try {
+      migBytes = fs.statSync(migPath).size;
       const parsed: unknown = JSON.parse(fs.readFileSync(migPath, 'utf8'));
       const applied =
         parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -1752,7 +1853,8 @@ export function initValdevraProject(
   projectDir: string,
   options: InitProjectOptions = {}
 ): ValdevraInitReport {
-  const rootDir = path.resolve(projectDir);
+  const rootDir = assertProjectDir(projectDir);
+  const safeOptions = isPlainRecord(options) ? options : {};
   fs.mkdirSync(rootDir, { recursive: true });
 
   let existingPkg: Record<string, unknown> | null = null;
@@ -1769,19 +1871,35 @@ export function initValdevraProject(
   }
 
   const rawAppName =
-    options.appName?.trim() ||
+    (typeof safeOptions.appName === 'string' && safeOptions.appName.trim()) ||
     (typeof existingPkg?.name === 'string' && existingPkg.name.trim()) ||
     path.basename(rootDir) ||
     'valdevra-app';
 
+  const safeTarget: RuntimeTarget =
+    safeOptions.target === 'edge' || safeOptions.target === 'node' || safeOptions.target === 'static'
+      ? safeOptions.target
+      : 'edge';
+  const safeRouting: RoutingMode =
+    safeOptions.routing === 'file-based' || safeOptions.routing === 'declarative'
+      ? safeOptions.routing
+      : 'file-based';
+  const safePort =
+    typeof safeOptions.port === 'number' &&
+    Number.isInteger(safeOptions.port) &&
+    safeOptions.port >= 0 &&
+    safeOptions.port <= 65535
+      ? safeOptions.port
+      : 3000;
+
   const resolvedConfig = defineConfig({
     appName: rawAppName,
-    target: options.target ?? 'edge',
-    routing: options.routing ?? 'file-based',
-    port: options.port ?? 3000,
+    target: safeTarget,
+    routing: safeRouting,
+    port: safePort,
   });
 
-  const force = Boolean(options.force);
+  const force = Boolean(safeOptions.force);
   const createdFiles: string[] = [];
   const skippedFiles: string[] = [];
   const overwrittenFiles: string[] = [];
@@ -1955,8 +2073,9 @@ export function formatValdevraProject(
   projectDir: string,
   options: FormatProjectOptions = {}
 ): ValdevraFormatReport {
-  const rootDir = path.resolve(projectDir);
-  const write = Boolean(options.write);
+  const rootDir = assertProjectDir(projectDir);
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const write = Boolean(safeOptions.write);
   const targets: string[] = [];
 
   const collectDir = (dir: string) => {
@@ -1982,11 +2101,17 @@ export function formatValdevraProject(
     }
   };
 
-  if (options.paths && options.paths.length > 0) {
-    for (const p of options.paths) {
+  if (Array.isArray(safeOptions.paths) && safeOptions.paths.length > 0) {
+    for (const p of safeOptions.paths) {
+      if (typeof p !== 'string') continue;
       const abs = ensureInsideDir(rootDir, p);
       if (!fs.existsSync(abs)) continue;
-      const stat = fs.statSync(abs);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(abs);
+      } catch {
+        continue;
+      }
       if (stat.isDirectory()) {
         collectDir(abs);
       } else if (stat.isFile() && FORMATTABLE_EXT_RE.test(abs)) {
@@ -2003,10 +2128,15 @@ export function formatValdevraProject(
   let filesWritten = 0;
 
   for (const absFile of uniqueSorted) {
-    const stat = fs.statSync(absFile);
-    if (stat.size > 1_048_576) continue;
+    let raw: string;
+    try {
+      const stat = fs.statSync(absFile);
+      if (!stat.isFile() || stat.size > 1_048_576) continue;
+      raw = fs.readFileSync(absFile, 'utf8');
+    } catch {
+      continue;
+    }
     const rel = path.relative(rootDir, absFile).replace(/\\/g, '/');
-    const raw = fs.readFileSync(absFile, 'utf8');
     const { formatted, reasons } = formatSourceText(rel, raw);
     const changed = formatted !== raw;
     if (changed) {
@@ -2081,11 +2211,12 @@ export function checkValdevraUpgrade(
   projectDir: string,
   options: UpgradeProjectOptions = {}
 ): ValdevraUpgradeReport {
-  const rootDir = path.resolve(projectDir);
-  const applyWrite = Boolean(options.write) && !options.dryRun;
+  const rootDir = assertProjectDir(projectDir);
+  const safeOptions = isPlainRecord(options) ? options : {};
+  const applyWrite = Boolean(safeOptions.write) && !safeOptions.dryRun;
   const mode: ValdevraUpgradeReport['mode'] = applyWrite
     ? 'write'
-    : options.dryRun
+    : safeOptions.dryRun
     ? 'dry-run'
     : 'check';
 
@@ -2117,7 +2248,13 @@ export function checkValdevraUpgrade(
   }
   const pkgsDir = path.join(rootDir, 'packages');
   if (fs.existsSync(pkgsDir)) {
-    for (const entry of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(pkgsDir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const subPkg = path.join(pkgsDir, entry.name, 'package.json');
       if (fs.existsSync(subPkg)) {
@@ -2157,7 +2294,7 @@ export function checkValdevraUpgrade(
       const record = group as Record<string, string>;
 
       for (const [depName, spec] of Object.entries(record)) {
-        if (!depName.startsWith('@valdevra/') || typeof spec !== 'string') continue;
+        if (!depName.startsWith('@valdevra/') || UNSAFE_CLI_KEYS.has(depName) || typeof spec !== 'string') continue;
 
         if (spec.startsWith('workspace:')) {
           const finding: ValdevraUpgradeFinding = {
@@ -2198,7 +2335,7 @@ export function checkValdevraUpgrade(
       }
     }
 
-    const engines = manifest.engines as Record<string, unknown> | undefined;
+    const engines = isPlainRecord(manifest.engines) ? manifest.engines : undefined;
     if (pkgFile.rel === 'package.json' && (!engines || typeof engines.node !== 'string')) {
       findings.push({
         code: 'VWF_UPGRADE_ENGINES_NODE',
@@ -2441,18 +2578,26 @@ function collectLocalDocFiles(rootDir: string): string[] {
   }
   const docsDir = path.join(rootDir, 'docs');
   if (fs.existsSync(docsDir)) {
-    for (const entry of fs.readdirSync(docsDir, { withFileTypes: true })) {
-      if (entry.isFile() && /\.md$/i.test(entry.name)) {
-        found.push(`docs/${entry.name}`);
+    try {
+      for (const entry of fs.readdirSync(docsDir, { withFileTypes: true })) {
+        if (entry.isFile() && /\.md$/i.test(entry.name)) {
+          found.push(`docs/${entry.name}`);
+        }
       }
+    } catch {
+      // Ignore unreadable docs directory
     }
   }
   const pkgsDir = path.join(rootDir, 'packages');
   if (fs.existsSync(pkgsDir)) {
-    for (const entry of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const rel = `packages/${entry.name}/README.md`;
-      if (fs.existsSync(path.join(rootDir, rel))) found.push(rel);
+    try {
+      for (const entry of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const rel = `packages/${entry.name}/README.md`;
+        if (fs.existsSync(path.join(rootDir, rel))) found.push(rel);
+      }
+    } catch {
+      // Ignore unreadable packages directory
     }
   }
   return found.sort();
@@ -2462,7 +2607,8 @@ export function lookupValdevraDocs(
   projectDir: string,
   options: { topic?: string; search?: string } = {}
 ): ValdevraDocsReport {
-  const rootDir = path.resolve(projectDir);
+  const rootDir = assertProjectDir(projectDir);
+  const safeOptions = isPlainRecord(options) ? options : {};
   const localDocFiles = collectLocalDocFiles(rootDir);
   const localDocSet = new Set(localDocFiles);
 
@@ -2471,8 +2617,8 @@ export function lookupValdevraDocs(
     docFile: topic.docFile && localDocSet.has(topic.docFile) ? topic.docFile : undefined,
   }));
 
-  const searchQuery = options.search?.trim();
-  const topicId = options.topic?.trim().toLowerCase();
+  const searchQuery = typeof safeOptions.search === 'string' ? safeOptions.search.trim() : undefined;
+  const topicId = typeof safeOptions.topic === 'string' ? safeOptions.topic.trim().toLowerCase() : undefined;
 
   if (topicId) {
     const exact =
@@ -2523,9 +2669,17 @@ export async function runValdevraCli(
   argv: string[],
   io: ValdevraCliIO = {}
 ): Promise<number> {
-  const cwd = path.resolve(io.cwd ?? process.cwd());
-  const log = io.log ?? ((line: string) => console.log(line));
-  const error = io.error ?? ((line: string) => console.error(line));
+  const safeIo = isPlainRecord(io) ? io : {};
+  const cwd = path.resolve(typeof safeIo.cwd === 'string' && safeIo.cwd.trim() ? safeIo.cwd : process.cwd());
+  const log: (line: string) => void =
+    typeof safeIo.log === 'function' ? (safeIo.log as (line: string) => void) : ((line: string) => console.log(line));
+  const error: (line: string) => void =
+    typeof safeIo.error === 'function' ? (safeIo.error as (line: string) => void) : ((line: string) => console.error(line));
+
+  if (!Array.isArray(argv) || argv.some((arg) => typeof arg !== 'string')) {
+    error('Valdevra CLI: argv must be an array of strings.');
+    return 1;
+  }
 
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h') || argv[0] === 'help') {
     log(CLI_HELP);
@@ -5580,19 +5734,39 @@ export interface ValdevraDevServerHandle {
 export async function createValdevraDevServer(
   options: ValdevraDevServerOptions
 ): Promise<ValdevraDevServerHandle> {
-  const rootDir = path.resolve(options.projectDir);
-  const host = options.host ?? '127.0.0.1';
-  const requestedPort = options.port ?? 3000;
-  const compilerTarget: CompilerTarget = options.target ?? 'client';
-  const outDir = options.outDir
-    ? path.resolve(rootDir, options.outDir)
-    : path.join(rootDir, '.valdevra', 'dist');
+  if (!isPlainRecord(options)) {
+    throw new TypeError('createValdevraDevServer: options must be a plain object.');
+  }
+  const rootDir = assertProjectDir(options.projectDir);
+  const host = typeof options.host === 'string' && options.host.trim() ? options.host.trim() : '127.0.0.1';
+  if (/[\x00-\x1f\x7f]/.test(host)) {
+    throw new TypeError('createValdevraDevServer: host must not contain control characters.');
+  }
+  const requestedPort =
+    typeof options.port === 'number' &&
+    Number.isInteger(options.port) &&
+    options.port >= 0 &&
+    options.port <= 65535
+      ? options.port
+      : 3000;
+  const compilerTarget: CompilerTarget =
+    typeof options.target === 'string'
+      ? (normalizeCompilerTarget(options.target) ?? 'client')
+      : 'client';
+  if (typeof options.outDir === 'string' && /[\x00-\x1f\x7f]/.test(options.outDir)) {
+    throw new TypeError('createValdevraDevServer: outDir must not contain control characters.');
+  }
+  const outDir =
+    typeof options.outDir === 'string' && options.outDir.trim()
+      ? path.resolve(rootDir, options.outDir)
+      : path.join(rootDir, '.valdevra', 'dist');
   const publicDir = path.join(rootDir, 'public');
-  const minify = options.minify ?? false;
+  const minify = Boolean(options.minify);
   const enableWatch = options.watch ?? true;
-  const debounceMs = Math.max(10, Math.floor(options.debounceMs ?? 40));
-  const log = options.log ?? (() => {});
-  const error = options.error ?? (() => {});
+  const rawDebounce = Number(options.debounceMs ?? 40);
+  const debounceMs = Math.max(10, Math.floor(Number.isFinite(rawDebounce) ? rawDebounce : 40));
+  const log = typeof options.log === 'function' ? options.log : (() => {});
+  const error = typeof options.error === 'function' ? options.error : (() => {});
   const ssePath = '/__valdevra/hmr';
 
   const sseClients = new Set<http.ServerResponse>();
@@ -5603,7 +5777,14 @@ export async function createValdevraDevServer(
   let lastUpdate: IncrementalCompileUpdate | null = null;
 
   function broadcastSse(event: string, data: Record<string, unknown>): void {
-    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    const safeEvent = String(event).replace(/[\x00-\x1f\x7f]+/g, '') || 'message';
+    let serializedData: string;
+    try {
+      serializedData = JSON.stringify(data);
+    } catch {
+      serializedData = '{}';
+    }
+    const frame = `event: ${safeEvent}\ndata: ${serializedData}\n\n`;
     for (const client of Array.from(sseClients)) {
       if (client.writableEnded || client.destroyed) {
         sseClients.delete(client);
@@ -5634,9 +5815,14 @@ export async function createValdevraDevServer(
         if (INSPECT_SKIP_DIRS.has(entry.name)) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walkCss(full);
-        else if (/\.css$/i.test(entry.name)) {
+        else if (entry.isFile() && /\.css$/i.test(entry.name)) {
+          let rawCss: string;
+          try {
+            rawCss = fs.readFileSync(full, 'utf8');
+          } catch {
+            continue;
+          }
           const rel = path.relative(rootDir, full).replace(/\\/g, '/');
-          const rawCss = fs.readFileSync(full, 'utf8');
           const scoped = scopeCss(rawCss, rel, { minify });
           scopedStyleFiles.push({
             path: `styles/${rel.replace(/\//g, '_')}`,
@@ -5652,10 +5838,17 @@ export async function createValdevraDevServer(
 
   function rebuild(explicitChangedPaths?: string[]): IncrementalCompileUpdate {
     const sourceFiles = collectProjectSourceFiles(rootDir);
-    const modules = sourceFiles.map((abs) => ({
-      file: path.relative(rootDir, abs).replace(/\\/g, '/'),
-      source: fs.readFileSync(abs, 'utf8'),
-    }));
+    const modules: Array<{ file: string; source: string }> = [];
+    for (const abs of sourceFiles) {
+      try {
+        modules.push({
+          file: path.relative(rootDir, abs).replace(/\\/g, '/'),
+          source: fs.readFileSync(abs, 'utf8'),
+        });
+      } catch {
+        // Skip unreadable or concurrently deleted source files during watch rebuild
+      }
+    }
     const entryCandidate =
       modules.find((m) => m.file === 'src/main.ts' || m.file === 'src/main.tsx' || m.file === 'src/index.ts')?.file ??
       modules[0]?.file ??
@@ -5676,8 +5869,10 @@ export async function createValdevraDevServer(
     let update = isInitial ? incremental.compile() : incremental.syncModules(modules);
 
     // Preserve non-JS asset change semantics (e.g. CSS-only or HTML-only edits)
-    if (!isInitial && explicitChangedPaths && explicitChangedPaths.length > 0) {
-      const normalizedExplicit = explicitChangedPaths.map((p) => p.replace(/\\/g, '/'));
+    if (!isInitial && Array.isArray(explicitChangedPaths) && explicitChangedPaths.length > 0) {
+      const normalizedExplicit = explicitChangedPaths
+        .filter((p): p is string => typeof p === 'string' && p.length > 0)
+        .map((p) => p.replace(/\\/g, '/'));
       const mergedChanged = Array.from(new Set([...update.changedFiles, ...normalizedExplicit]));
       const cssOnly =
         mergedChanged.length > 0 &&
@@ -5935,7 +6130,17 @@ export async function createValdevraDevServer(
 
     const mimeType = inferAssetMimeType(resolvedFilePath);
     if (mimeType.startsWith('text/html')) {
-      const rawHtml = fs.readFileSync(resolvedFilePath, 'utf8');
+      let rawHtml: string;
+      try {
+        rawHtml = fs.readFileSync(resolvedFilePath, 'utf8');
+      } catch {
+        res.writeHead(404, {
+          'content-type': 'application/json; charset=utf-8',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
+        return;
+      }
       const injected = injectLiveReloadHtml(rawHtml, { ssePath });
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -5946,7 +6151,17 @@ export async function createValdevraDevServer(
       return;
     }
 
-    const body = fs.readFileSync(resolvedFilePath);
+    let body: Buffer;
+    try {
+      body = fs.readFileSync(resolvedFilePath);
+    } catch {
+      res.writeHead(404, {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(method === 'HEAD' ? undefined : JSON.stringify({ error: 'Not Found', path: reqUrl.pathname }));
+      return;
+    }
     res.writeHead(200, {
       'content-type': mimeType,
       'cache-control': 'no-cache',

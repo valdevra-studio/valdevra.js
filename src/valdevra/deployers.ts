@@ -32,7 +32,8 @@ export interface GenerateDeployBundleOptions {
 }
 
 function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
-  const cleaned = String(raw ?? '')
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
@@ -47,23 +48,22 @@ function sanitizeDeploySlug(raw: string | undefined, fallback: string): string {
 }
 
 function sanitizeDeployValue(raw: string | undefined, fallback: string): string {
-  const cleaned = String(raw ?? '')
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
     .replace(/[\x00-\x1f\x7f"'`\\$]/g, '')
     .trim();
   return cleaned || fallback;
 }
 
 function sanitizeDeployPort(raw: number | undefined): number {
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > 65535) return 3000;
-  return n;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 65535) return 3000;
+  return raw;
 }
 
 function sanitizeHealthPath(raw: string | undefined, fallback = '/api/health'): string {
-  if (raw === undefined) return fallback;
-  const rawStr = String(raw);
-  if (CONTROL_CHAR_RE.test(rawStr)) return fallback;
-  const trimmed = rawStr.trim();
+  if (raw === undefined || typeof raw !== 'string') return fallback;
+  if (CONTROL_CHAR_RE.test(raw)) return fallback;
+  const trimmed = raw.trim();
   if (!trimmed || /["'`\\$\s?#]/.test(trimmed)) return fallback;
   const normalized = trimmed.replace(/\/+/g, '/');
   if (!normalized.startsWith('/')) return fallback;
@@ -88,7 +88,14 @@ const VALID_DEPLOY_PLATFORMS = new Set<DeployPlatform>([
 ]);
 
 export function generateDeployBundle(options: GenerateDeployBundleOptions): DeployManifestFile[] {
-  const { platform, config } = options;
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('generateDeployBundle: options must be a plain object');
+  }
+  const { platform } = options;
+  const config =
+    options.config && typeof options.config === 'object' && !Array.isArray(options.config)
+      ? options.config
+      : ({} as ResolvedValdevraConfig);
   if (!VALID_DEPLOY_PLATFORMS.has(platform)) {
     throw new RangeError(`Unsupported deploy platform "${String(platform)}"`);
   }
@@ -98,7 +105,9 @@ export function generateDeployBundle(options: GenerateDeployBundleOptions): Depl
   const region = sanitizeDeploySlug(options.region, 'iad');
   const healthPath = sanitizeHealthPath(options.healthPath, '/api/health');
   const rawCompatDate =
-    typeof options.compatibilityDate === 'string' ? options.compatibilityDate.trim() : '';
+    typeof options.compatibilityDate === 'string' && !CONTROL_CHAR_RE.test(options.compatibilityDate)
+      ? options.compatibilityDate.trim()
+      : '';
   const isValidCompatDate = (() => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawCompatDate);
     if (!m) return false;
@@ -305,7 +314,11 @@ kill_timeout = "5s"
 
 export function createDeploymentPlan(options: GenerateDeployBundleOptions): DeploymentPlan {
   const files = generateDeployBundle(options);
-  const { platform, config } = options;
+  const { platform } = options;
+  const config =
+    options.config && typeof options.config === 'object' && !Array.isArray(options.config)
+      ? options.config
+      : ({} as ResolvedValdevraConfig);
   const appSlug = sanitizeDeployValue(sanitizeDeploySlug(config.appName, 'valdevra-app'), 'valdevra-app');
   const port = sanitizeDeployPort(config.port);
   const healthPath = sanitizeHealthPath(options.healthPath, '/api/health');

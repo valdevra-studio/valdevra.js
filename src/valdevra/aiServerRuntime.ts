@@ -1,3 +1,4 @@
+import { CONTROL_CHAR_RE } from './htmlInternals.ts';
 import { v } from './validator.ts';
 import type { AuditLog } from './governance.ts';
 import { createCapabilityRegistry, defineCapability } from './governance.ts';
@@ -89,8 +90,44 @@ function safeJsonForSummary(value: unknown): string {
 }
 
 const MAX_SERVER_AI_PROMPT_CHARS = 16_384;
+const MAX_SERVER_AI_NOTE_CHARS = 2_048;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function normalizeAiIdentifier(raw: unknown, label: string, fallback?: string): string {
+  if (raw === undefined && fallback !== undefined) return fallback;
+  if (typeof raw !== 'string') {
+    throw new TypeError(`${label} must be a non-empty string`);
+  }
+  if (CONTROL_CHAR_RE.test(raw)) {
+    throw new TypeError(`${label} must not contain control characters`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new TypeError(`${label} must be a non-empty string`);
+  }
+  return trimmed;
+}
 
 export function createServerAiPlatform(options: ServerAiPlatformOptions): ServerAiPlatform {
+  if (!isPlainRecord(options)) {
+    throw new TypeError('createServerAiPlatform requires an options object');
+  }
+  if (typeof options.release !== 'string' || !options.release.trim() || CONTROL_CHAR_RE.test(options.release)) {
+    throw new TypeError('createServerAiPlatform requires a valid release string');
+  }
+  if (!options.auditLog || typeof options.auditLog.record !== 'function') {
+    throw new TypeError('createServerAiPlatform requires an auditLog with a record() method');
+  }
+  if (typeof options.getProjects !== 'function') {
+    throw new TypeError('createServerAiPlatform requires a getProjects() function');
+  }
+  if (typeof options.getHealthSummary !== 'function') {
+    throw new TypeError('createServerAiPlatform requires a getHealthSummary() function');
+  }
+  const release = options.release.trim();
   const memory = createMemoryService({ maxEntries: 200 });
   const observability = createAiObservabilityPlugin({ service: 'valdevra-pro-ai' });
   const guardrails = composeGuardrails('server-shield', [
@@ -131,15 +168,18 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
       query: v.string().default(''),
     }),
     execute: ({ query }, ctx) => {
-      const list = options.getProjects();
+      const rawList = options.getProjects();
+      const list = Array.isArray(rawList)
+        ? rawList.filter((p): p is ServerAiProjectRecord => isPlainRecord(p) as boolean)
+        : [];
       const q = query.trim().toLowerCase();
       const matched = q
         ? list.filter(
             (p) =>
-              p.name.toLowerCase().includes(q) ||
-              p.target.toLowerCase().includes(q) ||
-              p.region.toLowerCase().includes(q) ||
-              p.id.toLowerCase().includes(q)
+              (typeof p.name === 'string' && p.name.toLowerCase().includes(q)) ||
+              (typeof p.target === 'string' && p.target.toLowerCase().includes(q)) ||
+              (typeof p.region === 'string' && p.region.toLowerCase().includes(q)) ||
+              (typeof p.id === 'string' && p.id.toLowerCase().includes(q))
           )
         : list;
       ctx.setState('lastInspectedProjectCount', matched.length);
@@ -153,7 +193,9 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
     parameters: v.object({}),
     execute: async (_args, ctx) => {
       const summary = await options.getHealthSummary();
-      ctx.setState('lastClusterHealthStatus', summary.status);
+      const status =
+        isPlainRecord(summary) && typeof summary.status === 'string' ? summary.status : 'unknown';
+      ctx.setState('lastClusterHealthStatus', status);
       return summary;
     },
   });
@@ -186,7 +228,8 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
     pricing: { inputPerMillionUsd: 0.4, outputPerMillionUsd: 1.2 },
     responses: [
       async (req) => {
-        const last = req.messages[req.messages.length - 1];
+        const messages = Array.isArray(req?.messages) ? req.messages : [];
+        const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
         const lastParts = Array.isArray(last?.parts) ? last.parts : [];
         const toolResultPart = lastParts.find(
           (p) => Boolean(p && typeof p === 'object' && p.type === 'toolResult')
@@ -309,14 +352,14 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
 
   const mcpServer = createMcpServer({
     name: 'valdevra-studio-mcp',
-    version: options.release,
+    version: release,
     tools: [lookupProjectTool, clusterHealthTool, rolloutApprovalTool],
   });
 
   const a2aServer = createA2aServer({
     name: 'valdevra-server-coordinator',
     description: 'Valdevra.js Pro A2A Coordinator supporting live cluster inspection, MCP tools, and guarded rollouts.',
-    version: options.release,
+    version: release,
     url: '/api/valdevra/a2a',
     agent: coordinatorAgent,
     runner,
@@ -336,12 +379,12 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
     ],
   });
 
-  if (options.capabilities) {
+  if (options.capabilities && typeof options.capabilities.register === 'function') {
     options.capabilities.register(
       defineCapability({
         id: 'ai:health-probe',
         namespace: 'ai',
-        version: options.release,
+        version: release,
         description: 'Inspect server AI coordinator, MCP tools, memory index, and observability trace count',
         requiredPermissions: ['runtime:read'],
         inputSchema: v.object({}),
@@ -356,7 +399,8 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
           ctx.reportProgress(40, 'Querying server AI status');
           await ensureSeeded();
           const listRes = await mcpServer.handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-          const toolsList = ((listRes?.result as { tools?: unknown[] } | undefined)?.tools ?? []).length;
+          const rawTools = (listRes?.result as { tools?: unknown } | undefined)?.tools;
+          const toolsList = Array.isArray(rawTools) ? rawTools.length : 0;
           const entries = await memory.listEntries({ appName: 'valdevra-pro-server' });
           ctx.reportProgress(100, 'AI platform nominal');
           return {
@@ -378,11 +422,13 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
     async getStatus() {
       await ensureSeeded();
       const mcpList = await mcpServer.handleJsonRpc({ jsonrpc: '2.0', id: 'status', method: 'tools/list' });
-      const mcpTools =
-        ((mcpList?.result as { tools?: Array<{ name: string; description?: string }> } | undefined)?.tools) ?? [];
+      const rawMcpTools = (mcpList?.result as { tools?: unknown } | undefined)?.tools;
+      const mcpTools = Array.isArray(rawMcpTools)
+        ? (rawMcpTools as Array<{ name: string; description?: string }>)
+        : [];
       const memList = await memory.listEntries({ appName: 'valdevra-pro-server' });
       return {
-        release: options.release,
+        release,
         agents: [
           {
             name: coordinatorAgent.name,
@@ -399,23 +445,31 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
       };
     },
     async runTurn(input) {
-      if (typeof input?.message !== 'string' || !input.message.trim()) {
+      if (!isPlainRecord(input)) {
+        throw new TypeError('AI prompt input must be an object');
+      }
+      if (typeof input.message !== 'string' || !input.message.trim()) {
         throw new TypeError('AI prompt message must be a non-empty string');
       }
       if (input.message.length > MAX_SERVER_AI_PROMPT_CHARS) {
         throw new RangeError(`AI prompt message exceeds maximum length of ${MAX_SERVER_AI_PROMPT_CHARS} characters`);
       }
+      const userId = normalizeAiIdentifier(input.userId, 'AI userId', 'studio-developer');
+      const sessionId =
+        input.sessionId !== undefined
+          ? normalizeAiIdentifier(input.sessionId, 'AI sessionId')
+          : undefined;
       await ensureSeeded();
       const res = await runner.run({
-        userId: input.userId ?? 'studio-developer',
-        sessionId: input.sessionId,
+        userId,
+        sessionId,
         message: input.message.trim(),
       });
       options.auditLog.record({
         category: 'capability',
         action: 'ai:agent-turn',
         outcome: 'allowed',
-        actorId: input.userId ?? 'studio-developer',
+        actorId: userId,
         resource: res.sessionId,
         metadata: {
           events: res.events.length,
@@ -426,19 +480,28 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
       return res;
     },
     async approveTurn(input) {
-      if (typeof input?.sessionId !== 'string' || !input.sessionId.trim()) {
-        throw new TypeError('HITL approval requires a non-empty sessionId');
+      if (!isPlainRecord(input)) {
+        throw new TypeError('HITL approval input must be an object');
       }
-      if (typeof input?.ticketId !== 'string' || !input.ticketId.trim()) {
-        throw new TypeError('HITL approval requires a non-empty ticketId');
+      const sessionId = normalizeAiIdentifier(input.sessionId, 'HITL approval requires a non-empty sessionId');
+      const ticketId = normalizeAiIdentifier(input.ticketId, 'HITL approval requires a non-empty ticketId');
+      const userId = normalizeAiIdentifier(input.userId, 'HITL userId', 'studio-developer');
+      const reviewerId = normalizeAiIdentifier(input.reviewerId, 'HITL reviewerId', 'studio-reviewer');
+      if (input.note !== undefined) {
+        if (typeof input.note !== 'string') {
+          throw new TypeError('HITL approval note must be a string');
+        }
+        if (input.note.length > MAX_SERVER_AI_NOTE_CHARS) {
+          throw new RangeError(`HITL approval note exceeds maximum length of ${MAX_SERVER_AI_NOTE_CHARS} characters`);
+        }
       }
       const approved = input.approved === true;
       await ensureSeeded();
       const res = await runner.resume({
-        userId: input.userId ?? 'studio-developer',
-        sessionId: input.sessionId.trim(),
-        ticketId: input.ticketId.trim(),
-        reviewerId: input.reviewerId ?? 'studio-reviewer',
+        userId,
+        sessionId,
+        ticketId,
+        reviewerId,
         approved,
         note: input.note,
       });
@@ -446,8 +509,8 @@ export function createServerAiPlatform(options: ServerAiPlatformOptions): Server
         category: 'capability',
         action: approved ? 'ai:hitl-approved' : 'ai:hitl-rejected',
         outcome: approved ? 'allowed' : 'denied',
-        actorId: input.reviewerId ?? 'studio-reviewer',
-        resource: input.ticketId.trim(),
+        actorId: reviewerId,
+        resource: ticketId,
       });
       return res;
     },
