@@ -1,3 +1,4 @@
+import { isPlainObject } from '../runtimeInternals.ts';
 import {
   toCallbackContext,
   type AiCallbackContext,
@@ -110,17 +111,29 @@ export abstract class BaseAgent implements AiAgent {
     plugins?: AiAgentPlugin[];
     guardrails?: AiGuardrail[];
   }) {
-    if (!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(config.name)) {
+    if (!isPlainObject(config)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'Agent config must be a plain object');
+    }
+    if (typeof config.name !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(config.name)) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
-        `Agent name "${config.name}" must start with a letter or underscore and contain only letters, digits, "_" or "-"`
+        `Agent name "${typeof config.name === 'string' ? config.name : ''}" must start with a letter or underscore and contain only letters, digits, "_" or "-"`
       );
     }
+    if (config.subAgents !== undefined && !Array.isArray(config.subAgents)) {
+      throw new ValdevraAiError('INVALID_CONFIG', `Agent "${config.name}" subAgents must be an array`);
+    }
+    if (config.plugins !== undefined && !Array.isArray(config.plugins)) {
+      throw new ValdevraAiError('INVALID_CONFIG', `Agent "${config.name}" plugins must be an array`);
+    }
+    if (config.guardrails !== undefined && !Array.isArray(config.guardrails)) {
+      throw new ValdevraAiError('INVALID_CONFIG', `Agent "${config.name}" guardrails must be an array`);
+    }
     this.name = config.name;
-    this.description = config.description ?? '';
-    this.subAgents = [...(config.subAgents ?? [])];
-    this.plugins = [...(config.plugins ?? [])];
-    this.guardrails = [...(config.guardrails ?? [])];
+    this.description = typeof config.description === 'string' ? config.description : '';
+    this.subAgents = (config.subAgents ?? []).filter((sub): sub is AiAgent => isPlainObject(sub) && typeof sub.name === 'string');
+    this.plugins = (config.plugins ?? []).filter((plugin): plugin is AiAgentPlugin => isPlainObject(plugin));
+    this.guardrails = (config.guardrails ?? []).filter((g): g is AiGuardrail => isPlainObject(g));
 
     const seenSubNames = new Set<string>();
     for (const sub of this.subAgents) {
@@ -193,8 +206,26 @@ export abstract class BaseAgent implements AiAgent {
   }
 }
 
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  if (typeof err === 'symbol') return err.toString();
+  try {
+    return String(err);
+  } catch {
+    return 'Unknown error';
+  }
+}
+
 export function sortPluginsByPriority(plugins: readonly AiAgentPlugin[]): AiAgentPlugin[] {
-  return [...plugins].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  if (!Array.isArray(plugins)) return [];
+  return plugins
+    .filter((p): p is AiAgentPlugin => isPlainObject(p))
+    .sort((a, b) => {
+      const bp = typeof b.priority === 'number' && Number.isFinite(b.priority) ? b.priority : 0;
+      const ap = typeof a.priority === 'number' && Number.isFinite(a.priority) ? a.priority : 0;
+      return bp - ap;
+    });
 }
 
 async function applyOnEventPlugins(
@@ -213,6 +244,9 @@ async function applyOnEventPlugins(
 }
 
 export function defineAgent(def: AiAgentDefinition): AiAgent {
+  if (!isPlainObject(def) || typeof def.run !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'defineAgent requires a definition object with run()');
+  }
   class FunctionalAgent extends BaseAgent {
     protected runInternal(ctx: AiInvocationContext, input?: AiMessage): AsyncIterable<AiEvent> {
       return def.run(ctx, input);
@@ -222,15 +256,18 @@ export function defineAgent(def: AiAgentDefinition): AiAgent {
 }
 
 export function defineAiPlugin(plugin: AiAgentPlugin): AiAgentPlugin {
-  if (!plugin.id.trim()) {
+  if (!isPlainObject(plugin) || typeof plugin.id !== 'string' || !plugin.id.trim()) {
     throw new ValdevraAiError('INVALID_CONFIG', 'AI plugin id must be non-empty');
   }
   return plugin;
 }
 
 export function createLoggingAiPlugin(options: { id?: string } = {}): AiAgentPlugin {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createLoggingAiPlugin options must be a plain object');
+  }
   return defineAiPlugin({
-    id: options.id ?? 'valdevra:ai-logging',
+    id: typeof options.id === 'string' && options.id.trim() ? options.id : 'valdevra:ai-logging',
     name: 'Valdevra AI Logging Plugin',
     version: '1.0.0',
     priority: 100,
@@ -239,17 +276,23 @@ export function createLoggingAiPlugin(options: { id?: string } = {}): AiAgentPlu
     },
     afterModel(ctx, response) {
       ctx.logger.debug('ai:model:response', {
-        model: response.model,
-        finishReason: response.finishReason,
-        totalTokens: response.usage.totalTokens,
+        model: isPlainObject(response) ? response.model : undefined,
+        finishReason: isPlainObject(response) ? response.finishReason : undefined,
+        totalTokens:
+          isPlainObject(response) && isPlainObject(response.usage)
+            ? response.usage.totalTokens
+            : undefined,
       });
     },
     onError(ctx, error) {
-      const message = ctx.redactText(error instanceof Error ? error.message : String(error));
+      const message = ctx.redactText(formatErrorMessage(error));
       ctx.logger.error('ai:run:error', { agent: ctx.agentName, error: message });
     },
     onRunEnd(ctx, events) {
-      ctx.logger.info('ai:run:end', { agent: ctx.agentName, eventCount: events.length });
+      ctx.logger.info('ai:run:end', {
+        agent: ctx.agentName,
+        eventCount: Array.isArray(events) ? events.length : 0,
+      });
     },
   });
 }
@@ -265,6 +308,12 @@ export function createSimpleTextAgent(options: {
     input?: AiMessage
   ) => Promise<string> | string;
 }): AiAgent {
+  if (!isPlainObject(options) || typeof options.handler !== 'function') {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createSimpleTextAgent requires an options object with handler()'
+    );
+  }
   return defineAgent({
     name: options.name,
     description: options.description,
@@ -304,19 +353,33 @@ export function createAgentRegistry(): AiAgentRegistry {
 
   const registry: AiAgentRegistry = {
     register(agent) {
+      if (
+        !isPlainObject(agent) ||
+        typeof agent.name !== 'string' ||
+        !agent.name.trim() ||
+        typeof agent.runAsync !== 'function'
+      ) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          'Agent registry requires an agent object with name and runAsync()'
+        );
+      }
       agents.set(agent.name, agent);
       return registry;
     },
     unregister(name) {
-      return agents.delete(name);
+      return typeof name === 'string' && agents.delete(name);
     },
     get(name) {
-      return agents.get(name);
+      return typeof name === 'string' ? agents.get(name) : undefined;
     },
     resolve(name) {
-      const hit = agents.get(name);
+      const hit = typeof name === 'string' ? agents.get(name) : undefined;
       if (!hit) {
-        throw new ValdevraAiError('AGENT_NOT_FOUND', `Agent "${name}" is not registered`);
+        throw new ValdevraAiError(
+          'AGENT_NOT_FOUND',
+          `Agent "${typeof name === 'string' ? name : ''}" is not registered`
+        );
       }
       return hit;
     },

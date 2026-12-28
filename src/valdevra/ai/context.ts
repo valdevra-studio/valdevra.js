@@ -1,6 +1,6 @@
 import { createConsoleLoggerAdapter, type ValdevraLoggerAdapter } from '../adapters.ts';
 import { UNSAFE_KEYS } from '../htmlInternals.ts';
-import { setOwn } from '../runtimeInternals.ts';
+import { isPlainObject, setOwn, setSafeOwn } from '../runtimeInternals.ts';
 import type {
   AuditLog,
   createCapabilityRegistry,
@@ -147,6 +147,14 @@ function parsePrefixedStateKey(
   return { scope: 'session', scopeId: ids.sessionId ?? ids.invocationId, key: rawKey };
 }
 
+function copySafePlainRecord(source: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(source)) {
+    setSafeOwn(out, k, v);
+  }
+  return out;
+}
+
 export function createScopedAiStateAccessor(options: {
   stateManager?: AiScopedStateManagerRef;
   appName: string;
@@ -155,6 +163,18 @@ export function createScopedAiStateAccessor(options: {
   invocationId: string;
   initialState?: Record<string, unknown>;
 }): AiStateAccessor {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createScopedAiStateAccessor options must be a plain object');
+  }
+  if (typeof options.appName !== 'string' || !options.appName.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createScopedAiStateAccessor requires a non-empty appName');
+  }
+  if (typeof options.invocationId !== 'string' || !options.invocationId.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createScopedAiStateAccessor requires a non-empty invocationId');
+  }
+  if (options.initialState !== undefined && !isPlainObject(options.initialState)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createScopedAiStateAccessor initialState must be a plain object');
+  }
   const manager = options.stateManager ?? createScopedStateManager();
   const delta: Record<string, unknown> = {};
   const ids = {
@@ -165,7 +185,7 @@ export function createScopedAiStateAccessor(options: {
   };
 
   const setDelta = (key: string, value: unknown): void => {
-    setOwn(delta, key, value);
+    setSafeOwn(delta, key, value);
   };
   const isUnsafeStateKey = (rawKey: string, resolvedKey: string): boolean =>
     UNSAFE_KEYS.has(rawKey) || UNSAFE_KEYS.has(resolvedKey);
@@ -180,11 +200,13 @@ export function createScopedAiStateAccessor(options: {
 
   return {
     get<T = unknown>(key: string): T | undefined {
+      if (typeof key !== 'string' || !key) return undefined;
       const target = parsePrefixedStateKey(key, ids);
       if (isUnsafeStateKey(key, target.key)) return undefined;
       return manager.get<T>(target.scope, target.scopeId, target.key);
     },
     set(key: string, value: unknown): void {
+      if (typeof key !== 'string' || !key) return;
       const target = parsePrefixedStateKey(key, ids);
       if (isUnsafeStateKey(key, target.key)) return;
       manager.set(target.scope, target.scopeId, target.key, value);
@@ -193,6 +215,7 @@ export function createScopedAiStateAccessor(options: {
       }
     },
     delete(key: string): boolean {
+      if (typeof key !== 'string' || !key) return false;
       const target = parsePrefixedStateKey(key, ids);
       if (isUnsafeStateKey(key, target.key)) return false;
       const removed = manager.delete(target.scope, target.scopeId, target.key);
@@ -234,8 +257,40 @@ export function createScopedAiStateAccessor(options: {
 export function createInvocationContext(
   options: CreateInvocationContextOptions
 ): AiInvocationContext {
-  const invocationId = options.invocationId ?? nextInvocationId();
-  const appName = options.appName ?? 'valdevra-ai';
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createInvocationContext options must be a plain object');
+  }
+  if (typeof options.agentName !== 'string' || !options.agentName.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createInvocationContext requires a non-empty agentName');
+  }
+  if (options.metadata !== undefined && !isPlainObject(options.metadata)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createInvocationContext metadata must be a plain object');
+  }
+  if (
+    options.signal !== undefined &&
+    (typeof options.signal !== 'object' ||
+      options.signal === null ||
+      typeof options.signal.addEventListener !== 'function')
+  ) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createInvocationContext signal must be an AbortSignal');
+  }
+  if (
+    options.grantedPermissions !== undefined &&
+    (options.grantedPermissions === null ||
+      typeof options.grantedPermissions === 'string' ||
+      typeof (options.grantedPermissions as Iterable<unknown>)[Symbol.iterator] !== 'function')
+  ) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createInvocationContext grantedPermissions must be an iterable of strings'
+    );
+  }
+  const invocationId =
+    typeof options.invocationId === 'string' && options.invocationId.trim()
+      ? options.invocationId
+      : nextInvocationId();
+  const appName =
+    typeof options.appName === 'string' && options.appName.trim() ? options.appName : 'valdevra-ai';
   const controller = new AbortController();
   if (options.signal) {
     if (options.signal.aborted) {
@@ -256,7 +311,12 @@ export function createInvocationContext(
     initialState: options.initialState,
   });
 
-  const permissions = new Set(options.grantedPermissions ?? []);
+  const permissions = new Set<string>();
+  if (options.grantedPermissions) {
+    for (const perm of options.grantedPermissions) {
+      if (typeof perm === 'string' && perm) permissions.add(perm);
+    }
+  }
   const logger = options.logger ?? createConsoleLoggerAdapter('info');
   const maxSteps =
     typeof options.maxSteps === 'number' && Number.isFinite(options.maxSteps)
@@ -288,6 +348,7 @@ export function createInvocationContext(
       stepsUsed += 1;
     },
     recordUsage(delta) {
+      if (!isPlainObject(delta)) return;
       totalUsage = mergeAiUsage(totalUsage, delta);
       if (maxTotalTokens !== undefined && totalUsage.totalTokens > maxTotalTokens) {
         throw new ValdevraAiError(
@@ -319,21 +380,21 @@ export function createInvocationContext(
       artifacts: options.artifacts,
       memory: options.memory,
       requestScope: options.requestScope,
-      metadata: { ...(options.metadata ?? {}) },
+      metadata: options.metadata ? copySafePlainRecord(options.metadata) : {},
 
       assertPermission(permission: string) {
-        if (!permissions.has(permission)) {
+        if (typeof permission !== 'string' || !permissions.has(permission)) {
           options.auditLog?.record({
             category: 'permission',
             action: 'ai:permission_check',
             outcome: 'denied',
             actorId: ctx.actorId,
-            resource: permission,
-            detail: `Agent "${agentName}" lacks required permission "${permission}"`,
+            resource: typeof permission === 'string' ? permission : '',
+            detail: `Agent "${agentName}" lacks required permission "${typeof permission === 'string' ? permission : String(permission)}"`,
           });
           throw new ValdevraAiError(
             'TOOL_PERMISSION_DENIED',
-            `Missing permission "${permission}" in invocation "${invocationId}"`
+            `Missing permission "${typeof permission === 'string' ? permission : ''}" in invocation "${invocationId}"`
           );
         }
       },
@@ -343,7 +404,16 @@ export function createInvocationContext(
       },
 
       spawnChild(childAgentName: string, childOpts = {}) {
-        const nextBranch = childOpts.branch ?? (ctx.branch ? `${ctx.branch}.${childAgentName}` : childAgentName);
+        if (typeof childAgentName !== 'string' || !childAgentName.trim()) {
+          throw new ValdevraAiError('INVALID_CONFIG', 'spawnChild requires a non-empty agentName');
+        }
+        const safeOpts = isPlainObject(childOpts) ? childOpts : {};
+        const nextBranch =
+          typeof safeOpts.branch === 'string' && safeOpts.branch.trim()
+            ? safeOpts.branch
+            : ctx.branch
+              ? `${ctx.branch}.${childAgentName}`
+              : childAgentName;
         return makeContext(childAgentName, nextBranch);
       },
     };
@@ -354,6 +424,9 @@ export function createInvocationContext(
 }
 
 export function toCallbackContext(ctx: AiInvocationContext): AiCallbackContext {
+  if (!isPlainObject(ctx)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'toCallbackContext requires an invocation context object');
+  }
   return {
     invocationId: ctx.invocationId,
     agentName: ctx.agentName,

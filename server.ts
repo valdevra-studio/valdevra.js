@@ -148,11 +148,47 @@ const logger = createLogger({ service: 'valdevra-pro-server', minLevel: 'info' }
 
 function resolveSafeOrigin(req: express.Request, fallbackPort: number): string {
   const rawHost = (req.get('host') ?? '').trim();
-  const safeHost = /^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/.test(rawHost)
-    ? rawHost
-    : `localhost:${fallbackPort}`;
+  const hostMatch = /^((?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\]))(?::(\d{1,5}))?$/.exec(rawHost);
+  const rawPort = hostMatch?.[2];
+  const portNum = rawPort !== undefined ? Number(rawPort) : undefined;
+  const isPortValid =
+    portNum === undefined || (portNum >= 1 && portNum <= 65535 && !rawPort!.startsWith('0'));
+  const safeHost = hostMatch && isPortValid ? rawHost : `localhost:${fallbackPort}`;
   const protocol = req.protocol === 'https' ? 'https' : 'http';
   return `${protocol}://${safeHost}`;
+}
+
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  if (typeof err === 'symbol') return err.toString();
+  try {
+    return String(err);
+  } catch {
+    return 'Unknown error';
+  }
+}
+
+function sanitizeIncomingHeaders(rawHeaders: http.IncomingHttpHeaders): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [k, val] of Object.entries(rawHeaders)) {
+    const lower = k.toLowerCase();
+    if (UNSAFE_KEYS.has(lower) || CONTROL_CHAR_RE.test(k)) continue;
+    const joined = typeof val === 'string' ? val : Array.isArray(val) ? val.join(', ') : '';
+    if (!joined || CONTROL_CHAR_RE.test(joined)) continue;
+    setOwn(headers, lower, joined);
+  }
+  return headers;
+}
+
+function sanitizeRequestPathForLog(rawUrl: unknown, maxLen = 256): string {
+  if (typeof rawUrl !== 'string') return '/';
+  return rawUrl.replace(/[\x00-\x1f\x7f]/g, '').slice(0, maxLen) || '/';
+}
+
+function sanitizeTraceLabel(method: string, originalUrl: unknown): string {
+  const safeMethod = method.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 16) || 'REQUEST';
+  return `${safeMethod} ${sanitizeRequestPathForLog(originalUrl)}`;
 }
 
 function isValidHttpUrl(raw: string): boolean {
@@ -1072,7 +1108,7 @@ async function startServer() {
   app.use('/api/valdevra', (req, res, next) => {
     container.resolve(TelemetryToken).incrementRequests();
     const trace = serverTracer.startTrace(
-      `${req.method} ${req.originalUrl}`,
+      sanitizeTraceLabel(req.method, req.originalUrl),
       typeof req.headers['traceparent'] === 'string' ? req.headers['traceparent'] : null
     );
     const reqStart = performance.now();
@@ -1185,11 +1221,7 @@ async function startServer() {
     const sub = await realtimeHub.createSseSubscription(roomName, {
       signal: ac.signal,
       heartbeatMs: 15_000,
-      headers: Object.fromEntries(
-        Object.entries(req.headers).flatMap(([k, val]) =>
-          typeof val === 'string' ? [[k, val]] : []
-        )
-      ),
+      headers: sanitizeIncomingHeaders(req.headers),
       url: req.originalUrl,
     });
     if (!sub.ok) {
@@ -1997,16 +2029,19 @@ async function startServer() {
 
   app.post('/api/valdevra/compiler/compile', (req, res) => {
     const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody)) {
+      res.status(400).json({ ok: false, error: 'Invalid compiler request or control characters detected' });
+      return;
+    }
     const hasBadModuleFile =
-      Array.isArray(rawBody?.modules) &&
+      Array.isArray(rawBody.modules) &&
       rawBody.modules.some(
         (m: unknown) => isPlainRecord(m) && typeof m.file === 'string' && CONTROL_CHAR_RE.test(m.file)
       );
     const hasBadAliasValue =
-      isPlainRecord(rawBody?.aliases) &&
+      isPlainRecord(rawBody.aliases) &&
       Object.values(rawBody.aliases).some((val) => typeof val === 'string' && CONTROL_CHAR_RE.test(val));
     if (
-      !isPlainRecord(rawBody) ||
       hasControlCharsInStringFields(rawBody, ['file', 'entry']) ||
       hasControlCharsInRecordKeys(rawBody.define) ||
       hasControlCharsInRecordValues(rawBody.define) ||
@@ -2096,16 +2131,19 @@ async function startServer() {
 
   app.post('/api/valdevra/compiler/bundle', (req, res) => {
     const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody)) {
+      res.status(400).json({ ok: false, error: 'Invalid bundle request or control characters detected' });
+      return;
+    }
     const hasBadModuleFile =
-      Array.isArray(rawBody?.modules) &&
+      Array.isArray(rawBody.modules) &&
       rawBody.modules.some(
         (m: unknown) => isPlainRecord(m) && typeof m.file === 'string' && CONTROL_CHAR_RE.test(m.file)
       );
     const hasBadAliasValue =
-      isPlainRecord(rawBody?.aliases) &&
+      isPlainRecord(rawBody.aliases) &&
       Object.values(rawBody.aliases).some((val) => typeof val === 'string' && CONTROL_CHAR_RE.test(val));
     if (
-      !isPlainRecord(rawBody) ||
       hasControlCharsInStringFields(rawBody, ['entry']) ||
       hasControlCharsInRecordKeys(rawBody.define) ||
       hasControlCharsInRecordValues(rawBody.define) ||
@@ -2534,10 +2572,15 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/a11y/audit', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody)) {
+      res.status(400).json({ ok: false, error: 'Invalid accessibility audit payload' });
+      return;
+    }
     const schema = v.object({
       html: v.string().min(1).max(200_000),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Missing HTML payload for accessibility audit' });
       return;
@@ -2619,12 +2662,17 @@ async function startServer() {
   });
 
   app.post('/api/valdevra/security/sanitize', (req, res) => {
+    const rawBody = req.body ?? {};
+    if (!isPlainRecord(rawBody)) {
+      res.status(400).json({ ok: false, error: 'Invalid sanitize payload' });
+      return;
+    }
     const schema = v.object({
       html: v.string().max(50_000).default(''),
       url: v.string().max(2_048).default('https://valdevra.dev'),
       json: v.string().max(50_000).optional(),
     });
-    const parsed = schema.safeParse(req.body ?? {});
+    const parsed = schema.safeParse(rawBody);
     if (!parsed.success) {
       res.status(400).json({ ok: false, error: 'Invalid sanitize payload', issues: parsed.errors });
       return;
@@ -2864,6 +2912,11 @@ async function startServer() {
 
   app.get('/api/valdevra/integrations', (req, res) => {
     try {
+      if (req.query.environment !== undefined && typeof req.query.environment !== 'string') {
+        res.setHeader('cache-control', 'no-store');
+        res.status(400).json({ ok: false, error: 'Invalid environment parameter' });
+        return;
+      }
       const envParam = typeof req.query.environment === 'string' ? req.query.environment : 'development';
       const parsedEnv = IntegrationEnvSchema.safeParse(envParam);
       if (!parsedEnv.success) {
@@ -2871,7 +2924,10 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Invalid environment parameter' });
         return;
       }
-      if (typeof req.query.projectId === 'string' && CONTROL_CHAR_RE.test(req.query.projectId)) {
+      if (
+        req.query.projectId !== undefined &&
+        (typeof req.query.projectId !== 'string' || CONTROL_CHAR_RE.test(req.query.projectId))
+      ) {
         res.setHeader('cache-control', 'no-store');
         res.status(400).json({ ok: false, error: 'Invalid projectId parameter' });
         return;
@@ -2882,8 +2938,8 @@ async function startServer() {
           : 'valdevra-studio';
 
       let categoryFilter: IntegrationCategory | undefined;
-      if (typeof req.query.category === 'string') {
-        if (CONTROL_CHAR_RE.test(req.query.category)) {
+      if (req.query.category !== undefined) {
+        if (typeof req.query.category !== 'string' || CONTROL_CHAR_RE.test(req.query.category)) {
           res.setHeader('cache-control', 'no-store');
           res.status(400).json({ ok: false, error: 'Invalid category parameter' });
           return;
@@ -3530,7 +3586,7 @@ async function startServer() {
     app.all('/api/*', (req, res) => {
       res.status(404).json({
         error: 'Not Found',
-        path: req.originalUrl,
+        path: sanitizeRequestPathForLog(req.originalUrl),
       });
     });
     app.get('*', (_req, res) => {
@@ -3585,7 +3641,7 @@ async function startServer() {
       if (status >= 500) {
         logger.error('Unhandled Express server error', {
           status,
-          message: err instanceof Error ? err.message : String(err),
+          message: formatErrorMessage(err),
         });
       }
       res.status(status).json({ ok: false, error: message });
@@ -3597,14 +3653,7 @@ async function startServer() {
   // 5. Mount Real-Time WebSocket Server on same HTTP port 3000 via createRealtimeHub()
   const wss = new WebSocketServer({ server, path: '/ws/channels' });
   wss.on('connection', (sock, req) => {
-    const headers: Record<string, string> = {};
-    for (const [k, val] of Object.entries(req.headers)) {
-      const lower = k.toLowerCase();
-      if (UNSAFE_KEYS.has(lower) || CONTROL_CHAR_RE.test(k)) continue;
-      const joined = typeof val === 'string' ? val : Array.isArray(val) ? val.join(', ') : '';
-      if (!joined || CONTROL_CHAR_RE.test(joined)) continue;
-      setOwn(headers, lower, joined);
-    }
+    const headers = sanitizeIncomingHeaders(req.headers);
     const conn = realtimeHub.attachConnection(sock, {
       headers,
       url: req.url,
@@ -3652,7 +3701,7 @@ async function startServer() {
 
 startServer().catch((err) => {
   logger.error('Fatal server startup error', {
-    message: err instanceof Error ? err.message : String(err),
+    message: formatErrorMessage(err),
   });
   process.exitCode = 1;
 });

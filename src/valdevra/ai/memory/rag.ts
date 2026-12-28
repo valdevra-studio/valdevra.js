@@ -1,4 +1,4 @@
-import { own } from '../../runtimeInternals.ts';
+import { isPlainObject, own } from '../../runtimeInternals.ts';
 import type { AiMemoryHit } from '../context.ts';
 import { ValdevraAiError } from '../types.ts';
 import {
@@ -62,7 +62,10 @@ function normalizeFiniteRagNumber(
 }
 
 function cloneMetadata(meta: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!meta) return undefined;
+  if (meta === undefined) return undefined;
+  if (!isPlainObject(meta)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Document metadata must be a plain object');
+  }
   try {
     return structuredClone(meta);
   } catch (err) {
@@ -77,15 +80,21 @@ export function chunkDocument(
   doc: AiDocument,
   options: ChunkDocumentOptions = {}
 ): AiDocumentChunk[] {
+  if (!isPlainObject(doc) || typeof doc.id !== 'string' || !doc.id.trim() || typeof doc.content !== 'string') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'chunkDocument requires a plain document with id and content strings');
+  }
+  const safeOpts: ChunkDocumentOptions = isPlainObject(options)
+    ? (options as unknown as ChunkDocumentOptions)
+    : {};
   const text = doc.content.trim();
   if (!text) return [];
 
-  const maxChars = normalizePositiveRagInt(options.maxChars, 800, 64);
+  const maxChars = normalizePositiveRagInt(safeOpts.maxChars, 800, 64);
   const overlapChars = Math.min(
     Math.floor(maxChars / 2),
-    normalizeNonNegativeRagInt(options.overlapChars, 100)
+    normalizeNonNegativeRagInt(safeOpts.overlapChars, 100)
   );
-  const strategy = options.strategy ?? 'paragraph';
+  const strategy = safeOpts.strategy ?? 'paragraph';
 
   const slices: string[] = [];
 
@@ -170,16 +179,38 @@ export interface AiInMemoryVectorStore extends AiRetriever {
 export function createInMemoryVectorStore(
   options: CreateInMemoryVectorStoreOptions = {}
 ): AiInMemoryVectorStore {
-  const id = options.id ?? 'valdevra:memory-vector-store';
-  const vectorWeight = normalizeFiniteRagNumber(options.vectorWeight, 0.65, 0, 1);
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createInMemoryVectorStore options must be a plain object');
+  }
+  const safeCreateOpts = (options ?? {}) as unknown as CreateInMemoryVectorStoreOptions;
+  const embeddingProvider: AiEmbeddingProvider | undefined =
+    safeCreateOpts.embeddingProvider !== undefined
+      ? isPlainObject(safeCreateOpts.embeddingProvider) &&
+        typeof safeCreateOpts.embeddingProvider.embed === 'function'
+        ? (safeCreateOpts.embeddingProvider as unknown as AiEmbeddingProvider)
+        : (() => {
+            throw new ValdevraAiError(
+              'INVALID_CONFIG',
+              'embeddingProvider must be an object with an embed function'
+            );
+          })()
+      : undefined;
+  const id =
+    typeof safeCreateOpts.id === 'string' && safeCreateOpts.id.trim()
+      ? safeCreateOpts.id.trim()
+      : 'valdevra:memory-vector-store';
+  const vectorWeight = normalizeFiniteRagNumber(safeCreateOpts.vectorWeight, 0.65, 0, 1);
   const chunks = new Map<string, StoredChunk>();
 
   async function upsertChunks(input: readonly AiDocumentChunk[]): Promise<number> {
+    if (!Array.isArray(input)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'upsertChunks requires an array of chunks');
+    }
     if (input.length === 0) return 0;
 
     const prepared = input.map((chunk) => {
       if (
-        !chunk ||
+        !isPlainObject(chunk) ||
         typeof chunk.id !== 'string' ||
         !chunk.id.trim() ||
         typeof chunk.content !== 'string' ||
@@ -187,23 +218,29 @@ export function createInMemoryVectorStore(
       ) {
         throw new ValdevraAiError('INVALID_CONFIG', 'Chunk id and content must be non-empty');
       }
+      const typedChunk = chunk as unknown as AiDocumentChunk;
       return {
-        chunk,
-        metadata: cloneMetadata(chunk.metadata),
+        chunk: typedChunk,
+        metadata: cloneMetadata(typedChunk.metadata),
       };
     });
 
     let embeddings: number[][] | undefined;
-    if (options.embeddingProvider) {
-      const needEmbed = prepared.filter((p) => !p.chunk.embedding);
+    if (embeddingProvider) {
+      const needEmbed = prepared.filter((p) => !Array.isArray(p.chunk.embedding));
       if (needEmbed.length > 0) {
-        embeddings = await options.embeddingProvider.embed(needEmbed.map((p) => p.chunk.content));
+        const res = await embeddingProvider.embed(needEmbed.map((p) => p.chunk.content));
+        embeddings = Array.isArray(res) ? res : undefined;
       }
     }
 
     let embedCursor = 0;
     for (const { chunk, metadata } of prepared) {
-      const vec = chunk.embedding ?? (embeddings ? embeddings[embedCursor++] : undefined);
+      const vec = Array.isArray(chunk.embedding)
+        ? chunk.embedding
+        : embeddings && Array.isArray(embeddings[embedCursor])
+          ? embeddings[embedCursor++]
+          : (embedCursor++, undefined);
       const tokens = tokenizeText(chunk.content);
       chunks.set(chunk.id, {
         ...chunk,
@@ -220,6 +257,9 @@ export function createInMemoryVectorStore(
     docs: readonly AiDocument[],
     chunkOptions: ChunkDocumentOptions = {}
   ): Promise<number> {
+    if (!Array.isArray(docs)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'upsertDocuments requires an array of documents');
+    }
     const allChunks: AiDocumentChunk[] = [];
     for (const doc of docs) {
       for (const ch of chunkDocument(doc, chunkOptions)) {
@@ -230,6 +270,7 @@ export function createInMemoryVectorStore(
   }
 
   function deleteDocument(docId: string): number {
+    if (typeof docId !== 'string') return 0;
     let removed = 0;
     for (const [cid, chunk] of chunks.entries()) {
       if (chunk.docId === docId) {
@@ -244,12 +285,15 @@ export function createInMemoryVectorStore(
     query: string,
     opts: { topK?: number; minScore?: number; filter?: Record<string, unknown> } = {}
   ): Promise<AiMemoryHit[]> {
-    const topK = normalizePositiveRagInt(opts.topK, 5, 1);
-    const minScore = normalizeFiniteRagNumber(opts.minScore, 0);
+    if (typeof query !== 'string') return [];
+    const safeOpts = isPlainObject(opts) ? opts : {};
+    const topK = normalizePositiveRagInt(safeOpts.topK, 5, 1);
+    const minScore = normalizeFiniteRagNumber(safeOpts.minScore, 0);
+    const filter = isPlainObject(safeOpts.filter) ? safeOpts.filter : undefined;
 
     const pool = [...chunks.values()].filter((chunk) => {
-      if (!opts.filter) return true;
-      for (const [k, v] of Object.entries(opts.filter)) {
+      if (!filter) return true;
+      for (const [k, v] of Object.entries(filter)) {
         if (
           !chunk.metadata ||
           !own.call(chunk.metadata, k) ||
@@ -271,9 +315,9 @@ export function createInMemoryVectorStore(
     }
 
     let queryVec: number[] | undefined;
-    if (options.embeddingProvider && query.trim().length > 0) {
-      const out = await options.embeddingProvider.embed([query]);
-      queryVec = out[0];
+    if (embeddingProvider && query.trim().length > 0) {
+      const out = await embeddingProvider.embed([query]);
+      queryVec = Array.isArray(out) && Array.isArray(out[0]) ? out[0] : undefined;
     }
 
     const hits: AiMemoryHit[] = pool.map((chunk, idx) => {
@@ -324,34 +368,47 @@ export interface CreateHybridRetrieverOptions {
 }
 
 export function createHybridRetriever(options: CreateHybridRetrieverOptions): AiRetriever {
-  if (options.retrievers.length === 0) {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'HybridRetriever options must be a plain object');
+  }
+  if (!Array.isArray(options.retrievers) || options.retrievers.length === 0) {
     throw new ValdevraAiError('INVALID_CONFIG', 'HybridRetriever requires at least one retriever');
   }
+  for (const r of options.retrievers) {
+    if (!isPlainObject(r) || typeof r.retrieve !== 'function') {
+      throw new ValdevraAiError('INVALID_CONFIG', 'HybridRetriever received an invalid retriever');
+    }
+  }
+  const retrievers = options.retrievers;
+  const weights = Array.isArray(options.weights) ? options.weights : [];
   const rrfK = normalizePositiveRagInt(options.rrfK, 60, 1);
 
   return {
-    id: options.id ?? 'valdevra:hybrid-retriever',
+    id: typeof options.id === 'string' && options.id.trim() ? options.id.trim() : 'valdevra:hybrid-retriever',
     async retrieve(query, opts = {}) {
-      const topK = normalizePositiveRagInt(opts.topK, 5, 1);
-      const minScore = normalizeFiniteRagNumber(opts.minScore, 0);
+      if (typeof query !== 'string') return [];
+      const safeOpts = isPlainObject(opts) ? opts : {};
+      const topK = normalizePositiveRagInt(safeOpts.topK, 5, 1);
+      const minScore = normalizeFiniteRagNumber(safeOpts.minScore, 0);
 
       const results = await Promise.all(
-        options.retrievers.map((r) => r.retrieve(query, { ...opts, topK: topK * 2 }))
+        retrievers.map((r) => r.retrieve(query, { ...safeOpts, topK: topK * 2 }))
       );
 
       const fused = new Map<string, { hit: AiMemoryHit; rrf: number }>();
       for (let rIdx = 0; rIdx < results.length; rIdx++) {
-        const rawWeight = options.weights?.[rIdx];
-        const weight = rawWeight !== undefined && Number.isFinite(rawWeight) ? rawWeight : 1;
-        const list = results[rIdx];
+        const rawWeight = weights[rIdx];
+        const weight = typeof rawWeight === 'number' && Number.isFinite(rawWeight) ? rawWeight : 1;
+        const list = Array.isArray(results[rIdx]) ? results[rIdx] : [];
         for (let rank = 0; rank < list.length; rank++) {
           const hit = list[rank];
+          if (!isPlainObject(hit) || typeof hit.id !== 'string') continue;
           const contribution = weight / (rrfK + rank + 1);
           const existing = fused.get(hit.id);
           if (existing) {
             existing.rrf += contribution;
           } else {
-            fused.set(hit.id, { hit, rrf: contribution });
+            fused.set(hit.id, { hit: hit as unknown as AiMemoryHit, rrf: contribution });
           }
         }
       }

@@ -1,6 +1,6 @@
 import type { JsonSchemaNode } from '../../validator.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_PROMPT_KEYS } from '../../htmlInternals.ts';
-import { sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
 import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
@@ -13,6 +13,7 @@ import { ValdevraAiError } from '../types.ts';
 import {
   ProtocolBodyLimitError,
   combineAbortSignals,
+  extractProtocolPermissions,
   fetchProtocolWithRedirects,
   readBoundedText,
   sanitizeJsonValue,
@@ -208,13 +209,22 @@ function serializeToolOutputToMcpParts(output: unknown): {
 }
 
 export function createMcpServer(config: McpServerConfig): McpServer {
-  if (!config.name.trim()) {
+  if (!isPlainObject(config) || typeof config.name !== 'string' || !config.name.trim()) {
     throw new ValdevraAiError('INVALID_CONFIG', 'MCP server name must be non-empty');
+  }
+  if (config.tools !== undefined && !Array.isArray(config.tools)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'MCP server tools must be an array');
+  }
+  if (config.resources !== undefined && !Array.isArray(config.resources)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'MCP server resources must be an array');
+  }
+  if (config.prompts !== undefined && !Array.isArray(config.prompts)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'MCP server prompts must be an array');
   }
 
   const serverInfo: McpServerInfo = {
     name: config.name,
-    version: config.version ?? '1.0.0',
+    version: typeof config.version === 'string' && config.version.trim() ? config.version : '1.0.0',
   };
 
   const entries = config.tools ?? [];
@@ -222,6 +232,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
   const toolsets: AiToolset[] = [];
 
   for (const item of entries) {
+    if (!item || typeof item !== 'object') continue;
     if ('toDeclaration' in item && typeof item.toDeclaration === 'function') {
       staticTools.set(item.name, item);
     } else if ('getTools' in item && typeof item.getTools === 'function') {
@@ -231,13 +242,33 @@ export function createMcpServer(config: McpServerConfig): McpServer {
 
   const resources = new Map<string, McpServerResourceEntry>();
   for (const res of config.resources ?? []) {
+    if (
+      !isPlainObject(res) ||
+      !isPlainObject(res.definition) ||
+      typeof res.definition.uri !== 'string' ||
+      !res.definition.uri ||
+      typeof res.read !== 'function'
+    ) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'MCP resource entry requires definition.uri and read()');
+    }
     resources.set(res.definition.uri, res);
   }
 
   const prompts = new Map<string, McpServerPromptEntry>();
   for (const prompt of config.prompts ?? []) {
+    if (
+      !isPlainObject(prompt) ||
+      !isPlainObject(prompt.definition) ||
+      typeof prompt.definition.name !== 'string' ||
+      !prompt.definition.name ||
+      typeof prompt.get !== 'function'
+    ) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'MCP prompt entry requires definition.name and get()');
+    }
     prompts.set(prompt.definition.name, prompt);
   }
+
+  const defaultPerms = extractProtocolPermissions(config.defaultGrantedPermissions);
 
   const capabilities: McpServerCapabilities = {
     tools: { listChanged: false },
@@ -250,13 +281,16 @@ export function createMcpServer(config: McpServerConfig): McpServer {
     const partialCtx: Partial<AiToolContext> | undefined = auth
       ? {
           actorId: auth.actorId,
-          grantedPermissions: auth.grantedPermissions ? new Set(auth.grantedPermissions) : new Set(),
+          grantedPermissions: new Set(extractProtocolPermissions(auth.grantedPermissions)),
         }
       : undefined;
     for (const ts of toolsets) {
       const list = await ts.getTools(partialCtx);
+      if (!Array.isArray(list)) continue;
       for (const tool of list) {
-        merged.set(tool.name, tool);
+        if (tool && typeof tool === 'object' && typeof tool.name === 'string') {
+          merged.set(tool.name, tool);
+        }
       }
     }
     return merged;
@@ -266,11 +300,11 @@ export function createMcpServer(config: McpServerConfig): McpServer {
     rawRequest: unknown,
     auth?: McpAuthContext
   ): Promise<McpJsonRpcResponse | null> {
-    if (typeof rawRequest !== 'object' || rawRequest === null || Array.isArray(rawRequest)) {
+    if (!isPlainObject(rawRequest)) {
       return makeRpcError(null, -32600, 'Invalid JSON-RPC request object');
     }
 
-    const req = sanitizeJsonValue(rawRequest as Record<string, unknown>);
+    const req = sanitizeJsonValue(rawRequest);
     const hasId = req.id !== undefined && req.id !== null;
     const id: JsonRpcId =
       typeof req.id === 'string' || typeof req.id === 'number' ? req.id : null;
@@ -280,10 +314,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
     }
 
     const method = req.method;
-    const params =
-      req.params !== undefined && typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
-        ? (req.params as Record<string, unknown>)
-        : {};
+    const params = isPlainObject(req.params) ? req.params : {};
 
     // Notifications (no id) require no response
     if (!hasId && method.startsWith('notifications/')) {
@@ -333,17 +364,11 @@ export function createMcpServer(config: McpServerConfig): McpServer {
             return makeRpcError(id, -32602, `Tool "${name}" not found`);
           }
 
-          const rawArgs =
-            params.arguments !== undefined &&
-            typeof params.arguments === 'object' &&
-            params.arguments !== null &&
-            !Array.isArray(params.arguments)
-              ? params.arguments
-              : {};
+          const rawArgs = isPlainObject(params.arguments) ? params.arguments : {};
 
           const perms = new Set<string>([
-            ...(config.defaultGrantedPermissions ?? []),
-            ...(auth?.grantedPermissions ?? []),
+            ...defaultPerms,
+            ...extractProtocolPermissions(auth?.grantedPermissions),
           ]);
 
           const invocation = createInvocationContext({
@@ -493,14 +518,15 @@ export function createMcpServer(config: McpServerConfig): McpServer {
           if (!entry) {
             return makeRpcError(id, -32602, `Prompt "${name}" not found`);
           }
-          const rawArgs =
-            params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
-              ? (params.arguments as Record<string, unknown>)
-              : {};
+          const rawArgs = isPlainObject(params.arguments) ? params.arguments : {};
           const stringArgs: Record<string, string> = {};
           for (const [k, v] of Object.entries(rawArgs)) {
             if (UNSAFE_PROMPT_KEYS.has(k)) continue;
-            setOwn(stringArgs, k, String(v ?? ''));
+            if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+              setOwn(stringArgs, k, String(v));
+            } else if (v === null || v === undefined) {
+              setOwn(stringArgs, k, '');
+            }
           }
           const result = await entry.get(stringArgs, auth);
           return makeRpcSuccess(id, result);
@@ -516,12 +542,14 @@ export function createMcpServer(config: McpServerConfig): McpServer {
   }
 
   function createFetchHandler(options: McpServerFetchOptions = {}) {
-    const targetPath = options.path ?? '/mcp';
+    const safeOptions = isPlainObject(options) ? options : {};
+    const targetPath =
+      typeof safeOptions.path === 'string' && safeOptions.path ? safeOptions.path : '/mcp';
     const maxBodyBytes =
-      typeof options.maxBodyBytes === 'number' &&
-      Number.isFinite(options.maxBodyBytes) &&
-      options.maxBodyBytes > 0
-        ? Math.floor(options.maxBodyBytes)
+      typeof safeOptions.maxBodyBytes === 'number' &&
+      Number.isFinite(safeOptions.maxBodyBytes) &&
+      safeOptions.maxBodyBytes > 0
+        ? Math.floor(safeOptions.maxBodyBytes)
         : 1_048_576;
     const activeSessions = new Set<string>();
     const maxSessions = 1_000;
@@ -544,10 +572,10 @@ export function createMcpServer(config: McpServerConfig): McpServer {
       }
 
       let auth: McpAuthContext | undefined;
-      if (options.verifyAuth) {
+      if (typeof safeOptions.verifyAuth === 'function') {
         let verified: McpAuthContext | null | undefined;
         try {
-          verified = await options.verifyAuth(request);
+          verified = await safeOptions.verifyAuth(request);
         } catch {
           return new Response(JSON.stringify({ error: 'Authentication verification failed' }), {
             status: 500,
@@ -563,9 +591,9 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         auth = verified;
       }
 
-      const method = request.method.toUpperCase();
+      const method = typeof request.method === 'string' ? request.method.toUpperCase() : '';
       if (method === 'DELETE') {
-        const sid = request.headers.get('mcp-session-id');
+        const sid = typeof request.headers?.get === 'function' ? request.headers.get('mcp-session-id') : null;
         if (sid !== null && !isSafeMcpSessionId(sid)) {
           return new Response(JSON.stringify(makeRpcError(null, -32600, 'Invalid mcp-session-id header')), {
             status: 400,
@@ -612,7 +640,8 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         });
       }
 
-      const incomingSessionId = request.headers.get('mcp-session-id');
+      const incomingSessionId =
+        typeof request.headers?.get === 'function' ? request.headers.get('mcp-session-id') : null;
       if (incomingSessionId !== null && !isSafeMcpSessionId(incomingSessionId)) {
         return new Response(JSON.stringify(makeRpcError(null, -32600, 'Invalid mcp-session-id header')), {
           status: 400,
@@ -620,13 +649,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         });
       }
       let sessionId = incomingSessionId ?? undefined;
-      if (
-        typeof parsed === 'object' &&
-        parsed !== null &&
-        !Array.isArray(parsed) &&
-        (parsed as { method?: unknown }).method === 'initialize' &&
-        !sessionId
-      ) {
+      if (isPlainObject(parsed) && parsed.method === 'initialize' && !sessionId) {
         if (activeSessions.size >= maxSessions) {
           const oldest = activeSessions.values().next().value;
           if (oldest) activeSessions.delete(oldest);
@@ -643,7 +666,7 @@ export function createMcpServer(config: McpServerConfig): McpServer {
         });
       }
 
-      if (responseObj.error && !options.exposeErrors && responseObj.error.code === -32603) {
+      if (responseObj.error && !safeOptions.exposeErrors && responseObj.error.code === -32603) {
         responseObj.error = {
           code: -32603,
           message: 'Internal MCP server error',
@@ -697,6 +720,9 @@ export function createInMemoryMcpTransport(
   server: McpServer,
   auth?: McpAuthContext
 ): McpClientTransport {
+  if (!isPlainObject(server) || typeof server.handleJsonRpc !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createInMemoryMcpTransport requires a valid McpServer');
+  }
   let closed = false;
   return {
     sessionId: 'in-memory',
@@ -726,12 +752,19 @@ export interface StreamableHttpMcpTransportOptions extends ProtocolUrlValidation
 export function createStreamableHttpMcpTransport(
   options: StreamableHttpMcpTransportOptions
 ): McpClientTransport {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Streamable HTTP MCP transport options must be a plain object');
+  }
+  if (options.getHeaders !== undefined && typeof options.getHeaders !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'MCP transport getHeaders must be a function');
+  }
   const validatedUrl = validateProtocolUrl(options.url, options).toString();
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchFn !== 'function') {
     throw new ValdevraAiError('INVALID_CONFIG', 'Global fetch is unavailable for MCP HTTP transport');
   }
 
+  const baseHeaders = isPlainObject(options.headers) ? options.headers : {};
   let sessionId: string | undefined;
   let closed = false;
 
@@ -744,15 +777,19 @@ export function createStreamableHttpMcpTransport(
       if (closed) {
         throw new ValdevraAiError('CANCELLED', 'MCP HTTP transport is closed');
       }
+      if (!isPlainObject(request)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'MCP JSON-RPC request must be a plain object');
+      }
 
-      const dynamicHeaders = options.getHeaders ? await options.getHeaders() : {};
+      const rawDynHeaders = options.getHeaders ? await options.getHeaders() : {};
+      const dynamicHeaders = isPlainObject(rawDynHeaders) ? rawDynHeaders : {};
       const headers = sanitizeProtocolHeaders({
         accept: 'application/json, text/event-stream',
         'content-type': 'application/json',
-        ...options.headers,
+        ...baseHeaders,
         ...dynamicHeaders,
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
-      });
+      } as Record<string, string>);
 
       const { signal, dispose } = combineAbortSignals(
         callOpts?.signal,
@@ -772,7 +809,7 @@ export function createStreamableHttpMcpTransport(
           options
         );
 
-        const returnedSid = res.headers.get('mcp-session-id');
+        const returnedSid = typeof res.headers?.get === 'function' ? res.headers.get('mcp-session-id') : null;
         if (returnedSid !== null) {
           if (!isSafeMcpSessionId(returnedSid)) {
             throw new ValdevraAiError(
@@ -796,7 +833,9 @@ export function createStreamableHttpMcpTransport(
           );
         }
 
-        const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+        const contentType = (
+          (typeof res.headers?.get === 'function' ? res.headers.get('content-type') : null) ?? ''
+        ).toLowerCase();
         if (contentType.includes('text/event-stream')) {
           let lastMatching: McpJsonRpcResponse | undefined;
           for await (const frame of parseSseStream(res.body, {
@@ -807,10 +846,10 @@ export function createStreamableHttpMcpTransport(
             let parsed: McpJsonRpcResponse;
             try {
               const raw = JSON.parse(frame.data) as unknown;
-              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+              if (!isPlainObject(raw)) {
                 throw new Error('Expected JSON-RPC object');
               }
-              parsed = sanitizeJsonValue(raw) as McpJsonRpcResponse;
+              parsed = sanitizeJsonValue(raw) as unknown as McpJsonRpcResponse;
             } catch (err) {
               throw new ValdevraAiError(
                 'TOOL_EXECUTION_ERROR',
@@ -829,10 +868,10 @@ export function createStreamableHttpMcpTransport(
         if (!text.trim()) return undefined;
         try {
           const raw = JSON.parse(text) as unknown;
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          if (!isPlainObject(raw)) {
             throw new Error('Expected JSON-RPC object');
           }
-          return sanitizeJsonValue(raw) as McpJsonRpcResponse;
+          return sanitizeJsonValue(raw) as unknown as McpJsonRpcResponse;
         } catch (err) {
           throw new ValdevraAiError(
             'TOOL_EXECUTION_ERROR',
@@ -853,17 +892,18 @@ export function createStreamableHttpMcpTransport(
           Math.min(options.timeoutMs ?? 30_000, 10_000)
         );
         try {
-          const dynamicHeaders = options.getHeaders ? await options.getHeaders() : {};
+          const rawDynHeaders = options.getHeaders ? await options.getHeaders() : {};
+          const dynamicHeaders = isPlainObject(rawDynHeaders) ? rawDynHeaders : {};
           await fetchProtocolWithRedirects(
             fetchFn,
             validatedUrl,
             {
               method: 'DELETE',
               headers: sanitizeProtocolHeaders({
-                ...options.headers,
+                ...baseHeaders,
                 ...dynamicHeaders,
                 'mcp-session-id': sessionId,
-              }),
+              } as Record<string, string>),
               signal,
             },
             options
@@ -952,6 +992,9 @@ function normalizeMcpResultOutput(result: McpToolCallResult): unknown {
 }
 
 export function createMcpClient(config: McpClientConfig): McpClient {
+  if (!isPlainObject(config) || !isPlainObject(config.transport) || typeof config.transport.send !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createMcpClient requires a valid transport with send()');
+  }
   let nextId = 1;
   let initialized = false;
   let serverInfo: McpServerInfo | undefined;
@@ -1028,15 +1071,9 @@ export function createMcpClient(config: McpClientConfig): McpClient {
         },
         options
       );
-      if (result && typeof result === 'object' && !Array.isArray(result)) {
-        serverInfo =
-          result.serverInfo && typeof result.serverInfo === 'object' && !Array.isArray(result.serverInfo)
-            ? result.serverInfo
-            : undefined;
-        capabilities =
-          result.capabilities && typeof result.capabilities === 'object' && !Array.isArray(result.capabilities)
-            ? result.capabilities
-            : undefined;
+      if (isPlainObject(result)) {
+        serverInfo = isPlainObject(result.serverInfo) ? (result.serverInfo as unknown as McpServerInfo) : undefined;
+        capabilities = isPlainObject(result.capabilities) ? (result.capabilities as unknown as McpServerCapabilities) : undefined;
       }
       initialized = true;
       await notify('notifications/initialized');
@@ -1046,19 +1083,23 @@ export function createMcpClient(config: McpClientConfig): McpClient {
     async listTools(options) {
       await ensureInitialized(options);
       const res = await request<{ tools?: unknown }>('tools/list', {}, options);
-      return res && typeof res === 'object' && Array.isArray(res.tools)
+      return isPlainObject(res) && Array.isArray(res.tools)
         ? res.tools.filter(
             (t): t is McpToolDefinition =>
-              Boolean(t && typeof t === 'object' && !Array.isArray(t) && typeof (t as McpToolDefinition).name === 'string' && (t as McpToolDefinition).name)
+              isPlainObject(t) && typeof t.name === 'string' && Boolean(t.name)
           )
         : [];
     },
 
     async callTool(name, args = {}, options) {
+      if (typeof name !== 'string' || !name) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'callTool requires a non-empty tool name');
+      }
       await ensureInitialized(options);
+      const safeArgs = isPlainObject(args) ? sanitizeJsonValue(args) : {};
       return request<McpToolCallResult>(
         'tools/call',
-        { name, arguments: sanitizeJsonValue(args) },
+        { name, arguments: safeArgs },
         options
       );
     },
@@ -1066,75 +1107,90 @@ export function createMcpClient(config: McpClientConfig): McpClient {
     async listResources(options) {
       await ensureInitialized(options);
       const res = await request<{ resources?: unknown }>('resources/list', {}, options);
-      return res && typeof res === 'object' && Array.isArray(res.resources)
+      return isPlainObject(res) && Array.isArray(res.resources)
         ? res.resources.filter(
             (r): r is McpResourceDefinition =>
-              Boolean(r && typeof r === 'object' && !Array.isArray(r) && typeof (r as McpResourceDefinition).uri === 'string' && (r as McpResourceDefinition).uri)
+              isPlainObject(r) && typeof r.uri === 'string' && Boolean(r.uri)
           )
         : [];
     },
 
     async readResource(uri, options) {
+      if (typeof uri !== 'string' || !uri) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'readResource requires a non-empty uri');
+      }
       await ensureInitialized(options);
       const res = await request<{ contents?: unknown }>(
         'resources/read',
         { uri },
         options
       );
-      return res && typeof res === 'object' && Array.isArray(res.contents)
-        ? res.contents.filter(
-            (c): c is McpResourceContent => Boolean(c && typeof c === 'object' && !Array.isArray(c))
-          )
+      return isPlainObject(res) && Array.isArray(res.contents)
+        ? res.contents.filter((c): c is McpResourceContent => isPlainObject(c))
         : [];
     },
 
     async listPrompts(options) {
       await ensureInitialized(options);
       const res = await request<{ prompts?: unknown }>('prompts/list', {}, options);
-      return res && typeof res === 'object' && Array.isArray(res.prompts)
+      return isPlainObject(res) && Array.isArray(res.prompts)
         ? res.prompts.filter(
             (p): p is McpPromptDefinition =>
-              Boolean(p && typeof p === 'object' && !Array.isArray(p) && typeof (p as McpPromptDefinition).name === 'string' && (p as McpPromptDefinition).name)
+              isPlainObject(p) && typeof p.name === 'string' && Boolean(p.name)
           )
         : [];
     },
 
     async getPrompt(name, args = {}, options) {
+      if (typeof name !== 'string' || !name) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'getPrompt requires a non-empty prompt name');
+      }
       await ensureInitialized(options);
+      const safeArgs = isPlainObject(args) ? sanitizeJsonValue(args) : {};
       const res = await request<{ description?: unknown; messages?: unknown }>(
         'prompts/get',
-        { name, arguments: args },
+        { name, arguments: safeArgs },
         options
       );
-      if (!res || typeof res !== 'object' || Array.isArray(res)) {
+      if (!isPlainObject(res)) {
         return { messages: [] };
       }
       return {
         ...(typeof res.description === 'string' ? { description: res.description } : {}),
         messages: Array.isArray(res.messages)
-          ? res.messages.filter(
-              (m): m is McpPromptMessage => Boolean(m && typeof m === 'object' && !Array.isArray(m))
-            )
+          ? res.messages.filter((m): m is McpPromptMessage => isPlainObject(m))
           : [],
       };
     },
 
     toToolset(options = {}) {
-      const prefix = options.prefix ?? '';
+      const safeOptions = isPlainObject(options) ? options : {};
+      const prefix = typeof safeOptions.prefix === 'string' ? safeOptions.prefix : '';
+      const filterFn = typeof safeOptions.filter === 'function' ? safeOptions.filter : undefined;
+      const requiredPermissions = Array.isArray(safeOptions.requiredPermissions)
+        ? safeOptions.requiredPermissions.filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : undefined;
       return {
-        id: options.id ?? `mcp:${serverInfo?.name ?? 'remote'}`,
+        id:
+          typeof safeOptions.id === 'string' && safeOptions.id
+            ? safeOptions.id
+            : `mcp:${serverInfo?.name ?? 'remote'}`,
         async getTools() {
           const defs = await client.listTools();
           const out: AiTool[] = [];
           for (const def of defs) {
-            if (options.filter && !options.filter(def)) continue;
+            if (filterFn && !filterFn(def)) continue;
             out.push(
               defineTool({
                 name: `${prefix}${def.name}`,
-                description: def.description?.trim() || `MCP tool ${def.name}`,
-                parametersJsonSchema: def.inputSchema ?? { type: 'object', properties: {} },
-                requiredPermissions: options.requiredPermissions,
-                timeoutMs: options.timeoutMs,
+                description:
+                  (typeof def.description === 'string' ? def.description.trim() : '') ||
+                  `MCP tool ${def.name}`,
+                parametersJsonSchema: isPlainObject(def.inputSchema)
+                  ? def.inputSchema
+                  : { type: 'object', properties: {} },
+                requiredPermissions,
+                timeoutMs: typeof safeOptions.timeoutMs === 'number' ? safeOptions.timeoutMs : undefined,
                 async execute(input, toolCtx) {
                   const res = await client.callTool(def.name, input, { signal: toolCtx.signal });
                   return normalizeMcpResultOutput(res);
@@ -1152,7 +1208,7 @@ export function createMcpClient(config: McpClientConfig): McpClient {
 
     async close() {
       initialized = false;
-      if (config.transport.close) {
+      if (typeof config.transport.close === 'function') {
         await config.transport.close();
       }
     },
@@ -1164,6 +1220,9 @@ export function createMcpClient(config: McpClientConfig): McpClient {
 export function createMcpToolset(
   options: McpClientConfig & McpToolsetOptions
 ): AiToolset {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createMcpToolset options must be a plain object');
+  }
   const client = createMcpClient({
     transport: options.transport,
     clientInfo: options.clientInfo,

@@ -1856,3 +1856,337 @@ test('@valdevra/ai-models ADR-327: parseSseStream handles bare CR, split CRLF, t
   }
 });
 
+test('@valdevra/ai-models ADR-354: resilience and SSE/NDJSON helpers reject non-plain objects, invalid adapters, and bad chunks', async () => {
+  const {
+    sanitizeModelHeaders,
+    assertNotModelRedirect,
+    readHttpErrorDetail,
+    readSafeModelJson,
+    wrapResilientModel,
+    generateStructuredObject,
+  } = await import('../../../src/valdevra/ai/models/resilience.ts');
+
+  // 1. Header/redirect/response guards
+  assert.deepEqual(sanitizeModelHeaders(['x-bad'] as never, 'str' as never), {});
+  await assertNotModelRedirect(null as never, 'test');
+  assert.equal(await readHttpErrorDetail(null as never), 'HTTP unknown');
+  await assert.rejects(() => readSafeModelJson(null as never, 'test'), /valid Response object/);
+  await assert.rejects(() => readSafeModelJson({} as never, 'test'), /not readable/);
+  await assert.rejects(
+    () => readSafeModelJson(new Response('[]', { status: 200 }), 'test'),
+    /must be a non-null object/
+  );
+
+  // 2. wrapResilientModel and generateStructuredObject guards
+  assert.throws(() => wrapResilientModel(null as never), /valid AiModelAdapter/);
+  const wrapped = wrapResilientModel(
+    {
+      id: 'm1',
+      provider: 'custom',
+      capabilities: null as never,
+      generate: async () => ({
+        provider: 'custom',
+        model: 'm1',
+        finishReason: 'stop',
+        message: { role: 'assistant', parts: [{ type: 'text', text: 'ok' }] },
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      }),
+    },
+    null as never
+  );
+  const out = await wrapped.generate({ model: 'm1', messages: [] });
+  assert.equal(out.finishReason, 'stop');
+
+  await assert.rejects(() => generateStructuredObject(null as never), /plain object/);
+  await assert.rejects(
+    () => generateStructuredObject({ model: null, request: { messages: [] }, schema: {} } as never),
+    /valid model/
+  );
+  await assert.rejects(
+    () =>
+      generateStructuredObject({
+        model: wrapped,
+        request: { messages: 'bad' },
+        schema: {},
+      } as never),
+    /request\.messages array/
+  );
+
+  // 3. parseSseStream / parseNdjsonStream non-stream body, null options, and bad chunk guards
+  for await (const _f of parseSseStream({} as never, null as never)) {
+    assert.fail('should not yield from non-stream body');
+  }
+  for await (const _n of parseNdjsonStream({} as never, null as never)) {
+    assert.fail('should not yield from non-stream body');
+  }
+
+  const noisySse = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue('not-a-uint8array' as never);
+      ctrl.enqueue(new TextEncoder().encode('data: ok\n\n'));
+      ctrl.close();
+    },
+  });
+  const sseOut: string[] = [];
+  for await (const frame of parseSseStream(noisySse, null as never)) {
+    sseOut.push(frame.data);
+  }
+  assert.deepEqual(sseOut, ['ok']);
+
+  const noisyNdjson = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      ctrl.enqueue(42 as never);
+      ctrl.enqueue(new TextEncoder().encode('{"ok":true}\n'));
+      ctrl.close();
+    },
+  });
+  const ndjsonOut: unknown[] = [];
+  for await (const row of parseNdjsonStream(noisyNdjson, null as never)) {
+    ndjsonOut.push(row);
+  }
+  assert.deepEqual(ndjsonOut, [{ ok: true }]);
+});
+
+test('@valdevra/ai-models ADR-355: model router and OpenAI adapter reject malformed options/requests and skip bad entries', async () => {
+  const { createModelRouter } = await import('../../../src/valdevra/ai/models/router.ts');
+  const { createOpenAiCompatibleModel } = await import('../../../src/valdevra/ai/models/openai.ts');
+
+  // 1. createModelRouter guards
+  assert.throws(() => createModelRouter(null as never), /plain object/);
+  assert.throws(() => createModelRouter({ models: 'bad' as never }), /at least one model adapter/);
+  assert.throws(
+    () => createModelRouter({ models: [{ id: 'x' } as never] }),
+    /invalid model adapter/
+  );
+
+  const okAdapter = {
+    id: 'm-ok',
+    provider: 'custom',
+    capabilities: null as never,
+    generate: async () => ({
+      provider: 'custom',
+      model: 'm-ok',
+      finishReason: 'stop' as const,
+      message: { role: 'assistant' as const, parts: [{ type: 'text' as const, text: 'hi' }] },
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    }),
+  };
+  const router = createModelRouter({
+    models: [okAdapter],
+    rules: [null as never, { id: 'bad', when: 'nope', modelIds: ['m-ok'] } as never],
+    onFallback: 'not-a-fn' as never,
+  });
+  await assert.rejects(() => router.generate(null as never), /plain object/);
+  const rOut = await router.generate({ model: 'auto', messages: 'bad' as never, tools: 'nope' as never });
+  assert.equal(rOut.model, 'm-ok');
+  assert.equal(router.capabilities.streaming, false);
+
+  // 2. createOpenAiCompatibleModel guards
+  assert.throws(() => createOpenAiCompatibleModel(null as never), /plain object/);
+  assert.throws(() => createOpenAiCompatibleModel({ model: '  ' }), /non-empty model string/);
+  assert.throws(
+    () => createOpenAiCompatibleModel({ model: 'gpt-x', fetch: 'bad' as never }),
+    /fetch option must be a function/
+  );
+
+  let capturedBody: Record<string, unknown> | null = null;
+  const model = createOpenAiCompatibleModel({
+    model: 'gpt-test',
+    apiKey: 'sk-test',
+    baseUrl: 'https://api.example.test/v1',
+    capabilities: null as never,
+    pricing: [] as never,
+    organization: 123 as never,
+    fetch: async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          model: 42,
+          choices: [
+            {
+              finish_reason: 99,
+              message: {
+                content: 'ok',
+                tool_calls: [null, { id: 'tc1', function: 'bad' }],
+              },
+            },
+          ],
+          usage: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+
+  await assert.rejects(() => model.generate(null as never), /plain object/);
+  const genRes = await model.generate({
+    model: 'gpt-test',
+    systemInstruction: 123 as never,
+    messages: [
+      null as never,
+      { role: 'user', name: 42 as never, parts: [null as never, { type: 'text', text: 'hello' }] },
+    ],
+    tools: [null as never, { name: 'ping', description: 'd', parametersJsonSchema: {} }],
+    toolChoice: {} as never,
+    config: { stopSequences: 99 as never, responseFormat: [] as never },
+  });
+  assert.equal(genRes.model, 'gpt-test');
+  assert.equal(genRes.finishReason, 'stop');
+  assert.equal(genRes.message.parts.length, 2);
+  assert.equal(genRes.message.parts[1].type, 'toolCall');
+  assert.equal((capturedBody as unknown as { tools: unknown[] }).tools.length, 1);
+  assert.equal((capturedBody as unknown as { tool_choice?: unknown }).tool_choice, undefined);
+});
+
+test('@valdevra/ai-models ADR-356: Anthropic and Gemini adapters reject malformed options/requests and skip bad entries', async () => {
+  const { createAnthropicModel } = await import('../../../src/valdevra/ai/models/anthropic.ts');
+  const { createGeminiModel } = await import('../../../src/valdevra/ai/models/gemini.ts');
+
+  // 1. Anthropic guards
+  assert.throws(() => createAnthropicModel(null as never), /plain object/);
+  assert.throws(() => createAnthropicModel({ model: '' }), /non-empty model string/);
+  assert.throws(
+    () => createAnthropicModel({ model: 'claude-x', fetch: 'bad' as never }),
+    /fetch option must be a function/
+  );
+
+  let anthropicBody: Record<string, unknown> | null = null;
+  const anthropic = createAnthropicModel({
+    model: 'claude-test',
+    apiKey: 'sk-ant-test',
+    baseUrl: 'https://api.example.test/v1',
+    defaultMaxTokens: Number.NaN,
+    anthropicVersion: '  ',
+    capabilities: null as never,
+    pricing: [] as never,
+    fetch: async (_url, init) => {
+      anthropicBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          model: 123,
+          stop_reason: 42,
+          content: [null, { type: 'text', text: 'hi' }, { type: 'tool_use', input: [] }],
+          usage: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+
+  await assert.rejects(() => anthropic.generate(null as never), /plain object/);
+  const antRes = await anthropic.generate({
+    model: 'claude-test',
+    systemInstruction: 99 as never,
+    messages: [null as never, { role: 'user', parts: [null as never, { type: 'text', text: 'yo' }] }],
+    tools: [null as never, { name: 't1', description: 'd', parametersJsonSchema: {} }],
+    toolChoice: {} as never,
+    config: { maxOutputTokens: Number.NaN, stopSequences: 123 as never },
+  });
+  assert.equal(antRes.model, 'claude-test');
+  assert.equal(antRes.finishReason, 'stop');
+  assert.equal(antRes.message.parts.length, 2);
+  assert.deepEqual((antRes.message.parts[1] as { args: Record<string, unknown> }).args, {});
+  assert.equal((anthropicBody as unknown as { max_tokens: number }).max_tokens, 4096);
+  assert.equal((anthropicBody as unknown as { tools: unknown[] }).tools.length, 1);
+
+  // 2. Gemini guards
+  assert.throws(() => createGeminiModel(null as never), /plain object/);
+  assert.throws(() => createGeminiModel({ model: '  ' }), /non-empty model string/);
+  assert.throws(
+    () => createGeminiModel({ model: 'gemini-x', fetch: 123 as never }),
+    /fetch option must be a function/
+  );
+
+  let geminiBody: Record<string, unknown> | null = null;
+  const gemini = createGeminiModel({
+    model: 'gemini-test',
+    apiKey: 'gm-test',
+    baseUrl: 'https://api.example.test/v1beta',
+    capabilities: null as never,
+    pricing: [] as never,
+    fetch: async (_url, init) => {
+      geminiBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          modelVersion: 77,
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: { parts: [null, { text: 'ok' }, { functionCall: { name: 'fn', args: [] } }] },
+            },
+          ],
+          usageMetadata: [],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+
+  await assert.rejects(() => gemini.generate(null as never), /plain object/);
+  const gemRes = await gemini.generate({
+    model: 'gemini-test',
+    systemInstruction: 99 as never,
+    messages: [null as never, { role: 'user', parts: [null as never, { type: 'text', text: 'yo' }] }],
+    tools: [null as never, { name: 'g1', description: 'd', parametersJsonSchema: {} }],
+    toolChoice: {} as never,
+    config: { stopSequences: 123 as never, responseFormat: [] as never },
+  });
+  assert.equal(gemRes.model, 'gemini-test');
+  assert.equal(gemRes.finishReason, 'tool_calls');
+  assert.equal(gemRes.message.parts.length, 2);
+  assert.deepEqual((gemRes.message.parts[1] as { args: Record<string, unknown> }).args, {});
+  assert.equal(
+    (geminiBody as unknown as { tools: Array<{ functionDeclarations: unknown[] }> }).tools[0]
+      .functionDeclarations.length,
+    1
+  );
+});
+
+test('@valdevra/ai-models ADR-357: Ollama adapter rejects malformed options/requests and skips bad entries', async () => {
+  const { createOllamaModel } = await import('../../../src/valdevra/ai/models/ollama.ts');
+
+  assert.throws(() => createOllamaModel(null as never), /plain object/);
+  assert.throws(() => createOllamaModel({ model: '   ' }), /non-empty model string/);
+  assert.throws(
+    () => createOllamaModel({ model: 'llama3', fetch: 'nope' as never }),
+    /fetch option must be a function/
+  );
+
+  let body: Record<string, unknown> | null = null;
+  const ollama = createOllamaModel({
+    model: 'llama-test',
+    baseUrl: 'http://127.0.0.1:11434',
+    capabilities: null as never,
+    fetch: async (_url, init) => {
+      body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          model: 77,
+          message: {
+            content: 'ok',
+            tool_calls: [null, { function: { name: 'ping', arguments: [] } }],
+          },
+          prompt_eval_count: 'bad',
+          eval_count: 5,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+
+  await assert.rejects(() => ollama.generate(null as never), /plain object/);
+  const res = await ollama.generate({
+    model: 'llama-test',
+    systemInstruction: 99 as never,
+    messages: [null as never, { role: 'user', parts: [null as never, { type: 'text', text: 'hi' }] }],
+    tools: [null as never, { name: 'ping', description: 'd', parametersJsonSchema: {} }],
+    config: { stopSequences: 123 as never, responseFormat: [] as never },
+  });
+  assert.equal(res.model, 'llama-test');
+  assert.equal(res.finishReason, 'tool_calls');
+  assert.equal(res.usage.inputTokens, 0);
+  assert.equal(res.usage.outputTokens, 5);
+  assert.equal(res.message.parts.length, 2);
+  assert.deepEqual((res.message.parts[1] as { args: Record<string, unknown> }).args, {});
+  assert.equal((body as unknown as { tools: unknown[] }).tools.length, 1);
+});

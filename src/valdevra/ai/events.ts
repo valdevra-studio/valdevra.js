@@ -1,5 +1,7 @@
+import { isPlainObject, setSafeOwn } from '../runtimeInternals.ts';
 import {
   extractTextFromParts,
+  ValdevraAiError,
   type AiFinishReason,
   type AiMessage,
   type AiUsage,
@@ -86,9 +88,56 @@ function nextEventId(): string {
   return `evt_${Date.now().toString(36)}_${eventCounter.toString(36)}`;
 }
 
+function copySafeRecord<T>(source: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(source)) {
+    setSafeOwn(out, k, v);
+  }
+  return out;
+}
+
+function mergeSafeRecords<T>(
+  base: Record<string, T> | undefined,
+  incoming: Record<string, T> | undefined
+): Record<string, T> {
+  const out: Record<string, T> = {};
+  if (isPlainObject(base)) {
+    for (const [k, v] of Object.entries(base)) {
+      setSafeOwn(out, k, v);
+    }
+  }
+  if (isPlainObject(incoming)) {
+    for (const [k, v] of Object.entries(incoming)) {
+      setSafeOwn(out, k, v);
+    }
+  }
+  return out;
+}
+
 export function createAiEvent(input: CreateAiEventInput): AiEvent {
+  if (!isPlainObject(input)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent input must be a plain object');
+  }
+  if (typeof input.invocationId !== 'string' || !input.invocationId.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent requires a non-empty invocationId');
+  }
+  if (typeof input.author !== 'string' || !input.author.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent requires a non-empty author');
+  }
+  if (typeof input.kind !== 'string' || !input.kind.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent requires a non-empty kind');
+  }
+  if (input.actions !== undefined && !isPlainObject(input.actions)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent actions must be a plain object');
+  }
+  if (input.error !== undefined && !isPlainObject(input.error)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent error must be a plain object');
+  }
+  if (input.metadata !== undefined && !isPlainObject(input.metadata)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createAiEvent metadata must be a plain object');
+  }
   return {
-    id: input.id ?? nextEventId(),
+    id: typeof input.id === 'string' && input.id.trim() ? input.id : nextEventId(),
     invocationId: input.invocationId,
     ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     author: input.author,
@@ -100,29 +149,32 @@ export function createAiEvent(input: CreateAiEventInput): AiEvent {
     ...(input.deltaText !== undefined ? { deltaText: input.deltaText } : {}),
     ...(input.finishReason !== undefined ? { finishReason: input.finishReason } : {}),
     ...(input.usage !== undefined ? { usage: input.usage } : {}),
-    actions: input.actions ? { ...input.actions } : {},
+    actions: input.actions ? copySafeRecord(input.actions) : {},
     ...(input.error !== undefined ? { error: { ...input.error } } : {}),
-    ...(input.metadata !== undefined ? { metadata: { ...input.metadata } } : {}),
+    ...(input.metadata !== undefined ? { metadata: copySafeRecord(input.metadata) } : {}),
   };
 }
 
 export function isFinalResponseEvent(event: AiEvent): boolean {
+  if (!isPlainObject(event)) return false;
   if (event.partial) return false;
   if (event.kind === 'run_completed') return true;
   if (event.kind !== 'model_response') return false;
-  if (event.actions.transferToAgent || event.actions.approvalRequest) return false;
-  const parts = event.content?.parts;
+  const actions = isPlainObject(event.actions) ? event.actions : undefined;
+  if (actions?.transferToAgent || actions?.approvalRequest) return false;
+  const parts = isPlainObject(event.content) ? event.content.parts : undefined;
   const hasToolCalls =
     Array.isArray(parts) && parts.some((p) => Boolean(p && typeof p === 'object' && p.type === 'toolCall'));
-  if (hasToolCalls && !event.actions.skipSummarization) return false;
+  if (hasToolCalls && !actions?.skipSummarization) return false;
   return event.turnComplete !== false;
 }
 
 export function extractEventText(event: AiEvent): string {
+  if (!isPlainObject(event)) return '';
   if (typeof event.deltaText === 'string' && event.deltaText.length > 0) {
     return event.deltaText;
   }
-  if (!event.content) return '';
+  if (!isPlainObject(event.content)) return '';
   return extractTextFromParts(event.content.parts);
 }
 
@@ -130,20 +182,27 @@ export function mergeEventActions(
   base: AiEventActions,
   incoming: AiEventActions | undefined
 ): AiEventActions {
-  if (!incoming) return { ...base };
+  const safeBase: AiEventActions = isPlainObject(base)
+    ? (copySafeRecord(base as unknown as Record<string, unknown>) as AiEventActions)
+    : {};
+  if (!isPlainObject(incoming)) return safeBase;
+  const safeIncoming: AiEventActions = copySafeRecord(
+    incoming as unknown as Record<string, unknown>
+  ) as AiEventActions;
+  const baseState = isPlainObject(safeBase.stateDelta) ? safeBase.stateDelta : undefined;
+  const incState = isPlainObject(safeIncoming.stateDelta) ? safeIncoming.stateDelta : undefined;
+  const baseArtifact = isPlainObject(safeBase.artifactDelta)
+    ? safeBase.artifactDelta
+    : undefined;
+  const incArtifact = isPlainObject(safeIncoming.artifactDelta)
+    ? safeIncoming.artifactDelta
+    : undefined;
   return {
-    ...base,
-    ...incoming,
-    ...(base.stateDelta || incoming.stateDelta
-      ? { stateDelta: { ...(base.stateDelta ?? {}), ...(incoming.stateDelta ?? {}) } }
-      : {}),
-    ...(base.artifactDelta || incoming.artifactDelta
-      ? {
-          artifactDelta: {
-            ...(base.artifactDelta ?? {}),
-            ...(incoming.artifactDelta ?? {}),
-          },
-        }
+    ...safeBase,
+    ...safeIncoming,
+    ...(baseState || incState ? { stateDelta: mergeSafeRecords(baseState, incState) } : {}),
+    ...(baseArtifact || incArtifact
+      ? { artifactDelta: mergeSafeRecords(baseArtifact, incArtifact) }
       : {}),
   };
 }

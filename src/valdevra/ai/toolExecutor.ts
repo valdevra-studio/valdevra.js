@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_DELTA_KEYS } from '../htmlInternals.ts';
-import { sanitizeSafeTimeoutMs, setOwn } from '../runtimeInternals.ts';
+import { isPlainObject, sanitizeSafeTimeoutMs, setOwn } from '../runtimeInternals.ts';
 import { v } from '../validator.ts';
 import type { AiAgent, AiAgentPlugin, AiGuardrail } from './agents.ts';
 import { sortPluginsByPriority } from './agents.ts';
@@ -19,7 +19,23 @@ import {
 } from './tools.ts';
 import { createTextMessage, ValdevraAiError, type AiMessage } from './types.ts';
 
+function formatErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  try {
+    return String(error);
+  } catch {
+    return '[Unstringifiable error]';
+  }
+}
 
+function safeJsonStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return '[Unserializable input]';
+  }
+}
 
 export interface CreateAgentToolOptions<TInput = { request: string; state?: Record<string, unknown> }> {
   agent: AiAgent;
@@ -46,10 +62,17 @@ export interface AgentToolResult {
 export function createAgentTool<
   TInput extends Record<string, unknown> = { request: string; state?: Record<string, unknown> }
 >(options: CreateAgentToolOptions<TInput>): AiTool<TInput, AgentToolResult> {
-  const agent = options.agent;
-  const toolName = options.name ?? agent.name;
+  if (!isPlainObject(options) || !isPlainObject(options.agent) || typeof options.agent.runAsync !== 'function') {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createAgentTool requires options with a valid agent implementing runAsync()'
+    );
+  }
+  const safeOpts = options as unknown as CreateAgentToolOptions<TInput>;
+  const agent = safeOpts.agent;
+  const toolName = safeOpts.name ?? agent.name;
   const description =
-    options.description ??
+    safeOpts.description ??
     (agent.description || `Delegate task to sub-agent "${agent.name}"`);
 
   const defaultSchema = v.object({
@@ -127,12 +150,12 @@ export function createAgentTool<
         }
       }
 
-      const reqValue = (input as Record<string, unknown>).request;
-      const message = options.formatInput
-        ? options.formatInput(input)
+      const reqValue = isPlainObject(input) ? input.request : undefined;
+      const message = safeOpts.formatInput
+        ? safeOpts.formatInput(input)
         : createTextMessage(
             'user',
-            typeof reqValue === 'string' ? reqValue : JSON.stringify(input)
+            typeof reqValue === 'string' ? reqValue : safeJsonStringify(input)
           );
 
       const events: AiEvent[] = [];
@@ -145,14 +168,16 @@ export function createAgentTool<
       };
 
       for await (const ev of agent.runAsync(childInv, message)) {
-        events.push(ev);
-        if (ev.actions.stateDelta) {
-          for (const [k, val] of Object.entries(ev.actions.stateDelta)) {
+        if (!isPlainObject(ev)) continue;
+        const typedEv = ev as unknown as AiEvent;
+        events.push(typedEv);
+        if (isPlainObject(typedEv.actions) && isPlainObject(typedEv.actions.stateDelta)) {
+          for (const [k, val] of Object.entries(typedEv.actions.stateDelta)) {
             setSafeDelta(k, val);
           }
         }
-        const txt = extractEventText(ev);
-        if (txt && ev.kind !== 'model_delta') {
+        const txt = extractEventText(typedEv);
+        if (txt && typedEv.kind !== 'model_delta') {
           lastText = txt;
         }
       }
@@ -268,20 +293,27 @@ function createAbortRace<T>(
 }
 
 export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
-  const registry = options.registry ?? createToolRegistry();
-  for (const item of options.tools ?? []) {
-    if ('getTools' in item) {
-      registry.registerToolset(item);
-    } else {
-      registry.register(item);
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createToolExecutor options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as CreateToolExecutorOptions;
+  const registry = safeOpts.registry ?? createToolRegistry();
+  if (Array.isArray(safeOpts.tools)) {
+    for (const item of safeOpts.tools) {
+      if (!isPlainObject(item)) continue;
+      if ('getTools' in item) {
+        registry.registerToolset(item as unknown as AiToolset);
+      } else {
+        registry.register(item as unknown as AiTool<any, any>);
+      }
     }
   }
 
-  const allowedSet = options.allowedTools ? new Set(options.allowedTools) : null;
-  const deniedSet = new Set(options.deniedTools ?? []);
+  const allowedSet = safeOpts.allowedTools ? new Set(safeOpts.allowedTools) : null;
+  const deniedSet = new Set(safeOpts.deniedTools ?? []);
   const maxConcurrentTotal =
-    typeof options.maxConcurrentTotal === 'number' && Number.isFinite(options.maxConcurrentTotal)
-      ? Math.max(1, Math.floor(options.maxConcurrentTotal))
+    typeof safeOpts.maxConcurrentTotal === 'number' && Number.isFinite(safeOpts.maxConcurrentTotal)
+      ? Math.max(1, Math.floor(safeOpts.maxConcurrentTotal))
       : 32;
   const perToolActive = new Map<string, number>();
   let totalActive = 0;
@@ -298,8 +330,21 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
   let callSeq = 0;
 
   async function execute(input: ExecuteToolCallInput): Promise<ExecuteToolCallResult> {
-    const callId = input.callId ?? `call_${Date.now().toString(36)}_${(++callSeq).toString(36)}`;
-    const inv = input.invocation;
+    if (!isPlainObject(input)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'execute() requires an input plain object');
+    }
+    const safeInput = input as unknown as ExecuteToolCallInput;
+    if (typeof safeInput.name !== 'string' || !safeInput.name.trim()) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'execute() requires a non-empty tool name');
+    }
+    if (!isPlainObject(safeInput.invocation)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'execute() requires a valid invocation context');
+    }
+    const callId =
+      typeof safeInput.callId === 'string' && safeInput.callId.trim()
+        ? safeInput.callId
+        : `call_${Date.now().toString(36)}_${(++callSeq).toString(36)}`;
+    const inv = safeInput.invocation;
 
     if (deniedSet.has(input.name) || (allowedSet && !allowedSet.has(input.name))) {
       inv.auditLog?.record({
@@ -346,15 +391,11 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
         input.onProgress?.(clamped, message);
       },
       requestApproval(reason) {
-        const ticket = options.approvalManager?.request({
+        const ticket = safeOpts.approvalManager?.request({
           toolName: tool.name,
           callId,
           invocationId: inv.invocationId,
-          args: (
-            typeof input.args === 'object' && input.args !== null && !Array.isArray(input.args)
-              ? input.args
-              : {}
-          ) as Record<string, unknown>,
+          args: (isPlainObject(safeInput.args) ? safeInput.args : {}) as Record<string, unknown>,
           actorId: inv.actorId,
           reason,
         });
@@ -372,39 +413,43 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
 
     let validatedArgs = (await tool.validateInput(input.args)) as Record<string, unknown>;
 
-    // Guardrail inspection (can block or sanitize arguments)
-    for (const guard of options.guardrails ?? []) {
-      if (guard.evaluateToolCall) {
+    // Guardrail inspection (can block or sanitize arguments; fail closed on invalid verdict)
+    for (const guard of Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : []) {
+      if (isPlainObject(guard) && typeof guard.evaluateToolCall === 'function') {
         const verdict = await guard.evaluateToolCall(tool, validatedArgs, toolCtx);
-        if (!verdict.allowed) {
+        if (!isPlainObject(verdict) || !verdict.allowed) {
+          const reason =
+            isPlainObject(verdict) && typeof verdict.reason === 'string' && verdict.reason
+              ? verdict.reason
+              : `Blocked by guardrail "${guard.id}"`;
           inv.auditLog?.record({
             category: 'permission',
             action: 'ai:tool_guardrail',
             outcome: 'denied',
             actorId: inv.actorId,
             resource: tool.name,
-            detail: verdict.reason ?? `Blocked by guardrail "${guard.id}"`,
+            detail: reason,
           });
           throw new ValdevraAiError(
             'GUARDRAIL_BLOCKED',
-            verdict.reason ?? `Tool call "${tool.name}" blocked by guardrail "${guard.id}"`
+            reason
           );
         }
-        if (verdict.modifiedArgs) {
-          validatedArgs = await tool.validateInput(verdict.modifiedArgs) as Record<string, unknown>;
+        if (verdict.modifiedArgs !== undefined) {
+          validatedArgs = (await tool.validateInput(verdict.modifiedArgs)) as Record<string, unknown>;
         }
       }
     }
 
     // Plugin beforeTool hooks
-    const sortedPlugins = sortPluginsByPriority(options.plugins ?? []);
+    const sortedPlugins = sortPluginsByPriority(Array.isArray(safeOpts.plugins) ? safeOpts.plugins : []);
     for (const plugin of sortedPlugins) {
-      if (plugin.beforeTool) {
+      if (isPlainObject(plugin) && typeof plugin.beforeTool === 'function') {
         const hookRes = await plugin.beforeTool(tool, validatedArgs, toolCtx);
-        if (hookRes?.args) {
+        if (isPlainObject(hookRes) && hookRes.args !== undefined) {
           validatedArgs = (await tool.validateInput(hookRes.args)) as Record<string, unknown>;
         }
-        if (hookRes && 'shortCircuitResult' in hookRes && hookRes.shortCircuitResult !== undefined) {
+        if (isPlainObject(hookRes) && 'shortCircuitResult' in hookRes && hookRes.shortCircuitResult !== undefined) {
           const validatedShort = await tool.validateOutput(hookRes.shortCircuitResult);
           return {
             callId,
@@ -516,7 +561,7 @@ export function createToolExecutor(options: CreateToolExecutorOptions = {}) {
         progressEvents,
       };
     } catch (err) {
-      const safeMsg = inv.redactText(err instanceof Error ? err.message : String(err));
+      const safeMsg = inv.redactText(formatErrorMessage(err));
       inv.auditLog?.record({
         category: 'capability',
         action: 'ai:tool_execute',

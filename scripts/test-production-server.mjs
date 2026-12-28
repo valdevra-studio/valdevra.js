@@ -613,7 +613,7 @@ try {
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-352`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-366`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {
@@ -789,6 +789,45 @@ try {
     if (adr319Res.status !== 400) {
       throw new Error(`ADR-319 guard on ${endpoint} did not reject with 400 (got ${adr319Res.status}).`);
     }
+  }
+
+  for (const endpoint of ['/api/valdevra/a11y/audit', '/api/valdevra/security/sanitize']) {
+    const nonPlainRes = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(['not-an-object']),
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (nonPlainRes.status !== 400) {
+      throw new Error(`ADR-364 plain-object guard on ${endpoint} did not reject array body with 400 (got ${nonPlainRes.status}).`);
+    }
+  }
+
+  for (const badQuery of [
+    'environment=development&environment=production',
+    'projectId=a&projectId=b',
+    'category=ai&category=auth',
+  ]) {
+    const dupQueryRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/integrations?${badQuery}`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (dupQueryRes.status !== 400) {
+      throw new Error(`ADR-364 duplicate query guard on /api/valdevra/integrations?${badQuery} did not reject with 400 (got ${dupQueryRes.status}).`);
+    }
+  }
+
+  const longApi404Path = `/api/does-not-exist/${'a'.repeat(300)}`;
+  const api404Res = await fetch(`http://127.0.0.1:${port}${longApi404Path}`, {
+    signal: AbortSignal.timeout(2_000),
+  });
+  const api404Json = api404Res.status === 404 ? await api404Res.json() : null;
+  if (
+    api404Res.status !== 404 ||
+    typeof api404Json?.path !== 'string' ||
+    api404Json.path.length > 256 ||
+    /[\x00-\x1f\x7f]/.test(api404Json.path)
+  ) {
+    throw new Error(`ADR-364 API 404 path sanitization check failed (status=${api404Res.status}, len=${api404Json?.path?.length}).`);
   }
 
   const sdkSourceRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/sdk.ts`, {

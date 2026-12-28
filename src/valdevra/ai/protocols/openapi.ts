@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_POINTER_KEYS } from '../../htmlInternals.ts';
-import { own, setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, own, setOwn } from '../../runtimeInternals.ts';
 import type { JsonSchemaNode } from '../../validator.ts';
 import { defineTool, type AiTool, type AiToolset } from '../tools.ts';
 import { ValdevraAiError } from '../types.ts';
@@ -70,7 +70,7 @@ const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', '
 
 
 function resolveJsonPointer(doc: OpenApiDocumentLike, ref: string): unknown {
-  if (!ref.startsWith('#/')) return undefined;
+  if (typeof ref !== 'string' || !ref.startsWith('#/')) return undefined;
   const segments = ref
     .slice(2)
     .split('/')
@@ -93,10 +93,10 @@ function derefSchema(
   seenRefs = new Set<string>(),
   depth = 0
 ): JsonSchemaNode {
-  if (depth > MAX_DEREF_DEPTH || typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (depth > MAX_DEREF_DEPTH || !isPlainObject(raw)) {
     return {};
   }
-  const obj = raw as Record<string, unknown>;
+  const obj = raw;
   if (typeof obj.$ref === 'string') {
     if (seenRefs.has(obj.$ref)) {
       return { type: 'object' };
@@ -111,18 +111,18 @@ function derefSchema(
   for (const [k, v] of Object.entries(obj)) {
     if (UNSAFE_POINTER_KEYS.has(k)) continue;
     let nextVal: unknown;
-    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+    if (k === 'properties' && isPlainObject(v)) {
       const props: Record<string, JsonSchemaNode> = {};
-      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+      for (const [pk, pv] of Object.entries(v)) {
         if (UNSAFE_POINTER_KEYS.has(pk)) continue;
         setOwn(props, pk, derefSchema(doc, pv, seenRefs, depth + 1));
       }
       nextVal = props;
-    } else if (k === 'items' && v && typeof v === 'object' && !Array.isArray(v)) {
+    } else if (k === 'items' && isPlainObject(v)) {
       nextVal = derefSchema(doc, v, seenRefs, depth + 1);
     } else if ((k === 'oneOf' || k === 'anyOf' || k === 'allOf') && Array.isArray(v)) {
       nextVal = v.map((item) => derefSchema(doc, item, seenRefs, depth + 1));
-    } else if (k === 'additionalProperties' && v && typeof v === 'object' && !Array.isArray(v)) {
+    } else if (k === 'additionalProperties' && isPlainObject(v)) {
       nextVal = derefSchema(doc, v, seenRefs, depth + 1);
     } else {
       nextVal = v;
@@ -143,7 +143,7 @@ function validateAgainstJsonSchemaNode(
   schema: JsonSchemaNode,
   path: string
 ): void {
-  if (value === undefined) return;
+  if (value === undefined || !isPlainObject(schema)) return;
   if (schema.nullable && value === null) return;
 
   if (schema.type === 'string' && typeof value !== 'string') {
@@ -162,10 +162,10 @@ function validateAgainstJsonSchemaNode(
     throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be an array`);
   }
   if (schema.type === 'object') {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    if (!isPlainObject(value)) {
       throw new ValdevraAiError('TOOL_VALIDATION_ERROR', `Parameter "${path}" must be an object`);
     }
-    const obj = value as Record<string, unknown>;
+    const obj = value;
     if (Array.isArray(schema.required)) {
       for (const reqKey of schema.required) {
         if (typeof reqKey !== 'string' || UNSAFE_POINTER_KEYS.has(reqKey)) continue;
@@ -177,11 +177,11 @@ function validateAgainstJsonSchemaNode(
         }
       }
     }
-    if (schema.properties && typeof schema.properties === 'object' && !Array.isArray(schema.properties)) {
+    if (isPlainObject(schema.properties)) {
       for (const [k, propSchema] of Object.entries(schema.properties)) {
         if (UNSAFE_POINTER_KEYS.has(k)) continue;
         if (own.call(obj, k) && obj[k] !== undefined) {
-          validateAgainstJsonSchemaNode(obj[k], propSchema, `${path}.${k}`);
+          validateAgainstJsonSchemaNode(obj[k], propSchema as JsonSchemaNode, `${path}.${k}`);
         }
       }
     }
@@ -193,12 +193,34 @@ export interface OpenApiToolset extends AiToolset {
 }
 
 export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToolset {
-  const doc = options.spec;
-  if (!doc || typeof doc.paths !== 'object' || doc.paths === null) {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI toolset options must be a plain object');
+  }
+  if (options.getAuthHeaders !== undefined && typeof options.getAuthHeaders !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI getAuthHeaders must be a function');
+  }
+  if (options.includeOperations !== undefined && !Array.isArray(options.includeOperations)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI includeOperations must be an array');
+  }
+  if (options.excludeOperations !== undefined && !Array.isArray(options.excludeOperations)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI excludeOperations must be an array');
+  }
+  if (options.includeTags !== undefined && !Array.isArray(options.includeTags)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI includeTags must be an array');
+  }
+  if (options.methods !== undefined && !Array.isArray(options.methods)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI methods must be an array');
+  }
+  const doc = options.spec as OpenApiDocumentLike;
+  if (!isPlainObject(doc) || !isPlainObject(doc.paths)) {
     throw new ValdevraAiError('INVALID_CONFIG', 'OpenAPI document requires a valid paths object');
   }
 
-  const rawBaseUrl = options.baseUrl ?? doc.servers?.[0]?.url;
+  const firstServerUrl =
+    Array.isArray(doc.servers) && isPlainObject(doc.servers[0]) && typeof doc.servers[0].url === 'string'
+      ? doc.servers[0].url
+      : undefined;
+  const rawBaseUrl = typeof options.baseUrl === 'string' && options.baseUrl ? options.baseUrl : firstServerUrl;
   if (!rawBaseUrl) {
     throw new ValdevraAiError(
       'INVALID_CONFIG',
@@ -213,30 +235,56 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
     throw new ValdevraAiError('INVALID_CONFIG', 'Global fetch is unavailable for OpenAPI tools');
   }
 
-  const includeOps = options.includeOperations ? new Set(options.includeOperations) : null;
-  const excludeOps = options.excludeOperations ? new Set(options.excludeOperations) : null;
-  const includeTags = options.includeTags ? new Set(options.includeTags) : null;
-  const allowedMethods = options.methods
-    ? new Set(options.methods.map((m) => m.toUpperCase()))
+  const baseHeaders = isPlainObject(options.headers) ? options.headers : {};
+  const includeOps = options.includeOperations
+    ? new Set(options.includeOperations.filter((s): s is string => typeof s === 'string'))
     : null;
-  const prefix = options.prefix ?? '';
+  const excludeOps = options.excludeOperations
+    ? new Set(options.excludeOperations.filter((s): s is string => typeof s === 'string'))
+    : null;
+  const includeTags = options.includeTags
+    ? new Set(options.includeTags.filter((s): s is string => typeof s === 'string'))
+    : null;
+  const allowedMethods = options.methods
+    ? new Set(
+        options.methods
+          .filter((m): m is string => typeof m === 'string')
+          .map((m) => m.toUpperCase())
+      )
+    : null;
+  const prefix = typeof options.prefix === 'string' ? options.prefix : '';
+  const requiredPermissions = Array.isArray(options.requiredPermissions)
+    ? options.requiredPermissions.filter((p): p is string => typeof p === 'string' && p.length > 0)
+    : undefined;
+  const timeoutMs = typeof options.timeoutMs === 'number' ? options.timeoutMs : undefined;
+  const maxResponseBytes = typeof options.maxResponseBytes === 'number' ? options.maxResponseBytes : undefined;
+  const requiresApprovalFn = typeof options.requiresApproval === 'function' ? options.requiresApproval : undefined;
+  const validApiKey =
+    isPlainObject(options.apiKey) &&
+    typeof options.apiKey.header === 'string' &&
+    options.apiKey.header.length > 0 &&
+    typeof options.apiKey.value === 'string'
+      ? (options.apiKey as { header: string; value: string })
+      : undefined;
+  const validBearerToken =
+    typeof options.bearerToken === 'string' && options.bearerToken ? options.bearerToken : undefined;
 
   const builtTools: AiTool[] = [];
   const operations: OpenApiToolOperation[] = [];
   const seenToolNames = new Set<string>();
 
   for (const [rawPath, pathItemRaw] of Object.entries(doc.paths)) {
-    if (!pathItemRaw || typeof pathItemRaw !== 'object') continue;
-    const pathItem = pathItemRaw as Record<string, unknown>;
+    if (!isPlainObject(pathItemRaw)) continue;
+    const pathItem = pathItemRaw;
     const sharedParamsRaw = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
 
     for (const [methodKey, opRaw] of Object.entries(pathItem)) {
       if (!HTTP_METHODS.has(methodKey.toLowerCase())) continue;
-      if (!opRaw || typeof opRaw !== 'object') continue;
+      if (!isPlainObject(opRaw)) continue;
       const methodUpper = methodKey.toUpperCase();
       if (allowedMethods && !allowedMethods.has(methodUpper)) continue;
 
-      const op = opRaw as Record<string, unknown>;
+      const op = opRaw;
       const operationId =
         typeof op.operationId === 'string' && op.operationId.trim()
           ? op.operationId.trim()
@@ -245,7 +293,9 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
       if (includeOps && !includeOps.has(operationId)) continue;
       if (excludeOps && excludeOps.has(operationId)) continue;
 
-      const tags = Array.isArray(op.tags) ? op.tags.map(String) : [];
+      const tags = Array.isArray(op.tags)
+        ? op.tags.filter((t): t is string => typeof t === 'string')
+        : [];
       if (includeTags && !tags.some((t) => includeTags.has(t))) continue;
 
       let toolName = normalizeToolName(`${prefix}${operationId}`);
@@ -261,14 +311,13 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
 
       const resolvedParams: OpenApiParameterSpec[] = [];
       for (const pRaw of combinedParamsRaw) {
-        if (!pRaw || typeof pRaw !== 'object' || Array.isArray(pRaw)) continue;
-        const pRec = pRaw as Record<string, unknown>;
+        if (!isPlainObject(pRaw)) continue;
         const derefed =
-          '$ref' in pRec && typeof pRec.$ref === 'string'
-            ? resolveJsonPointer(doc, pRec.$ref)
+          '$ref' in pRaw && typeof pRaw.$ref === 'string'
+            ? resolveJsonPointer(doc, pRaw.$ref)
             : pRaw;
-        if (!derefed || typeof derefed !== 'object' || Array.isArray(derefed)) continue;
-        const p = derefed as Record<string, unknown>;
+        if (!isPlainObject(derefed)) continue;
+        const p = derefed;
         if (typeof p.name !== 'string' || typeof p.in !== 'string') continue;
         if (p.in !== 'path' && p.in !== 'query' && p.in !== 'header' && p.in !== 'cookie') {
           continue;
@@ -295,25 +344,16 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
 
       let hasBody = false;
       let bodySchema: JsonSchemaNode | undefined;
-      if (op.requestBody && typeof op.requestBody === 'object' && !Array.isArray(op.requestBody)) {
-        const rbRaw = op.requestBody as Record<string, unknown>;
+      if (isPlainObject(op.requestBody)) {
+        const rbRaw = op.requestBody;
         const rbDerefed =
           '$ref' in rbRaw && typeof rbRaw.$ref === 'string'
             ? resolveJsonPointer(doc, rbRaw.$ref)
             : op.requestBody;
-        const rb =
-          rbDerefed && typeof rbDerefed === 'object' && !Array.isArray(rbDerefed)
-            ? (rbDerefed as Record<string, unknown>)
-            : undefined;
-        const contentRec =
-          rb?.content && typeof rb.content === 'object' && !Array.isArray(rb.content)
-            ? (rb.content as Record<string, unknown>)
-            : undefined;
+        const rb = isPlainObject(rbDerefed) ? rbDerefed : undefined;
+        const contentRec = isPlainObject(rb?.content) ? rb.content : undefined;
         const rawJsonMedia = contentRec?.['application/json'];
-        const jsonMedia =
-          rawJsonMedia && typeof rawJsonMedia === 'object' && !Array.isArray(rawJsonMedia)
-            ? (rawJsonMedia as Record<string, unknown>)
-            : undefined;
+        const jsonMedia = isPlainObject(rawJsonMedia) ? rawJsonMedia : undefined;
         if (jsonMedia?.schema) {
           hasBody = true;
           bodySchema = derefSchema(doc, jsonMedia.schema);
@@ -351,11 +391,11 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
         name: toolName,
         description: `${summary} (${methodUpper} ${rawPath})`,
         parametersJsonSchema,
-        requiredPermissions: options.requiredPermissions,
-        timeoutMs: options.timeoutMs,
-        requiresApproval: options.requiresApproval ? () => options.requiresApproval!(opInfo) : undefined,
+        requiredPermissions,
+        timeoutMs,
+        requiresApproval: requiresApprovalFn ? () => requiresApprovalFn(opInfo) : undefined,
         async execute(rawArgs, toolCtx) {
-          const args = sanitizeJsonValue((rawArgs ?? {}) as Record<string, unknown>);
+          const args = isPlainObject(rawArgs) ? sanitizeJsonValue(rawArgs) : {};
           for (const reqKey of required) {
             if (args[reqKey] === undefined) {
               throw new ValdevraAiError(
@@ -374,6 +414,16 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
           const searchParams = new URLSearchParams();
           const paramHeaders: Record<string, string> = {};
 
+          const toPrimitiveParam = (v: unknown, paramName: string): string => {
+            if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+              return String(v);
+            }
+            throw new ValdevraAiError(
+              'TOOL_VALIDATION_ERROR',
+              `Parameter "${paramName}" must be a primitive string, number, or boolean`
+            );
+          };
+
           for (const param of resolvedParams) {
             if (UNSAFE_POINTER_KEYS.has(param.name)) continue;
             const val = own.call(args, param.name)
@@ -381,7 +431,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
               : undefined;
             if (val === undefined) continue;
             if (param.in === 'path') {
-              const strVal = String(val);
+              const strVal = toPrimitiveParam(val, param.name);
               if (strVal === '.' || strVal === '..') {
                 throw new ValdevraAiError(
                   'TOOL_VALIDATION_ERROR',
@@ -392,12 +442,14 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
               renderedPath = renderedPath.replace(`{${param.name}}`, () => encoded);
             } else if (param.in === 'query') {
               if (Array.isArray(val)) {
-                for (const entry of val) searchParams.append(param.name, String(entry));
+                for (const entry of val) {
+                  searchParams.append(param.name, toPrimitiveParam(entry, param.name));
+                }
               } else {
-                searchParams.set(param.name, String(val));
+                searchParams.set(param.name, toPrimitiveParam(val, param.name));
               }
             } else if (param.in === 'header') {
-              setOwn(paramHeaders, param.name, String(val));
+              setOwn(paramHeaders, param.name, toPrimitiveParam(val, param.name));
             }
           }
 
@@ -420,20 +472,21 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
             );
           }
 
-          const dynamicHeaders = options.getAuthHeaders ? await options.getAuthHeaders() : {};
+          const rawDynHeaders = options.getAuthHeaders ? await options.getAuthHeaders() : {};
+          const dynamicHeaders = isPlainObject(rawDynHeaders) ? rawDynHeaders : {};
           const mergedHeaders = sanitizeProtocolHeaders({
             accept: 'application/json, text/plain',
-            ...options.headers,
+            ...baseHeaders,
             ...dynamicHeaders,
             ...paramHeaders,
-            ...(options.bearerToken ? { authorization: `Bearer ${options.bearerToken}` } : {}),
-            ...(options.apiKey ? { [options.apiKey.header]: options.apiKey.value } : {}),
+            ...(validBearerToken ? { authorization: `Bearer ${validBearerToken}` } : {}),
+            ...(validApiKey ? { [validApiKey.header]: validApiKey.value } : {}),
             ...(hasBody && args.body !== undefined ? { 'content-type': 'application/json' } : {}),
-          });
+          } as Record<string, string>);
 
           const { signal, dispose } = combineAbortSignals(
             toolCtx.signal,
-            options.timeoutMs ?? 20_000
+            timeoutMs ?? 20_000
           );
 
           try {
@@ -451,13 +504,15 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
               {
                 ...options,
                 sameOriginOnly: true,
-                ...(options.apiKey ? { sensitiveHeaders: [options.apiKey.header] } : {}),
+                ...(validApiKey ? { sensitiveHeaders: [validApiKey.header] } : {}),
               }
             );
 
-            const bodyText = await readBoundedText(response, options.maxResponseBytes);
+            const bodyText = await readBoundedText(response, maxResponseBytes);
             let parsedBody: unknown = bodyText;
-            const ctype = (response.headers.get('content-type') ?? '').toLowerCase();
+            const ctype = (
+              (typeof response.headers?.get === 'function' ? response.headers.get('content-type') : null) ?? ''
+            ).toLowerCase();
             if (ctype.includes('application/json') || (bodyText.trim().startsWith('{') || bodyText.trim().startsWith('['))) {
               try {
                 parsedBody = sanitizeJsonValue(JSON.parse(bodyText));
@@ -492,7 +547,10 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
   }
 
   return {
-    id: options.id ?? `openapi:${doc.info?.title ?? 'api'}`,
+    id:
+      typeof options.id === 'string' && options.id
+        ? options.id
+        : `openapi:${isPlainObject(doc.info) && typeof doc.info.title === 'string' && doc.info.title ? doc.info.title : 'api'}`,
     listOperations() {
       return [...operations];
     },

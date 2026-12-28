@@ -1,6 +1,7 @@
+import { isPlainObject } from '../../runtimeInternals.ts';
 import type { AiCallbackContext } from '../context.ts';
 import type { AiModelRequest, AiModelResponse } from '../models.ts';
-import type { AiPart } from '../types.ts';
+import { ValdevraAiError, type AiPart } from '../types.ts';
 
 export interface AiPlanner {
   readonly id: string;
@@ -24,18 +25,39 @@ export interface BuiltInPlannerOptions {
 }
 
 export function createBuiltInPlanner(options: BuiltInPlannerOptions = {}): AiPlanner {
-  const effort = options.reasoningEffort ?? 'medium';
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createBuiltInPlanner options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as BuiltInPlannerOptions;
+  const effort =
+    safeOpts.reasoningEffort === 'none' ||
+    safeOpts.reasoningEffort === 'low' ||
+    safeOpts.reasoningEffort === 'medium' ||
+    safeOpts.reasoningEffort === 'high'
+      ? safeOpts.reasoningEffort
+      : 'medium';
+  const id =
+    typeof safeOpts.id === 'string' && safeOpts.id.trim()
+      ? safeOpts.id.trim()
+      : 'valdevra:builtin-planner';
+  const instruction = typeof safeOpts.instruction === 'string' ? safeOpts.instruction : undefined;
   return {
-    id: options.id ?? 'valdevra:builtin-planner',
+    id,
     buildPlanningInstruction() {
-      return options.instruction;
+      return instruction;
     },
     prepareRequest(_ctx, request) {
+      if (!request || typeof request !== 'object' || Array.isArray(request)) {
+        return request;
+      }
+      const safeConfig = isPlainObject(request.config)
+        ? (request.config as unknown as NonNullable<AiModelRequest['config']>)
+        : {};
       return {
         ...request,
         config: {
-          ...(request.config ?? {}),
-          reasoningEffort: request.config?.reasoningEffort ?? effort,
+          ...safeConfig,
+          reasoningEffort: safeConfig.reasoningEffort ?? effort,
         },
       };
     },
@@ -78,17 +100,32 @@ function splitReActBlocks(text: string): { reasoning: string[]; answer: string }
 }
 
 export function createPlanReActPlanner(options: PlanReActPlannerOptions = {}): AiPlanner {
-  const includeReasoningParts = options.includeReasoningParts ?? true;
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createPlanReActPlanner options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as PlanReActPlannerOptions;
+  const includeReasoningParts =
+    typeof safeOpts.includeReasoningParts === 'boolean' ? safeOpts.includeReasoningParts : true;
+  const id =
+    typeof safeOpts.id === 'string' && safeOpts.id.trim()
+      ? safeOpts.id.trim()
+      : 'valdevra:plan-react-planner';
   return {
-    id: options.id ?? 'valdevra:plan-react-planner',
+    id,
     buildPlanningInstruction() {
       return REACT_PLANNING_GUIDE;
     },
     processResponse(_ctx, response) {
+      if (!response || typeof response !== 'object' || Array.isArray(response)) {
+        return { response };
+      }
       const nextParts: AiPart[] = [];
       let extractedNote: string | undefined;
 
-      const rawParts = Array.isArray(response.message?.parts) ? response.message.parts : [];
+      const rawParts =
+        response.message && typeof response.message === 'object' && Array.isArray(response.message.parts)
+          ? response.message.parts
+          : [];
       for (const part of rawParts) {
         if (!part || typeof part !== 'object') continue;
         if (part.type !== 'text') {

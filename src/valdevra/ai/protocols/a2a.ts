@@ -1,4 +1,4 @@
-import { utf8 } from '../../runtimeInternals.ts';
+import { isPlainObject, utf8 } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { createInvocationContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -11,6 +11,7 @@ import {
 import {
   ProtocolBodyLimitError,
   combineAbortSignals,
+  extractProtocolPermissions,
   fetchProtocolWithRedirects,
   readBoundedText,
   sanitizeJsonValue,
@@ -194,15 +195,16 @@ export interface A2aServer {
 }
 
 export function a2aMessageToAiMessage(msg: A2aMessage): AiMessage {
+  const safeMsg: Record<string, unknown> = isPlainObject(msg) ? msg : {};
   const parts: AiPart[] = [];
-  const rawParts = Array.isArray(msg?.parts) ? msg.parts : [];
+  const rawParts = Array.isArray(safeMsg.parts) ? safeMsg.parts : [];
   for (const part of rawParts) {
-    if (!part || typeof part !== 'object') continue;
+    if (!isPlainObject(part)) continue;
     if (part.kind === 'text' && typeof part.text === 'string') {
       parts.push({ type: 'text', text: part.text });
     } else if (part.kind === 'data') {
-      parts.push({ type: 'text', text: JSON.stringify(part.data) });
-    } else if (part.kind === 'file' && part.file && typeof part.file === 'object' && !Array.isArray(part.file)) {
+      parts.push({ type: 'text', text: JSON.stringify(part.data ?? null) });
+    } else if (part.kind === 'file' && isPlainObject(part.file)) {
       const mimeType = typeof part.file.mimeType === 'string' && part.file.mimeType
         ? part.file.mimeType
         : 'application/octet-stream';
@@ -228,9 +230,9 @@ export function a2aMessageToAiMessage(msg: A2aMessage): AiMessage {
     parts.push({ type: 'text', text: '' });
   }
   return {
-    role: msg.role === 'agent' ? 'assistant' : 'user',
+    role: safeMsg.role === 'agent' ? 'assistant' : 'user',
     parts,
-    metadata: msg.metadata,
+    metadata: isPlainObject(safeMsg.metadata) ? safeMsg.metadata : undefined,
   };
 }
 
@@ -238,26 +240,30 @@ export function aiMessageToA2aMessage(
   msg: AiMessage,
   extra: { messageId?: string; contextId?: string; taskId?: string } = {}
 ): A2aMessage {
+  const safeMsg: Record<string, unknown> = isPlainObject(msg) ? msg : {};
+  const safeExtra: Record<string, unknown> = isPlainObject(extra) ? extra : {};
+  const rawParts = Array.isArray(safeMsg.parts) ? safeMsg.parts : [];
   const parts: A2aPart[] = [];
-  for (const part of msg.parts) {
-    if (part.type === 'text') {
+  for (const part of rawParts) {
+    if (!isPlainObject(part)) continue;
+    if (part.type === 'text' && typeof part.text === 'string') {
       parts.push({ kind: 'text', text: part.text });
     } else if (part.type === 'inlineData') {
       parts.push({
         kind: 'file',
         file: {
-          name: part.name,
-          mimeType: part.mimeType,
-          bytes: part.dataBase64,
+          name: typeof part.name === 'string' ? part.name : undefined,
+          mimeType: typeof part.mimeType === 'string' ? part.mimeType : undefined,
+          bytes: typeof part.dataBase64 === 'string' ? part.dataBase64 : undefined,
         },
       });
     } else if (part.type === 'fileData') {
       parts.push({
         kind: 'file',
         file: {
-          name: part.name,
-          mimeType: part.mimeType,
-          uri: part.fileUri,
+          name: typeof part.name === 'string' ? part.name : undefined,
+          mimeType: typeof part.mimeType === 'string' ? part.mimeType : undefined,
+          uri: typeof part.fileUri === 'string' ? part.fileUri : undefined,
         },
       });
     } else if (part.type === 'toolResult') {
@@ -272,11 +278,14 @@ export function aiMessageToA2aMessage(
   }
   return {
     kind: 'message',
-    messageId: extra.messageId ?? globalThis.crypto.randomUUID(),
-    role: msg.role === 'user' ? 'user' : 'agent',
+    messageId:
+      typeof safeExtra.messageId === 'string' && safeExtra.messageId
+        ? safeExtra.messageId
+        : globalThis.crypto.randomUUID(),
+    role: safeMsg.role === 'user' ? 'user' : 'agent',
     parts,
-    ...(extra.contextId ? { contextId: extra.contextId } : {}),
-    ...(extra.taskId ? { taskId: extra.taskId } : {}),
+    ...(typeof safeExtra.contextId === 'string' && safeExtra.contextId ? { contextId: safeExtra.contextId } : {}),
+    ...(typeof safeExtra.taskId === 'string' && safeExtra.taskId ? { taskId: safeExtra.taskId } : {}),
   };
 }
 
@@ -294,15 +303,27 @@ function makeA2aRpcError(
 }
 
 export function createA2aServer(config: A2aServerConfig): A2aServer {
-  const targetAgent = config.runner?.agent ?? config.agent;
+  if (!isPlainObject(config)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createA2aServer config must be a plain object');
+  }
+  if (config.skills !== undefined && !Array.isArray(config.skills)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createA2aServer skills must be an array');
+  }
+  const targetAgent = (
+    (isPlainObject(config.runner) ? config.runner.agent : undefined) ?? config.agent
+  ) as AiAgent | undefined;
   if (!targetAgent) {
     throw new ValdevraAiError('INVALID_CONFIG', 'createA2aServer requires either agent or runner');
   }
 
-  const cardName = config.name ?? targetAgent.name;
-  const cardDesc = config.description ?? (targetAgent.description || `A2A agent ${targetAgent.name}`);
-  const cardVersion = config.version ?? '1.0.0';
-  const defaultUrl = config.url ?? 'http://localhost:3000/a2a';
+  const cardName = typeof config.name === 'string' && config.name ? config.name : targetAgent.name;
+  const cardDesc =
+    typeof config.description === 'string' && config.description
+      ? config.description
+      : targetAgent.description || `A2A agent ${targetAgent.name}`;
+  const cardVersion = typeof config.version === 'string' && config.version ? config.version : '1.0.0';
+  const defaultUrl =
+    typeof config.url === 'string' && config.url ? config.url : 'http://localhost:3000/a2a';
 
   const tasks = new Map<string, A2aTask>();
   const maxTasks = 1_000;
@@ -320,7 +341,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     return {
       name: cardName,
       description: cardDesc,
-      url: baseUrl ?? defaultUrl,
+      url: typeof baseUrl === 'string' && baseUrl ? baseUrl : defaultUrl,
       version: cardVersion,
       protocolVersion: '0.2.5',
       capabilities: {
@@ -337,7 +358,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
           description: cardDesc,
         },
       ],
-      ...(config.securitySchemes ? { securitySchemes: config.securitySchemes } : {}),
+      ...(isPlainObject(config.securitySchemes) ? { securitySchemes: config.securitySchemes } : {}),
     };
   }
 
@@ -349,7 +370,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     exposeErrors = true
   ): AsyncIterable<A2aJsonRpcResponse> {
     const rawMsg = params.message as A2aMessage | undefined;
-    if (!rawMsg || typeof rawMsg !== 'object' || !Array.isArray(rawMsg.parts)) {
+    if (!isPlainObject(rawMsg) || !Array.isArray(rawMsg.parts)) {
       yield makeA2aRpcError(id, -32602, 'A2A message/send requires a message object with parts');
       return;
     }
@@ -416,6 +437,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     const aiMsg = a2aMessageToAiMessage(userMsg);
     const userId = auth?.userId ?? config.defaultUserId ?? 'a2a_user';
 
+    const safePermissions = extractProtocolPermissions(auth?.grantedPermissions);
     try {
       const eventStream: AsyncIterable<AiEvent> = config.runner
         ? config.runner.runAsync({
@@ -423,7 +445,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
             sessionId: contextId,
             message: aiMsg,
             actorId: auth?.actorId,
-            grantedPermissions: auth?.grantedPermissions,
+            grantedPermissions: safePermissions,
             runConfig: { signal: controller.signal },
           })
         : targetAgent!.runAsync(
@@ -433,7 +455,7 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
               userId,
               sessionId: contextId,
               actorId: auth?.actorId,
-              grantedPermissions: auth?.grantedPermissions,
+              grantedPermissions: safePermissions,
               signal: controller.signal,
             }),
             aiMsg
@@ -587,18 +609,15 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     auth?: A2aAuthContext,
     exposeErrors = true
   ): Promise<A2aJsonRpcResponse> {
-    if (typeof rawRequest !== 'object' || rawRequest === null || Array.isArray(rawRequest)) {
+    if (!isPlainObject(rawRequest)) {
       return makeA2aRpcError(null, -32600, 'Invalid JSON-RPC request');
     }
-    const req = sanitizeJsonValue(rawRequest as Record<string, unknown>);
+    const req = sanitizeJsonValue(rawRequest);
     const id = typeof req.id === 'string' || typeof req.id === 'number' ? req.id : null;
     if (req.jsonrpc !== '2.0' || typeof req.method !== 'string' || id === null) {
       return makeA2aRpcError(id, -32600, 'Invalid JSON-RPC 2.0 request envelope');
     }
-    const params =
-      req.params && typeof req.params === 'object' && !Array.isArray(req.params)
-        ? (req.params as Record<string, unknown>)
-        : {};
+    const params = isPlainObject(req.params) ? req.params : {};
 
     if (req.method === 'message/send') {
       let lastTaskId = '';
@@ -659,20 +678,17 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     signal?: AbortSignal,
     exposeErrors = true
   ): AsyncIterable<A2aJsonRpcResponse> {
-    if (typeof rawRequest !== 'object' || rawRequest === null || Array.isArray(rawRequest)) {
+    if (!isPlainObject(rawRequest)) {
       yield makeA2aRpcError(null, -32600, 'Invalid JSON-RPC request');
       return;
     }
-    const req = sanitizeJsonValue(rawRequest as Record<string, unknown>);
+    const req = sanitizeJsonValue(rawRequest);
     const id = typeof req.id === 'string' || typeof req.id === 'number' ? req.id : null;
     if (req.jsonrpc !== '2.0' || typeof req.method !== 'string' || id === null) {
       yield makeA2aRpcError(id, -32600, 'Invalid JSON-RPC 2.0 request envelope');
       return;
     }
-    const params =
-      req.params && typeof req.params === 'object' && !Array.isArray(req.params)
-        ? (req.params as Record<string, unknown>)
-        : {};
+    const params = isPlainObject(req.params) ? req.params : {};
 
     if (req.method === 'message/stream' || req.method === 'message/send') {
       yield* executeTaskStream(id, params, auth, signal, exposeErrors);
@@ -682,12 +698,14 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
   }
 
   function createFetchHandler(options: A2aServerFetchOptions = {}) {
-    const rpcPath = options.rpcPath ?? '/';
+    const safeOptions = isPlainObject(options) ? options : {};
+    const rpcPath =
+      typeof safeOptions.rpcPath === 'string' && safeOptions.rpcPath ? safeOptions.rpcPath : '/';
     const maxBodyBytes =
-      typeof options.maxBodyBytes === 'number' &&
-      Number.isFinite(options.maxBodyBytes) &&
-      options.maxBodyBytes > 0
-        ? Math.floor(options.maxBodyBytes)
+      typeof safeOptions.maxBodyBytes === 'number' &&
+      Number.isFinite(safeOptions.maxBodyBytes) &&
+      safeOptions.maxBodyBytes > 0
+        ? Math.floor(safeOptions.maxBodyBytes)
         : 1_048_576;
 
     return async function handleA2aHttp(request: Request): Promise<Response> {
@@ -722,10 +740,10 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
       }
 
       let auth: A2aAuthContext | undefined;
-      if (options.verifyAuth) {
+      if (typeof safeOptions.verifyAuth === 'function') {
         let verified: A2aAuthContext | null | undefined;
         try {
-          verified = await options.verifyAuth(request);
+          verified = await safeOptions.verifyAuth(request);
         } catch {
           return new Response(JSON.stringify({ error: 'Authentication verification failed' }), {
             status: 500,
@@ -774,17 +792,14 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         });
       }
 
-      const rpcMethod =
-        typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-          ? (parsed as { method?: unknown }).method
-          : undefined;
+      const rpcMethod = isPlainObject(parsed) ? parsed.method : undefined;
 
       if (rpcMethod === 'message/stream') {
         const streamAbort = new AbortController();
         const onReqAbort = () => streamAbort.abort();
-        if (request.signal.aborted) {
+        if (request.signal?.aborted) {
           streamAbort.abort();
-        } else {
+        } else if (typeof request.signal?.addEventListener === 'function') {
           request.signal.addEventListener('abort', onReqAbort, { once: true });
         }
         const stream = new ReadableStream<Uint8Array>({
@@ -794,11 +809,11 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
                 parsed,
                 auth,
                 streamAbort.signal,
-                Boolean(options.exposeErrors)
+                Boolean(safeOptions.exposeErrors)
               )) {
                 if (streamAbort.signal.aborted) break;
                 const safeChunk: A2aJsonRpcResponse =
-                  !options.exposeErrors && chunk.error?.code === -32603
+                  !safeOptions.exposeErrors && chunk.error?.code === -32603
                     ? { ...chunk, error: { code: -32603, message: 'Internal A2A server error' } }
                     : chunk;
                 let serializedChunk: string;
@@ -812,7 +827,9 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
                 controller.enqueue(utf8.encode(`data: ${serializedChunk}\n\n`));
               }
             } finally {
-              request.signal.removeEventListener('abort', onReqAbort);
+              if (typeof request.signal?.removeEventListener === 'function') {
+                request.signal.removeEventListener('abort', onReqAbort);
+              }
               try {
                 controller.close();
               } catch {
@@ -833,8 +850,8 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         });
       }
 
-      const rpcRes = await handleJsonRpc(parsed, auth, Boolean(options.exposeErrors));
-      if (rpcRes.error && !options.exposeErrors && rpcRes.error.code === -32603) {
+      const rpcRes = await handleJsonRpc(parsed, auth, Boolean(safeOptions.exposeErrors));
+      if (rpcRes.error && !safeOptions.exposeErrors && rpcRes.error.code === -32603) {
         rpcRes.error = { code: -32603, message: 'Internal A2A server error' };
       }
 
@@ -876,22 +893,27 @@ export async function fetchA2aAgentCard(
     maxResponseBytes?: number;
   } = {}
 ): Promise<A2aAgentCard> {
-  const validated = validateProtocolUrl(agentCardUrl, options).toString();
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const safeOptions: NonNullable<typeof options> = isPlainObject(options) ? options : {};
+  const validated = validateProtocolUrl(agentCardUrl, safeOptions).toString();
+  const fetchFn = safeOptions.fetchImpl ?? globalThis.fetch;
   if (typeof fetchFn !== 'function') {
     throw new ValdevraAiError('INVALID_CONFIG', 'Global fetch unavailable for A2A card discovery');
   }
-  const { signal, dispose } = combineAbortSignals(undefined, options.timeoutMs ?? 15_000);
+  const baseHeaders = isPlainObject(safeOptions.headers) ? safeOptions.headers : {};
+  const { signal, dispose } = combineAbortSignals(
+    undefined,
+    typeof safeOptions.timeoutMs === 'number' ? safeOptions.timeoutMs : 15_000
+  );
   try {
     const res = await fetchProtocolWithRedirects(
       fetchFn,
       validated,
       {
         method: 'GET',
-        headers: sanitizeProtocolHeaders({ accept: 'application/json', ...options.headers }),
+        headers: sanitizeProtocolHeaders({ accept: 'application/json', ...baseHeaders } as Record<string, string>),
         signal,
       },
-      options
+      safeOptions
     );
     if (!res.ok) {
       throw new ValdevraAiError(
@@ -899,7 +921,10 @@ export async function fetchA2aAgentCard(
         `Failed to fetch A2A agent card (${res.status} ${res.statusText})`
       );
     }
-    const text = await readBoundedText(res, options.maxResponseBytes);
+    const text = await readBoundedText(
+      res,
+      typeof safeOptions.maxResponseBytes === 'number' ? safeOptions.maxResponseBytes : undefined
+    );
     let parsed: A2aAgentCard;
     try {
       parsed = sanitizeJsonValue(JSON.parse(text)) as A2aAgentCard;
@@ -909,10 +934,10 @@ export async function fetchA2aAgentCard(
         `Malformed A2A agent card JSON: ${err instanceof Error ? err.message : String(err)}`
       );
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.name !== 'string' || typeof parsed.url !== 'string') {
+    if (!isPlainObject(parsed) || typeof parsed.name !== 'string' || typeof parsed.url !== 'string') {
       throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A agent card payload');
     }
-    return parsed;
+    return parsed as unknown as A2aAgentCard;
   } finally {
     dispose();
   }
@@ -935,7 +960,19 @@ export interface RemoteA2aAgentConfig extends ProtocolUrlValidationOptions {
 }
 
 export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
-  const endpointUrl = config.url ?? config.agentCard?.url;
+  if (!isPlainObject(config) || typeof config.name !== 'string' || !config.name.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createRemoteA2aAgent requires a valid config object and non-empty name');
+  }
+  if (config.getHeaders !== undefined && typeof config.getHeaders !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Remote A2A agent getHeaders must be a function');
+  }
+  const agentCard = isPlainObject(config.agentCard) ? config.agentCard : undefined;
+  const endpointUrl =
+    typeof config.url === 'string' && config.url
+      ? config.url
+      : typeof agentCard?.url === 'string' && agentCard.url
+        ? agentCard.url
+        : undefined;
   if (!config.inMemoryServer && !endpointUrl) {
     throw new ValdevraAiError(
       'INVALID_CONFIG',
@@ -946,6 +983,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
     ? validateProtocolUrl(endpointUrl, config).toString()
     : undefined;
   const fetchFn = config.fetchImpl ?? globalThis.fetch;
+  const baseHeaders = isPlainObject(config.headers) ? config.headers : {};
 
   class RemoteA2aAgent extends BaseAgent {
     protected async *runInternal(
@@ -1044,13 +1082,14 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         throw new ValdevraAiError('INVALID_CONFIG', 'Global fetch unavailable for RemoteA2aAgent');
       }
 
-      const dynHeaders = config.getHeaders ? await config.getHeaders() : {};
+      const rawDynHeaders = config.getHeaders ? await config.getHeaders() : {};
+      const dynHeaders = isPlainObject(rawDynHeaders) ? rawDynHeaders : {};
       const headers = sanitizeProtocolHeaders({
         accept: config.streaming ? 'text/event-stream' : 'application/json',
         'content-type': 'application/json',
-        ...config.headers,
+        ...baseHeaders,
         ...dynHeaders,
-      });
+      } as Record<string, string>);
 
       const { signal, dispose } = combineAbortSignals(ctx.signal, config.timeoutMs ?? 60_000);
       try {
@@ -1074,7 +1113,9 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
           );
         }
 
-        const ctype = (res.headers.get('content-type') ?? '').toLowerCase();
+        const ctype = (
+          (typeof res.headers?.get === 'function' ? res.headers.get('content-type') : null) ?? ''
+        ).toLowerCase();
         if (config.streaming && ctype.includes('text/event-stream')) {
           let accumulated = '';
           let emittedFinal = false;
@@ -1086,10 +1127,10 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
             let parsed: A2aJsonRpcResponse;
             try {
               const raw = JSON.parse(frame.data) as unknown;
-              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+              if (!isPlainObject(raw)) {
                 throw new Error('Expected JSON-RPC object');
               }
-              parsed = sanitizeJsonValue(raw) as A2aJsonRpcResponse;
+              parsed = sanitizeJsonValue(raw) as unknown as A2aJsonRpcResponse;
             } catch (err) {
               throw new ValdevraAiError(
                 'AGENT_ERROR',
@@ -1104,7 +1145,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
               throw new ValdevraAiError('AGENT_ERROR', errMsg);
             }
             const ev = parsed.result as A2aStreamEvent | undefined;
-            if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue;
+            if (!isPlainObject(ev)) continue;
             if (ev.kind === 'artifact-update') {
               const txt = extractA2aText(ev.artifact?.parts);
               if (txt) {
@@ -1151,10 +1192,10 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         let rpcRes: A2aJsonRpcResponse;
         try {
           const raw = JSON.parse(text) as unknown;
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          if (!isPlainObject(raw)) {
             throw new Error('Expected JSON-RPC object');
           }
-          rpcRes = sanitizeJsonValue(raw) as A2aJsonRpcResponse;
+          rpcRes = sanitizeJsonValue(raw) as unknown as A2aJsonRpcResponse;
         } catch (err) {
           throw new ValdevraAiError(
             'AGENT_ERROR',
@@ -1188,8 +1229,8 @@ function extractA2aText(parts: unknown, sep = ''): string {
   if (!Array.isArray(parts)) return '';
   const texts: string[] = [];
   for (const p of parts) {
-    if (p && typeof p === 'object' && (p as A2aPart).kind === 'text' && typeof (p as A2aTextPart).text === 'string') {
-      texts.push((p as A2aTextPart).text);
+    if (isPlainObject(p) && p.kind === 'text' && typeof p.text === 'string') {
+      texts.push(p.text);
     }
   }
   return texts.join(sep);
@@ -1207,8 +1248,8 @@ function normalizeA2aApprovalRequest(
   args: Record<string, unknown>;
   reason?: string;
 } {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const rec = raw as Record<string, unknown>;
+  if (isPlainObject(raw)) {
+    const rec = raw;
     if (
       typeof rec.requestId === 'string' &&
       rec.requestId &&
@@ -1221,10 +1262,7 @@ function normalizeA2aApprovalRequest(
         requestId: rec.requestId,
         toolName: rec.toolName,
         callId: rec.callId,
-        args:
-          rec.args && typeof rec.args === 'object' && !Array.isArray(rec.args)
-            ? (rec.args as Record<string, unknown>)
-            : {},
+        args: isPlainObject(rec.args) ? rec.args : {},
         reason: typeof rec.reason === 'string' ? rec.reason : fallbackReason,
       };
     }
@@ -1244,7 +1282,7 @@ function handleA2aStreamFinalStatus(
   ev: A2aStreamStatusEvent,
   accumulated: string
 ): AiEvent {
-  if (!ev.status || typeof ev.status !== 'object' || Array.isArray(ev.status)) {
+  if (!isPlainObject(ev.status)) {
     throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A status event payload');
   }
   if (ev.status.state === 'canceled') {
@@ -1258,16 +1296,7 @@ function handleA2aStreamFinalStatus(
     const statusParts = Array.isArray(ev.status.message?.parts) ? ev.status.message.parts : [];
     const approvalPart = statusParts.find(
       (p): p is A2aDataPart =>
-        Boolean(
-          p &&
-            typeof p === 'object' &&
-            !Array.isArray(p) &&
-            p.kind === 'data' &&
-            p.data &&
-            typeof p.data === 'object' &&
-            !Array.isArray(p.data) &&
-            p.data.approvalRequest
-        )
+        isPlainObject(p) && p.kind === 'data' && isPlainObject(p.data) && Boolean(p.data.approvalRequest)
     );
     const fallbackReason = extractA2aText(statusParts, '\n') || undefined;
     return createAiEvent({
@@ -1307,7 +1336,7 @@ function *emitEventsFromTask(
   ctx: AiInvocationContext,
   task: A2aTask
 ): Iterable<AiEvent> {
-  if (!task || typeof task !== 'object' || Array.isArray(task) || !task.status || typeof task.status !== 'object' || Array.isArray(task.status)) {
+  if (!isPlainObject(task) || !isPlainObject(task.status)) {
     throw new ValdevraAiError('AGENT_ERROR', 'Invalid A2A task response payload');
   }
   if (task.status.state === 'failed' || task.status.state === 'rejected') {
@@ -1318,10 +1347,7 @@ function *emitEventsFromTask(
     throw new ValdevraAiError('CANCELLED', 'Remote A2A task canceled');
   }
   if (task.status.state === 'input-required') {
-    const rawMeta =
-      task.metadata && typeof task.metadata === 'object' && !Array.isArray(task.metadata)
-        ? task.metadata
-        : undefined;
+    const rawMeta = isPlainObject(task.metadata) ? task.metadata : undefined;
     yield createAiEvent({
       invocationId: ctx.invocationId,
       sessionId: ctx.sessionId,

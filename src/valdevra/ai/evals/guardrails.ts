@@ -1,10 +1,10 @@
 import { UNSAFE_KEYS as UNSAFE_GUARDRAIL_KEYS } from '../../htmlInternals.ts';
-import { setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, setOwn } from '../../runtimeInternals.ts';
 import type { AiGuardrail, AiGuardrailVerdict } from '../agents.ts';
 import type { AiCallbackContext } from '../context.ts';
 import type { AiModelResponse } from '../models.ts';
 import type { AiTool, AiToolContext } from '../tools.ts';
-import { extractTextFromParts, type AiMessage } from '../types.ts';
+import { extractTextFromParts, ValdevraAiError, type AiMessage } from '../types.ts';
 
 export interface PiiRedactionRule {
   label: string;
@@ -112,21 +112,30 @@ function redactObjectValues(
 export function createPiiRedactionGuardrail(
   options: PiiGuardrailOptions = {}
 ): AiGuardrail {
-  const mode = options.mode ?? 'redact';
-  const rules = (options.rules ?? DEFAULT_PII_RULES).map((rule) => ({
-    ...rule,
-    pattern: new RegExp(rule.pattern.source, `${rule.pattern.flags.replace(/[gy]/g, '')}g`),
-  }));
-  const applyInput = options.applyToInput ?? true;
-  const applyOutput = options.applyToOutput ?? true;
-  const applyTools = options.applyToTools ?? true;
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createPiiRedactionGuardrail options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as PiiGuardrailOptions;
+  const mode = safeOpts.mode === 'block' ? 'block' : 'redact';
+  const rawRules = Array.isArray(safeOpts.rules) ? safeOpts.rules : DEFAULT_PII_RULES;
+  const rules = rawRules
+    .filter((rule): rule is PiiRedactionRule =>
+      Boolean(rule && typeof rule === 'object' && typeof rule.label === 'string' && rule.pattern instanceof RegExp)
+    )
+    .map((rule) => ({
+      ...rule,
+      pattern: new RegExp(rule.pattern.source, `${rule.pattern.flags.replace(/[gy]/g, '')}g`),
+    }));
+  const applyInput = safeOpts.applyToInput ?? true;
+  const applyOutput = safeOpts.applyToOutput ?? true;
+  const applyTools = safeOpts.applyToTools ?? true;
 
   return {
-    id: options.id ?? 'valdevra:pii-redaction',
+    id: typeof safeOpts.id === 'string' && safeOpts.id.trim() ? safeOpts.id.trim() : 'valdevra:pii-redaction',
 
     evaluateInput: applyInput
       ? (message: AiMessage): AiGuardrailVerdict => {
-          const text = extractTextFromParts(message.parts);
+          const text = extractTextFromParts(message?.parts);
           const { text: redacted, matchedLabels } = redactWithRules(text, rules);
           if (matchedLabels.length === 0) return { allowed: true };
           if (mode === 'block') {
@@ -141,7 +150,7 @@ export function createPiiRedactionGuardrail(
 
     evaluateOutput: applyOutput
       ? (response: AiModelResponse): AiGuardrailVerdict => {
-          const text = extractTextFromParts(response.message.parts);
+          const text = extractTextFromParts(response?.message?.parts);
           const { text: redacted, matchedLabels } = redactWithRules(text, rules);
           if (matchedLabels.length === 0) return { allowed: true };
           if (mode === 'block') {
@@ -182,14 +191,22 @@ export function createPromptInjectionGuardrail(options: {
   id?: string;
   patterns?: RegExp[];
 } = {}): AiGuardrail {
-  const patterns = (options.patterns ?? DEFAULT_INJECTION_PATTERNS).map((p) =>
-    p.global || p.sticky ? new RegExp(p.source, p.flags.replace(/[gy]/g, '')) : p
-  );
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createPromptInjectionGuardrail options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as { id?: string; patterns?: RegExp[] };
+  const rawPatterns = Array.isArray(safeOpts.patterns) ? safeOpts.patterns : DEFAULT_INJECTION_PATTERNS;
+  const patterns = rawPatterns
+    .filter((p): p is RegExp => p instanceof RegExp)
+    .map((p) => (p.global || p.sticky ? new RegExp(p.source, p.flags.replace(/[gy]/g, '')) : p));
 
   return {
-    id: options.id ?? 'valdevra:prompt-injection',
+    id:
+      typeof safeOpts.id === 'string' && safeOpts.id.trim()
+        ? safeOpts.id.trim()
+        : 'valdevra:prompt-injection',
     evaluateInput(message) {
-      const text = extractTextFromParts(message.parts);
+      const text = extractTextFromParts(message?.parts);
       for (const pattern of patterns) {
         if (pattern.test(text)) {
           return {
@@ -210,14 +227,26 @@ export function createTopicSafetyGuardrail(options: {
   applyToInput?: boolean;
   applyToOutput?: boolean;
 }): AiGuardrail {
-  const applyInput = options.applyToInput ?? true;
-  const applyOutput = options.applyToOutput ?? true;
-  const terms = options.caseSensitive
-    ? options.blockedTerms
-    : options.blockedTerms.map((t) => t.toLowerCase());
+  if (!isPlainObject(options) || !Array.isArray(options.blockedTerms)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createTopicSafetyGuardrail requires a plain options object with a blockedTerms array'
+    );
+  }
+  const safeOpts = options as unknown as {
+    id?: string;
+    blockedTerms: string[];
+    caseSensitive?: boolean;
+    applyToInput?: boolean;
+    applyToOutput?: boolean;
+  };
+  const applyInput = safeOpts.applyToInput ?? true;
+  const applyOutput = safeOpts.applyToOutput ?? true;
+  const rawTerms = safeOpts.blockedTerms.filter((t): t is string => typeof t === 'string');
+  const terms = safeOpts.caseSensitive ? rawTerms : rawTerms.map((t) => t.toLowerCase());
 
   const checkText = (raw: string): AiGuardrailVerdict => {
-    const haystack = options.caseSensitive ? raw : raw.toLowerCase();
+    const haystack = safeOpts.caseSensitive ? raw : raw.toLowerCase();
     for (const term of terms) {
       if (term && haystack.includes(term)) {
         return {
@@ -230,9 +259,9 @@ export function createTopicSafetyGuardrail(options: {
   };
 
   return {
-    id: options.id ?? 'valdevra:topic-safety',
-    evaluateInput: applyInput ? (msg) => checkText(extractTextFromParts(msg.parts)) : undefined,
-    evaluateOutput: applyOutput ? (res) => checkText(extractTextFromParts(res.message.parts)) : undefined,
+    id: typeof safeOpts.id === 'string' && safeOpts.id.trim() ? safeOpts.id.trim() : 'valdevra:topic-safety',
+    evaluateInput: applyInput ? (msg) => checkText(extractTextFromParts(msg?.parts)) : undefined,
+    evaluateOutput: applyOutput ? (res) => checkText(extractTextFromParts(res?.message?.parts)) : undefined,
   };
 }
 
@@ -247,13 +276,22 @@ export function createLengthLimitGuardrail(options: {
   maxOutputChars?: number;
   truncateOutput?: boolean;
 }): AiGuardrail {
-  const maxInputChars = sanitizeLengthLimit(options.maxInputChars);
-  const maxOutputChars = sanitizeLengthLimit(options.maxOutputChars);
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createLengthLimitGuardrail options must be a plain object');
+  }
+  const safeOpts = options as unknown as {
+    id?: string;
+    maxInputChars?: number;
+    maxOutputChars?: number;
+    truncateOutput?: boolean;
+  };
+  const maxInputChars = sanitizeLengthLimit(safeOpts.maxInputChars);
+  const maxOutputChars = sanitizeLengthLimit(safeOpts.maxOutputChars);
   return {
-    id: options.id ?? 'valdevra:length-limit',
+    id: typeof safeOpts.id === 'string' && safeOpts.id.trim() ? safeOpts.id.trim() : 'valdevra:length-limit',
     evaluateInput(msg) {
       if (maxInputChars === undefined) return { allowed: true };
-      const text = extractTextFromParts(msg.parts);
+      const text = extractTextFromParts(msg?.parts);
       if (text.length > maxInputChars) {
         return {
           allowed: false,
@@ -264,9 +302,9 @@ export function createLengthLimitGuardrail(options: {
     },
     evaluateOutput(res) {
       if (maxOutputChars === undefined) return { allowed: true };
-      const text = extractTextFromParts(res.message.parts);
+      const text = extractTextFromParts(res?.message?.parts);
       if (text.length <= maxOutputChars) return { allowed: true };
-      if (options.truncateOutput) {
+      if (safeOpts.truncateOutput) {
         return { allowed: true, modifiedText: text.slice(0, maxOutputChars) };
       }
       return {
@@ -285,16 +323,23 @@ export function composeGuardrails(
   id: string,
   guardrails: readonly AiGuardrail[]
 ): AiGuardrail {
+  const safeList = Array.isArray(guardrails)
+    ? guardrails.filter((g): g is AiGuardrail => Boolean(g && typeof g === 'object'))
+    : [];
+  const safeId = typeof id === 'string' && id.trim() ? id.trim() : 'valdevra:composed-guardrail';
   return {
-    id,
+    id: safeId,
     async evaluateInput(message: AiMessage, ctx: AiCallbackContext): Promise<AiGuardrailVerdict> {
       let current = message;
       let modified = false;
-      for (const g of guardrails) {
-        if (!g.evaluateInput) continue;
+      for (const g of safeList) {
+        if (typeof g.evaluateInput !== 'function') continue;
         const verdict = await g.evaluateInput(current, ctx);
+        if (!verdict || typeof verdict !== 'object') {
+          return { allowed: false, reason: `Guardrail "${g.id}" returned an invalid verdict` };
+        }
         if (!verdict.allowed) return verdict;
-        if (verdict.modifiedText !== undefined) {
+        if (typeof verdict.modifiedText === 'string') {
           modified = true;
           current = {
             ...current,
@@ -303,18 +348,21 @@ export function composeGuardrails(
         }
       }
       return modified
-        ? { allowed: true, modifiedText: extractTextFromParts(current.parts) }
+        ? { allowed: true, modifiedText: extractTextFromParts(current?.parts) }
         : { allowed: true };
     },
 
     async evaluateOutput(response: AiModelResponse, ctx: AiCallbackContext): Promise<AiGuardrailVerdict> {
       let current = response;
       let modified = false;
-      for (const g of guardrails) {
-        if (!g.evaluateOutput) continue;
+      for (const g of safeList) {
+        if (typeof g.evaluateOutput !== 'function') continue;
         const verdict = await g.evaluateOutput(current, ctx);
+        if (!verdict || typeof verdict !== 'object') {
+          return { allowed: false, reason: `Guardrail "${g.id}" returned an invalid verdict` };
+        }
         if (!verdict.allowed) return verdict;
-        if (verdict.modifiedText !== undefined) {
+        if (typeof verdict.modifiedText === 'string') {
           modified = true;
           current = {
             ...current,
@@ -326,7 +374,7 @@ export function composeGuardrails(
         }
       }
       return modified
-        ? { allowed: true, modifiedText: extractTextFromParts(current.message.parts) }
+        ? { allowed: true, modifiedText: extractTextFromParts(current?.message?.parts) }
         : { allowed: true };
     },
 
@@ -337,11 +385,14 @@ export function composeGuardrails(
     ): Promise<AiGuardrailVerdict> {
       let currentArgs = args;
       let modified = false;
-      for (const g of guardrails) {
-        if (!g.evaluateToolCall) continue;
+      for (const g of safeList) {
+        if (typeof g.evaluateToolCall !== 'function') continue;
         const verdict = await g.evaluateToolCall(tool, currentArgs, ctx);
+        if (!verdict || typeof verdict !== 'object') {
+          return { allowed: false, reason: `Guardrail "${g.id}" returned an invalid verdict` };
+        }
         if (!verdict.allowed) return verdict;
-        if (verdict.modifiedArgs) {
+        if (verdict.modifiedArgs && typeof verdict.modifiedArgs === 'object') {
           modified = true;
           currentArgs = verdict.modifiedArgs;
         }

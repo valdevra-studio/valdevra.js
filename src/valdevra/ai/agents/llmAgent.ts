@@ -1,6 +1,6 @@
 import { adaptSchema } from '../../adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_AGENT_JSON_KEYS } from '../../htmlInternals.ts';
-import { own, setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, own, setOwn } from '../../runtimeInternals.ts';
 import {
   BaseAgent,
   sortPluginsByPriority,
@@ -168,7 +168,13 @@ function resolveModelAdapter(
   ctx: AiInvocationContext,
   agentName: string
 ): AiModelAdapter {
-  if (typeof modelSpec === 'object' && modelSpec !== null) {
+  if (typeof modelSpec === 'object' && modelSpec !== null && !Array.isArray(modelSpec)) {
+    if (typeof (modelSpec as AiModelAdapter).generate !== 'function') {
+      throw new ValdevraAiError(
+        'INVALID_CONFIG',
+        `Agent "${agentName}" received an invalid model adapter missing generate()`
+      );
+    }
     return modelSpec;
   }
   if (typeof modelSpec === 'string') {
@@ -197,36 +203,43 @@ export class LlmAgent extends BaseAgent {
   readonly options: AiLlmAgentOptions;
 
   constructor(options: AiLlmAgentOptions) {
+    if (!isPlainObject(options)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'LlmAgent options must be a plain object');
+    }
+    const safeOpts = options as unknown as AiLlmAgentOptions;
     const localPlugin: AiAgentPlugin | undefined =
-      options.beforeAgent ||
-      options.afterAgent ||
-      options.beforeModel ||
-      options.afterModel ||
-      options.beforeTool ||
-      options.afterTool
+      safeOpts.beforeAgent ||
+      safeOpts.afterAgent ||
+      safeOpts.beforeModel ||
+      safeOpts.afterModel ||
+      safeOpts.beforeTool ||
+      safeOpts.afterTool
         ? {
-            id: `${options.name}:inline-callbacks`,
+            id: `${safeOpts.name}:inline-callbacks`,
             priority: 1000,
-            beforeAgent: options.beforeAgent,
-            afterAgent: options.afterAgent,
-            beforeModel: options.beforeModel,
-            afterModel: options.afterModel,
-            beforeTool: options.beforeTool,
-            afterTool: options.afterTool,
+            beforeAgent: safeOpts.beforeAgent,
+            afterAgent: safeOpts.afterAgent,
+            beforeModel: safeOpts.beforeModel,
+            afterModel: safeOpts.afterModel,
+            beforeTool: safeOpts.beforeTool,
+            afterTool: safeOpts.afterTool,
           }
         : undefined;
 
     super({
-      name: options.name,
-      description: options.description,
-      subAgents: options.subAgents,
-      plugins: [...(localPlugin ? [localPlugin] : []), ...(options.plugins ?? [])],
-      guardrails: options.guardrails,
+      name: safeOpts.name,
+      description: safeOpts.description,
+      subAgents: Array.isArray(safeOpts.subAgents) ? safeOpts.subAgents : undefined,
+      plugins: [
+        ...(localPlugin ? [localPlugin] : []),
+        ...(Array.isArray(safeOpts.plugins) ? safeOpts.plugins : []),
+      ],
+      guardrails: Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : undefined,
     });
-    this.options = options;
-    this.model = options.model;
-    this.planner = options.planner;
-    this.outputKey = options.outputKey;
+    this.options = safeOpts;
+    this.model = safeOpts.model;
+    this.planner = safeOpts.planner;
+    this.outputKey = safeOpts.outputKey;
   }
 
   private collectTransferTargets(): AiAgent[] {
@@ -257,7 +270,7 @@ export class LlmAgent extends BaseAgent {
         typeof this.options.globalInstruction === 'function'
           ? await this.options.globalInstruction(cbCtx)
           : this.options.globalInstruction;
-      if (rawGlobal.trim()) {
+      if (typeof rawGlobal === 'string' && rawGlobal.trim()) {
         sections.push(interpolateInstruction(rawGlobal, cbCtx.state));
       }
     }
@@ -267,14 +280,14 @@ export class LlmAgent extends BaseAgent {
         typeof this.options.instruction === 'function'
           ? await this.options.instruction(cbCtx)
           : this.options.instruction;
-      if (rawInst.trim()) {
+      if (typeof rawInst === 'string' && rawInst.trim()) {
         sections.push(interpolateInstruction(rawInst, cbCtx.state));
       }
     }
 
-    if (this.planner?.buildPlanningInstruction) {
+    if (typeof this.planner?.buildPlanningInstruction === 'function') {
       const planInst = await this.planner.buildPlanningInstruction(cbCtx);
-      if (planInst?.trim()) {
+      if (typeof planInst === 'string' && planInst.trim()) {
         sections.push(planInst.trim());
       }
     }
@@ -321,12 +334,28 @@ export class LlmAgent extends BaseAgent {
     }
 
     // Input guardrails
-    let workingInput = input ? structuredClone(input) : undefined;
+    let workingInput: AiMessage | undefined;
+    if (input) {
+      try {
+        workingInput = structuredClone(input);
+      } catch (err) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `Agent "${this.name}" input must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err }
+        );
+      }
+    }
     if (workingInput) {
       for (const guard of this.guardrails) {
-        if (guard.evaluateInput) {
+        if (typeof guard?.evaluateInput === 'function') {
           const verdict = await guard.evaluateInput(workingInput, cbCtx);
-          if (!verdict.allowed) {
+          const safeVerdict = verdict && typeof verdict === 'object' ? verdict : undefined;
+          if (!safeVerdict || !safeVerdict.allowed) {
+            const reason =
+              typeof safeVerdict?.reason === 'string' && safeVerdict.reason
+                ? safeVerdict.reason
+                : `Input blocked by guardrail "${guard.id}"`;
             yield createAiEvent({
               invocationId: ctx.invocationId,
               sessionId: ctx.sessionId,
@@ -335,16 +364,13 @@ export class LlmAgent extends BaseAgent {
               turnComplete: true,
               error: {
                 code: 'GUARDRAIL_BLOCKED',
-                message: verdict.reason ?? `Input blocked by guardrail "${guard.id}"`,
+                message: reason,
               },
             });
-            throw new ValdevraAiError(
-              'GUARDRAIL_BLOCKED',
-              verdict.reason ?? `Input blocked by guardrail "${guard.id}"`
-            );
+            throw new ValdevraAiError('GUARDRAIL_BLOCKED', reason);
           }
-          if (verdict.modifiedText !== undefined) {
-            workingInput = createTextMessage(workingInput.role, verdict.modifiedText, {
+          if (typeof safeVerdict.modifiedText === 'string') {
+            workingInput = createTextMessage(workingInput.role, safeVerdict.modifiedText, {
               name: workingInput.name,
               author: workingInput.author,
             });
@@ -356,10 +382,11 @@ export class LlmAgent extends BaseAgent {
     // Reconstruct bounded conversation history
     const messages: AiMessage[] = [];
     if (this.options.includeContents !== 'none') {
-      const rawHistory =
-        (ctx.metadata.historyEvents as readonly AiEvent[] | undefined) ??
-        this.options.historyEvents ??
-        [];
+      const rawHistory = Array.isArray(ctx.metadata.historyEvents)
+        ? (ctx.metadata.historyEvents as readonly AiEvent[])
+        : Array.isArray(this.options.historyEvents)
+          ? this.options.historyEvents
+          : [];
       if (rawHistory.length > 0) {
         const compacted = await compactSessionMessages({
           events: rawHistory,
@@ -381,7 +408,9 @@ export class LlmAgent extends BaseAgent {
     const transferMap = new Map<string, AiAgent>(transferTargets.map((t) => [t.name, t]));
     let pendingTransferTarget: string | undefined;
 
-    const tools: Array<AiTool<any, any> | AiToolset> = [...(this.options.tools ?? [])];
+    const tools: Array<AiTool<any, any> | AiToolset> = [
+      ...(Array.isArray(this.options.tools) ? this.options.tools : []),
+    ];
     if (transferTargets.length > 0) {
       tools.push(
         defineTool({
@@ -432,7 +461,13 @@ export class LlmAgent extends BaseAgent {
         : undefined;
 
       // Resume a paused HITL tool call cleanly before asking the model again
-      const resumeCall = ctx.metadata.pendingResumeToolCall as PendingResumeToolCall | undefined;
+      const rawResumeCall = ctx.metadata.pendingResumeToolCall;
+      const resumeCall =
+        isPlainObject(rawResumeCall) &&
+        typeof rawResumeCall.callId === 'string' &&
+        typeof rawResumeCall.toolName === 'string'
+          ? (rawResumeCall as unknown as PendingResumeToolCall)
+          : undefined;
       if (resumeCall) {
         delete ctx.metadata.pendingResumeToolCall;
         let part: AiPart;
@@ -503,7 +538,7 @@ export class LlmAgent extends BaseAgent {
             ...(this.options.maxOutputTokens !== undefined
               ? { maxOutputTokens: this.options.maxOutputTokens }
               : {}),
-            ...(outputJsonSchema && adapter.capabilities.structuredOutput
+            ...(outputJsonSchema && adapter.capabilities?.structuredOutput
               ? {
                   responseFormat: {
                     type: 'json_schema',
@@ -517,29 +552,39 @@ export class LlmAgent extends BaseAgent {
           signal: ctx.signal,
         };
 
-        if (this.planner?.prepareRequest) {
-          modelReq = await this.planner.prepareRequest(cbCtx, modelReq, step);
+        if (typeof this.planner?.prepareRequest === 'function') {
+          const plannedReq = await this.planner.prepareRequest(cbCtx, modelReq, step);
+          if (
+            plannedReq &&
+            typeof plannedReq === 'object' &&
+            !Array.isArray(plannedReq) &&
+            Array.isArray((plannedReq as AiModelRequest).messages)
+          ) {
+            modelReq = plannedReq;
+          }
         }
 
         // beforeModel plugins (may modify request or short-circuit with AiModelResponse)
         let response: AiModelResponse | undefined;
         for (const plugin of orderedPlugins) {
-          if (plugin.beforeModel) {
+          if (typeof plugin?.beforeModel === 'function') {
             const hookOut = await plugin.beforeModel(cbCtx, modelReq);
-            if (hookOut && 'message' in hookOut && 'finishReason' in hookOut) {
+            if (!hookOut || typeof hookOut !== 'object' || Array.isArray(hookOut)) continue;
+            if ('message' in hookOut && 'finishReason' in hookOut) {
               response = hookOut;
               break;
             }
-            if (hookOut && 'messages' in hookOut && 'model' in hookOut) {
+            if ('messages' in hookOut && 'model' in hookOut) {
               modelReq = hookOut;
             }
           }
         }
 
         if (!response) {
-          if (this.options.streaming && adapter.generateStream) {
+          if (this.options.streaming && typeof adapter.generateStream === 'function') {
             for await (const chunk of adapter.generateStream(modelReq)) {
-              if (chunk.deltaText) {
+              if (!chunk || typeof chunk !== 'object') continue;
+              if (typeof chunk.deltaText === 'string' && chunk.deltaText) {
                 yield createAiEvent({
                   invocationId: ctx.invocationId,
                   sessionId: ctx.sessionId,
@@ -550,7 +595,7 @@ export class LlmAgent extends BaseAgent {
                   metadata: ctx.branch ? { branch: ctx.branch } : undefined,
                 });
               }
-              if (chunk.finalResponse) {
+              if (chunk.finalResponse && typeof chunk.finalResponse === 'object') {
                 response = chunk.finalResponse;
               }
             }
@@ -565,21 +610,36 @@ export class LlmAgent extends BaseAgent {
           }
         }
 
+        if (!response || typeof response !== 'object') {
+          throw new ValdevraAiError(
+            'MODEL_ERROR',
+            `Adapter "${adapter.id}" returned an invalid non-object response`
+          );
+        }
+
+        const safeUsage: AiModelResponse['usage'] = isPlainObject(response.usage)
+          ? (response.usage as unknown as AiModelResponse['usage'])
+          : { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
         const costedUsage =
-          response.usage.estimatedCostUsd === undefined && adapter.pricing
+          safeUsage.estimatedCostUsd === undefined && adapter.pricing
             ? {
-                ...response.usage,
-                estimatedCostUsd: estimateModelCostUsd(response.usage, adapter.pricing),
+                ...safeUsage,
+                estimatedCostUsd: estimateModelCostUsd(safeUsage, adapter.pricing),
               }
-            : response.usage;
+            : safeUsage;
         response = { ...response, usage: costedUsage };
         ctx.budget.recordUsage(response.usage);
 
         // Output guardrails
         for (const guard of this.guardrails) {
-          if (guard.evaluateOutput) {
+          if (typeof guard?.evaluateOutput === 'function') {
             const verdict = await guard.evaluateOutput(response, cbCtx);
-            if (!verdict.allowed) {
+            const safeVerdict = verdict && typeof verdict === 'object' ? verdict : undefined;
+            if (!safeVerdict || !safeVerdict.allowed) {
+              const reason =
+                typeof safeVerdict?.reason === 'string' && safeVerdict.reason
+                  ? safeVerdict.reason
+                  : `Output blocked by guardrail "${guard.id}"`;
               yield createAiEvent({
                 invocationId: ctx.invocationId,
                 sessionId: ctx.sessionId,
@@ -588,20 +648,17 @@ export class LlmAgent extends BaseAgent {
                 turnComplete: true,
                 error: {
                   code: 'GUARDRAIL_BLOCKED',
-                  message: verdict.reason ?? `Output blocked by guardrail "${guard.id}"`,
+                  message: reason,
                 },
               });
-              throw new ValdevraAiError(
-                'GUARDRAIL_BLOCKED',
-                verdict.reason ?? `Output blocked by guardrail "${guard.id}"`
-              );
+              throw new ValdevraAiError('GUARDRAIL_BLOCKED', reason);
             }
-            if (verdict.modifiedText !== undefined) {
+            if (typeof safeVerdict.modifiedText === 'string') {
               response = {
                 ...response,
                 message: {
                   ...response.message,
-                  parts: [{ type: 'text', text: verdict.modifiedText }],
+                  parts: [{ type: 'text', text: safeVerdict.modifiedText }],
                 },
               };
             }
@@ -610,15 +667,22 @@ export class LlmAgent extends BaseAgent {
 
         // afterModel plugins
         for (const plugin of orderedPlugins) {
-          if (plugin.afterModel) {
+          if (typeof plugin?.afterModel === 'function') {
             const modified = await plugin.afterModel(cbCtx, response);
-            if (modified) response = modified;
+            if (modified && typeof modified === 'object') response = modified;
           }
         }
 
-        if (this.planner?.processResponse) {
+        if (typeof this.planner?.processResponse === 'function') {
           const planned = await this.planner.processResponse(cbCtx, response, step);
-          response = planned.response;
+          if (
+            planned &&
+            typeof planned === 'object' &&
+            planned.response &&
+            typeof planned.response === 'object'
+          ) {
+            response = planned.response;
+          }
         }
 
         const responseParts = Array.isArray(response.message?.parts) ? response.message.parts : [];
@@ -630,7 +694,7 @@ export class LlmAgent extends BaseAgent {
         if (toolCalls.length === 0) {
           if (this.options.outputSchema) {
             const validator = adaptSchema(this.options.outputSchema as Schema<unknown>);
-            const rawText = extractTextFromParts(response.message.parts);
+            const rawText = extractTextFromParts(responseParts);
             let parsedJson: unknown;
             try {
               parsedJson = parseJsonPayload(rawText);
@@ -652,7 +716,7 @@ export class LlmAgent extends BaseAgent {
               ctx.state.set(this.options.outputKey, checked.data);
             }
           } else if (this.options.outputKey) {
-            ctx.state.set(this.options.outputKey, extractTextFromParts(response.message.parts));
+            ctx.state.set(this.options.outputKey, extractTextFromParts(responseParts));
           }
         }
 
@@ -663,8 +727,10 @@ export class LlmAgent extends BaseAgent {
         }
 
         const assistantMsg: AiMessage = {
-          ...response.message,
-          author: response.message.author ?? this.name,
+          ...(response.message && typeof response.message === 'object'
+            ? response.message
+            : { role: 'assistant', parts: responseParts }),
+          author: response.message?.author ?? this.name,
         };
         messages.push(assistantMsg);
 
@@ -816,7 +882,7 @@ export class LlmAgent extends BaseAgent {
           const summaryMsg = createTextMessage(
             'assistant',
             toolResultParts
-              .map((p) => (p.type === 'toolResult' ? JSON.stringify(p.output) : ''))
+              .map((p) => (p.type === 'toolResult' ? safeStringifyStateValue(p.output) : ''))
               .join('\n'),
             { author: this.name }
           );

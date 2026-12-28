@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 576,
-  workspaceTestsPassed: 576,
+  workspaceTestsCount: 592,
+  workspaceTestsPassed: 592,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-352',
-    adrCount: overrides.adrCount ?? 343,
+    latestAdr: overrides.latestAdr ?? 'ADR-366',
+    adrCount: overrides.adrCount ?? 357,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -84,7 +84,7 @@ export function captureAnalyticsSnapshot(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
   const label =
-    options.label ?? 'Integrations and AI Protocol Security Guards (ADR-352)';
+    options.label ?? 'AI Types, Models, and Agents Boundary Guards (ADR-366)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -361,7 +361,7 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'Integrations and AI Protocol Security Guards (ADR-352)',
+          label: 'RAG and Session Service Boundary Guards (ADR-358)',
         }),
       ];
   const listeners = new Set<

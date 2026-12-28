@@ -1,3 +1,4 @@
+import { isPlainObject, sanitizeFiniteNumber } from '../runtimeInternals.ts';
 import type { JsonSchemaNode } from '../validator.ts';
 import {
   ValdevraAiError,
@@ -92,14 +93,19 @@ export function estimateModelCostUsd(
   usage: Pick<AiUsage, 'inputTokens' | 'outputTokens' | 'cachedInputTokens'>,
   pricing?: AiModelPricing
 ): number {
-  if (!pricing) return 0;
-  const cached = Math.min(usage.inputTokens, usage.cachedInputTokens ?? 0);
-  const uncachedInput = Math.max(0, usage.inputTokens - cached);
-  const inputCost = (uncachedInput / 1_000_000) * pricing.inputPerMillionUsd;
-  const cachedRate = pricing.cachedInputPerMillionUsd ?? pricing.inputPerMillionUsd;
+  if (!isPlainObject(usage) || !isPlainObject(pricing)) return 0;
+  const inputTokens = sanitizeFiniteNumber(usage.inputTokens, 0, 0);
+  const outputTokens = sanitizeFiniteNumber(usage.outputTokens, 0, 0);
+  const rawCached = sanitizeFiniteNumber(usage.cachedInputTokens, 0, 0);
+  const cached = Math.min(inputTokens, rawCached);
+  const uncachedInput = Math.max(0, inputTokens - cached);
+  const inputRate = sanitizeFiniteNumber(pricing.inputPerMillionUsd, 0, 0);
+  const outputRate = sanitizeFiniteNumber(pricing.outputPerMillionUsd, 0, 0);
+  const cachedRate = sanitizeFiniteNumber(pricing.cachedInputPerMillionUsd, inputRate, 0);
+  const inputCost = (uncachedInput / 1_000_000) * inputRate;
   const cachedCost = (cached / 1_000_000) * cachedRate;
-  const outputCost = (usage.outputTokens / 1_000_000) * pricing.outputPerMillionUsd;
-  return Number((inputCost + cachedCost + outputCost).toFixed(8));
+  const outputCost = (outputTokens / 1_000_000) * outputRate;
+  return Number((inputCost + cachedCost + outputCost).toFixed(8)) || 0;
 }
 
 export interface AiModelRegistryEntry {
@@ -135,6 +141,7 @@ export function createModelRegistry(): AiModelRegistry {
   let defaultModelId: string | undefined;
 
   function resolveCanonicalId(idOrAlias: string): string | undefined {
+    if (typeof idOrAlias !== 'string' || !idOrAlias) return undefined;
     if (entries.has(idOrAlias)) return idOrAlias;
     const aliased = aliases.get(idOrAlias);
     if (aliased && entries.has(aliased)) return aliased;
@@ -143,14 +150,31 @@ export function createModelRegistry(): AiModelRegistry {
 
   const registry: AiModelRegistry = {
     register(adapter, options = {}) {
-      if (!adapter.id.trim()) {
+      if (!isPlainObject(adapter) || typeof adapter.id !== 'string' || !adapter.id.trim()) {
         throw new ValdevraAiError('INVALID_CONFIG', 'Model adapter id must be non-empty');
+      }
+      if (typeof adapter.generate !== 'function') {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Model adapter must implement generate()');
+      }
+      if (options !== undefined && !isPlainObject(options)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Model register options must be a plain object');
+      }
+      if (options.aliases !== undefined && !Array.isArray(options.aliases)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Model register aliases must be an array');
+      }
+      if (options.fallbackModels !== undefined && !Array.isArray(options.fallbackModels)) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          'Model register fallbackModels must be an array'
+        );
       }
       const entry: AiModelRegistryEntry = {
         model: adapter.id,
         adapter,
-        aliases: [...(options.aliases ?? [])],
-        fallbackModels: [...(options.fallbackModels ?? [])],
+        aliases: (options.aliases ?? []).filter((a): a is string => typeof a === 'string'),
+        fallbackModels: (options.fallbackModels ?? []).filter(
+          (fb): fb is string => typeof fb === 'string' && fb.trim().length > 0
+        ),
       };
       entries.set(adapter.id, entry);
       for (const alias of entry.aliases) {
@@ -188,7 +212,7 @@ export function createModelRegistry(): AiModelRegistry {
       if (!adapter) {
         throw new ValdevraAiError(
           'MODEL_NOT_FOUND',
-          `Model "${modelIdOrAlias}" is not registered in the AI ModelRegistry`
+          `Model "${typeof modelIdOrAlias === 'string' ? modelIdOrAlias : ''}" is not registered in the AI ModelRegistry`
         );
       }
       return adapter;
@@ -259,12 +283,30 @@ export interface MockModelOptions {
 }
 
 export function createMockModel(options: MockModelOptions = {}): AiModelAdapter {
-  const id = options.id ?? 'valdevra-mock-1';
-  const provider = options.provider ?? 'mock';
-  const queue = [...(options.responses ?? [])];
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createMockModel options must be a plain object');
+  }
+  const safeOpts = options as MockModelOptions;
+  if (safeOpts.responses !== undefined && !Array.isArray(safeOpts.responses)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createMockModel responses must be an array');
+  }
+  if (safeOpts.capabilities !== undefined && !isPlainObject(safeOpts.capabilities)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createMockModel capabilities must be a plain object'
+    );
+  }
+  const id = typeof safeOpts.id === 'string' && safeOpts.id.trim() ? safeOpts.id : 'valdevra-mock-1';
+  const provider =
+    typeof safeOpts.provider === 'string' && safeOpts.provider.trim() ? safeOpts.provider : 'mock';
+  const queue = [...(safeOpts.responses ?? [])];
+  const pricing = isPlainObject(safeOpts.pricing) ? (safeOpts.pricing as AiModelPricing) : undefined;
   let callIndex = 0;
 
   async function buildResponse(request: AiModelRequest): Promise<AiModelResponse> {
+    if (!isPlainObject(request)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'Model request must be a plain object');
+    }
     if (request.signal?.aborted) {
       throw new ValdevraAiError('CANCELLED', `Model generation aborted for "${id}"`);
     }
@@ -282,20 +324,23 @@ export function createMockModel(options: MockModelOptions = {}): AiModelAdapter 
         usage: {
           ...usage,
           estimatedCostUsd:
-            usage.estimatedCostUsd ?? estimateModelCostUsd(usage, options.pricing),
+            usage.estimatedCostUsd ?? estimateModelCostUsd(usage, pricing),
         },
       };
     }
 
     if (typeof spec === 'string') {
+      const messageCount = Array.isArray(request.messages) ? request.messages.length : 0;
+      const inputTokens = Math.max(1, messageCount * 12);
+      const outputTokens = Math.max(1, Math.ceil(spec.length / 4));
       const usage: AiUsage = {
-        inputTokens: Math.max(1, request.messages.length * 12),
-        outputTokens: Math.max(1, Math.ceil(spec.length / 4)),
-        totalTokens: Math.max(1, request.messages.length * 12) + Math.max(1, Math.ceil(spec.length / 4)),
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
         cachedInputTokens: 0,
         reasoningTokens: 0,
       };
-      usage.estimatedCostUsd = estimateModelCostUsd(usage, options.pricing);
+      usage.estimatedCostUsd = estimateModelCostUsd(usage, pricing);
       return {
         model: id,
         provider,
@@ -320,7 +365,7 @@ export function createMockModel(options: MockModelOptions = {}): AiModelAdapter 
       usage: {
         ...usage,
         estimatedCostUsd:
-          usage.estimatedCostUsd ?? estimateModelCostUsd(usage, options.pricing),
+          usage.estimatedCostUsd ?? estimateModelCostUsd(usage, pricing),
       },
       raw: spec.raw,
     };
@@ -336,15 +381,15 @@ export function createMockModel(options: MockModelOptions = {}): AiModelAdapter 
       vision: true,
       contextWindowTokens: 128_000,
       maxOutputTokens: 8_192,
-      ...options.capabilities,
+      ...safeOpts.capabilities,
     },
-    pricing: options.pricing,
+    pricing,
     generate: buildResponse,
     async *generateStream(request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
       const res = await buildResponse(request);
       const chunkSize =
-        typeof options.streamChunkSize === 'number' && Number.isFinite(options.streamChunkSize)
-          ? Math.max(1, Math.floor(options.streamChunkSize))
+        typeof safeOpts.streamChunkSize === 'number' && Number.isFinite(safeOpts.streamChunkSize)
+          ? Math.max(1, Math.floor(safeOpts.streamChunkSize))
           : 12;
       const parts = Array.isArray(res.message?.parts) ? res.message.parts : [];
       for (const part of parts) {

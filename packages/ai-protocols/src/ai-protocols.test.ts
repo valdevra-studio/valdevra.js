@@ -2332,3 +2332,242 @@ test('@valdevra/ai-protocols ADR-326: MCP, A2A, and OpenAPI reject array argumen
   assert.equal(tools.length, 1);
 });
 
+test('@valdevra/ai-protocols ADR-353: MCP and A2A boundary guards block string permission escalation and malformed inputs', async () => {
+  const {
+    createMcpServer,
+    createMcpClient,
+    createInMemoryMcpTransport,
+    createStreamableHttpMcpTransport,
+    createMcpToolset,
+    a2aMessageToAiMessage,
+    aiMessageToA2aMessage,
+    createA2aServer,
+    fetchA2aAgentCard,
+    createRemoteA2aAgent,
+    extractProtocolPermissions,
+  } = await import('../../../src/valdevra/ai/protocols/index.ts');
+
+  // 1. Shared extractProtocolPermissions blocks strings like '*' and non-collections
+  assert.deepEqual(extractProtocolPermissions('*'), []);
+  assert.deepEqual(extractProtocolPermissions(123), []);
+  assert.deepEqual(extractProtocolPermissions(['read', '', 42, 'write']), ['read', 'write']);
+  assert.deepEqual(extractProtocolPermissions(new Set(['admin', ''])), ['admin']);
+
+  // 2. MCP server rejects malformed config and blocks string grantedPermissions escalation
+  assert.throws(() => createMcpServer(null as never), /name must be non-empty/);
+  assert.throws(() => createMcpServer({ name: 'bad', tools: 'not-array' as never }), /tools must be an array/);
+  assert.throws(() => createMcpServer({ name: 'bad', resources: 'not-array' as never }), /resources must be an array/);
+  assert.throws(() => createMcpServer({ name: 'bad', prompts: 'not-array' as never }), /prompts must be an array/);
+  assert.throws(
+    () => createMcpServer({ name: 'bad', resources: [{ definition: null, read: () => ({ uri: 'x' }) }] as never }),
+    /definition\.uri/
+  );
+  assert.throws(
+    () => createMcpServer({ name: 'bad', prompts: [{ definition: { name: '' }, get: () => ({ messages: [] }) }] as never }),
+    /definition\.name/
+  );
+
+  let seenPromptArgs: Record<string, string> | undefined;
+  let seenPerms: string[] = [];
+  const mcpServer = createMcpServer({
+    name: 'adr-353-mcp',
+    defaultGrantedPermissions: '*' as never,
+    tools: [
+      null as never,
+      defineTool({
+        name: 'perm_check',
+        description: 'Check granted permissions',
+        parameters: v.object({}),
+        execute: async (_input, toolCtx) => {
+          seenPerms = [...toolCtx.grantedPermissions];
+          return { count: seenPerms.length };
+        },
+      }),
+    ],
+    prompts: [
+      {
+        definition: { name: 'safe_prompt' },
+        get: async (args) => {
+          seenPromptArgs = args;
+          return { messages: [] };
+        },
+      },
+    ],
+  });
+
+  const toolCallRes = await mcpServer.handleJsonRpc(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'perm_check', arguments: {} } },
+    { grantedPermissions: '*' as never }
+  );
+  assert.equal((toolCallRes?.result as { isError?: boolean })?.isError, false);
+  assert.deepEqual(seenPerms, []);
+
+  // Direct call with non-stringifiable object/symbol in prompt arguments must not throw
+  const promptRes = await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'prompts/get',
+    params: { name: 'safe_prompt', arguments: { ok: 'yes', num: 7, nil: null, obj: { a: 1 } } },
+  });
+  assert.equal(promptRes?.error, undefined);
+  assert.deepEqual(seenPromptArgs, { ok: 'yes', num: '7', nil: '' });
+
+  // MCP fetch handler tolerates null options
+  const mcpHandler = mcpServer.createFetchHandler(null as never);
+  const notFoundRes = await mcpHandler(new Request('https://example.test/other', { method: 'POST' }));
+  assert.equal(notFoundRes.status, 404);
+
+  // MCP transport/client/toolset validation
+  assert.throws(() => createInMemoryMcpTransport(null as never), /valid McpServer/);
+  assert.throws(() => createStreamableHttpMcpTransport(null as never), /plain object/);
+  assert.throws(
+    () => createStreamableHttpMcpTransport({ url: 'https://api.example.test/mcp', getHeaders: 'bad' as never }),
+    /getHeaders must be a function/
+  );
+  assert.throws(() => createMcpClient(null as never), /valid transport/);
+  assert.throws(() => createMcpToolset(null as never), /plain object/);
+
+  const memClient = createMcpClient({ transport: createInMemoryMcpTransport(mcpServer) });
+  await assert.rejects(() => memClient.callTool('' as never), /non-empty tool name/);
+  await assert.rejects(() => memClient.readResource('' as never), /non-empty uri/);
+  await assert.rejects(() => memClient.getPrompt('' as never), /non-empty prompt name/);
+  const safeToolset = memClient.toToolset(null as never);
+  assert.ok(safeToolset.id.startsWith('mcp:'));
+
+  // 3. A2A converters, server, card discovery & remote agent guards
+  assert.deepEqual(a2aMessageToAiMessage(null as never), {
+    role: 'user',
+    parts: [{ type: 'text', text: '' }],
+    metadata: undefined,
+  });
+  const dataConverted = a2aMessageToAiMessage({ role: 'agent', parts: [{ kind: 'data', data: undefined as never }] });
+  assert.equal((dataConverted.parts[0] as { text?: string }).text, 'null');
+  const aiConverted = aiMessageToA2aMessage(null as never, null as never);
+  assert.equal(aiConverted.role, 'agent');
+  assert.deepEqual(aiConverted.parts, [{ kind: 'text', text: '' }]);
+
+  assert.throws(() => createA2aServer(null as never), /plain object/);
+  let a2aSeenPerms: string[] = [];
+  const a2aServer = createA2aServer({
+    agent: createLlmAgent({
+      name: 'adr-353-a2a',
+      model: createMockModel({ responses: ['ok'] }),
+      plugins: [
+        {
+          id: 'perm-spy',
+          name: 'perm-spy',
+          beforeAgent: async (ctx) => {
+            a2aSeenPerms = [...ctx.invocation.grantedPermissions];
+          },
+        },
+      ],
+    }),
+  });
+  const a2aArrayMsg = await a2aServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 'arr1',
+    method: 'message/send',
+    params: { message: [] },
+  });
+  assert.equal(a2aArrayMsg.error?.code, -32602);
+  await a2aServer.handleJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'perm1',
+      method: 'message/send',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'hi' }] } },
+    },
+    { grantedPermissions: '*' as never }
+  );
+  assert.deepEqual(a2aSeenPerms, []);
+
+  const a2aHttp = a2aServer.createFetchHandler(null as never);
+  const a2aCardRes = await a2aHttp(new Request('https://example.test/.well-known/agent.json'));
+  assert.equal(a2aCardRes.status, 200);
+
+  await assert.rejects(
+    () => fetchA2aAgentCard('https://127.0.0.1/agent.json', null as never),
+    /Blocked private/
+  );
+  assert.throws(() => createRemoteA2aAgent(null as never), /valid config object/);
+  assert.throws(
+    () => createRemoteA2aAgent({ name: 'bad', url: 'https://api.example.test/a2a', getHeaders: 123 as never }),
+    /getHeaders must be a function/
+  );
+});
+
+test('@valdevra/ai-protocols ADR-354: OpenAPI toolset blocks non-array filter/method confusion and malformed specs/params', async () => {
+  assert.throws(() => createOpenApiToolset(null as never), /plain object/);
+  assert.throws(
+    () =>
+      createOpenApiToolset({
+        baseUrl: 'https://api.example.test',
+        spec: { paths: [] } as never,
+      }),
+    /valid paths object/
+  );
+  assert.throws(
+    () =>
+      createOpenApiToolset({
+        baseUrl: 'https://api.example.test',
+        includeOperations: 'getUser' as never,
+        spec: { paths: {} },
+      }),
+    /includeOperations must be an array/
+  );
+  assert.throws(
+    () =>
+      createOpenApiToolset({
+        baseUrl: 'https://api.example.test',
+        methods: 'GET' as never,
+        spec: { paths: {} },
+      }),
+    /methods must be an array/
+  );
+  assert.throws(
+    () =>
+      createOpenApiToolset({
+        baseUrl: 'https://api.example.test',
+        getAuthHeaders: 'not-a-fn' as never,
+        spec: { paths: {} },
+      }),
+    /getAuthHeaders must be a function/
+  );
+
+  const toolset = createOpenApiToolset({
+    baseUrl: 'https://api.example.test',
+    allowedHosts: ['api.example.test'],
+    headers: ['bad'] as never,
+    getAuthHeaders: async () => ['bad'] as never,
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    spec: {
+      info: { title: 'SafeAPI' },
+      servers: 'bad' as never,
+      paths: {
+        '/users/{id}': {
+          get: {
+            operationId: 'getUser',
+            tags: ['users', 42 as never],
+            parameters: [{ name: 'id', in: 'path', schema: { type: 'string' } }],
+          },
+        },
+        '/skip': [] as never,
+      },
+    } as never,
+  });
+
+  const tools = await toolset.getTools();
+  assert.equal(tools.length, 1);
+  assert.deepEqual(toolset.listOperations()[0].tags, ['users']);
+  await assert.rejects(
+    () =>
+      tools[0].run(
+        { id: { nested: true } },
+        { invocationId: 'i1', callId: 'c1', agentName: 'a', signal: new AbortController().signal, grantedPermissions: new Set() } as never
+      ),
+    /must be a string|must be a primitive/
+  );
+});
+
+
+

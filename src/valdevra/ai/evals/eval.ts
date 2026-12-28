@@ -1,8 +1,8 @@
 import { UNSAFE_KEYS as UNSAFE_EVAL_KEYS } from '../../htmlInternals.ts';
-import { own, setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, own, setOwn } from '../../runtimeInternals.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import type { AiModelAdapter } from '../models.ts';
-import { emptyAiUsage, mergeAiUsage, type AiMessage, type AiUsage } from '../types.ts';
+import { emptyAiUsage, mergeAiUsage, ValdevraAiError, type AiMessage, type AiUsage } from '../types.ts';
 
 function sanitizeUnitThreshold(value: number | undefined, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -162,15 +162,23 @@ export interface AiEvalReport {
 }
 
 export function defineEvalDataset(dataset: AiEvalDataset): AiEvalDataset {
+  if (!isPlainObject(dataset) || !Array.isArray(dataset.cases)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'defineEvalDataset requires a plain dataset with a cases array');
+  }
+  const safeDataset = dataset as unknown as AiEvalDataset;
   return {
-    ...dataset,
-    cases: dataset.cases.map((c) => ({ ...c, turns: [...c.turns] })),
+    ...safeDataset,
+    cases: safeDataset.cases
+      .filter((c): c is AiEvalCase => isPlainObject(c))
+      .map((c) => ({ ...c, turns: Array.isArray(c.turns) ? [...c.turns] : [] })),
   };
 }
 
 export function extractObservedToolTrajectory(events: readonly AiEvent[]): string[] {
+  if (!Array.isArray(events)) return [];
   const tools: string[] = [];
   for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
     if (ev.kind === 'tool_result' && Array.isArray(ev.content?.parts)) {
       for (const part of ev.content.parts) {
         if (part && typeof part === 'object' && part.type === 'toolResult' && typeof part.name === 'string') {
@@ -187,13 +195,17 @@ export function evaluateTrajectory(
   observed: readonly string[],
   mode: TrajectoryMatchMode = 'in_order'
 ): { score: number; matched: number; reason: string } {
-  if (expected.length === 0) {
+  const safeExpected = Array.isArray(expected) ? expected : [];
+  const safeObserved = Array.isArray(observed) ? observed : [];
+  if (safeExpected.length === 0) {
     return {
-      score: observed.length === 0 ? 1 : 0.8,
+      score: safeObserved.length === 0 ? 1 : 0.8,
       matched: 0,
-      reason: observed.length === 0 ? 'No tools expected or called' : 'No tools expected, extra tools called',
+      reason: safeObserved.length === 0 ? 'No tools expected or called' : 'No tools expected, extra tools called',
     };
   }
+  expected = safeExpected;
+  observed = safeObserved;
 
   if (mode === 'exact') {
     const isExact =
@@ -250,13 +262,16 @@ export function evaluateTrajectory(
 export function toolTrajectoryMatchMetric(
   options: { defaultMode?: TrajectoryMatchMode; threshold?: number } = {}
 ): AiEvalMetric {
-  const defaultMode = options.defaultMode ?? 'in_order';
-  const threshold = sanitizeUnitThreshold(options.threshold, 1);
+  const safeOpts = isPlainObject(options)
+    ? (options as unknown as { defaultMode?: TrajectoryMatchMode; threshold?: number })
+    : {};
+  const defaultMode = safeOpts.defaultMode ?? 'in_order';
+  const threshold = sanitizeUnitThreshold(safeOpts.threshold, 1);
   return {
     id: 'tool_trajectory',
     evaluate(trace) {
-      const expected = trace.evalCase.expectedToolTrajectory;
-      if (!expected) {
+      const expected = trace?.evalCase?.expectedToolTrajectory;
+      if (!Array.isArray(expected)) {
         return {
           metric: 'tool_trajectory',
           score: 1,
@@ -277,12 +292,18 @@ export function toolTrajectoryMatchMetric(
 }
 
 export function responseContainsMetric(options: { caseSensitive?: boolean } = {}): AiEvalMetric {
-  const caseSensitive = options.caseSensitive ?? false;
+  const safeOpts = isPlainObject(options)
+    ? (options as unknown as { caseSensitive?: boolean })
+    : {};
+  const caseSensitive = safeOpts.caseSensitive ?? false;
   return {
     id: 'response_contains',
     evaluate(trace) {
-      const expected = trace.evalCase.expectedContains;
-      if (!expected || expected.length === 0) {
+      const rawExpected = trace?.evalCase?.expectedContains;
+      const expected = Array.isArray(rawExpected)
+        ? rawExpected.filter((t): t is string => typeof t === 'string')
+        : [];
+      if (expected.length === 0) {
         return {
           metric: 'response_contains',
           score: 1,
@@ -290,7 +311,8 @@ export function responseContainsMetric(options: { caseSensitive?: boolean } = {}
           reason: 'No expectedContains terms specified',
         };
       }
-      const haystack = caseSensitive ? trace.finalText : trace.finalText.toLowerCase();
+      const finalText = typeof trace?.finalText === 'string' ? trace.finalText : '';
+      const haystack = caseSensitive ? finalText : finalText.toLowerCase();
       let matched = 0;
       const missing: string[] = [];
       for (const term of expected) {
@@ -316,7 +338,10 @@ export function responseContainsMetric(options: { caseSensitive?: boolean } = {}
 }
 
 export function tokenSimilarityMetric(options: { threshold?: number } = {}): AiEvalMetric {
-  const threshold = sanitizeUnitThreshold(options.threshold, 0.5);
+  const safeOpts = isPlainObject(options)
+    ? (options as unknown as { threshold?: number })
+    : {};
+  const threshold = sanitizeUnitThreshold(safeOpts.threshold, 0.5);
   const tokenize = (s: string) =>
     s
       .toLowerCase()
@@ -327,8 +352,8 @@ export function tokenSimilarityMetric(options: { threshold?: number } = {}): AiE
   return {
     id: 'token_similarity',
     evaluate(trace) {
-      const ref = trace.evalCase.expectedFinalText;
-      if (!ref) {
+      const ref = trace?.evalCase?.expectedFinalText;
+      if (typeof ref !== 'string' || !ref) {
         return {
           metric: 'token_similarity',
           score: 1,
@@ -336,8 +361,9 @@ export function tokenSimilarityMetric(options: { threshold?: number } = {}): AiE
           reason: 'No expectedFinalText specified',
         };
       }
+      const finalText = typeof trace?.finalText === 'string' ? trace.finalText : '';
       const refTokens = new Set(tokenize(ref));
-      const obsTokens = new Set(tokenize(trace.finalText));
+      const obsTokens = new Set(tokenize(finalText));
       if (refTokens.size === 0 && obsTokens.size === 0) {
         return { metric: 'token_similarity', score: 1, passed: true, reason: 'Both empty' };
       }
@@ -363,8 +389,8 @@ export function stateAssertionMetric(): AiEvalMetric {
   return {
     id: 'state_assertion',
     evaluate(trace) {
-      const expected = trace.evalCase.expectedState;
-      if (!expected) {
+      const expected = trace?.evalCase?.expectedState;
+      if (!isPlainObject(expected)) {
         return {
           metric: 'state_assertion',
           score: 1,
@@ -372,6 +398,7 @@ export function stateAssertionMetric(): AiEvalMetric {
           reason: 'No expectedState assertions specified',
         };
       }
+      const finalState = isPlainObject(trace?.finalState) ? trace.finalState : {};
       const keys = Object.keys(expected);
       if (keys.length === 0) {
         return { metric: 'state_assertion', score: 1, passed: true, reason: 'Empty expectedState' };
@@ -383,8 +410,8 @@ export function stateAssertionMetric(): AiEvalMetric {
           mismatches.push(key);
           continue;
         }
-        const hasOwnFinal = own.call(trace.finalState, key);
-        const actualVal = hasOwnFinal ? trace.finalState[key] : undefined;
+        const hasOwnFinal = own.call(finalState, key);
+        const actualVal = hasOwnFinal ? finalState[key] : undefined;
         const expectedVal = expected[key];
         if (
           (hasOwnFinal || expectedVal === undefined) &&
@@ -415,29 +442,50 @@ export function createLlmJudgeMetric(options: {
   rubric: string;
   threshold?: number;
 }): AiEvalMetric {
-  const metricId = options.id ?? 'llm_judge';
-  const threshold = sanitizeUnitThreshold(options.threshold, 0.7);
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createLlmJudgeMetric options must be a plain object');
+  }
+  const safeOpts = options as unknown as {
+    id?: string;
+    model: AiModelAdapter;
+    rubric: string;
+    threshold?: number;
+  };
+  if (
+    !safeOpts.model ||
+    typeof safeOpts.model !== 'object' ||
+    typeof safeOpts.model.generate !== 'function'
+  ) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createLlmJudgeMetric requires a model adapter with generate()');
+  }
+  if (typeof safeOpts.rubric !== 'string' || !safeOpts.rubric.trim()) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createLlmJudgeMetric requires a non-empty rubric string');
+  }
+  const metricId =
+    typeof safeOpts.id === 'string' && safeOpts.id.trim() ? safeOpts.id.trim() : 'llm_judge';
+  const threshold = sanitizeUnitThreshold(safeOpts.threshold, 0.7);
 
   return {
     id: metricId,
     async evaluate(trace) {
+      const turns = Array.isArray(trace?.evalCase?.turns) ? trace.evalCase.turns : [];
       const prompt = [
-        `Rubric:\n${options.rubric}`,
-        trace.evalCase.expectedFinalText
+        `Rubric:\n${safeOpts.rubric}`,
+        trace?.evalCase?.expectedFinalText
           ? `Expected reference answer:\n${trace.evalCase.expectedFinalText}`
           : '',
-        trace.evalCase.referenceContext
+        trace?.evalCase?.referenceContext
           ? `Grounding context:\n${trace.evalCase.referenceContext}`
           : '',
-        `User turns:\n${trace.evalCase.turns.join('\n')}`,
-        `Observed agent answer:\n${trace.finalText}`,
+        `User turns:\n${turns.join('\n')}`,
+        `Observed agent answer:\n${typeof trace?.finalText === 'string' ? trace.finalText : ''}`,
         `Return strict JSON only: {"score": <number between 0 and 1>, "reason": "<short justification>"}`,
       ]
         .filter(Boolean)
         .join('\n\n');
 
-      const res = await options.model.generate({
-        model: options.model.id,
+      const res = await safeOpts.model.generate({
+        model: safeOpts.model.id,
         systemInstruction:
           'You are an objective AI agent evaluation judge. Respond with valid JSON containing numeric score (0..1) and reason.',
         messages: [{ role: 'user', parts: [{ type: 'text', text: prompt }] }],
@@ -490,22 +538,42 @@ export async function runAgentEvaluation(options: {
   metrics?: AiEvalMetric[];
   userId?: string;
 }): Promise<AiEvalReport> {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'runAgentEvaluation options must be a plain object');
+  }
+  const safeOpts = options as unknown as {
+    dataset: AiEvalDataset;
+    runner: AiEvalRunnerLike;
+    metrics?: AiEvalMetric[];
+    userId?: string;
+  };
+  if (!isPlainObject(safeOpts.dataset) || !Array.isArray(safeOpts.dataset.cases)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'runAgentEvaluation requires a valid dataset with cases array');
+  }
+  if (!safeOpts.runner || typeof safeOpts.runner !== 'object' || typeof safeOpts.runner.run !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'runAgentEvaluation requires a runner with run()');
+  }
   const evalStart = performance.now();
-  const userId = options.userId ?? 'eval_runner';
-  const metrics = options.metrics ?? [
-    toolTrajectoryMatchMetric(),
-    responseContainsMetric(),
-    tokenSimilarityMetric(),
-    stateAssertionMetric(),
-  ];
+  const userId =
+    typeof safeOpts.userId === 'string' && safeOpts.userId.trim() ? safeOpts.userId : 'eval_runner';
+  const metrics = Array.isArray(safeOpts.metrics)
+    ? safeOpts.metrics.filter((m): m is AiEvalMetric => Boolean(m && typeof m === 'object' && typeof m.evaluate === 'function'))
+    : [
+        toolTrajectoryMatchMetric(),
+        responseContainsMetric(),
+        tokenSimilarityMetric(),
+        stateAssertionMetric(),
+      ];
 
   const caseResults: AiEvalCaseResult[] = [];
   let totalUsage = emptyAiUsage();
   const metricTotals = new Map<string, { sum: number; count: number }>();
 
-  for (const evalCase of options.dataset.cases) {
+  for (const evalCase of safeOpts.dataset.cases) {
+    if (!isPlainObject(evalCase)) continue;
+    const typedCase = evalCase as unknown as AiEvalCase;
     const caseStart = performance.now();
-    const sessionId = `eval_${options.dataset.id}_${evalCase.id}_${globalThis.crypto.randomUUID().slice(0, 8)}`;
+    const sessionId = `eval_${safeOpts.dataset.id}_${typedCase.id}_${globalThis.crypto.randomUUID().slice(0, 8)}`;
     const turnOutputs: string[] = [];
     const allEvents: AiEvent[] = [];
     let caseUsage = emptyAiUsage();
@@ -513,25 +581,31 @@ export async function runAgentEvaluation(options: {
     let finalState: Record<string, unknown> = {};
 
     try {
-      for (const turnPrompt of evalCase.turns) {
-        const res = await options.runner.run({
+      const turns = Array.isArray(typedCase.turns) ? typedCase.turns : [];
+      for (const turnPrompt of turns) {
+        const res = await safeOpts.runner.run({
           userId,
           sessionId,
           message: turnPrompt,
         });
-        turnOutputs.push(res.finalText);
-        finalText = res.finalText;
-        finalState = res.state;
-        for (const ev of res.events) {
-          allEvents.push(ev);
+        const text = typeof res?.finalText === 'string' ? res.finalText : '';
+        turnOutputs.push(text);
+        finalText = text;
+        finalState = isPlainObject(res?.state) ? res.state : {};
+        if (Array.isArray(res?.events)) {
+          for (const ev of res.events) {
+            allEvents.push(ev);
+          }
         }
-        caseUsage = mergeAiUsage(caseUsage, res.usage);
+        if (res?.usage && typeof res.usage === 'object') {
+          caseUsage = mergeAiUsage(caseUsage, res.usage);
+        }
       }
 
       const observedTools = extractObservedToolTrajectory(allEvents);
       const latencyMs = Number((performance.now() - caseStart).toFixed(2));
       const trace: AiEvalExecutionTrace = {
-        evalCase,
+        evalCase: typedCase,
         sessionId,
         turnOutputs,
         finalText,
@@ -545,10 +619,11 @@ export async function runAgentEvaluation(options: {
       const scores: AiEvalMetricScore[] = [];
       for (const m of metrics) {
         const sc = await m.evaluate(trace);
+        if (!sc || typeof sc !== 'object') continue;
         const safeScore = Number.isFinite(sc.score) ? sc.score : 0;
         const normalized = safeScore === sc.score ? sc : { ...sc, score: safeScore };
         scores.push(normalized);
-        if (!UNSAFE_EVAL_KEYS.has(normalized.metric)) {
+        if (typeof normalized.metric === 'string' && !UNSAFE_EVAL_KEYS.has(normalized.metric)) {
           const bucket = metricTotals.get(normalized.metric) ?? { sum: 0, count: 0 };
           bucket.sum += normalized.score;
           bucket.count += 1;

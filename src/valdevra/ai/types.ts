@@ -1,3 +1,5 @@
+import { isPlainObject, sanitizeFiniteNumber, sanitizeShallowRecord } from '../runtimeInternals.ts';
+
 export type AiMessageRole = 'system' | 'developer' | 'user' | 'assistant' | 'tool';
 
 export type AiPart =
@@ -91,10 +93,16 @@ export function createTextMessage(
   text: string,
   extra: Omit<AiMessage, 'role' | 'parts'> = {}
 ): AiMessage {
+  const safeExtra = sanitizeShallowRecord(extra) as Partial<AiMessage>;
+  delete safeExtra.role;
+  delete safeExtra.parts;
   return {
+    ...safeExtra,
+    ...(safeExtra.metadata !== undefined
+      ? { metadata: sanitizeShallowRecord(safeExtra.metadata) }
+      : {}),
     role,
-    parts: [{ type: 'text', text }],
-    ...extra,
+    parts: [{ type: 'text', text: typeof text === 'string' ? text : '' }],
   };
 }
 
@@ -121,16 +129,36 @@ export function emptyAiUsage(): AiUsage {
 }
 
 export function mergeAiUsage(a: AiUsage, b: Partial<AiUsage> | undefined): AiUsage {
-  if (!b) return { ...a };
-  const inputTokens = a.inputTokens + (b.inputTokens ?? 0);
-  const outputTokens = a.outputTokens + (b.outputTokens ?? 0);
+  const base = isPlainObject(a) ? a : emptyAiUsage();
+  const baseIn = sanitizeFiniteNumber(base.inputTokens, 0, 0);
+  const baseOut = sanitizeFiniteNumber(base.outputTokens, 0, 0);
+  const baseTotal = sanitizeFiniteNumber(base.totalTokens, baseIn + baseOut, 0);
+  const baseCached = sanitizeFiniteNumber(base.cachedInputTokens, 0, 0);
+  const baseReasoning = sanitizeFiniteNumber(base.reasoningTokens, 0, 0);
+  const baseCost = sanitizeFiniteNumber(base.estimatedCostUsd, 0, 0);
+  if (!isPlainObject(b)) {
+    return {
+      inputTokens: baseIn,
+      outputTokens: baseOut,
+      totalTokens: baseTotal,
+      cachedInputTokens: baseCached,
+      reasoningTokens: baseReasoning,
+      estimatedCostUsd: Number(baseCost.toFixed(8)) || 0,
+    };
+  }
+  const addIn = sanitizeFiniteNumber(b.inputTokens, 0, 0);
+  const addOut = sanitizeFiniteNumber(b.outputTokens, 0, 0);
+  const inputTokens = baseIn + addIn;
+  const outputTokens = baseOut + addOut;
   const totalTokens =
-    b.totalTokens !== undefined ? a.totalTokens + b.totalTokens : inputTokens + outputTokens;
-  const cachedInputTokens = (a.cachedInputTokens ?? 0) + (b.cachedInputTokens ?? 0);
-  const reasoningTokens = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0);
+    b.totalTokens !== undefined
+      ? baseTotal + sanitizeFiniteNumber(b.totalTokens, 0, 0)
+      : inputTokens + outputTokens;
+  const cachedInputTokens = baseCached + sanitizeFiniteNumber(b.cachedInputTokens, 0, 0);
+  const reasoningTokens = baseReasoning + sanitizeFiniteNumber(b.reasoningTokens, 0, 0);
   const estimatedCostUsd = Number(
-    ((a.estimatedCostUsd ?? 0) + (b.estimatedCostUsd ?? 0)).toFixed(8)
-  );
+    (baseCost + sanitizeFiniteNumber(b.estimatedCostUsd, 0, 0)).toFixed(8)
+  ) || 0;
   return {
     inputTokens,
     outputTokens,

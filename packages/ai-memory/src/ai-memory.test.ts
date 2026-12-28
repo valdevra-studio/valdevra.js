@@ -515,3 +515,109 @@ test('@valdevra/ai-memory ADR-331: addEntry avoids premature/update eviction, va
   };
   assert.equal(await svc.addSession(session, { maxTurns: 0 }), 0);
 });
+
+test('@valdevra/ai-memory ADR-357: memoryService guards malformed inputs and pins scoped accessor userId/namespace', async () => {
+  const {
+    tokenizeText,
+    buildTermFrequency,
+    cosineSimilarity,
+    scoreBm25,
+    createMemoryService: createMem,
+  } = await import('../../../src/valdevra/ai/memory/memoryService.ts');
+
+  assert.deepEqual(tokenizeText(123 as never), []);
+  assert.equal(buildTermFrequency('abc' as never).size, 0);
+  assert.equal(cosineSimilarity('ab' as never, [1, 2]), 0);
+  assert.equal(cosineSimilarity([1, Number.NaN], [1, 1]), 0);
+  assert.deepEqual(scoreBm25('ab' as never, []), []);
+
+  assert.throws(() => createMem(null as never), /plain object/);
+  assert.throws(() => createMem({ embeddingProvider: {} as never }), /embed function/);
+
+  const mem = createMem();
+  await assert.rejects(() => mem.addEntry(null as never), /plain object/);
+  await assert.rejects(
+    () => mem.addEntry({ appName: 'app', userId: 'u1', content: 'ok', metadata: [] as never }),
+    /metadata must be a plain object/
+  );
+  await assert.rejects(() => mem.addSession(null as never), /valid session object/);
+  assert.equal(await mem.deleteEntry(123 as never), false);
+  assert.equal(await mem.clearNamespace(null as never), 0);
+  assert.deepEqual(await mem.listEntries(null as never), []);
+  assert.throws(() => mem.asAccessor({} as never), /appName/);
+
+  await mem.addEntry({
+    appName: 'app',
+    userId: 'alice',
+    namespace: 'private',
+    content: 'secret roadmap alpha token',
+    tags: ['t1', 42 as never],
+  });
+  await mem.addEntry({
+    appName: 'app',
+    userId: 'bob',
+    namespace: 'private',
+    content: 'bob public beta note',
+  });
+
+  // Non-array tags must not turn into character-set matching
+  const nonArrayTagHits = await mem.search('secret', {
+    appName: 'app',
+    userId: 'alice',
+    tags: 't1' as never,
+  });
+  assert.equal(nonArrayTagHits.length, 1);
+
+  // Scoped accessor must ignore caller attempts to override pinned userId/namespace
+  const bobScoped = mem.asAccessor({ appName: 'app', userId: 'bob', namespace: 'private' });
+  const leakAttempt = await bobScoped.search('secret roadmap alpha', {
+    userId: 'alice',
+    namespace: 'other',
+  });
+  assert.equal(leakAttempt.length, 0);
+});
+
+test('@valdevra/ai-memory ADR-358: RAG chunking, vector store, and hybrid retriever guard malformed inputs', async () => {
+  const {
+    chunkDocument: chunkDoc,
+    createInMemoryVectorStore: createVecStore,
+    createHybridRetriever: createHybrid,
+  } = await import('../../../src/valdevra/ai/memory/rag.ts');
+
+  assert.throws(() => chunkDoc(null as never), /plain document/);
+  assert.throws(
+    () => chunkDoc({ id: 'd1', content: 'hello', metadata: [] as never }),
+    /metadata must be a plain object/
+  );
+  assert.throws(() => createVecStore(null as never), /plain object/);
+  assert.throws(() => createVecStore({ embeddingProvider: {} as never }), /embed function/);
+
+  const store = createVecStore();
+  await assert.rejects(() => store.upsertChunks('bad' as never), /array of chunks/);
+  await assert.rejects(() => store.upsertDocuments('bad' as never), /array of documents/);
+  assert.equal(store.deleteDocument(42 as never), 0);
+  await store.upsertDocuments([{ id: 'doc1', content: 'alpha beta gamma' }]);
+  assert.deepEqual(await store.retrieve(123 as never), []);
+  // Non-plain filter is ignored safely
+  const filtered = await store.retrieve('alpha', { filter: [] as never });
+  assert.equal(filtered.length, 1);
+
+  assert.throws(() => createHybrid(null as never), /plain object/);
+  assert.throws(() => createHybrid({ retrievers: 'bad' as never }), /at least one retriever/);
+  assert.throws(() => createHybrid({ retrievers: [{} as never] }), /invalid retriever/);
+
+  const hybrid = createHybrid({
+    retrievers: [
+      {
+        id: 'r1',
+        retrieve: async () => [null as never, { id: 'h1', content: 'ok', score: 0.9, metadata: {} }],
+      },
+    ],
+    weights: 'bad' as never,
+  });
+  assert.deepEqual(await hybrid.retrieve(99 as never), []);
+  const hits = await hybrid.retrieve('ok');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].id, 'h1');
+});
+

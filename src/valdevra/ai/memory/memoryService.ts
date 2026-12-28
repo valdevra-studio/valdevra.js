@@ -1,4 +1,4 @@
-import { isIsoExpired, toSafeIso } from '../../runtimeInternals.ts';
+import { isIsoExpired, isPlainObject, toSafeIso } from '../../runtimeInternals.ts';
 import type { AiMemoryAccessor, AiMemoryHit } from '../context.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import { ValdevraAiError } from '../types.ts';
@@ -85,6 +85,7 @@ function nextMemoryId(): string {
 }
 
 export function tokenizeText(text: string): string[] {
+  if (typeof text !== 'string') return [];
   const cleaned = text.toLowerCase().replace(/[^a-z0-9_]+/g, ' ').trim();
   if (!cleaned) return [];
   return cleaned.split(/\s+/).filter((t) => t.length > 0);
@@ -92,22 +93,30 @@ export function tokenizeText(text: string): string[] {
 
 export function buildTermFrequency(tokens: readonly string[]): Map<string, number> {
   const tf = new Map<string, number>();
+  if (!Array.isArray(tokens)) return tf;
   for (const tok of tokens) {
+    if (typeof tok !== 'string') continue;
     tf.set(tok, (tf.get(tok) ?? 0) + 1);
   }
   return tf;
 }
 
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  if (!Array.isArray(a) || !Array.isArray(b)) return 0;
   const len = Math.min(a.length, b.length);
   if (len === 0) return 0;
   let dot = 0;
   let normA = 0;
   let normB = 0;
   for (let i = 0; i < len; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
+    const av = a[i];
+    const bv = b[i];
+    if (typeof av !== 'number' || typeof bv !== 'number' || !Number.isFinite(av) || !Number.isFinite(bv)) {
+      return 0;
+    }
+    dot += av * bv;
+    normA += av * av;
+    normB += bv * bv;
   }
   if (normA === 0 || normB === 0) return 0;
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
@@ -116,8 +125,8 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
 export function scoreBm25<
   T extends { tokens: readonly string[]; termFreq: ReadonlyMap<string, number> }
 >(queryTokens: readonly string[], docs: readonly T[]): number[] {
-  if (docs.length === 0 || queryTokens.length === 0) {
-    return docs.map(() => 0);
+  if (!Array.isArray(docs) || docs.length === 0 || !Array.isArray(queryTokens) || queryTokens.length === 0) {
+    return Array.isArray(docs) ? docs.map(() => 0) : [];
   }
 
   const totalDocs = docs.length;
@@ -170,6 +179,20 @@ function toPublicEntry(record: InternalMemoryRecord): AiMemoryEntry {
 export function createMemoryService(
   options: CreateMemoryServiceOptions = {}
 ): AiMemoryService {
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createMemoryService options must be a plain object');
+  }
+  const embeddingProvider: AiEmbeddingProvider | undefined =
+    options.embeddingProvider !== undefined
+      ? isPlainObject(options.embeddingProvider) && typeof options.embeddingProvider.embed === 'function'
+        ? (options.embeddingProvider as unknown as AiEmbeddingProvider)
+        : (() => {
+            throw new ValdevraAiError(
+              'INVALID_CONFIG',
+              'embeddingProvider must be an object with an embed function'
+            );
+          })()
+      : undefined;
   const entries = new Map<string, InternalMemoryRecord>();
   const maxEntries =
     typeof options.maxEntries === 'number' && Number.isFinite(options.maxEntries)
@@ -190,8 +213,19 @@ export function createMemoryService(
   }
 
   async function addEntry(input: AddMemoryEntryInput): Promise<AiMemoryEntry> {
-    if (!input.appName.trim() || !input.userId.trim()) {
+    if (!isPlainObject(input)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'Memory entry input must be a plain object');
+    }
+    if (
+      typeof input.appName !== 'string' ||
+      !input.appName.trim() ||
+      typeof input.userId !== 'string' ||
+      !input.userId.trim()
+    ) {
       throw new ValdevraAiError('INVALID_CONFIG', 'appName and userId are required for memory entries');
+    }
+    if (typeof input.content !== 'string') {
+      throw new ValdevraAiError('INVALID_CONFIG', 'Memory entry content must be a string');
     }
     const content = input.content.trim();
     if (!content) {
@@ -218,6 +252,9 @@ export function createMemoryService(
       );
     }
 
+    if (input.metadata !== undefined && !isPlainObject(input.metadata)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'Memory entry metadata must be a plain object');
+    }
     let metadata: Record<string, unknown>;
     try {
       metadata = input.metadata ? structuredClone(input.metadata) : {};
@@ -229,12 +266,12 @@ export function createMemoryService(
       );
     }
 
-    const id = input.id?.trim() || nextMemoryId();
+    const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : nextMemoryId();
     const tokens = tokenizeText(content);
     let embedding: number[] | undefined;
-    if (options.embeddingProvider) {
-      const vecs = await options.embeddingProvider.embed([content]);
-      embedding = vecs[0];
+    if (embeddingProvider) {
+      const vecs = await embeddingProvider.embed([content]);
+      embedding = Array.isArray(vecs) && Array.isArray(vecs[0]) ? vecs[0] : undefined;
     }
 
     pruneExpired();
@@ -245,13 +282,16 @@ export function createMemoryService(
     }
 
     const now = new Date().toISOString();
+    const safeTags = Array.isArray(input.tags)
+      ? input.tags.filter((t): t is string => typeof t === 'string')
+      : [];
     const record: InternalMemoryRecord = {
       id,
       appName: input.appName,
       userId: input.userId,
-      namespace: input.namespace?.trim() || 'default',
+      namespace: (typeof input.namespace === 'string' && input.namespace.trim()) || 'default',
       content,
-      tags: [...(input.tags ?? [])],
+      tags: safeTags,
       metadata,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -268,17 +308,28 @@ export function createMemoryService(
     session: AiMemorySessionLike,
     opts: { namespace?: string; includeAuthors?: string[]; maxTurns?: number } = {}
   ): Promise<number> {
-    const authorFilter = opts.includeAuthors ? new Set(opts.includeAuthors) : null;
+    if (!isPlainObject(session) || !Array.isArray(session.events)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'addSession requires a valid session object with an events array');
+    }
+    const safeOpts = isPlainObject(opts) ? opts : {};
+    const authorFilter = Array.isArray(safeOpts.includeAuthors)
+      ? new Set(safeOpts.includeAuthors.filter((a): a is string => typeof a === 'string'))
+      : null;
     const candidates = session.events.filter((ev) => {
-      if (ev.partial || ev.kind === 'model_delta') return false;
-      if (ev.kind !== 'user_message' && ev.kind !== 'model_response') return false;
-      if (authorFilter && !authorFilter.has(ev.author)) return false;
-      return extractEventText(ev).trim().length > 0;
+      if (!isPlainObject(ev)) return false;
+      const typedEv = ev as unknown as AiEvent;
+      if (typedEv.partial || typedEv.kind === 'model_delta') return false;
+      if (typedEv.kind !== 'user_message' && typedEv.kind !== 'model_response') return false;
+      if (authorFilter && !authorFilter.has(typedEv.author)) return false;
+      return extractEventText(typedEv).trim().length > 0;
     });
 
     const maxTurns =
-      opts.maxTurns !== undefined && Number.isFinite(opts.maxTurns) && opts.maxTurns >= 0
-        ? Math.floor(opts.maxTurns)
+      safeOpts.maxTurns !== undefined &&
+      typeof safeOpts.maxTurns === 'number' &&
+      Number.isFinite(safeOpts.maxTurns) &&
+      safeOpts.maxTurns >= 0
+        ? Math.floor(safeOpts.maxTurns)
         : undefined;
     const slice =
       maxTurns !== undefined
@@ -288,6 +339,7 @@ export function createMemoryService(
         : candidates;
 
     let added = 0;
+    const ns = typeof safeOpts.namespace === 'string' ? safeOpts.namespace : 'sessions';
     for (const ev of slice) {
       const txt = extractEventText(ev).trim();
       if (!txt) continue;
@@ -295,7 +347,7 @@ export function createMemoryService(
         id: `sess_${session.id}_${ev.id}`,
         appName: session.appName,
         userId: session.userId,
-        namespace: opts.namespace ?? 'sessions',
+        namespace: ns,
         content: `[${ev.author}] ${txt}`,
         tags: ['session', ev.kind],
         metadata: {
@@ -314,21 +366,25 @@ export function createMemoryService(
     query: string,
     opts: SearchMemoryInput = {}
   ): Promise<AiMemoryHit[]> {
+    if (typeof query !== 'string') return [];
+    const safeOpts = isPlainObject(opts) ? opts : {};
     pruneExpired();
     const limit =
-      typeof opts.limit === 'number' && Number.isFinite(opts.limit)
-        ? Math.max(1, Math.floor(opts.limit))
+      typeof safeOpts.limit === 'number' && Number.isFinite(safeOpts.limit)
+        ? Math.max(1, Math.floor(safeOpts.limit))
         : 5;
     const minScore =
-      typeof opts.minScore === 'number' && Number.isFinite(opts.minScore)
-        ? opts.minScore
+      typeof safeOpts.minScore === 'number' && Number.isFinite(safeOpts.minScore)
+        ? safeOpts.minScore
         : 0;
-    const tagSet = opts.tags ? new Set(opts.tags) : null;
+    const tagSet = Array.isArray(safeOpts.tags)
+      ? new Set(safeOpts.tags.filter((t): t is string => typeof t === 'string'))
+      : null;
 
     const pool = [...entries.values()].filter((rec) => {
-      if (opts.appName && rec.appName !== opts.appName) return false;
-      if (opts.userId && rec.userId !== opts.userId) return false;
-      if (opts.namespace && rec.namespace !== opts.namespace) return false;
+      if (safeOpts.appName && rec.appName !== safeOpts.appName) return false;
+      if (safeOpts.userId && rec.userId !== safeOpts.userId) return false;
+      if (safeOpts.namespace && rec.namespace !== safeOpts.namespace) return false;
       if (tagSet && !rec.tags.some((t) => tagSet.has(t))) return false;
       return true;
     });
@@ -343,9 +399,9 @@ export function createMemoryService(
     }
 
     let queryVec: number[] | undefined;
-    if (options.embeddingProvider && query.trim().length > 0) {
-      const res = await options.embeddingProvider.embed([query]);
-      queryVec = res[0];
+    if (embeddingProvider && query.trim().length > 0) {
+      const res = await embeddingProvider.embed([query]);
+      queryVec = Array.isArray(res) && Array.isArray(res[0]) ? res[0] : undefined;
     }
 
     const scored: AiMemoryHit[] = pool.map((rec, idx) => {
@@ -382,9 +438,11 @@ export function createMemoryService(
     addSession,
     search,
     async deleteEntry(id) {
+      if (typeof id !== 'string') return false;
       return entries.delete(id);
     },
     async clearNamespace(input) {
+      if (!isPlainObject(input)) return 0;
       let removed = 0;
       for (const [id, rec] of entries.entries()) {
         if (rec.appName !== input.appName || rec.userId !== input.userId) continue;
@@ -395,6 +453,7 @@ export function createMemoryService(
       return removed;
     },
     async listEntries(input) {
+      if (!isPlainObject(input)) return [];
       pruneExpired();
       return [...entries.values()]
         .filter((rec) => {
@@ -406,14 +465,24 @@ export function createMemoryService(
         .map(toPublicEntry);
     },
     asAccessor(scope) {
+      if (!isPlainObject(scope) || typeof scope.appName !== 'string' || !scope.appName.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'asAccessor requires a scope plain object with appName');
+      }
+      const pinnedAppName = scope.appName;
+      const pinnedUserId = typeof scope.userId === 'string' && scope.userId ? scope.userId : undefined;
+      const pinnedNamespace =
+        typeof scope.namespace === 'string' && scope.namespace ? scope.namespace : undefined;
       return {
-        search: (query, opts = {}) =>
-          search(query, {
-            appName: scope.appName,
-            userId: opts.userId ?? scope.userId,
-            namespace: opts.namespace ?? scope.namespace,
-            limit: opts.limit,
-          }),
+        search: (query, opts = {}) => {
+          const safeOpts = isPlainObject(opts) ? opts : {};
+          return search(query, {
+            appName: pinnedAppName,
+            userId: pinnedUserId ?? (typeof safeOpts.userId === 'string' ? safeOpts.userId : undefined),
+            namespace:
+              pinnedNamespace ?? (typeof safeOpts.namespace === 'string' ? safeOpts.namespace : undefined),
+            limit: typeof safeOpts.limit === 'number' ? safeOpts.limit : undefined,
+          });
+        },
       };
     },
   };

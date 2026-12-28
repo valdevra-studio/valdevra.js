@@ -1,5 +1,5 @@
 import type { AuditLog } from '../governance.ts';
-import { isIsoExpired, toSafeIso } from '../runtimeInternals.ts';
+import { isIsoExpired, isPlainObject, toSafeIso } from '../runtimeInternals.ts';
 import type { AiTool, AiToolContext, AiToolDefinition } from './tools.ts';
 import { defineTool } from './tools.ts';
 import { ValdevraAiError } from './types.ts';
@@ -58,13 +58,17 @@ function nextTicketId(): string {
 export function createApprovalManager(
   options: CreateApprovalManagerOptions = {}
 ): AiApprovalManager {
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'Approval manager options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as CreateApprovalManagerOptions;
   const tickets = new Map<string, AiApprovalTicket>();
-  const defaultTtlMs = options.defaultTtlMs ?? 15 * 60_000;
-  if (!Number.isFinite(defaultTtlMs) || defaultTtlMs < 0) {
+  const defaultTtlMs = safeOpts.defaultTtlMs ?? 15 * 60_000;
+  if (typeof defaultTtlMs !== 'number' || !Number.isFinite(defaultTtlMs) || defaultTtlMs < 0) {
     throw new ValdevraAiError('INVALID_CONFIG', 'Approval manager defaultTtlMs must be a finite non-negative number');
   }
-  const maxTickets = options.maxTickets ?? 1_000;
-  if (!Number.isFinite(maxTickets) || maxTickets < 1) {
+  const maxTickets = safeOpts.maxTickets ?? 1_000;
+  if (typeof maxTickets !== 'number' || !Number.isFinite(maxTickets) || maxTickets < 1) {
     throw new ValdevraAiError('INVALID_CONFIG', 'Approval manager maxTickets must be a positive finite number');
   }
 
@@ -98,9 +102,24 @@ export function createApprovalManager(
 
   return {
     request(input) {
+      if (!isPlainObject(input)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket input must be a plain object');
+      }
+      if (typeof input.toolName !== 'string' || !input.toolName.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket toolName must be a non-empty string');
+      }
+      if (typeof input.callId !== 'string' || !input.callId.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket callId must be a non-empty string');
+      }
+      if (typeof input.invocationId !== 'string' || !input.invocationId.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket invocationId must be a non-empty string');
+      }
+      if (!isPlainObject(input.args)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket args must be a plain object');
+      }
       const ticketId = nextTicketId();
       const ttl = input.ttlMs ?? defaultTtlMs;
-      if (!Number.isFinite(ttl) || ttl < 0) {
+      if (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl < 0) {
         throw new ValdevraAiError('INVALID_CONFIG', 'Approval ticket ttlMs must be a finite non-negative number');
       }
       let clonedArgs: Record<string, unknown>;
@@ -131,7 +150,7 @@ export function createApprovalManager(
         expiresAt,
       };
       tickets.set(ticketId, ticket);
-      options.auditLog?.record({
+      safeOpts.auditLog?.record({
         category: 'permission',
         action: 'ai:approval_requested',
         outcome: 'allowed',
@@ -144,6 +163,7 @@ export function createApprovalManager(
     },
 
     get(ticketId) {
+      if (typeof ticketId !== 'string') return null;
       const hit = tickets.get(ticketId);
       return hit ? structuredClone(refreshExpiry(hit)) : null;
     },
@@ -160,7 +180,10 @@ export function createApprovalManager(
     },
 
     approve(ticketId, reviewerId, note) {
-      const raw = tickets.get(ticketId);
+      if (typeof reviewerId !== 'string' || !reviewerId.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Approval reviewerId must be a non-empty string');
+      }
+      const raw = typeof ticketId === 'string' ? tickets.get(ticketId) : undefined;
       if (!raw) {
         throw new ValdevraAiError('INVALID_CONFIG', `Approval ticket "${ticketId}" not found`);
       }
@@ -182,7 +205,7 @@ export function createApprovalManager(
         ...(note ? { decisionReason: note } : {}),
       };
       tickets.set(ticketId, updated);
-      options.auditLog?.record({
+      safeOpts.auditLog?.record({
         category: 'permission',
         action: 'ai:approval_granted',
         outcome: 'allowed',
@@ -194,7 +217,10 @@ export function createApprovalManager(
     },
 
     reject(ticketId, reviewerId, reason) {
-      const raw = tickets.get(ticketId);
+      if (typeof reviewerId !== 'string' || !reviewerId.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Rejection reviewerId must be a non-empty string');
+      }
+      const raw = typeof ticketId === 'string' ? tickets.get(ticketId) : undefined;
       if (!raw) {
         throw new ValdevraAiError('INVALID_CONFIG', `Approval ticket "${ticketId}" not found`);
       }
@@ -213,7 +239,7 @@ export function createApprovalManager(
         decisionReason: reason ?? 'Rejected by reviewer',
       };
       tickets.set(ticketId, updated);
-      options.auditLog?.record({
+      safeOpts.auditLog?.record({
         category: 'permission',
         action: 'ai:approval_rejected',
         outcome: 'denied',
@@ -226,7 +252,7 @@ export function createApprovalManager(
     },
 
     consumeApproved(ticketId, expectedToolName) {
-      const raw = tickets.get(ticketId);
+      const raw = typeof ticketId === 'string' ? tickets.get(ticketId) : undefined;
       if (!raw) {
         throw new ValdevraAiError('TOOL_PERMISSION_DENIED', `Approval ticket "${ticketId}" not found`);
       }
@@ -271,9 +297,13 @@ export interface CreateApprovalToolOptions<TInput = Record<string, unknown>, TOu
 export function createApprovalTool<TInput = Record<string, unknown>, TOutput = unknown>(
   def: CreateApprovalToolOptions<TInput, TOutput>
 ): AiTool<TInput, TOutput> {
+  if (!isPlainObject(def)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createApprovalTool definition must be a plain object');
+  }
+  const safeDef = def as unknown as CreateApprovalToolOptions<TInput, TOutput>;
   return defineTool<TInput, TOutput>({
-    ...def,
-    requiresApproval: def.requiresApproval ?? true,
-    approvalReason: def.approvalReason,
+    ...safeDef,
+    requiresApproval: safeDef.requiresApproval ?? true,
+    approvalReason: safeDef.approvalReason,
   });
 }

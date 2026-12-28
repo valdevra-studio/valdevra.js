@@ -1,3 +1,4 @@
+import { isPlainObject, sanitizeFiniteInt, sanitizeFiniteNumber } from '../../runtimeInternals.ts';
 import {
   createMetricsRegistry,
   createTracer,
@@ -9,10 +10,40 @@ import {
 } from '../agents.ts';
 import { extractEventText, type AiEvent } from '../events.ts';
 import {
+  ValdevraAiError,
   emptyAiUsage,
   mergeAiUsage,
   type AiUsage,
 } from '../types.ts';
+
+function formatErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  try {
+    return String(error);
+  } catch {
+    return '[Unstringifiable error]';
+  }
+}
+
+function normalizeUsage(raw: unknown): AiUsage | null {
+  if (!isPlainObject(raw)) return null;
+  const inputTokens = sanitizeFiniteNumber(raw.inputTokens, 0, 0);
+  const outputTokens = sanitizeFiniteNumber(raw.outputTokens, 0, 0);
+  const totalTokens = sanitizeFiniteNumber(raw.totalTokens, inputTokens + outputTokens, 0);
+  const cost =
+    typeof raw.estimatedCostUsd === 'number' &&
+    Number.isFinite(raw.estimatedCostUsd) &&
+    raw.estimatedCostUsd >= 0
+      ? raw.estimatedCostUsd
+      : undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    ...(cost !== undefined ? { estimatedCostUsd: cost } : {}),
+  };
+}
 
 export interface AiExecutionSpan {
   kind: 'agent' | 'model' | 'tool';
@@ -71,10 +102,50 @@ export interface AiObservabilityPluginOptions {
 export function createAiObservabilityPlugin(
   options: AiObservabilityPluginOptions = {}
 ): AiObservabilityPluginResult {
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createAiObservabilityPlugin options must be a plain object'
+    );
+  }
+  const safeOpts = (options ?? {}) as unknown as AiObservabilityPluginOptions;
+
+  if (
+    safeOpts.tracer !== undefined &&
+    (!isPlainObject(safeOpts.tracer) ||
+      typeof safeOpts.tracer.startTrace !== 'function' ||
+      typeof safeOpts.tracer.getTraces !== 'function' ||
+      typeof safeOpts.tracer.clear !== 'function')
+  ) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createAiObservabilityPlugin tracer must implement startTrace, getTraces, and clear'
+    );
+  }
+  if (
+    safeOpts.metrics !== undefined &&
+    (!isPlainObject(safeOpts.metrics) ||
+      typeof safeOpts.metrics.increment !== 'function' ||
+      typeof safeOpts.metrics.observeLatency !== 'function' ||
+      typeof safeOpts.metrics.toPrometheusText !== 'function' ||
+      typeof safeOpts.metrics.reset !== 'function')
+  ) {
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      'createAiObservabilityPlugin metrics must implement increment, observeLatency, toPrometheusText, and reset'
+    );
+  }
+
   const tracer =
-    options.tracer ??
-    createTracer({ service: options.service ?? 'valdevra-ai', maxTraces: options.maxTraces ?? 100 });
-  const metrics = options.metrics ?? createMetricsRegistry();
+    safeOpts.tracer ??
+    createTracer({
+      service:
+        typeof safeOpts.service === 'string' && safeOpts.service.trim()
+          ? safeOpts.service.trim()
+          : 'valdevra-ai',
+      maxTraces: sanitizeFiniteInt(safeOpts.maxTraces, 100, 1),
+    });
+  const metrics = safeOpts.metrics ?? createMetricsRegistry();
 
   type ActiveTrace = ReturnType<ReturnType<typeof createTracer>['startTrace']>;
   type ActiveSpan = ReturnType<ActiveTrace['startSpan']>;
@@ -89,60 +160,88 @@ export function createAiObservabilityPlugin(
     JSON.stringify([invocationId, callId]);
   let cumulativeUsage = emptyAiUsage();
 
+  const pluginId =
+    typeof safeOpts.id === 'string' && safeOpts.id.trim()
+      ? safeOpts.id.trim()
+      : 'valdevra:ai-observability';
+  const pluginPriority =
+    typeof safeOpts.priority === 'number' && Number.isFinite(safeOpts.priority)
+      ? Math.trunc(safeOpts.priority)
+      : 200;
+
   const plugin = defineAiPlugin({
-    id: options.id ?? 'valdevra:ai-observability',
+    id: pluginId,
     name: 'Valdevra AI Observability Plugin',
     version: '1.0.0',
-    priority: options.priority ?? 200,
+    priority: pluginPriority,
 
     onRunStart(ctx) {
-      const trace = tracer.startTrace(`ai.run:${ctx.agentName}`);
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') return;
+      const agentName = typeof ctx.agentName === 'string' && ctx.agentName ? ctx.agentName : 'unknown';
+      const trace = tracer.startTrace(`ai.run:${agentName}`);
       activeTraces.set(ctx.invocationId, { trace, startedAt: performance.now() });
       metrics.increment('ai.runs.started');
     },
 
     beforeModel(ctx, request) {
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') return;
+      const agentName = typeof ctx.agentName === 'string' && ctx.agentName ? ctx.agentName : 'unknown';
+      const model =
+        isPlainObject(request) && typeof request.model === 'string' && request.model
+          ? request.model
+          : 'unknown';
+      const messageCount =
+        isPlainObject(request) && Array.isArray(request.messages) ? request.messages.length : 0;
       const entry = activeTraces.get(ctx.invocationId);
       const span = entry?.trace.startSpan('ai.model', {
-        agent: ctx.agentName,
-        model: request.model,
-        messageCount: request.messages.length,
+        agent: agentName,
+        model,
+        messageCount,
       });
       if (span) {
         activeModelSpans.set(ctx.invocationId, {
           span,
           startedAt: performance.now(),
-          model: request.model,
+          model,
         });
       }
       metrics.increment('ai.model.calls');
     },
 
     afterModel(ctx, response) {
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') return;
       const mSpan = activeModelSpans.get(ctx.invocationId);
       if (mSpan) {
         activeModelSpans.delete(ctx.invocationId);
         mSpan.span.end('ok');
         metrics.observeLatency(`ai.model:${mSpan.model}`, performance.now() - mSpan.startedAt);
       }
-      cumulativeUsage = mergeAiUsage(cumulativeUsage, response.usage);
-      metrics.increment('ai.tokens.input', response.usage.inputTokens);
-      metrics.increment('ai.tokens.output', response.usage.outputTokens);
-      metrics.increment('ai.tokens.total', response.usage.totalTokens);
+      const normalized = isPlainObject(response) ? normalizeUsage(response.usage) : null;
+      if (normalized) {
+        cumulativeUsage = mergeAiUsage(cumulativeUsage, normalized);
+        metrics.increment('ai.tokens.input', normalized.inputTokens);
+        metrics.increment('ai.tokens.output', normalized.outputTokens);
+        metrics.increment('ai.tokens.total', normalized.totalTokens);
+      }
     },
 
     beforeTool(tool, _args, ctx) {
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') return;
+      const agentName = typeof ctx.agentName === 'string' && ctx.agentName ? ctx.agentName : 'unknown';
+      const toolName =
+        isPlainObject(tool) && typeof tool.name === 'string' && tool.name ? tool.name : 'unknown';
+      const callId = typeof ctx.callId === 'string' ? ctx.callId : '';
       const entry = activeTraces.get(ctx.invocationId);
       const span = entry?.trace.startSpan('ai.tool', {
-        agent: ctx.agentName,
-        tool: tool.name,
-        callId: ctx.callId,
+        agent: agentName,
+        tool: toolName,
+        callId,
       });
       if (span) {
-        activeToolSpans.set(toolSpanKey(ctx.invocationId, ctx.callId), {
+        activeToolSpans.set(toolSpanKey(ctx.invocationId, callId), {
           span,
           startedAt: performance.now(),
-          tool: tool.name,
+          tool: toolName,
           invocationId: ctx.invocationId,
         });
       }
@@ -150,18 +249,27 @@ export function createAiObservabilityPlugin(
     },
 
     afterTool(tool, _args, result, ctx) {
-      const key = toolSpanKey(ctx.invocationId, ctx.callId);
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') return result;
+      const toolName =
+        isPlainObject(tool) && typeof tool.name === 'string' && tool.name ? tool.name : 'unknown';
+      const callId = typeof ctx.callId === 'string' ? ctx.callId : '';
+      const key = toolSpanKey(ctx.invocationId, callId);
       const tSpan = activeToolSpans.get(key);
       if (tSpan) {
         activeToolSpans.delete(key);
         tSpan.span.end('ok');
-        metrics.observeLatency(`ai.tool:${tool.name}`, performance.now() - tSpan.startedAt);
+        metrics.observeLatency(`ai.tool:${toolName}`, performance.now() - tSpan.startedAt);
       }
       return result;
     },
 
     onError(ctx, error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') {
+        metrics.increment('ai.runs.errors');
+        return;
+      }
+      const agentName = typeof ctx.agentName === 'string' && ctx.agentName ? ctx.agentName : 'unknown';
+      const errMsg = formatErrorMessage(error);
       const mSpan = activeModelSpans.get(ctx.invocationId);
       if (mSpan) {
         activeModelSpans.delete(ctx.invocationId);
@@ -176,12 +284,17 @@ export function createAiObservabilityPlugin(
       if (entry) {
         activeTraces.delete(ctx.invocationId);
         entry.trace.end('error', errMsg);
-        metrics.observeLatency(`ai.run:${ctx.agentName}`, performance.now() - entry.startedAt);
+        metrics.observeLatency(`ai.run:${agentName}`, performance.now() - entry.startedAt);
       }
       metrics.increment('ai.runs.errors');
     },
 
     onRunEnd(ctx) {
+      if (!isPlainObject(ctx) || typeof ctx.invocationId !== 'string') {
+        metrics.increment('ai.runs.completed');
+        return;
+      }
+      const agentName = typeof ctx.agentName === 'string' && ctx.agentName ? ctx.agentName : 'unknown';
       const mSpan = activeModelSpans.get(ctx.invocationId);
       if (mSpan) {
         activeModelSpans.delete(ctx.invocationId);
@@ -196,7 +309,7 @@ export function createAiObservabilityPlugin(
       if (entry) {
         activeTraces.delete(ctx.invocationId);
         entry.trace.end('ok');
-        metrics.observeLatency(`ai.run:${ctx.agentName}`, performance.now() - entry.startedAt);
+        metrics.observeLatency(`ai.run:${agentName}`, performance.now() - entry.startedAt);
       }
       metrics.increment('ai.runs.completed');
     },
@@ -225,6 +338,7 @@ export function createAiObservabilityPlugin(
  * tool call trajectory, aggregated usage, and summary diagnostics.
  */
 export function inspectAgentEvents(events: readonly AiEvent[]): AiExecutionReport {
+  const safeEvents = Array.isArray(events) ? events : [];
   const invocationIds = new Set<string>();
   const toolTrajectory: string[] = [];
   const timeline: AiExecutionTimelineEntry[] = [];
@@ -234,9 +348,16 @@ export function inspectAgentEvents(events: readonly AiEvent[]): AiExecutionRepor
   let usage = emptyAiUsage();
   let finalText = '';
 
-  for (const ev of events) {
-    if (ev.invocationId) invocationIds.add(ev.invocationId);
-    const evParts = Array.isArray(ev.content?.parts) ? ev.content.parts : [];
+  for (const ev of safeEvents) {
+    if (!isPlainObject(ev)) continue;
+    const typedEv = ev as unknown as AiEvent;
+    if (typeof typedEv.invocationId === 'string' && typedEv.invocationId) {
+      invocationIds.add(typedEv.invocationId);
+    }
+    const evParts =
+      isPlainObject(typedEv.content) && Array.isArray(typedEv.content.parts)
+        ? typedEv.content.parts
+        : [];
     const toolCalls = evParts
       .filter(
         (p): p is Extract<(typeof evParts)[number], { type: 'toolCall' }> =>
@@ -244,11 +365,11 @@ export function inspectAgentEvents(events: readonly AiEvent[]): AiExecutionRepor
       )
       .map((p) => p.name);
 
-    if (toolCalls.length > 0 && ev.kind === 'model_response') {
+    if (toolCalls.length > 0 && typedEv.kind === 'model_response') {
       for (const name of toolCalls) {
         toolTrajectory.push(name);
       }
-    } else if (ev.kind === 'tool_result' && evParts.length > 0) {
+    } else if (typedEv.kind === 'tool_result' && evParts.length > 0) {
       for (const part of evParts) {
         if (
           part &&
@@ -262,44 +383,51 @@ export function inspectAgentEvents(events: readonly AiEvent[]): AiExecutionRepor
       }
     }
 
-    if (ev.kind === 'model_response') {
+    const normalizedUsage = normalizeUsage(typedEv.usage);
+    if (typedEv.kind === 'model_response') {
       modelTurnCount += 1;
-      if (ev.usage) usage = mergeAiUsage(usage, ev.usage);
-      const txt = extractEventText(ev);
+      if (normalizedUsage) usage = mergeAiUsage(usage, normalizedUsage);
+      const txt = extractEventText(typedEv);
       if (txt) finalText = txt;
-    } else if (ev.kind === 'run_completed' && ev.usage && usage.totalTokens === 0) {
-      usage = ev.usage;
-    } else if (ev.kind === 'error' || ev.kind === 'guardrail') {
+    } else if (typedEv.kind === 'run_completed' && normalizedUsage && usage.totalTokens === 0) {
+      usage = normalizedUsage;
+    } else if (typedEv.kind === 'error' || typedEv.kind === 'guardrail') {
       errorCount += 1;
-    } else if (ev.kind === 'approval_required') {
+    } else if (typedEv.kind === 'approval_required') {
       approvalCount += 1;
     }
 
-    let summary: string = ev.kind;
-    if (ev.kind === 'user_message' || ev.kind === 'model_response') {
-      const txt = extractEventText(ev);
-      if (txt) summary = `${ev.kind}: ${txt.slice(0, 120)}`;
-      else if (toolCalls.length > 0) summary = `${ev.kind}: calls [${toolCalls.join(', ')}]`;
-    } else if (ev.kind === 'approval_required' && ev.actions.approvalRequest) {
-      summary = `approval_required: ${ev.actions.approvalRequest.toolName}`;
-    } else if (ev.error) {
-      summary = `${ev.kind}: ${ev.error.message}`;
+    const kindStr = typeof typedEv.kind === 'string' ? typedEv.kind : 'unknown';
+    let summary: string = kindStr;
+    if (typedEv.kind === 'user_message' || typedEv.kind === 'model_response') {
+      const txt = extractEventText(typedEv);
+      if (txt) summary = `${kindStr}: ${txt.slice(0, 120)}`;
+      else if (toolCalls.length > 0) summary = `${kindStr}: calls [${toolCalls.join(', ')}]`;
+    } else if (
+      typedEv.kind === 'approval_required' &&
+      isPlainObject(typedEv.actions) &&
+      isPlainObject(typedEv.actions.approvalRequest) &&
+      typeof typedEv.actions.approvalRequest.toolName === 'string'
+    ) {
+      summary = `approval_required: ${typedEv.actions.approvalRequest.toolName}`;
+    } else if (isPlainObject(typedEv.error) && typeof typedEv.error.message === 'string') {
+      summary = `${kindStr}: ${typedEv.error.message}`;
     }
 
     timeline.push({
-      eventId: ev.id,
-      timestamp: ev.timestamp,
-      kind: ev.kind,
-      author: ev.author,
+      eventId: typeof typedEv.id === 'string' ? typedEv.id : '',
+      timestamp: typeof typedEv.timestamp === 'string' ? typedEv.timestamp : '',
+      kind: typedEv.kind,
+      author: typeof typedEv.author === 'string' ? typedEv.author : '',
       summary,
       ...(toolCalls.length > 0 ? { toolNames: toolCalls } : {}),
-      ...(ev.usage ? { usage: ev.usage } : {}),
+      ...(normalizedUsage ? { usage: normalizedUsage } : {}),
     });
   }
 
   return {
     invocationIds: [...invocationIds],
-    eventCount: events.length,
+    eventCount: timeline.length,
     toolTrajectory,
     toolCallCount: toolTrajectory.length,
     modelTurnCount,

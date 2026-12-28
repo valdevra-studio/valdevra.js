@@ -5,7 +5,14 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS,
 } from '../../htmlInternals.ts';
-import { isContentLengthExceeded, sanitizeSafeTimeoutMs, setOwn, utf8, utf8Dec } from '../../runtimeInternals.ts';
+import {
+  isContentLengthExceeded,
+  isPlainObject,
+  sanitizeSafeTimeoutMs,
+  setOwn,
+  utf8,
+  utf8Dec,
+} from '../../runtimeInternals.ts';
 import type { Schema } from '../../validator.ts';
 import {
   extractToolJsonSchema,
@@ -117,7 +124,7 @@ export function sanitizeModelHeaders(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   const apply = (source: Record<string, string> | undefined, isExtra: boolean) => {
-    if (!source) return;
+    if (!isPlainObject(source)) return;
     for (const [rawKey, rawVal] of Object.entries(source)) {
       if (CONTROL_CHAR_RE.test(rawKey)) {
         throw new ValdevraAiError(
@@ -152,6 +159,7 @@ export function isRetryableHttpStatus(status: number): boolean {
 }
 
 export async function assertNotModelRedirect(res: Response, providerName: string): Promise<void> {
+  if (!res || typeof res !== 'object') return;
   if (res.status >= 300 && res.status < 400) {
     try {
       await res.body?.cancel();
@@ -193,7 +201,7 @@ export async function readHttpErrorDetail(res: Response): Promise<string> {
           }
         }
       } finally {
-        reader.releaseLock();
+        reader.releaseLock?.();
       }
       const merged = new Uint8Array(total);
       let offset = 0;
@@ -204,10 +212,10 @@ export async function readHttpErrorDetail(res: Response): Promise<string> {
       const text = utf8Dec.decode(merged);
       return text.length > 500 ? `${text.slice(0, 500)}...` : text;
     }
-    const text = await res.text();
+    const text = typeof res.text === 'function' ? await res.text() : '';
     return text.length > 500 ? `${text.slice(0, 500)}...` : text;
   } catch {
-    return res.statusText || `HTTP ${res.status}`;
+    return res?.statusText || `HTTP ${res?.status ?? 'unknown'}`;
   }
 }
 
@@ -218,11 +226,16 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
   providerName: string,
   maxBytes = MAX_MODEL_JSON_BYTES
 ): Promise<T> {
+  if (!res || typeof res !== 'object') {
+    throw new ValdevraAiError('MODEL_ERROR', `${providerName} response must be a valid Response object`, {
+      retryable: false,
+    });
+  }
   const safeMax =
     typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 1
       ? Math.floor(maxBytes)
       : MAX_MODEL_JSON_BYTES;
-  if (isContentLengthExceeded(res.headers?.get?.('content-length'), safeMax)) {
+  if (isContentLengthExceeded(typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null, safeMax)) {
     await res.body?.cancel?.().catch(() => {});
     throw new ValdevraAiError(
       'MODEL_ERROR',
@@ -253,7 +266,7 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
         }
       }
     } finally {
-      reader.releaseLock();
+      reader.releaseLock?.();
     }
     const merged = new Uint8Array(total);
     let offset = 0;
@@ -262,8 +275,8 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
       offset += chunk.byteLength;
     }
     text = utf8Dec.decode(merged);
-  } else {
-    text = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+  } else if (typeof res.text === 'function') {
+    text = await res.text();
     if (utf8.encode(text).byteLength > safeMax) {
       throw new ValdevraAiError(
         'MODEL_ERROR',
@@ -271,6 +284,19 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
         { retryable: false }
       );
     }
+  } else if (typeof res.json === 'function') {
+    text = JSON.stringify(await res.json());
+    if (utf8.encode(text).byteLength > safeMax) {
+      throw new ValdevraAiError(
+        'MODEL_ERROR',
+        `${providerName} JSON response exceeded maximum size (${safeMax} bytes)`,
+        { retryable: false }
+      );
+    }
+  } else {
+    throw new ValdevraAiError('MODEL_ERROR', `${providerName} response is not readable`, {
+      retryable: false,
+    });
   }
   let parsed: unknown;
   try {
@@ -282,7 +308,7 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
       { retryable: false, cause: err }
     );
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     throw new ValdevraAiError(
       'MODEL_ERROR',
       `${providerName} JSON response must be a non-null object`,
@@ -355,13 +381,19 @@ export function wrapResilientModel(
   adapter: AiModelAdapter,
   options: RetryPolicyOptions = {}
 ): AiModelAdapter {
-  const maxRetries = normalizeNonNegativeResilienceInt(options.maxRetries, 2);
-  const baseDelayMs = normalizePositiveResilienceInt(options.baseDelayMs, 150, 1);
+  if (!isPlainObject(adapter) || typeof adapter.generate !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'wrapResilientModel requires a valid AiModelAdapter');
+  }
+  const safeOptions: RetryPolicyOptions = isPlainObject(options) ? options : {};
+  const maxRetries = normalizeNonNegativeResilienceInt(safeOptions.maxRetries, 2);
+  const baseDelayMs = normalizePositiveResilienceInt(safeOptions.baseDelayMs, 150, 1);
   const maxDelayMs = Math.max(
     baseDelayMs,
-    normalizePositiveResilienceInt(options.maxDelayMs, 5_000, baseDelayMs)
+    normalizePositiveResilienceInt(safeOptions.maxDelayMs, 5_000, baseDelayMs)
   );
-  const useJitter = options.jitter ?? false;
+  const useJitter = safeOptions.jitter === true;
+  const onRetry = typeof safeOptions.onRetry === 'function' ? safeOptions.onRetry : undefined;
+  const onUsage = typeof safeOptions.onUsage === 'function' ? safeOptions.onUsage : undefined;
 
   async function executeWithRetry<T>(
     fn: () => Promise<T>,
@@ -384,7 +416,7 @@ export function wrapResilientModel(
         }
         const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
         const delayMs = useJitter ? Math.round(exp * (0.5 + Math.random() * 0.5)) : exp;
-        options.onRetry?.({ attempt: attempt + 1, delayMs, error: err });
+        onRetry?.({ attempt: attempt + 1, delayMs, error: err });
         await sleep(delayMs, signal);
       }
     }
@@ -394,53 +426,62 @@ export function wrapResilientModel(
   return {
     id: adapter.id,
     provider: adapter.provider,
-    capabilities: { ...adapter.capabilities },
-    pricing: adapter.pricing ? { ...adapter.pricing } : undefined,
+    capabilities: isPlainObject(adapter.capabilities)
+      ? ({ ...adapter.capabilities } as AiModelAdapter['capabilities'])
+      : ({} as AiModelAdapter['capabilities']),
+    pricing: isPlainObject(adapter.pricing)
+      ? ({ ...adapter.pricing } as AiModelAdapter['pricing'])
+      : undefined,
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
+      const safeReq = isPlainObject(request) ? request : ({} as AiModelRequest);
       const response = await executeWithRetry(
-        () => adapter.generate(request),
-        request.signal
+        () => adapter.generate(safeReq),
+        safeReq.signal
       );
-      options.onUsage?.(response.usage, response);
+      if (isPlainObject(response)) {
+        onUsage?.(response.usage, response);
+      }
       return response;
     },
 
-    generateStream: adapter.generateStream
-      ? async function* (request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
-          let emittedAny = false;
-          let lastError: unknown;
-          for (let attempt = 0; attempt <= maxRetries; attempt++) {
-            if (request.signal?.aborted) {
-              throw new ValdevraAiError('CANCELLED', `Stream aborted for model "${adapter.id}"`);
-            }
-            try {
-              for await (const chunk of adapter.generateStream!(request)) {
-                emittedAny = true;
-                if (chunk.finalResponse) {
-                  options.onUsage?.(chunk.finalResponse.usage, chunk.finalResponse);
-                }
-                yield chunk;
-              }
-              return;
-            } catch (err) {
-              lastError = err;
-              if (request.signal?.aborted) {
+    generateStream:
+      typeof adapter.generateStream === 'function'
+        ? async function* (request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
+            const safeReq = isPlainObject(request) ? request : ({} as AiModelRequest);
+            let emittedAny = false;
+            let lastError: unknown;
+            for (let attempt = 0; attempt <= maxRetries; attempt++) {
+              if (safeReq.signal?.aborted) {
                 throw new ValdevraAiError('CANCELLED', `Stream aborted for model "${adapter.id}"`);
               }
-              // Never silently retry a stream once chunks were already emitted to the consumer
-              if (emittedAny || attempt >= maxRetries || !isRetryableAiError(err)) {
-                throw err;
+              try {
+                for await (const chunk of adapter.generateStream!(safeReq)) {
+                  emittedAny = true;
+                  if (isPlainObject(chunk) && isPlainObject(chunk.finalResponse)) {
+                    onUsage?.(chunk.finalResponse.usage, chunk.finalResponse);
+                  }
+                  yield chunk;
+                }
+                return;
+              } catch (err) {
+                lastError = err;
+                if (safeReq.signal?.aborted) {
+                  throw new ValdevraAiError('CANCELLED', `Stream aborted for model "${adapter.id}"`);
+                }
+                // Never silently retry a stream once chunks were already emitted to the consumer
+                if (emittedAny || attempt >= maxRetries || !isRetryableAiError(err)) {
+                  throw err;
+                }
+                const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
+                const delayMs = useJitter ? Math.round(exp * (0.5 + Math.random() * 0.5)) : exp;
+                onRetry?.({ attempt: attempt + 1, delayMs, error: err });
+                await sleep(delayMs, safeReq.signal);
               }
-              const exp = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
-              const delayMs = useJitter ? Math.round(exp * (0.5 + Math.random() * 0.5)) : exp;
-              options.onRetry?.({ attempt: attempt + 1, delayMs, error: err });
-              await sleep(delayMs, request.signal);
             }
+            throw lastError;
           }
-          throw lastError;
-        }
-      : undefined,
+        : undefined,
   };
 }
 
@@ -458,13 +499,26 @@ export async function generateStructuredObject<T>(options: {
   strict?: boolean;
   maxRepairAttempts?: number;
 }): Promise<{ data: T; response: AiModelResponse }> {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'generateStructuredObject options must be a plain object');
+  }
+  if (!isPlainObject(options.model) || typeof options.model.generate !== 'function') {
+    throw new ValdevraAiError('INVALID_CONFIG', 'generateStructuredObject requires a valid model');
+  }
+  if (!isPlainObject(options.request) || !Array.isArray(options.request.messages)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'generateStructuredObject requires request.messages array');
+  }
   const jsonSchema = extractToolJsonSchema(options.schema as AiToolSchemaInput<unknown>);
   const validator = adaptSchema(options.schema as Schema<T>);
   const maxRepairAttempts = normalizeNonNegativeResilienceInt(options.maxRepairAttempts, 1);
-  const schemaName = options.schemaName ?? 'structured_output';
+  const schemaName =
+    typeof options.schemaName === 'string' && options.schemaName
+      ? options.schemaName
+      : 'structured_output';
 
   let messages = [...options.request.messages];
   let lastErrorMsg = '';
+  const baseConfig = isPlainObject(options.request.config) ? options.request.config : {};
 
   for (let attempt = 0; attempt <= maxRepairAttempts; attempt++) {
     if (options.request.signal?.aborted) {
@@ -475,8 +529,8 @@ export async function generateStructuredObject<T>(options: {
       model: options.request.model ?? options.model.id,
       messages,
       config: {
-        ...options.request.config,
-        responseFormat: options.model.capabilities.structuredOutput
+        ...baseConfig,
+        responseFormat: options.model.capabilities?.structuredOutput
           ? {
               type: 'json_schema',
               name: schemaName,
@@ -488,7 +542,7 @@ export async function generateStructuredObject<T>(options: {
     };
 
     const response = await options.model.generate(req);
-    const rawText = stripJsonCodeFences(extractTextFromParts(response.message.parts));
+    const rawText = stripJsonCodeFences(extractTextFromParts(response?.message?.parts));
 
     let parsedJson: unknown;
     try {
@@ -519,7 +573,9 @@ export async function generateStructuredObject<T>(options: {
       return { data: validation.data, response };
     }
 
-    lastErrorMsg = validation.errors.map((e) => `${e.path || 'root'}: ${e.message}`).join('; ');
+    lastErrorMsg = Array.isArray(validation.errors)
+      ? validation.errors.map((e) => `${e.path || 'root'}: ${e.message}`).join('; ')
+      : 'Schema validation failed';
     if (attempt < maxRepairAttempts) {
       messages = [
         ...messages,

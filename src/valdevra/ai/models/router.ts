@@ -1,3 +1,4 @@
+import { isPlainObject } from '../../runtimeInternals.ts';
 import type {
   AiModelAdapter,
   AiModelCapabilities,
@@ -20,30 +21,36 @@ export interface CreateModelRouterOptions {
   onFallback?: (info: { fromModel: string; toModel: string; error: unknown }) => void;
 }
 
+function getCaps(adapter: AiModelAdapter): Partial<AiModelCapabilities> {
+  return isPlainObject(adapter?.capabilities) ? adapter.capabilities : {};
+}
+
 function supportsRequest(adapter: AiModelAdapter, request: AiModelRequest): boolean {
-  if ((request.tools?.length ?? 0) > 0 && !adapter.capabilities.toolCalling) {
+  const caps = getCaps(adapter);
+  if (Array.isArray(request.tools) && request.tools.length > 0 && !caps.toolCalling) {
     return false;
   }
-  const hasVision = request.messages.some(
+  const messages = Array.isArray(request.messages) ? request.messages : [];
+  const hasVision = messages.some(
     (m) =>
-      Array.isArray(m?.parts) &&
+      isPlainObject(m) &&
+      Array.isArray(m.parts) &&
       m.parts.some(
         (p) =>
-          Boolean(
-            p &&
-              typeof p === 'object' &&
-              (p.type === 'inlineData' || p.type === 'fileData') &&
-              typeof p.mimeType === 'string' &&
-              p.mimeType.startsWith('image/')
-          )
+          isPlainObject(p) &&
+          (p.type === 'inlineData' || p.type === 'fileData') &&
+          typeof p.mimeType === 'string' &&
+          p.mimeType.startsWith('image/')
       )
   );
-  if (hasVision && !adapter.capabilities.vision) {
+  if (hasVision && !caps.vision) {
     return false;
   }
   if (
-    request.config?.responseFormat?.type === 'json_schema' &&
-    !adapter.capabilities.structuredOutput
+    isPlainObject(request.config) &&
+    isPlainObject(request.config.responseFormat) &&
+    request.config.responseFormat.type === 'json_schema' &&
+    !caps.structuredOutput
   ) {
     return false;
   }
@@ -54,20 +61,36 @@ function supportsRequest(adapter: AiModelAdapter, request: AiModelRequest): bool
  * Capability-aware multi-provider fallback router implementing AiModelAdapter.
  */
 export function createModelRouter(options: CreateModelRouterOptions): AiModelAdapter {
-  if (options.models.length === 0) {
+  if (!isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createModelRouter options must be a plain object');
+  }
+  if (!Array.isArray(options.models) || options.models.length === 0) {
     throw new ValdevraAiError('INVALID_CONFIG', 'createModelRouter requires at least one model adapter');
   }
-  const byId = new Map(options.models.map((m) => [m.id, m]));
-  const id = options.id ?? 'valdevra-model-router';
+  for (const m of options.models) {
+    if (
+      !isPlainObject(m) ||
+      typeof m.id !== 'string' ||
+      m.id.trim().length === 0 ||
+      typeof m.generate !== 'function'
+    ) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'createModelRouter received an invalid model adapter');
+    }
+  }
+  const models = options.models;
+  const rules = Array.isArray(options.rules) ? options.rules : [];
+  const onFallback = typeof options.onFallback === 'function' ? options.onFallback : undefined;
+  const byId = new Map(models.map((m) => [m.id, m]));
+  const id = typeof options.id === 'string' && options.id.trim() ? options.id.trim() : 'valdevra-model-router';
 
   function mergeCapabilities(): AiModelCapabilities {
     return {
-      streaming: options.models.some((m) => m.capabilities.streaming),
-      toolCalling: options.models.some((m) => m.capabilities.toolCalling),
-      structuredOutput: options.models.some((m) => m.capabilities.structuredOutput),
-      vision: options.models.some((m) => m.capabilities.vision),
-      audio: options.models.some((m) => m.capabilities.audio),
-      reasoning: options.models.some((m) => m.capabilities.reasoning),
+      streaming: models.some((m) => Boolean(getCaps(m).streaming)),
+      toolCalling: models.some((m) => Boolean(getCaps(m).toolCalling)),
+      structuredOutput: models.some((m) => Boolean(getCaps(m).structuredOutput)),
+      vision: models.some((m) => Boolean(getCaps(m).vision)),
+      audio: models.some((m) => Boolean(getCaps(m).audio)),
+      reasoning: models.some((m) => Boolean(getCaps(m).reasoning)),
     };
   }
 
@@ -81,12 +104,17 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
       ordered.push(adapter);
     };
 
-    for (const rule of options.rules ?? []) {
+    for (const rule of rules) {
+      if (!isPlainObject(rule) || typeof rule.when !== 'function' || !Array.isArray(rule.modelIds)) {
+        continue;
+      }
       if (rule.when(request)) {
-        for (const modelId of rule.modelIds) add(byId.get(modelId));
+        for (const modelId of rule.modelIds) {
+          if (typeof modelId === 'string') add(byId.get(modelId));
+        }
       }
     }
-    for (const m of options.models) add(m);
+    for (const m of models) add(m);
 
     const compatible = ordered.filter((m) => supportsRequest(m, request));
     return compatible.length > 0 ? compatible : ordered;
@@ -98,6 +126,9 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
     capabilities: mergeCapabilities(),
 
     async generate(request: AiModelRequest): Promise<AiModelResponse> {
+      if (!isPlainObject(request)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Model router request must be a plain object');
+      }
       const candidates = selectCandidates(request);
       let lastErr: unknown;
       for (let i = 0; i < candidates.length; i++) {
@@ -111,7 +142,7 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
           }
           const next = candidates[i + 1];
           if (next) {
-            options.onFallback?.({ fromModel: candidate.id, toModel: next.id, error: err });
+            onFallback?.({ fromModel: candidate.id, toModel: next.id, error: err });
           }
         }
       }
@@ -123,13 +154,16 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
     },
 
     async *generateStream(request: AiModelRequest): AsyncIterable<AiModelStreamChunk> {
+      if (!isPlainObject(request)) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Model router request must be a plain object');
+      }
       const candidates = selectCandidates(request);
       let lastErr: unknown;
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
         let emitted = false;
         try {
-          if (candidate.generateStream) {
+          if (typeof candidate.generateStream === 'function') {
             for await (const chunk of candidate.generateStream({
               ...request,
               model: candidate.id,
@@ -154,7 +188,7 @@ export function createModelRouter(options: CreateModelRouterOptions): AiModelAda
           }
           const next = candidates[i + 1];
           if (next) {
-            options.onFallback?.({ fromModel: candidate.id, toModel: next.id, error: err });
+            onFallback?.({ fromModel: candidate.id, toModel: next.id, error: err });
           }
         }
       }

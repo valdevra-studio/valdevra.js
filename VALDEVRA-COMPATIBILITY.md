@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Compatibility Matrix
 
-**Last synchronized:** `2026-12-28` (`ADR-347`)  
+**Last synchronized:** `2026-12-28` (`ADR-366`)  
 Detailed runtime/browser matrix lives in [COMPATIBILITY.md](./COMPATIBILITY.md).
 
 ## Supported Targets

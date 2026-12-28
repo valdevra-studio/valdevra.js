@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_MODEL_JSON_KEYS } from '../../htmlInternals.ts';
-import { setOwn, utf8 } from '../../runtimeInternals.ts';
+import { isPlainObject, setOwn, utf8 } from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 const DEFAULT_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -84,9 +84,10 @@ export async function* parseSseStream(
   body: ReadableStream<Uint8Array> | null,
   options: ParseSseStreamOptions = {}
 ): AsyncIterable<SseFrame> {
-  if (!body) return;
-  const stopOnDone = options.stopOnDone ?? true;
-  const maxBufferBytes = normalizeMaxStreamBufferBytes(options.maxBufferBytes);
+  if (!body || typeof body.getReader !== 'function') return;
+  const safeOptions: ParseSseStreamOptions = isPlainObject(options) ? options : {};
+  const stopOnDone = safeOptions.stopOnDone ?? true;
+  const maxBufferBytes = normalizeMaxStreamBufferBytes(safeOptions.maxBufferBytes);
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -149,12 +150,12 @@ export async function* parseSseStream(
 
   try {
     while (true) {
-      if (options.signal?.aborted) {
+      if (safeOptions.signal?.aborted) {
         throw new ValdevraAiError('CANCELLED', 'SSE model stream aborted');
       }
       const { done, value } = await reader.read();
       if (done) break;
-      if (!value) continue;
+      if (!value || typeof value.indexOf !== 'function' || typeof value.byteLength !== 'number') continue;
       const firstNl = value.indexOf(10);
       const firstCr = value.indexOf(13);
       const firstBreak =
@@ -242,20 +243,21 @@ export async function* parseNdjsonStream<T = Record<string, unknown>>(
   body: ReadableStream<Uint8Array> | null,
   options: ParseNdjsonStreamOptions = {}
 ): AsyncIterable<T> {
-  if (!body) return;
-  const maxBufferBytes = normalizeMaxStreamBufferBytes(options.maxBufferBytes);
+  if (!body || typeof body.getReader !== 'function') return;
+  const safeOptions: ParseNdjsonStreamOptions = isPlainObject(options) ? options : {};
+  const maxBufferBytes = normalizeMaxStreamBufferBytes(safeOptions.maxBufferBytes);
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
 
   try {
     while (true) {
-      if (options.signal?.aborted) {
+      if (safeOptions.signal?.aborted) {
         throw new ValdevraAiError('CANCELLED', 'NDJSON model stream aborted');
       }
       const { done, value } = await reader.read();
       if (done) break;
-      if (!value) continue;
+      if (!value || typeof value.indexOf !== 'function' || typeof value.byteLength !== 'number') continue;
       const firstNl = value.indexOf(10);
       const pendingBytes = buffer.length > 0 ? utf8.encode(buffer).byteLength : 0;
       const leadBytes = firstNl === -1 ? value.byteLength : firstNl;

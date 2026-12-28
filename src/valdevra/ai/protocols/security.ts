@@ -492,3 +492,19 @@ export function combineAbortSignals(
     },
   };
 }
+
+/**
+ * Extracts non-empty string permissions from an Array or Set while rejecting
+ * strings (which JS iterates character-by-character, e.g. `'*'`) and non-collections.
+ */
+export function extractProtocolPermissions(value: unknown): string[] {
+  if (!Array.isArray(value) && !(value instanceof Set)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string' && item.length > 0) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+

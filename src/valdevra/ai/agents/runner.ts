@@ -1,5 +1,5 @@
 import type { AuditLog } from '../../governance.ts';
-import { sanitizeFiniteInt, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
+import { isPlainObject, sanitizeFiniteInt, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import {
   sortPluginsByPriority,
   type AiAgent,
@@ -57,10 +57,15 @@ export interface AiRunnerCheckpointStore {
 export function createMemoryRunnerCheckpointStore(
   options: { maxCheckpoints?: number } = {}
 ): AiRunnerCheckpointStore {
-  const maxCheckpoints = sanitizeFiniteInt(options.maxCheckpoints, 500, 1);
+  if (options !== undefined && !isPlainObject(options)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createMemoryRunnerCheckpointStore options must be a plain object');
+  }
+  const safeOpts = (options ?? {}) as unknown as { maxCheckpoints?: number };
+  const maxCheckpoints = sanitizeFiniteInt(safeOpts.maxCheckpoints, 500, 1);
   const map = new Map<string, AiRunnerCheckpoint>();
   return {
     get(ticketId) {
+      if (typeof ticketId !== 'string' || !ticketId) return null;
       const hit = map.get(ticketId);
       if (!hit) return null;
       map.delete(ticketId);
@@ -68,17 +73,31 @@ export function createMemoryRunnerCheckpointStore(
       return structuredClone(hit);
     },
     save(checkpoint) {
-      if (map.has(checkpoint.ticketId)) {
-        map.delete(checkpoint.ticketId);
+      if (!isPlainObject(checkpoint) || typeof checkpoint.ticketId !== 'string' || !checkpoint.ticketId.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Checkpoint must be a plain object with a non-empty ticketId');
+      }
+      let cloned: AiRunnerCheckpoint;
+      try {
+        cloned = structuredClone(checkpoint as unknown as AiRunnerCheckpoint);
+      } catch (err) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `Checkpoint must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+          { cause: err }
+        );
+      }
+      if (map.has(cloned.ticketId)) {
+        map.delete(cloned.ticketId);
       } else if (map.size >= maxCheckpoints) {
         const oldestKey = map.keys().next().value;
         if (oldestKey !== undefined) {
           map.delete(oldestKey);
         }
       }
-      map.set(checkpoint.ticketId, structuredClone(checkpoint));
+      map.set(cloned.ticketId, cloned);
     },
     delete(ticketId) {
+      if (typeof ticketId !== 'string' || !ticketId) return false;
       return map.delete(ticketId);
     },
   };
@@ -182,19 +201,35 @@ function combineSignals(
 }
 
 export function createRunner(config: AiRunnerConfig): AiRunner {
-  const appName = config.appName ?? 'valdevra-ai';
-  const sessionService = config.sessionService ?? createMemorySessionService();
+  if (!isPlainObject(config)) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createRunner config must be a plain object');
+  }
+  const safeConfig = config as unknown as AiRunnerConfig;
+  if (
+    !safeConfig.agent ||
+    typeof safeConfig.agent !== 'object' ||
+    Array.isArray(safeConfig.agent) ||
+    typeof safeConfig.agent.runAsync !== 'function' ||
+    typeof safeConfig.agent.findAgent !== 'function'
+  ) {
+    throw new ValdevraAiError('INVALID_CONFIG', 'createRunner requires a valid root agent');
+  }
+  const appName =
+    typeof safeConfig.appName === 'string' && safeConfig.appName.trim()
+      ? safeConfig.appName.trim()
+      : 'valdevra-ai';
+  const sessionService = safeConfig.sessionService ?? createMemorySessionService();
   const approvalManager =
-    config.approvalManager ?? createApprovalManager({ auditLog: config.auditLog });
-  const checkpointStore = config.checkpointStore ?? createMemoryRunnerCheckpointStore();
-  const runnerPlugins = sortPluginsByPriority(config.plugins ?? []);
+    safeConfig.approvalManager ?? createApprovalManager({ auditLog: safeConfig.auditLog });
+  const checkpointStore = safeConfig.checkpointStore ?? createMemoryRunnerCheckpointStore();
+  const runnerPlugins = sortPluginsByPriority(Array.isArray(safeConfig.plugins) ? safeConfig.plugins : []);
 
   async function applyRunnerOnEvent(ctx: AiInvocationContext, ev: AiEvent): Promise<AiEvent> {
     let current = ev;
     for (const plugin of runnerPlugins) {
-      if (plugin.onEvent) {
+      if (typeof plugin?.onEvent === 'function') {
         const next = await plugin.onEvent(ctx, current);
-        if (next) current = next;
+        if (next && typeof next === 'object') current = next;
       }
     }
     return current;
@@ -229,12 +264,12 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
     }
 
     const targetAgent = params.agentName
-      ? config.agent.findAgent(params.agentName)
-      : config.agent;
+      ? safeConfig.agent.findAgent(params.agentName)
+      : safeConfig.agent;
     if (!targetAgent) {
       throw new ValdevraAiError(
         'AGENT_NOT_FOUND',
-        `Agent "${params.agentName}" not found under root agent "${config.agent.name}"`
+        `Agent "${params.agentName}" not found under root agent "${safeConfig.agent.name}"`
       );
     }
 
@@ -249,14 +284,14 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
       grantedPermissions: params.grantedPermissions,
       signal,
       stateManager: sessionService.stateManager,
-      maxSteps: params.runConfig?.maxSteps ?? config.maxSteps,
-      maxTotalTokens: params.runConfig?.maxTotalTokens ?? config.maxTotalTokens,
-      models: config.models,
-      capabilities: config.capabilities,
-      auditLog: config.auditLog,
-      secrets: config.secrets,
-      artifacts: config.artifacts,
-      memory: config.memory,
+      maxSteps: params.runConfig?.maxSteps ?? safeConfig.maxSteps,
+      maxTotalTokens: params.runConfig?.maxTotalTokens ?? safeConfig.maxTotalTokens,
+      models: safeConfig.models,
+      capabilities: safeConfig.capabilities,
+      auditLog: safeConfig.auditLog,
+      secrets: safeConfig.secrets,
+      artifacts: safeConfig.artifacts,
+      memory: safeConfig.memory,
       metadata: {
         historyEvents: session.events,
         approvalManager,
@@ -310,6 +345,7 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
       let pausedTicket: AiApprovalTicket | undefined;
 
       for await (const rawEv of targetAgent.runAsync(inv, params.message)) {
+        if (!rawEv || typeof rawEv !== 'object') continue;
         const processed = await applyRunnerOnEvent(inv, rawEv);
         if (!processed.partial) {
           await sessionService.appendEvent({
@@ -319,10 +355,22 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
             event: processed,
           });
         }
-        if (processed.kind === 'approval_required' && processed.actions.approvalRequest) {
+        if (processed.kind === 'approval_required' && processed.actions?.approvalRequest) {
           const req = processed.actions.approvalRequest;
           const ticket = processed.metadata?.ticket as AiApprovalTicket | undefined;
           pausedTicket = ticket;
+          let clonedArgs: Record<string, unknown>;
+          try {
+            clonedArgs = isPlainObject(req.args)
+              ? structuredClone(req.args)
+              : {};
+          } catch (err) {
+            throw new ValdevraAiError(
+              'INVALID_CONFIG',
+              `Approval request args must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+              { cause: err }
+            );
+          }
           await checkpointStore.save({
             ticketId: req.requestId,
             appName,
@@ -333,7 +381,7 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
             pendingCall: {
               callId: req.callId,
               toolName: req.toolName,
-              args: structuredClone(req.args),
+              args: clonedArgs,
               ticketId: req.requestId,
             },
             createdAt: new Date().toISOString(),
@@ -435,88 +483,112 @@ export function createRunner(config: AiRunnerConfig): AiRunner {
 
   return {
     appName,
-    agent: config.agent,
+    agent: safeConfig.agent,
     sessionService,
     approvalManager,
     checkpointStore,
 
     runAsync(input) {
+      if (!isPlainObject(input) || typeof input.userId !== 'string' || !input.userId.trim()) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'runner.runAsync requires a plain input with userId');
+      }
+      const safeInput = input as unknown as AiRunnerRunInput;
       const msg =
-        typeof input.message === 'string'
-          ? createTextMessage('user', input.message, { author: input.userId })
-          : input.message;
+        typeof safeInput.message === 'string'
+          ? createTextMessage('user', safeInput.message, { author: safeInput.userId })
+          : safeInput.message;
       return executeFlow({
-        userId: input.userId,
-        sessionId: input.sessionId,
+        userId: safeInput.userId,
+        sessionId: safeInput.sessionId,
         message: msg,
-        agentName: input.agentName,
-        initialState: input.initialState,
-        actorId: input.actorId,
-        grantedPermissions: input.grantedPermissions,
-        runConfig: input.runConfig,
+        agentName: safeInput.agentName,
+        initialState: safeInput.initialState,
+        actorId: safeInput.actorId,
+        grantedPermissions: safeInput.grantedPermissions,
+        runConfig: safeInput.runConfig,
       });
     },
 
     async run(input) {
-      return collectResult(input.userId, this.runAsync(input));
+      return collectResult(input?.userId ?? '', this.runAsync(input));
     },
 
     async *resumeAsync(input) {
-      const checkpoint = await checkpointStore.get(input.ticketId);
+      if (
+        !isPlainObject(input) ||
+        typeof input.ticketId !== 'string' ||
+        !input.ticketId.trim() ||
+        typeof input.sessionId !== 'string' ||
+        !input.sessionId.trim() ||
+        typeof input.userId !== 'string' ||
+        !input.userId.trim() ||
+        typeof input.reviewerId !== 'string' ||
+        !input.reviewerId.trim()
+      ) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          'runner.resumeAsync requires plain input with ticketId, sessionId, userId, and reviewerId'
+        );
+      }
+      if (typeof input.approved !== 'boolean') {
+        throw new ValdevraAiError('INVALID_CONFIG', 'runner.resumeAsync approved flag must be a boolean');
+      }
+      const safeInput = input as unknown as AiRunnerResumeInput;
+      const checkpoint = await checkpointStore.get(safeInput.ticketId);
       if (!checkpoint) {
         throw new ValdevraAiError(
           'INVALID_CONFIG',
-          `No runner checkpoint found for approval ticket "${input.ticketId}"`
+          `No runner checkpoint found for approval ticket "${safeInput.ticketId}"`
         );
       }
       if (
         checkpoint.appName !== appName ||
-        checkpoint.sessionId !== input.sessionId ||
-        checkpoint.userId !== input.userId
+        checkpoint.sessionId !== safeInput.sessionId ||
+        checkpoint.userId !== safeInput.userId
       ) {
         throw new ValdevraAiError(
           'TOOL_PERMISSION_DENIED',
-          `Checkpoint for ticket "${input.ticketId}" does not match app/user/session`
+          `Checkpoint for ticket "${safeInput.ticketId}" does not match app/user/session`
         );
       }
-      if (!config.agent.findAgent(checkpoint.agentName)) {
+      if (!safeConfig.agent.findAgent(checkpoint.agentName)) {
         throw new ValdevraAiError(
           'AGENT_NOT_FOUND',
-          `Agent "${checkpoint.agentName}" not found under root agent "${config.agent.name}"`
+          `Agent "${checkpoint.agentName}" not found under root agent "${safeConfig.agent.name}"`
         );
       }
 
-      if (input.approved) {
-        approvalManager.approve(input.ticketId, input.reviewerId, input.note);
+      if (safeInput.approved) {
+        approvalManager.approve(safeInput.ticketId, safeInput.reviewerId, safeInput.note);
       } else {
-        approvalManager.reject(input.ticketId, input.reviewerId, input.note);
+        approvalManager.reject(safeInput.ticketId, safeInput.reviewerId, safeInput.note);
       }
 
-      const pendingResumeCall: PendingResumeToolCall = input.approved
+      const pendingResumeCall: PendingResumeToolCall = safeInput.approved
         ? {
             ...checkpoint.pendingCall,
-            ticketId: input.ticketId,
+            ticketId: safeInput.ticketId,
           }
         : {
             ...checkpoint.pendingCall,
-            rejectedReason: input.note ?? 'Rejected by reviewer',
+            rejectedReason: safeInput.note ?? 'Rejected by reviewer',
           };
 
-      await checkpointStore.delete(input.ticketId);
+      await checkpointStore.delete(safeInput.ticketId);
 
       yield* executeFlow({
-        userId: input.userId,
-        sessionId: input.sessionId,
+        userId: safeInput.userId,
+        sessionId: safeInput.sessionId,
         agentName: checkpoint.agentName,
-        actorId: input.actorId ?? input.userId,
-        grantedPermissions: input.grantedPermissions,
-        runConfig: input.runConfig,
+        actorId: safeInput.actorId ?? safeInput.userId,
+        grantedPermissions: safeInput.grantedPermissions,
+        runConfig: safeInput.runConfig,
         pendingResumeCall,
       });
     },
 
     async resume(input) {
-      return collectResult(input.userId, this.resumeAsync(input));
+      return collectResult(input?.userId ?? '', this.resumeAsync(input));
     },
   };
 }

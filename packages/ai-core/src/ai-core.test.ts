@@ -884,3 +884,291 @@ test('@valdevra/ai-core ADR-332: approvalManager expires unconsumed approved tic
     (err: unknown) => err instanceof ValdevraAiError && err.code === 'TIMEOUT'
   );
 });
+
+test('@valdevra/ai-core ADR-363: hitl, tools, and toolExecutor guard malformed inputs, fail closed on invalid guardrails, and safely format thrown null-prototype errors', async () => {
+  const { createApprovalTool } = await import('../../../src/valdevra/ai/hitl.ts');
+  const { createCapabilityToolset, createStaticToolset, filterToolset, toolFromCapability, capabilityFromTool } =
+    await import('../../../src/valdevra/ai/tools.ts');
+  const { createAgentTool } = await import('../../../src/valdevra/ai/toolExecutor.ts');
+
+  assert.throws(() => createApprovalManager(null as never), /plain object/);
+  const approvals = createApprovalManager();
+  assert.throws(() => approvals.request(null as never), /plain object/);
+  assert.throws(
+    () => approvals.request({ toolName: '', callId: 'c', invocationId: 'i', args: {} }),
+    /toolName/
+  );
+  assert.throws(
+    () => approvals.request({ toolName: 't', callId: 'c', invocationId: 'i', args: 'bad' as never }),
+    /args must be a plain object/
+  );
+  const ticket = approvals.request({ toolName: 'deploy', callId: 'c1', invocationId: 'inv1', args: {} });
+  assert.throws(() => approvals.approve(ticket.ticketId, '   '), /reviewerId/);
+  assert.throws(() => approvals.reject(ticket.ticketId, ''), /reviewerId/);
+  assert.equal(approvals.get(123 as never), null);
+  assert.throws(() => createApprovalTool(null as never), /plain object/);
+
+  assert.throws(() => defineTool(null as never), /plain object/);
+  assert.throws(() => defineTool({ name: 't', description: 'd', execute: 'bad' as never }), /execute/);
+  assert.throws(
+    () => defineTool({ name: 't', description: 'd', requiredPermissions: 'read' as never, execute: () => 1 }),
+    /requiredPermissions must be an array/
+  );
+  assert.throws(() => toolFromCapability(null as never), /capability/);
+  assert.throws(() => capabilityFromTool(null as never), /tool/);
+  assert.throws(() => createStaticToolset('   ', []), /id/);
+  assert.throws(() => createStaticToolset('s', 'bad' as never), /array/);
+  assert.throws(() => filterToolset(null as never, () => true), /toolset/);
+  assert.throws(() => createCapabilityToolset(null as never), /registry/);
+
+  const reg = createToolRegistry();
+  assert.throws(() => reg.register(null as never), /name/);
+  assert.throws(() => reg.registerToolset({ id: 'bad', getTools: 'nope' } as never), /getTools/);
+  reg.registerToolset({ id: 'bad-ret', getTools: () => 'not-array' as never });
+  assert.deepEqual(await reg.resolveAll(), []);
+
+  assert.throws(() => createAgentTool(null as never), /runAsync/);
+  assert.throws(() => createToolExecutor(null as never), /plain object/);
+
+  const nullProtoErrTool = defineTool({
+    name: 'null_proto_err',
+    description: 'Throws null-prototype object',
+    execute: () => {
+      throw Object.create(null);
+    },
+  });
+  const okTool = defineTool({
+    name: 'ok_tool',
+    description: 'Ok tool',
+    execute: () => ({ ok: true }),
+  });
+
+  const auditExec = createToolExecutor({
+    tools: [nullProtoErrTool, okTool, null as never],
+  });
+  const inv = createInvocationContext({ agentName: 'adr363' });
+  await assert.rejects(() => auditExec.execute(null as never), /plain object/);
+  await assert.rejects(() => auditExec.execute({ name: '  ', args: {}, invocation: inv }), /tool name/);
+  await assert.rejects(() => auditExec.execute({ name: 'ok_tool', args: {}, invocation: null as never }), /invocation/);
+  await assert.rejects(
+    () => auditExec.execute({ name: 'null_proto_err', args: {}, invocation: inv }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'TOOL_EXECUTION_ERROR'
+  );
+
+  const guardedExec = createToolExecutor({
+    tools: [okTool],
+    guardrails: [{ id: 'bad-verdict', evaluateToolCall: () => null as never }],
+  });
+  await assert.rejects(
+    () => guardedExec.execute({ name: 'ok_tool', args: {}, invocation: inv }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'GUARDRAIL_BLOCKED'
+  );
+});
+
+test('@valdevra/ai-core ADR-365: context and events guard malformed inputs, non-string state keys, and unsafe keys in merged deltas', async () => {
+  const { createScopedAiStateAccessor, toCallbackContext } = await import(
+    '../../../src/valdevra/ai/context.ts'
+  );
+  const { createAiEvent, extractEventText, isFinalResponseEvent, mergeEventActions } =
+    await import('../../../src/valdevra/ai/events.ts');
+
+  assert.throws(() => createScopedAiStateAccessor(null as never), /plain object/);
+  assert.throws(
+    () => createScopedAiStateAccessor({ appName: ' ', invocationId: 'inv-1' }),
+    /appName/
+  );
+  assert.throws(
+    () => createScopedAiStateAccessor({ appName: 'app', invocationId: '   ' }),
+    /invocationId/
+  );
+  assert.throws(
+    () =>
+      createScopedAiStateAccessor({
+        appName: 'app',
+        invocationId: 'inv-1',
+        initialState: ['bad'] as never,
+      }),
+    /initialState/
+  );
+
+  const state = createScopedAiStateAccessor({ appName: 'app', invocationId: 'inv-1' });
+  assert.equal(state.get(123 as never), undefined);
+  state.set(123 as never, 'ignored');
+  assert.equal(state.delete(null as never), false);
+
+  assert.throws(() => createInvocationContext(null as never), /plain object/);
+  assert.throws(() => createInvocationContext({ agentName: '  ' }), /agentName/);
+  assert.throws(
+    () => createInvocationContext({ agentName: 'a', metadata: ['bad'] as never }),
+    /metadata/
+  );
+  assert.throws(
+    () => createInvocationContext({ agentName: 'a', signal: {} as never }),
+    /AbortSignal/
+  );
+  assert.throws(
+    () => createInvocationContext({ agentName: 'a', grantedPermissions: 'read' as never }),
+    /iterable/
+  );
+  assert.throws(() => toCallbackContext(null as never), /invocation context/);
+
+  const metaWithProto = JSON.parse('{"__proto__":{"polluted":true},"safe":1}');
+  const inv = createInvocationContext({
+    agentName: 'adr365',
+    grantedPermissions: ['read', 42 as never, ''],
+    metadata: metaWithProto,
+  });
+  assert.equal(inv.grantedPermissions.size, 1);
+  assert.equal(Object.prototype.hasOwnProperty.call(inv.metadata, '__proto__'), false);
+  assert.equal(inv.metadata.safe, 1);
+  inv.budget.recordUsage(null as never);
+  assert.equal(inv.budget.usage.totalTokens, 0);
+  assert.throws(() => inv.assertPermission(42 as never), /TOOL_PERMISSION_DENIED|Missing permission/);
+  assert.throws(() => inv.spawnChild('   '), /agentName/);
+  const child = inv.spawnChild('worker', null as never);
+  assert.equal(child.branch, 'worker');
+
+  assert.throws(() => createAiEvent(null as never), /plain object/);
+  assert.throws(
+    () => createAiEvent({ invocationId: '', author: 'a', kind: 'user_message' }),
+    /invocationId/
+  );
+  assert.throws(
+    () => createAiEvent({ invocationId: 'inv', author: ' ', kind: 'user_message' }),
+    /author/
+  );
+  assert.throws(
+    () => createAiEvent({ invocationId: 'inv', author: 'a', kind: 'user_message', actions: [] as never }),
+    /actions/
+  );
+  assert.throws(
+    () => createAiEvent({ invocationId: 'inv', author: 'a', kind: 'user_message', error: 'err' as never }),
+    /error/
+  );
+  assert.throws(
+    () => createAiEvent({ invocationId: 'inv', author: 'a', kind: 'user_message', metadata: [] as never }),
+    /metadata/
+  );
+
+  assert.equal(isFinalResponseEvent(null as never), false);
+  assert.equal(isFinalResponseEvent({ kind: 'model_response' } as never), true);
+  assert.equal(extractEventText(null as never), '');
+  assert.equal(extractEventText({ content: 'bad' } as never), '');
+
+  const hostileDelta = JSON.parse('{"__proto__":{"polluted":true},"ok":2}');
+  const merged = mergeEventActions(
+    { stateDelta: { a: 1 } },
+    { stateDelta: hostileDelta, artifactDelta: { doc: 1 } }
+  );
+  assert.equal(Object.prototype.hasOwnProperty.call(merged.stateDelta ?? {}, '__proto__'), false);
+  assert.equal(merged.stateDelta?.a, 1);
+  assert.equal(merged.stateDelta?.ok, 2);
+  assert.equal(merged.artifactDelta?.doc, 1);
+  assert.deepEqual(mergeEventActions(null as never, [] as never), {});
+});
+
+test('@valdevra/ai-core ADR-366: types, models, and agents guard malformed inputs, non-finite usage/cost math, and unstringifiable plugin errors', async () => {
+  const { createTextMessage, mergeAiUsage } = await import('../../../src/valdevra/ai/types.ts');
+  const { createMockModel, createModelRegistry, estimateModelCostUsd } = await import(
+    '../../../src/valdevra/ai/models.ts'
+  );
+  const {
+    createAgentRegistry,
+    createLoggingAiPlugin,
+    createSimpleTextAgent,
+    defineAgent,
+    defineAiPlugin,
+    sortPluginsByPriority,
+  } = await import('../../../src/valdevra/ai/agents.ts');
+
+  const hostileExtra = JSON.parse(
+    '{"role":"system","parts":[],"__proto__":{"polluted":true},"metadata":{"__proto__":{"p":1},"ok":true}}'
+  );
+  const msg = createTextMessage('user', 'hi', hostileExtra);
+  assert.equal(msg.role, 'user');
+  assert.equal(msg.parts[0].type, 'text');
+  assert.equal(Object.prototype.hasOwnProperty.call(msg, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(msg.metadata ?? {}, '__proto__'), false);
+  assert.equal(msg.metadata?.ok, true);
+
+  const mergedUsage = mergeAiUsage(null as never, {
+    inputTokens: Number.NaN,
+    outputTokens: -5,
+    totalTokens: Number.POSITIVE_INFINITY,
+    estimatedCostUsd: -1,
+  });
+  assert.equal(mergedUsage.inputTokens, 0);
+  assert.equal(mergedUsage.outputTokens, 0);
+  assert.equal(mergedUsage.totalTokens, 0);
+  assert.equal(mergedUsage.estimatedCostUsd, 0);
+
+  assert.equal(estimateModelCostUsd(null as never, { inputPerMillionUsd: 1, outputPerMillionUsd: 2 }), 0);
+  assert.equal(
+    estimateModelCostUsd(
+      { inputTokens: Number.NaN, outputTokens: 10 },
+      { inputPerMillionUsd: Number.POSITIVE_INFINITY, outputPerMillionUsd: -3 }
+    ),
+    0
+  );
+
+  const modelReg = createModelRegistry();
+  assert.throws(() => modelReg.register(null as never), /id/);
+  assert.throws(
+    () => modelReg.register({ id: 'm1', provider: 'p', capabilities: {} } as never),
+    /generate/
+  );
+  const okModel = createMockModel({ id: 'm-ok', responses: ['hello'] });
+  assert.throws(() => modelReg.register(okModel, { aliases: 'bad' as never }), /array/);
+  assert.throws(() => modelReg.register(okModel, { fallbackModels: 'bad' as never }), /array/);
+  modelReg.register(okModel, { aliases: ['alias', 42 as never], fallbackModels: ['', 7 as never] });
+  assert.equal(modelReg.tryResolve(123 as never), undefined);
+  assert.equal(modelReg.unregister(null as never), false);
+  assert.equal(modelReg.list()[0].aliases.length, 1);
+  assert.equal(modelReg.list()[0].fallbackModels.length, 0);
+
+  assert.throws(() => createMockModel(null as never), /plain object/);
+  assert.throws(() => createMockModel({ responses: 'bad' as never }), /array/);
+  assert.throws(() => createMockModel({ capabilities: [] as never }), /plain object/);
+  await assert.rejects(() => okModel.generate(null as never), /plain object/);
+  const mockNoMsgs = await okModel.generate({ model: 'm-ok', messages: null as never });
+  assert.equal(mockNoMsgs.usage.inputTokens, 1);
+
+  assert.deepEqual(sortPluginsByPriority('bad' as never), []);
+  assert.equal(
+    sortPluginsByPriority([null as never, { id: 'a', priority: Number.NaN }, { id: 'b', priority: 10 }])[0].id,
+    'b'
+  );
+  assert.throws(() => defineAgent(null as never), /run/);
+  assert.throws(() => defineAiPlugin({ id: '   ' }), /id/);
+  assert.throws(() => createLoggingAiPlugin(null as never), /plain object/);
+  assert.throws(() => createSimpleTextAgent({ name: 'a' } as never), /handler/);
+
+  const loggedErrors: string[] = [];
+  const logPlugin = createLoggingAiPlugin();
+  const inv = createInvocationContext({
+    agentName: 'adr366',
+    logger: {
+      debug() {},
+      info() {},
+      warn() {},
+      error(_msg, data) {
+        loggedErrors.push(String((data as Record<string, unknown> | undefined)?.error ?? ''));
+      },
+    },
+  });
+  logPlugin.afterModel?.({ invocationId: inv.invocationId, agentName: 'adr366', state: inv.state, logger: inv.logger, invocation: inv }, null as never);
+  logPlugin.onRunEnd?.(inv, null as never);
+  logPlugin.onError?.(inv, Symbol('sym-err'));
+  logPlugin.onError?.(inv, Object.create(null));
+  assert.equal(loggedErrors[0], 'Symbol(sym-err)');
+  assert.equal(loggedErrors[1], 'Unknown error');
+
+  const agentReg = createAgentRegistry();
+  assert.throws(() => agentReg.register(null as never), /runAsync/);
+  assert.equal(agentReg.get(123 as never), undefined);
+  assert.equal(agentReg.unregister(null as never), false);
+  assert.throws(() => agentReg.resolve(null as never), /AGENT_NOT_FOUND|not registered/);
+});
+
+
+

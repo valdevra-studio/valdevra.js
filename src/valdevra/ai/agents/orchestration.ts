@@ -1,4 +1,4 @@
-import { setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, setOwn } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { toCallbackContext, type AiCallbackContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -8,9 +8,10 @@ function deriveNextInputFromEvents(
   events: readonly AiEvent[],
   fallbackInput?: AiMessage
 ): AiMessage | undefined {
+  if (!Array.isArray(events)) return fallbackInput;
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
-    if (ev.partial || ev.kind === 'model_delta') continue;
+    if (!ev || typeof ev !== 'object' || ev.partial || ev.kind === 'model_delta') continue;
     if (ev.kind === 'model_response' && ev.content) {
       const txt = extractEventText(ev);
       if (txt) {
@@ -23,9 +24,11 @@ function deriveNextInputFromEvents(
 }
 
 function deduplicateAgentsByName(agents: readonly AiAgent[]): AiAgent[] {
+  if (!Array.isArray(agents)) return [];
   const seen = new Set<string>();
   const out: AiAgent[] = [];
   for (const agent of agents) {
+    if (!agent || typeof agent !== 'object' || typeof agent.name !== 'string') continue;
     if (!seen.has(agent.name)) {
       seen.add(agent.name);
       out.push(agent);
@@ -79,20 +82,24 @@ export class SequentialAgent extends BaseAgent {
   private readonly options: AiSequentialAgentOptions;
 
   constructor(options: AiSequentialAgentOptions) {
-    if (options.subAgents.length === 0) {
+    if (!isPlainObject(options)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'SequentialAgent options must be a plain object');
+    }
+    const safeOpts = options as unknown as AiSequentialAgentOptions;
+    if (!Array.isArray(safeOpts.subAgents) || safeOpts.subAgents.length === 0) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
-        `SequentialAgent "${options.name}" requires at least one subAgent`
+        `SequentialAgent "${safeOpts.name}" requires at least one subAgent`
       );
     }
     super({
-      name: options.name,
-      description: options.description,
-      subAgents: options.subAgents,
-      plugins: options.plugins,
-      guardrails: options.guardrails,
+      name: safeOpts.name,
+      description: safeOpts.description,
+      subAgents: safeOpts.subAgents,
+      plugins: Array.isArray(safeOpts.plugins) ? safeOpts.plugins : undefined,
+      guardrails: Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : undefined,
     });
-    this.options = options;
+    this.options = safeOpts;
   }
 
   protected async *runInternal(
@@ -122,8 +129,9 @@ export class SequentialAgent extends BaseAgent {
       let pausedForApproval = false;
 
       for await (const ev of sub.runAsync(childCtx, currentInput)) {
+        if (!ev || typeof ev !== 'object') continue;
         stepEvents.push(ev);
-        if (ev.actions.escalate) escalated = true;
+        if (ev.actions?.escalate) escalated = true;
         if (ev.kind === 'approval_required') pausedForApproval = true;
         yield ev;
       }
@@ -160,20 +168,24 @@ export class ParallelAgent extends BaseAgent {
   private readonly options: AiParallelAgentOptions;
 
   constructor(options: AiParallelAgentOptions) {
-    if (options.subAgents.length === 0) {
+    if (!isPlainObject(options)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'ParallelAgent options must be a plain object');
+    }
+    const safeOpts = options as unknown as AiParallelAgentOptions;
+    if (!Array.isArray(safeOpts.subAgents) || safeOpts.subAgents.length === 0) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
-        `ParallelAgent "${options.name}" requires at least one subAgent`
+        `ParallelAgent "${safeOpts.name}" requires at least one subAgent`
       );
     }
     super({
-      name: options.name,
-      description: options.description,
-      subAgents: options.subAgents,
-      plugins: options.plugins,
-      guardrails: options.guardrails,
+      name: safeOpts.name,
+      description: safeOpts.description,
+      subAgents: safeOpts.subAgents,
+      plugins: Array.isArray(safeOpts.plugins) ? safeOpts.plugins : undefined,
+      guardrails: Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : undefined,
     });
-    this.options = options;
+    this.options = safeOpts;
   }
 
   protected async *runInternal(
@@ -316,20 +328,24 @@ export class LoopAgent extends BaseAgent {
   private readonly options: AiLoopAgentOptions;
 
   constructor(options: AiLoopAgentOptions) {
-    if (options.subAgents.length === 0) {
+    if (!isPlainObject(options)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'LoopAgent options must be a plain object');
+    }
+    const safeOpts = options as unknown as AiLoopAgentOptions;
+    if (!Array.isArray(safeOpts.subAgents) || safeOpts.subAgents.length === 0) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
-        `LoopAgent "${options.name}" requires at least one subAgent`
+        `LoopAgent "${safeOpts.name}" requires at least one subAgent`
       );
     }
     super({
-      name: options.name,
-      description: options.description,
-      subAgents: options.subAgents,
-      plugins: options.plugins,
-      guardrails: options.guardrails,
+      name: safeOpts.name,
+      description: safeOpts.description,
+      subAgents: safeOpts.subAgents,
+      plugins: Array.isArray(safeOpts.plugins) ? safeOpts.plugins : undefined,
+      guardrails: Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : undefined,
     });
-    this.options = options;
+    this.options = safeOpts;
   }
 
   protected async *runInternal(
@@ -355,9 +371,10 @@ export class LoopAgent extends BaseAgent {
         const childCtx = ctx.spawnChild(sub.name);
         const stepEvents: AiEvent[] = [];
         for await (const ev of sub.runAsync(childCtx, currentInput)) {
+          if (!ev || typeof ev !== 'object') continue;
           stepEvents.push(ev);
           iterationEvents.push(ev);
-          if (ev.actions.escalate) escalated = true;
+          if (ev.actions?.escalate) escalated = true;
           if (ev.kind === 'approval_required') pausedForApproval = true;
           yield ev;
         }
@@ -407,24 +424,37 @@ export class BranchAgent extends BaseAgent {
   private readonly options: AiBranchAgentOptions;
 
   constructor(options: AiBranchAgentOptions) {
-    if (options.branches.length === 0 && !options.fallback) {
+    if (!isPlainObject(options)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'BranchAgent options must be a plain object');
+    }
+    const safeOpts = options as unknown as AiBranchAgentOptions;
+    const branches = Array.isArray(safeOpts.branches) ? safeOpts.branches : [];
+    for (const branch of branches) {
+      if (!isPlainObject(branch) || typeof branch.when !== 'function' || !branch.agent || typeof branch.agent !== 'object') {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `BranchAgent "${safeOpts.name}" received an invalid branch definition`
+        );
+      }
+    }
+    if (branches.length === 0 && !safeOpts.fallback) {
       throw new ValdevraAiError(
         'INVALID_CONFIG',
-        `BranchAgent "${options.name}" requires at least one branch or fallback agent`
+        `BranchAgent "${safeOpts.name}" requires at least one branch or fallback agent`
       );
     }
     const allSubs = deduplicateAgentsByName([
-      ...options.branches.map((b) => b.agent),
-      ...(options.fallback ? [options.fallback] : []),
+      ...branches.map((b) => b.agent),
+      ...(safeOpts.fallback ? [safeOpts.fallback] : []),
     ]);
     super({
-      name: options.name,
-      description: options.description,
+      name: safeOpts.name,
+      description: safeOpts.description,
       subAgents: allSubs,
-      plugins: options.plugins,
-      guardrails: options.guardrails,
+      plugins: Array.isArray(safeOpts.plugins) ? safeOpts.plugins : undefined,
+      guardrails: Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : undefined,
     });
-    this.options = options;
+    this.options = { ...safeOpts, branches };
   }
 
   protected async *runInternal(
@@ -490,25 +520,28 @@ export interface AiGraphAgentOptions {
 }
 
 function compileGraphWaves(graphName: string, nodes: readonly AiGraphAgentNode[]): AiGraphAgentNode[][] {
-  if (nodes.length === 0) {
+  if (!Array.isArray(nodes) || nodes.length === 0) {
     throw new ValdevraAiError('INVALID_CONFIG', `GraphAgent "${graphName}" requires at least one node`);
   }
 
   const byId = new Map<string, AiGraphAgentNode>();
   for (const node of nodes) {
-    if (!node.id.trim()) {
-      throw new ValdevraAiError('INVALID_CONFIG', `GraphAgent "${graphName}" node id must be non-empty`);
+    if (!isPlainObject(node) || typeof node.id !== 'string' || !node.id.trim() || !node.agent || typeof node.agent !== 'object') {
+      throw new ValdevraAiError('INVALID_CONFIG', `GraphAgent "${graphName}" node id must be non-empty and include an agent`);
     }
     if (byId.has(node.id)) {
       throw new ValdevraAiError('INVALID_CONFIG', `Duplicate node id "${node.id}" in GraphAgent "${graphName}"`);
     }
-    byId.set(node.id, node);
+    byId.set(node.id, node as unknown as AiGraphAgentNode);
   }
 
   const inDegree = new Map<string, number>();
   const dependents = new Map<string, string[]>();
   for (const node of nodes) {
-    const deps = [...new Set(node.dependsOn ?? [])];
+    const rawDeps = Array.isArray(node.dependsOn)
+      ? (node.dependsOn as readonly unknown[]).filter((d: unknown): d is string => typeof d === 'string')
+      : [];
+    const deps: string[] = [...new Set<string>(rawDeps)];
     inDegree.set(node.id, deps.length);
     for (const dep of deps) {
       if (!byId.has(dep)) {
@@ -571,15 +604,19 @@ export class GraphAgent extends BaseAgent {
   private readonly waves: AiGraphAgentNode[][];
 
   constructor(options: AiGraphAgentOptions) {
-    const waves = compileGraphWaves(options.name, options.nodes);
+    if (!isPlainObject(options)) {
+      throw new ValdevraAiError('INVALID_CONFIG', 'GraphAgent options must be a plain object');
+    }
+    const safeOpts = options as unknown as AiGraphAgentOptions;
+    const waves = compileGraphWaves(safeOpts.name, safeOpts.nodes);
     super({
-      name: options.name,
-      description: options.description,
-      subAgents: deduplicateAgentsByName(options.nodes.map((n) => n.agent)),
-      plugins: options.plugins,
-      guardrails: options.guardrails,
+      name: safeOpts.name,
+      description: safeOpts.description,
+      subAgents: deduplicateAgentsByName(safeOpts.nodes.map((n) => n.agent)),
+      plugins: Array.isArray(safeOpts.plugins) ? safeOpts.plugins : undefined,
+      guardrails: Array.isArray(safeOpts.guardrails) ? safeOpts.guardrails : undefined,
     });
-    this.options = options;
+    this.options = safeOpts;
     this.waves = waves;
   }
 
@@ -603,7 +640,7 @@ export class GraphAgent extends BaseAgent {
 
       const activeNodes: AiGraphAgentNode[] = [];
       for (const node of wave) {
-        if (skipOnSkippedDep && (node.dependsOn ?? []).some((d) => skipped.has(d))) {
+        if (skipOnSkippedDep && (Array.isArray(node.dependsOn) ? node.dependsOn : []).some((d) => skipped.has(d))) {
           skipped.add(node.id);
           continue;
         }
