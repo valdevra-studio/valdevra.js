@@ -861,3 +861,26 @@ test('@valdevra/ai-core ADR-325: extractToolJsonSchema caps cyclic _def recursio
   assert.deepEqual(objSchema.properties, {});
 });
 
+test('@valdevra/ai-core ADR-332: approvalManager expires unconsumed approved tickets and honors empty invocationId filter', async () => {
+  const approvals = createApprovalManager();
+  const ticket = approvals.request({
+    toolName: 'deploy',
+    callId: 'c_exp',
+    invocationId: 'inv-exp',
+    args: { env: 'staging' },
+    ttlMs: 15,
+  });
+
+  // Empty invocationId must not return tickets from other invocations
+  assert.equal(approvals.listPending('').length, 0);
+  assert.equal(approvals.listPending('inv-exp').length, 1);
+
+  approvals.approve(ticket.ticketId, 'reviewer-1');
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(approvals.get(ticket.ticketId)?.status, 'expired');
+  assert.throws(
+    () => approvals.consumeApproved(ticket.ticketId, 'deploy'),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'TIMEOUT'
+  );
+});

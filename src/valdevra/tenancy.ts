@@ -72,7 +72,7 @@ function sanitizeTenantMetadata(
   raw: Record<string, string | number | boolean> | undefined
 ): Record<string, string | number | boolean> {
   const clean: Record<string, string | number | boolean> = {};
-  if (!raw || typeof raw !== 'object') return clean;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
   for (const [k, v] of Object.entries(raw)) {
     if (UNSAFE_TENANT_KEYS.has(k)) continue;
     setOwn(clean, k, v);
@@ -174,7 +174,7 @@ export function createTenantRegistry(
     return cloneTenantRecord(record);
   }
 
-  function getTenant(idOrSlug: string): TenantRecord | null {
+  function getTenantRecord(idOrSlug: string): TenantRecord | null {
     if (typeof idOrSlug !== 'string') return null;
     const key = idOrSlug.trim();
     if (!key) return null;
@@ -184,8 +184,13 @@ export function createTenantRegistry(
     return mapped ? byId.get(mapped) ?? null : null;
   }
 
+  function getTenant(idOrSlug: string): TenantRecord | null {
+    const found = getTenantRecord(idOrSlug);
+    return found ? cloneTenantRecord(found) : null;
+  }
+
   function setStatus(idOrSlug: string, status: TenantStatus): TenantRecord {
-    const tenant = getTenant(idOrSlug);
+    const tenant = getTenantRecord(idOrSlug);
     if (!tenant) {
       throw new ValdevraTenantError('TENANT_NOT_FOUND', `Tenant "${idOrSlug}" not found`, 404);
     }
@@ -198,7 +203,7 @@ export function createTenantRegistry(
     remaining: number;
     limit: number;
   } {
-    const tenant = getTenant(idOrSlug);
+    const tenant = getTenantRecord(idOrSlug);
     if (!tenant) {
       throw new ValdevraTenantError('TENANT_NOT_FOUND', `Tenant "${idOrSlug}" not found`, 404);
     }
@@ -226,7 +231,7 @@ export function createTenantRegistry(
     if (!Number.isFinite(deltaBytes)) {
       throw new ValdevraTenantError('INVALID_TENANT', 'Storage deltaBytes must be a finite number', 400);
     }
-    const tenant = getTenant(idOrSlug);
+    const tenant = getTenantRecord(idOrSlug);
     if (!tenant) {
       throw new ValdevraTenantError('TENANT_NOT_FOUND', `Tenant "${idOrSlug}" not found`, 404);
     }
@@ -245,7 +250,7 @@ export function createTenantRegistry(
   }
 
   function getUsage(idOrSlug: string): { requestsInWindow: number; storageBytes: number } {
-    const tenant = getTenant(idOrSlug);
+    const tenant = getTenantRecord(idOrSlug);
     if (!tenant) return { requestsInWindow: 0, storageBytes: 0 };
     return {
       requestsInWindow: requestBuckets.get(tenant.id)?.count ?? 0,

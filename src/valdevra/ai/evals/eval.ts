@@ -576,6 +576,7 @@ export async function runAgentEvaluation(options: {
         scores,
       });
     } catch (err) {
+      totalUsage = mergeAiUsage(totalUsage, caseUsage);
       caseResults.push({
         caseId: evalCase.id,
         name: evalCase.name ?? evalCase.id,

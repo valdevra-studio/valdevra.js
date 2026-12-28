@@ -169,7 +169,7 @@ function sanitizeArtifactMetadata(
   input: Record<string, string | number | boolean> | undefined
 ): Record<string, string | number | boolean> {
   const out: Record<string, string | number | boolean> = {};
-  if (!input || typeof input !== 'object') return out;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out;
   for (const [k, v] of Object.entries(input)) {
     if (UNSAFE_META_KEYS.has(k)) continue;
     setOwn(out, k, v);

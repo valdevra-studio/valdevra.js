@@ -297,24 +297,64 @@ export function createChannelClient(options: ChannelClientOptions) {
 
     nextSocket.onmessage = (evt) => {
       if (socket !== nextSocket) return;
+      if (typeof evt.data !== 'string') return;
       try {
-        const msg = sanitizeRealtimeJson(JSON.parse(String(evt.data))) as OutboundWsMessage;
+        const parsed = sanitizeRealtimeJson(JSON.parse(evt.data));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+        const msg = parsed as Record<string, unknown>;
         if (msg.type === 'channel:state') {
+          if (!Array.isArray(msg.events) || !Array.isArray(msg.members)) return;
+          const validEvents = msg.events.filter(
+            (rec): rec is ChannelEventRecord =>
+              Boolean(
+                rec &&
+                  typeof rec === 'object' &&
+                  !Array.isArray(rec) &&
+                  typeof (rec as { id?: unknown }).id === 'string' &&
+                  (rec as { id: string }).id.length > 0
+              )
+          );
+          const validMembers = msg.members.filter(
+            (m): m is ChannelMember =>
+              Boolean(
+                m &&
+                  typeof m === 'object' &&
+                  !Array.isArray(m) &&
+                  typeof (m as { clientId?: unknown }).clientId === 'string'
+              )
+          );
           seenEventIds.clear();
-          for (const rec of msg.events) {
+          for (const rec of validEvents) {
             recordSeenEvent(rec.id);
           }
-          options.onState?.({ members: msg.members, events: msg.events });
+          options.onState?.({ members: validMembers, events: validEvents });
         } else if (msg.type === 'channel:event') {
-          if (seenEventIds.has(msg.record.id)) return;
-          recordSeenEvent(msg.record.id);
-          options.onEvent?.(msg.record);
+          const rec = msg.record;
+          if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+          const recId = (rec as { id?: unknown }).id;
+          if (typeof recId !== 'string' || recId.length === 0) return;
+          if (seenEventIds.has(recId)) return;
+          recordSeenEvent(recId);
+          options.onEvent?.(rec as ChannelEventRecord);
         } else if (msg.type === 'channel:presence') {
-          options.onPresence?.(msg.members);
+          if (!Array.isArray(msg.members)) return;
+          const validMembers = msg.members.filter(
+            (m): m is ChannelMember =>
+              Boolean(
+                m &&
+                  typeof m === 'object' &&
+                  !Array.isArray(m) &&
+                  typeof (m as { clientId?: unknown }).clientId === 'string'
+              )
+          );
+          options.onPresence?.(validMembers);
         } else if (msg.type === 'channel:pong') {
+          if (typeof msg.serverTime !== 'number' || !Number.isFinite(msg.serverTime)) return;
           lastPongAt = msg.serverTime;
-          options.onPong?.({ ts: msg.ts, serverTime: msg.serverTime });
+          const ts = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : msg.serverTime;
+          options.onPong?.({ ts, serverTime: msg.serverTime });
         } else if (msg.type === 'channel:error') {
+          if (typeof msg.message !== 'string') return;
           options.onError?.(msg.message);
         }
       } catch {

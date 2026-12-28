@@ -77,8 +77,12 @@ function redactObjectValues(
       for (const l of res.matchedLabels) matched.add(l);
       return res.text;
     }
-    if (depth >= MAX_GUARDRAIL_WALK_DEPTH || node === null || typeof node !== 'object') {
+    if (node === null || typeof node !== 'object') {
       return node;
+    }
+    if (depth >= MAX_GUARDRAIL_WALK_DEPTH) {
+      matched.add('max_depth_exceeded');
+      return '[MaxDepth]';
     }
     if (ancestors.has(node)) {
       return '[Circular]';

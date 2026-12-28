@@ -1803,3 +1803,56 @@ test('@valdevra/ai-models ADR-324: OpenAI skips array choice/delta and Anthropic
   }
   assert.equal(aText, 'safe');
 });
+
+test('@valdevra/ai-models ADR-327: parseSseStream handles bare CR, split CRLF, trailing CR, and pre-decode maxBufferBytes', async () => {
+  // 1. Bare \r, chunk-split \r\n, and trailing \r at EOF
+  const frames: Array<{ event?: string; data: string }> = [];
+  for await (const frame of parseSseStream(
+    sseResponse([
+      'event: tick\r',
+      'data: one\r',
+      '\rdata: two\r',
+      '\ndata: three\r',
+      '\rdata: four\r',
+    ]).body
+  )) {
+    frames.push(frame);
+  }
+  assert.deepEqual(frames, [
+    { event: 'tick', data: 'one' },
+    { data: 'two\nthree' },
+    { data: 'four' },
+  ]);
+
+  // 2. Oversized unterminated chunk fails before UTF-8 TextDecoder allocation
+  const originalDecode = TextDecoder.prototype.decode;
+  let decodeCalls = 0;
+  TextDecoder.prototype.decode = function patchedDecode(...args: Parameters<TextDecoder['decode']>) {
+    decodeCalls += 1;
+    return originalDecode.apply(this, args);
+  };
+  try {
+    const oversized = new Uint8Array(64).fill(97); // 64 'a' bytes, no \r or \n
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(oversized);
+        controller.close();
+      },
+    });
+    await assert.rejects(
+      async () => {
+        for await (const _frame of parseSseStream(body, { maxBufferBytes: 16 })) {
+          // consume
+        }
+      },
+      (err: unknown) =>
+        err instanceof ValdevraAiError &&
+        err.code === 'MODEL_ERROR' &&
+        /maxBufferBytes/i.test(err.message)
+    );
+    assert.equal(decodeCalls, 0);
+  } finally {
+    TextDecoder.prototype.decode = originalDecode;
+  }
+});
+

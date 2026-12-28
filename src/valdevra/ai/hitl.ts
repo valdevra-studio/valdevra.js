@@ -85,7 +85,10 @@ export function createApprovalManager(
   }
 
   function refreshExpiry(ticket: AiApprovalTicket): AiApprovalTicket {
-    if (ticket.status === 'pending' && isIsoExpired(ticket.expiresAt)) {
+    if (
+      (ticket.status === 'pending' || ticket.status === 'approved') &&
+      isIsoExpired(ticket.expiresAt)
+    ) {
       const expired: AiApprovalTicket = { ...ticket, status: 'expired' };
       tickets.set(ticket.ticketId, expired);
       return expired;
@@ -150,7 +153,7 @@ export function createApprovalManager(
       for (const raw of tickets.values()) {
         const current = refreshExpiry(raw);
         if (current.status !== 'pending') continue;
-        if (invocationId && current.invocationId !== invocationId) continue;
+        if (invocationId !== undefined && current.invocationId !== invocationId) continue;
         out.push(structuredClone(current));
       }
       return out;

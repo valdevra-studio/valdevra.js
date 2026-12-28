@@ -1202,6 +1202,13 @@ export async function executeGraphql<TContext = Record<string, unknown>>(options
   // Coerce variables + apply default values
   let supplied: Record<string, unknown>;
   try {
+    if (
+      options.variableValues !== undefined &&
+      options.variableValues !== null &&
+      !isPlainGraphqlRecord(options.variableValues)
+    ) {
+      throw new GraphqlExecutionError('GraphQL variables must be a plain object', 'BAD_USER_INPUT');
+    }
     supplied = sanitizeGraphqlInput(options.variableValues ?? {});
   } catch (err) {
     return {

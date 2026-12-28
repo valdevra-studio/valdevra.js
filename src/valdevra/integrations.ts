@@ -1013,6 +1013,33 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     const nextEndpoint =
       input.endpoint !== undefined ? assertSafeEndpoint(input.endpoint) : prev?.endpoint ?? null;
 
+    const nextPermissions =
+      input.permissions !== undefined
+        ? (() => {
+            if (!Array.isArray(input.permissions)) {
+              throw new ValdevraSecretError(
+                'INVALID_PERMISSION',
+                'Integration permissions must be an array'
+              );
+            }
+            return [
+              ...new Set(
+                input.permissions
+                  .map((p) => {
+                    if (typeof p !== 'string' || CONTROL_CHAR_RE.test(p)) {
+                      throw new ValdevraSecretError(
+                        'INVALID_PERMISSION',
+                        'Integration permission contains illegal control characters'
+                      );
+                    }
+                    return p.trim();
+                  })
+                  .filter(Boolean)
+              ),
+            ];
+          })()
+        : prev?.permissions ?? [...(manifest.permissions ?? [])];
+
     const validatedCredentials: Array<[string, string]> = [];
     if (input.credentials !== undefined) {
       if (!input.credentials || typeof input.credentials !== 'object' || Array.isArray(input.credentials)) {
@@ -1048,23 +1075,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       enabled: input.enabled ?? prev?.enabled ?? true,
       endpoint: nextEndpoint,
       options: nextOptions,
-      permissions: input.permissions
-        ? [
-            ...new Set(
-              input.permissions
-                .map((p) => {
-                  if (typeof p !== 'string' || CONTROL_CHAR_RE.test(p)) {
-                    throw new ValdevraSecretError(
-                      'INVALID_PERMISSION',
-                      'Integration permission contains illegal control characters'
-                    );
-                  }
-                  return p.trim();
-                })
-                .filter(Boolean)
-            ),
-          ]
-        : prev?.permissions ?? [...(manifest.permissions ?? [])],
+      permissions: nextPermissions,
       lastTest: prev?.lastTest ?? null,
       updatedAt: now,
     });
@@ -1077,9 +1088,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       resource: `${projectId}:${environment}:${manifest.id}`,
       metadata: {
         enabled: states.get(stateKey)!.enabled,
-        updatedCredentialCount: input.credentials
-          ? Object.values(input.credentials).filter((v) => typeof v === 'string' && v.trim().length > 0).length
-          : 0,
+        updatedCredentialCount: validatedCredentials.length,
       },
     });
 

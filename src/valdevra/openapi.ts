@@ -62,8 +62,16 @@ function extractStructuredParams(
   schema?: EndpointSchema<any>
 ): Array<Record<string, unknown>> {
   const json = extractSchemaJson(schema);
-  if (!json || !json.properties) return [];
-  const requiredSet = new Set(json.required ?? []);
+  if (
+    !json ||
+    typeof json !== 'object' ||
+    !json.properties ||
+    typeof json.properties !== 'object' ||
+    Array.isArray(json.properties)
+  ) {
+    return [];
+  }
+  const requiredSet = new Set(Array.isArray(json.required) ? json.required : []);
   return Object.entries(json.properties)
     .filter(([name]) => !UNSAFE_OPENAPI_KEYS.has(name))
     .map(([name, propSchema]) => ({
@@ -206,67 +214,98 @@ function formatTsPropertyKey(key: string): string {
   return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
 }
 
-function jsonSchemaToTsType(node: JsonSchemaNode, indent = 0): string {
-  const pad = '  '.repeat(indent);
-  const extended = node as JsonSchemaNode & {
-    anyOf?: JsonSchemaNode[];
-    allOf?: JsonSchemaNode[];
-  };
-  if (extended.oneOf && extended.oneOf.length > 0) {
-    return extended.oneOf.map((variant) => jsonSchemaToTsType(variant, indent)).join(' | ');
+function jsonSchemaToTsType(
+  node: JsonSchemaNode,
+  indent = 0,
+  depth = 0,
+  seen = new WeakSet<object>()
+): string {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return 'unknown';
+  if (depth > 32 || seen.has(node)) return 'unknown';
+  seen.add(node);
+  try {
+    const pad = '  '.repeat(indent);
+    const extended = node as JsonSchemaNode & {
+      anyOf?: JsonSchemaNode[];
+      allOf?: JsonSchemaNode[];
+    };
+    if (Array.isArray(extended.oneOf) && extended.oneOf.length > 0) {
+      return extended.oneOf
+        .map((variant) => jsonSchemaToTsType(variant, indent, depth + 1, seen))
+        .join(' | ');
+    }
+    if (Array.isArray(extended.anyOf) && extended.anyOf.length > 0) {
+      return extended.anyOf
+        .map((variant) => jsonSchemaToTsType(variant, indent, depth + 1, seen))
+        .join(' | ');
+    }
+    if (Array.isArray(extended.allOf) && extended.allOf.length > 0) {
+      return extended.allOf
+        .map((variant) => {
+          const rendered = jsonSchemaToTsType(variant, indent, depth + 1, seen);
+          const needsParens =
+            Boolean(variant?.oneOf?.length) ||
+            Boolean((variant as { anyOf?: JsonSchemaNode[] } | undefined)?.anyOf?.length) ||
+            Array.isArray(variant?.type) ||
+            (Array.isArray(variant?.enum) && variant.enum.length > 1);
+          return needsParens ? `(${rendered})` : rendered;
+        })
+        .join(' & ');
+    }
+    if (node.const !== undefined) return JSON.stringify(node.const);
+    if (Array.isArray(node.enum)) {
+      return node.enum.length > 0 ? node.enum.map((v) => JSON.stringify(v)).join(' | ') : 'never';
+    }
+    if (Array.isArray(node.type)) {
+      return node.type.length > 0
+        ? node.type
+            .map((t) =>
+              jsonSchemaToTsType(
+                { ...node, type: t as JsonSchemaNode['type'] },
+                indent,
+                depth + 1,
+                seen
+              )
+            )
+            .join(' | ')
+        : 'never';
+    }
+    if ((node.type as string) === 'null') return 'null';
+    if (node.type === 'string') return 'string';
+    if (node.type === 'number' || node.type === 'integer') return 'number';
+    if (node.type === 'boolean') return 'boolean';
+    if (node.type === 'array') {
+      const inner = node.items ? jsonSchemaToTsType(node.items, indent, depth + 1, seen) : 'unknown';
+      return `Array<${inner}>`;
+    }
+    if (
+      node.type === 'object' &&
+      node.properties &&
+      typeof node.properties === 'object' &&
+      !Array.isArray(node.properties)
+    ) {
+      const requiredSet = new Set(Array.isArray(node.required) ? node.required : []);
+      const entries = Object.entries(node.properties).filter(([key]) => !UNSAFE_OPENAPI_KEYS.has(key));
+      if (entries.length === 0) return 'Record<string, unknown>';
+      const lines = entries.map(([key, propSchema]) => {
+        const opt = requiredSet.has(key) ? '' : '?';
+        return `${pad}  ${formatTsPropertyKey(key)}${opt}: ${jsonSchemaToTsType(propSchema, indent + 1, depth + 1, seen)};`;
+      });
+      return `{\n${lines.join('\n')}\n${pad}}`;
+    }
+    if (
+      node.type === 'object' &&
+      node.additionalProperties &&
+      typeof node.additionalProperties === 'object' &&
+      !Array.isArray(node.additionalProperties)
+    ) {
+      return `Record<string, ${jsonSchemaToTsType(node.additionalProperties, indent, depth + 1, seen)}>`;
+    }
+    if (!node.type) return 'unknown';
+    return 'Record<string, unknown>';
+  } finally {
+    seen.delete(node);
   }
-  if (extended.anyOf && extended.anyOf.length > 0) {
-    return extended.anyOf.map((variant) => jsonSchemaToTsType(variant, indent)).join(' | ');
-  }
-  if (extended.allOf && extended.allOf.length > 0) {
-    return extended.allOf
-      .map((variant) => {
-        const rendered = jsonSchemaToTsType(variant, indent);
-        const needsParens =
-          Boolean(variant.oneOf?.length) ||
-          Boolean((variant as { anyOf?: JsonSchemaNode[] }).anyOf?.length) ||
-          Array.isArray(variant.type) ||
-          (Array.isArray(variant.enum) && variant.enum.length > 1);
-        return needsParens ? `(${rendered})` : rendered;
-      })
-      .join(' & ');
-  }
-  if (node.const !== undefined) return JSON.stringify(node.const);
-  if (node.enum) {
-    return node.enum.length > 0 ? node.enum.map((v) => JSON.stringify(v)).join(' | ') : 'never';
-  }
-  if (Array.isArray(node.type)) {
-    return node.type.length > 0
-      ? node.type.map((t) => jsonSchemaToTsType({ ...node, type: t as JsonSchemaNode['type'] }, indent)).join(' | ')
-      : 'never';
-  }
-  if ((node.type as string) === 'null') return 'null';
-  if (node.type === 'string') return 'string';
-  if (node.type === 'number' || node.type === 'integer') return 'number';
-  if (node.type === 'boolean') return 'boolean';
-  if (node.type === 'array') {
-    const inner = node.items ? jsonSchemaToTsType(node.items, indent) : 'unknown';
-    return `Array<${inner}>`;
-  }
-  if (node.type === 'object' && node.properties) {
-    const requiredSet = new Set(node.required ?? []);
-    const entries = Object.entries(node.properties).filter(([key]) => !UNSAFE_OPENAPI_KEYS.has(key));
-    if (entries.length === 0) return 'Record<string, unknown>';
-    const lines = entries.map(([key, propSchema]) => {
-      const opt = requiredSet.has(key) ? '' : '?';
-      return `${pad}  ${formatTsPropertyKey(key)}${opt}: ${jsonSchemaToTsType(propSchema, indent + 1)};`;
-    });
-    return `{\n${lines.join('\n')}\n${pad}}`;
-  }
-  if (
-    node.type === 'object' &&
-    node.additionalProperties &&
-    typeof node.additionalProperties === 'object'
-  ) {
-    return `Record<string, ${jsonSchemaToTsType(node.additionalProperties, indent)}>`;
-  }
-  if (!node.type) return 'unknown';
-  return 'Record<string, unknown>';
 }
 
 function escapeJsDoc(text: string): string {
@@ -458,6 +497,7 @@ export class ValdevraApiClient {
       if (/[\\u0000-\\u001f\\u007f]/.test(this.token)) throw new Error('Invalid authorization token');
       out.authorization = \`Bearer \${this.token}\`;
     }
+    if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return out;
     for (const [k, v] of Object.entries(extra)) {
       if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (!/^[!#$%&'*+\\-.^_\`|~0-9A-Za-z]+$/.test(k)) continue;
@@ -468,7 +508,7 @@ export class ValdevraApiClient {
   }
 
   private serializeQuery(query?: Record<string, unknown>): string {
-    if (!query) return '';
+    if (!query || typeof query !== 'object' || Array.isArray(query)) return '';
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) {
       if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;

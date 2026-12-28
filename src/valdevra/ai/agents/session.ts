@@ -144,7 +144,7 @@ export function createMemorySessionService(
   >();
 
   const sessionKey = (appName: string, userId: string, sessionId: string) =>
-    `${appName}::${userId}::${sessionId}`;
+    JSON.stringify([appName, userId, sessionId]);
 
   function applyStateDelta(
     appName: string,
@@ -152,7 +152,7 @@ export function createMemorySessionService(
     sessionId: string,
     delta: Record<string, unknown> | undefined
   ): void {
-    if (!delta) return;
+    if (!delta || typeof delta !== 'object' || Array.isArray(delta)) return;
     for (const [rawKey, val] of Object.entries(delta)) {
       const target = parseStateDeltaKey(rawKey, appName, userId, sessionId);
       if (!target) continue;
@@ -177,7 +177,7 @@ export function createMemorySessionService(
     maxEvents?: number
   ): AiSession {
     const boundedMaxEvents =
-      typeof maxEvents === 'number' && Number.isFinite(maxEvents) && maxEvents > 0
+      typeof maxEvents === 'number' && Number.isFinite(maxEvents) && maxEvents >= 0
         ? Math.floor(maxEvents)
         : undefined;
     const slice =

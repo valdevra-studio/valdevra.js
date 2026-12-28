@@ -1405,4 +1405,49 @@ test('@valdevra/ai-agents ADR-326: agentAsTool guards state seeding against arra
   assert.ok(src.includes('if (UNSAFE_DELTA_KEYS.has(k)) continue;'));
 });
 
+test('@valdevra/ai-agents ADR-330: session service prevents :: key collisions, ignores array stateDelta, and honors maxEvents: 0', async () => {
+  const { createMemorySessionService } = await import('../../../src/valdevra/ai/agents/session.ts');
+  const { createAiEvent } = await import('../../../src/valdevra/ai/events.ts');
+  const sessions = createMemorySessionService();
+
+  // 1. Delimiter collision must not alias two distinct (appName, userId, sessionId) tuples
+  await sessions.createSession({ appName: 'a::b', userId: 'c', sessionId: 's1' });
+  await sessions.createSession({ appName: 'a', userId: 'b::c', sessionId: 's1' });
+
+  // 2. Array initialState and array event stateDelta must be ignored
+  const created = await sessions.createSession({
+    appName: 'app',
+    userId: 'u1',
+    sessionId: 'sess-330',
+    initialState: ['bad'] as unknown as Record<string, unknown>,
+  });
+  assert.deepEqual(created.state, {});
+
+  await sessions.appendEvent({
+    appName: 'app',
+    userId: 'u1',
+    sessionId: 'sess-330',
+    event: createAiEvent({
+      invocationId: 'inv-330',
+      sessionId: 'sess-330',
+      author: 'agent',
+      kind: 'model_response',
+      actions: { stateDelta: ['also-bad'] as unknown as Record<string, unknown> },
+    }),
+  });
+  const afterDelta = await sessions.getSession({ appName: 'app', userId: 'u1', sessionId: 'sess-330' });
+  assert.deepEqual(afterDelta?.state, {});
+  assert.equal(afterDelta?.events.length, 1);
+
+  // 3. maxEvents: 0 returns an empty event slice instead of all events
+  const emptyEvents = await sessions.getSession({
+    appName: 'app',
+    userId: 'u1',
+    sessionId: 'sess-330',
+    maxEvents: 0,
+  });
+  assert.deepEqual(emptyEvents?.events, []);
+});
+
+
 

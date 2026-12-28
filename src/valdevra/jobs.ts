@@ -839,13 +839,17 @@ export function createScheduler(options: SchedulerOptions = {}) {
   }
 
   async function runNow(name: string, now: Date = new Date()): Promise<boolean> {
+    const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+    if (!Number.isFinite(nowMs)) {
+      throw new Error('Scheduler runNow received an invalid Date');
+    }
     const task = tasks.get(name);
     if (!task || task.running) return false;
     return executeTask(task, now);
   }
 
   async function tick(now: Date = new Date()): Promise<string[]> {
-    const nowMs = now.getTime();
+    const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
     if (!Number.isFinite(nowMs)) {
       throw new Error('Scheduler tick received an invalid Date');
     }
@@ -853,7 +857,7 @@ export function createScheduler(options: SchedulerOptions = {}) {
     const minuteBucket = `${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}-${now.getUTCHours()}-${now.getUTCMinutes()}`;
 
     for (const task of Array.from(tasks.values())) {
-      if (task.running || task.paused) continue;
+      if (tasks.get(task.name) !== task || task.running || task.paused) continue;
 
       let shouldRun = false;
       if (task.cronExpr) {

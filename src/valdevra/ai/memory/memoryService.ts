@@ -198,15 +198,6 @@ export function createMemoryService(
       throw new ValdevraAiError('INVALID_CONFIG', 'Memory entry content must be non-empty');
     }
 
-    pruneExpired();
-    if (entries.size >= maxEntries) {
-      const oldestKey = entries.keys().next().value;
-      if (oldestKey) entries.delete(oldestKey);
-    }
-
-    const id = input.id?.trim() || nextMemoryId();
-    const existing = entries.get(id);
-    const now = new Date().toISOString();
     if (
       input.ttlSeconds !== undefined &&
       (!Number.isFinite(input.ttlSeconds) || input.ttlSeconds < 0)
@@ -226,6 +217,19 @@ export function createMemoryService(
         'Memory entry ttlSeconds exceeds maximum representable timestamp'
       );
     }
+
+    let metadata: Record<string, unknown>;
+    try {
+      metadata = input.metadata ? structuredClone(input.metadata) : {};
+    } catch (err) {
+      throw new ValdevraAiError(
+        'INVALID_CONFIG',
+        `Memory entry metadata must be structured-cloneable: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err }
+      );
+    }
+
+    const id = input.id?.trim() || nextMemoryId();
     const tokens = tokenizeText(content);
     let embedding: number[] | undefined;
     if (options.embeddingProvider) {
@@ -233,6 +237,14 @@ export function createMemoryService(
       embedding = vecs[0];
     }
 
+    pruneExpired();
+    const existing = entries.get(id);
+    if (!existing && entries.size >= maxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey) entries.delete(oldestKey);
+    }
+
+    const now = new Date().toISOString();
     const record: InternalMemoryRecord = {
       id,
       appName: input.appName,
@@ -240,7 +252,7 @@ export function createMemoryService(
       namespace: input.namespace?.trim() || 'default',
       content,
       tags: [...(input.tags ?? [])],
-      metadata: input.metadata ? structuredClone(input.metadata) : {},
+      metadata,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       expiresAt,
@@ -265,7 +277,7 @@ export function createMemoryService(
     });
 
     const maxTurns =
-      opts.maxTurns !== undefined && Number.isFinite(opts.maxTurns) && opts.maxTurns > 0
+      opts.maxTurns !== undefined && Number.isFinite(opts.maxTurns) && opts.maxTurns >= 0
         ? Math.floor(opts.maxTurns)
         : undefined;
     const slice =

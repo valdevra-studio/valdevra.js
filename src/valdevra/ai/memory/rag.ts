@@ -177,24 +177,37 @@ export function createInMemoryVectorStore(
   async function upsertChunks(input: readonly AiDocumentChunk[]): Promise<number> {
     if (input.length === 0) return 0;
 
+    const prepared = input.map((chunk) => {
+      if (
+        !chunk ||
+        typeof chunk.id !== 'string' ||
+        !chunk.id.trim() ||
+        typeof chunk.content !== 'string' ||
+        !chunk.content.trim()
+      ) {
+        throw new ValdevraAiError('INVALID_CONFIG', 'Chunk id and content must be non-empty');
+      }
+      return {
+        chunk,
+        metadata: cloneMetadata(chunk.metadata),
+      };
+    });
+
     let embeddings: number[][] | undefined;
     if (options.embeddingProvider) {
-      const needEmbed = input.filter((c) => !c.embedding);
+      const needEmbed = prepared.filter((p) => !p.chunk.embedding);
       if (needEmbed.length > 0) {
-        embeddings = await options.embeddingProvider.embed(needEmbed.map((c) => c.content));
+        embeddings = await options.embeddingProvider.embed(needEmbed.map((p) => p.chunk.content));
       }
     }
 
     let embedCursor = 0;
-    for (const chunk of input) {
-      if (!chunk.id.trim() || !chunk.content.trim()) {
-        throw new ValdevraAiError('INVALID_CONFIG', 'Chunk id and content must be non-empty');
-      }
+    for (const { chunk, metadata } of prepared) {
       const vec = chunk.embedding ?? (embeddings ? embeddings[embedCursor++] : undefined);
       const tokens = tokenizeText(chunk.content);
       chunks.set(chunk.id, {
         ...chunk,
-        metadata: cloneMetadata(chunk.metadata),
+        metadata,
         embedding: vec,
         tokens,
         termFreq: buildTermFrequency(tokens),

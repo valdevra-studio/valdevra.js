@@ -404,3 +404,114 @@ test('@valdevra/ai-memory ADR-308: memoryService and rag compute maxBm25 and col
   assert.ok(ragHits.length >= 1);
   assert.equal(ragHits[0].score, 1);
 });
+
+test('@valdevra/ai-memory ADR-330: upsertChunks validates id, content, and cloneable metadata before embedding or mutating store', async () => {
+  let embedCalls = 0;
+  const store = createInMemoryVectorStore({
+    embeddingProvider: {
+      embed: async (texts) => {
+        embedCalls += 1;
+        return texts.map(() => [1, 0]);
+      },
+    },
+  });
+  await assert.rejects(() =>
+    store.upsertChunks([
+      { id: 'good-1', docId: 'd1', index: 0, content: 'valid content' },
+      { id: '   ', docId: 'd1', index: 1, content: 'invalid empty id' },
+    ])
+  );
+  assert.equal(embedCalls, 0);
+  assert.equal(store.count(), 0);
+
+  await assert.rejects(() =>
+    store.upsertChunks([
+      { id: 'good-2', docId: 'd2', index: 0, content: 'valid content' },
+      { id: 'bad-meta', docId: 'd2', index: 1, content: 'fn meta', metadata: { fn: () => {} } },
+    ])
+  );
+  assert.equal(embedCalls, 0);
+  assert.equal(store.count(), 0);
+});
+
+test('@valdevra/ai-memory ADR-331: addEntry avoids premature/update eviction, validates metadata before embed, and addSession honors maxTurns: 0', async () => {
+  let embedCalls = 0;
+  let shouldFailEmbed = false;
+  const svc = createMemoryService({
+    maxEntries: 10,
+    embeddingProvider: {
+      embed: async (texts) => {
+        embedCalls += 1;
+        if (shouldFailEmbed) throw new Error('embed offline');
+        return texts.map(() => [1, 0]);
+      },
+    },
+  });
+
+  for (let i = 0; i < 10; i++) {
+    await svc.addEntry({ id: `k${i}`, appName: 'app', userId: 'u1', content: `entry ${i}` });
+  }
+  const callsAfterSeed = embedCalls;
+
+  // Failed ttlSeconds and uncloneable metadata must not call embed or evict existing entries
+  await assert.rejects(
+    () =>
+      svc.addEntry({
+        id: 'bad-ttl',
+        appName: 'app',
+        userId: 'u1',
+        content: 'bad ttl entry',
+        ttlSeconds: -5,
+      }),
+    /ttlSeconds/i
+  );
+  await assert.rejects(
+    () =>
+      svc.addEntry({
+        id: 'bad-meta',
+        appName: 'app',
+        userId: 'u1',
+        content: 'bad meta entry',
+        metadata: { fn: () => 'nope' },
+      }),
+    /structured-cloneable/i
+  );
+  assert.equal(embedCalls, callsAfterSeed);
+  assert.equal((await svc.listEntries({ appName: 'app', userId: 'u1' })).length, 10);
+
+  // Failed embed must not evict existing entries
+  shouldFailEmbed = true;
+  await assert.rejects(
+    () => svc.addEntry({ id: 'embed-fail', appName: 'app', userId: 'u1', content: 'will fail' }),
+    /embed offline/i
+  );
+  assert.equal((await svc.listEntries({ appName: 'app', userId: 'u1' })).length, 10);
+  assert.ok((await svc.listEntries({ appName: 'app', userId: 'u1' })).some((e) => e.id === 'k0'));
+
+  // Updating an existing ID at capacity must not evict the oldest entry
+  shouldFailEmbed = false;
+  await svc.addEntry({ id: 'k5', appName: 'app', userId: 'u1', content: 'entry 5 updated' });
+  const afterUpdate = await svc.listEntries({ appName: 'app', userId: 'u1' });
+  assert.equal(afterUpdate.length, 10);
+  assert.ok(afterUpdate.some((e) => e.id === 'k0'));
+  assert.equal(afterUpdate.find((e) => e.id === 'k5')?.content, 'entry 5 updated');
+
+  // maxTurns: 0 must ingest zero turns rather than all turns
+  const session = {
+    id: 'sess-adr331',
+    appName: 'app',
+    userId: 'u1',
+    events: [
+      {
+        id: 'e1',
+        invocationId: 'inv-1',
+        timestamp: new Date().toISOString(),
+        actions: { stateDelta: {} },
+        author: 'user',
+        kind: 'user_message' as const,
+        content: { role: 'user' as const, parts: [{ type: 'text' as const, text: 'hello' }] },
+      },
+    ],
+  };
+  assert.equal(await svc.addSession(session, { maxTurns: 0 }), 0);
+});

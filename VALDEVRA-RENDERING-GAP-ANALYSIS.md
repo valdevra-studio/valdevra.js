@@ -1,7 +1,7 @@
 # Valdevra.js Rendering Engine — Gap Analysis
 
-- **Date**: 2026-12-25
-- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-250`**)
+- **Date**: 2026-12-27
+- **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-338`**)
 - **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 177/177 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
 - **Classification Legend**: `VERIFIED` | `PARTIAL` | `EXPERIMENTAL` | `DOCUMENTATION-ONLY` | `PLANNED` | `MISSING` | `UNKNOWN`
 

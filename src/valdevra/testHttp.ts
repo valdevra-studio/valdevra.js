@@ -87,12 +87,37 @@ function structuralEqual(a: unknown, b: unknown, seen = new WeakMap<object, Weak
   if (a instanceof Date || b instanceof Date) {
     return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime());
   }
+  if (a instanceof RegExp || b instanceof RegExp) {
+    return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags;
+  }
   const objA = a as object;
   const objB = b as object;
   const prev = seen.get(objA);
   if (prev?.has(objB)) return true;
   if (prev) prev.add(objB);
   else seen.set(objA, new WeakSet([objB]));
+  if (a instanceof Set || b instanceof Set) {
+    if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
+    const unmatched = Array.from(b);
+    for (const itemA of a) {
+      const idx = unmatched.findIndex((itemB) => structuralEqual(itemA, itemB, seen));
+      if (idx < 0) return false;
+      unmatched.splice(idx, 1);
+    }
+    return true;
+  }
+  if (a instanceof Map || b instanceof Map) {
+    if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false;
+    const unmatched = Array.from(b.entries());
+    for (const [keyA, valA] of a.entries()) {
+      const idx = unmatched.findIndex(
+        ([keyB, valB]) => structuralEqual(keyA, keyB, seen) && structuralEqual(valA, valB, seen)
+      );
+      if (idx < 0) return false;
+      unmatched.splice(idx, 1);
+    }
+    return true;
+  }
   if (Array.isArray(a) || Array.isArray(b)) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
     return a.every((item, i) => structuralEqual(item, b[i], seen));
@@ -237,12 +262,18 @@ function buildFetchFromPipeline(
     );
 
     const outHeaders = new Headers();
-    for (const [k, v] of Object.entries(result.response.headers)) {
-      if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) {
-        try {
-          outHeaders.set(k, v);
-        } catch {
-          // Skip malformed header name/value
+    if (
+      result.response.headers &&
+      typeof result.response.headers === 'object' &&
+      !Array.isArray(result.response.headers)
+    ) {
+      for (const [k, v] of Object.entries(result.response.headers)) {
+        if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) {
+          try {
+            outHeaders.set(k, v);
+          } catch {
+            // Skip malformed header name/value
+          }
         }
       }
     }
@@ -288,7 +319,7 @@ export function createTestHttpClient(
     options: TestHttpRequestOptions = {}
   ): Promise<TestHttpResponse> {
     const url = new URL(rawPath, baseUrl);
-    if (options.query) {
+    if (options.query && typeof options.query === 'object' && !Array.isArray(options.query)) {
       for (const [k, v] of Object.entries(options.query)) {
         if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k)) {
           url.searchParams.set(k, String(v));
@@ -298,7 +329,8 @@ export function createTestHttpClient(
 
     const headers = new Headers();
     for (const src of [clientOptions.defaultHeaders, options.headers]) {
-      for (const [rawKey, rawVal] of Object.entries(src ?? {})) {
+      if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+      for (const [rawKey, rawVal] of Object.entries(src)) {
         const k = rawKey.trim();
         if (!k || UNSAFE_TEST_HTTP_KEYS.has(k.toLowerCase())) continue;
         if (!HTTP_HEADER_TOKEN_RE.test(k)) throw new Error(`Invalid header name "${k}"`);
@@ -319,8 +351,17 @@ export function createTestHttpClient(
     if (useCookieJar) {
       for (const [k, v] of jar.entries()) setSafeTestHttpProp(mergedCookies, k, v);
     }
-    for (const [k, v] of Object.entries(options.cookies ?? {})) {
-      if (!/[;=]/.test(k) && !CONTROL_CHAR_TEST_HTTP_RE.test(k)) setSafeTestHttpProp(mergedCookies, k, v);
+    if (options.cookies && typeof options.cookies === 'object' && !Array.isArray(options.cookies)) {
+      for (const [k, v] of Object.entries(options.cookies)) {
+        if (
+          typeof v === 'string' &&
+          !/[;=]/.test(k) &&
+          !CONTROL_CHAR_TEST_HTTP_RE.test(k) &&
+          !CONTROL_CHAR_TEST_HTTP_RE.test(v)
+        ) {
+          setSafeTestHttpProp(mergedCookies, k, v);
+        }
+      }
     }
     const cookieEntries = Object.entries(mergedCookies);
     if (cookieEntries.length > 0 && !headers.has('cookie')) {
@@ -469,7 +510,17 @@ export function createTestHttpClient(
     options: (path, opts) => request('OPTIONS', path, opts),
     getCookies: () => Object.fromEntries(jar.entries()),
     setCookie: (name, value) => {
-      if (!name || UNSAFE_TEST_HTTP_KEYS.has(name) || /[;=]/.test(name) || CONTROL_CHAR_TEST_HTTP_RE.test(name)) return;
+      if (
+        typeof name !== 'string' ||
+        typeof value !== 'string' ||
+        !name ||
+        UNSAFE_TEST_HTTP_KEYS.has(name) ||
+        /[;=]/.test(name) ||
+        CONTROL_CHAR_TEST_HTTP_RE.test(name) ||
+        CONTROL_CHAR_TEST_HTTP_RE.test(value)
+      ) {
+        return;
+      }
       jar.set(name, value);
     },
     clearCookies: () => {

@@ -155,12 +155,29 @@ export async function* parseSseStream(
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
+      const firstNl = value.indexOf(10);
+      const firstCr = value.indexOf(13);
+      const firstBreak =
+        firstNl === -1 ? firstCr : firstCr === -1 ? firstNl : Math.min(firstNl, firstCr);
+      const pendingBytes = buffer.length > 0 ? utf8.encode(buffer).byteLength : 0;
+      const leadBytes = firstBreak === -1 ? value.byteLength : firstBreak;
+      if (pendingBytes + leadBytes > maxBufferBytes) {
+        throw new ValdevraAiError(
+          'MODEL_ERROR',
+          `SSE stream buffer exceeded maxBufferBytes (${maxBufferBytes})`
+        );
+      }
       buffer += decoder.decode(value, { stream: true });
 
-      let nlIndex = buffer.indexOf('\n');
-      while (nlIndex !== -1) {
-        const rawLine = buffer.slice(0, nlIndex);
-        buffer = buffer.slice(nlIndex + 1);
+      while (true) {
+        const nlIdx = buffer.indexOf('\n');
+        const crIdx = buffer.indexOf('\r');
+        const idx = nlIdx === -1 ? crIdx : crIdx === -1 ? nlIdx : Math.min(nlIdx, crIdx);
+        if (idx === -1) break;
+        if (buffer.charCodeAt(idx) === 13 && idx === buffer.length - 1) break;
+        const rawLine = buffer.slice(0, idx);
+        const step = buffer.charCodeAt(idx) === 13 && buffer.charCodeAt(idx + 1) === 10 ? 2 : 1;
+        buffer = buffer.slice(idx + step);
         assertStreamBufferWithinLimit(rawLine, maxBufferBytes, 'SSE');
         if (applySseLine(rawLine)) {
           const frame = flushFrame();
@@ -171,16 +188,37 @@ export async function* parseSseStream(
             yield frame;
           }
         }
-        nlIndex = buffer.indexOf('\n');
       }
 
       assertStreamBufferWithinLimit(buffer, maxBufferBytes, 'SSE');
     }
 
     buffer += decoder.decode();
-    assertStreamBufferWithinLimit(buffer, maxBufferBytes, 'SSE');
-    if (buffer.trim().length > 0) {
-      applySseLine(buffer);
+    while (buffer.length > 0) {
+      const nlIdx = buffer.indexOf('\n');
+      const crIdx = buffer.indexOf('\r');
+      const idx = nlIdx === -1 ? crIdx : crIdx === -1 ? nlIdx : Math.min(nlIdx, crIdx);
+      if (idx === -1) {
+        assertStreamBufferWithinLimit(buffer, maxBufferBytes, 'SSE');
+        if (buffer.trim().length > 0) {
+          applySseLine(buffer);
+        }
+        buffer = '';
+        break;
+      }
+      const rawLine = buffer.slice(0, idx);
+      const step = buffer.charCodeAt(idx) === 13 && buffer.charCodeAt(idx + 1) === 10 ? 2 : 1;
+      buffer = buffer.slice(idx + step);
+      assertStreamBufferWithinLimit(rawLine, maxBufferBytes, 'SSE');
+      if (applySseLine(rawLine)) {
+        const frame = flushFrame();
+        if (frame) {
+          if (stopOnDone && frame.data.trim() === '[DONE]') {
+            return;
+          }
+          yield frame;
+        }
+      }
     }
     const trailing = flushFrame();
     if (trailing && !(stopOnDone && trailing.data.trim() === '[DONE]')) {

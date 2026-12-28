@@ -143,7 +143,7 @@ function compileWhereClause<TRecord extends Record<string, unknown>>(
   params: unknown[]
 ): string[] {
   const clauses: string[] = [];
-  if (!where) return clauses;
+  if (!where || typeof where !== 'object' || Array.isArray(where)) return clauses;
 
   for (const [rawField, rawCondition] of Object.entries(where)) {
     if (rawCondition === undefined) continue;
@@ -540,7 +540,7 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
   row: TRecord,
   where?: WhereFilter<TRecord>
 ): boolean {
-  if (!where) return true;
+  if (!where || typeof where !== 'object' || Array.isArray(where)) return true;
   for (const [key, rawCond] of Object.entries(where)) {
     if (rawCond === undefined) continue;
     const actual = own.call(row, key) ? row[key] : undefined;
@@ -755,6 +755,9 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     patch: Partial<TRecord>
   ): Record<string, unknown> {
     const merged: Record<string, unknown> = { ...existing };
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return merged;
+    }
     for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
       if (UNSAFE_IDENTIFIER_NAMES.has(k) || k === tableDef.primaryKey) continue;
       setOwn(merged, k, v);
@@ -850,10 +853,12 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     where: WhereFilter<TRecord> | undefined,
     includeDeleted: boolean
   ): WhereFilter<TRecord> | undefined {
-    if (!tableDef.softDeleteField || includeDeleted) return where;
+    const safeWhere =
+      where && typeof where === 'object' && !Array.isArray(where) ? where : undefined;
+    if (!tableDef.softDeleteField || includeDeleted) return safeWhere;
     const softKey = tableDef.softDeleteField;
-    if (where && own.call(where, softKey)) return where;
-    return { ...(where ?? {}), [softKey]: { isNull: true } } as WhereFilter<TRecord>;
+    if (safeWhere && own.call(safeWhere, softKey)) return safeWhere;
+    return { ...(safeWhere ?? {}), [softKey]: { isNull: true } } as WhereFilter<TRecord>;
   }
 
   function query(initialState?: {
@@ -866,7 +871,12 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   }) {
     const state = {
       select: initialState?.select,
-      where: initialState?.where ? { ...initialState.where } : undefined,
+      where:
+        initialState?.where &&
+        typeof initialState.where === 'object' &&
+        !Array.isArray(initialState.where)
+          ? { ...initialState.where }
+          : undefined,
       orderBy: initialState?.orderBy,
       limit: initialState?.limit,
       offset: initialState?.offset,
@@ -880,6 +890,9 @@ export function createRepository<TRecord extends Record<string, unknown>>(
         return query({ ...state, select: [...fields] });
       },
       where(filter: WhereFilter<TRecord>) {
+        if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
+          return query({ ...state });
+        }
         return query({
           ...state,
           where: { ...(state.where ?? {}), ...filter },

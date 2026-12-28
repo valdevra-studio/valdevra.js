@@ -10,6 +10,7 @@ import {
   parseCacheControlDirectives,
   readHeaderCI as readHeader,
   sanitizeSafeTimeoutMs,
+  sanitizeShallowRecord,
   setOwn,
   utf8,
 } from './runtimeInternals.ts';
@@ -87,7 +88,10 @@ export function createPipeline() {
       req: {
         ...req,
         headers: Object.fromEntries(
-          Object.entries(req.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])
+          Object.entries(sanitizeShallowRecord(req.headers)).map(([k, v]) => [
+            k.toLowerCase(),
+            v as string,
+          ])
         ),
       },
       res: {
@@ -337,7 +341,7 @@ export function validateQuery<T>(schema: AnyValidationSchema<T>): NamedMiddlewar
     handler: async (ctx, next) => {
       let queryObj: Record<string, string> = ctx.req.query ?? {};
       if (!ctx.req.query && ctx.req.path.includes('?')) {
-        const rawQuery = ctx.req.path.slice(ctx.req.path.indexOf('?') + 1);
+        const rawQuery = ctx.req.path.slice(ctx.req.path.indexOf('?') + 1).split('#', 1)[0];
         const parsedQuery: Record<string, string> = {};
         new URLSearchParams(rawQuery).forEach((v, k) => {
           if (UNSAFE_QUERY_KEYS.has(k)) return;
@@ -546,6 +550,9 @@ async function compressBufferWithWebStream(
         total += value.byteLength;
       }
     }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
   } finally {
     reader.releaseLock();
   }

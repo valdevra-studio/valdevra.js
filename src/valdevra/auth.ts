@@ -485,6 +485,15 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
   const idByPrefix = new Map<string, string>();
   let seq = 0;
 
+  function toPublicApiKey(stored: StoredApiKeyRecord): ApiKeyPublicRecord {
+    const { keyHash: _redacted, ...pub } = stored;
+    return {
+      ...pub,
+      scopes: [...pub.scopes],
+      roles: [...pub.roles],
+    };
+  }
+
   async function issue(input: {
     ownerId: string;
     name: string;
@@ -528,8 +537,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
     recordsById.set(id, stored);
     idByPrefix.set(prefix, id);
 
-    const { keyHash: _redacted, ...publicRecord } = stored;
-    return { rawKey, record: publicRecord };
+    return { rawKey, record: toPublicApiKey(stored) };
   }
 
   async function verify(
@@ -567,8 +575,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
       return { valid: false, reason: 'API key digest mismatch' };
     }
 
-    const { keyHash: _redacted, ...publicRecord } = stored;
-    return { valid: true, record: publicRecord };
+    return { valid: true, record: toPublicApiKey(stored) };
   }
 
   function revoke(id: string): boolean {
@@ -579,7 +586,7 @@ export function createApiKeyStore(options: { keyPrefix?: string } = {}) {
   }
 
   function listKeys(): ApiKeyPublicRecord[] {
-    return Array.from(recordsById.values()).map(({ keyHash: _redacted, ...pub }) => pub);
+    return Array.from(recordsById.values()).map(toPublicApiKey);
   }
 
   return {
@@ -625,8 +632,9 @@ export function definePolicy<TResource = Record<string, unknown>>(
       return { allowed: false, matchedRuleId: null, reason: 'Unauthenticated subject' };
     }
 
+    const subjectRoles = Array.isArray(subject.roles) ? subject.roles : [];
     const matching = rules.filter((rule) => {
-      const roleMatch = rule.role === '*' || subject.roles.includes(rule.role);
+      const roleMatch = rule.role === '*' || subjectRoles.includes(rule.role);
       const actionMatch = rule.action === '*' || rule.action === action;
       const resourceMatch = rule.resource === '*' || rule.resource === resourceName;
       if (!roleMatch || !actionMatch || !resourceMatch) return false;
@@ -657,7 +665,7 @@ export function definePolicy<TResource = Record<string, unknown>>(
     return {
       allowed: false,
       matchedRuleId: null,
-      reason: `No policy grants "${action}" on "${resourceName}" for roles [${subject.roles.join(', ')}]`,
+      reason: `No policy grants "${action}" on "${resourceName}" for roles [${subjectRoles.join(', ')}]`,
     };
   }
 
@@ -718,8 +726,12 @@ export function authenticateJwtOrApiKey(options: {
         }
         ctx.state.user = {
           id: res.claims.sub,
-          roles: res.claims.roles ?? [],
-          scopes: res.claims.scopes ?? [],
+          roles: Array.isArray(res.claims.roles)
+            ? res.claims.roles.filter((r): r is string => typeof r === 'string')
+            : [],
+          scopes: Array.isArray(res.claims.scopes)
+            ? res.claims.scopes.filter((s): s is string => typeof s === 'string')
+            : [],
           authType: 'jwt',
         } satisfies PolicySubject & { authType: string };
         await next();
@@ -1345,7 +1357,10 @@ export function createOneTimeTokenStore<
 
   function toPublic(rec: StoredOneTimeToken<TMetadata>): OneTimeTokenPublicRecord<TMetadata> {
     const { tokenHash: _hash, expiresAtMs: _expMs, ...pub } = rec;
-    return pub;
+    return {
+      ...pub,
+      ...(pub.metadata !== undefined ? { metadata: sanitizeAuthValue(pub.metadata) } : {}),
+    };
   }
 
   function pruneExpired(nowMs = Date.now()): number {
@@ -1393,6 +1408,12 @@ export function createOneTimeTokenStore<
     }
 
     const nowMs = normalizeFiniteNowMs(input.nowMs);
+    const ttlSec = normalizeAuthInt(input.ttlSec, defaultTtlSec, 1, MAX_SAFE_TTL_SEC);
+    const safeMetadata =
+      input.metadata !== undefined ? sanitizeAuthValue(input.metadata) : undefined;
+    const token = `vwt_${generateRandomSecret(32)}`;
+    const tokenHash = await sha256Hex(token);
+
     pruneExpired(nowMs);
 
     if (singleActivePerSubject) {
@@ -1404,13 +1425,8 @@ export function createOneTimeTokenStore<
       if (oldestHash !== undefined) recordsByHash.delete(oldestHash);
     }
 
-    const ttlSec = normalizeAuthInt(input.ttlSec, defaultTtlSec, 1, MAX_SAFE_TTL_SEC);
-    const token = `vwt_${generateRandomSecret(32)}`;
-    const tokenHash = await sha256Hex(token);
     const tokenId = `tok_${++seq}_${nowMs.toString(36)}`;
     const expiresAtMs = Math.min(MAX_AUTH_DATE_MS, nowMs + ttlSec * 1000);
-    const safeMetadata =
-      input.metadata !== undefined ? sanitizeAuthValue(input.metadata) : undefined;
 
     const stored: StoredOneTimeToken<TMetadata> = {
       tokenId,
@@ -1714,7 +1730,12 @@ export function createServerSessionStore<
 
   function toPublic(rec: StoredSessionRecord<TData>): SessionPublicRecord<TData> {
     const { tokenHash: _redacted, ...pub } = rec;
-    return pub;
+    return {
+      ...pub,
+      roles: Array.isArray(pub.roles) ? [...pub.roles] : [],
+      scopes: Array.isArray(pub.scopes) ? [...pub.scopes] : [],
+      data: sanitizeAuthValue(pub.data),
+    };
   }
 
   function effectiveExpiryMs(rec: StoredSessionRecord<TData>): number {
@@ -1766,8 +1787,8 @@ export function createServerSessionStore<
       publicId,
       tokenHash,
       subjectId,
-      roles: [...(input.roles ?? [])],
-      scopes: [...(input.scopes ?? [])],
+      roles: Array.isArray(input.roles) ? [...input.roles] : [],
+      scopes: Array.isArray(input.scopes) ? [...input.scopes] : [],
       data: sanitizeAuthValue((input.data ?? {}) as TData),
       createdAt: new Date(nowMs).toISOString(),
       lastAccessedAt: new Date(nowMs).toISOString(),
@@ -1834,10 +1855,14 @@ export function createServerSessionStore<
       return null;
     }
 
-    const nextData =
-      typeof updater === 'function'
-        ? sanitizeAuthValue(updater(sanitizeAuthValue(stored.data)))
-        : sanitizeAuthValue({ ...stored.data, ...updater } as TData);
+    let nextData: TData;
+    if (typeof updater === 'function') {
+      nextData = sanitizeAuthValue(updater(sanitizeAuthValue(stored.data)));
+    } else if (updater && typeof updater === 'object' && !Array.isArray(updater)) {
+      nextData = sanitizeAuthValue({ ...stored.data, ...updater } as TData);
+    } else {
+      throw new TypeError('Session updateData requires a plain object or updater function');
+    }
     stored.data = nextData;
     stored.lastAccessedAt = new Date(safeNow).toISOString();
     if (sliding) {
@@ -1863,9 +1888,9 @@ export function createServerSessionStore<
     const resolved = await resolveStoredByRawToken(rawToken);
     if (!resolved) return null;
     const { tokenHash: oldHash, stored: oldStored } = resolved;
-    await backend.deleteByHash(oldHash);
 
     if (nowMs >= effectiveExpiryMs(oldStored)) {
+      await backend.deleteByHash(oldHash);
       emitAuthEventSafe(options.onAuthEvent, {
         type: 'session:expired',
         timestamp: new Date(nowMs).toISOString(),
@@ -1874,6 +1899,18 @@ export function createServerSessionStore<
       });
       return null;
     }
+
+    const nextData = sanitizeAuthValue(rotateOptions.data ?? oldStored.data);
+    const nextRoles = Array.isArray(rotateOptions.roles)
+      ? [...rotateOptions.roles]
+      : Array.isArray(oldStored.roles)
+        ? [...oldStored.roles]
+        : [];
+    const nextScopes = Array.isArray(rotateOptions.scopes)
+      ? [...rotateOptions.scopes]
+      : Array.isArray(oldStored.scopes)
+        ? [...oldStored.scopes]
+        : [];
 
     const preserveAbs = rotateOptions.preserveAbsoluteExpiry ?? true;
     const nextAbsMs = preserveAbs
@@ -1889,9 +1926,9 @@ export function createServerSessionStore<
       publicId: newPublicId,
       tokenHash: newHash,
       subjectId: oldStored.subjectId,
-      roles: [...(rotateOptions.roles ?? oldStored.roles)],
-      scopes: [...(rotateOptions.scopes ?? oldStored.scopes)],
-      data: sanitizeAuthValue(rotateOptions.data ?? oldStored.data),
+      roles: nextRoles,
+      scopes: nextScopes,
+      data: nextData,
       createdAt: oldStored.createdAt,
       lastAccessedAt: new Date(nowMs).toISOString(),
       idleExpiresAt: new Date(nextIdleMs).toISOString(),
@@ -1900,6 +1937,7 @@ export function createServerSessionStore<
       absoluteExpiresAtMs: nextAbsMs,
     };
 
+    await backend.deleteByHash(oldHash);
     await backend.setByHash(newHash, nextStored);
     emitAuthEventSafe(options.onAuthEvent, {
       type: 'session:rotated',

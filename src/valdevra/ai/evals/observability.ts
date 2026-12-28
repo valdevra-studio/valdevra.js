@@ -85,6 +85,8 @@ export function createAiObservabilityPlugin(
     string,
     { span: ActiveSpan; startedAt: number; tool: string; invocationId: string }
   >();
+  const toolSpanKey = (invocationId: string, callId: string): string =>
+    JSON.stringify([invocationId, callId]);
   let cumulativeUsage = emptyAiUsage();
 
   const plugin = defineAiPlugin({
@@ -137,7 +139,7 @@ export function createAiObservabilityPlugin(
         callId: ctx.callId,
       });
       if (span) {
-        activeToolSpans.set(ctx.callId, {
+        activeToolSpans.set(toolSpanKey(ctx.invocationId, ctx.callId), {
           span,
           startedAt: performance.now(),
           tool: tool.name,
@@ -148,9 +150,10 @@ export function createAiObservabilityPlugin(
     },
 
     afterTool(tool, _args, result, ctx) {
-      const tSpan = activeToolSpans.get(ctx.callId);
+      const key = toolSpanKey(ctx.invocationId, ctx.callId);
+      const tSpan = activeToolSpans.get(key);
       if (tSpan) {
-        activeToolSpans.delete(ctx.callId);
+        activeToolSpans.delete(key);
         tSpan.span.end('ok');
         metrics.observeLatency(`ai.tool:${tool.name}`, performance.now() - tSpan.startedAt);
       }

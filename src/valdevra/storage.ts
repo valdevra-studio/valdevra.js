@@ -571,7 +571,7 @@ function sanitizeCustomMetadata(
   raw?: Record<string, string | number | boolean> | null
 ): Record<string, string | number | boolean> {
   const clean: Record<string, string | number | boolean> = {};
-  if (!raw || typeof raw !== 'object') return clean;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
   for (const [k, v] of Object.entries(raw)) {
     if (!k || UNSAFE_STORAGE_META_KEYS.has(k)) continue;
     defineSafeProp(clean, k, v);

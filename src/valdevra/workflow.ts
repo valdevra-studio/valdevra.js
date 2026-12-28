@@ -169,9 +169,9 @@ async function runWithTimeoutAndAbort<T>(
 
 function assignSafeStatePatch<TState extends Record<string, unknown>>(
   target: TState,
-  patch: Partial<TState> | Record<string, unknown> | undefined
+  patch: unknown
 ): void {
-  if (!patch || typeof patch !== 'object') return;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
   for (const [key, val] of Object.entries(patch)) {
     if (UNSAFE_KEYS.has(key)) continue;
     setOwn(target, key, val);
@@ -252,9 +252,7 @@ async function executeStepWithRetry<TState extends Record<string, unknown>>(
         ctx.signal,
         step.id
       );
-      if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
-        assignSafeStatePatch(ctx.state, patch);
-      }
+      assignSafeStatePatch(ctx.state, patch);
       emit('step:complete', {
         stepId: step.id,
         attempt,
@@ -778,16 +776,29 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
         throw new ValdevraWorkflowError('CHECKPOINT_NOT_FOUND', `No workflow checkpoint for runId "${runId}"`);
       }
       if (cp.status === 'completed') return cp;
+      if (!cp.state || typeof cp.state !== 'object' || Array.isArray(cp.state)) {
+        throw new ValdevraWorkflowError(
+          'INVALID_CHECKPOINT',
+          `Workflow checkpoint for runId "${runId}" has non-object state`
+        );
+      }
       const mergedState = structuredClone(cp.state) as TState;
       assignSafeStatePatch(mergedState, resumeOpts.patchState);
-      const alreadyDone = new Set([...cp.completedStepIds, ...cp.skippedStepIds]);
+      const completedIds = Array.isArray(cp.completedStepIds)
+        ? cp.completedStepIds.filter((s): s is string => typeof s === 'string')
+        : [];
+      const skippedIds = Array.isArray(cp.skippedStepIds)
+        ? cp.skippedStepIds.filter((s): s is string => typeof s === 'string')
+        : [];
+      const priorEvents = Array.isArray(cp.events) ? [...cp.events] : [];
+      const alreadyDone = new Set([...completedIds, ...skippedIds]);
       return executeGraph(
         runId,
         mergedState,
         alreadyDone,
-        [...cp.completedStepIds],
-        [...cp.skippedStepIds],
-        [...cp.events],
+        completedIds,
+        skippedIds,
+        priorEvents,
         resumeOpts.signal
       );
     },

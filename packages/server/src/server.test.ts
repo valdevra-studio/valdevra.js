@@ -15195,4 +15195,676 @@ test('ADR-326: createWorkflowEngine ignores array step return patches instead of
   assert.deepEqual(result.state, { ok: true });
 });
 
+test('ADR-328: createChannelClient ignores malformed WS frames without wiping dedup or corrupting lastPongAt', () => {
+  const OriginalWebSocket = globalThis.WebSocket;
+  interface FakeSocketLike {
+    readyState: number;
+    onmessage: ((evt: { data: unknown }) => void) | null;
+    onopen: (() => void) | null;
+    onclose: (() => void) | null;
+    send: (data: string) => void;
+    close: () => void;
+  }
+  const sockets: FakeSocketLike[] = [];
+  class FakeWebSocket implements FakeSocketLike {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 1;
+    onmessage: ((evt: { data: unknown }) => void) | null = null;
+    onopen: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    send(_data: string) {}
+    close() {
+      this.readyState = 3;
+    }
+    constructor(_url: string) {
+      sockets.push(this);
+    }
+  }
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+
+  try {
+    const events: string[] = [];
+    const errors: string[] = [];
+    const pongs: Array<{ ts: number; serverTime: number }> = [];
+    const presences: number[] = [];
+    const states: Array<{ members: number; events: number }> = [];
+    const client = createChannelClient({
+      url: 'ws://localhost/ws',
+      room: 'r1',
+      clientId: 'c1',
+      displayName: 'Test',
+      onState: (s) => states.push({ members: s.members.length, events: s.events.length }),
+      onEvent: (rec) => events.push(rec.id),
+      onPresence: (m) => presences.push(m.length),
+      onPong: (p) => pongs.push(p),
+      onError: (msg) => errors.push(msg),
+    });
+    client.connect();
+    const sock = sockets[0];
+    assert.ok(sock);
+
+    // Seed one valid seen event and one valid pong
+    sock.onmessage!({
+      data: JSON.stringify({
+        type: 'channel:event',
+        room: 'r1',
+        record: { id: 'ev-1', room: 'r1', event: 'msg', payload: 'hi', senderId: 'u1', senderName: 'U1', timestamp: 10 },
+      }),
+    });
+    sock.onmessage!({
+      data: JSON.stringify({ type: 'channel:pong', ts: 100, serverTime: 200 }),
+    });
+    assert.deepEqual(events, ['ev-1']);
+    assert.equal(client.getStats().lastPongAt, 200);
+
+    // Send malformed frames: non-string, null, array, bad state, bad event, bad presence, bad pong, bad error
+    const badFrames: unknown[] = [
+      new Uint8Array([1, 2, 3]),
+      'null',
+      '[]',
+      JSON.stringify({ type: 'channel:state', room: 'r1', members: [], events: 'bad' }),
+      JSON.stringify({ type: 'channel:event', room: 'r1', record: null }),
+      JSON.stringify({ type: 'channel:event', room: 'r1', record: { id: 123 } }),
+      JSON.stringify({ type: 'channel:presence', room: 'r1', members: 'nope' }),
+      JSON.stringify({ type: 'channel:pong', ts: 1, serverTime: 'not-a-number' }),
+      JSON.stringify({ type: 'channel:error', message: 42 }),
+    ];
+    for (const bad of badFrames) {
+      sock.onmessage!({ data: bad });
+    }
+
+    // Dedup state and lastPongAt must remain intact; malformed callbacks must not fire
+    sock.onmessage!({
+      data: JSON.stringify({
+        type: 'channel:event',
+        room: 'r1',
+        record: { id: 'ev-1', room: 'r1', event: 'msg', payload: 'dup', senderId: 'u1', senderName: 'U1', timestamp: 11 },
+      }),
+    });
+    assert.deepEqual(events, ['ev-1']);
+    assert.equal(client.getStats().lastPongAt, 200);
+    assert.equal(pongs.length, 1);
+    assert.equal(presences.length, 0);
+    assert.equal(errors.length, 0);
+    assert.equal(states.length, 0);
+
+    // Valid channel:state filters out malformed entries cleanly
+    sock.onmessage!({
+      data: JSON.stringify({
+        type: 'channel:state',
+        room: 'r1',
+        members: [null, [], { clientId: 'u2', displayName: 'U2', joinedAt: 1 }],
+        events: [null, { id: '' }, { id: 'ev-2', room: 'r1', event: 'msg', payload: 'ok', senderId: 'u2', senderName: 'U2', timestamp: 12 }],
+      }),
+    });
+    assert.deepEqual(states, [{ members: 1, events: 1 }]);
+    client.disconnect();
+  } finally {
+    globalThis.WebSocket = OriginalWebSocket;
+  }
+});
+
+test('ADR-329: workflow resume guards array patchState/checkpoints and scheduler guards invalid Dates and mid-tick unschedule', async () => {
+  const { ValdevraWorkflowError } = await import('../../../src/valdevra/workflow.ts');
+  // 1. workflow.resume() ignores array patchState and tolerates non-array checkpoint metadata
+  const storeMap = new Map<string, {
+    runId: string;
+    workflowName: string;
+    status: 'paused' | 'completed' | 'failed' | 'pending' | 'running' | 'cancelled';
+    completedStepIds: unknown;
+    skippedStepIds: unknown;
+    state: unknown;
+    events: unknown;
+    updatedAt: string;
+  }>();
+  const wf = createWorkflowEngine<{ count: number }>({
+    name: 'wf-adr-329',
+    checkpointStore: {
+      get: (id) => (storeMap.get(id) ?? null) as never,
+      save: (cp) => {
+        storeMap.set(cp.runId, cp as never);
+      },
+      delete: (id) => storeMap.delete(id),
+    },
+    steps: [
+      defineWorkflowStep<{ count: number }>({
+        id: 'step-a',
+        run: (ctx) => ({ count: ctx.state.count + 1 }),
+      }),
+    ],
+  });
+  storeMap.set('bad-state', {
+    runId: 'bad-state',
+    workflowName: 'wf-adr-329',
+    status: 'paused',
+    completedStepIds: [],
+    skippedStepIds: [],
+    state: ['not-an-object'],
+    events: [],
+    updatedAt: new Date().toISOString(),
+  });
+  await assert.rejects(
+    () => wf.resume('bad-state'),
+    (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'INVALID_CHECKPOINT'
+  );
+
+  storeMap.set('ok-resume', {
+    runId: 'ok-resume',
+    workflowName: 'wf-adr-329',
+    status: 'paused',
+    completedStepIds: 'bad',
+    skippedStepIds: null,
+    state: { count: 10 },
+    events: 'bad',
+    updatedAt: new Date().toISOString(),
+  });
+  const resumed = await wf.resume('ok-resume', {
+    patchState: ['pollute'] as unknown as Partial<{ count: number }>,
+  });
+  assert.equal(resumed.status, 'completed');
+  assert.deepEqual(resumed.state, { count: 11 });
+
+  // 2. scheduler.runNow() rejects invalid Date without wedging subsequent interval ticks
+  const sched = createScheduler();
+  let runs: string[] = [];
+  sched.schedule('job-a', 1000, async () => {
+    runs.push('a');
+    sched.unschedule('job-b');
+    sched.schedule('job-b', 1000, async () => {
+      runs.push('b-new');
+    });
+  });
+  sched.schedule('job-b', 1000, async () => {
+    runs.push('b-old');
+  });
+  await assert.rejects(
+    () => sched.runNow('job-a', new Date('invalid')),
+    /invalid Date/i
+  );
+  await assert.rejects(
+    () => sched.tick('not-a-date' as unknown as Date),
+    /invalid Date/i
+  );
+  const triggered = await sched.tick(new Date(10_000));
+  assert.deepEqual(triggered, ['job-a']);
+  assert.deepEqual(runs, ['a']);
+  sched.stop();
+});
+
+test('@valdevra/server ADR-333: tenancy getTenant returns defensive clones and tenancy/artifacts ignore array metadata', async () => {
+  const { createTenantRegistry } = await import('../../../src/valdevra/tenancy.ts');
+  const { createArtifactStore } = await import('../../../src/valdevra/artifacts.ts');
+
+  const registry = createTenantRegistry();
+  const created = registry.registerTenant({
+    slug: 'acme-333',
+    name: 'Acme 333',
+    metadata: ['ignored'] as unknown as Record<string, string>,
+    quotas: { maxRequestsPerMinute: 1 },
+  });
+  assert.deepEqual(created.metadata, {});
+
+  const fetched = registry.getTenant('acme-333')!;
+  fetched.status = 'suspended';
+  fetched.quotas.maxRequestsPerMinute = 9999;
+  fetched.allowedRegions.push('mars-1');
+  fetched.metadata.tampered = true;
+
+  const fresh = registry.getTenant('acme-333')!;
+  assert.equal(fresh.status, 'active');
+  assert.equal(fresh.quotas.maxRequestsPerMinute, 1);
+  assert.equal(fresh.allowedRegions.includes('mars-1'), false);
+  assert.deepEqual(fresh.metadata, {});
+
+  const store = createArtifactStore();
+  const meta = await store.save({
+    key: 'adr333.txt',
+    ownerId: 'owner-1',
+    data: 'hello',
+    metadata: ['bad-array'] as unknown as Record<string, string>,
+  });
+  assert.deepEqual(meta.metadata, {});
+});
+
+test('@valdevra/server ADR-334: atomic integration configure permissions, accurate credential count, and storage/repository array guards', async () => {
+  const { createAuditLog, ValdevraSecretError } = await import(
+    '../../../src/valdevra/governance.ts'
+  );
+  const { createEncryptedSecretStore, createIntegrationRegistry, defineIntegration } =
+    await import('../../../src/valdevra/integrations.ts');
+  const { createMemoryStorageAdapter, createStorageDisk } = await import(
+    '../../../src/valdevra/storage.ts'
+  );
+  const { compileSqlQuery, createRepository, defineTable } = await import(
+    '../../../src/valdevra/repository.ts'
+  );
+
+  // 1. integrations.ts: invalid permissions fail atomically before secret writes; audit count matches validatedCredentials
+  const def = defineIntegration({
+    id: 'custom-test-adr334',
+    name: 'Custom Test 334',
+    category: 'external-api',
+    provider: 'custom',
+    description: 'ADR-334 atomic configure test',
+    credentialFields: [
+      { key: 'apiKey', label: 'API Key', required: true, authType: 'api-key' },
+    ],
+  });
+  const secretStore = createEncryptedSecretStore({ name: 'adr-334-vault' });
+  const auditLog = createAuditLog();
+  const intRegistry = createIntegrationRegistry({
+    manifests: [def],
+    secretStore,
+    auditLog,
+  });
+
+  await assert.rejects(
+    () =>
+      intRegistry.configure({
+        integrationId: 'custom-test-adr334',
+        credentials: { apiKey: 'should-not-persist' },
+        permissions: ['ok:perm', 'bad\nperm'],
+        grantedPermissions: ['integrations:write'],
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_PERMISSION'
+  );
+  await assert.rejects(
+    () =>
+      intRegistry.configure({
+        integrationId: 'custom-test-adr334',
+        credentials: { apiKey: 'should-not-persist' },
+        permissions: 'not-an-array' as unknown as string[],
+        grantedPermissions: ['integrations:write'],
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_PERMISSION'
+  );
+  assert.deepEqual(secretStore.listMetadata(), []);
+
+  const unsafeCreds = JSON.parse('{"apiKey":"good-secret","__proto__":"skip","   ":"skip"}') as Record<
+    string,
+    string
+  >;
+  await intRegistry.configure({
+    integrationId: 'custom-test-adr334',
+    credentials: unsafeCreds,
+    permissions: [' read:data ', 'read:data', ''],
+    grantedPermissions: ['integrations:write'],
+  });
+  const configureEvents = auditLog
+    .query({ category: 'capability' })
+    .filter((e) => e.action === 'integration:configure');
+  assert.equal(configureEvents.length, 1);
+  assert.equal(configureEvents[0].metadata?.updatedCredentialCount, 1);
+  assert.deepEqual(intRegistry.getStatus('custom-test-adr334')?.permissions, ['read:data']);
+
+  // 2. storage.ts: array customMetadata ignored
+  const disk = createStorageDisk({
+    name: 'adr334-disk',
+    adapter: createMemoryStorageAdapter(),
+  });
+  const stored = await disk.put({
+    key: 'adr334/meta.txt',
+    data: 'ok',
+    contentType: 'text/plain',
+    metadata: ['ignored-entry'] as unknown as Record<string, string>,
+  });
+  assert.deepEqual(stored.customMetadata, {});
+
+  // 3. repository.ts: array/non-object where & patch ignored
+  const compiled = compileSqlQuery<{ id: string; name: string }>({
+    table: 'items',
+    where: ['ignored'] as unknown as Record<string, unknown>,
+  });
+  assert.equal(compiled.sql, 'SELECT * FROM items');
+  assert.deepEqual(compiled.params, []);
+
+  const itemsTable = defineTable<{ id: string; name: string }>({
+    name: 'items',
+    primaryKey: 'id',
+    schema: v.object({ id: v.string(), name: v.string() }),
+  });
+  const repo = createRepository(itemsTable, { dialect: 'sqlite' });
+  repo.insert({ id: 'i1', name: 'Alpha' });
+  const allByArrayWhere = repo
+    .query()
+    .where(['ignored'] as unknown as Record<string, unknown>)
+    .execute().rows;
+  assert.equal(allByArrayWhere.length, 1);
+  const afterArrayPatch = repo.update('i1', ['bad-patch'] as unknown as Partial<{ id: string; name: string }>);
+  assert.deepEqual(afterArrayPatch, { id: 'i1', name: 'Alpha' });
+  assert.equal(Object.prototype.hasOwnProperty.call(afterArrayPatch, '0'), false);
+});
+
+test('@valdevra/server ADR-335: auth defensive cloning, non-array policy/JWT roles, and atomic one-time token issue', async () => {
+  const {
+    authenticateJwtOrApiKey,
+    createApiKeyStore,
+    createJwtManager,
+    createOneTimeTokenStore,
+    definePolicy,
+  } = await import('../../../src/valdevra/auth.ts');
+  const { createPipeline } = await import('../../../src/valdevra/middleware.ts');
+
+  // 1. API key store returns cloned scopes/roles on issue, verify, and listKeys
+  const apiKeys = createApiKeyStore();
+  const issued = await apiKeys.issue({
+    ownerId: 'svc-335',
+    name: 'ReadOnly',
+    scopes: ['items:read'],
+    roles: ['viewer'],
+  });
+  issued.record.roles.push('admin');
+  issued.record.scopes.push('*');
+
+  const verified = await apiKeys.verify(issued.rawKey);
+  assert.equal(verified.valid, true);
+  if (verified.valid) {
+    assert.deepEqual(verified.record.roles, ['viewer']);
+    assert.deepEqual(verified.record.scopes, ['items:read']);
+    verified.record.roles.push('superadmin');
+    verified.record.scopes.push('root');
+  }
+  const listed = apiKeys.listKeys();
+  assert.deepEqual(listed[0].roles, ['viewer']);
+  assert.deepEqual(listed[0].scopes, ['items:read']);
+  listed[0].roles.push('owner');
+  assert.deepEqual(apiKeys.listKeys()[0].roles, ['viewer']);
+
+  // 2. definePolicy().can() and authenticateJwtOrApiKey() reject non-array roles
+  const policy = definePolicy([{ id: 'allow-ad', role: 'ad', action: 'read', resource: 'secret' }]);
+  const evalNonArray = policy.can(
+    { id: 'u1', roles: 'admin' as unknown as string[] },
+    'read',
+    'secret'
+  );
+  assert.equal(evalNonArray.allowed, false);
+
+  const jwt = createJwtManager({ issuer: 'adr-335' });
+  const weirdJwt = await jwt.sign({
+    sub: 'u-335',
+    roles: 'admin' as unknown as string[],
+    scopes: 'all' as unknown as string[],
+  });
+  const pipe = createPipeline().use(authenticateJwtOrApiKey({ jwt }));
+  const res = await pipe.handle({
+    method: 'GET',
+    path: '/check',
+    headers: { authorization: `Bearer ${weirdJwt}` },
+  });
+  const userState = res.state.user as { roles: string[]; scopes: string[] };
+  assert.deepEqual(userState.roles, []);
+  assert.deepEqual(userState.scopes, []);
+
+  // 3. One-time token store validates/clones metadata before revoking active tokens and clones returned metadata
+  const ott = createOneTimeTokenStore<{ nested: { note: string } }>({ singleActivePerSubject: true });
+  const first = await ott.issue({
+    subjectId: 'u-ott',
+    purpose: 'reset',
+    metadata: { nested: { note: 'initial' } },
+  });
+  first.record.metadata!.nested.note = 'mutated-after-issue';
+  const checkFirst = await ott.verify(first.token, 'reset');
+  assert.equal(checkFirst.valid, true);
+  if (checkFirst.valid) {
+    assert.equal(checkFirst.record.metadata?.nested.note, 'initial');
+    checkFirst.record.metadata!.nested.note = 'mutated-after-verify';
+  }
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  await assert.rejects(
+    () =>
+      ott.issue({
+        subjectId: 'u-ott',
+        purpose: 'reset',
+        metadata: cyclic as { nested: { note: string } },
+      }),
+    /circular/i
+  );
+  const stillActive = await ott.verify(first.token, 'reset');
+  assert.equal(stillActive.valid, true);
+  if (stillActive.valid) {
+    assert.equal(stillActive.record.metadata?.nested.note, 'initial');
+  }
+});
+
+test('ADR-336: server session store isolates returned records, validates updateData(), rotates atomically, and executeGraphql rejects array variableValues', async () => {
+  // 1. Custom non-cloning backend verifies toPublic() clones roles, scopes, and data
+  const backing = new Map<string, any>();
+  const sessions = createServerSessionStore<{ nested: { role: string } }>({
+    backend: {
+      async getByHash(hash) {
+        return backing.get(hash) ?? null;
+      },
+      async getByPublicId(publicId) {
+        for (const rec of backing.values()) {
+          if (rec.publicId === publicId) return rec;
+        }
+        return null;
+      },
+      async setByHash(hash, rec) {
+        backing.set(hash, rec);
+      },
+      async deleteByHash(hash) {
+        return backing.delete(hash);
+      },
+      async listBySubject(subjectId) {
+        return Array.from(backing.values()).filter((r) => r.subjectId === subjectId);
+      },
+      async deleteBySubject(subjectId, exceptPublicId) {
+        let count = 0;
+        for (const [k, r] of backing.entries()) {
+          if (r.subjectId === subjectId && r.publicId !== exceptPublicId) {
+            backing.delete(k);
+            count += 1;
+          }
+        }
+        return count;
+      },
+      async pruneExpired() {
+        return 0;
+      },
+    },
+  });
+
+  const created = await sessions.create({
+    subjectId: 'u-336',
+    roles: 'admin' as unknown as string[],
+    scopes: ['read'],
+    data: { nested: { role: 'viewer' } },
+  });
+  // Non-array roles string is not split into character array
+  assert.deepEqual(created.record.roles, []);
+  created.record.scopes.push('write');
+  created.record.data.nested.role = 'mutated-after-create';
+
+  const fetched = await sessions.get(created.sessionId);
+  assert.ok(fetched);
+  assert.deepEqual(fetched.scopes, ['read']);
+  assert.equal(fetched.data.nested.role, 'viewer');
+  fetched.scopes.push('admin');
+  fetched.data.nested.role = 'mutated-after-get';
+
+  // 2. updateData() rejects array/primitive updaters instead of spreading numeric keys
+  await assert.rejects(
+    () =>
+      sessions.updateData(
+        created.sessionId,
+        ['bad'] as unknown as Partial<{ nested: { role: string } }>
+      ),
+    TypeError
+  );
+  await assert.rejects(
+    () =>
+      sessions.updateData(
+        created.sessionId,
+        null as unknown as Partial<{ nested: { role: string } }>
+      ),
+    TypeError
+  );
+  const afterBadUpdate = await sessions.get(created.sessionId);
+  assert.ok(afterBadUpdate);
+  assert.equal('0' in afterBadUpdate.data, false);
+  assert.deepEqual(afterBadUpdate.scopes, ['read']);
+  assert.equal(afterBadUpdate.data.nested.role, 'viewer');
+
+  // 3. rotate() validates/clones data before deleting the active session
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  await assert.rejects(
+    () =>
+      sessions.rotate(created.sessionId, {
+        data: cyclic as { nested: { role: string } },
+      }),
+    /circular/i
+  );
+  const stillLive = await sessions.get(created.sessionId);
+  assert.ok(stillLive);
+  assert.equal(stillLive.publicId, created.record.publicId);
+  assert.equal(stillLive.data.nested.role, 'viewer');
+
+  // 4. executeGraphql() fails closed with BAD_USER_INPUT on non-object/array variableValues
+  const { executeGraphql } = await import('../../../src/valdevra/graphql.ts');
+  const schema = defineGraphqlSchema({
+    query: {
+      ping: { type: 'String', resolve: () => 'pong' },
+    },
+  });
+  const arrVarsRes = await executeGraphql({
+    schema,
+    source: 'query { ping }',
+    variableValues: ['injected'] as unknown as Record<string, unknown>,
+  });
+  assert.equal(arrVarsRes.data, null);
+  assert.equal(arrVarsRes.errors?.[0]?.message, 'GraphQL variables must be a plain object');
+  assert.equal(arrVarsRes.errors?.[0]?.extensions?.code, 'BAD_USER_INPUT');
+});
+
+test('ADR-337: OpenAPI caps/cycle-guards schema TS emission, guards malformed params and generated client helpers, and middleware strips #fragment and ignores array headers', async () => {
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import(
+    '../../../src/valdevra/openapi.ts'
+  );
+  const { validateQuery } = await import('../../../src/valdevra/middleware.ts');
+
+  // 1. Cyclic JSON schema in custom toJsonSchema() must not stack overflow
+  const cyclicSchema: Record<string, unknown> = { type: 'object', properties: {} };
+  (cyclicSchema.properties as Record<string, unknown>).self = cyclicSchema;
+
+  // Deeply nested schema (> 32 levels) terminates safely with unknown
+  let deepSchema: Record<string, unknown> = { type: 'string' };
+  for (let i = 0; i < 40; i++) {
+    deepSchema = { type: 'array', items: deepSchema };
+  }
+
+  const badParamsSchema = {
+    safeParse: (input: unknown) => ({ success: true as const, data: input }),
+    toJsonSchema: () => ({ type: 'object', properties: ['bad'], required: 'not-array' }),
+  };
+  const cyclicEndpoint = {
+    id: 'cyclicOp',
+    method: 'POST' as const,
+    path: '/api/cyclic',
+    summary: 'Cyclic schema test',
+    querySchema: badParamsSchema,
+    requestSchema: {
+      safeParse: (input: unknown) => ({ success: true as const, data: input }),
+      toJsonSchema: () => cyclicSchema,
+    },
+    responseSchema: {
+      safeParse: (input: unknown) => ({ success: true as const, data: input }),
+      toJsonSchema: () => deepSchema,
+    },
+    handler: () => ({}),
+  };
+
+  const spec = generateOpenApiSpec({
+    title: 'ADR-337 Test',
+    version: '1.0.0',
+    endpoints: [cyclicEndpoint as any],
+  });
+  const op = spec.paths['/api/cyclic']?.post as Record<string, unknown>;
+  assert.equal(op.parameters, undefined);
+
+  const clientCode = generateTypeScriptClient(spec, [cyclicEndpoint as any]);
+  assert.match(clientCode, /self\?: unknown;/);
+  assert.match(clientCode, /Array<unknown>/);
+  assert.match(clientCode, /!extra \|\| typeof extra !== 'object' \|\| Array\.isArray\(extra\)/);
+  assert.match(clientCode, /!query \|\| typeof query !== 'object' \|\| Array\.isArray\(query\)/);
+
+  // 2. Pipeline ignores array req.headers and validateQuery strips #fragment
+  const pipe = createPipeline().use(
+    validateQuery(v.object({ page: v.string().min(1) }))
+  );
+  const res = await pipe.handle(
+    {
+      method: 'GET',
+      path: '/items?page=2#section-top',
+      headers: ['not-a-header-map'] as unknown as Record<string, string>,
+    },
+    (ctx) => {
+      ctx.res.body = {
+        validated: ctx.state.validatedQuery,
+        hasZeroHeader: '0' in (ctx.req.headers ?? {}),
+      };
+    }
+  );
+  assert.equal(res.response.status, 200);
+  const body = res.response.body as { validated: { page: string }; hasZeroHeader: boolean };
+  assert.equal(body.validated.page, '2');
+  assert.equal(body.hasZeroHeader, false);
+});
+
+test('ADR-338: testHttp rejects mismatched RegExp/Set/Map in expectJson(), guards array query/headers/cookies and response headers, and blocks control-char cookie values', async () => {
+  const { createTestHttpClient } = await import('../../../src/valdevra/testHttp.ts');
+
+  const client = createTestHttpClient({
+    pipeline: {
+      async handle(req) {
+        return {
+          response: {
+            status: 200,
+            headers: (req.path === '/bad-headers'
+              ? ['not-headers']
+              : { 'content-type': 'application/json' }) as unknown as Record<string, string>,
+            body: { ok: true, cookie: req.headers?.cookie ?? '', hasZeroQuery: '0' in (req.query ?? {}) },
+          },
+          totalDurationMs: 0,
+          traces: [],
+          state: {},
+        };
+      },
+    },
+  });
+
+  // 1. setCookie() rejects control characters in cookie values and non-string values
+  client.setCookie('evil', 'val\r\nInjected: 1');
+  client.setCookie('nonStr', 123 as unknown as string);
+  client.setCookie('good', 'clean');
+  assert.deepEqual(client.getCookies(), { good: 'clean' });
+
+  // 2. request() ignores array query, array headers, and control-char cookie values
+  const res = await client.get('/echo', {
+    query: ['injected'] as unknown as Record<string, string>,
+    headers: ['bad-hdr'] as unknown as Record<string, string>,
+    cookies: { ctrl: 'bad\nval', ok: 'yes' },
+  });
+  res.expectStatus(200);
+  await res.expectJson({ ok: true, cookie: 'good=clean; ok=yes', hasZeroQuery: false });
+
+  // 3. expectJson() distinguishes plain objects from RegExp/Set/Map
+  await assert.rejects(() => res.expectJson(/foo/ as unknown as Record<string, unknown>));
+  await assert.rejects(() => res.expectJson(new Set([1]) as unknown as Record<string, unknown>));
+  await assert.rejects(() => res.expectJson(new Map([['a', 1]]) as unknown as Record<string, unknown>));
+
+  // 4. buildFetchFromPipeline ignores array response headers without injecting numeric header keys
+  const badHdrRes = await client.get('/bad-headers');
+  badHdrRes.expectStatus(200);
+  assert.equal('0' in badHdrRes.headers, false);
+});
+
+
+
+
 

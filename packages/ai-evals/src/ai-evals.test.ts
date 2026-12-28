@@ -714,3 +714,74 @@ test('@valdevra/ai-evals ADR-315: replay stream, observability report, and tool 
   assert.deepEqual(report.toolTrajectory, ['ping']);
 });
 
+test('@valdevra/ai-evals ADR-327: PII guardrail fails closed when tool args exceed MAX_GUARDRAIL_WALK_DEPTH', () => {
+  let deep: Record<string, unknown> = { email: 'secret@example.com' };
+  for (let i = 0; i < 66; i++) {
+    deep = { nested: deep };
+  }
+
+  const redactGuard = createPiiRedactionGuardrail({ mode: 'redact' });
+  const redactVerdict = redactGuard.evaluateToolCall!({} as never, deep, {} as never) as {
+    allowed: boolean;
+    modifiedArgs?: Record<string, unknown>;
+  };
+  assert.equal(redactVerdict.allowed, true);
+  assert.ok(redactVerdict.modifiedArgs);
+  const serialized = JSON.stringify(redactVerdict.modifiedArgs);
+  assert.equal(serialized.includes('secret@example.com'), false);
+  assert.ok(serialized.includes('[MaxDepth]'));
+
+  const blockGuard = createPiiRedactionGuardrail({ mode: 'block' });
+  const blockVerdict = blockGuard.evaluateToolCall!({} as never, deep, {} as never) as {
+    allowed: boolean;
+    reason?: string;
+  };
+  assert.equal(blockVerdict.allowed, false);
+  assert.ok(blockVerdict.reason?.includes('max_depth_exceeded'));
+});
+
+test('@valdevra/ai-evals ADR-332: observability isolates colliding callIds across invocations and eval retains usage on throw', async () => {
+  const obs = createAiObservabilityPlugin({ service: 'dup-callid' });
+  const tool = defineTool({ name: 'fetch', description: 'Fetch', execute: () => ({ ok: true }) });
+  const ctxA = { invocationId: 'inv-1', agentName: 'agentA', callId: 'call_1' } as never;
+  const ctxB = { invocationId: 'inv-2', agentName: 'agentB', callId: 'call_1' } as never;
+
+  const startMsg = createTextMessage('user', 'go');
+  await obs.plugin.onRunStart!(ctxA, startMsg);
+  await obs.plugin.onRunStart!(ctxB, startMsg);
+  await obs.plugin.beforeTool!(tool, {}, ctxA);
+  await obs.plugin.beforeTool!(tool, {}, ctxB);
+  await obs.plugin.afterTool!(tool, {}, { ok: true }, ctxA);
+  await obs.plugin.onError!(ctxB, new Error('B failed'));
+  await obs.plugin.onRunEnd!(ctxA, []);
+
+  const traces = obs.getTraces();
+  const traceA = traces.find((t) => t.rootName === 'ai.run:agentA');
+  const traceB = traces.find((t) => t.rootName === 'ai.run:agentB');
+  assert.equal(traceA?.spans.find((s) => s.name === 'ai.tool')?.status, 'ok');
+  assert.equal(traceB?.spans.find((s) => s.name === 'ai.tool')?.status, 'error');
+
+  let turn = 0;
+  const report = await runAgentEvaluation({
+    dataset: defineEvalDataset({
+      id: 'ds-332',
+      name: 'Partial usage on failure',
+      cases: [{ id: 'c1', turns: ['turn 1', 'turn 2'] }],
+    }),
+    runner: {
+      async run() {
+        turn += 1;
+        if (turn === 2) throw new Error('turn 2 exploded');
+        return {
+          finalText: 'turn 1 ok',
+          events: [],
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, cachedInputTokens: 0, reasoningTokens: 0, estimatedCostUsd: 0.01 },
+          state: {},
+        };
+      },
+    },
+  });
+  assert.equal(report.failedCases, 1);
+  assert.equal(report.totalUsage.totalTokens, 15);
+  assert.equal(report.totalUsage.estimatedCostUsd, 0.01);
+});
