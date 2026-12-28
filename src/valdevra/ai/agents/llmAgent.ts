@@ -1,6 +1,6 @@
 import { adaptSchema } from '../../adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_AGENT_JSON_KEYS } from '../../htmlInternals.ts';
-import { isPlainObject, own, setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, own, setOwn, toSafeString } from '../../runtimeInternals.ts';
 import {
   BaseAgent,
   sortPluginsByPriority,
@@ -138,7 +138,7 @@ function safeStringifyStateValue(val: unknown): string {
       return v;
     });
   } catch {
-    return String(val);
+    return toSafeString(val, '[Unserializable]');
   }
 }
 

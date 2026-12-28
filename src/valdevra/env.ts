@@ -1,6 +1,6 @@
 import type { StandardSchemaV1 } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_CONFIG_KEYS } from './htmlInternals.ts';
-import { own } from './runtimeInternals.ts';
+import { own, toSafeString } from './runtimeInternals.ts';
 import { safeJsonParse } from './security.ts';
 import type { JsonSchemaNode, Schema } from './validator.ts';
 
@@ -1066,7 +1066,7 @@ function safeSerializeForCompare(value: unknown): string {
       return v;
     });
   } catch {
-    return String(value);
+    return toSafeString(value, '[Unserializable]');
   }
 }
 

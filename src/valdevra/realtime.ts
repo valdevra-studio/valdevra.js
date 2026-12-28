@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
-import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, setOwn, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, setOwn, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
 
@@ -704,7 +704,7 @@ function extractRawText(raw: unknown): { ok: true; text: string; bytes: number }
     return { ok: true, text: utf8Dec.decode(view), bytes: view.byteLength };
   }
   if (typeof raw === 'object' && raw !== null && 'toString' in raw) {
-    const text = String(raw);
+    const text = toSafeString(raw);
     return { ok: true, text, bytes: utf8.encode(text).byteLength };
   }
   return { ok: false };
@@ -1295,7 +1295,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     sendSocketMessage(socket, {
       type: 'channel:error',
       code: 'UNKNOWN_MESSAGE_TYPE',
-      message: `Unsupported message type "${String(msgType)}"`,
+      message: `Unsupported message type "${toSafeString(msgType)}"`,
     });
   }
 

@@ -1193,7 +1193,7 @@ async function startServer() {
   });
 
   app.get('/api/valdevra/channels/:room/events', asyncRoute(async (req, res) => {
-    const rawRoom = String(req.params.room ?? '');
+    const rawRoom = typeof req.params.room === 'string' ? req.params.room : '';
     if (CONTROL_CHAR_RE.test(rawRoom)) {
       res.status(400).json({ ok: false, error: 'Invalid room name' });
       return;
@@ -1351,7 +1351,10 @@ async function startServer() {
           region: { type: 'String', defaultValue: 'eu-west' },
         },
         resolve: (_src, args) => {
-          const trimmedName = String(args.name ?? '').trim();
+          if (typeof args.name !== 'string') {
+            throw new Error('Project name must be a string between 2 and 50 characters.');
+          }
+          const trimmedName = args.name.trim();
           if (trimmedName.length < 2 || trimmedName.length > 50) {
             throw new Error('Project name must be between 2 and 50 characters.');
           }
@@ -1934,6 +1937,22 @@ async function startServer() {
       ? (body.attachments.slice(0, 10) as FormFileInputLike[])
       : [];
 
+    const rawWorkspaceName = body.workspaceName;
+    const rawOwnerEmail = body.ownerEmail;
+    const rawReplicas = body.replicas;
+    if (
+      (rawWorkspaceName !== undefined && typeof rawWorkspaceName !== 'string') ||
+      (rawOwnerEmail !== undefined && typeof rawOwnerEmail !== 'string') ||
+      (rawReplicas !== undefined && typeof rawReplicas !== 'number' && typeof rawReplicas !== 'string')
+    ) {
+      res.status(400).json({
+        ok: false,
+        formError: 'Invalid form field types.',
+        fieldErrors: {},
+      });
+      return;
+    }
+
     const serverForm = createForm<{
       workspaceName: string;
       ownerEmail: string;
@@ -1944,11 +1963,11 @@ async function startServer() {
       id: 'server-onboarding-form',
       schema: WorkspaceOnboardingFormSchema,
       initialValues: {
-        workspaceName: String(body.workspaceName ?? ''),
-        ownerEmail: String(body.ownerEmail ?? ''),
+        workspaceName: rawWorkspaceName ?? '',
+        ownerEmail: rawOwnerEmail ?? '',
         target:
           body.target === 'node' || body.target === 'static' ? body.target : 'edge',
-        replicas: Number(body.replicas ?? 1),
+        replicas: rawReplicas === undefined ? 1 : Number(rawReplicas),
         team: teamRaw,
       },
       validate: (values) => {

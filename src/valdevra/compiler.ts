@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, fnv1aHex, setOwn, utf8 } from './runtimeInternals.ts';
+import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, fnv1aHex, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
 const STATIC_IMPORT_BODY_RE =
@@ -1407,7 +1407,7 @@ function replaceMatchedMaskPositions(
 function serializeDefineValue(val: CompilerDefineValue): string {
   if (val === null) return 'null';
   if (typeof val === 'boolean' || typeof val === 'number') return String(val);
-  return JSON.stringify(String(val));
+  return JSON.stringify(toSafeString(val));
 }
 
 function eliminateBalancedDeadBranches(source: string): { code: string; folded: number } {

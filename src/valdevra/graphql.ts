@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GRAPHQL_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, isPlainObject, own, setSafeOwn as setSafeGraphqlField, utf8, utf8Dec } from './runtimeInternals.ts';
+import { formatErrorMessage, isContentLengthExceeded, isPlainObject, own, setSafeOwn as setSafeGraphqlField, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { TableDefinition } from './repository.ts';
 
@@ -193,7 +193,7 @@ export function createDataLoader<K, V>(
       if (!Array.isArray(keys)) return Promise.resolve([]);
       return Promise.all(
         keys.map((k) =>
-          load(k).catch((err) => (err instanceof Error ? err : new Error(String(err))))
+          load(k).catch((err) => (err instanceof Error ? err : new Error(formatErrorMessage(err))))
         )
       );
     },

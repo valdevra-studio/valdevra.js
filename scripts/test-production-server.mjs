@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const expectedRelease = JSON.parse(
+  await fs.readFile(path.join(rootDir, 'packages', 'valdevra', 'package.json'), 'utf8')
+).version;
 await Promise.all([
   fs.access(path.join(rootDir, '.server.mjs')),
   fs.access(path.join(rootDir, 'dist', 'index.html')),
@@ -534,6 +537,30 @@ try {
     throw new Error(`GraphQL registerProject accepted invalid 1-char name: ${JSON.stringify(gqlBadNameJson)}`);
   }
 
+  const gqlNonStringNameRes = await fetch(`http://127.0.0.1:${port}/api/graphql`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      query: 'mutation($n: String!) { registerProject(name: $n, target: "edge") { id } }',
+      variables: { n: { nested: true } },
+    }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const gqlNonStringNameJson = await gqlNonStringNameRes.json();
+  if (!Array.isArray(gqlNonStringNameJson?.errors) || gqlNonStringNameJson.errors.length === 0) {
+    throw new Error(`GraphQL registerProject accepted non-string object name: ${JSON.stringify(gqlNonStringNameJson)}`);
+  }
+
+  const badFormTypeRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/forms/submit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceName: { bad: true }, ownerEmail: 'a@b.dev', replicas: 2 }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  if (badFormTypeRes.status !== 400) {
+    throw new Error(`/api/valdevra/forms/submit non-string workspaceName did not reject with 400 (got ${badFormTypeRes.status}).`);
+  }
+
   const rscBadIdRes = await fetch(`http://127.0.0.1:${port}/api/valdevra/rsc/action`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -564,7 +591,7 @@ try {
     openGateReqs.length !== 8 ||
     analyticsOverview?.domainProDistribution?.['PRO-5'] !== 30 ||
     analyticsOverview?.domainProDistribution?.['PRO-4'] !== 8 ||
-    analyticsOverview?.repository?.releaseVersion !== '1.1.2' ||
+    analyticsOverview?.repository?.releaseVersion !== expectedRelease ||
     analyticsOverview?.verification?.hostedCiVerified !== false
   ) {
     throw new Error(`Unexpected PRO Analytics overview payload: ${JSON.stringify(analyticsOverview?.reconciliation)}`);
@@ -613,7 +640,7 @@ try {
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-372`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-376`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {

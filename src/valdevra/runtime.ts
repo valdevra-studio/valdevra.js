@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { readHeaderCI, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
+import { formatErrorMessage, readHeaderCI, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
 import {
   createContainer,
   type CaptiveDependencyIssue,
@@ -708,7 +708,7 @@ export function createValdevraApp(options: {
         ok: false,
         critical: entry.critical,
         latencyMs: Number((performance.now() - start).toFixed(3)),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: formatErrorMessage(err),
         ...(timedOut ? { timedOut: true } : {}),
       };
     } finally {

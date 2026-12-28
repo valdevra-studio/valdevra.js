@@ -1,7 +1,23 @@
 # Valdevra.js (`VWF`) Implementation Status & Master Roadmap
 
-Last verified: **2026-12-28** (`ADR-372`)
+Last verified: **2026-12-28** (`ADR-376`)
 Runtime baseline: **Node.js `v20.20.2`, `v22.24.0`, and current Linux container Node runtime** | **TypeScript `7.0.2`** | **0 external runtime deps across unified `valdevra` + 11 private internal workspaces**
+
+### Local verification update — 2026-12-28 (`ADR-376`)
+
+On the current workspace (`ADR-376`, under **Master Engineering Directive V8.0**), shared `toSafeString()` from `src/valdevra/runtimeInternals.ts` was applied across **9 purely server-side modules** (`cloudArtifacts.ts`, `repository.ts`, `auth.ts`, `realtime.ts`, `jobs.ts`, `artifacts.ts`, `integrations.ts`, `edgeHttp.ts`, `storage.ts`) so `Object.create(null)` and objects with throwing `toString()` hooks never crash validation, signing, classification, or error-formatting paths (zero `@valdevra/core` browser ESM bundle impact; unchanged `453,186 B` minified / `153,595 B` gzip -9 under the `153,600 B` ceiling). Remaining `JSON.parse()` call sites in `data.ts`, `view.ts`, `store.ts`, `ai/models/sse.ts`, and `ai/protocols/mcp.ts` were audited and confirmed already validated. A regression test exercising all 9 server modules was added to `packages/server/src/server.test.ts`. Total ADRs are now **`367`**, verified Markdown docs **`437`**, and `npm run test:workspaces` **`599`** tests (`snap-0002-adr-376`).
+
+### Local verification update — 2026-12-28 (`ADR-375`)
+
+On the current workspace (`ADR-375`, under **Master Engineering Directive V8.0**), a complete project audit hardened reactive collection debug names (`signals.ts`: `createSelector`, `createReactiveMap`, `createReactiveSet`), view rendering/hydration and `For`/`Kbd` (`view.ts`, `viewProComponents.ts`), validation/cursor/tag/CSRF/i18n/diagnostic coercions (`adapters.ts`, `data.ts`, `i18n.ts`, `benchmarks.ts`, `tenancy.ts`, `deployers.ts`, `cli.ts`), and `server.ts` request guards (`/api/valdevra/forms/submit` non-string/invalid field types returning HTTP `400`, GraphQL `registerProject` rejecting non-string `name`, `/api/valdevra/channels/:room/events` string guard). Shared `sanitizeFiniteInt()` gained an optional `max = Infinity` upper-bound parameter, eliminating 10 duplicate clamping expressions across `view.ts`, `viewProComponents.ts`, `i18n.ts`, `data.ts`, `governance.ts`, and `router.ts` while keeping `@valdevra/core` browser ESM gzip under the `153,600 B` ceiling (`153,595 B` gz; minified `453,186 B`). Regression checks were added in `packages/core/src/core.test.ts` and `scripts/test-production-server.mjs`. Total ADRs are now **`366`**, verified Markdown docs **`436`**, and `npm run test:workspaces` **`598`** tests (`snap-0002-adr-375`).
+
+### Local verification update — 2026-12-28 (`ADR-374`)
+
+On the current workspace (`ADR-374`, under **Master Engineering Directive V8.0**), a shared `toSafeString(value, fallback)` helper was added to `src/valdevra/runtimeInternals.ts` (reused by `formatErrorMessage()` and replacing the duplicate `safeToString()` helper in `sandbox.ts`) and applied across 10 modules (`env.ts`, `ai/agents/llmAgent.ts`, `telemetry.ts`, `router.ts`, `i18n.ts`, `view.ts`, `form.ts`, `viewComponents.ts`, `viewProComponents.ts`, `compiler.ts`) so `Object.create(null)` and objects with throwing `toString()`/`toJSON()` hooks never crash runtime paths or `catch` blocks. A regression test was added in `packages/core/src/core.test.ts` covering direct `toSafeString()` semantics, `serializeSearchParams()`, `buildHref()`, `createI18n().t()`, `createTracer().toOtlpJson()`, `diffConfig()`, `createToastStore()`, and the `sandbox.ts` deduplication invariant. Total ADRs are now **`365`**, verified Markdown docs **`435`**, and `npm run test:workspaces` **`597`** tests (`snap-0002-adr-374`).
+
+### Local verification update — 2026-12-28 (`ADR-373`)
+
+On the current workspace (`ADR-373`, under **Master Engineering Directive V8.0**), all 22 remaining inline `instanceof Error ? ... : String(...)` and `new Error(String(...))` expressions across 14 modules (`view.ts`, `viewInterop.ts`, `signals.ts`, `runtime.ts`, `store.ts`, `governance.ts`, `data.ts`, `seoA11y.ts`, `testing.ts`, `streaming.ts`, `graphql.ts`, `integrations.ts`, `react.tsx`, `sandbox.ts`) were replaced with the shared `formatErrorMessage()` helper from `src/valdevra/runtimeInternals.ts`, leaving zero raw `String(err)` fallbacks anywhere in `src/valdevra/`. A regression test was added in `packages/core/src/core.test.ts` verifying source invariants and safe handling of thrown `Object.create(null)` values in `expect().toThrow()`, `createTestSuite()`, and `createAsyncResource()`. Total ADRs are now **`364`**, verified Markdown docs **`434`**, and `npm run test:workspaces` **`596`** tests (`snap-0002-adr-373`).
 
 ### Local verification update — 2026-12-28 (`ADR-372`)
 

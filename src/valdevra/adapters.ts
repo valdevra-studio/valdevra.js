@@ -1,6 +1,6 @@
 import type { LogLevel } from './env.ts';
 import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { isPlainObject as isPlain, MAX_SAFE_TIMER_MS, readHeaderCI, utf8 } from './runtimeInternals.ts';
+import { isPlainObject as isPlain, MAX_SAFE_TIMER_MS, readHeaderCI, toSafeString, utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { safeJsonParse } from './security.ts';
 import type { SafeParseResult, Schema, ValidationIssue } from './validator.ts';
@@ -145,8 +145,8 @@ function formatStandardPath(
   return path
     .map((segment) =>
       typeof segment === 'object' && segment !== null && 'key' in segment
-        ? String(segment.key)
-        : String(segment)
+        ? toSafeString(segment.key)
+        : toSafeString(segment)
     )
     .join('.');
 }
@@ -559,8 +559,8 @@ export function adaptRedisLikeCache(
             if (typeof key === 'string') found.push(key);
           }
         }
-        if (nextCursor === undefined || nextCursor === null) break;
-        const nextCursorKey = String(nextCursor);
+        if (typeof nextCursor !== 'string' && typeof nextCursor !== 'number') break;
+        const nextCursorKey = toSafeString(nextCursor);
         if (nextCursorKey === '0' || seenCursors.has(nextCursorKey)) break;
         seenCursors.add(nextCursorKey);
         cursor = nextCursor;

@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_SSR_DATA_KEYS } from './htmlInternals.ts';
-import { setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, setOwn } from './runtimeInternals.ts';
 import {
   Component,
   createContext,
@@ -222,7 +222,7 @@ export function ValdevraIsland<TProps extends Record<string, unknown>>({
     serializedProps = JSON.stringify(props ?? {});
   } catch (err) {
     throw new TypeError(
-      `ValdevraIsland("${name}") props must be JSON-serializable: ${err instanceof Error ? err.message : String(err)}`
+      `ValdevraIsland("${name}") props must be JSON-serializable: ${formatErrorMessage(err)}`
     );
   }
   return (
@@ -396,7 +396,7 @@ export function useAiAgentRun(
         return res;
       } catch (err) {
         if (seq !== runSeqRef.current) return null;
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatErrorMessage(err);
         setError(msg);
         setStatus('error');
         return null;
@@ -443,7 +443,7 @@ export function useAiAgentRun(
         return resumed;
       } catch (err) {
         if (seq !== runSeqRef.current) return null;
-        setError(err instanceof Error ? err.message : String(err));
+        setError(formatErrorMessage(err));
         setStatus('error');
         return null;
       }

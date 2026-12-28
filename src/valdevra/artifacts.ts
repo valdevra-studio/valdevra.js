@@ -4,7 +4,7 @@ import {
   toBase64Url as toBase64UrlBytes,
 } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { isIsoExpired, isPlainObject as isPlainRecord, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isIsoExpired, isPlainObject as isPlainRecord, setOwn, toSafeIso, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -193,7 +193,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
 
   function assertSafeArtifactKey(rawKey: string): string {
     if (typeof rawKey !== 'string') {
-      throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${String(rawKey)}"`);
+      throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe artifact key: "${toSafeString(rawKey)}"`);
     }
     const rawStr = rawKey;
     if (CONTROL_CHAR_RE.test(rawStr)) {

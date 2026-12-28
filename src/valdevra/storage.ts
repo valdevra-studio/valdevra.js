@@ -17,6 +17,7 @@ import {
   MAX_SAFE_TIMER_MS,
   setOwn as defineSafeProp,
   toSafeIso,
+  toSafeString,
   utf8,
   utf8Dec,
 } from './runtimeInternals.ts';
@@ -3547,7 +3548,7 @@ export function createStorageRegistry(): StorageRegistry {
     setDefault(name) {
       const cleanName = typeof name === 'string' ? name.trim() : '';
       if (!cleanName || !disks.has(cleanName)) {
-        throw new ValdevraStorageError('DISK_NOT_FOUND', `Storage disk "${String(name)}" is not registered`, 404);
+        throw new ValdevraStorageError('DISK_NOT_FOUND', `Storage disk "${toSafeString(name)}" is not registered`, 404);
       }
       defaultName = cleanName;
       return registry;

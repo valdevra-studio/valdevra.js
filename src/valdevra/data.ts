@@ -9,6 +9,7 @@ import {
 import {
   B64_ALPHA,
   encodeBytesToBase64,
+  formatErrorMessage,
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own,
@@ -16,8 +17,10 @@ import {
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeJsonTree,
+  sanitizeSafeTimeoutMs,
   sanitizeShallowRecord as sanitizeObjectKeys,
   setOwn as defineSafeProp,
+  toSafeString,
   utf8 as UTF8_ENCODER,
   utf8Dec,
 } from './runtimeInternals.ts';
@@ -1128,7 +1131,7 @@ async function runWithRetry<T>(
         throw err;
       }
       const rawWait = Math.round(baseDelay * Math.pow(backoff, attempt - 1));
-      const waitMs = Number.isFinite(rawWait) ? Math.min(MAX_SAFE_TIMER_MS, Math.max(0, rawWait)) : MAX_SAFE_TIMER_MS;
+      const waitMs = sanitizeSafeTimeoutMs(rawWait, MAX_SAFE_TIMER_MS, 0);
       if (waitMs > 0) {
         await new Promise<void>((resolve) => {
           let onAbort: (() => void) | undefined;
@@ -1305,7 +1308,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         const dynamicTags =
           typeof loader.tags === 'function' ? loader.tags(validatedInput, result) : loader.tags ?? [];
         const mergedTags = Array.from(
-          new Set([...(opts.tags ?? []), ...dynamicTags].map((t) => String(t).trim()).filter(Boolean))
+          new Set([...(opts.tags ?? []), ...dynamicTags].map((t) => toSafeString(t).trim()).filter(Boolean))
         );
 
         const ts = now();
@@ -1502,7 +1505,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
         return res.data;
       } catch (err) {
         if (!disposed && !callSignal.aborted && isFreshEpoch(cacheKey, startClearEpoch, startKeyEpoch)) {
-          const normalized = err instanceof Error ? err : new Error(String(err));
+          const normalized = err instanceof Error ? err : new Error(formatErrorMessage(err));
           batch(() => {
             errorSig.set(normalized);
             statusSig.set('error');
@@ -3053,7 +3056,8 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         ? ref.path
         : `${baseOrigin}${ref.path.startsWith('/') ? ref.path : `/${ref.path}`}`;
       const csrf = callOpts.csrfToken ?? defaultCsrf;
-      if (CONTROL_CHAR_RE.test(targetUrl) || CONTROL_CHAR_RE.test(ref.id) || (csrf != null && CONTROL_CHAR_RE.test(String(csrf)))) {
+      const csrfStr = csrf == null ? '' : toSafeString(csrf);
+      if (CONTROL_CHAR_RE.test(targetUrl) || CONTROL_CHAR_RE.test(ref.id) || (csrfStr && CONTROL_CHAR_RE.test(csrfStr))) {
         throw new ValdevraDataError('ACTION_VALIDATION_ERROR', 'Control characters in action request', 400);
       }
 
@@ -3063,7 +3067,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         'x-requested-with': 'ValdevraActionClient',
         'x-valdevra-action-mode': 'fetch',
         'x-valdevra-action': ref.id,
-        ...(csrf ? { 'x-valdevra-csrf': String(csrf) } : {}),
+        ...(csrfStr ? { 'x-valdevra-csrf': csrfStr } : {}),
       };
 
       let body: BodyInit | undefined;
@@ -3231,7 +3235,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         emitSnap();
         return res;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = formatErrorMessage(err);
         if (callEpoch === resetEpoch) {
           batch(() => {
             const nextPending = Math.max(0, pendingCountSig.peek() - 1);

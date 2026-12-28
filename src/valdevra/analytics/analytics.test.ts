@@ -239,7 +239,7 @@ test('diffAnalyticsSnapshots classifies ADDED, REMOVED, FIXED, NEWLY_VERIFIED, R
   assert.ok(diff.regressions.length >= 2);
 });
 
-test('analytics store records ADR-243 -> ADR-367 progression and notifies SSE listeners', () => {
+test('analytics store records ADR-243 -> ADR-376 progression and notifies SSE listeners', async () => {
   const baseline = createBaselineAnalyticsSnapshot();
   assert.equal(baseline.repository.latestAdr, 'ADR-243');
   assert.equal(baseline.repository.releaseVersion, '1.1.1');
@@ -248,7 +248,7 @@ test('analytics store records ADR-243 -> ADR-367 progression and notifies SSE li
   const initialDiff = store.getLatestDiff();
   assert.ok(initialDiff);
   assert.equal(initialDiff.previousSnapshotId, 'snap-0001-adr-243');
-  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-372');
+  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-376');
   assert.equal(initialDiff.regressions.length, 0);
   assert.ok(initialDiff.metricDeltas.proReadinessDelta > 0);
 
@@ -259,7 +259,13 @@ test('analytics store records ADR-243 -> ADR-367 progression and notifies SSE li
 
   const svc = createAnalyticsDashboardService(store);
   const overview = svc.getOverview();
-  assert.equal(overview.repository.releaseVersion, '1.1.2');
+  const expectedRelease = JSON.parse(
+    (await import('node:fs')).readFileSync(
+      (await import('node:path')).resolve(process.cwd(), 'packages/valdevra/package.json'),
+      'utf8'
+    )
+  ).version;
+  assert.equal(overview.repository.releaseVersion, expectedRelease);
   assert.equal(overview.domainProDistribution['PRO-5'], 30);
   assert.equal(overview.domainProDistribution['PRO-4'], 8);
   assert.equal(overview.proDistribution['PRO-5'], 10);
@@ -285,10 +291,10 @@ test('compareSnapshots handles missing IDs safely and store enforces 50-snapshot
   const store = createAnalyticsSnapshotStore();
   const svc = createAnalyticsDashboardService(store);
 
-  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-372'), null);
+  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-376'), null);
   assert.equal(svc.compareSnapshots('snap-0001-adr-243', 'missing-id'), null);
 
-  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-372');
+  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-376');
   assert.ok(pairDiff);
   assert.equal(pairDiff.counts.NEWLY_VERIFIED, 3);
   assert.equal(pairDiff.regressions.length, 0);
@@ -349,13 +355,16 @@ test('verification evidence counts and ADR inventory align with measured workspa
     .filter((f) => /^ADR-\d+.*\.md$/.test(f));
   const repo = resolveHonestRepositoryMetadata();
 
-  assert.equal(repo.latestAdr, 'ADR-372');
-  assert.equal(repo.releaseVersion, '1.1.2');
+  const unifiedPkg = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'packages/valdevra/package.json'), 'utf8')
+  ) as { version: string };
+  assert.equal(repo.latestAdr, 'ADR-376');
+  assert.equal(repo.releaseVersion, unifiedPkg.version);
   assert.equal(repo.adrCount, adrFiles.length);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsCount, 71);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsPassed, 71);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workflowTestsPassed, 9);
-  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workspaceTestsCount, 595);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workspaceTestsCount, 599);
 });
 
 test('analytics overview exposes all 53 scored requirements with exact P0/P1/P2 open gate contracts', () => {

@@ -9,6 +9,7 @@ import {
   sanitizeSafeTimeoutMs,
   sanitizeShallowRecord,
   setOwn,
+  toSafeString,
 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { ValdevraValidationError } from './validator.ts';
@@ -272,7 +273,7 @@ function toOtlpAttributes(attrs: Record<string, TraceAttributeValue>): OtlpKeyVa
         ? { key, value: { intValue: String(val) } }
         : { key, value: { doubleValue: val } };
     }
-    return { key, value: { stringValue: String(val) } };
+    return { key, value: { stringValue: toSafeString(val, '[Unserializable]') } };
   });
 }
 

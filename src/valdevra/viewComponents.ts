@@ -1,4 +1,4 @@
-import { MAX_SAFE_TIMER_MS, own } from './runtimeInternals.ts';
+import { MAX_SAFE_TIMER_MS, own, sanitizeFiniteInt, toSafeString } from './runtimeInternals.ts';
 import { effect, signal, type Signal } from './signals.ts';
 import {
   computeVirtualWindow,
@@ -864,8 +864,8 @@ export function createToastStore(options: ToastStoreOptions = {}): ToastStore {
       input.durationMs === undefined ? defaultDuration : clampTimerMs(input.durationMs, defaultDuration);
     const entry: ToastItem = {
       id,
-      title: String(input.title ?? '').trim() || 'Notification',
-      ...(input.description ? { description: String(input.description) } : {}),
+      title: toSafeString(input.title ?? '').trim() || 'Notification',
+      ...(input.description ? { description: toSafeString(input.description) } : {}),
       tone: input.tone ?? 'info',
       durationMs,
       createdAt: Date.now(),
@@ -1204,11 +1204,9 @@ export function computePaginationRange(
   totalPages: number,
   siblingCount = 1
 ): PaginationToken[] {
-  const total = Number.isFinite(totalPages) ? Math.max(1, Math.floor(totalPages)) : 1;
-  const page = Number.isFinite(currentPage)
-    ? Math.min(total, Math.max(1, Math.floor(currentPage)))
-    : 1;
-  const siblings = Number.isFinite(siblingCount) ? Math.max(0, Math.floor(siblingCount)) : 1;
+  const total = sanitizeFiniteInt(totalPages, 1, 1);
+  const page = Math.min(total, sanitizeFiniteInt(currentPage, 1, 1));
+  const siblings = sanitizeFiniteInt(siblingCount, 1, 0);
 
   if (total <= siblings * 2 + 5) {
     return Array.from({ length: total }, (_, i) => i + 1);
@@ -1253,10 +1251,10 @@ export interface PaginationProps {
  */
 export const Pagination = defineComponent<PaginationProps>(
   (props) => {
-    const total = Number.isFinite(props.totalPages) ? Math.max(1, Math.floor(props.totalPages)) : 1;
+    const total = sanitizeFiniteInt(props.totalPages, 1, 1);
     const getPage = (): number => {
       const raw = isReadableSignal(props.page) ? props.page.get() : props.page;
-      return Number.isFinite(raw) ? Math.min(total, Math.max(1, Math.floor(raw))) : 1;
+      return Math.min(total, sanitizeFiniteInt(raw, 1, 1));
     };
     const goTo = (next: number) => {
       const clamped = Math.min(total, Math.max(1, Math.floor(next)));

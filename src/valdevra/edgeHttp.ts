@@ -19,6 +19,7 @@ import {
   readHeaderCI,
   setSafeOwn as setSafeEdgeProperty,
   toSafeIso,
+  toSafeString,
   utf8,
   utf8Dec,
 } from './runtimeInternals.ts';
@@ -99,7 +100,7 @@ export function serializeCookie(
   options: CookieSerializeOptions = {}
 ): string {
   if (typeof name !== 'string' || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
-    throw new Error(`Invalid cookie name "${String(name)}"`);
+    throw new Error(`Invalid cookie name "${toSafeString(name)}"`);
   }
   if (typeof value !== 'string') {
     throw new TypeError('Cookie value must be a string');
@@ -134,7 +135,7 @@ export function serializeCookie(
   if (safeOptions.secure) parts.push('Secure');
   if (safeOptions.sameSite) {
     if (safeOptions.sameSite !== 'Strict' && safeOptions.sameSite !== 'Lax' && safeOptions.sameSite !== 'None') {
-      throw new Error(`Invalid cookie SameSite value "${String(safeOptions.sameSite)}"`);
+      throw new Error(`Invalid cookie SameSite value "${toSafeString(safeOptions.sameSite)}"`);
     }
     parts.push(`SameSite=${safeOptions.sameSite}`);
   }

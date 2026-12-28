@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE } from './htmlInternals.ts';
-import { bytesToHex, fnv1aHex, own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, sanitizeShallowRecord, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { bytesToHex, fnv1aHex, formatErrorMessage, own, sanitizeFiniteInt, sanitizeFiniteNumber, sanitizeSafeTimeoutMs, sanitizeShallowRecord, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -930,7 +930,7 @@ export function createCapabilityRegistry(options: {
   }
 
   function checkRateLimit(cleanId: string, policy: CapabilityRateLimitPolicy, actorId?: string): void {
-    const safeWindowMs = Number.isFinite(policy.windowMs) ? Math.max(1, policy.windowMs) : 60_000;
+    const safeWindowMs = sanitizeFiniteNumber(policy.windowMs, 60_000, 1);
     const safeMaxCalls = sanitizeFiniteInt(policy.maxCalls, 1, 1);
     const key = JSON.stringify([cleanId, actorId ?? 'anonymous']);
     const now = Date.now();
@@ -1166,7 +1166,7 @@ export function createCapabilityRegistry(options: {
           // Hook failure must not mask primary error
         }
       }
-      emitGovAudit(options.auditLog, 'capability', 'capability:invoke', 'error', cleanId, invokeOpts.actorId, err instanceof Error ? err.message : String(err));
+      emitGovAudit(options.auditLog, 'capability', 'capability:invoke', 'error', cleanId, invokeOpts.actorId, formatErrorMessage(err));
       throw err;
     } finally {
       if (timer !== undefined) clearTimeout(timer);

@@ -14,6 +14,7 @@ import {
   readHeaderCI,
   setOwn,
   toSafeIso,
+  toSafeString,
   utf8,
   utf8Dec,
 } from './runtimeInternals.ts';
@@ -384,7 +385,7 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
     const claims = parsedClaims.value;
 
     if (header.alg !== 'HS256') {
-      return { valid: false, reason: `Unsupported JWT algorithm "${String(header.alg)}"` };
+      return { valid: false, reason: `Unsupported JWT algorithm "${toSafeString(header.alg)}"` };
     }
 
     const signingBytes = utf8.encode(`${encodedHeader}.${encodedPayload}`);
@@ -1521,7 +1522,7 @@ export function createOneTimeTokenStore<
       return {
         ok: false,
         code: 'TOKEN_PURPOSE_MISMATCH',
-        reason: `Token purpose "${stored.purpose}" does not match expected "${String(expectedPurpose)}"`,
+        reason: `Token purpose "${stored.purpose}" does not match expected "${toSafeString(expectedPurpose)}"`,
       };
     }
     return { ok: true, stored };
@@ -2252,7 +2253,7 @@ export class ValdevraOAuthError extends Error {
 
 function assertSafeEndpointUrl(rawUrl: string, allowInsecureLocalhost: boolean): URL {
   if (typeof rawUrl !== 'string' || CONTROL_CHAR_RE.test(rawUrl)) {
-    throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${String(rawUrl)}"`);
+    throw new ValdevraOAuthError('INVALID_PROVIDER_URL', `Invalid OAuth endpoint URL "${toSafeString(rawUrl)}"`);
   }
   const trimmed = rawUrl.trim();
   if (!HTTP_HIER_RE.test(trimmed)) {
@@ -2492,7 +2493,7 @@ export async function verifyJwtWithJwks<
     return {
       valid: false,
       header,
-      reason: `Unsupported or disallowed JWT algorithm "${String(alg)}"`,
+      reason: `Unsupported or disallowed JWT algorithm "${toSafeString(alg)}"`,
     };
   }
 
@@ -3243,7 +3244,7 @@ export function createOAuth2Client(
     if (allowedIssuers && allowedIssuers.length > 0 && !allowedIssuers.includes(claims.iss)) {
       throw new ValdevraOAuthError(
         'ISSUER_MISMATCH',
-        `OIDC issuer "${String(claims.iss)}" not in allowed issuers`
+        `OIDC issuer "${toSafeString(claims.iss)}" not in allowed issuers`
       );
     }
 

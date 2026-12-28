@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_IDENTIFIER_NAMES } from './htmlInternals.ts';
-import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn, toSafeString } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
@@ -16,7 +16,7 @@ function assertPlainRecord(value: unknown, label: string, repoErr = false): Reco
 
 function assertAggregateOp(fn: unknown, repoErr = false): AggregateOp {
   if (typeof fn !== 'string' || !ALLOWED_AGGREGATE_OPS.has(fn)) {
-    const msg = `Invalid aggregate operation: "${String(fn)}"`;
+    const msg = `Invalid aggregate operation: "${toSafeString(fn)}"`;
     throw repoErr ? new ValdevraRepositoryError('INVALID_QUERY', msg) : new Error(msg);
   }
   return fn as AggregateOp;
@@ -24,7 +24,7 @@ function assertAggregateOp(fn: unknown, repoErr = false): AggregateOp {
 
 function assertSafeIdentifier(identifier: string, label: string): string {
   if (typeof identifier !== 'string' || UNSAFE_IDENTIFIER_NAMES.has(identifier) || !SAFE_SQL_IDENTIFIER.test(identifier)) {
-    throw new Error(`Invalid SQL ${label} identifier: "${String(identifier)}"`);
+    throw new Error(`Invalid SQL ${label} identifier: "${toSafeString(identifier)}"`);
   }
   return identifier;
 }
@@ -616,7 +616,7 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
     if (
       rawCond.contains !== undefined &&
       (typeof rawCond.contains !== 'string' ||
-        !String(actual ?? '')
+        !toSafeString(actual ?? '')
           .toLowerCase()
           .includes(rawCond.contains.toLowerCase()))
     ) {
@@ -625,7 +625,7 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
     if (
       rawCond.startsWith !== undefined &&
       (typeof rawCond.startsWith !== 'string' ||
-        !String(actual ?? '')
+        !toSafeString(actual ?? '')
           .toLowerCase()
           .startsWith(rawCond.startsWith.toLowerCase()))
     ) {
@@ -634,7 +634,7 @@ function matchesWhere<TRecord extends Record<string, unknown>>(
     if (
       rawCond.endsWith !== undefined &&
       (typeof rawCond.endsWith !== 'string' ||
-        !String(actual ?? '')
+        !toSafeString(actual ?? '')
           .toLowerCase()
           .endsWith(rawCond.endsWith.toLowerCase()))
     ) {
@@ -675,8 +675,8 @@ function compareFieldValues(av: unknown, bv: unknown, direction: 'asc' | 'desc')
   if (typeof av === 'bigint' && typeof bv === 'bigint') {
     return (av < bv ? -1 : av > bv ? 1 : 0) * mult;
   }
-  const sa = String(av ?? '');
-  const sb = String(bv ?? '');
+  const sa = toSafeString(av ?? '');
+  const sb = toSafeString(bv ?? '');
   return (sa < sb ? -1 : sa > sb ? 1 : 0) * mult;
 }
 
@@ -2428,8 +2428,8 @@ export function isTransientDatabaseError(err: unknown): boolean {
   if (record.retryable === true) return true;
   if (record.retryable === false) return false;
 
-  const code = record.code !== undefined ? String(record.code).toUpperCase() : '';
-  const sqlState = record.sqlState !== undefined ? String(record.sqlState).toUpperCase() : '';
+  const code = record.code !== undefined ? toSafeString(record.code).toUpperCase() : '';
+  const sqlState = record.sqlState !== undefined ? toSafeString(record.sqlState).toUpperCase() : '';
   if (NON_RETRYABLE_ERROR_CODES.has(code) || NON_RETRYABLE_ERROR_CODES.has(sqlState)) {
     return false;
   }
@@ -2437,7 +2437,7 @@ export function isTransientDatabaseError(err: unknown): boolean {
     return true;
   }
 
-  const msg = String(record.message ?? '').toLowerCase();
+  const msg = toSafeString(record.message ?? '').toLowerCase();
   if (
     msg.includes('deadlock') ||
     msg.includes('serialization failure') ||
@@ -3119,7 +3119,7 @@ export function createDatabaseRegistry(): DatabaseRegistry {
       if (!entry) {
         throw new ValdevraDatabaseError(
           'CONNECTION_NOT_FOUND',
-          `Database connection "${String(name)}" is not registered`
+          `Database connection "${toSafeString(name)}" is not registered`
         );
       }
       return entry.driver;

@@ -3,7 +3,7 @@
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
 import { BAD_HTTP_RE, CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, escapeJsonForScript, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { own as hasOwn, sanitizeJsonTree } from './runtimeInternals.ts';
+import { formatErrorMessage, own as hasOwn, sanitizeJsonTree } from './runtimeInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -191,7 +191,7 @@ export function buildJsonLdScript(
     serialized = JSON.stringify(schemaObject);
   } catch (err) {
     throw new TypeError(
-      `Failed to serialize JSON-LD payload: ${err instanceof Error ? err.message : String(err)}`
+      `Failed to serialize JSON-LD payload: ${formatErrorMessage(err)}`
     );
   }
   if (serialized === undefined) {

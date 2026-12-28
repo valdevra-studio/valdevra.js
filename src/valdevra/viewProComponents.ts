@@ -4,7 +4,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS,
 } from './htmlInternals.ts';
-import { own, sanitizeSafeTimeoutMs } from './runtimeInternals.ts';
+import { own, sanitizeFiniteInt, sanitizeSafeTimeoutMs, toSafeString } from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 import {
   createRef,
@@ -158,7 +158,7 @@ export interface AvatarProps {
  * Pure helper extracting 1–2 uppercase initials from a display name.
  */
 export function computeAvatarInitials(name: string, maxChars = 2): string {
-  const limit = Number.isFinite(maxChars) ? Math.max(1, Math.min(3, Math.floor(maxChars))) : 2;
+  const limit = sanitizeFiniteInt(maxChars, 2, 1, 3);
   const cleaned = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   if (!cleaned) return '?';
   const parts = cleaned.split(' ').filter(Boolean);
@@ -1134,7 +1134,7 @@ export const CopyButton = defineComponent<CopyButtonProps>(
       clearTimer();
     });
 
-    const resolveText = (): string => String(readSource(props.value) ?? '');
+    const resolveText = (): string => toSafeString(readSource(props.value) ?? '');
 
     const scheduleReset = () => {
       clearTimer();
@@ -1212,7 +1212,7 @@ export const CopyButton = defineComponent<CopyButtonProps>(
  * Pure helper clamping a rating value to finite integer bounds 0..max.
  */
 export function clampRatingValue(raw: number, max = 5): number {
-  const safeMax = Number.isFinite(max) ? Math.min(10, Math.max(1, Math.floor(max))) : 5;
+  const safeMax = sanitizeFiniteInt(max, 5, 1, 10);
   if (!Number.isFinite(raw)) return 0;
   return Math.min(safeMax, Math.max(0, Math.round(raw)));
 }
@@ -2377,8 +2377,8 @@ export interface KbdProps {
 export const Kbd = defineComponent<KbdProps>(
   (props) => {
     const parts = Array.isArray(props.keys)
-      ? props.keys.map((k) => String(k).trim()).filter(Boolean)
-      : String(props.keys ?? '')
+      ? props.keys.map((k) => toSafeString(k).trim()).filter(Boolean)
+      : toSafeString(props.keys ?? '')
           .split('+')
           .map((k) => k.trim())
           .filter(Boolean);
@@ -3234,7 +3234,7 @@ export const MeterBar = defineComponent<MeterBarProps>(
  * Pure helper sanitizing a PIN/OTP string to numeric or alphanumeric characters clamped to length.
  */
 export function normalizePinCode(raw: string, length: number, mode: 'numeric' | 'alphanumeric' = 'numeric'): string {
-  const safeLen = Number.isFinite(length) ? Math.min(12, Math.max(2, Math.floor(length))) : 6;
+  const safeLen = sanitizeFiniteInt(length, 6, 2, 12);
   const src = typeof raw === 'string' ? raw : '';
   const cleaned =
     mode === 'alphanumeric'
@@ -4468,9 +4468,8 @@ export const StatusDot = defineComponent<StatusDotProps>(
  * Pure helper serializing arbitrary JS values safely with cycle detection, BigInt formatting, and depth clamp.
  */
 export function safeFormatJson(value: unknown, maxDepth = 4, indent = 2): string {
-  const depthLimit =
-    Number.isFinite(maxDepth) ? Math.min(12, Math.max(1, Math.floor(maxDepth))) : 4;
-  const safeIndent = Number.isFinite(indent) ? Math.min(8, Math.max(0, Math.floor(indent))) : 2;
+  const depthLimit = sanitizeFiniteInt(maxDepth, 4, 1, 12);
+  const safeIndent = sanitizeFiniteInt(indent, 2, 0, 8);
   const seen = new WeakSet<object>();
 
   const clone = (node: unknown, depth: number): unknown => {

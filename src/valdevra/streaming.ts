@@ -10,7 +10,7 @@ import {
   scanTagEnd,
   UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS,
 } from './htmlInternals.ts';
-import { MAX_SAFE_TIMER_MS, utf8 } from './runtimeInternals.ts';
+import { formatErrorMessage, MAX_SAFE_TIMER_MS, utf8 } from './runtimeInternals.ts';
 
 
 export interface PreloadAsset {
@@ -82,7 +82,7 @@ function serializeIslandJson(value: unknown, label: string): string {
     return escapeJsonForScript(json ?? '{}');
   } catch (err) {
     throw new Error(
-      `Failed to serialize ${label}: ${err instanceof Error ? err.message : String(err)}`
+      `Failed to serialize ${label}: ${formatErrorMessage(err)}`
     );
   }
 }
@@ -557,7 +557,7 @@ export function formatSseFrame(payload: SseEventPayload): string {
         .replace(/\u2029/g, '\\u2029');
     } catch (err) {
       throw new TypeError(
-        `Failed to serialize SSE event data: ${err instanceof Error ? err.message : String(err)}`
+        `Failed to serialize SSE event data: ${formatErrorMessage(err)}`
       );
     }
   }

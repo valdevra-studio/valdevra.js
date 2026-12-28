@@ -2,6 +2,7 @@ import type { CacheAdapter } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_STORE_KEYS } from './htmlInternals.ts';
 import {
   fnv1a,
+  formatErrorMessage,
   own as hasOwn,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
@@ -1881,7 +1882,7 @@ export async function checkCacheHealth(
       status: 'unhealthy',
       ok: false,
       latencyMs: Number((performance.now() - start).toFixed(2)),
-      detail: err instanceof Error ? err.message : String(err),
+      detail: formatErrorMessage(err),
     };
   } finally {
     if (timer) clearTimeout(timer);

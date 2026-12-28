@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_TENANT_KEYS } from './htmlInternals.ts';
-import { isPlainObject as isPlainRecord, own, readHeaderCI, setOwn } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, own, readHeaderCI, setOwn, toSafeString } from './runtimeInternals.ts';
 import { createContextKey, type VwfContextKey } from './runtime.ts';
 import type { NamedMiddleware, ValdevraRequest } from './middleware.ts';
 import type { WhereFilter } from './repository.ts';
@@ -608,7 +608,7 @@ export function scopeCacheKeyForTenant(tenantId: string, cacheKey: string): stri
 
 export function getTenantSchemaPrefix(tenantSlug: string): string {
   if (typeof tenantSlug !== 'string') {
-    throw new ValdevraTenantError('INVALID_TENANT', `Invalid tenant schema slug "${String(tenantSlug)}"`, 400);
+    throw new ValdevraTenantError('INVALID_TENANT', `Invalid tenant schema slug "${toSafeString(tenantSlug)}"`, 400);
   }
   const clean = normalizeTenantSlug(tenantSlug).replace(/-/g, '_');
   if (!clean || !/^[a-z0-9_]+$/.test(clean)) {

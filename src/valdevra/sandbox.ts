@@ -1,4 +1,6 @@
 import * as valdevraCore from './index.ts';
+import { formatErrorMessage, toSafeString } from './runtimeInternals.ts';
+const safeToString = (value: unknown): string => toSafeString(value, '[Unserializable]');
 
 export interface SandboxPreset {
   id: string;
@@ -651,14 +653,6 @@ function stripImportsForSandbox(source: string): string {
     .trim();
 }
 
-function safeToString(value: unknown): string {
-  try {
-    return String(value);
-  } catch {
-    return '[Unserializable]';
-  }
-}
-
 function formatSandboxLogArg(arg: unknown, pretty = false): string {
   if (typeof arg === 'string') return arg;
   if (typeof arg === 'bigint' || typeof arg === 'symbol') return arg.toString();
@@ -940,7 +934,7 @@ export async function executeValdevraSnippet(code: string): Promise<SandboxExecu
       returnValue: null,
       signals: valdevraCore.getSignalSnapshots(),
       durationMs: Number((performance.now() - start).toFixed(2)),
-      error: err instanceof Error ? err.message : String(err),
+      error: formatErrorMessage(err),
     };
   }
 }

@@ -1,7 +1,7 @@
 import { batch, effect, signal } from './signals.ts';
 import { BAD_HTTP_RE, CONTROL_CHAR_RE, CSS_PROP_NAME_RE, escapeHtmlAttr, escapeHtmlText, escapeJsonForScript, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_CSS_RE, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
-import { MAX_SAFE_TIMER_MS, own, setOwn, utf8 } from './runtimeInternals.ts';
+import { formatErrorMessage, MAX_SAFE_TIMER_MS, own, sanitizeFiniteInt, sanitizeFiniteNumber, sanitizeSafeTimeoutMs, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -31,10 +31,8 @@ export function resolveElementNamespace(
   return parentNamespace;
 }
 
-function clampMaxDepth(value: number | undefined, fallback = 64): number {
-  const num = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback;
-  return Math.max(1, Math.min(512, num));
-}
+const clampMaxDepth = (value: number | undefined, fallback = 64): number =>
+  sanitizeFiniteInt(value, fallback, 1, 512);
 
 function safeSerializeJsonState(value: unknown, label = 'page state'): string {
   try {
@@ -42,7 +40,7 @@ function safeSerializeJsonState(value: unknown, label = 'page state'): string {
     return escapeJsonForScript(json ?? 'null');
   } catch (err) {
     throw new ValdevraViewError(
-      `Failed to serialize ${label}: ${err instanceof Error ? err.message : String(err)}`,
+      `Failed to serialize ${label}: ${formatErrorMessage(err)}`,
       'STATE_SERIALIZATION_ERROR'
     );
   }
@@ -146,7 +144,7 @@ const isNullishOrBool = (v: unknown): v is null | undefined | boolean =>
   v === null || v === undefined || typeof v === 'boolean';
 const isTextOrNum = (v: unknown): v is string | number =>
   typeof v === 'string' || typeof v === 'number';
-const toErrObj = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
+const toErrObj = (e: unknown): Error => (e instanceof Error ? e : new Error(formatErrorMessage(e)));
 
 function assignSafeProps(
   target: Record<string, unknown>,
@@ -430,7 +428,7 @@ export function onErrorCaptured(handler: (error: Error) => boolean | void): void
 
 function clampTimerMs(ms: number | undefined): number | undefined {
   return ms !== undefined && Number.isFinite(ms) && ms > 0
-    ? Math.max(1, Math.min(MAX_SAFE_TIMER_MS, Math.floor(ms)))
+    ? sanitizeSafeTimeoutMs(ms, 1, 1)
     : undefined;
 }
 
@@ -1071,7 +1069,7 @@ function createSerializedTreeRenderer(config: {
       return wrapM('vwf-d', renderNode((node as ViewAccessor)(), depth + 1));
     }
     if (Array.isArray(node)) return node.map((item) => renderNode(item, depth + 1)).join('');
-    if (isTextOrNum(node) || !isValdevraElement(node)) return escapeHtmlText(String(node));
+    if (isTextOrNum(node) || !isValdevraElement(node)) return escapeHtmlText(toSafeString(node));
     if (node.type === VWF_FRAGMENT || node.type === Fragment) {
       return renderNode(node.props.children ?? null, depth + 1);
     }
@@ -1304,7 +1302,7 @@ export function renderViewToStream(
                 }),
               ];
               if (deadlineAt !== null) {
-                const remaining = Math.min(MAX_SAFE_TIMER_MS, Math.max(0, deadlineAt - Date.now()));
+                const remaining = sanitizeSafeTimeoutMs(deadlineAt - Date.now(), MAX_SAFE_TIMER_MS, 0);
                 racers.push(
                   new Promise<void>((resolve) => {
                     timerId = setTimeout(() => {
@@ -1790,7 +1788,7 @@ function createCoreDomEngine(
             host.setAttribute(el, 'style', css);
           }
         } else {
-          const strVal = String(val);
+          const strVal = toSafeString(val);
           if (!isSafeAttrUrl(attrName, strVal)) {
             host.removeAttribute(el, attrName);
             return;
@@ -1929,8 +1927,9 @@ function createCoreDomEngine(
             let finalKey = baseKey;
             if (seenKeys.has(finalKey)) {
               let dupIdx = 1;
-              while (seenKeys.has(`${String(baseKey)}#dup_${dupIdx}`)) dupIdx += 1;
-              finalKey = `${String(baseKey)}#dup_${dupIdx}`;
+              const keyStr = toSafeString(baseKey);
+              while (seenKeys.has(`${keyStr}#dup_${dupIdx}`)) dupIdx += 1;
+              finalKey = `${keyStr}#dup_${dupIdx}`;
             }
             seenKeys.add(finalKey);
             desiredItems.push({ key: finalKey, item, idx, view: preRendered });
@@ -2535,7 +2534,7 @@ function createCoreDomEngine(
     }
 
     if (isTextOrNum(child) || !isValdevraElement(child)) {
-      const txt = host.createTextNode(String(child));
+      const txt = host.createTextNode(toSafeString(child));
       stats.nodesCreated += 1;
       insertNode(parent, txt, beforeRef);
       trackNodes?.push(txt);
@@ -2785,7 +2784,7 @@ function createCoreDomEngine(
       }
 
       if (!isValdevraElement(vNode)) {
-        walk(String(vNode), vPath);
+        walk(toSafeString(vNode), vPath);
         return;
       }
 
@@ -3493,7 +3492,7 @@ export interface VirtualWindowResult {
 }
 
 export function computeVirtualWindow(input: VirtualWindowInput): VirtualWindowResult {
-  const nn = (v: number | undefined, fb = 0) => (v !== undefined && Number.isFinite(v) ? Math.max(0, v) : fb);
+  const nn = (v: number | undefined, fb = 0) => sanitizeFiniteNumber(v, fb, 0);
   const pos = (v: number) => (Number.isFinite(v) && v > 0 ? v : 1);
   const win = (s: number, e: number, top: number, endTop: number, total: number): VirtualWindowResult => ({
     startIndex: s,

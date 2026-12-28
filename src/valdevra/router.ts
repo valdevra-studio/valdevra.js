@@ -15,9 +15,11 @@ import {
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
   sanitizeJsonTree as sanitizeRouterPayload,
+  sanitizeSafeTimeoutMs,
   sanitizeShallowRecord as sanitizeShallowRouterRecord,
   setOwn as setRouterProp,
   toSafeIso,
+  toSafeString,
   utf8,
   utf8Dec,
 } from './runtimeInternals.ts';
@@ -741,13 +743,13 @@ export function serializeSearchParams(
     if (Array.isArray(val)) {
       for (const item of val) {
         if (item === undefined || item === null) continue;
-        const s = String(item);
+        const s = toSafeString(item);
         if (!options.includeEmpty && s === '') continue;
         parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(s)}`);
       }
       continue;
     }
-    const s = String(val);
+    const s = toSafeString(val);
     if (!options.includeEmpty && s === '') continue;
     parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(s)}`);
   }
@@ -972,13 +974,14 @@ export function buildHref(
     if (part.startsWith('*')) {
       const key = part.slice(1) || 'wildcard';
       const val = own(key);
-      if (val !== undefined && String(val).length > 0) {
+      const raw = val === undefined ? '' : toSafeString(val);
+      if (raw) {
         resolvedParts.push(
-          ...String(val)
+          ...raw
             .replace(/^\/+/, '')
             .split('/')
             .filter(Boolean)
-            .map((s) => encodeURIComponent(s))
+            .map(encodeURIComponent)
         );
       }
       continue;
@@ -986,9 +989,8 @@ export function buildHref(
     if (part.startsWith(':') && part.endsWith('?') && part.length > 2) {
       const key = part.slice(1, -1);
       const val = own(key);
-      if (val !== undefined && String(val).length > 0) {
-        resolvedParts.push(encodeURIComponent(String(val)));
-      }
+      const raw = val === undefined ? '' : toSafeString(val);
+      if (raw) resolvedParts.push(encodeURIComponent(raw));
       continue;
     }
     if (part.startsWith(':')) {
@@ -997,7 +999,7 @@ export function buildHref(
       if (val === undefined) {
         throw new Error(`Missing required route parameter "${key}" for pattern "${pattern}"`);
       }
-      resolvedParts.push(encodeURIComponent(String(val)));
+      resolvedParts.push(encodeURIComponent(toSafeString(val)));
       continue;
     }
     resolvedParts.push(part);
@@ -1652,9 +1654,7 @@ export function createRouter(
           throw err;
         }
         const rawWait = Math.round(baseDelay * Math.pow(backoffFactor, attempt - 1));
-        const waitMs = Number.isFinite(rawWait)
-          ? Math.min(MAX_SAFE_TIMER_MS, Math.max(0, rawWait))
-          : MAX_SAFE_TIMER_MS;
+        const waitMs = sanitizeSafeTimeoutMs(rawWait, MAX_SAFE_TIMER_MS, 0);
         if (waitMs > 0) {
           await new Promise<void>((resolve) => {
             let onAbort: (() => void) | undefined;

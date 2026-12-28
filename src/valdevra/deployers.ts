@@ -1,5 +1,6 @@
 import type { ResolvedValdevraConfig } from './config.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { toSafeString } from './runtimeInternals.ts';
 
 export type DeployPlatform =
   | 'cloudflare-workers'
@@ -97,7 +98,7 @@ export function generateDeployBundle(options: GenerateDeployBundleOptions): Depl
       ? options.config
       : ({} as ResolvedValdevraConfig);
   if (!VALID_DEPLOY_PLATFORMS.has(platform)) {
-    throw new RangeError(`Unsupported deploy platform "${String(platform)}"`);
+    throw new RangeError(`Unsupported deploy platform "${toSafeString(platform)}"`);
   }
   const appSlug = sanitizeDeploySlug(config.appName, 'valdevra-app');
   const routingSafe = sanitizeDeploySlug(config.routing, 'file-based');

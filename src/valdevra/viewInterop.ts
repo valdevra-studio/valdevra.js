@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
-import { own } from './runtimeInternals.ts';
+import { formatErrorMessage, own } from './runtimeInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -671,7 +671,7 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
         kind: 'error',
         component,
         durationMs: Math.max(0, nowMs() - start),
-        detail: err instanceof Error ? err.message : String(err),
+        detail: formatErrorMessage(err),
       });
       throw err;
     }
@@ -812,7 +812,7 @@ export function createRenderer(options: CreateRendererOptions = {}): ValdevraRen
           kind: 'error',
           component: 'transaction',
           durationMs: Math.max(0, nowMs() - start),
-          detail: err instanceof Error ? err.message : String(err),
+          detail: formatErrorMessage(err),
         });
         throw err;
       }

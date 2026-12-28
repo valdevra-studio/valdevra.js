@@ -10,7 +10,7 @@ import {
   type SecretProvider,
 } from './governance.ts';
 import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { isContentLengthExceeded, isPlainObject, own, sanitizeShallowRecord, setOwn, toSafeIso, utf8, utf8Dec } from './runtimeInternals.ts';
+import { formatErrorMessage, isContentLengthExceeded, isPlainObject, own, sanitizeShallowRecord, setOwn, toSafeIso, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 import {
   createSafeFetch,
   safeJsonParse,
@@ -178,7 +178,7 @@ export function secretRef(key: string, options: SecretRefOptions = {}): Credenti
     ) {
       throw new ValdevraSecretError(
         'INVALID_ENVIRONMENT',
-        `Unsupported integration environment "${String(safeOptions.environment)}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
+        `Unsupported integration environment "${toSafeString(safeOptions.environment)}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
       );
     }
     environment = safeOptions.environment as IntegrationEnvironment;
@@ -861,7 +861,7 @@ function assertValidEnvironment(env: unknown, fallback: IntegrationEnvironment):
   }
   throw new ValdevraSecretError(
     'INVALID_ENVIRONMENT',
-    `Unsupported integration environment "${String(env)}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
+    `Unsupported integration environment "${toSafeString(env)}". Expected one of: ${INTEGRATION_ENVIRONMENTS.join(', ')}`
   );
 }
 
@@ -1709,7 +1709,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       if (err instanceof ValdevraSecretError) {
         throw err;
       }
-      const rawMsg = err instanceof Error ? err.message : String(err);
+      const rawMsg = formatErrorMessage(err);
       const redactedMsg = redact(rawMsg);
       if (err instanceof ValdevraSecurityError) {
         throw new ValdevraSecretError(

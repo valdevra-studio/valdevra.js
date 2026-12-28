@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import zlib from 'node:zlib';
 import { UNSAFE_KEYS as UNSAFE_CLI_KEYS } from './htmlInternals.ts';
-import { formatErrorMessage } from './runtimeInternals.ts';
+import { formatErrorMessage, toSafeString } from './runtimeInternals.ts';
 
 const NODE_BUILTIN_SET = new Set(builtinModules.map((m) => m.replace(/^node:/, '')));
 import { analyzeBundle, type BundleReport } from './analyzer.ts';
@@ -230,7 +230,7 @@ function ensureInsideDir(rootDir: string, relativePath: string): string {
     throw new TypeError('Target root directory must be a non-empty string.');
   }
   if (typeof relativePath !== 'string' || /[\x00-\x1f\x7f]/.test(relativePath)) {
-    throw new Error(`Refusing unsafe relative path: "${String(relativePath)}"`);
+    throw new Error(`Refusing unsafe relative path: "${toSafeString(relativePath)}"`);
   }
   const resolvedRoot = path.resolve(rootDir);
   const resolvedTarget = path.resolve(resolvedRoot, relativePath);
@@ -5792,7 +5792,7 @@ export async function createValdevraDevServer(
   let lastUpdate: IncrementalCompileUpdate | null = null;
 
   function broadcastSse(event: string, data: Record<string, unknown>): void {
-    const safeEvent = String(event).replace(/[\x00-\x1f\x7f]+/g, '') || 'message';
+    const safeEvent = toSafeString(event).replace(/[\x00-\x1f\x7f]+/g, '') || 'message';
     let serializedData: string;
     try {
       serializedData = JSON.stringify(data);

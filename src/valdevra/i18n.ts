@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { own as hasOwn } from './runtimeInternals.ts';
+import { own as hasOwn, sanitizeFiniteInt, toSafeString } from './runtimeInternals.ts';
 import { computed, signal, type ComputedSignal, type Signal } from './signals.ts';
 
 // ---------------------------------------------------------------------------
@@ -398,13 +398,9 @@ export function serializeLocaleCookie(
   }
   const sameSite = options.sameSite ?? 'Lax';
   if (sameSite !== 'Lax' && sameSite !== 'Strict' && sameSite !== 'None') {
-    throw new Error(`Invalid locale cookie SameSite attribute: "${String(sameSite)}"`);
+    throw new Error(`Invalid locale cookie SameSite attribute: "${toSafeString(sameSite)}"`);
   }
-  const rawMaxAge = options.maxAgeSeconds;
-  const maxAgeSeconds =
-    rawMaxAge !== undefined && Number.isFinite(rawMaxAge)
-      ? Math.max(0, Math.floor(rawMaxAge))
-      : 60 * 60 * 24 * 365;
+  const maxAgeSeconds = sanitizeFiniteInt(options.maxAgeSeconds, 60 * 60 * 24 * 365, 0);
   const value = encodeURIComponent(normalizeLocale(locale));
   const parts = [
     `${name}=${value}`,
@@ -496,14 +492,14 @@ function interpolateTemplate(
   if (!params) return template;
   return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, name: string) => {
     const val = hasOwn.call(params, name) ? params[name] : undefined;
-    return val === undefined ? '' : String(val);
+    return val === undefined ? '' : toSafeString(val);
   });
 }
 
 export function createI18n<TCatalog extends TranslationCatalogs = TranslationCatalogs>(
   options: CreateI18nOptions<TCatalog>
 ): I18nInstance<TCatalog> {
-  const defaultLocale = normalizeLocale(String(options.defaultLocale));
+  const defaultLocale = normalizeLocale(toSafeString(options.defaultLocale));
   const fallbackLocale = normalizeLocale(options.fallbackLocale ?? defaultLocale);
   const normalizeSafeLocale = (loc: string): string | null => {
     const raw = loc.trim();

@@ -1,4 +1,4 @@
-import { own } from './runtimeInternals.ts';
+import { own, toSafeString } from './runtimeInternals.ts';
 import { batch, computed, signal } from './signals.ts';
 import { createRouter } from './router.ts';
 import { v } from './validator.ts';
@@ -107,7 +107,7 @@ export function evaluateBenchmarkBudgets(
         actual: item.elapsedMs,
         limit: safeBudgets.maxSuiteElapsedMs!,
         message: invalidElapsed
-          ? `Suite "${suiteId}" reported invalid elapsedMs (${String(item.elapsedMs)})`
+          ? `Suite "${suiteId}" reported invalid elapsedMs (${toSafeString(item.elapsedMs)})`
           : `Suite "${suiteId}" took ${item.elapsedMs} ms (> ${safeBudgets.maxSuiteElapsedMs} ms)`,
       });
     } else if (!hasSuiteBudget && hasTotalBudget && invalidElapsed) {
@@ -116,7 +116,7 @@ export function evaluateBenchmarkBudgets(
         metric: 'elapsedMs',
         actual: item.elapsedMs,
         limit: safeBudgets.maxTotalElapsedMs!,
-        message: `Suite "${suiteId}" reported invalid elapsedMs (${String(item.elapsedMs)})`,
+        message: `Suite "${suiteId}" reported invalid elapsedMs (${toSafeString(item.elapsedMs)})`,
       });
     }
     const minOps =
@@ -137,7 +137,7 @@ export function evaluateBenchmarkBudgets(
         actual: item.opsPerSec,
         limit: minOps,
         message: !Number.isFinite(item.opsPerSec)
-          ? `Suite "${suiteId}" reported invalid opsPerSec (${String(item.opsPerSec)})`
+          ? `Suite "${suiteId}" reported invalid opsPerSec (${toSafeString(item.opsPerSec)})`
           : `Suite "${suiteId}" achieved ${item.opsPerSec} ops/s (< ${minOps} ops/s)`,
       });
     }

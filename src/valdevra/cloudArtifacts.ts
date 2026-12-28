@@ -6,7 +6,7 @@ import type {
 import { ValdevraArtifactError } from './artifacts.ts';
 import { toHex } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { encodeBytesToBase64, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, utf8, utf8Dec } from './runtimeInternals.ts';
+import { encodeBytesToBase64, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? utf8.encode(data) : data;
@@ -114,7 +114,7 @@ async function readCloudTextWithLimit(
 }
 
 function assertSafeBucketName(raw: string, provider: 'S3' | 'GCS'): string {
-  const rawStr = String(raw ?? '');
+  const rawStr = toSafeString(raw ?? '');
   if (CONTROL_CHAR_RE.test(rawStr)) {
     throw new ValdevraArtifactError('INVALID_CONFIG', `${provider} bucket name must be non-empty and free of spaces, slashes, or control characters`);
   }
@@ -166,13 +166,13 @@ function assertSafeEndpointUrl(raw: string, provider: 'S3' | 'GCS'): string {
 }
 
 function assertSigV4Method(raw: string): string {
-  const rawStr = String(raw ?? '');
+  const rawStr = toSafeString(raw ?? '');
   if (CONTROL_CHAR_RE.test(rawStr)) {
-    throw new ValdevraArtifactError('INVALID_METHOD', `SigV4 HTTP method is invalid: "${raw}"`);
+    throw new ValdevraArtifactError('INVALID_METHOD', `SigV4 HTTP method is invalid: "${rawStr}"`);
   }
   const method = rawStr.trim().toUpperCase();
   if (!method || !/^[A-Z]+$/.test(method)) {
-    throw new ValdevraArtifactError('INVALID_METHOD', `SigV4 HTTP method is invalid: "${raw}"`);
+    throw new ValdevraArtifactError('INVALID_METHOD', `SigV4 HTTP method is invalid: "${rawStr}"`);
   }
   return method;
 }
@@ -297,7 +297,7 @@ export async function signAwsV4Request(options: SignAwsV4Options): Promise<{
   for (const [k, v] of Object.entries(inputHeaders)) {
     const cleanKey = sanitizeSigV4HeaderName(k);
     if (!cleanKey || cleanKey === 'authorization') continue;
-    setSafeCloudHeader(mergedHeaders, cleanKey, sanitizeSigV4HeaderValue(String(v ?? '')));
+    setSafeCloudHeader(mergedHeaders, cleanKey, sanitizeSigV4HeaderValue(toSafeString(v ?? '')));
   }
   mergedHeaders['host'] = targetUrl.host;
   mergedHeaders['x-amz-date'] = amzDate;
@@ -372,7 +372,7 @@ export async function createAwsV4PresignedUrl(options: {
   const inputHeaders = isPlainRecord(options.headers) ? options.headers : {};
   for (const [k, v] of Object.entries(inputHeaders)) {
     const cleanKey = sanitizeSigV4HeaderName(k);
-    if (cleanKey) setSafeCloudHeader(signedHeaderMap, cleanKey, sanitizeSigV4HeaderValue(String(v)));
+    if (cleanKey) setSafeCloudHeader(signedHeaderMap, cleanKey, sanitizeSigV4HeaderValue(toSafeString(v)));
   }
   signedHeaderMap['host'] = targetUrl.host;
   const sortedSignedKeys = Object.keys(signedHeaderMap).sort();
@@ -448,19 +448,19 @@ export interface S3ArtifactBackend extends ArtifactStorageBackend {
 const META_HEADER_B64 = 'valdevra-meta';
 
 function sanitizeSigV4HeaderName(rawKey: string): string {
-  const rawStr = String(rawKey ?? '');
+  const rawStr = toSafeString(rawKey ?? '');
   if (CONTROL_CHAR_RE.test(rawStr)) {
-    throw new ValdevraArtifactError('INVALID_HEADER', `SigV4 header name contains unsafe characters: "${rawKey}"`);
+    throw new ValdevraArtifactError('INVALID_HEADER', `SigV4 header name contains unsafe characters: "${rawStr}"`);
   }
   const key = rawStr.toLowerCase().trim();
   if (/[\x00-\x1f\x7f\r\n:]/.test(key)) {
-    throw new ValdevraArtifactError('INVALID_HEADER', `SigV4 header name contains unsafe characters: "${rawKey}"`);
+    throw new ValdevraArtifactError('INVALID_HEADER', `SigV4 header name contains unsafe characters: "${rawStr}"`);
   }
   return key;
 }
 
 function assertSigV4ScopeSegment(raw: string, label: 'region' | 'service'): string {
-  const rawStr = String(raw ?? '');
+  const rawStr = toSafeString(raw ?? '');
   if (CONTROL_CHAR_RE.test(rawStr)) {
     throw new ValdevraArtifactError('INVALID_SCOPE', `SigV4 ${label} must be non-empty and free of slashes or control characters`);
   }
@@ -472,7 +472,7 @@ function assertSigV4ScopeSegment(raw: string, label: 'region' | 'service'): stri
 }
 
 function sanitizeSigV4HeaderValue(rawValue: string): string {
-  const rawStr = String(rawValue ?? '');
+  const rawStr = toSafeString(rawValue ?? '');
   if (/[\x00-\x08\x0a-\x1f\x7f]/.test(rawStr)) {
     throw new ValdevraArtifactError('INVALID_HEADER', 'SigV4 header value contains control or newline characters');
   }
@@ -486,9 +486,9 @@ function assertSafeCloudVersion(version: number | undefined): void {
 }
 
 function assertSafeCloudKey(rawKey: string): string {
-  const rawStr = String(rawKey ?? '');
+  const rawStr = toSafeString(rawKey ?? '');
   if (CONTROL_CHAR_RE.test(rawStr)) {
-    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
+    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawStr}"`);
   }
   const value = rawStr.trim();
   if (
@@ -496,7 +496,7 @@ function assertSafeCloudKey(rawKey: string): string {
     /[\x00-\x1f\x7f\\]/.test(value) ||
     /%(?:00|2e|2f|5c)/i.test(value)
   ) {
-    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
+    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawStr}"`);
   }
   let decoded = value;
   let converged = false;
@@ -505,7 +505,7 @@ function assertSafeCloudKey(rawKey: string): string {
     try {
       next = decodeURIComponent(decoded);
     } catch {
-      throw new ValdevraArtifactError('INVALID_KEY', `Object key has malformed encoding: "${rawKey}"`);
+      throw new ValdevraArtifactError('INVALID_KEY', `Object key has malformed encoding: "${rawStr}"`);
     }
     if (next === decoded) {
       converged = true;
@@ -514,7 +514,7 @@ function assertSafeCloudKey(rawKey: string): string {
     decoded = next;
   }
   if (!converged || /[\x00-\x1f\x7f\\]/.test(decoded) || /%(?:00|2e|2f|5c)/i.test(decoded)) {
-    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawKey}"`);
+    throw new ValdevraArtifactError('INVALID_KEY', `Object key contains forbidden characters: "${rawStr}"`);
   }
   const segments = value.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
   const decodedSegments = decoded.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -524,7 +524,7 @@ function assertSafeCloudKey(rawKey: string): string {
     segments.some((seg) => seg === '.' || seg === '..') ||
     decodedSegments.some((seg) => seg === '.' || seg === '..')
   ) {
-    throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe cloud object key: "${rawKey}"`);
+    throw new ValdevraArtifactError('INVALID_KEY', `Invalid or unsafe cloud object key: "${rawStr}"`);
   }
   return segments.join('/');
 }

@@ -1,4 +1,4 @@
-import { own as hasOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, own as hasOwn, toSafeString } from './runtimeInternals.ts';
 
 export class ValdevraSignalError extends Error {
   readonly code: string;
@@ -862,7 +862,7 @@ export function createSelector<T, K = T>(
   const isSelected = ((key: K): boolean => {
     let keySig = subs.get(key);
     if (!keySig) {
-      keySig = signal(equals(key, currentVal), { name: `selector_${String(key)}` });
+      keySig = signal(equals(key, currentVal), { name: `selector_${toSafeString(key)}` });
       subs.set(key, keySig);
     }
     return keySig.get();
@@ -992,7 +992,7 @@ function createReactiveMapProxy<K, V>(
     const rawKey = toRaw(k);
     let sig = keySignals.get(rawKey);
     if (!sig) {
-      sig = signal(0, { name: `${opts.name}.key(${String(rawKey)})` });
+      sig = signal(0, { name: `${opts.name}.key(${toSafeString(rawKey)})` });
       keySignals.set(rawKey, sig);
     }
     return sig;
@@ -1131,7 +1131,7 @@ function createReactiveSetProxy<T>(
     const rawItem = toRaw(item);
     let sig = itemSignals.get(rawItem);
     if (!sig) {
-      sig = signal(0, { name: `${opts.name}.has(${String(rawItem)})` });
+      sig = signal(0, { name: `${opts.name}.has(${toSafeString(rawItem)})` });
       itemSignals.set(rawItem, sig);
     }
     return sig;
@@ -1781,7 +1781,7 @@ export function createAsyncResource<T, K = void>(
       if (disposed || mySeq !== requestSeq || controller.signal.aborted) {
         return undefined;
       }
-      const normalized = err instanceof Error ? err : new Error(String(err));
+      const normalized = err instanceof Error ? err : new Error(formatErrorMessage(err));
       batch(() => {
         error.set(normalized);
         loading.set(false);

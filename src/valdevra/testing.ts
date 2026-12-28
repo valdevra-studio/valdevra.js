@@ -1,6 +1,6 @@
 import type { AdapterTestCaseResult, TestRunnerAdapter } from './adapters.ts';
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { own, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, own, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
 import {
   h,
   mountView,
@@ -509,11 +509,11 @@ function matchesThrownError(
 ): boolean {
   if (expected === undefined) return true;
   if (typeof expected === 'string') {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatErrorMessage(err);
     return msg.includes(expected);
   }
   if (expected instanceof RegExp) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatErrorMessage(err);
     return stripGy(expected).test(msg);
   }
   if (typeof expected === 'function') {
@@ -1726,7 +1726,7 @@ export function createTestSuite(suiteName: string, suiteOptions: TestSuiteOption
             name: entry.name,
             status: 'failed',
             durationMs,
-            error: testError instanceof Error ? testError.message : String(testError),
+            error: formatErrorMessage(testError),
             tags: entry.tags,
           });
           if (safeRunOpts.bail) break;

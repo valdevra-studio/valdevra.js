@@ -20422,3 +20422,219 @@ test('ADR-348: testing matchObjectSubset built-in guards, safe it.each formattin
   await redis.mset!('bad' as unknown as Array<{ key: string; value: unknown }>);
 });
 
+test('ADR-373: zero raw String(err) fallbacks remain and null-prototype/throwing errors format safely', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { createTestSuite, expect } = await import('./testing.ts');
+  const { createAsyncResource } = await import('./signals.ts');
+
+  const files = [
+    'sandbox.ts',
+    'governance.ts',
+    'data.ts',
+    'store.ts',
+    'testing.ts',
+    'seoA11y.ts',
+    'runtime.ts',
+    'streaming.ts',
+    'react.tsx',
+    'viewInterop.ts',
+    'integrations.ts',
+    'view.ts',
+    'signals.ts',
+    'graphql.ts',
+  ];
+  for (const file of files) {
+    const src = readFileSync(resolve(process.cwd(), 'src/valdevra', file), 'utf8');
+    assert.equal(
+      /instanceof Error \? .* : String\(|new Error\(String\(/.test(src),
+      false,
+      `Unexpected raw String(err) fallback in ${file}`
+    );
+  }
+
+  // Null-prototype thrown value must not crash matchesThrownError or test runner
+  const unstringifiable = Object.create(null);
+  expect(() => {
+    throw unstringifiable;
+  }).toThrow('Unknown error');
+
+  const suite = createTestSuite('adr373-null-proto');
+  suite.it('throws null-prototype value', () => {
+    throw unstringifiable;
+  });
+  const report = await suite.run();
+  assert.equal(report.failed, 1);
+  assert.equal(report.cases[0]?.error, 'Unknown error');
+
+  // createAsyncResource must normalize thrown null-prototype object safely
+  const res = createAsyncResource(async () => {
+    throw unstringifiable;
+  }, { immediate: false });
+  await res.refetch();
+  assert.equal(res.status.get(), 'error');
+  assert.equal(res.error.get()?.message, 'Unknown error');
+  res.dispose();
+});
+
+test('ADR-374: toSafeString prevents null-prototype and throwing-object crashes across core modules', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { toSafeString } = await import('../../../src/valdevra/runtimeInternals.ts');
+  const { serializeSearchParams, buildHref } = await import('./router.ts');
+  const { createI18n } = await import('./i18n.ts');
+  const { createTracer } = await import('./telemetry.ts');
+  const { diffConfig } = await import('../../../src/valdevra/env.ts');
+  const { createToastStore } = await import('../../../src/valdevra/viewComponents.ts');
+
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  const throwingObj = {
+    toString() {
+      throw new Error('boom toString');
+    },
+    toJSON() {
+      throw new Error('boom toJSON');
+    },
+  };
+
+  assert.equal(toSafeString('hello'), 'hello');
+  assert.equal(toSafeString(Symbol('s')), 'Symbol(s)');
+  assert.equal(toSafeString(nullProto), '');
+  assert.equal(toSafeString(nullProto, '[Unserializable]'), '[Unserializable]');
+  assert.equal(toSafeString(throwingObj), '');
+
+  // router: serializeSearchParams & buildHref must not throw
+  assert.equal(
+    serializeSearchParams({ a: nullProto as unknown as string, b: 'ok', c: [throwingObj as unknown as string, 'x'] }),
+    'b=ok&c=x'
+  );
+  assert.equal(
+    buildHref('/items/:id/*rest', { id: nullProto as unknown as string, rest: throwingObj as unknown as string }),
+    '/items/'
+  );
+
+  // i18n: interpolateTemplate must not throw
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    messages: { en: { greeting: 'Hi {{name}}!' } },
+  });
+  assert.equal(i18n.t('greeting', { name: nullProto as unknown as string }), 'Hi !');
+
+  // telemetry: OTLP export must serialize unstringifiable attribute safely
+  const tracer = createTracer({ service: 'adr374-svc' });
+  const tr = tracer.startTrace('req');
+  tr.setAttribute('bad', nullProto as unknown as string);
+  tr.end('ok');
+  const otlp = tracer.toOtlpJson();
+  const badAttr = otlp.resourceSpans[0]?.scopeSpans[0]?.spans[0]?.attributes.find((a) => a.key === 'bad');
+  assert.equal(badAttr?.value.stringValue, '[Unserializable]');
+
+  // env: diffConfig catch fallback must not throw when both JSON.stringify and String fail
+  class ThrowingLeaf {
+    toString(): string {
+      throw new Error('boom toString');
+    }
+    toJSON(): unknown {
+      throw new Error('boom toJSON');
+    }
+  }
+  const diffs = diffConfig(
+    { bad: new ThrowingLeaf() },
+    { bad: new ThrowingLeaf() }
+  );
+  assert.equal(diffs.length, 0);
+
+  // viewComponents: createToastStore must not throw on unstringifiable title/description
+  const toasts = createToastStore({ defaultDurationMs: 0 });
+  toasts.push({
+    title: nullProto as unknown as string,
+    description: throwingObj as unknown as string,
+  });
+  assert.equal(toasts.toasts.get()[0]?.title, 'Notification');
+  assert.equal(toasts.toasts.get()[0]?.description, '');
+  toasts.dispose();
+
+  // sandbox.ts must reuse shared toSafeString helper instead of local duplicate
+  const sandboxSrc = readFileSync(resolve(process.cwd(), 'src/valdevra/sandbox.ts'), 'utf8');
+  assert.equal(/function safeToString\(/.test(sandboxSrc), false);
+});
+
+test('ADR-375: complete audit hardens signals/view/i18n/adapters against null-proto and throwing objects and adds sanitizeFiniteInt max bound', async () => {
+  const { createSelector, reactive, signal } = await import('../../../src/valdevra/signals.ts');
+  const { sanitizeFiniteInt } = await import('../../../src/valdevra/runtimeInternals.ts');
+  const { createI18n, serializeLocaleCookie } = await import('../../../src/valdevra/i18n.ts');
+  const { adaptSchema } = await import('../../../src/valdevra/adapters.ts');
+  const { h, renderViewToString } = await import('../../../src/valdevra/view.ts');
+  const { Kbd } = await import('../../../src/valdevra/viewProComponents.ts');
+  const { evaluateBenchmarkBudgets } = await import('../../../src/valdevra/benchmarks.ts');
+
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  const throwingObj = {
+    toString() {
+      throw new Error('boom toString');
+    },
+  };
+
+  // sanitizeFiniteInt upper-bound max parameter
+  assert.equal(sanitizeFiniteInt(99, 2, 1, 12), 12);
+  assert.equal(sanitizeFiniteInt(-5, 2, 1, 12), 1);
+  assert.equal(sanitizeFiniteInt(3.9, 2, 1, 12), 3);
+  assert.equal(sanitizeFiniteInt(Number.NaN, 2, 1, 12), 2);
+
+  // signals: createSelector, reactive Map, and reactive Set must not crash on null-proto / throwing keys
+  const sel = createSelector(signal<unknown>('a'));
+  assert.equal(sel(nullProto), false);
+  assert.equal(sel(throwingObj), false);
+  sel.dispose();
+
+  const rMap = reactive(new Map<unknown, number>());
+  rMap.set(nullProto, 42);
+  assert.equal(rMap.get(nullProto), 42);
+  assert.equal(rMap.get(throwingObj), undefined);
+
+  const rSet = reactive(new Set<unknown>());
+  rSet.add(nullProto);
+  assert.equal(rSet.has(nullProto), true);
+  assert.equal(rSet.has(throwingObj), false);
+
+  // view: renderViewToString and Kbd must not throw on non-element null-proto / throwing children
+  assert.equal(renderViewToString(h('div', null, nullProto as unknown as string)).html, '<div></div>');
+  assert.equal(renderViewToString(h('div', null, throwingObj as unknown as string)).html, '<div></div>');
+  assert.equal(renderViewToString(h(Kbd, { keys: [nullProto as unknown as string, 'Enter'] })).html.includes('Enter'), true);
+
+  // adapters: formatStandardPath must not crash on null-proto / throwing path segments
+  const adapter = adaptSchema({
+    '~standard': {
+      version: 1,
+      vendor: 'custom',
+      validate: () => ({
+        issues: [{ message: 'bad', path: [nullProto as unknown as PropertyKey, { key: throwingObj as unknown as PropertyKey }] }],
+      }),
+    },
+  });
+  const parsed = await adapter.safeParseAsync({});
+  assert.equal(parsed.success, false);
+  if (!parsed.success) {
+    assert.equal(parsed.errors[0]?.path, '.');
+  }
+
+  // i18n: invalid sameSite and defaultLocale must not throw raw TypeError
+  assert.throws(
+    () => serializeLocaleCookie('en', { sameSite: nullProto as unknown as 'Lax' }),
+    /Invalid locale cookie SameSite attribute/
+  );
+  const i18n = createI18n({
+    defaultLocale: nullProto as unknown as string,
+    messages: { en: { hi: 'Hello' } },
+  });
+  assert.equal(typeof i18n.locale.get(), 'string');
+
+  // benchmarks: invalid metric diagnostics must not crash on null-proto objects
+  const report = evaluateBenchmarkBudgets(
+    [{ id: 's1', suite: 'S1', iterations: 1, elapsedMs: nullProto as unknown as number, opsPerSec: throwingObj as unknown as number, avgLatencyUs: 0 }],
+    { maxSuiteElapsedMs: 100, minOpsPerSec: { s1: 10 } }
+  );
+  assert.equal(report.passed, false);
+  assert.equal(report.violations.length, 2);
+});
+

@@ -19,7 +19,8 @@ import {
   STANDARD_INTEGRATION_MANIFESTS,
 } from './index.ts';
 import { matchesIfNoneMatch } from '../../../src/valdevra/ssr.ts';
-import { cookieCsrfGuard, verifySignedValue } from '../../../src/valdevra/edgeHttp.ts';
+import { cookieCsrfGuard, serializeCookie, verifySignedValue } from '../../../src/valdevra/edgeHttp.ts';
+import { secretRef } from '../../../src/valdevra/integrations.ts';
 import {
   attachGracefulShutdown,
   authenticateJwtOrApiKey,
@@ -17593,3 +17594,142 @@ test('ADR-372: workflow formats unstringifiable thrown errors via shared formatE
   assert.equal(wf.error, 'Unknown error');
   assert.ok(wf.events.some((ev) => ev.type === 'workflow:error' && ev.detail === 'Unknown error'));
 });
+
+test('ADR-376: server modules format null-prototype and unstringifiable values safely via toSafeString', async () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('cannot stringify');
+    },
+  };
+
+  // 1. edgeHttp.ts
+  assert.throws(() => serializeCookie(nullProto as never, 'v'), /Invalid cookie name/);
+  assert.throws(() => serializeCookie(throwingObj as never, 'v'), /Invalid cookie name/);
+  assert.throws(
+    () => serializeCookie('sid', 'v', { sameSite: nullProto as never }),
+    /Invalid cookie SameSite/
+  );
+  assert.throws(
+    () => serializeCookie('sid', 'v', { sameSite: throwingObj as never }),
+    /Invalid cookie SameSite/
+  );
+
+  // 2. jobs.ts
+  assert.throws(
+    () => matchesCronExpression(nullProto as never, new Date()),
+    /Invalid 5-field cron expression/
+  );
+  const scheduler = createScheduler();
+  assert.throws(
+    () => scheduler.schedule('bad', throwingObj as never, () => {}),
+    /Invalid scheduler intervalMs/
+  );
+
+  // 3. artifacts.ts
+  const artifactStore = createArtifactStore();
+  await assert.rejects(
+    () => artifactStore.save({ key: nullProto as never, ownerId: 'u_1', data: 'hello' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+  await assert.rejects(
+    () => artifactStore.save({ key: throwingObj as never, ownerId: 'u_1', data: 'hello' }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_KEY'
+  );
+
+  // 4. integrations.ts
+  assert.throws(
+    () => secretRef('API_KEY', { environment: nullProto as never }),
+    /Unsupported integration environment/
+  );
+  assert.throws(
+    () => createIntegrationRegistry({ defaultEnvironment: throwingObj as never }),
+    /Unsupported integration environment/
+  );
+
+  // 5. storage.ts
+  const storageRegistry = createStorageRegistry();
+  assert.throws(
+    () => storageRegistry.setDefault(nullProto as never),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'DISK_NOT_FOUND'
+  );
+  assert.throws(
+    () => storageRegistry.setDefault(throwingObj as never),
+    (err: unknown) => err instanceof ValdevraStorageError && err.code === 'DISK_NOT_FOUND'
+  );
+
+  // 6. realtime.ts
+  const sentFrames: string[] = [];
+  const hub = createRealtimeHub();
+  const handle = hub.attachConnection({
+    readyState: 1,
+    send: (frame: string) => {
+      sentFrames.push(frame);
+    },
+    close: () => {},
+  });
+  await handle.handleMessage(nullProto);
+  await handle.handleMessage(throwingObj);
+  assert.ok(sentFrames.length >= 2);
+  handle.detach();
+
+  // 7. repository.ts
+  assert.throws(
+    () => compileAggregateSql({ table: 'users', fn: nullProto as never, field: 'id' }),
+    /Invalid aggregate operation/
+  );
+  assert.throws(
+    () => compileAggregateSql({ table: throwingObj as never, fn: 'count' }),
+    /Invalid SQL table identifier/
+  );
+  assert.equal(
+    isTransientDatabaseError({ code: nullProto, sqlState: throwingObj, message: nullProto }),
+    false
+  );
+  const dbRegistry = createDatabaseRegistry();
+  assert.equal(dbRegistry.get(throwingObj as never), null);
+  assert.throws(
+    () => dbRegistry.require(throwingObj as never),
+    /is not registered/
+  );
+
+  // 8. auth.ts
+  const ottStore = createOneTimeTokenStore();
+  const issued = await ottStore.issue({ subjectId: 'u_1', purpose: 'email_verify' });
+  const verifyNull = await ottStore.verify(issued.token, nullProto as never);
+  assert.equal(verifyNull.valid, false);
+  assert.equal(verifyNull.code, 'TOKEN_PURPOSE_MISMATCH');
+  const verifyThrow = await ottStore.verify(issued.token, throwingObj as never);
+  assert.equal(verifyThrow.valid, false);
+  assert.equal(verifyThrow.code, 'TOKEN_PURPOSE_MISMATCH');
+
+  const jwt = createJwtManager({ issuer: 'adr376', secret: 'test-secret-key-for-adr-376-123456' });
+  const badAlgToken = [
+    Buffer.from(JSON.stringify({ alg: null, typ: 'JWT' })).toString('base64url'),
+    Buffer.from(JSON.stringify({ sub: 'u_1' })).toString('base64url'),
+    'sig',
+  ].join('.');
+  const jwtCheck = await jwt.verify(badAlgToken);
+  assert.equal(jwtCheck.valid, false);
+
+  // 9. cloudArtifacts.ts
+  await assert.rejects(
+    () =>
+      signAwsV4Request({
+        url: 'https://s3.amazonaws.com/bucket/key',
+        method: nullProto as never,
+        region: 'us-east-1',
+        credentials: { accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'SECRETEXAMPLE' },
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError
+  );
+  const signedWithBadHeader = await signAwsV4Request({
+    url: 'https://s3.amazonaws.com/bucket/key',
+    method: 'GET',
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'SECRETEXAMPLE' },
+    headers: { 'x-amz-meta-note': throwingObj as never },
+  });
+  assert.ok(signedWithBadHeader.signature.length > 0);
+});
+

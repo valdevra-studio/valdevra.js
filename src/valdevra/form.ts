@@ -5,6 +5,7 @@ import {
   sanitizeFiniteNumber,
   sanitizeSafeTimeoutMs,
   setOwn as setCleanProp,
+  toSafeString,
 } from './runtimeInternals.ts';
 import type { RouteActionResult } from './router.ts';
 import {
@@ -1676,15 +1677,15 @@ export function createForm<
     if (t === 'checkbox') {
       el.checked = Boolean(val);
     } else if (t === 'radio') {
-      el.checked = String(val ?? '') === String(el.value ?? '');
+      el.checked = toSafeString(val ?? '') === toSafeString(el.value ?? '');
     } else if (t === 'select-multiple' && el.options && Array.isArray(val)) {
-      const selectedSet = new Set(val.map(String));
+      const selectedSet = new Set(val.map((item) => toSafeString(item)));
       for (let i = 0; i < el.options.length; i++) {
         const opt = el.options[i];
         if (opt) opt.selected = selectedSet.has(opt.value);
       }
     } else if (t !== 'file') {
-      const str = val === undefined || val === null ? '' : String(val);
+      const str = val === undefined || val === null ? '' : toSafeString(val);
       if (el.value !== str) el.value = str;
     }
 
