@@ -1,5 +1,5 @@
-import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { encodeBytesToBase64, escapeRegExp as escapeStyleRegex, fnv1aHex as fnv1aRawHex, own as hasOwn, toSafeString, utf8 as textEnc } from './runtimeInternals.ts';
+import { CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
+import { encodeBytesToBase64, escapeRegExp as escapeStyleRegex, fnv1aHex as fnv1aRawHex, own as hasOwn, stripControlChars, toSafeString, utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Scoped CSS, CSS Modules & Content-Hashed Asset Infrastructure
@@ -1158,8 +1158,7 @@ function sanitizeCssDeclValue(raw: unknown, label: string): string {
 }
 
 function escapeCssStringLiteral(raw: string): string {
-  return raw
-    .replace(CONTROL_CHAR_GLOBAL_RE, '')
+  return stripControlChars(raw)
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
     .replace(/<\/style/gi, '<\\/style');
@@ -1182,8 +1181,7 @@ function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
 }
 
 function stripCssDescriptorDelimiters(raw: string | number): string {
-  return toSafeString(raw)
-    .replace(CONTROL_CHAR_GLOBAL_RE, '')
+  return stripControlChars(raw)
     .replace(/[;{}]/g, '')
     .replace(/<\/style/gi, '<\\/style');
 }

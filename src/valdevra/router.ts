@@ -722,7 +722,7 @@ export function flattenSearchParams(parsed: ParsedSearchParams): Record<string, 
   const out: Record<string, string> = {};
   for (const [key, val] of Object.entries(parsed)) {
     if (!UNSAFE_ROUTER_KEYS.has(key)) {
-      setRouterProp(out, key, Array.isArray(val) ? String(val[val.length - 1] ?? '') : val);
+      setRouterProp(out, key, Array.isArray(val) ? toSafeString(val[val.length - 1] ?? '') : toSafeString(val ?? ''));
     }
   }
   return out;

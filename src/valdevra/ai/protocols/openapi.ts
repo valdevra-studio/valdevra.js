@@ -2,7 +2,7 @@ import { UNSAFE_KEYS as UNSAFE_POINTER_KEYS } from '../../htmlInternals.ts';
 import { isPlainObject, own, setOwn } from '../../runtimeInternals.ts';
 import type { JsonSchemaNode } from '../../validator.ts';
 import { defineTool, type AiTool, type AiToolset } from '../tools.ts';
-import { ValdevraAiError } from '../types.ts';
+import { ValdevraAiError, formatAiErrorMessage } from '../types.ts';
 import {
   combineAbortSignals,
   fetchProtocolWithRedirects,
@@ -485,6 +485,22 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
             ...(hasBody && args.body !== undefined ? { 'content-type': 'application/json' } : {}),
           } as Record<string, string>);
 
+          let serializedBody: string | undefined;
+          if (hasBody && args.body !== undefined) {
+            try {
+              const rawBody = JSON.stringify(args.body);
+              if (typeof rawBody !== 'string') {
+                throw new Error('Request body serialized to non-string');
+              }
+              serializedBody = rawBody;
+            } catch (err) {
+              throw new ValdevraAiError(
+                'INVALID_CONFIG',
+                `Failed to serialize OpenAPI request body for "${operationId}": ${formatAiErrorMessage(err)}`
+              );
+            }
+          }
+
           const { signal, dispose } = combineAbortSignals(
             toolCtx.signal,
             timeoutMs ?? 20_000
@@ -497,9 +513,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
               {
                 method: methodUpper,
                 headers: mergedHeaders,
-                ...(hasBody && args.body !== undefined
-                  ? { body: JSON.stringify(args.body) }
-                  : {}),
+                ...(serializedBody !== undefined ? { body: serializedBody } : {}),
                 signal,
               },
               {

@@ -17981,3 +17981,558 @@ test('ADR-396: S3 listAll reuses cached XML tag regexes and artifact storage han
   assert.equal(list[0].sessionId, undefined);
 });
 
+test('ADR-400: repository enforces primitive primary keys and UnitOfWork plain-record boundaries', async () => {
+  const { createRepository, createUnitOfWork, defineTable } = await import('../../../src/valdevra/repository.ts');
+
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  const table = defineTable({
+    name: 'adr400_items',
+    primaryKey: 'id',
+    schema: {
+      safeParse: (val: unknown) => ({ success: true as const, data: val as Record<string, unknown> }),
+    } as never,
+  });
+  const repo = createRepository(table);
+
+  assert.throws(() => repo.insert({ id: nullProto, label: 'bad' }), { code: 'VALIDATION_ERROR' });
+  assert.throws(() => repo.insert({ id: throwingObj, label: 'bad' }), { code: 'VALIDATION_ERROR' });
+  assert.throws(() => repo.insert({ id: undefined, label: 'bad' }), { code: 'VALIDATION_ERROR' });
+  assert.throws(() => repo.upsert({ id: throwingObj, label: 'bad' }), { code: 'VALIDATION_ERROR' });
+  assert.equal(repo.findById(nullProto as unknown as string), null);
+  assert.equal(repo.findById(throwingObj as unknown as string), null);
+  assert.equal(repo.delete(nullProto as unknown as string), false);
+  assert.equal(repo.delete(throwingObj as unknown as string), false);
+  assert.throws(() => repo.update(nullProto as unknown as string, { label: 'x' }), { code: 'VALIDATION_ERROR' });
+  assert.throws(() => repo.update(throwingObj as unknown as string, { label: 'x' }), { code: 'VALIDATION_ERROR' });
+
+  const driverCalls: string[] = [];
+  const stubDriver = {
+    dialect: 'sqlite' as const,
+    async query() {
+      driverCalls.push('query');
+      return { rows: [], rowCount: 0 };
+    },
+    async execute() {
+      driverCalls.push('execute');
+      return { affectedRows: 0 };
+    },
+    async transaction<T>(fn: (tx: unknown) => Promise<T>) {
+      return fn(stubDriver);
+    },
+    async close() {},
+  };
+  assert.equal(await repo.findByIdOn(stubDriver as never, throwingObj as unknown as string), null);
+  assert.equal(await repo.deleteOn(stubDriver as never, nullProto as unknown as string), false);
+  assert.equal(driverCalls.length, 0);
+  await assert.rejects(
+    () => repo.updateOn(stubDriver as never, throwingObj as unknown as string, { label: 'x' }),
+    { code: 'VALIDATION_ERROR' }
+  );
+
+  const uow = createUnitOfWork({ syncMemory: true });
+  assert.throws(() => uow.registerNew(repo as never, null as never), { code: 'INVALID_QUERY' });
+  assert.throws(() => uow.registerNew(repo as never, [] as never), { code: 'INVALID_QUERY' });
+  assert.throws(
+    () => uow.registerDirty(repo as never, throwingObj as unknown as string, { label: 'x' }),
+    { code: 'VALIDATION_ERROR' }
+  );
+  assert.throws(
+    () => uow.registerDirty(repo as never, 'ok-id', 'not-an-object' as never),
+    { code: 'INVALID_QUERY' }
+  );
+  assert.throws(
+    () => uow.registerDeleted(repo as never, nullProto as unknown as string),
+    { code: 'VALIDATION_ERROR' }
+  );
+  uow.registerNew(repo as never, { id: throwingObj, label: 'staged' });
+  const changes = uow.getChanges();
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].kind, 'insert');
+  assert.equal(changes[0].id, '');
+});
+
+test('ADR-401: createTestHttpClient guards cookie/form boundaries, non-finite pipeline status, and assertion formatting', async () => {
+  const { createTestHttpClient } = await import('../../../src/valdevra/testHttp.ts');
+
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom-form');
+    },
+  };
+  let seenCookie = '';
+  let seenBody = '';
+
+  const client = createTestHttpClient(async (req) => {
+    seenCookie = req.headers.get('cookie') ?? '';
+    seenBody = await req.text();
+    const resHeaders = new Headers({
+      'content-type': 'application/json',
+      'x-tag': 'alpha',
+    });
+    resHeaders.append('set-cookie', 'sid=xyz; Path=/');
+    return new Response(JSON.stringify({ ok: true, count: 1 }), {
+      status: 200,
+      headers: resHeaders,
+    });
+  });
+
+  client.setCookie('   ', 'ignored');
+  client.setCookie('', 'also-ignored');
+  assert.deepEqual(client.getCookies(), {});
+
+  const formPayload: Record<string, unknown> = {
+    ok: 'yes',
+    dropped: undefined,
+    nullProto,
+    throwingObj,
+  };
+  Object.defineProperty(formPayload, '__proto__', { value: 'polluted', enumerable: true });
+
+  const res = await client.post('/submit', {
+    cookies: { '': 'bad', '  ': 'bad2', valid: '1' },
+    form: formPayload as Record<string, string>,
+  });
+  assert.equal(seenCookie, 'valid=1');
+  assert.equal(seenBody, 'ok=yes&nullProto=&throwingObj=');
+
+  class ThrowingRegExp extends RegExp {
+    override toString(): string {
+      throw new Error('regex-tostring-boom');
+    }
+  }
+  const throwingRe = new ThrowingRegExp('^zzz$');
+  assert.throws(() => res.expectHeader('x-tag', throwingRe), /to match \[RegExp\]/);
+  assert.throws(() => res.expectCookie('sid', throwingRe), /to match \[RegExp\]/);
+  await assert.rejects(() => res.expectText(throwingRe), /to match \[RegExp\]/);
+
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+  await assert.rejects(
+    () => res.expectJson(circular),
+    /Expected JSON \[object Object\], received \{"ok":true,"count":1\}/
+  );
+  await assert.rejects(
+    () => res.expectJson({ ok: true, big: 10n } as unknown as Record<string, unknown>),
+    /Expected JSON \[object Object\], received \{"ok":true,"count":1\}/
+  );
+  await assert.rejects(
+    () => res.expectJson(Object.assign(Object.create(null), { big: 10n })),
+    /Expected JSON \[Unserializable\], received \{"ok":true,"count":1\}/
+  );
+
+  const pipeClient = createTestHttpClient({
+    pipeline: {
+      async handle() {
+        return {
+          response: {
+            status: Number.NaN,
+            headers: {},
+            body: { ok: false },
+          },
+        } as never;
+      },
+    },
+  });
+  const pipeRes = await pipeClient.get('/bad-status');
+  pipeRes.expectStatus(500);
+});
+
+test('ADR-402: createRscHandler separates serialization errors and callRscAction guards headers, args, and echoed actionId', async () => {
+  const { createRscHandler } = await import('../../../src/valdevra/rsc.ts');
+  const { callRscAction } = await import('../../../src/valdevra/rscClient.tsx');
+
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+
+  const handler = createRscHandler({
+    resolveRoot: () => null,
+    exposeErrors: true,
+    actions: [
+      {
+        id: 'act.circular',
+        handler: async () => circular,
+      },
+      {
+        id: 'act.bigint',
+        handler: async () => ({ amount: 42n }),
+      },
+    ],
+  });
+
+  const circRes = await handler(
+    new Request('https://test.valdevra.local/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-valdevra-action': 'act.circular' },
+      body: JSON.stringify({ actionId: 'act.circular', args: {} }),
+    })
+  );
+  assert.equal(circRes.status, 500);
+  const circJson = (await circRes.json()) as { ok: boolean; actionId: string; error: string };
+  assert.deepEqual(circJson, {
+    ok: false,
+    actionId: 'act.circular',
+    error: 'Server action response serialization failed',
+  });
+
+  const bigRes = await handler(
+    new Request('https://test.valdevra.local/_rsc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-valdevra-action': 'act.bigint' },
+      body: JSON.stringify({ actionId: 'act.bigint', args: {} }),
+    })
+  );
+  assert.equal(bigRes.status, 500);
+  const bigJson = (await bigRes.json()) as { ok: boolean; actionId: string; error: string };
+  assert.equal(bigJson.error, 'Server action response serialization failed');
+
+  const serFail = await callRscAction({
+    endpoint: '/_rsc',
+    actionId: 'act.send',
+    args: circular,
+    fetchImpl: async () => {
+      throw new Error('fetch should not be called');
+    },
+  });
+  assert.deepEqual(serFail, {
+    ok: false,
+    actionId: 'act.send',
+    error: 'Failed to serialize RSC action arguments',
+  });
+
+  let seenHeaderZero: string | null = 'unset';
+  const badEcho = await callRscAction({
+    endpoint: '/_rsc',
+    actionId: 'act.echo',
+    headers: ['not-a-plain-object'] as unknown as Record<string, string>,
+    fetchImpl: async (_url, init) => {
+      seenHeaderZero = new Headers(init?.headers).get('0');
+      return new Response(JSON.stringify({ ok: true, actionId: 'evil\nid', result: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.equal(seenHeaderZero, null);
+  assert.equal(badEcho.ok, true);
+  assert.equal(badEcho.actionId, 'act.echo');
+});
+
+test('ADR-403: edgeHttp negotiateResponse/toWebResponse and a2aMessageToAiMessage handle unserializable payloads safely', async () => {
+  const { createFetchHandler, negotiateResponse } = await import('../../../src/valdevra/edgeHttp.ts');
+  const { a2aMessageToAiMessage } = await import('../../../src/valdevra/ai/protocols/a2a.ts');
+
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+
+  for (const accept of ['application/json', 'text/plain', 'text/html']) {
+    const res = negotiateResponse(
+      new Request('https://test.valdevra.local/data', { headers: { accept } }),
+      circular,
+      {
+        headers: {
+          etag: '"stale-etag"',
+          'content-encoding': 'gzip',
+          'content-length': '999',
+        },
+      }
+    );
+    assert.equal(res.status, 500);
+    assert.equal(res.headers.get('etag'), null);
+    assert.equal(res.headers.get('content-encoding'), null);
+    assert.equal(res.headers.get('content-length'), null);
+    assert.deepEqual(await res.json(), { error: 'Response serialization failed' });
+  }
+
+  const headRes = negotiateResponse(
+    new Request('https://test.valdevra.local/data', { method: 'HEAD', headers: { accept: 'application/json' } }),
+    { big: 7n }
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(await headRes.text(), '');
+
+  const ep = defineEndpoint({
+    id: 'adr403_circular',
+    method: 'GET',
+    path: '/api/adr403',
+    summary: 'Returns circular JSON to test serialization guard',
+    handler: async () => circular,
+  });
+  const handler = createFetchHandler({ endpoints: [ep] });
+  const edgeRes = await handler(new Request('https://test.valdevra.local/api/adr403'));
+  assert.equal(edgeRes.status, 500);
+  assert.deepEqual(await edgeRes.json(), { error: 'Response serialization failed' });
+
+  const nullProto = Object.assign(Object.create(null), { big: 10n });
+  const msg = a2aMessageToAiMessage({
+    role: 'user',
+    parts: [
+      { kind: 'data', data: circular },
+      { kind: 'data', data: nullProto },
+      { kind: 'data', data: { ok: 1 } },
+    ],
+  });
+  assert.equal(msg.parts.length, 3);
+  assert.deepEqual(msg.parts[0], { type: 'text', text: '[object Object]' });
+  assert.deepEqual(msg.parts[1], { type: 'text', text: '[Unserializable data]' });
+  assert.deepEqual(msg.parts[2], { type: 'text', text: '{"ok":1}' });
+});
+
+test('ADR-404: realtime hub and client drop unserializable payloads without poisoning room history or dedup state', async () => {
+  const { createChannelClient, createRealtimeHub } = await import('../../../src/valdevra/realtime.ts');
+
+  const handlers: Array<(env: unknown) => void> = [];
+  const hub = createRealtimeHub({
+    instanceId: 'hub-local',
+    scalingAdapter: {
+      publish: async () => {},
+      subscribe: (handler) => {
+        handlers.push(handler as (env: unknown) => void);
+        return () => {};
+      },
+    },
+  });
+
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+
+  const badPub = hub.publishToRoom('alpha', {
+    id: 'evt-poison',
+    event: 'msg',
+    payload: circular,
+  });
+  assert.equal(badPub, null);
+  assert.equal(hub.getRoomSnapshot('alpha')?.events.length ?? 0, 0);
+  assert.equal(hub.getStats().messagesDropped, 1);
+
+  // Because evt-poison was never recorded in seenIds, a valid retry with the same id succeeds.
+  const okPub = hub.publishToRoom('alpha', {
+    id: 'evt-poison',
+    event: 'msg',
+    payload: { ok: true },
+  });
+  assert.ok(okPub);
+  assert.equal(hub.getRoomSnapshot('alpha')?.events.length ?? 0, 1);
+
+  handlers[0]?.({
+    originInstanceId: 'hub-remote',
+    room: 'alpha',
+    message: {
+      type: 'channel:event',
+      room: 'alpha',
+      record: {
+        id: 'evt-remote-big',
+        room: 'alpha',
+        event: 'msg',
+        payload: { count: 1n },
+        senderId: 'r',
+        senderName: 'remote',
+        timestamp: Date.now(),
+      },
+    },
+  });
+  assert.equal(hub.getRoomSnapshot('alpha')?.events.length ?? 0, 1);
+  assert.equal(hub.getStats().messagesDropped, 2);
+
+  const client = createChannelClient({
+    url: 'wss://test.valdevra.local/ws',
+    room: 'alpha',
+    clientId: 'cli-1',
+    displayName: 'CLI',
+  });
+  client.publish('msg', circular);
+  assert.equal(client.getStats().droppedMessages, 1);
+  assert.equal(client.getStats().pendingQueueSize, 0);
+  client.disconnect();
+  hub.close();
+});
+
+test('ADR-405: AI protocol adapters guard unserializable MCP, A2A, and OpenAPI JSON payloads', async () => {
+  const { createMcpServer, createStreamableHttpMcpTransport } = await import(
+    '../../../src/valdevra/ai/protocols/mcp.ts'
+  );
+  const { createA2aServer, createRemoteA2aAgent } = await import(
+    '../../../src/valdevra/ai/protocols/a2a.ts'
+  );
+  const { createOpenApiToolset } = await import(
+    '../../../src/valdevra/ai/protocols/openapi.ts'
+  );
+  const { defineTool } = await import('../../../src/valdevra/ai/tools.ts');
+  const { createInvocationContext } = await import('../../../src/valdevra/ai/context.ts');
+  const { BaseAgent } = await import('../../../src/valdevra/ai/agents.ts');
+  const { ValdevraAiError } = await import('../../../src/valdevra/ai/types.ts');
+
+  const circular: Record<string, unknown> = { ok: true };
+  circular.self = circular;
+
+  // 1. MCP tool outputs: circular object & function must not crash or attach unserializable structuredContent
+  const mcpServer = createMcpServer({
+    name: 'adr405-mcp',
+    tools: [
+      defineTool({
+        name: 'circular_out',
+        description: 'Returns circular value',
+        parametersJsonSchema: { type: 'object', properties: {} },
+        execute: async () => circular,
+      }),
+      defineTool({
+        name: 'fn_out',
+        description: 'Returns function value',
+        parametersJsonSchema: { type: 'object', properties: {} },
+        execute: async () => (() => 42) as unknown,
+      }),
+    ],
+  });
+  const circRes = await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'circular_out', arguments: {} },
+  });
+  const circPayload = circRes?.result as {
+    isError: boolean;
+    content: Array<{ type: string; text?: string }>;
+    structuredContent?: unknown;
+  };
+  assert.equal(circPayload.isError, false);
+  assert.equal(circPayload.content[0]?.text, '[object Object]');
+  assert.equal('structuredContent' in circPayload, false);
+
+  const fnRes = await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'fn_out', arguments: {} },
+  });
+  const fnPayload = fnRes?.result as {
+    isError: boolean;
+    content: Array<{ type: string; text?: string }>;
+    structuredContent?: unknown;
+  };
+  assert.equal(fnPayload.isError, false);
+  assert.equal(typeof fnPayload.content[0]?.text, 'string');
+  assert.ok((fnPayload.content[0]?.text ?? '').length > 0);
+  assert.equal('structuredContent' in fnPayload, false);
+
+  // 2. MCP HTTP transport rejects unserializable requests with INVALID_CONFIG before calling fetch
+  let mcpFetchCalls = 0;
+  const mcpTransport = createStreamableHttpMcpTransport({
+    url: 'https://example.com/mcp',
+    fetchImpl: (async () => {
+      mcpFetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  await assert.rejects(
+    () =>
+      mcpTransport.send({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { bad: circular },
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+  assert.equal(mcpFetchCalls, 0);
+
+  // 3. A2A agent card endpoint returns HTTP 500 JSON error on unserializable card payload
+  class NoopAgent extends BaseAgent {
+    protected async *runInternal(): AsyncIterable<never> {
+      // no events
+    }
+  }
+  const a2aServer = createA2aServer({
+    agent: new NoopAgent({ name: 'noop', description: 'noop' }),
+    securitySchemes: { bad: { big: 10n } } as Record<string, unknown>,
+  });
+  const a2aFetchHandler = a2aServer.createFetchHandler();
+  const cardRes = await a2aFetchHandler(
+    new Request('https://example.com/.well-known/agent.json', { method: 'GET' })
+  );
+  assert.equal(cardRes.status, 500);
+  assert.deepEqual(await cardRes.json(), { error: 'Failed to serialize agent card' });
+
+  // 4. Remote A2A agent rejects unserializable outbound RPC body before calling fetch
+  let a2aFetchCalls = 0;
+  const remoteA2a = createRemoteA2aAgent({
+    name: 'remote405',
+    url: 'https://example.com/a2a',
+    fetchImpl: (async () => {
+      a2aFetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  const a2aCtx = createInvocationContext({ agentName: 'remote405', sessionId: 'sess-405' });
+  await assert.rejects(
+    async () => {
+      for await (const _ev of remoteA2a.runAsync(a2aCtx, {
+        role: 'user',
+        parts: [{ type: 'toolResult', name: 't', callId: 'c1', output: circular }],
+      })) {
+        void _ev;
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+  assert.equal(a2aFetchCalls, 0);
+
+  // 5. OpenAPI toolset rejects unserializable args.body (BigInt) before calling fetch
+  let openApiFetchCalls = 0;
+  const toolset = createOpenApiToolset({
+    baseUrl: 'https://example.com/api',
+    spec: {
+      openapi: '3.1.0',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/items': {
+          post: {
+            operationId: 'createItem',
+            requestBody: {
+              content: {
+                'application/json': {
+                  schema: { type: 'object' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    fetchImpl: (async () => {
+      openApiFetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+  });
+  const tools = await toolset.getTools();
+  const createTool = tools[0];
+  assert.ok(createTool);
+  await assert.rejects(
+    () =>
+      createTool.run(
+        { body: { count: 10n } },
+        {
+          invocationId: a2aCtx.invocationId,
+          callId: 'oa-1',
+          agentName: a2aCtx.agentName,
+          signal: a2aCtx.signal,
+          grantedPermissions: a2aCtx.grantedPermissions,
+          invocation: a2aCtx,
+          assertPermission: () => {},
+          getState: () => undefined,
+          setState: () => {},
+          reportProgress: () => {},
+          requestApproval: () => {
+            throw new Error('Unexpected approval request');
+          },
+        }
+      ),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG'
+  );
+  assert.equal(openApiFetchCalls, 0);
+});
+

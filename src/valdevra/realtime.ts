@@ -232,7 +232,13 @@ export function createChannelClient(options: ChannelClientOptions) {
   }
 
   function sendOrQueue(msg: InboundWsMessage) {
-    const serialized = JSON.stringify(msg);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(msg);
+    } catch {
+      droppedMessages += 1;
+      return;
+    }
     if (
       socket &&
       socket.readyState === WebSocket.OPEN &&
@@ -821,7 +827,13 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
   function broadcastLocal(roomName: string, message: OutboundWsMessage): void {
     const room = rooms.get(roomName);
     if (!room) return;
-    const serialized = JSON.stringify(message);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(message);
+    } catch {
+      messagesDropped += 1;
+      return;
+    }
     for (const sock of room.sockets.keys()) {
       if (sock.readyState === WS_OPEN_READY_STATE) {
         try {
@@ -872,6 +884,12 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
       const rec = envelope.message.record;
       if (!isPlainRecord(rec) || typeof rec.id !== 'string' || !rec.id) return;
       if (room.seenIds.has(rec.id)) return;
+      try {
+        JSON.stringify(envelope.message);
+      } catch {
+        messagesDropped += 1;
+        return;
+      }
       recordSeenId(room, rec.id);
       if (maxHistoryPerRoom > 0) {
         room.events.push(rec);
@@ -1325,7 +1343,6 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
     if (room.seenIds.has(id)) {
       return room.events.find((e) => e.id === id) ?? null;
     }
-    recordSeenId(room, id);
 
     const record: ChannelEventRecord = {
       id,
@@ -1337,6 +1354,13 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
         (typeof input.senderName === 'string' ? input.senderName.trim() : '') || 'Valdevra Server',
       timestamp: nowFn(),
     };
+    try {
+      JSON.stringify(record);
+    } catch {
+      messagesDropped += 1;
+      return null;
+    }
+    recordSeenId(room, id);
     if (maxHistoryPerRoom > 0) {
       room.events.push(record);
       while (room.events.length > maxHistoryPerRoom) {

@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
-import { formatErrorMessage, own } from './runtimeInternals.ts';
+import { formatErrorMessage, own, toSafeString } from './runtimeInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -1064,7 +1064,7 @@ function isFocusableElement(tag: string, props: Record<string, unknown>): boolea
     const href = readStaticProp(props, 'href');
     return typeof href === 'string' && href.trim().length > 0;
   }
-  return isNative && (tag !== 'input' || String(readStaticProp(props, 'type') ?? 'text').toLowerCase() !== 'hidden');
+  return isNative && (tag !== 'input' || toSafeString(readStaticProp(props, 'type') ?? 'text', 'text').toLowerCase() !== 'hidden');
 }
 
 /**
@@ -1191,7 +1191,7 @@ export function auditRenderTreeA11y(
       const tag = node.type.toLowerCase();
       const nodePath = `${path}.${tag}`;
       const hiddenHere = inAriaHidden || isAriaHidden(props);
-      const role = String(readStaticProp(props, 'role') ?? '').toLowerCase();
+      const role = toSafeString(readStaticProp(props, 'role') ?? '').toLowerCase();
 
       const addIssue = (code: RenderA11yIssueCode, message: string) => {
         issues.push({ code, path: nodePath, tag, message });
@@ -1244,7 +1244,7 @@ export function auditRenderTreeA11y(
 
       // 6. Form controls missing label
       if (!hiddenHere && (tag === 'input' || tag === 'select' || tag === 'textarea')) {
-        const inputType = tag === 'input' ? String(readStaticProp(props, 'type') ?? 'text').toLowerCase() : '';
+        const inputType = tag === 'input' ? toSafeString(readStaticProp(props, 'type') ?? 'text', 'text').toLowerCase() : '';
         const exempt =
           tag === 'input' &&
           (inputType === 'hidden' ||

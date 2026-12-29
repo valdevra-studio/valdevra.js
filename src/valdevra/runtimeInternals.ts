@@ -4,7 +4,7 @@
  * of public package barrels.
  */
 
-import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
 
 export const utf8 = new TextEncoder();
 export const utf8Dec = new TextDecoder();
@@ -118,9 +118,9 @@ export function sanitizeFiniteInt(value: unknown, fallback: number, min = 0, max
     : fallback;
 }
 
-export function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0): number {
+export function sanitizeFiniteNumber(value: unknown, fallback: number, min = 0, max = Infinity): number {
   return typeof value === 'number' && Number.isFinite(value)
-    ? Math.max(min, value)
+    ? Math.min(max, Math.max(min, value))
     : fallback;
 }
 
@@ -217,6 +217,10 @@ export function toSafeString(value: unknown, fallback = ''): string {
   } catch {
     return fallback;
   }
+}
+
+export function stripControlChars(value: unknown): string {
+  return toSafeString(value).replace(CONTROL_CHAR_GLOBAL_RE, '');
 }
 
 export function formatErrorMessage(error: unknown): string {

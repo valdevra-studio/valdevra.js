@@ -2,8 +2,8 @@
 // Valdevra.js SEO, Metadata, Sitemap, Robots & Accessibility Diagnostics
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
-import { BAD_HTTP_RE, CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, escapeJsonForScript, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { formatErrorMessage, own as hasOwn, sanitizeJsonTree } from './runtimeInternals.ts';
+import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, escapeJsonForScript, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
+import { formatErrorMessage, own as hasOwn, sanitizeJsonTree, stripControlChars } from './runtimeInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -347,12 +347,12 @@ export function generateRobotsTxt(options: RobotsTxtOptions): string {
   const blocks: string[] = [];
 
   for (const group of options.rules) {
-    const lines = [`User-agent: ${group.userAgent.replace(CONTROL_CHAR_GLOBAL_RE, '')}`];
+    const lines = [`User-agent: ${stripControlChars(group.userAgent)}`];
     for (const path of group.allow ?? []) {
-      lines.push(`Allow: ${path.replace(CONTROL_CHAR_GLOBAL_RE, '')}`);
+      lines.push(`Allow: ${stripControlChars(path)}`);
     }
     for (const path of group.disallow ?? []) {
-      lines.push(`Disallow: ${path.replace(CONTROL_CHAR_GLOBAL_RE, '')}`);
+      lines.push(`Disallow: ${stripControlChars(path)}`);
     }
     if (group.crawlDelay !== undefined && Number.isFinite(group.crawlDelay) && group.crawlDelay >= 0) {
       lines.push(`Crawl-delay: ${Math.floor(group.crawlDelay)}`);
@@ -362,7 +362,7 @@ export function generateRobotsTxt(options: RobotsTxtOptions): string {
 
   const trailing: string[] = [];
   if (options.host) {
-    trailing.push(`Host: ${options.host.replace(CONTROL_CHAR_GLOBAL_RE, '')}`);
+    trailing.push(`Host: ${stripControlChars(options.host)}`);
   }
   for (const sitemap of options.sitemaps ?? []) {
     if (isSafeAbsoluteHttpUrl(sitemap)) {

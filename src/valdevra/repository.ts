@@ -29,6 +29,21 @@ function assertSafeIdentifier(identifier: string, label: string): string {
   return identifier;
 }
 
+function isPrimitiveKey(raw: unknown): raw is string | number | bigint {
+  const t = typeof raw;
+  return t === 'string' || t === 'number' || t === 'bigint';
+}
+
+function assertPrimaryKeyString(raw: unknown, tableName: string): string {
+  if (!isPrimitiveKey(raw)) {
+    throw new ValdevraRepositoryError(
+      'VALIDATION_ERROR',
+      `Primary key for "${tableName}" must be a string, number, or bigint`
+    );
+  }
+  return String(raw);
+}
+
 function safeSqlBound(
   value: number,
   label: string,
@@ -731,7 +746,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     candidate: TRecord,
     ignorePk?: string
   ) {
-    const pkVal = String(candidate[tableDef.primaryKey]);
+    const pkVal = assertPrimaryKeyString(candidate[tableDef.primaryKey], tableDef.name);
     if (pkVal !== ignorePk && targetMap.has(pkVal)) {
       throw new ValdevraRepositoryError(
         'UNIQUE_CONFLICT',
@@ -756,7 +771,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   function insert(input: unknown): TRecord {
     const validated = validateRecord(input);
     assertUniqueConstraintsInMap(rows, validated);
-    const pk = String(validated[tableDef.primaryKey]);
+    const pk = assertPrimaryKeyString(validated[tableDef.primaryKey], tableDef.name);
     const stored = { ...validated };
     rows.set(pk, stored);
     return { ...stored };
@@ -775,7 +790,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     for (const input of inputs) {
       const validated = validateRecord(input);
       assertUniqueConstraintsInMap(staged, validated);
-      const pk = String(validated[tableDef.primaryKey]);
+      const pk = assertPrimaryKeyString(validated[tableDef.primaryKey], tableDef.name);
       const stored = { ...validated };
       staged.set(pk, stored);
       inserted.push({ ...stored });
@@ -786,7 +801,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
 
   function upsert(input: unknown): TRecord {
     const validated = validateRecord(input);
-    const pk = String(validated[tableDef.primaryKey]);
+    const pk = assertPrimaryKeyString(validated[tableDef.primaryKey], tableDef.name);
     assertUniqueConstraintsInMap(rows, validated, rows.has(pk) ? pk : undefined);
     const stored = { ...validated };
     rows.set(pk, stored);
@@ -800,6 +815,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   }
 
   function findById(id: string): TRecord | null {
+    if (!isPrimitiveKey(id)) return null;
     const found = rows.get(String(id));
     return found ? { ...found } : null;
   }
@@ -821,7 +837,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   }
 
   function update(id: string, patch: Partial<TRecord>): TRecord {
-    const pk = String(id);
+    const pk = assertPrimaryKeyString(id, tableDef.name);
     const existing = rows.get(pk);
     if (!existing) {
       throw new ValdevraRepositoryError('NOT_FOUND', `Record "${pk}" not found in "${tableDef.name}"`);
@@ -854,6 +870,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   }
 
   function remove(id: string): boolean {
+    if (!isPrimitiveKey(id)) return false;
     return rows.delete(String(id));
   }
 
@@ -1307,6 +1324,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   }
 
   async function findByIdOn(driver: DatabaseDriverAdapter, id: string): Promise<TRecord | null> {
+    if (!isPrimitiveKey(id)) return null;
     const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
     const compiled = compileSqlQuery<TRecord>({
       table: tableDef.name,
@@ -1323,9 +1341,10 @@ export function createRepository<TRecord extends Record<string, unknown>>(
     id: string,
     patch: Partial<TRecord>
   ): Promise<TRecord> {
-    const existing = await findByIdOn(driver, id);
+    const pk = assertPrimaryKeyString(id, tableDef.name);
+    const existing = await findByIdOn(driver, pk);
     if (!existing) {
-      throw new ValdevraRepositoryError('NOT_FOUND', `Record "${id}" not found in "${tableDef.name}"`);
+      throw new ValdevraRepositoryError('NOT_FOUND', `Record "${pk}" not found in "${tableDef.name}"`);
     }
     const merged = mergeSafeRecordPatch(existing, patch);
     const validated = validateRecord(merged);
@@ -1353,6 +1372,7 @@ export function createRepository<TRecord extends Record<string, unknown>>(
   }
 
   async function deleteOn(driver: DatabaseDriverAdapter, id: string): Promise<boolean> {
+    if (!isPrimitiveKey(id)) return false;
     const d: SqlDialect = driver.dialect === 'sqlite' ? 'sqlite' : 'postgres';
     const compiled = compileDeleteSql(tableDef.name, tableDef.primaryKey, id, d);
     const res = await driver.execute(compiled.sql, compiled.params);
@@ -3322,17 +3342,21 @@ export function createUnitOfWork(
   const api: UnitOfWork = {
     registerNew(repo, record) {
       assertAcceptingChanges();
-      staged.push({ kind: 'insert', repo, record: { ...record } });
+      const safeRecord = assertPlainRecord(record, 'UnitOfWork.registerNew record', true);
+      staged.push({ kind: 'insert', repo, record: { ...safeRecord } });
       return api;
     },
     registerDirty(repo, id, patch) {
       assertAcceptingChanges();
-      staged.push({ kind: 'update', repo, id: String(id), patch: { ...patch } });
+      const pk = assertPrimaryKeyString(id, repo.table.name);
+      const safePatch = assertPlainRecord(patch, 'UnitOfWork.registerDirty patch', true);
+      staged.push({ kind: 'update', repo, id: pk, patch: { ...safePatch } });
       return api;
     },
     registerDeleted(repo, id) {
       assertAcceptingChanges();
-      staged.push({ kind: 'delete', repo, id: String(id) });
+      const pk = assertPrimaryKeyString(id, repo.table.name);
+      staged.push({ kind: 'delete', repo, id: pk });
       return api;
     },
     addOperation(fn, label) {
@@ -3453,7 +3477,7 @@ export function createUnitOfWork(
           return {
             kind: 'insert',
             table: item.repo.table.name,
-            id: item.record[pk] !== undefined ? String(item.record[pk]) : undefined,
+            id: item.record[pk] !== undefined ? toSafeString(item.record[pk]) : undefined,
           };
         }
         if (item.kind === 'update' || item.kind === 'delete') {

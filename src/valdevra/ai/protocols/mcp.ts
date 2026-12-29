@@ -1,6 +1,6 @@
 import type { JsonSchemaNode } from '../../validator.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_PROMPT_KEYS } from '../../htmlInternals.ts';
-import { isPlainObject, sanitizeSafeTimeoutMs, setOwn } from '../../runtimeInternals.ts';
+import { isPlainObject, sanitizeSafeTimeoutMs, setOwn, toSafeString } from '../../runtimeInternals.ts';
 import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
@@ -201,10 +201,23 @@ function serializeToolOutputToMcpParts(output: unknown): {
   if (typeof output === 'string') {
     return { content: [{ type: 'text', text: output }] };
   }
-  const text = JSON.stringify(output ?? null);
+  let text: string;
+  let serializable = true;
+  try {
+    const stringified = JSON.stringify(output ?? null);
+    if (typeof stringified !== 'string') {
+      serializable = false;
+      text = toSafeString(output, '[Unserializable tool output]');
+    } else {
+      text = stringified;
+    }
+  } catch {
+    serializable = false;
+    text = toSafeString(output, '[Unserializable tool output]');
+  }
   return {
     content: [{ type: 'text', text }],
-    ...(output !== null && typeof output === 'object' ? { structuredContent: output } : {}),
+    ...(serializable && output !== null && typeof output === 'object' ? { structuredContent: output } : {}),
   };
 }
 
@@ -791,6 +804,20 @@ export function createStreamableHttpMcpTransport(
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
       } as Record<string, string>);
 
+      let serializedBody: string;
+      try {
+        const rawBody = JSON.stringify(request);
+        if (typeof rawBody !== 'string') {
+          throw new Error('Request serialized to non-string');
+        }
+        serializedBody = rawBody;
+      } catch (err) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `Failed to serialize MCP JSON-RPC request: ${formatAiErrorMessage(err)}`
+        );
+      }
+
       const { signal, dispose } = combineAbortSignals(
         callOpts?.signal,
         options.timeoutMs ?? 30_000
@@ -803,7 +830,7 @@ export function createStreamableHttpMcpTransport(
           {
             method: 'POST',
             headers,
-            body: JSON.stringify(request),
+            body: serializedBody,
             signal,
           },
           options

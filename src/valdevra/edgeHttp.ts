@@ -1754,27 +1754,68 @@ export function negotiateResponse(
   }
 
   const chosen = matched ?? supported[0] ?? 'application/json';
+  const makeSerializationError = (): Response => {
+    const errHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const lk = k.toLowerCase();
+      if (lk === 'content-length' || lk === 'transfer-encoding' || lk === 'content-encoding' || lk === 'etag') continue;
+      setSafeEdgeProperty(errHeaders, k, v);
+    }
+    errHeaders['content-type'] = 'application/json; charset=utf-8';
+    return new Response(
+      isNullBody ? null : JSON.stringify({ error: 'Response serialization failed' }),
+      { status: 500, headers: errHeaders }
+    );
+  };
   if (chosen === 'text/html') {
     headers['content-type'] = 'text/html; charset=utf-8';
-    const html = safeOptions.htmlRenderer
-      ? safeOptions.htmlRenderer(data)
-      : typeof data === 'string'
-        ? data
-        : `<pre>${escapeHtmlText(JSON.stringify(data ?? null, null, 2))}</pre>`;
+    let html = '';
+    if (!isNullBody) {
+      if (safeOptions.htmlRenderer) {
+        html = safeOptions.htmlRenderer(data);
+      } else if (typeof data === 'string') {
+        html = data;
+      } else {
+        let json: string;
+        try {
+          json = JSON.stringify(data ?? null, null, 2);
+        } catch {
+          return makeSerializationError();
+        }
+        html = `<pre>${escapeHtmlText(json)}</pre>`;
+      }
+    }
     return new Response(isNullBody ? null : html, { status, headers });
   }
   if (chosen === 'text/plain') {
     headers['content-type'] = 'text/plain; charset=utf-8';
-    const text = safeOptions.textRenderer
-      ? safeOptions.textRenderer(data)
-      : typeof data === 'string'
-        ? data
-        : JSON.stringify(data ?? null);
+    let text = '';
+    if (!isNullBody) {
+      if (safeOptions.textRenderer) {
+        text = safeOptions.textRenderer(data);
+      } else if (typeof data === 'string') {
+        text = data;
+      } else {
+        try {
+          text = JSON.stringify(data ?? null);
+        } catch {
+          return makeSerializationError();
+        }
+      }
+    }
     return new Response(isNullBody ? null : text, { status, headers });
   }
 
   headers['content-type'] = 'application/json; charset=utf-8';
-  return new Response(isNullBody ? null : JSON.stringify(data ?? null), { status, headers });
+  let jsonBody: string | null = null;
+  if (!isNullBody) {
+    try {
+      jsonBody = JSON.stringify(data ?? null);
+    } catch {
+      return makeSerializationError();
+    }
+  }
+  return new Response(jsonBody, { status, headers });
 }
 
 export async function compressWebResponse(
@@ -2207,7 +2248,23 @@ function toWebResponse(
     return new Response(isHead ? null : resState.body, { status: resState.status, headers });
   }
   if (!headers['content-type']) headers['content-type'] = 'application/json; charset=utf-8';
-  return new Response(isHead ? null : JSON.stringify(resState.body ?? null), {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(resState.body ?? null);
+  } catch {
+    for (const k of Object.keys(headers)) {
+      const lk = k.toLowerCase();
+      if (lk === 'content-length' || lk === 'transfer-encoding' || lk === 'content-encoding' || lk === 'etag') {
+        delete headers[k];
+      }
+    }
+    headers['content-type'] = 'application/json; charset=utf-8';
+    return new Response(
+      isHead ? null : JSON.stringify({ error: 'Response serialization failed' }),
+      { status: 500, headers }
+    );
+  }
+  return new Response(isHead ? null : serialized, {
     status: resState.status,
     headers,
   });

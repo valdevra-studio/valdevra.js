@@ -441,7 +441,7 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
     };
   }
   const headers = new Headers();
-  if (options.headers) {
+  if (isPlainRecord(options.headers)) {
     for (const [rawKey, rawVal] of Object.entries(options.headers)) {
       if (CONTROL_CHAR_RE.test(rawKey) || typeof rawVal !== 'string' || CONTROL_CHAR_RE.test(rawVal)) {
         return {
@@ -464,15 +464,25 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
   }
   headers.set('content-type', 'application/json');
   headers.set('x-valdevra-action', actionId);
+  let requestBody: string;
+  try {
+    requestBody = JSON.stringify({
+      actionId,
+      args: options.args !== undefined ? options.args : {},
+    });
+  } catch {
+    return {
+      ok: false,
+      actionId,
+      error: 'Failed to serialize RSC action arguments',
+    };
+  }
   const f = options.fetchImpl ?? globalThis.fetch;
   const res = await f(options.endpoint, {
     method: 'POST',
     headers,
     redirect: 'manual',
-    body: JSON.stringify({
-      actionId,
-      args: options.args !== undefined ? options.args : {},
-    }),
+    body: requestBody,
   });
   if (res.status >= 300 && res.status < 400) {
     return {
@@ -493,7 +503,12 @@ export async function callRscAction<TArgs = unknown, TResult = unknown>(options:
       const okFlag = parsed.ok === undefined ? true : parsed.ok === true;
       return {
         ok: res.ok && okFlag,
-        actionId: typeof parsed.actionId === 'string' ? parsed.actionId : actionId,
+        actionId:
+          typeof parsed.actionId === 'string' &&
+          parsed.actionId.trim() &&
+          !CONTROL_CHAR_RE.test(parsed.actionId)
+            ? parsed.actionId.trim()
+            : actionId,
         result: parsed.result,
         error: typeof parsed.error === 'string' ? parsed.error : undefined,
       };

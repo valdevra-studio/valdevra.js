@@ -157,6 +157,15 @@ function extractSetCookieHeaders(headers: Headers): string[] {
 
 
 
+function safeFormatJson(value: unknown): string {
+  try {
+    const out = JSON.stringify(value);
+    return out === undefined ? 'undefined' : out;
+  } catch {
+    return toSafeString(value, '[Unserializable]');
+  }
+}
+
 function sanitizeTestHttpJson(
   value: unknown,
   depth = 0,
@@ -288,7 +297,8 @@ function buildFetchFromPipeline(
       }
     }
 
-    const status = typeof rawRes?.status === 'number' ? rawRes.status : 500;
+    const status =
+      typeof rawRes?.status === 'number' && Number.isFinite(rawRes.status) ? rawRes.status : 500;
     const resBody = rawRes?.body;
     const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
     let serialized: BodyInit | null = null;
@@ -375,6 +385,8 @@ export function createTestHttpClient(
     if (isPlainObject(safeOptions.cookies)) {
       for (const [k, v] of Object.entries(safeOptions.cookies)) {
         if (
+          k.trim().length > 0 &&
+          !UNSAFE_TEST_HTTP_KEYS.has(k) &&
           typeof v === 'string' &&
           !/[;=]/.test(k) &&
           !CONTROL_CHAR_TEST_HTTP_RE.test(k) &&
@@ -402,7 +414,12 @@ export function createTestHttpClient(
       if (!isPlainObject(safeOptions.form)) {
         throw new TypeError('Request form payload must be a plain object');
       }
-      body = new URLSearchParams(safeOptions.form).toString();
+      const formParams = new URLSearchParams();
+      for (const [k, v] of Object.entries(safeOptions.form)) {
+        if (UNSAFE_TEST_HTTP_KEYS.has(k) || v === undefined) continue;
+        formParams.append(k, toSafeString(v));
+      }
+      body = formParams.toString();
       if (!headers.has('content-type')) {
         headers.set('content-type', 'application/x-www-form-urlencoded');
       }
@@ -477,7 +494,7 @@ export function createTestHttpClient(
           throw new Error(`Expected header "${name}" to equal "${expected}", received "${actual}"`);
         }
         if (expected instanceof RegExp && !expected.test(actual)) {
-          throw new Error(`Expected header "${name}" ("${actual}") to match ${String(expected)}`);
+          throw new Error(`Expected header "${name}" ("${actual}") to match ${toSafeString(expected, '[RegExp]')}`);
         }
         return wrapper;
       },
@@ -490,7 +507,7 @@ export function createTestHttpClient(
           throw new Error(`Expected cookie "${name}" to equal "${expected}", received "${actual}"`);
         }
         if (expected instanceof RegExp && !expected.test(actual)) {
-          throw new Error(`Expected cookie "${name}" ("${actual}") to match ${String(expected)}`);
+          throw new Error(`Expected cookie "${name}" ("${actual}") to match ${toSafeString(expected, '[RegExp]')}`);
         }
         return wrapper;
       },
@@ -499,13 +516,13 @@ export function createTestHttpClient(
         if (typeof expectedOrCheck === 'function') {
           const ok = (expectedOrCheck as (d: T) => void | boolean)(data);
           if (ok === false) {
-            throw new Error(`JSON response predicate failed: ${JSON.stringify(data)}`);
+            throw new Error(`JSON response predicate failed: ${safeFormatJson(data)}`);
           }
           return data;
         }
         if (!structuralEqual(data, expectedOrCheck)) {
           throw new Error(
-            `Expected JSON ${JSON.stringify(expectedOrCheck)}, received ${JSON.stringify(data)}`
+            `Expected JSON ${safeFormatJson(expectedOrCheck)}, received ${safeFormatJson(data)}`
           );
         }
         return data;
@@ -514,11 +531,11 @@ export function createTestHttpClient(
         const txt = await readText();
         if (typeof expectedOrPattern === 'string') {
           if (!txt.includes(expectedOrPattern)) {
-            throw new Error(`Expected response text to contain ${JSON.stringify(expectedOrPattern)}, received ${JSON.stringify(txt)}`);
+            throw new Error(`Expected response text to contain ${safeFormatJson(expectedOrPattern)}, received ${safeFormatJson(txt)}`);
           }
         } else if (expectedOrPattern instanceof RegExp) {
           if (!expectedOrPattern.test(txt)) {
-            throw new Error(`Expected response text to match ${String(expectedOrPattern)}, received ${JSON.stringify(txt)}`);
+            throw new Error(`Expected response text to match ${toSafeString(expectedOrPattern, '[RegExp]')}, received ${safeFormatJson(txt)}`);
           }
         } else {
           throw new TypeError('expectText requires a string or RegExp matcher');
@@ -544,7 +561,7 @@ export function createTestHttpClient(
       if (
         typeof name !== 'string' ||
         typeof value !== 'string' ||
-        !name ||
+        !name.trim() ||
         UNSAFE_TEST_HTTP_KEYS.has(name) ||
         /[;=]/.test(name) ||
         CONTROL_CHAR_TEST_HTTP_RE.test(name) ||

@@ -1767,12 +1767,12 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       fenceKey(rec.key);
       writeRecord({
         key: rec.key,
-        loaderId: String(rec.loaderId ?? 'hydrated'),
+        loaderId: toSafeString(rec.loaderId ?? 'hydrated', 'hydrated'),
         value: rec.value,
         updatedAt: safeUpdatedAt,
         ttlMs: sanitizeFiniteNumber(rec.ttlMs, defaultTtlMs, 0),
         swrMs: sanitizeFiniteNumber(rec.swrMs, defaultSwrMs, 0),
-        tags: Array.isArray(rec.tags) ? rec.tags.map(String) : [],
+        tags: Array.isArray(rec.tags) ? rec.tags.map((t) => toSafeString(t)) : [],
       });
       notifyHandles(rec.key, rec.value, false, safeUpdatedAt);
       count += 1;

@@ -204,7 +204,13 @@ export function a2aMessageToAiMessage(msg: A2aMessage): AiMessage {
     if (part.kind === 'text' && typeof part.text === 'string') {
       parts.push({ type: 'text', text: part.text });
     } else if (part.kind === 'data') {
-      parts.push({ type: 'text', text: JSON.stringify(part.data ?? null) });
+      let dataText: string;
+      try {
+        dataText = JSON.stringify(part.data ?? null);
+      } catch {
+        dataText = toSafeString(part.data, '[Unserializable data]');
+      }
+      parts.push({ type: 'text', text: dataText });
     } else if (part.kind === 'file' && isPlainObject(part.file)) {
       const mimeType = typeof part.file.mimeType === 'string' && part.file.mimeType
         ? part.file.mimeType
@@ -730,7 +736,18 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
           url.pathname === '/.well-known/agent-card.json')
       ) {
         const cardUrl = `${url.origin}${rpcPath}`;
-        return new Response(method === 'HEAD' ? null : JSON.stringify(getAgentCard(cardUrl)), {
+        let cardBody: string | null = null;
+        if (method !== 'HEAD') {
+          try {
+            cardBody = JSON.stringify(getAgentCard(cardUrl));
+          } catch {
+            return new Response(JSON.stringify({ error: 'Failed to serialize agent card' }), {
+              status: 500,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            });
+          }
+        }
+        return new Response(cardBody, {
           status: 200,
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
@@ -1095,6 +1112,20 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
         ...dynHeaders,
       } as Record<string, string>);
 
+      let serializedRpcBody: string;
+      try {
+        const rawBody = JSON.stringify(rpcReq);
+        if (typeof rawBody !== 'string') {
+          throw new Error('Request serialized to non-string');
+        }
+        serializedRpcBody = rawBody;
+      } catch (err) {
+        throw new ValdevraAiError(
+          'INVALID_CONFIG',
+          `Failed to serialize A2A JSON-RPC request: ${formatAiErrorMessage(err)}`
+        );
+      }
+
       const { signal, dispose } = combineAbortSignals(ctx.signal, config.timeoutMs ?? 60_000);
       try {
         const res = await fetchProtocolWithRedirects(
@@ -1103,7 +1134,7 @@ export function createRemoteA2aAgent(config: RemoteA2aAgentConfig): AiAgent {
           {
             method: 'POST',
             headers,
-            body: JSON.stringify(rpcReq),
+            body: serializedRpcBody,
             signal,
           },
           config

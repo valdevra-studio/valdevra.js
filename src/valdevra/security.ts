@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { bytesToHex, encodeBytesToBase64 as bytesToBase64, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt, sanitizeFiniteNumber, setOwn, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
+import { bytesToHex, encodeBytesToBase64 as bytesToBase64, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt as clampInt, sanitizeFiniteNumber as clampFinite, setOwn, stripControlChars, toSafeString, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -39,13 +39,6 @@ export function constantTimeEqual(a: string | Uint8Array, b: string | Uint8Array
 
 
 
-function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, sanitizeFiniteInt(value, fallback, min)));
-}
-
-function clampFinite(value: number | undefined, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
-  return Math.max(min, Math.min(max, sanitizeFiniteNumber(value, fallback, min)));
-}
 
 function parseSafeDigits(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
@@ -585,7 +578,7 @@ export function validateOutboundUrl(
   rawUrl: string,
   policy: OutboundUrlPolicy = {}
 ): OutboundUrlValidationResult {
-  const rawStr = String(rawUrl ?? '');
+  const rawStr = toSafeString(rawUrl ?? '');
   const trimmed = rawStr.trim();
   if (!trimmed || CONTROL_CHAR_RE.test(rawStr) || rawStr.includes('\\')) {
     return {
@@ -835,7 +828,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
 }
 
 export function sanitizeFilename(rawName: string, maxLength = 120): string {
-  const withoutDirs = String(rawName ?? '')
+  const withoutDirs = toSafeString(rawName ?? '')
     .replace(/\0/g, '')
     .split(/[/\\]/)
     .pop() ?? '';
@@ -1033,7 +1026,7 @@ export function sanitizeUrl(rawUrl: string, options: SanitizeUrlOptions = {}): s
     )
   );
 
-  const decoded = decodeHtmlEntities(String(rawUrl ?? '')).trim();
+  const decoded = decodeHtmlEntities(toSafeString(rawUrl ?? '')).trim();
   // Strip ASCII whitespace & C0 control chars used for obfuscation like "java\tscript:"
   const normalizedForScheme = decoded.replace(/[\x00-\x20\x7f]+/g, '');
   if (!normalizedForScheme) return fallback;
@@ -1252,7 +1245,7 @@ function parseTagAttributesFromSlice(rawAttrs: string): Array<{ name: string; va
 }
 
 export function sanitizeHtmlSubset(html: string, options: HtmlSanitizeOptions = {}): string {
-  const src = String(html ?? '');
+  const src = toSafeString(html ?? '');
   if (!src) return '';
 
   const allowedTags = options.allowedTags
@@ -1488,7 +1481,7 @@ export interface SafeJsonParseOptions extends SanitizeObjectOptions {
 
 export function safeJsonParse<T = unknown>(raw: string, options: SafeJsonParseOptions = {}): T {
   const maxBytes = clampInt(options.maxBytes, 1_048_576, 1, Number.MAX_SAFE_INTEGER);
-  const str = String(raw ?? '');
+  const str = toSafeString(raw ?? '');
   if (textEncoder.encode(str).byteLength > maxBytes) {
     failSec(
       'JSON_PAYLOAD_TOO_LARGE',
@@ -1529,13 +1522,11 @@ export interface CsrfVerifyResult {
 export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
   const secret = options.secret?.trim() || `vwf_csrf_${randomTokenHex(24)}`;
   const ttlMs = clampFinite(options.ttlMs, 3_600_000, 1_000, Number.MAX_SAFE_INTEGER);
-  const cookieName = options.cookieName ?? 'vwf_csrf';
+  const failCookie = (label: string, val: unknown): never =>
+    failSec('COOKIE_INJECTION', `Invalid CSRF ${label}: "${stripControlChars(val)}"`, 400);
+  const cookieName = toSafeString(options.cookieName ?? 'vwf_csrf');
   if (!cookieName || CONTROL_CHAR_RE.test(cookieName) || /[;=\s]/.test(cookieName)) {
-    failSec(
-      'COOKIE_INJECTION',
-      `Invalid CSRF cookieName containing control or delimiter characters: "${cookieName}"`,
-      400
-    );
+    failCookie('cookieName containing control or delimiter characters', cookieName);
   }
   const headerName = sanitizeHeaderValue('x-csrf-header-name', options.headerName ?? 'x-csrf-token');
 
@@ -1595,21 +1586,13 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     token: string,
     opts: { secure?: boolean; sameSite?: 'Strict' | 'Lax' | 'None'; path?: string } = {}
   ): string {
-    const rawPath = opts.path ?? '/';
+    const rawPath = toSafeString(opts.path ?? '/');
     if (CONTROL_CHAR_RE.test(rawPath) || rawPath.includes(';')) {
-      failSec(
-        'COOKIE_INJECTION',
-        `Invalid CSRF cookie Path containing control or delimiter characters: "${rawPath}"`,
-        400
-      );
+      failCookie('cookie Path containing control or delimiter characters', rawPath);
     }
     const sameSite = opts.sameSite ?? 'Lax';
     if (sameSite !== 'Strict' && sameSite !== 'Lax' && sameSite !== 'None') {
-      failSec(
-        'COOKIE_INJECTION',
-        `Invalid CSRF cookie SameSite attribute: "${String(sameSite)}"`,
-        400
-      );
+      failCookie('cookie SameSite attribute', sameSite);
     }
     const attrs = [
       `${cookieName}=${encodeURIComponent(token)}`,

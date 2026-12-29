@@ -716,12 +716,9 @@ export function createRscHandler<TContext = Record<string, unknown>>(
         payload = parsed.data;
       }
 
+      let result: unknown;
       try {
-        const result = await action.handler(payload, context);
-        return new Response(
-          JSON.stringify({ ok: true, actionId, result }),
-          { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } }
-        );
+        result = await action.handler(payload, context);
       } catch (err) {
         return new Response(
           JSON.stringify({
@@ -735,6 +732,23 @@ export function createRscHandler<TContext = Record<string, unknown>>(
           { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } }
         );
       }
+      let serialized: string;
+      try {
+        serialized = JSON.stringify({ ok: true, actionId, result });
+      } catch {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            actionId,
+            error: 'Server action response serialization failed',
+          }),
+          { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } }
+        );
+      }
+      return new Response(serialized, {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
     }
 
     if (request.method.toUpperCase() === 'HEAD') {

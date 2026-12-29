@@ -547,7 +547,7 @@ function normalizeLabels(labels?: MetricLabels): Record<string, string> | null {
   for (const key of keys) {
     const cleanName = sanitizeMetricName(key);
     if (UNSAFE_TELEMETRY_KEYS.has(cleanName)) continue;
-    setOwn(out, cleanName, String(labels[key]));
+    setOwn(out, cleanName, toSafeString(labels[key], '[Unserializable]'));
   }
   return Object.keys(out).length > 0 ? out : null;
 }

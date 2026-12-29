@@ -20840,5 +20840,97 @@ test('ADR-398: hoisted compiler regexes, CSS module composes/token guards, and s
   assert.equal(form.fileMetadata.peek().items?.[0]?.type, 'application/octet-stream');
 });
 
+test('ADR-399: security, data, router, telemetry, and viewInterop handle null-prototype/throwing inputs and strip CSRF error control chars', () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
 
+  assert.equal(validateOutboundUrl(nullProto as unknown as string).code, 'INVALID_URL');
+  assert.equal(validateOutboundUrl(throwingObj as unknown as string).code, 'INVALID_URL');
+  assert.equal(sanitizeFilename(nullProto as unknown as string), 'upload.bin');
+  assert.equal(sanitizeFilename(throwingObj as unknown as string), 'upload.bin');
+  assert.equal(sanitizeUrl(nullProto as unknown as string), '#blocked');
+  assert.equal(sanitizeUrl(throwingObj as unknown as string, { fallback: '#safe' }), '#safe');
+  assert.equal(sanitizeHtmlSubset(nullProto as unknown as string), '');
+  assert.equal(sanitizeHtmlSubset(throwingObj as unknown as string), '');
+  assert.throws(() => safeJsonParse(throwingObj as unknown as string), { code: 'JSON_PARSE_ERROR' });
+
+  assert.throws(
+    () => createCsrfTokenManager({ cookieName: 'bad\r\nname' }),
+    (err: unknown) =>
+      (err as { code?: string; message?: string }).code === 'COOKIE_INJECTION' &&
+      !/[\r\n]/.test((err as { message?: string }).message ?? '')
+  );
+  assert.throws(
+    () => createCsrfTokenManager({ cookieName: throwingObj as unknown as string }),
+    { code: 'COOKIE_INJECTION' }
+  );
+  const csrf = createCsrfTokenManager({ secret: 'adr399-secret' });
+  assert.throws(
+    () => csrf.issueCookieHeader('tok', { path: '/ok\r\nX-Evil: 1' }),
+    (err: unknown) =>
+      (err as { code?: string; message?: string }).code === 'COOKIE_INJECTION' &&
+      !/[\r\n]/.test((err as { message?: string }).message ?? '')
+  );
+  assert.throws(
+    () => csrf.issueCookieHeader('tok', { sameSite: throwingObj as unknown as 'Lax' }),
+    { code: 'COOKIE_INJECTION' }
+  );
+  assert.throws(
+    () => csrf.issueCookieHeader('tok', { sameSite: 'Bad\r\nVal' as unknown as 'Lax' }),
+    (err: unknown) =>
+      (err as { code?: string; message?: string }).code === 'COOKIE_INJECTION' &&
+      !/[\r\n]/.test((err as { message?: string }).message ?? '')
+  );
+
+  assert.deepEqual(
+    flattenSearchParams({
+      a: [throwingObj as unknown as string],
+      b: nullProto as unknown as string,
+      c: 'ok',
+    }),
+    { a: '', b: '', c: 'ok' }
+  );
+
+  const metrics = createMetricsRegistry();
+  metrics.increment('adr399.hits', 1, {
+    bad: throwingObj as unknown as string,
+    empty: nullProto as unknown as string,
+  });
+  const prom = metrics.toPrometheusText();
+  assert.ok(prom.includes('bad="[Unserializable]"'));
+  assert.ok(prom.includes('empty="[Unserializable]"'));
+
+  const dc = createDataClient({ now: () => 1000 });
+  const hydrated = dc.hydrate(
+    serializeWireData({
+      version: 1,
+      entries: [
+        {
+          key: 'adr399:item',
+          loaderId: undefined,
+          value: 'ok',
+          updatedAt: 1000,
+          ttlMs: 5000,
+          swrMs: 5000,
+          tags: ['alpha', 42],
+        },
+      ],
+    })
+  );
+  assert.equal(hydrated, 1);
+
+  const a11y = auditRenderTreeA11y(
+    h(
+      'div',
+      { role: throwingObj as unknown as string },
+      h('input', { type: nullProto as unknown as string })
+    )
+  );
+  assert.ok(Array.isArray(a11y.issues));
+  assert.equal(a11y.issues.some((i) => i.code === 'INPUT_MISSING_LABEL'), true);
+});
 
