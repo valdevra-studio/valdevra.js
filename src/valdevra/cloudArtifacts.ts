@@ -6,7 +6,7 @@ import type {
 import { ValdevraArtifactError } from './artifacts.ts';
 import { toHex } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { encodeBytesToBase64, escapeRegExp, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
+import { encodeBytesToBase64, escapeRegExp, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, stringifyJsonStrict, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? utf8.encode(data) : data;
@@ -106,7 +106,14 @@ async function readCloudTextWithLimit(
     }
     return utf8Dec.decode(merged);
   }
-  const text = typeof res.text === 'function' ? await res.text() : JSON.stringify(await res.json());
+  const text =
+    typeof res.text === 'function'
+      ? await res.text()
+      : stringifyJsonStrict(
+          await res.json(),
+          `${label} serialization failed`,
+          (msg) => new ValdevraArtifactError(errorCode, msg)
+        );
   if (utf8.encode(text).byteLength > maxBytes) {
     throw new ValdevraArtifactError(errorCode, `${label} exceeded maximum size (${maxBytes} bytes)`);
   }
@@ -747,11 +754,18 @@ export function createS3ArtifactBackend(config: S3ArtifactBackendConfig): S3Arti
       throw new ValdevraArtifactError('INVALID_ARTIFACT', 'S3 put() requires an artifact record object');
     }
     const { data, ...metaOnly } = record;
+    const encodedMeta = toBase64Utf8(
+      stringifyJsonStrict(
+        metaOnly,
+        `S3 metadata serialization failed for "${record.key}"`,
+        (msg) => new ValdevraArtifactError('INVALID_METADATA', msg)
+      )
+    );
     const objectKey = buildVersionedObjectKey(prefix, record.key, record.version);
     const res = await s3Fetch('PUT', buildObjectUrl(objectKey), {
       headers: {
         'content-type': record.contentType,
-        [`x-amz-meta-${META_HEADER_B64}`]: toBase64Utf8(JSON.stringify(metaOnly)),
+        [`x-amz-meta-${META_HEADER_B64}`]: encodedMeta,
         'x-amz-meta-owner-id': record.ownerId,
         'x-amz-meta-digest-sha256': record.digestSha256,
       },
@@ -1093,6 +1107,25 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
     }
     const tok = await resolveToken();
     const { data, ...metaOnly } = record;
+    const encodedMeta = toBase64Utf8(
+      stringifyJsonStrict(
+        metaOnly,
+        `GCS metadata serialization failed for "${record.key}"`,
+        (msg) => new ValdevraArtifactError('INVALID_METADATA', msg)
+      )
+    );
+    const patchBody = stringifyJsonStrict(
+      {
+        contentType: record.contentType,
+        metadata: {
+          [META_HEADER_B64]: encodedMeta,
+          'owner-id': record.ownerId,
+          'digest-sha256': record.digestSha256,
+        },
+      },
+      `GCS metadata patch serialization failed for "${record.key}"`,
+      (msg) => new ValdevraArtifactError('INVALID_METADATA', msg)
+    );
     const objectName = buildVersionedObjectKey(prefix, record.key, record.version);
 
     const uploadRes = await gcsFetch(uploadApiUrl(objectName), {
@@ -1113,14 +1146,7 @@ export function createGcsArtifactBackend(config: GcsArtifactBackendConfig): GcsA
         authorization: `Bearer ${tok}`,
         'content-type': 'application/json',
       },
-      body: JSON.stringify({
-        contentType: record.contentType,
-        metadata: {
-          [META_HEADER_B64]: toBase64Utf8(JSON.stringify(metaOnly)),
-          'owner-id': record.ownerId,
-          'digest-sha256': record.digestSha256,
-        },
-      }),
+      body: patchBody,
     });
     if (!patchRes.ok) {
       throw new ValdevraArtifactError('GCS_METADATA_FAILED', `GCS metadata patch failed for "${record.key}" (HTTP ${patchRes.status})`);

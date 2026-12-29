@@ -18623,4 +18623,87 @@ test('ADR-408: edgeHttp, auth, and staticRender guard unserializable JSON bounda
   }
 });
 
+test('ADR-409: cloudArtifacts guards readBoundedText res.json() fallback and pre-serializes S3/GCS metadata before outbound upload', async () => {
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
 
+  const baseRecord = {
+    key: 'reports/adr409.bin',
+    version: 1,
+    ownerId: 'owner-1',
+    contentType: 'application/octet-stream',
+    sizeBytes: 3,
+    digestSha256: 'abc',
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+    data: new Uint8Array([1, 2, 3]),
+  };
+
+  // 1. S3 put() rejects circular and BigInt metadata with INVALID_METADATA BEFORE calling fetch
+  let s3Calls = 0;
+  const s3 = createS3ArtifactBackend({
+    endpoint: 'https://s3.example.test',
+    bucket: 'adr409-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETEXAMPLE',
+    fetch: async () => {
+      s3Calls += 1;
+      return new Response('', { status: 200 });
+    },
+  });
+  for (const badMeta of [{ circular }, { count: 9n }]) {
+    await assert.rejects(
+      async () => s3.put({ ...baseRecord, metadata: badMeta as unknown as Record<string, string | number | boolean> }),
+      (err: unknown) =>
+        err instanceof ValdevraArtifactError &&
+        err.code === 'INVALID_METADATA' &&
+        /S3 metadata serialization failed/.test(err.message)
+    );
+  }
+  assert.equal(s3Calls, 0);
+
+  // 2. GCS put() rejects circular and BigInt metadata with INVALID_METADATA BEFORE issuing media upload (prevents orphaned objects)
+  let gcsCalls = 0;
+  const gcs = createGcsArtifactBackend({
+    endpoint: 'https://gcs.example.test',
+    bucket: 'adr409-bucket',
+    accessToken: 'tok_adr409',
+    fetch: async () => {
+      gcsCalls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  for (const badMeta of [{ circular }, { count: 9n }]) {
+    await assert.rejects(
+      async () => gcs.put({ ...baseRecord, metadata: badMeta as unknown as Record<string, string | number | boolean> }),
+      (err: unknown) =>
+        err instanceof ValdevraArtifactError &&
+        err.code === 'INVALID_METADATA' &&
+        /GCS metadata serialization failed/.test(err.message)
+    );
+  }
+  assert.equal(gcsCalls, 0);
+
+  // 3. readBoundedText() res.json() fallback (no res.text()) converts unserializable payloads to ValdevraArtifactError
+  for (const payload of [circular, { n: 1n }, undefined]) {
+    const gcsBadRes = createGcsArtifactBackend({
+      endpoint: 'https://gcs.example.test',
+      bucket: 'adr409-bucket',
+      accessToken: 'tok_adr409',
+      fetch: async () =>
+        ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          body: null,
+          json: async () => payload,
+        }) as unknown as Response,
+    });
+    await assert.rejects(
+      async () => gcsBadRes.listAll(),
+      (err: unknown) =>
+        err instanceof ValdevraArtifactError && /serialization failed/.test(err.message)
+    );
+  }
+});
