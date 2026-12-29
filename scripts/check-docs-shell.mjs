@@ -39,21 +39,56 @@ function extractShellCommands(markdown) {
   return commands;
 }
 
+function stripQuotes(value) {
+  return value.replace(/^(['"])(.*)\1$/, '$2');
+}
+
 function internalPackageName(argument) {
-  return argument.match(/^(@valdevra\/[^@/]+)(?:@.*)?$/)?.[1] ?? null;
+  return stripQuotes(argument).match(/^(@valdevra\/[^@/]+)(?:@.*)?$/)?.[1] ?? null;
+}
+
+function extractNpxPackageTargets(argsText) {
+  const tokens = argsText.split(/\s+/).filter(Boolean);
+  const targets = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === '--') {
+      if (tokens[i + 1]) targets.push(tokens[i + 1]);
+      break;
+    }
+    if (token === '-p' || token === '--package') {
+      if (tokens[i + 1]) {
+        targets.push(tokens[i + 1]);
+        i += 1;
+      }
+      continue;
+    }
+    if (token.startsWith('--package=')) {
+      targets.push(token.slice('--package='.length));
+      continue;
+    }
+    if (token.startsWith('-')) continue;
+    targets.push(token);
+    break;
+  }
+  return targets;
 }
 
 export function checkShellExamples(root) {
   const absoluteRoot = path.resolve(root);
   const scripts = JSON.parse(fs.readFileSync(path.join(absoluteRoot, 'package.json'), 'utf8')).scripts ?? {};
   const workspacePackages = new Set();
+  const privateWorkspacePackages = new Set();
   const packagesRoot = path.join(absoluteRoot, 'packages');
   for (const entry of fs.readdirSync(packagesRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const manifestPath = path.join(packagesRoot, entry.name, 'package.json');
     if (fs.existsSync(manifestPath)) {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      if (typeof manifest.name === 'string') workspacePackages.add(manifest.name);
+      if (typeof manifest.name === 'string') {
+        workspacePackages.add(manifest.name);
+        if (manifest.private === true) privateWorkspacePackages.add(manifest.name);
+      }
     }
   }
 
@@ -62,32 +97,44 @@ export function checkShellExamples(root) {
   for (const markdownFile of listMarkdownFiles(absoluteRoot)) {
     const relativeFile = path.relative(absoluteRoot, markdownFile);
     const markdown = fs.readFileSync(markdownFile, 'utf8');
-    for (const { line, command } of extractShellCommands(markdown)) {
+    for (const { line, command: rawCommand } of extractShellCommands(markdown)) {
       commandsChecked += 1;
+      const command = rawCommand.replace(/^\(\s*/, '').replace(/\s*\)$/, '').trim();
       const location = `${relativeFile}:${line}`;
-      const runMatch = command.match(/^npm(?:\.cmd)?\s+run\s+([^\s]+)/);
-      if (runMatch && !scripts[runMatch[1]]) {
-        brokenCommands.push(`${location}: npm script "${runMatch[1]}" does not exist`);
+      const runMatch = command.match(/^npm(?:\.cmd)?\s+(?:run|run-script)\s+([^\s]+)/);
+      if (runMatch && !scripts[stripQuotes(runMatch[1])]) {
+        brokenCommands.push(`${location}: npm script "${stripQuotes(runMatch[1])}" does not exist`);
         continue;
       }
 
-      const installMatch = command.match(/^npm(?:\.cmd)?\s+install\s+(.+)/);
-      const npxMatch = command.match(/^npx\s+(@valdevra\/[^/\s]+)(?:\s|$)/);
+      const installMatch = command.match(/^npm(?:\.cmd)?\s+(?:install|i|add)\s+(.+)/);
+      const npxMatch = command.match(/^npx(?:\.cmd)?\s+(.+)/);
       const referencedPackages = installMatch
         ? installMatch[1].split(/\s+/).filter((argument) => !argument.startsWith('-'))
         : npxMatch
-          ? [npxMatch[1]]
+          ? extractNpxPackageTargets(npxMatch[1])
           : [];
       for (const argument of referencedPackages) {
         const packageName = internalPackageName(argument);
-        if (packageName && !workspacePackages.has(packageName)) {
+        if (!packageName) continue;
+        if (!workspacePackages.has(packageName)) {
           brokenCommands.push(`${location}: workspace package "${packageName}" does not exist`);
+        } else if (privateWorkspacePackages.has(packageName)) {
+          brokenCommands.push(
+            `${location}: private workspace package "${packageName}" is not published to npm; use unscoped "valdevra"`
+          );
         }
       }
 
-      const nodeScript = command.match(/^node\s+(scripts[\\/][^\s]+)/);
-      if (nodeScript && !fs.existsSync(path.resolve(absoluteRoot, nodeScript[1]))) {
-        brokenCommands.push(`${location}: script "${nodeScript[1]}" does not exist`);
+      const nodeScript = command.match(/^node\s+(['"]?)(scripts[\\/][^\s'"]+)\1(?:\s|$)/);
+      if (nodeScript && !fs.existsSync(path.resolve(absoluteRoot, nodeScript[2]))) {
+        brokenCommands.push(`${location}: script "${nodeScript[2]}" does not exist`);
+      }
+
+      if (/^set\s+(?:[^\n]*\s)?(?:-[a-zA-Z]*o|-o)\s+pipefail\b/.test(command)) {
+        brokenCommands.push(
+          `${location}: non-POSIX "set -o pipefail" fails under /bin/sh (dash); use "set -eu" for portable snippets`
+        );
       }
     }
   }

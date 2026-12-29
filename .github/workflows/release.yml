@@ -71,7 +71,7 @@ jobs:
           fi
           bun install --lockfile-only
           NEXT_VERSION=$(node -e "console.log(require('./packages/valdevra/package.json').version)")
-          IS_PRE=$(node -e "console.log(require('./packages/valdevra/package.json').version.includes('-') ? 'true' : 'false')")
+          IS_PRE=$(node -e "console.log(require('./packages/valdevra/package.json').version.split('+', 1)[0].includes('-') ? 'true' : 'false')")
           echo "next=${NEXT_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "prerelease=${IS_PRE}" >> "${GITHUB_OUTPUT}"
           node scripts/release-changelog.mjs "${NEXT_VERSION}"

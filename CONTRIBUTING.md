@@ -33,7 +33,7 @@ bun install --frozen-lockfile
    npm run lint
    npm run valdevra -- doctor
    ```
-   Run only the focused package tests relevant to your change; run all package and compatibility checks for release-level validation. CI additionally runs `bun audit`.
+   Run only the focused package tests relevant to your change; run all package and compatibility checks for release-level validation (`npm run lint` runs TypeScript `tsc --noEmit`, while `npm run release:dry-run` runs `valdevra lint` and strict audits). CI additionally runs `bun audit`.
 4. Review the final diff for leaked secrets, generated artifacts, undocumented breaking changes, and inaccurate verification claims. Do not claim hosted, browser, or provider validation unless it actually ran.
 5. Ensure `ROADMAP.md`, `COMPATIBILITY.md`, and `CHANGELOG.md` remain accurate. For the Studio server, `npm run build` creates the Node-compatible server bundle and Vite assets; use `npm start` to run that production build.
 

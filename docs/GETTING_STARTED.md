@@ -106,14 +106,10 @@ npx valdevra audit security --json
 
 To run the generated server locally with Node.js `>=22.18.0`, install dependencies inside the starter and launch `npm run dev` (or `npm test` for its built-in Node test).
 
-For changes to the Valdevra.js repository, install its locked dependencies and run the relevant package tests. Before preparing a release, run the full local gate:
+For changes to the Valdevra.js repository, install its locked dependencies and run focused checks while iterating (for example `npm run typecheck:strict`, `npm run test:workspaces`, or `npm run docs:check`). Before preparing a release, run the single end-to-end local gate:
 
 ```bash
-npm run typecheck:strict
-npm run test:workspaces
-npm run test:compatibility
-npm run docs:check
 npm run release:dry-run
 ```
 
-`release:dry-run` builds and verifies the packages and Studio application; it does not publish to npm. CI and the package-publishing workflow also run `bun audit`. See [Contributing](../CONTRIBUTING.md), the [Publishing guide](PUBLISHING.md), the [Compatibility Matrix](../COMPATIBILITY.md), and the [Core SDK specification](CORE_SDK.md) for additional requirements.
+`release:dry-run` builds the packages and Studio server, runs root/workspace/compatibility tests (including `typecheck:strict` and declaration checks), verifies tarballs, runs the production loopback smoke test, checks docs and workflows, and runs strict `valdevra` lint/a11y/seo/security audits without publishing to npm. CI and the package-publishing workflow also run `bun audit`. See [Contributing](../CONTRIBUTING.md), the [Publishing guide](PUBLISHING.md), the [Compatibility Matrix](../COMPATIBILITY.md), and the [Core SDK specification](CORE_SDK.md) for additional requirements.

@@ -24,7 +24,7 @@ Valdevra.js publishes as **one unified public npm package — [`valdevra`](./pac
 | [`@valdevra/ai-evals`](./packages/ai-evals) | `./ai/evals` | W3C AI observability (`createAiObservabilityPlugin`), PII/injection guardrails (`composeGuardrails`), offline trace replay, and trajectory evaluation | `0` |
 | [`@valdevra/react`](./packages/react) | `./react`, `./react/server` | Optional React 18/19 integration bindings (`ValdevraProvider`, `useSignal`, `useService`, `useAiAgentRun`, `AiExecutionInspector`, `ValdevraRscOutlet`, `VwfErrorBoundary`, `ValdevraIsland`) | `0` (`react` peer) |
 | [`@valdevra/server`](./packages/server) | `./server`, `./server/adapters` | Router, Middleware, Static Asset Cache Policies, Render Cache, GraphQL + DataLoader, RSC Flight Wire, Native View SSR, SSG & ISR, Multi-Tenancy, Edge Fetch, Workflows, Object Storage, Edge Deployers, SQL/Pools, JWT/OAuth2/OIDC/RBAC | `0` (`express`/`ws` optional) |
-| [`@valdevra/cli`](./packages/cli) | `./cli` + `valdevra` bin | Zero-dep CLI (`create`, `dev`, `build`, `preview`, `start`, `deploy`, `inspect`, `generate`, `migrate`, `cache`, `bench`, `lint`, `typecheck`, `doctor`, `audit`) | `0` |
+| [`@valdevra/cli`](./packages/cli) | `./cli` + `valdevra` bin | Zero-dep CLI (`create`, `init`, `dev`, `start`, `build`, `analyze`, `preview`, `cache`, `bench`, `lint`, `typecheck`, `inspect`, `generate`, `migrate`, `format`, `upgrade`, `docs`, `info`, `test`, `doctor`, `audit`, `deploy`) | `0` |
 
 ## Quick Install
 
@@ -77,10 +77,11 @@ npm run release:dry-run
 npm run benchmark:baseline
 
 # Example: prepare the next patch version across all packages & SDK constants
-npm run version:packages -- 1.1.2
+# (or pass an explicit next SemVer such as 1.1.3)
+npm run version:packages -- patch
 
-# Preview publishing unified valdevra; this is a dry run
-node scripts/publish-packages.mjs --dry-run
+# Preview publishing unified valdevra; this is a dry run (requires built dist/cli/bin.js)
+npm run build:packages && node scripts/publish-packages.mjs --dry-run
 ```
 
 `npm run docs:check` validates local Markdown links and heading anchors, checks npm script/workspace references in shell examples without running them, and type-checks fenced TypeScript/TSX examples. `npm run release:dry-run` includes this documentation gate, builds the Studio server, verifies its production HTML and JavaScript asset on loopback (including 16 concurrent asset requests, without Vite development middleware), and runs the built-in security and accessibility audits.

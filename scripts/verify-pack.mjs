@@ -14,6 +14,7 @@ const pkgNames = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memo
 
 async function main() {
   fs.rmSync(packRoot, { recursive: true, force: true });
+  try {
   fs.mkdirSync(tarballsDir, { recursive: true });
   fs.mkdirSync(path.join(consumerDir, 'node_modules', '@valdevra'), { recursive: true });
 
@@ -838,21 +839,29 @@ console.log('REACT_PACK_SMOKE_OK');
   );
 
   // 1. Verify TypeScript compilation against packed .d.ts with skipLibCheck: false and NodeNext!
-  const tscBin = path.join(rootDir, 'node_modules', '.bin', 'tsc');
-  execFileSync(fs.existsSync(tscBin) ? tscBin : 'tsc', ['-p', path.join(consumerDir, 'tsconfig.json')], {
+  const tscEntry = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
+  if (!fs.existsSync(tscEntry)) {
+    throw new Error(`Missing TypeScript compiler entrypoint at ${tscEntry}`);
+  }
+  const runTsc = (args, opts) => execFileSync(process.execPath, [tscEntry, ...args], opts);
+  runTsc(['-p', path.join(consumerDir, 'tsconfig.json')], {
     cwd: consumerDir,
     stdio: 'inherit',
   });
 
   // 2. Verify runtime execution of bundled dist/index.js & React SSR dist/server.js via Node + tsx
-  const tsxBin = path.join(rootDir, 'node_modules', '.bin', 'tsx');
-  const outTs = execFileSync(fs.existsSync(tsxBin) ? tsxBin : 'tsx', [path.join(consumerDir, 'smoke.ts')], {
+  const tsxEntry = path.join(rootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  if (!fs.existsSync(tsxEntry)) {
+    throw new Error(`Missing tsx CLI entrypoint at ${tsxEntry}`);
+  }
+  const runTsx = (args, opts) => execFileSync(process.execPath, [tsxEntry, ...args], opts);
+  const outTs = runTsx([path.join(consumerDir, 'smoke.ts')], {
     cwd: consumerDir,
     encoding: 'utf8',
   });
   assert.ok(outTs.includes('PACK_SMOKE_OK'));
 
-  const outReact = execFileSync(fs.existsSync(tsxBin) ? tsxBin : 'tsx', [path.join(consumerDir, 'smoke-react.tsx')], {
+  const outReact = runTsx([path.join(consumerDir, 'smoke-react.tsx')], {
     cwd: consumerDir,
     encoding: 'utf8',
   });
@@ -1274,17 +1283,16 @@ console.log('UNIFIED_REACT_SMOKE_OK');
       'utf8'
     );
 
-    execFileSync(fs.existsSync(tscBin) ? tscBin : 'tsc', ['-p', path.join(unifiedConsumerDir, 'tsconfig.json')], {
+    runTsc(['-p', path.join(unifiedConsumerDir, 'tsconfig.json')], {
       cwd: unifiedConsumerDir,
       stdio: 'inherit',
     });
-    const unifiedOut = execFileSync(fs.existsSync(tsxBin) ? tsxBin : 'tsx', [path.join(unifiedConsumerDir, 'smoke-unified.ts')], {
+    const unifiedOut = runTsx([path.join(unifiedConsumerDir, 'smoke-unified.ts')], {
       cwd: unifiedConsumerDir,
       encoding: 'utf8',
     });
     assert.ok(unifiedOut.includes('UNIFIED_PACK_SMOKE_OK'));
-    const unifiedReactOut = execFileSync(
-      fs.existsSync(tsxBin) ? tsxBin : 'tsx',
+    const unifiedReactOut = runTsx(
       [path.join(unifiedConsumerDir, 'smoke-unified-react.tsx')],
       { cwd: unifiedConsumerDir, encoding: 'utf8' }
     );
@@ -1469,8 +1477,10 @@ console.log('ISOLATED_NPM_INSTALL_OK');
     packedFiles.valdevra = { size: info.size, unpackedSize: info.unpackedSize, count: files.length };
   }
 
-  fs.rmSync(packRoot, { recursive: true, force: true });
   console.log('Verified npm tarballs & isolated consumer install:', JSON.stringify(packedFiles));
+  } finally {
+    fs.rmSync(packRoot, { recursive: true, force: true });
+  }
 }
 
 main().catch((err) => {

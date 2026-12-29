@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-28
 - **Scope**: Master Rendering Specification (`Phases R1–R14`) vs. actual repository evidence (**synced through `ADR-372`**)
-- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 177/177 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
+- **Implementation Completion**: **100%** (14/14 roadmap phases `R1–R14` and 178/178 rendering status rows `VERIFIED`; optional markerless multi-sibling boundary heuristics noted in Section 4)
 - **Classification Legend**: `VERIFIED` | `PARTIAL` | `EXPERIMENTAL` | `DOCUMENTATION-ONLY` | `PLANNED` | `MISSING` | `UNKNOWN`
 
 > For the authoritative live implementation matrix, see [`docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md`](./docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md).

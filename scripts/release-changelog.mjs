@@ -31,25 +31,28 @@ export function updateChangelogForRelease(
   dateIso = new Date().toISOString().slice(0, 10),
   { manual = false } = {}
 ) {
-  if (!SEMVER_RE.test(nextVersion)) {
+  if (typeof nextVersion !== 'string' || !SEMVER_RE.test(nextVersion)) {
     throw new Error(`Invalid SemVer "${String(nextVersion)}".`);
   }
   assertValidIsoDate(dateIso);
   const heading = `## \`${nextVersion}\``;
-  if (markdown.includes(heading)) {
+  const escapedVersion = nextVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headingRe = new RegExp(`^## \`${escapedVersion}\`(?:\\s|$)`, 'm');
+  if (headingRe.test(markdown)) {
     return markdown;
   }
   const label = manual ? 'Manual Release' : 'Automated Release';
   const note = manual
     ? '> Release prepared manually for `valdevra`. See the GitHub Release notes for the complete commit list.'
     : '> Release prepared by `.github/workflows/release.yml` for `valdevra`. See the GitHub Release notes for the complete commit list.';
-  const section = [`${heading} — ${label} (${dateIso})`, '', note, ''].join('\n');
+  const eol = markdown.includes('\r\n') ? '\r\n' : '\n';
+  const section = [`${heading} — ${label} (${dateIso})`, '', note, ''].join(eol);
 
   const firstReleaseIdx = markdown.search(/^## `/m);
   if (firstReleaseIdx === -1) {
-    return `${markdown.trimEnd()}\n\n${section}\n`;
+    return `${markdown.trimEnd()}${eol}${eol}${section}${eol}`;
   }
-  return `${markdown.slice(0, firstReleaseIdx)}${section}\n${markdown.slice(firstReleaseIdx)}`;
+  return `${markdown.slice(0, firstReleaseIdx)}${section}${eol}${markdown.slice(firstReleaseIdx)}`;
 }
 
 function main() {

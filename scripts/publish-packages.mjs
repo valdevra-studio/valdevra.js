@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SEMVER_RE } from './bump-version.mjs';
 import { execNpm } from './npm-cli.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -52,16 +53,19 @@ export function assertDistTagSafeForVersion(version, tag, { allowPrereleaseLates
   }
 }
 
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 export function isNpmVersionTrustedReady(version) {
-  const clean = String(version ?? '').trim().replace(/^v/i, '').split('-')[0];
-  const parts = clean.split('.').map((n) => Number.parseInt(n, 10));
-  if (parts.length < 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) return false;
-  const [maj, min, pat] = parts;
+  const clean = String(version ?? '').trim().replace(/^v/i, '').split('+', 1)[0].split('-', 1)[0];
+  const rawParts = clean.split('.');
+  if (rawParts.length < 3 || rawParts.some((part) => !/^\d+$/.test(part))) return false;
+  const [maj, min, pat] = rawParts.map((n) => Number(n));
+  if (!Number.isSafeInteger(maj) || !Number.isSafeInteger(min) || !Number.isSafeInteger(pat)) return false;
   return maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
 }
 
 export function validatePrivateInternalManifest(pkg, dirName) {
-  if (!pkg || typeof pkg !== 'object') {
+  if (!isPlainObject(pkg)) {
     throw new Error(`Invalid package.json for internal workspace "${dirName}".`);
   }
   if (pkg.private !== true) {
@@ -72,7 +76,7 @@ export function validatePrivateInternalManifest(pkg, dirName) {
 }
 
 export function validatePublishManifest(pkg, dirName) {
-  if (!pkg || typeof pkg !== 'object') {
+  if (!isPlainObject(pkg)) {
     throw new Error(`Invalid package.json for workspace "${dirName}".`);
   }
   if (pkg.private) {
@@ -83,15 +87,18 @@ export function validatePublishManifest(pkg, dirName) {
   if (pkg.name !== expectedName) {
     throw new Error(`Expected package "${dirName}" to be named "${expectedName}", got "${pkg.name}".`);
   }
-  if (pkg.publishConfig?.access !== 'public') {
+  if (typeof pkg.version !== 'string' || !SEMVER_RE.test(pkg.version)) {
+    throw new Error(`Package ${pkg.name} must declare a valid SemVer version, got "${String(pkg.version)}".`);
+  }
+  if (!isPlainObject(pkg.publishConfig) || pkg.publishConfig.access !== 'public') {
     throw new Error(`Package ${pkg.name} must set publishConfig.access to "public".`);
   }
-  if (pkg.repository?.url !== EXPECTED_REPOSITORY_URL) {
+  if (!isPlainObject(pkg.repository) || pkg.repository.url !== EXPECTED_REPOSITORY_URL) {
     throw new Error(
       `Package ${pkg.name} repository.url must equal "${EXPECTED_REPOSITORY_URL}", got "${pkg.repository?.url}".`
     );
   }
-  if (pkg.repository?.directory !== `packages/${dirName}`) {
+  if (pkg.repository.directory !== `packages/${dirName}`) {
     throw new Error(
       `Package ${pkg.name} repository.directory must equal "packages/${dirName}", got "${pkg.repository?.directory}".`
     );
@@ -103,16 +110,21 @@ export function validatePublishManifest(pkg, dirName) {
     if (pkg.types !== './dist/index.d.ts') {
       throw new Error(`Package ${pkg.name} must set types to "./dist/index.d.ts".`);
     }
-    if (pkg.bin?.valdevra !== 'dist/cli/bin.js') {
+    if (!isPlainObject(pkg.bin) || pkg.bin.valdevra !== 'dist/cli/bin.js') {
       throw new Error(`Package ${pkg.name} must expose bin.valdevra -> "dist/cli/bin.js".`);
     }
-    if (pkg.exports?.['./package.json'] !== './package.json') {
+    if (!isPlainObject(pkg.exports) || pkg.exports['./package.json'] !== './package.json') {
       throw new Error(`Package ${pkg.name} must export "./package.json": "./package.json".`);
     }
     for (const requiredFile of ['dist', 'README.md', 'LICENSE']) {
       if (!Array.isArray(pkg.files) || !pkg.files.includes(requiredFile)) {
         throw new Error(`Package ${pkg.name} files[] must include "${requiredFile}".`);
       }
+    }
+  }
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    if (pkg[field] !== undefined && !isPlainObject(pkg[field])) {
+      throw new Error(`Package ${pkg.name} field "${field}" must be a plain JSON object.`);
     }
   }
   const runtimeDeps = Object.keys(pkg.dependencies ?? {});
@@ -172,7 +184,7 @@ function parseArgs(argv) {
   return { dryRun, trusted, allowPrereleaseLatest, explicitTag };
 }
 
-function assertPublishFilesReady(pkgDir, pkg) {
+export function assertPublishFilesReady(pkgDir, pkg) {
   for (const docFile of ['README.md', 'LICENSE']) {
     const filePath = path.join(pkgDir, docFile);
     if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
@@ -181,14 +193,17 @@ function assertPublishFilesReady(pkgDir, pkg) {
   }
   if (pkg.bin?.valdevra) {
     const binPath = path.join(pkgDir, pkg.bin.valdevra);
-    if (fs.existsSync(binPath)) {
-      const binSrc = fs.readFileSync(binPath, 'utf8');
-      if (binSrc.includes('\r\n')) {
-        throw new Error(`Package ${pkg.name} CLI binary "${pkg.bin.valdevra}" must use LF line endings (found CRLF).`);
-      }
-      if (!binSrc.startsWith('#!/usr/bin/env node\n')) {
-        throw new Error(`Package ${pkg.name} CLI binary "${pkg.bin.valdevra}" must start with "#!/usr/bin/env node".`);
-      }
+    if (!fs.existsSync(binPath) || fs.statSync(binPath).size === 0) {
+      throw new Error(
+        `Package ${pkg.name} is missing built CLI binary "${pkg.bin.valdevra}". Run "npm run build:packages" first.`
+      );
+    }
+    const binSrc = fs.readFileSync(binPath, 'utf8');
+    if (binSrc.includes('\r\n')) {
+      throw new Error(`Package ${pkg.name} CLI binary "${pkg.bin.valdevra}" must use LF line endings (found CRLF).`);
+    }
+    if (!binSrc.startsWith('#!/usr/bin/env node\n')) {
+      throw new Error(`Package ${pkg.name} CLI binary "${pkg.bin.valdevra}" must start with "#!/usr/bin/env node".`);
     }
   }
 }

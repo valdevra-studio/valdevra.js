@@ -140,7 +140,7 @@ export const CANONICAL_DOMAINS: readonly DomainDefinition[] = Object.freeze([
     primaryModules: ['src/valdevra/view.ts', 'src/valdevra/viewInterop.ts', 'src/valdevra/htmlInternals.ts', 'src/valdevra/ssr.ts', 'src/valdevra/streaming.ts', 'src/valdevra/rsc.ts'],
     status: 'VERIFIED',
     blockers: [],
-    architectureNotes: '177/177 rendering status rows verified; O(1) DOM ops, keyed LIS <For>, portals, islands, SSR, streaming <template>, Flight.',
+    architectureNotes: '178/178 rendering status rows verified; O(1) DOM ops, keyed LIS <For>, portals, islands, SSR, streaming <template>, Flight.',
   },
   {
     id: 'DOM-07',
@@ -719,7 +719,7 @@ export const FRAMEWORK_REQUIREMENTS: readonly FrameworkRequirementRecord[] = Obj
     parentId: 'DOM-06',
     kind: 'functionality',
     priority: 'P0',
-    title: 'Native Rendering Engine (177/177 rows): DOM/SVG/MathML, LIS For, Portals, SSR, Streaming & Islands',
+    title: 'Native Rendering Engine (178/178 rows): DOM/SVG/MathML, LIS For, Portals, SSR, Streaming & Islands',
     summary: 'Independent signal-driven renderer with custom elements, view transitions, diagnostics & static/streaming SSR.',
     requiredEvidence: RENDERING_PRO_EVIDENCE,
     actualEvidence: RENDERING_PRO_EVIDENCE,

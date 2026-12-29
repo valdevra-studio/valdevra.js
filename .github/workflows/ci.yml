@@ -51,6 +51,9 @@ jobs:
       - name: Strict TypeScript checks
         run: npm run typecheck:strict && npm run lint
 
+      - name: Root test suite
+        run: npm test
+
       - name: Workspace package suites
         run: npm run test:workspaces
 

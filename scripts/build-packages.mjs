@@ -143,19 +143,25 @@ function copyDtsTree(srcDir, destDir, rewriteOptsOrBool, filterFn = () => true) 
 async function main() {
   const pkgNames = ['types', 'core', 'ai-core', 'ai-models', 'ai-agents', 'ai-memory', 'ai-protocols', 'ai-evals', 'react', 'server', 'cli', 'valdevra'];
 
+  const rootLicense = path.join(rootDir, 'LICENSE');
+  if (!fs.existsSync(rootLicense)) {
+    throw new Error(`Missing required root LICENSE file at ${rootLicense}`);
+  }
+
   for (const name of pkgNames) {
     cleanDir(path.join(packagesDir, name, 'dist'));
-    const rootLicense = path.join(rootDir, 'LICENSE');
-    if (fs.existsSync(rootLicense)) {
-      fs.copyFileSync(rootLicense, path.join(packagesDir, name, 'LICENSE'));
-    }
+    fs.copyFileSync(rootLicense, path.join(packagesDir, name, 'LICENSE'));
   }
 
   fs.rmSync(tmpDtsDir, { recursive: true, force: true });
-  const tscBin = path.join(rootDir, 'node_modules', '.bin', 'tsc');
+  try {
+  const tscEntry = path.join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
+  if (!fs.existsSync(tscEntry)) {
+    throw new Error(`Missing TypeScript compiler entrypoint at ${tscEntry}`);
+  }
   execFileSync(
-    fs.existsSync(tscBin) ? tscBin : 'tsc',
-    ['-p', 'tsconfig.packages.json', '--noEmit', 'false', '--declaration', '--emitDeclarationOnly', '--outDir', tmpDtsDir],
+    process.execPath,
+    [tscEntry, '-p', 'tsconfig.packages.json', '--noEmit', 'false', '--declaration', '--emitDeclarationOnly', '--outDir', tmpDtsDir],
     { cwd: rootDir, stdio: 'inherit' }
   );
 
@@ -712,7 +718,9 @@ async function main() {
     }
   }
 
-  fs.rmSync(tmpDtsDir, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(tmpDtsDir, { recursive: true, force: true });
+  }
   console.log(`Built unified valdevra and ${pkgNames.length - 1} internal workspace packages into packages/*/dist`);
 }
 

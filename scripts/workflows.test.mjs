@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bumpWorkspaceVersion, computeNextVersion, parseBumpArgs, updateInternalPeerRanges } from './bump-version.mjs';
+import { resolveNpmCli } from './npm-cli.mjs';
 import { updateChangelogForRelease } from './release-changelog.mjs';
 import {
   EXPECTED_PUBLIC_PACKAGE_NAME,
@@ -12,6 +13,7 @@ import {
   PRIVATE_INTERNAL_WORKSPACES,
   PUBLISH_ORDER,
   assertDistTagSafeForVersion,
+  assertPublishFilesReady,
   inferDistTag,
   isNpmVersionTrustedReady,
   isPrereleaseVersion,
@@ -25,9 +27,12 @@ const rootPath = fileURLToPath(root);
 const readWorkflow = (name) =>
   fs.readFileSync(fileURLToPath(new URL(`.github/workflows/${name}`, root)), 'utf8');
 
-test('CI workflow grants read-only repository access', () => {
+test('CI workflow grants read-only repository access and runs root npm test alongside release:dry-run', () => {
   const workflow = readWorkflow('ci.yml');
   assert.match(workflow, /\npermissions:\n  contents: read\n/);
+  assert.match(workflow, /- name: Root test suite\n\s+run: npm test\b/);
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(rootPath, 'package.json'), 'utf8'));
+  assert.match(rootPkg.scripts?.['release:dry-run'] ?? '', /(?:^|&&\s*)npm test(?:\s*&&|$)/);
 });
 
 test('CI, release, and publish workflows scan dependency advisories and pin Node 24 compatible actions', () => {
@@ -55,6 +60,12 @@ test('release version helpers compute SemVer bumps, prereleases, and update inte
   assert.equal(computeNextVersion('1.1.2', 'minor', 'next'), '1.2.0-next.0');
   assert.equal(computeNextVersion('1.1.2', '1.5.0-rc.1'), '1.5.0-rc.1');
   assert.throws(() => computeNextVersion('1.1.2', 'invalid'));
+  assert.throws(() => computeNextVersion('1abc.2.3', 'patch'), /Invalid current version/);
+  assert.throws(() => computeNextVersion('1.1.2', '1.2.3-'), /Invalid bump argument/);
+  assert.throws(() => computeNextVersion('1.1.2', '1.2.3+'), /Invalid bump argument/);
+  assert.throws(() => computeNextVersion('1.1.2', '1.2.3-alpha..1'), /Invalid bump argument/);
+  assert.throws(() => computeNextVersion('1.1.2', 'patch', 'next.'), /Invalid prerelease identifier/);
+  assert.throws(() => computeNextVersion('1.1.2', 'patch', 'next..alpha'), /Invalid prerelease identifier/);
 
   const pkg = {
     peerDependencies: {
@@ -91,6 +102,13 @@ test('changelog helper prepends automated or manual release entry idempotently a
   assert.throws(() => updateChangelogForRelease(sample, 'not-a-semver'));
   assert.throws(() => updateChangelogForRelease(sample, '1.1.3', '2026-02-31'), /Invalid calendar date/);
   assert.throws(() => updateChangelogForRelease(sample, '1.1.3', 'not-a-date'), /Invalid release date/);
+  const withProseMention = '# Changelog\n\n> See heading ## `1.1.3` example.\n\n## `1.1.2` — Previous\n';
+  const prepended = updateChangelogForRelease(withProseMention, '1.1.3', '2026-12-25');
+  assert.match(prepended, /^## `1\.1\.3` — Automated Release \(2026-12-25\)/m);
+  const crlfSample = '# Changelog\r\n\r\n## `1.1.2` — Previous\r\n';
+  const crlfUpdated = updateChangelogForRelease(crlfSample, '1.1.3', '2026-12-25', { manual: true });
+  assert.ok(crlfUpdated.includes('\r\n## `1.1.3` — Manual Release (2026-12-25)\r\n'));
+  assert.equal(/(?<!\r)\n/.test(crlfUpdated), false, 'CRLF input must not receive bare LF newlines');
 });
 
 test('release workflow automates version bump, changelog, verification, tag, and GitHub Release safely', () => {
@@ -106,6 +124,7 @@ test('release workflow automates version bump, changelog, verification, tag, and
   assert.match(workflow, /npm run release:dry-run/);
   assert.match(workflow, /gh release create "\$\{TAG\}"/);
   assert.match(workflow, /--prerelease/);
+  assert.match(workflow, /version\.split\('\+', 1\)\[0\]\.includes\('-'\)/);
   assert.match(workflow, /Publish valdevra to npm/);
   assert.doesNotMatch(workflow, /@valdevra\/valdevra/);
 
@@ -143,7 +162,9 @@ test('publish workflow publishes unified valdevra via npm Trusted Publishing (OI
   assert.match(publishJob, /permissions:\n      contents: read\n      id-token: write/);
   assert.match(publishJob, /npm install -g npm@latest/);
   assert.match(publishJob, /11\.5\.1/);
+  assert.match(publishJob, /parts\.every\(\(p\) => \/\^\\d\+\$\/\.test\(p\)\)/);
   assert.match(publishJob, /scripts\/publish-packages\.mjs --trusted --tag "\$\{DIST_TAG:-auto\}"/);
+  assert.match(publishJob, /for attempt in 1 2 3;/);
   assert.match(publishJob, /npm view "valdevra@\$\{VERSION\}"/);
 
   const workflowWithoutSafeTagEnv = workflow.replace(
@@ -186,14 +207,18 @@ test('publish-packages helpers validate dist-tags, npm OIDC versions, private in
   assert.equal(isNpmVersionTrustedReady('11.5.1'), true);
   assert.equal(isNpmVersionTrustedReady('11.6.0'), true);
   assert.equal(isNpmVersionTrustedReady('12.0.0-alpha.1'), true);
+  assert.equal(isNpmVersionTrustedReady('11.5.1+build.1'), true);
+  assert.equal(isNpmVersionTrustedReady('11.5.1beta'), false);
   assert.equal(isNpmVersionTrustedReady('invalid'), false);
 
   assert.doesNotThrow(() => validatePrivateInternalManifest({ name: '@valdevra/core', private: true }, 'core'));
   assert.throws(() => validatePrivateInternalManifest({ name: '@valdevra/core', private: false }, 'core'));
+  assert.throws(() => validatePrivateInternalManifest([], 'core'));
 
   assert.equal(EXPECTED_PUBLIC_PACKAGE_NAME, 'valdevra');
   const valid = {
     name: 'valdevra',
+    version: '1.1.2',
     main: './dist/index.js',
     types: './dist/index.d.ts',
     bin: { valdevra: 'dist/cli/bin.js' },
@@ -208,6 +233,7 @@ test('publish-packages helpers validate dist-tags, npm OIDC versions, private in
     peerDependencies: { react: '^18.0.0 || ^19.0.0' },
   };
   assert.doesNotThrow(() => validatePublishManifest(valid, 'valdevra'));
+  assert.throws(() => validatePublishManifest({ ...valid, version: 'not-semver' }, 'valdevra'));
   assert.throws(() => validatePublishManifest({ ...valid, name: '@valdevra/valdevra' }, 'valdevra'));
   assert.throws(() => validatePublishManifest({ ...valid, name: '@other/valdevra' }, 'valdevra'));
   assert.throws(() =>
@@ -215,6 +241,7 @@ test('publish-packages helpers validate dist-tags, npm OIDC versions, private in
   );
   assert.throws(() => validatePublishManifest({ ...valid, bin: { other: 'dist/cli/bin.js' } }, 'valdevra'));
   assert.throws(() => validatePublishManifest({ ...valid, files: ['dist'] }, 'valdevra'));
+  assert.throws(() => validatePublishManifest({ ...valid, dependencies: [] }, 'valdevra'));
   assert.throws(() => validatePublishManifest({ ...valid, dependencies: { lodash: '^4.0.0' } }, 'valdevra'));
   assert.throws(() =>
     validatePublishManifest({ ...valid, peerDependencies: { '@valdevra/core': '^1.1.2' } }, 'valdevra')
@@ -231,6 +258,15 @@ test('publish-packages helpers validate dist-tags, npm OIDC versions, private in
       'valdevra'
     )
   );
+
+  const tmpPubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-pubfiles-check-'));
+  try {
+    fs.writeFileSync(path.join(tmpPubDir, 'README.md'), '# valdevra\n', 'utf8');
+    fs.writeFileSync(path.join(tmpPubDir, 'LICENSE'), 'MIT\n', 'utf8');
+    assert.throws(() => assertPublishFilesReady(tmpPubDir, valid), /missing built CLI binary/i);
+  } finally {
+    fs.rmSync(tmpPubDir, { recursive: true, force: true });
+  }
 });
 
 test('bumpWorkspaceVersion updates all manifests, runtime.ts, and escaped codegen.ts sdkVersion fail-closed', () => {
@@ -248,15 +284,25 @@ test('bumpWorkspaceVersion updates all manifests, runtime.ts, and escaped codege
     const res = bumpWorkspaceVersion('2.0.0', tmpDir);
     assert.deepEqual(res, { nextVersion: '2.0.0', sdkRange: '^2.0.0' });
 
+    const zeroRes = bumpWorkspaceVersion('0.2.3-next.0', tmpDir);
+    assert.deepEqual(zeroRes, { nextVersion: '0.2.3-next.0', sdkRange: '^0.2.0' });
+    assert.throws(() => updateInternalPeerRanges({ name: 'bad', peerDependencies: [] }, '1.2.0'), /Invalid peerDependencies/);
+
     const codegen = fs.readFileSync(path.join(tmpDir, 'src', 'valdevra', 'codegen.ts'), 'utf8');
-    assert.match(codegen, /const sdkVersion = escapeSingleQuoted\(spec\.sdkVersion \?\? '\^2\.0\.0'\);/);
+    assert.match(codegen, /const sdkVersion = escapeSingleQuoted\(spec\.sdkVersion \?\? '\^0\.2\.0'\);/);
 
     const runtime = fs.readFileSync(path.join(tmpDir, 'src', 'valdevra', 'runtime.ts'), 'utf8');
-    assert.match(runtime, /export const VALDEVRA_SDK_VERSION = '2\.0\.0';/);
-    assert.match(runtime, /export const VALDEVRA_RELEASE = '2\.0\.0';/);
+    assert.match(runtime, /export const VALDEVRA_SDK_VERSION = '0\.2\.3-next\.0';/);
+    assert.match(runtime, /export const VALDEVRA_RELEASE = '0\.2\.3-next\.0';/);
 
     fs.writeFileSync(path.join(tmpDir, 'src', 'valdevra', 'codegen.ts'), '// broken\n', 'utf8');
     assert.throws(() => bumpWorkspaceVersion('2.0.1', tmpDir), /default sdkVersion/);
+    const unifiedAfterFail = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, 'packages', 'valdevra', 'package.json'), 'utf8')
+    );
+    assert.equal(unifiedAfterFail.version, '0.2.3-next.0', 'Failed bump must not partially mutate manifests');
+    const runtimeAfterFail = fs.readFileSync(path.join(tmpDir, 'src', 'valdevra', 'runtime.ts'), 'utf8');
+    assert.match(runtimeAfterFail, /export const VALDEVRA_RELEASE = '0\.2\.3-next\.0';/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -290,4 +336,54 @@ test('dist-tag inference strips SemVer build metadata and blocks accidental prer
 
   const gitattributes = fs.readFileSync(path.join(rootPath, '.gitattributes'), 'utf8').split(/\r?\n/);
   assert.ok(gitattributes.includes('packages/valdevra/dist/cli/bin.js text eol=lf'));
+});
+
+test('resolveNpmCli trusts only npm CLI scripts and ignores bun/yarn/pnpm npm_execpath shims', () => {
+  const alwaysExists = () => true;
+  const neverExists = () => false;
+
+  assert.equal(
+    resolveNpmCli({ npm_execpath: '/usr/lib/node_modules/npm/bin/npm-cli.js' }, 'linux', alwaysExists),
+    '/usr/lib/node_modules/npm/bin/npm-cli.js'
+  );
+  assert.equal(
+    resolveNpmCli({ npm_execpath: '/opt/npm/npm.mjs' }, 'linux', alwaysExists),
+    '/opt/npm/npm.mjs'
+  );
+  assert.equal(
+    resolveNpmCli(
+      { npm_execpath: 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js' },
+      'win32',
+      alwaysExists
+    ),
+    'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js'
+  );
+
+  // Non-npm runners must never be invoked with npm publish / --version args
+  assert.equal(resolveNpmCli({ npm_execpath: '/usr/local/bin/bun' }, 'linux', alwaysExists), null);
+  assert.equal(resolveNpmCli({ npm_execpath: '/opt/yarn/bin/yarn.js' }, 'linux', alwaysExists), null);
+  assert.equal(resolveNpmCli({ npm_execpath: '/opt/pnpm/bin/pnpm.cjs' }, 'linux', alwaysExists), null);
+  assert.equal(resolveNpmCli({ npm_execpath: '/tmp/npm-cli.js.evil.js' }, 'linux', alwaysExists), null);
+  assert.equal(resolveNpmCli({ npm_execpath: '/missing/npm-cli.js' }, 'linux', neverExists), null);
+
+  // Windows falls back to bundled npm-cli.js when npm_execpath is non-npm, or throws if missing
+  assert.equal(
+    resolveNpmCli(
+      { npm_execpath: 'C:\\Users\\dev\\.bun\\bin\\bun.exe' },
+      'win32',
+      (p) => p === 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js',
+      'C:\\Program Files\\nodejs\\node.exe'
+    ),
+    'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js'
+  );
+  assert.throws(
+    () =>
+      resolveNpmCli(
+        { npm_execpath: 'C:\\Users\\dev\\.bun\\bin\\bun.exe' },
+        'win32',
+        neverExists,
+        'C:\\Program Files\\nodejs\\node.exe'
+      ),
+    /Unable to locate npm CLI/
+  );
 });

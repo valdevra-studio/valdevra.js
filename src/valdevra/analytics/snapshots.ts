@@ -48,7 +48,7 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
-  workflowTestsPassed: 9,
+  workflowTestsPassed: 13,
   packCheckPassed: true,
   productionSmokePassed: true,
   browserAuditPassed: true,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-381',
-    adrCount: overrides.adrCount ?? 372,
+    latestAdr: overrides.latestAdr ?? 'ADR-392',
+    adrCount: overrides.adrCount ?? 383,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -84,7 +84,7 @@ export function captureAnalyticsSnapshot(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
   const label =
-    options.label ?? 'Manual Publishing Guide & Release Script Hardening (ADR-381)';
+    options.label ?? 'Rendering Status Row Count Parity 178/178 (ADR-392)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,

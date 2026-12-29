@@ -83,8 +83,11 @@ jobs:
           node -e "
             const { execFileSync } = require('node:child_process');
             const v = execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim();
-            const [maj, min, pat] = v.split('.').map((n) => Number.parseInt(n, 10));
-            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            const clean = v.replace(/^v/i, '').split('+', 1)[0].split('-', 1)[0];
+            const parts = clean.split('.');
+            const valid = parts.length >= 3 && parts.every((p) => /^\d+$/.test(p));
+            const [maj, min, pat] = valid ? parts.map((n) => Number(n)) : [NaN, NaN, NaN];
+            const ok = valid && Number.isSafeInteger(maj) && Number.isSafeInteger(min) && Number.isSafeInteger(pat) && (maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))));
             console.log('npm version:', v);
             if (!ok) {
               console.error('npm Trusted Publishing requires npm >= 11.5.1');
@@ -114,4 +117,13 @@ jobs:
       - name: Confirm published package metadata
         run: |
           VERSION=$(node -e "console.log(require('./packages/valdevra/package.json').version)")
-          npm view "valdevra@${VERSION}" name version dist-tags --json
+          for attempt in 1 2 3; do
+            if npm view "valdevra@${VERSION}" name version dist-tags --json; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "Waiting for npm registry propagation (attempt ${attempt}/3)..."
+              sleep 5
+            fi
+          done
+          exit 1

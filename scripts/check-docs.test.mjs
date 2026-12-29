@@ -82,6 +82,7 @@ test('shell documentation checks script, workspace-package, and file references 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-doc-shell-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'packages', 'core'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'packages', 'internal'), { recursive: true });
   fs.mkdirSync(path.join(root, 'scripts'));
   fs.writeFileSync(
     path.join(root, 'package.json'),
@@ -91,6 +92,10 @@ test('shell documentation checks script, workspace-package, and file references 
     path.join(root, 'packages', 'core', 'package.json'),
     JSON.stringify({ name: '@valdevra/core' })
   );
+  fs.writeFileSync(
+    path.join(root, 'packages', 'internal', 'package.json'),
+    JSON.stringify({ name: '@valdevra/internal', private: true })
+  );
   fs.writeFileSync(path.join(root, 'scripts', 'check.mjs'), '');
   fs.writeFileSync(
     path.join(root, 'README.md'),
@@ -98,19 +103,43 @@ test('shell documentation checks script, workspace-package, and file references 
       '```bash',
       'npm run test && npm run missing',
       'npm install @valdevra/core @valdevra/missing',
+      'npm i @valdevra/internal',
+      'npm install "@valdevra/internal"',
       'npx @valdevra/core create app',
+      'npx @valdevra/internal create app',
+      'npx -y @valdevra/internal create app',
+      'npx --package=@valdevra/internal create app',
       'node scripts/check.mjs',
       'node scripts/missing.mjs',
+      'node "scripts/missing.mjs"',
+      'npm run-script missing',
+      'set -euo pipefail',
+      'set -e -o pipefail',
+      'set -o errexit -o pipefail',
+      '( set -eu; npm run missing)',
+      'echo "set -o pipefail is unsupported"',
+      'set -eu',
       '```',
     ].join('\n')
   );
 
   const result = checkShellExamples(root);
-  assert.equal(result.commandsChecked, 6);
+  assert.equal(result.commandsChecked, 20);
   assert.deepEqual(result.brokenCommands, [
     'README.md:2: npm script "missing" does not exist',
     'README.md:3: workspace package "@valdevra/missing" does not exist',
-    'README.md:6: script "scripts/missing.mjs" does not exist',
+    'README.md:4: private workspace package "@valdevra/internal" is not published to npm; use unscoped "valdevra"',
+    'README.md:5: private workspace package "@valdevra/internal" is not published to npm; use unscoped "valdevra"',
+    'README.md:7: private workspace package "@valdevra/internal" is not published to npm; use unscoped "valdevra"',
+    'README.md:8: private workspace package "@valdevra/internal" is not published to npm; use unscoped "valdevra"',
+    'README.md:9: private workspace package "@valdevra/internal" is not published to npm; use unscoped "valdevra"',
+    'README.md:11: script "scripts/missing.mjs" does not exist',
+    'README.md:12: script "scripts/missing.mjs" does not exist',
+    'README.md:13: npm script "missing" does not exist',
+    'README.md:14: non-POSIX "set -o pipefail" fails under /bin/sh (dash); use "set -eu" for portable snippets',
+    'README.md:15: non-POSIX "set -o pipefail" fails under /bin/sh (dash); use "set -eu" for portable snippets',
+    'README.md:16: non-POSIX "set -o pipefail" fails under /bin/sh (dash); use "set -eu" for portable snippets',
+    'README.md:17: npm script "missing" does not exist',
   ]);
 });
 

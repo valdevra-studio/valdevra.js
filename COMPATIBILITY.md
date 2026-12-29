@@ -11,7 +11,7 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 | Target | Status | Tested Version / Evidence |
 | --- | --- | --- |
 | **Node.js (Native ESM + Strip Types)** | `TESTED` | `Node v22.24.0` (`node --test src/valdevra/valdevra.test.ts` & workspace `.test.ts` suites with zero build step) |
-| **CommonJS Interoperability (CJS -> ESM)** | `TESTED` | `Node v22.24.0` (`createRequire()` verified across `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models`, `@valdevra/ai-agents`, `@valdevra/ai-memory`, `@valdevra/ai-protocols`, `@valdevra/ai-evals`) |
+| **CommonJS Interoperability (CJS -> ESM)** | `TESTED` | `Node v22.24.0` (`createRequire()` verified across unified `valdevra` and internal `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-models`, `@valdevra/ai-agents`, `@valdevra/ai-memory`, `@valdevra/ai-protocols`, `@valdevra/ai-evals`) |
 | **TypeScript (Strict Mode & `.d.ts` Emit)** | `TESTED` | `TypeScript 7.0.2` (`strict: true`, `strictNullChecks: true`, `noImplicitAny: true`, `skipLibCheck: false` NodeNext consumer smoke) |
 | **Browser Bundle Isolation (Vite / esbuild)** | `TESTED` | `Vite 8.3.0` & `esbuild 0.25.0 --platform=browser` across `@valdevra/core`, `@valdevra/react`, and all 6 `@valdevra/ai-*` packages (0 `node:*` / `react-dom/server` leaks) |
 | **Edge Web Fetch Standard** | `TESTED` | `Request -> Response` Web Standard API (`createFetchHandler`, MCP Fetch handler, A2A Fetch handler) |
@@ -37,7 +37,7 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 | `@valdevra/ai-evals` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core`, `@valdevra/ai-agents` (optional) | W3C spans, PII/injection guardrails, replay & evals (`./observability`, `./guardrails`, `./replay`, `./eval`) |
 | `@valdevra/react` | None (`0`) | `@valdevra/core`, `react` (`^18 \|\| ^19`), `react-dom` (`^18 \|\| ^19`) | Browser-safe hooks (`useSignal`, `useAiAgentRun`, `AiExecutionInspector`); SSR isolated in `./server` |
 | `@valdevra/server` | None (`0`) | `@valdevra/core`, `express` (optional), `ws` (optional) | HTTP, SQL pools, R/W replicas, multi-DB registry, Unit-of-Work, transactional rollback, auth/OAuth2/OIDC, jobs, workflows, unified object storage & local disk/S3/GCS adapters, streaming SSR, SSG/ISR, OpenAPI & codegen |
-| `@valdevra/cli` | None (`0`) | `@valdevra/core`, `@valdevra/server` | Zero-dependency Node CLI (`create`, `dev`, `build`, `analyze`, `preview`, `cache`, `bench`, `lint`, `inspect`, `generate`, `migrate`, `doctor`, `audit`) |
+| `@valdevra/cli` | None (`0`) | `@valdevra/core`, `@valdevra/server` | Zero-dependency Node CLI (`create`, `init`, `dev`, `start`, `build`, `analyze`, `preview`, `cache`, `bench`, `lint`, `typecheck`, `inspect`, `generate`, `migrate`, `format`, `upgrade`, `docs`, `info`, `test`, `doctor`, `audit`, `deploy`) |
 
 ## 3. Ecosystem Adapter Contracts (`src/valdevra/adapters.ts`)
 

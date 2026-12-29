@@ -17,9 +17,18 @@ export const PACKAGES = [
   'cli',
   'valdevra',
 ];
-export const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-.]+)?(?:\+[0-9A-Za-z-.]+)?$/;
+export const SEMVER_RE =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export function updateInternalPeerRanges(pkg, nextVersion) {
+  if (
+    pkg.peerDependencies !== undefined &&
+    (pkg.peerDependencies === null ||
+      typeof pkg.peerDependencies !== 'object' ||
+      Array.isArray(pkg.peerDependencies))
+  ) {
+    throw new Error(`Invalid peerDependencies object in ${pkg.name ?? 'package.json'}.`);
+  }
   const internalPackages = new Set(PACKAGES.map((name) => `@valdevra/${name}`));
   for (const name of Object.keys(pkg.peerDependencies ?? {})) {
     if (internalPackages.has(name)) pkg.peerDependencies[name] = `^${nextVersion}`;
@@ -30,9 +39,13 @@ export function computeNextVersion(currentVersion, bumpOrVersion, prereleaseTag 
   const input = String(bumpOrVersion ?? '').trim();
   if (SEMVER_RE.test(input)) return input;
 
-  const base = String(currentVersion ?? '').split('-')[0].split('+')[0];
-  const parts = base.split('.').map((n) => Number.parseInt(n, 10));
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+  const base = String(currentVersion ?? '').split('+', 1)[0].split('-', 1)[0];
+  const rawParts = base.split('.');
+  if (rawParts.length !== 3 || rawParts.some((part) => !/^\d+$/.test(part))) {
+    throw new Error(`Invalid current version "${currentVersion}".`);
+  }
+  const parts = rawParts.map((n) => Number(n));
+  if (parts.some((n) => !Number.isSafeInteger(n) || n < 0)) {
     throw new Error(`Invalid current version "${currentVersion}".`);
   }
   let [maj, min, pat] = parts;
@@ -54,25 +67,30 @@ export function computeNextVersion(currentVersion, bumpOrVersion, prereleaseTag 
   const next = `${maj}.${min}.${pat}`;
   const pre = String(prereleaseTag ?? '').trim();
   if (!pre) return next;
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(pre)) {
+  if (!/^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/.test(pre)) {
     throw new Error(`Invalid prerelease identifier "${pre}".`);
   }
   return `${next}-${pre}.0`;
 }
 
 export function bumpWorkspaceVersion(nextVersion, targetRootDir = rootDir) {
-  if (!nextVersion || !SEMVER_RE.test(nextVersion)) {
+  if (typeof nextVersion !== 'string' || !SEMVER_RE.test(nextVersion)) {
     throw new Error(`Invalid SemVer "${String(nextVersion)}".`);
   }
-  const major = nextVersion.split('.')[0];
-  const sdkRange = `^${major}.0.0`;
+  const [major, minor] = nextVersion.split('+', 1)[0].split('-', 1)[0].split('.');
+  const sdkRange = major === '0' ? `^0.${minor}.0` : `^${major}.0.0`;
 
+  // Phase 1: read and validate all target files before mutating any file on disk.
+  const pendingWrites = [];
   for (const name of PACKAGES) {
     const pkgPath = path.join(targetRootDir, 'packages', name, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+      throw new Error(`Invalid package.json object in packages/${name}/package.json.`);
+    }
     pkg.version = nextVersion;
     updateInternalPeerRanges(pkg, nextVersion);
-    fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
+    pendingWrites.push({ filePath: pkgPath, content: `${JSON.stringify(pkg, null, 2)}\n` });
   }
 
   const runtimePath = path.join(targetRootDir, 'src', 'valdevra', 'runtime.ts');
@@ -86,7 +104,7 @@ export function bumpWorkspaceVersion(nextVersion, targetRootDir = rootDir) {
     const runtimeSrc = runtimeBefore
       .replace(sdkRe, `export const VALDEVRA_SDK_VERSION = '${nextVersion}';`)
       .replace(releaseRe, `export const VALDEVRA_RELEASE = '${nextVersion}';`);
-    fs.writeFileSync(runtimePath, runtimeSrc, 'utf8');
+    pendingWrites.push({ filePath: runtimePath, content: runtimeSrc });
   }
 
   const codegenPath = path.join(targetRootDir, 'src', 'valdevra', 'codegen.ts');
@@ -105,7 +123,12 @@ export function bumpWorkspaceVersion(nextVersion, targetRootDir = rootDir) {
     } else {
       throw new Error('Could not locate default sdkVersion range in src/valdevra/codegen.ts.');
     }
-    fs.writeFileSync(codegenPath, codegenSrc, 'utf8');
+    pendingWrites.push({ filePath: codegenPath, content: codegenSrc });
+  }
+
+  // Phase 2: commit validated updates.
+  for (const write of pendingWrites) {
+    fs.writeFileSync(write.filePath, write.content, 'utf8');
   }
 
   return { nextVersion, sdkRange };
