@@ -13,6 +13,7 @@ import {
   isPlainObject,
   readHeaderCI,
   setOwn,
+  stringifyJsonStrict,
   toSafeIso,
   toSafeString,
   utf8,
@@ -193,7 +194,11 @@ async function readOAuthTextWithLimit(
   if (typeof res.text === 'function') {
     text = await res.text();
   } else {
-    text = JSON.stringify(await res.json());
+    text = stringifyJsonStrict(
+      await res.json(),
+      `${label} serialization failed`,
+      (msg) => new ValdevraOAuthError(errorCode, msg, res.status)
+    );
   }
   if (utf8.encode(text).byteLength > maxBytes) {
     throw new ValdevraOAuthError(
@@ -338,7 +343,8 @@ export function createJwtManager(options: JwtManagerOptions = {}) {
       ...(safeOptions.audience ? { aud: safeOptions.audience } : {}),
     };
     const encodedHeader = toBase64Url(utf8.encode(headerJson));
-    const encodedPayload = toBase64Url(utf8.encode(JSON.stringify(payload)));
+    const serializedPayload = stringifyJsonStrict(payload, 'JWT claims serialization failed');
+    const encodedPayload = toBase64Url(utf8.encode(serializedPayload));
     const signingInput = `${encodedHeader}.${encodedPayload}`;
 
     const key = await importKey();

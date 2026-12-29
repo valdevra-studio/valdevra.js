@@ -18536,3 +18536,91 @@ test('ADR-405: AI protocol adapters guard unserializable MCP, A2A, and OpenAPI J
   assert.equal(openApiFetchCalls, 0);
 });
 
+test('ADR-408: edgeHttp, auth, and staticRender guard unserializable JSON boundaries', async () => {
+  const { computeWeakEtag, createSessionManager } = await import('../../../src/valdevra/edgeHttp.ts');
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+
+  // 1. createSessionManager().issueToken() rejects circular and BigInt claims with contextual TypeError
+  const sessions = createSessionManager<Record<string, unknown>>({
+    secret: 'adr408_session_secret_32_bytes_ok',
+    ttlSec: 3600,
+  });
+  await assert.rejects(
+    () => sessions.issueToken({ circular }),
+    (err: unknown) => err instanceof TypeError && /Session claims serialization failed/.test(err.message)
+  );
+  await assert.rejects(
+    () => sessions.issueToken({ count: 42n }),
+    (err: unknown) => err instanceof TypeError && /Session claims serialization failed/.test(err.message)
+  );
+
+  // 2. computeWeakEtag() fails closed for circular, BigInt, function, and symbol payloads
+  for (const bad of [circular, { n: 1n }, () => 'x', Symbol('etag')]) {
+    assert.throws(
+      () => computeWeakEtag(bad),
+      (err: unknown) => err instanceof TypeError && /ETag payload serialization failed/.test(err.message)
+    );
+  }
+  assert.equal(computeWeakEtag('foobar'), 'W/"6-bf9cf968"');
+
+  // 3. createJwtManager().sign() rejects circular (via sanitizeAuthValue) and BigInt claims (via stringifyJsonStrict)
+  const jwt = createJwtManager({ secret: 'adr408_jwt_secret_key_32_bytes_ok' });
+  await assert.rejects(
+    () => jwt.sign({ sub: 'u1', circular }),
+    (err: unknown) => err instanceof Error && /circular reference/i.test(err.message)
+  );
+  await assert.rejects(
+    () => jwt.sign({ sub: 'u1', count: 9n }),
+    (err: unknown) => err instanceof TypeError && /JWT claims serialization failed/.test(err.message)
+  );
+
+  // 4. OAuth2 readOAuthTextWithLimit() res.json() fallback converts unserializable payloads to ValdevraOAuthError
+  for (const payload of [circular, { n: 1n }, undefined]) {
+    const oauthBad = createOAuth2Client(
+      {
+        provider: 'test-adr408',
+        clientId: 'cid',
+        clientSecret: 'csec',
+        redirectUri: 'https://app.example/cb',
+        authorizationEndpoint: 'https://idp.example/auth',
+        tokenEndpoint: 'https://idp.example/token',
+      },
+      {
+        fetchFn: async () =>
+          ({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            body: null,
+            json: async () => payload,
+          }) as unknown as Response,
+      }
+    );
+    await assert.rejects(
+      () => oauthBad.refreshAccessToken('rt_adr408'),
+      (err: unknown) =>
+        err instanceof ValdevraOAuthError && /serialization failed/.test(err.message)
+    );
+  }
+
+  // 5. buildStaticSite() guarantees string jsonData ('null') when loader returns toJSON()=>undefined / symbol / function
+  for (const value of [{ toJSON: () => undefined }, Symbol('loader'), () => 'fn']) {
+    const built = await buildStaticSite({
+      routes: [
+        defineStaticRoute({
+          path: '/adr408',
+          title: 'ADR-408',
+          loader: async () => value,
+          render: () => '<p>ok</p>',
+        }),
+      ],
+    });
+    assert.equal(built.artifacts.length, 1);
+    assert.equal(built.artifacts[0].jsonData, 'null');
+    assert.equal(typeof built.artifacts[0].jsonData, 'string');
+  }
+});
+
+

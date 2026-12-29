@@ -338,7 +338,7 @@ async function renderStaticArtifact(
 
   let jsonData: string;
   try {
-    jsonData = JSON.stringify(data ?? null);
+    jsonData = JSON.stringify(data ?? null) ?? 'null';
   } catch (err) {
     const msg = formatErrorMessage(err);
     throw new TypeError(`Route "${routePath}" loader returned non-serializable data: ${msg}`);

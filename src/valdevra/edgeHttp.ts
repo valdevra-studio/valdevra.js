@@ -18,6 +18,7 @@ import {
   parseCacheControlDirectives,
   readHeaderCI,
   setSafeOwn as setSafeEdgeProperty,
+  stringifyJsonStrict,
   toSafeIso,
   toSafeString,
   utf8,
@@ -214,7 +215,8 @@ export function createSessionManager<TClaims extends Record<string, unknown>>(
       iat,
       exp: iat + ttlSec,
     };
-    const encoded = toBase64Url(utf8.encode(JSON.stringify(envelope)));
+    const serializedEnvelope = stringifyJsonStrict(envelope, 'Session claims serialization failed');
+    const encoded = toBase64Url(utf8.encode(serializedEnvelope));
     return signValue(encoded, secret);
   }
 
@@ -366,7 +368,10 @@ export function cookieCsrfGuard(
 }
 
 export function computeWeakEtag(payload: unknown): string {
-  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload ?? null);
+  const serialized =
+    typeof payload === 'string'
+      ? payload
+      : stringifyJsonStrict(payload ?? null, 'ETag payload serialization failed');
   return `W/"${serialized.length}-${fnv1a(serialized).toString(16)}"`;
 }
 
