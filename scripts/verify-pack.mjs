@@ -1474,7 +1474,59 @@ console.log('ISOLATED_NPM_INSTALL_OK');
       fs.rmSync(isolatedDir, { recursive: true, force: true });
     }
 
+    // 8. Isolated Bun & Yarn Classic tarball consumer checks when installed on PATH
+    const verifiedExtraPms = [];
+    for (const pm of ['bun', 'yarn']) {
+      let pmVersion = null;
+      try {
+        pmVersion = execFileSync(pm, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      } catch {
+        pmVersion = null;
+      }
+      if (!pmVersion) continue;
+      const pmDir = fs.mkdtempSync(path.join(os.tmpdir(), `valdevra-${pm}-install-`));
+      try {
+        const tarballPath = path.join(tarballsDir, info.filename);
+        fs.writeFileSync(
+          path.join(pmDir, 'package.json'),
+          JSON.stringify({ name: `external-valdevra-${pm}-consumer`, private: true, type: 'module' }, null, 2),
+          'utf8'
+        );
+        const installArgs =
+          pm === 'bun'
+            ? ['add', '--no-save', tarballPath]
+            : ['add', '--non-interactive', '--ignore-scripts', `file:${tarballPath}`];
+        execFileSync(pm, installArgs, { cwd: pmDir, stdio: 'pipe' });
+
+        const binRel = path.join(pmDir, 'node_modules', 'valdevra', 'dist', 'cli', 'bin.js');
+        assert.ok(fs.existsSync(binRel), `${pm} install missing dist/cli/bin.js`);
+        const runnerExe = pm === 'bun' ? pm : process.execPath;
+        const cliVer = execFileSync(runnerExe, [binRel, '--version'], { cwd: pmDir, encoding: 'utf8' });
+        assert.ok(cliVer.includes(expectedVersion), `${pm} CLI version mismatch: ${cliVer}`);
+
+        const runtimeArgs =
+          pm === 'bun'
+            ? ['-e']
+            : ['--input-type=module', '-e'];
+        const runtimeCheck = execFileSync(
+          runnerExe,
+          [
+            ...runtimeArgs,
+            `import { createValdevraApp, signal } from 'valdevra'; import { signal as subSignal } from 'valdevra/signals'; import { createFetchHandler } from 'valdevra/server'; import { runValdevraCli } from 'valdevra/cli'; if (signal !== subSignal || typeof createValdevraApp !== 'function' || typeof createFetchHandler !== 'function' || typeof runValdevraCli !== 'function') process.exit(2); console.log('ISOLATED_${pm.toUpperCase()}_OK');`,
+          ],
+          { cwd: pmDir, encoding: 'utf8' }
+        );
+        assert.ok(runtimeCheck.includes(`ISOLATED_${pm.toUpperCase()}_OK`), `${pm} runtime check failed`);
+        verifiedExtraPms.push(`${pm}@${pmVersion}`);
+      } finally {
+        fs.rmSync(pmDir, { recursive: true, force: true });
+      }
+    }
+
     packedFiles.valdevra = { size: info.size, unpackedSize: info.unpackedSize, count: files.length };
+    if (verifiedExtraPms.length > 0) {
+      console.log(`Verified isolated extra package managers: ${verifiedExtraPms.join(', ')}`);
+    }
   }
 
   console.log('Verified npm tarballs & isolated consumer install:', JSON.stringify(packedFiles));

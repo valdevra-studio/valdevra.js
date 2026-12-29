@@ -405,6 +405,7 @@ export function createOpenApiToolset(options: OpenApiToolsetOptions): OpenApiToo
             }
           }
           for (const [key, propSchema] of Object.entries(properties)) {
+            if (UNSAFE_POINTER_KEYS.has(key) || !own.call(args, key)) continue;
             if (args[key] !== undefined) {
               validateAgainstJsonSchemaNode(args[key], propSchema, key);
             }

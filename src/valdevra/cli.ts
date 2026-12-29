@@ -685,6 +685,29 @@ function collectProjectSourceFiles(rootDir: string): string[] {
   return results.sort();
 }
 
+const INSPECT_MODULE_PATTERNS = [
+  ['registerModule', /\bregisterModule\(\s*\{/g],
+  ['defineModule', /\bdefineModule\(\s*\{/g],
+] as const;
+
+const INSPECT_PLUGIN_PATTERNS = [
+  ['registerPlugin', /\bregisterPlugin(?:<[^>]*>)?\(\s*\{/g],
+  ['definePlugin', /\bdefinePlugin(?:<[^>]*>)?\(\s*\{/g],
+] as const;
+
+const INSPECT_WORKFLOW_PATTERNS = [
+  ['createSequentialAgent', 'sequential', /\bcreateSequentialAgent\(\s*\{/g],
+  ['createParallelAgent', 'parallel', /\bcreateParallelAgent\(\s*\{/g],
+  ['createLoopAgent', 'loop', /\bcreateLoopAgent\(\s*\{/g],
+  ['createGraphAgent', 'graph', /\bcreateGraphAgent\(\s*\{/g],
+] as const;
+
+const INSPECT_PROTOCOL_PATTERNS = [
+  ['createMcpServer', 'mcp-server', /\bcreateMcpServer\(\s*\{/g],
+  ['createA2aServer', 'a2a-server', /\bcreateA2aServer\(\s*\{/g],
+  ['createOpenApiToolset', 'openapi-toolset', /\bcreateOpenApiToolset\(\s*\{/g],
+] as const;
+
 export function inspectValdevraProject(
   projectDir: string,
   target: InspectTarget = 'all'
@@ -941,8 +964,8 @@ export function inspectValdevraProject(
     }
 
     // 5. Modules: registerModule / defineModule
-    for (const kind of ['registerModule', 'defineModule'] as const) {
-      for (const block of extractCallBlocks(src, new RegExp(`\\b${kind}\\(\\s*\\{`, 'g'))) {
+    for (const [kind, pattern] of INSPECT_MODULE_PATTERNS) {
+      for (const block of extractCallBlocks(src, pattern)) {
         const idMatch = block.match(/\bid\s*:\s*['"`]([^'"`]+)['"`]/);
         if (!idMatch) continue;
         const key = `${idMatch[1]}:${relFile}`;
@@ -954,8 +977,8 @@ export function inspectValdevraProject(
     }
 
     // 6. Plugins: registerPlugin / definePlugin / plugin manifest files
-    for (const kind of ['registerPlugin', 'definePlugin'] as const) {
-      for (const block of extractCallBlocks(src, new RegExp(`\\b${kind}(?:<[^>]*>)?\\(\\s*\\{`, 'g'))) {
+    for (const [kind, pattern] of INSPECT_PLUGIN_PATTERNS) {
+      for (const block of extractCallBlocks(src, pattern)) {
         const idMatch = block.match(/\bid\s*:\s*['"`]([^'"`]+)['"`]/);
         if (!idMatch) continue;
         const nameMatch = block.match(/\bname\s*:\s*['"`]([^'"`]+)['"`]/);
@@ -1063,13 +1086,8 @@ export function inspectValdevraProject(
       }
     }
 
-    for (const wfKind of [
-      ['createSequentialAgent', 'sequential'],
-      ['createParallelAgent', 'parallel'],
-      ['createLoopAgent', 'loop'],
-      ['createGraphAgent', 'graph'],
-    ] as const) {
-      for (const block of extractCallBlocks(src, new RegExp(`\\b${wfKind[0]}\\(\\s*\\{`, 'g'))) {
+    for (const [, detail, pattern] of INSPECT_WORKFLOW_PATTERNS) {
+      for (const block of extractCallBlocks(src, pattern)) {
         const nameMatch = block.match(/\bname\s*:\s*['"`]([^'"`]+)['"`]/);
         if (!nameMatch || nameMatch[1].includes('${')) continue;
         const key = `workflow:${nameMatch[1]}:${relFile}`;
@@ -1078,7 +1096,7 @@ export function inspectValdevraProject(
           aiWorkflows.push({
             kind: 'workflow',
             name: nameMatch[1],
-            detail: wfKind[1],
+            detail,
             file: relFile,
           });
         }
@@ -1103,22 +1121,18 @@ export function inspectValdevraProject(
       }
     }
 
-    for (const protoKind of [
-      ['createMcpServer', 'mcp-server'],
-      ['createA2aServer', 'a2a-server'],
-      ['createOpenApiToolset', 'openapi-toolset'],
-    ] as const) {
-      for (const block of extractCallBlocks(src, new RegExp(`\\b${protoKind[0]}\\(\\s*\\{`, 'g'))) {
+    for (const [, detail, pattern] of INSPECT_PROTOCOL_PATTERNS) {
+      for (const block of extractCallBlocks(src, pattern)) {
         const nameMatch = block.match(/\bname\s*:\s*['"`]([^'"`]+)['"`]/);
         if (nameMatch && nameMatch[1].includes('${')) continue;
-        const label = nameMatch?.[1] ?? protoKind[1];
+        const label = nameMatch?.[1] ?? detail;
         const key = `protocol:${label}:${relFile}`;
         if (!aiKeys.has(key)) {
           aiKeys.add(key);
           aiProtocols.push({
             kind: 'protocol',
             name: label,
-            detail: protoKind[1],
+            detail,
             file: relFile,
           });
         }

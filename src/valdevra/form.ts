@@ -1,10 +1,12 @@
 import { adaptSchema, type StandardSchemaV1, type ZodLikeSchema } from './adapters.ts';
 import { UNSAFE_KEYS as UNSAFE_PATH_KEYS } from './htmlInternals.ts';
 import {
+  escapeRegExp as escapeFormRegex,
   own as hasOwn,
   sanitizeFiniteNumber,
   sanitizeSafeTimeoutMs,
   setOwn as setCleanProp,
+  setSafeOwn as setSafeFormProp,
   toSafeString,
 } from './runtimeInternals.ts';
 import type { RouteActionResult } from './router.ts';
@@ -633,7 +635,7 @@ export function parseFormData<TValues extends Record<string, unknown> = Record<s
     if (entryCount > maxEntries) {
       throw new Error(`FormData entry limit exceeded (max ${maxEntries}).`);
     }
-    const trimmedKey = String(rawKey).trim();
+    const trimmedKey = toSafeString(rawKey).trim();
     if (!trimmedKey) continue;
     const isTrailingBracketArray = trimmedKey.endsWith('[]');
     const pathWithoutTrailing = isTrailingBracketArray ? trimmedKey.slice(0, -2) : trimmedKey;
@@ -651,7 +653,7 @@ export function parseFormData<TValues extends Record<string, unknown> = Record<s
       continue;
     }
 
-    const strVal = typeof rawValue === 'string' ? rawValue : String(rawValue ?? '');
+    const strVal = typeof rawValue === 'string' ? rawValue : toSafeString(rawValue ?? '');
     if (!preserveEmptyStrings && strVal === '') continue;
     const finalVal = coercePrimitives ? coerceFormDataPrimitive(strVal) : strVal;
     if (isTrailingBracketArray) explicitArrayPaths.add(canonPath);
@@ -720,9 +722,9 @@ function toFormFileMeta(file: {
   lastModified?: unknown;
 }): FormFileMeta {
   return {
-    name: String(file.name ?? 'unnamed'),
+    name: toSafeString(file.name ?? 'unnamed', 'unnamed'),
     size: sanitizeFiniteNumber(Number(file.size ?? 0), 0, 0),
-    type: String(file.type ?? 'application/octet-stream'),
+    type: toSafeString(file.type ?? 'application/octet-stream', 'application/octet-stream'),
     lastModified: sanitizeFiniteNumber(Number(file.lastModified ?? 0), 0, 0),
   };
 }
@@ -1892,7 +1894,7 @@ export function createForm<
     arrayPath: string,
     remapIndex: (oldIdx: number) => number | null
   ): void {
-    const escaped = arrayPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escaped = escapeFormRegex(arrayPath);
     const re = new RegExp(`^${escaped}\\[(\\d+)\\](.*)$`);
 
     const remapRecord = <TVal>(rec: Record<string, TVal>): Record<string, TVal> => {
@@ -1900,12 +1902,12 @@ export function createForm<
       for (const [k, v] of Object.entries(rec)) {
         const m = k.match(re);
         if (!m) {
-          out[k] = v;
+          setSafeFormProp(out, k, v);
           continue;
         }
         const nextIdx = remapIndex(Number(m[1]));
         if (nextIdx !== null && nextIdx >= 0) {
-          out[`${arrayPath}[${nextIdx}]${m[2]}`] = v;
+          setSafeFormProp(out, `${arrayPath}[${nextIdx}]${m[2]}`, v);
         }
       }
       return out;
@@ -1939,7 +1941,7 @@ export function createForm<
     if (defaultValidateMode !== 'input') return;
     const sync = collectSyncFieldAndSchemaErrors(values.peek());
     if (sync.needsAsyncSchemaFallback) return;
-    const escaped = arrayPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escaped = escapeFormRegex(arrayPath);
     const arraySubtreeRe = new RegExp(`^${escaped}(?:\\[|$)`);
     batch(() => {
       const nextErrors = { ...fieldErrors.peek() };
@@ -2146,7 +2148,7 @@ export function createForm<
         return;
       }
       if (prefix) {
-        fd.append(prefix, String(obj));
+        fd.append(prefix, toSafeString(obj));
       }
     };
 

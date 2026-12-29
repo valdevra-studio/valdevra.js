@@ -2209,7 +2209,9 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
         if (action.requiredPermissions && action.requiredPermissions.length > 0) {
           const rawPerms = user?.permissions;
           const granted = new Set(
-            Array.isArray(rawPerms) ? rawPerms.map((p) => String(p)) : []
+            Array.isArray(rawPerms)
+              ? rawPerms.filter((p): p is string => typeof p === 'string')
+              : []
           );
           const missing = action.requiredPermissions.filter((p) => !granted.has(p));
           if (missing.length > 0) {

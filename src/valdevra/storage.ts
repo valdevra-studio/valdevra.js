@@ -1813,7 +1813,7 @@ export function createArtifactBackendFromStorage(adapter: ObjectStorageAdapter):
     let sessionId: string | undefined;
     for (const [k, v] of Object.entries(meta.customMetadata)) {
       if (UNSAFE_STORAGE_META_KEYS.has(k)) continue;
-      if (k === '__vwf_sessionId') sessionId = String(v);
+      if (k === '__vwf_sessionId') sessionId = toSafeString(v);
       else defineSafeProp(custom, k, v);
     }
     return {

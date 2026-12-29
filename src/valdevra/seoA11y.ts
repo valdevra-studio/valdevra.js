@@ -855,6 +855,9 @@ const RTL_LANG_PREFIXES = new Set([
   'ar', 'dv', 'fa', 'he', 'iw', 'ku', 'ps', 'sd', 'ug', 'ur', 'yi',
 ]);
 
+const SCRIPT_CLOSE_RE = /<\s*\/\s*script\s*>/i;
+const STYLE_CLOSE_RE = /<\s*\/\s*style\s*>/i;
+
 function tokenizeHtmlElements(html: string): ParsedHtmlElement[] {
   const elements: ParsedHtmlElement[] = [];
   const len = html.length;
@@ -926,7 +929,7 @@ function tokenizeHtmlElements(html: string): ParsedHtmlElement[] {
     });
 
     if (!closing && !selfClosing && (tag === 'script' || tag === 'style')) {
-      const closeRe = new RegExp(`<\\s*/\\s*${tag}\\s*>`, 'i');
+      const closeRe = tag === 'script' ? SCRIPT_CLOSE_RE : STYLE_CLOSE_RE;
       const rest = html.slice(tagCloseEnd);
       const match = closeRe.exec(rest);
       i = match ? tagCloseEnd + match.index + match[0].length : len;

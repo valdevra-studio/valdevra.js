@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_GLOBAL_RE, CONTROL_CHAR_RE, escapeHtmlText, hasHttpUserinfo, HTTP_HIER_RE, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { encodeBytesToBase64, fnv1aHex as fnv1aRawHex, own as hasOwn, utf8 as textEnc } from './runtimeInternals.ts';
+import { encodeBytesToBase64, escapeRegExp as escapeStyleRegex, fnv1aHex as fnv1aRawHex, own as hasOwn, toSafeString, utf8 as textEnc } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra.js Scoped CSS, CSS Modules & Content-Hashed Asset Infrastructure
@@ -601,7 +601,7 @@ function rewriteKeyframeReferences(body: string, keyframesMap: Record<string, st
   if (keys.length === 0) return body;
   const alt = keys
     .sort((a, b) => b.length - a.length)
-    .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .map(escapeStyleRegex)
     .join('|');
   const idRe = new RegExp(`(?<![\\w-])(?:${alt})(?![\\w-])`, 'g');
   return body.replace(/(?<![a-zA-Z-])(animation(?:-name)?\s*:)([^;]*)/gi, (_m, prefix: string, value: string) => {
@@ -699,7 +699,7 @@ function expandNestedSelector(
         }
         const scopedChild = scopeCompoundSelector(pTrim.replace(/&/g, '__VWF_PARENT__'), scopeToken);
         return scopedChild.replace(
-          new RegExp(`__VWF_PARENT__(?:${scopeToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?`, 'g'),
+          new RegExp(`__VWF_PARENT__(?:${escapeStyleRegex(scopeToken)})?`, 'g'),
           parentScoped
         );
       })
@@ -898,12 +898,17 @@ export function compileCssModule(
   const pendingComposes: Array<{ targetClass: string; refs: string[] }> = [];
   const keyframesMap = collectKeyframes(blocks, hashSuffix);
 
+  const hashSuffixToken = `__${hashSuffix}`;
   const extractComposes = (body: string, rewrittenSelectors: string[]): string => {
     const keptLines: string[] = [];
     const primaryClasses = rewrittenSelectors
       .map((s) => /\.([a-zA-Z_][a-zA-Z0-9_-]*)/.exec(s)?.[1])
       .filter((c): c is string => Boolean(c))
-      .map((hashed) => hashed.replace(new RegExp(`__${hashSuffix}$`), ''));
+      .map((hashed) =>
+        hashed.endsWith(hashSuffixToken)
+          ? hashed.slice(0, -hashSuffixToken.length)
+          : hashed
+      );
 
     const splitDeclarations = (src: string): string[] => {
       const parts: string[] = [];
@@ -1145,7 +1150,7 @@ function normalizeCssVarName(prefix: string, key: string): string {
 }
 
 function sanitizeCssDeclValue(raw: unknown, label: string): string {
-  const str = String(raw);
+  const str = toSafeString(raw);
   if (CONTROL_CHAR_RE.test(str) || /[;{}]|<\/style/i.test(str)) {
     throw new Error(`Unsafe CSS value for ${label}: contains forbidden delimiter.`);
   }
@@ -1177,8 +1182,10 @@ function isSafeAssetScheme(url: string, allowedDataRe: RegExp): boolean {
 }
 
 function stripCssDescriptorDelimiters(raw: string | number): string {
-  // eslint-disable-next-line no-control-regex
-  return String(raw).replace(/[\u0000-\u001f\u007f;{}]/g, '').replace(/<\/style/gi, '<\\/style');
+  return toSafeString(raw)
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
+    .replace(/[;{}]/g, '')
+    .replace(/<\/style/gi, '<\\/style');
 }
 
 export function defineDesignTokens<T extends DesignTokenScale>(
@@ -1189,6 +1196,7 @@ export function defineDesignTokens<T extends DesignTokenScale>(
   const rootDecls: string[] = [];
 
   for (const [rawKey, rawVal] of Object.entries(options.tokens)) {
+    if (UNSAFE_KEYS.has(rawKey)) continue;
     const varName = normalizeCssVarName(prefix, rawKey);
     cssVars[rawKey as keyof T & string] = varName;
     rootDecls.push(`  ${varName}: ${sanitizeCssDeclValue(rawVal, varName)};`);
@@ -1203,7 +1211,7 @@ export function defineDesignTokens<T extends DesignTokenScale>(
       themes.push(themeName);
       const decls: string[] = [];
       for (const [k, v] of Object.entries(overrides)) {
-        if (v === undefined) continue;
+        if (v === undefined || UNSAFE_KEYS.has(k)) continue;
         const varName = hasOwn.call(cssVars, k)
           ? cssVars[k as keyof T & string]
           : normalizeCssVarName(prefix, k);
@@ -1233,9 +1241,10 @@ export function defineDesignTokens<T extends DesignTokenScale>(
     css,
     cssVars,
     varRef: (name, fallback) => {
-      const varName = hasOwn.call(cssVars, name)
-        ? cssVars[name]
-        : normalizeCssVarName(prefix, String(name));
+      const safeName = toSafeString(name);
+      const varName = hasOwn.call(cssVars, safeName)
+        ? cssVars[safeName as keyof T & string]
+        : normalizeCssVarName(prefix, safeName);
       return fallback !== undefined
         ? `var(${varName}, ${sanitizeCssDeclValue(fallback, `${varName} fallback`)})`
         : `var(${varName})`;

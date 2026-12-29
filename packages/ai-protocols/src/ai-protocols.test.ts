@@ -2637,3 +2637,89 @@ test('ADR-377: A2A approval_required formats undefined, null-prototype, and thro
   }
 });
 
+test('ADR-395: sanitizeProtocolHeaders strips control chars from error messages and OpenAPI ignores unsafe schema property keys', async () => {
+  assert.throws(
+    () => sanitizeProtocolHeaders({ 'X-Bad\r\nKey\u0000': 'ok' }),
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      return msg.includes('X-BadKey') && !/[\u0000-\u001f\u007f]/.test(msg);
+    }
+  );
+
+  let calledUrl = '';
+  const toolset = createOpenApiToolset({
+    spec: {
+      openapi: '3.1.0',
+      info: { title: 'ADR-395 Test', version: '1.0.0' },
+      servers: [{ url: 'https://api.example.com' }],
+      paths: {
+        '/items': {
+          post: {
+            operationId: 'createItem',
+            parameters: [
+              { name: 'constructor', in: 'query', schema: { type: 'string' } },
+              { name: 'toString', in: 'query', schema: { type: 'string' } },
+            ],
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { '200': { description: 'ok' } },
+          },
+        },
+      },
+    },
+    fetchImpl: async (input) => {
+      calledUrl = String(input);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  const tools = await toolset.getTools();
+  const tool = tools.find((t) => t.name === 'createItem');
+  assert.ok(tool);
+  const result = await tool.run(
+    { body: { name: 'widget' } },
+    { invocationId: 'i1', callId: 'c1', agentName: 'a', signal: new AbortController().signal, grantedPermissions: new Set() } as never
+  );
+  assert.equal(calledUrl, 'https://api.example.com/items');
+  assert.deepEqual((result as { data: unknown }).data, { ok: true });
+});
+
+test('ADR-396: validateProtocolUrl strips control chars and handles non-string unsafe inputs without throwing TypeError', () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  assert.throws(
+    () => validateProtocolUrl('https://api.example.com/\r\nX-Injected:1\u0000'),
+    (err: unknown) => {
+      const msg = (err as Error).message;
+      return (err as { code?: string }).code === 'INVALID_CONFIG' && !/[\u0000-\u001f\u007f]/.test(msg);
+    }
+  );
+  assert.throws(
+    () => validateProtocolUrl(nullProto as unknown as string),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_CONFIG'
+  );
+  assert.throws(
+    () => validateProtocolUrl(throwingObj as unknown as string),
+    (err: unknown) => (err as { code?: string }).code === 'INVALID_CONFIG'
+  );
+});
+
+
+

@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 603,
-  workspaceTestsPassed: 603,
+  workspaceTestsCount: 614,
+  workspaceTestsPassed: 614,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-392',
-    adrCount: overrides.adrCount ?? 383,
+    latestAdr: overrides.latestAdr ?? 'ADR-398',
+    adrCount: overrides.adrCount ?? 389,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -84,7 +84,7 @@ export function captureAnalyticsSnapshot(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
   const label =
-    options.label ?? 'Rendering Status Row Count Parity 178/178 (ADR-392)';
+    options.label ?? 'Hoisted Compiler Regexes, CSS Token Guards & Safe Form Coercion (ADR-398)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,

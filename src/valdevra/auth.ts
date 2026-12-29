@@ -2887,7 +2887,7 @@ function defaultMapProfile(
 
   return {
     provider,
-    providerAccountId: String(idCandidate),
+    providerAccountId: toSafeString(idCandidate),
     email,
     emailVerified,
     name,

@@ -435,7 +435,7 @@ function normalizeRequestHeaders(headers: Record<string, string> | undefined): R
   const out: Record<string, string> = {};
   if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return out;
   for (const [k, v] of Object.entries(headers)) {
-    if (v !== undefined) setSafeEdgeProperty(out, k.toLowerCase(), String(v));
+    if (v !== undefined) setSafeEdgeProperty(out, k.toLowerCase(), toSafeString(v));
   }
   return out;
 }
@@ -538,7 +538,7 @@ export function responseCache(options: ResponseCacheOptions = {}): ResponseCache
     if (reqQuery && typeof reqQuery === 'object' && !Array.isArray(reqQuery)) {
       for (const [k, v] of Object.entries(reqQuery)) {
         if (v !== undefined && !UNSAFE_OBJECT_KEYS.has(k)) {
-          setSafeEdgeProperty(mergedQuery, k, String(v));
+          setSafeEdgeProperty(mergedQuery, k, toSafeString(v));
         }
       }
     }

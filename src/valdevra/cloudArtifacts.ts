@@ -6,7 +6,7 @@ import type {
 import { ValdevraArtifactError } from './artifacts.ts';
 import { toHex } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_CLOUD_KEYS } from './htmlInternals.ts';
-import { encodeBytesToBase64, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
+import { encodeBytesToBase64, escapeRegExp, isContentLengthExceeded, isPlainObject as isPlainRecord, setOwn, setSafeOwn as setSafeCloudHeader, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 
 async function sha256Hex(data: Uint8Array | string): Promise<string> {
   const bytes = typeof data === 'string' ? utf8.encode(data) : data;
@@ -556,9 +556,17 @@ function parseVersionedObjectKey(
   return { logicalKey: match[1], version };
 }
 
+const XML_TAG_RE_CACHE = new Map<string, RegExp>();
+
 function extractXmlTags(xml: string, tag: string): string[] {
   const out: string[] = [];
-  const regex = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'g');
+  let regex = XML_TAG_RE_CACHE.get(tag);
+  if (!regex) {
+    const escaped = escapeRegExp(tag);
+    regex = new RegExp(`<${escaped}>([\\s\\S]*?)<\\/${escaped}>`, 'g');
+    XML_TAG_RE_CACHE.set(tag, regex);
+  }
+  regex.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(xml)) !== null) {
     out.push(

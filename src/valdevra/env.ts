@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from './adapters.ts';
-import { UNSAFE_KEYS as UNSAFE_CONFIG_KEYS } from './htmlInternals.ts';
+import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_CONFIG_KEYS } from './htmlInternals.ts';
 import { own, toSafeString } from './runtimeInternals.ts';
 import { safeJsonParse } from './security.ts';
 import type { JsonSchemaNode, Schema } from './validator.ts';
@@ -192,7 +192,9 @@ export function detectAppEnvironment(
   explicit?: AppEnvironment
 ): AppEnvironment {
   const raw = explicit ?? source.VALDEVRA_ENV ?? source.NODE_ENV ?? 'development';
-  const normalized = String(raw).trim().toLowerCase();
+  const rawStr = toSafeString(raw);
+  if (CONTROL_CHAR_RE.test(rawStr)) return 'development';
+  const normalized = rawStr.trim().toLowerCase();
   if (!normalized) return 'development';
   if (normalized === 'dev') return 'development';
   if (normalized === 'prod') return 'production';

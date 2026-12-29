@@ -1,9 +1,18 @@
 import {
+  CONTROL_CHAR_GLOBAL_RE,
   CONTROL_CHAR_RE,
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as DANGEROUS_KEYS,
 } from '../../htmlInternals.ts';
-import { isContentLengthExceeded, isPlainObject, sanitizeSafeTimeoutMs, setOwn, utf8, utf8Dec } from '../../runtimeInternals.ts';
+import {
+  isContentLengthExceeded,
+  isPlainObject,
+  sanitizeSafeTimeoutMs,
+  setOwn,
+  toSafeString,
+  utf8,
+  utf8Dec,
+} from '../../runtimeInternals.ts';
 import { ValdevraAiError } from '../types.ts';
 
 export interface ProtocolUrlValidationOptions {
@@ -65,6 +74,10 @@ function isPrivateIpv6(host: string): boolean {
   return false;
 }
 
+function sanitizeProtocolErrorText(value: unknown): string {
+  return toSafeString(value).replace(CONTROL_CHAR_GLOBAL_RE, '');
+}
+
 /**
  * Validates outbound protocol URLs against scheme and SSRF rules.
  */
@@ -74,17 +87,17 @@ export function validateProtocolUrl(
 ): URL {
   const safeOptions = isPlainObject(options) ? options : {};
   if (typeof rawUrl !== 'string' || CONTROL_CHAR_RE.test(rawUrl)) {
-    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${rawUrl}"`);
+    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${sanitizeProtocolErrorText(rawUrl)}"`);
   }
   const trimmed = rawUrl.trim();
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${rawUrl}"`);
+    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${sanitizeProtocolErrorText(rawUrl)}"`);
   }
   if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !/^https?:\/\//i.test(trimmed)) {
-    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${rawUrl}"`);
+    throw new ValdevraAiError('INVALID_CONFIG', `Invalid protocol URL: "${sanitizeProtocolErrorText(rawUrl)}"`);
   }
 
   if (parsed.username || parsed.password) {
@@ -192,7 +205,7 @@ export function sanitizeProtocolHeaders(
     if (CONTROL_CHAR_RE.test(rawKey) || CONTROL_CHAR_RE.test(valueStr)) {
       throw new ValdevraAiError(
         'TOOL_VALIDATION_ERROR',
-        `Invalid control characters in header "${rawKey.trim()}"`
+        `Invalid control characters in header "${sanitizeProtocolErrorText(rawKey).trim()}"`
       );
     }
     const key = rawKey.trim();

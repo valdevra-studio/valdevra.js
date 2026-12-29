@@ -704,7 +704,7 @@ export function parseSearchParams(input: string | URLSearchParams): ParsedSearch
     return out;
   }
 
-  const raw = String(input).replace(/^\?/, '');
+  const raw = toSafeString(input).replace(/^\?/, '');
   if (!raw) return out;
   for (const pair of raw.split('&')) {
     if (!pair) continue;
@@ -938,6 +938,14 @@ function matchCompiledSegments(
   return step(0, 0, {});
 }
 
+function addSafeTags(tagSet: Set<string>, list: unknown): void {
+  if (!Array.isArray(list)) return;
+  for (const t of list) {
+    const s = toSafeString(t);
+    if (s) tagSet.add(s);
+  }
+}
+
 function mergeChainMeta(chain: RouteDefinition<any, any, any, any, any>[]): RouteMeta {
   const merged: RouteMeta = {};
   const tagSet = new Set<string>();
@@ -945,8 +953,8 @@ function mergeChainMeta(chain: RouteDefinition<any, any, any, any, any>[]): Rout
     if (!item.meta) continue;
     for (const [k, v] of Object.entries(item.meta)) {
       if (UNSAFE_ROUTER_KEYS.has(k)) continue;
-      if (k === 'tags' && Array.isArray(v)) {
-        for (const t of v) tagSet.add(String(t));
+      if (k === 'tags') {
+        addSafeTags(tagSet, v);
       } else if (v !== undefined) {
         setRouterProp(merged, k, v);
       }
@@ -1755,9 +1763,7 @@ export function createRouter(
       if (seg.cache?.staleWhileRevalidateMs !== undefined) {
         swrMs = sanitizeFiniteNumber(seg.cache.staleWhileRevalidateMs, swrMs, 0);
       }
-      if (Array.isArray(seg.cache?.tags)) {
-        for (const t of seg.cache.tags) tagSet.add(String(t));
-      }
+      addSafeTags(tagSet, seg.cache?.tags);
     }
     return { ttlMs, swrMs, tags: Array.from(tagSet) };
   }
@@ -1878,7 +1884,7 @@ export function createRouter(
     const tagSet = new Set<string>(baseTags);
     for (const seg of matched.matchedChain) {
       if (typeof seg.cache?.tags === 'function') {
-        for (const t of seg.cache.tags(ctx)) tagSet.add(String(t));
+        addSafeTags(tagSet, seg.cache.tags(ctx));
       }
     }
     return Array.from(tagSet);
@@ -2044,35 +2050,24 @@ export function createRouter(
       };
     }
 
-    if (matched.route.redirectTo) {
-      const target =
-        typeof matched.route.redirectTo === 'string'
-          ? matched.route.redirectTo
-          : matched.route.redirectTo.to;
-      const redirectStatus =
-        typeof matched.route.redirectTo === 'string' ? 302 : (matched.route.redirectTo.status ?? 302);
+    const failState = (status: 'error' | 'blocked', error: string, locals?: Record<string, unknown>): RouterState => {
+      const s: RouterState = {
+        path: pathname,
+        params: matched.params,
+        query: matched.query,
+        searchParams: matched.searchParams,
+        data: null,
+        status,
+        error,
+      };
+      if (locals) s.locals = locals;
+      return s;
+    };
+    const followRedirect = async (target: string, redirectStatus: NonNullable<RouterState['redirectStatus']>, locals?: Record<string, unknown>): Promise<RouterState> => {
       const safe = assertSafeRedirect(target);
-      if (!safe.ok) {
-        return {
-          path: pathname,
-          params: matched.params,
-          query: matched.query,
-          searchParams: matched.searchParams,
-          data: null,
-          status: 'error',
-          error: safe.error,
-        };
-      }
+      if (!safe.ok) return failState('error', safe.error, locals);
       if (target === cleanRaw || visited.has(target) || visited.size >= 10) {
-        return {
-          path: pathname,
-          params: matched.params,
-          query: matched.query,
-          searchParams: matched.searchParams,
-          data: null,
-          status: 'error',
-          error: `Redirect cycle detected involving "${target}"`,
-        };
+        return failState('error', `Redirect cycle detected involving "${target}"`, locals);
       }
       const nextVisited = new Set(visited);
       nextVisited.add(cleanRaw);
@@ -2084,6 +2079,16 @@ export function createRouter(
         ...redirected,
         redirectStatus: redirected.redirectStatus ?? redirectStatus,
       };
+    };
+
+    if (matched.route.redirectTo) {
+      const target =
+        typeof matched.route.redirectTo === 'string'
+          ? matched.route.redirectTo
+          : matched.route.redirectTo.to;
+      const redirectStatus =
+        typeof matched.route.redirectTo === 'string' ? 302 : (matched.route.redirectTo.status ?? 302);
+      return followRedirect(target, redirectStatus);
     }
 
     const locals: Record<string, unknown> = sanitizeShallowRouterRecord(reqOptions.locals);
@@ -2128,52 +2133,9 @@ export function createRouter(
     );
     if (!mwDecision.allow) {
       if (mwDecision.redirect && mwDecision.redirect !== cleanRaw) {
-        const safe = assertSafeRedirect(mwDecision.redirect);
-        if (!safe.ok) {
-          return {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            locals,
-            data: null,
-            status: 'error',
-            error: safe.error,
-          };
-        }
-        if (visited.has(mwDecision.redirect) || visited.size >= 10) {
-          return {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            locals,
-            data: null,
-            status: 'error',
-            error: `Redirect cycle detected involving "${mwDecision.redirect}"`,
-          };
-        }
-        const nextVisited = new Set(visited);
-        nextVisited.add(cleanRaw);
-        const redirected = await resolveRequest(mwDecision.redirect, {
-          ...reqOptions,
-          _visitedRedirects: nextVisited,
-        });
-        return {
-          ...redirected,
-          redirectStatus: redirected.redirectStatus ?? mwDecision.status ?? 302,
-        };
+        return followRedirect(mwDecision.redirect, mwDecision.status ?? 302, locals);
       }
-      return {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        locals,
-        data: null,
-        status: 'blocked',
-        error: mwDecision.reason ?? 'Request blocked by route middleware',
-      };
+      return failState('blocked', mwDecision.reason ?? 'Request blocked by route middleware', locals);
     }
 
     const ctx: RouteContext = {
@@ -2192,52 +2154,9 @@ export function createRouter(
         const decision = await item.guard(ctx);
         if (!decision.allow) {
           if (decision.redirect && decision.redirect !== cleanRaw) {
-            const safe = assertSafeRedirect(decision.redirect);
-            if (!safe.ok) {
-              return {
-                path: pathname,
-                params: matched.params,
-                query: matched.query,
-                searchParams: matched.searchParams,
-                locals,
-                data: null,
-                status: 'error',
-                error: safe.error,
-              };
-            }
-            if (visited.has(decision.redirect) || visited.size >= 10) {
-              return {
-                path: pathname,
-                params: matched.params,
-                query: matched.query,
-                searchParams: matched.searchParams,
-                locals,
-                data: null,
-                status: 'error',
-                error: `Redirect cycle detected involving "${decision.redirect}"`,
-              };
-            }
-            const nextVisited = new Set(visited);
-            nextVisited.add(cleanRaw);
-            const redirected = await resolveRequest(decision.redirect, {
-              ...reqOptions,
-              _visitedRedirects: nextVisited,
-            });
-            return {
-              ...redirected,
-              redirectStatus: redirected.redirectStatus ?? decision.status ?? 302,
-            };
+            return followRedirect(decision.redirect, decision.status ?? 302, locals);
           }
-          return {
-            path: pathname,
-            params: matched.params,
-            query: matched.query,
-            searchParams: matched.searchParams,
-            locals,
-            data: null,
-            status: 'blocked',
-            error: decision.reason ?? 'Request blocked by route guard',
-          };
+          return failState('blocked', decision.reason ?? 'Request blocked by route guard', locals);
         }
       }
     }
@@ -2274,17 +2193,9 @@ export function createRouter(
     } catch (err) {
       const errObj = err instanceof Error ? err : new Error('Loader failed');
       const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-      return {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        locals,
-        data: null,
-        status: 'error',
-        error: errObj.message,
-        ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
-      };
+      const s = failState('error', errObj.message, locals);
+      if (boundaryOut !== undefined) s.errorBoundaryResult = boundaryOut;
+      return s;
     }
     } finally {
       if (reqOptions.signal) {
@@ -3627,13 +3538,12 @@ export function createRouteRequestHandler(
           signal: request.signal,
         });
 
+        const redirectOpts = {
+          allowExternal: options.allowExternalRedirects,
+          allowedOrigins: options.allowedRedirectOrigins,
+        };
         if (actionResult.redirectTo) {
-          if (
-            !isSafeRedirectTarget(actionResult.redirectTo, {
-              allowExternal: options.allowExternalRedirects,
-              allowedOrigins: options.allowedRedirectOrigins,
-            })
-          ) {
+          if (!isSafeRedirectTarget(actionResult.redirectTo, redirectOpts)) {
             return jsonRes({ error: 'Unsafe action redirect blocked' }, 400);
           }
           const location = withBasePath(actionResult.redirectTo, basePath);
@@ -3646,10 +3556,7 @@ export function createRouteRequestHandler(
         }
 
         if (actionResult.ok && !isDataMode && options.actionRedirectTo) {
-          const safeTarget = isSafeRedirectTarget(options.actionRedirectTo, {
-            allowExternal: options.allowExternalRedirects,
-            allowedOrigins: options.allowedRedirectOrigins,
-          })
+          const safeTarget = isSafeRedirectTarget(options.actionRedirectTo, redirectOpts)
             ? withBasePath(options.actionRedirectTo, basePath)
             : withBasePath('/', basePath);
           return new Response(null, { status: 303, headers: { location: safeTarget } });
@@ -3713,15 +3620,18 @@ export function createRouteRequestHandler(
 
       const headers = new Headers();
       if (state.meta?.cacheControl) {
-        headers.set('cache-control', String(state.meta.cacheControl));
+        const cc = toSafeString(state.meta.cacheControl);
+        if (cc && !CONTROL_CHAR_RE.test(cc)) {
+          headers.set('cache-control', cc);
+        }
       }
 
+      headers.set('x-valdevra-route-status', state.status);
+      headers.set('content-type', isDataMode ? JSON_CT : 'text/html; charset=utf-8');
+      if (method === 'HEAD') {
+        return new Response(null, { status: httpStatus, headers });
+      }
       if (isDataMode) {
-        headers.set('content-type', JSON_CT);
-        headers.set('x-valdevra-route-status', state.status);
-        if (method === 'HEAD') {
-          return new Response(null, { status: httpStatus, headers });
-        }
         const payload: RemoteRoutePayload = {
           status: httpStatus,
           path: state.path,
@@ -3732,12 +3642,6 @@ export function createRouteRequestHandler(
           ...(state.meta ? { meta: state.meta } : {}),
         };
         return new Response(JSON.stringify(payload), { status: httpStatus, headers });
-      }
-
-      headers.set('content-type', 'text/html; charset=utf-8');
-      headers.set('x-valdevra-route-status', state.status);
-      if (method === 'HEAD') {
-        return new Response(null, { status: httpStatus, headers });
       }
       const html = options.renderDocument
         ? await options.renderDocument({ state, status: httpStatus, request })

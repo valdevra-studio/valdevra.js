@@ -3146,3 +3146,28 @@ test('ADR-347: CLI exported APIs, dev server, and cryptoInternals enforce bounda
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ADR-397: inspectValdevraProject detects modules, plugins, workflows, and protocols with hoisted regexes', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-adr397-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'src', 'app.ts'),
+      [
+        "defineModule({ id: 'billing' });",
+        "definePlugin({ id: 'audit-plugin', name: 'Audit' });",
+        "createSequentialAgent({ name: 'triageFlow', agents: [] });",
+        "createMcpServer({ name: 'docsMcp', version: '1.0.0' });",
+      ].join('\n'),
+      'utf8'
+    );
+    const report = inspectValdevraProject(tmpDir, 'all');
+    assert.ok(report.modules.some((m) => m.id === 'billing'));
+    assert.ok(report.plugins.some((p) => p.id === 'audit-plugin'));
+    assert.ok(report.ai.workflows.some((w) => w.name === 'triageFlow' && w.detail === 'sequential'));
+    assert.ok(report.ai.protocols.some((p) => p.name === 'docsMcp' && p.detail === 'mcp-server'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

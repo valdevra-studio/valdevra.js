@@ -3,11 +3,15 @@
 // ---------------------------------------------------------------------------
 
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, fnv1aHex, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
+import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, escapeRegExp, fnv1aHex, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
 const STATIC_IMPORT_BODY_RE =
   'import\\s+(type\\s+)?(?:(\\*\\s+as\\s+[A-Za-z_$][\\w$]*|\\{[\\s\\S]*?\\}|[A-Za-z_$][\\w$]*(?:\\s*,\\s*(?:\\{[\\s\\S]*?\\}|\\*\\s+as\\s+[A-Za-z_$][\\w$]*))?)\\s+from\\s+)?([\'"][^\'"]*[\'"])\\s*;?';
+const STATIC_IMPORT_RE = new RegExp(`(?:^|[\\n;])\\s*${STATIC_IMPORT_BODY_RE}`, 'gm');
+const TOP_IMPORT_RE = new RegExp(`^\\s*${STATIC_IMPORT_BODY_RE}`);
+const DIRECTIVE_RE = /^\s*['"]use (?:server|client)['"]\s*;?/;
+const REACTIVE_PRIM_RE = /\b(signal|computed|effect|batch|createForm|Show|For)\s*[(<]/g;
 
 export interface CompilerDiagnostic {
   code: string;
@@ -261,10 +265,6 @@ function offsetToLineCol(source: string, offset: number): { line: number; column
     }
   }
   return { line, column: bounded - lastBreak };
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // ---------------------------------------------------------------------------
@@ -766,9 +766,7 @@ export function analyzeValdevraSource(
   }
 
   // Static imports (matched against masked code, sliced against source for specifiers)
-  const staticImportRe = new RegExp(`(?:^|[\\n;])\\s*${STATIC_IMPORT_BODY_RE}`, 'gm');
-
-  for (const m of masked.matchAll(staticImportRe)) {
+  for (const m of masked.matchAll(STATIC_IMPORT_RE)) {
     const fullMatchIdx = m.index ?? 0;
     const importKwOffset = source.indexOf('import', fullMatchIdx);
     const pos = offsetToLineCol(source, importKwOffset >= 0 ? importKwOffset : fullMatchIdx);
@@ -957,10 +955,8 @@ export function analyzeValdevraSource(
 
   // Reactive primitives used (code-only)
   const reactiveSet = new Set<string>();
-  for (const prim of ['signal', 'computed', 'effect', 'batch', 'createForm', 'Show', 'For']) {
-    if (new RegExp(`\\b${prim}\\s*[(<]`).test(masked)) {
-      reactiveSet.add(prim);
-    }
+  for (const m of masked.matchAll(REACTIVE_PRIM_RE)) {
+    reactiveSet.add(m[1]);
   }
 
   // Detect unused non-exported local const/function declarations in unmasked code
@@ -1343,19 +1339,17 @@ function hoistStaticCalls(source: string): {
   const outMasked = scanLexicalMask(out).masked;
   let insertAt = 0;
   let pos = 0;
-  const directiveRe = /^\s*['"]use (?:server|client)['"]\s*;?/;
-  const topImportRe = new RegExp(`^\\s*${STATIC_IMPORT_BODY_RE}`);
   while (pos < out.length) {
     const ws = /^\s*/.exec(outMasked.slice(pos))?.[0].length ?? 0;
     const start = pos + ws;
     if (start >= out.length) break;
-    const dm = directiveRe.exec(out.slice(start));
+    const dm = DIRECTIVE_RE.exec(out.slice(start));
     if (dm) {
       pos = start + dm[0].length;
       insertAt = pos;
       continue;
     }
-    const im = topImportRe.exec(outMasked.slice(start));
+    const im = TOP_IMPORT_RE.exec(outMasked.slice(start));
     if (im) {
       pos = start + im[0].length;
       insertAt = pos;

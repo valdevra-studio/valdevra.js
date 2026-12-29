@@ -17852,3 +17852,132 @@ test('ADR-378: OpenAPI generator and emitted client handle null-prototype, throw
   const badTokenClient = new ClientCtor('https://api.example.com', throwingObj);
   assert.throws(() => badTokenClient.headers(), /Invalid authorization token/);
 });
+
+test('ADR-394: edgeHttp responseCache and OAuth defaultMapProfile handle null-prototype and throwing-toString values safely', async () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+
+  // 1. edgeHttp responseCache: normalizeRequestHeaders and cache key query coercion must not throw
+  const { responseCache } = await import('../../../src/valdevra/edgeHttp.ts');
+  let calls = 0;
+  const cache = responseCache({ ttlMs: 10_000, varyHeaders: ['x-tenant'] });
+  const ctx = {
+    req: {
+      method: 'GET',
+      path: '/items',
+      headers: { 'x-tenant': throwingObj, 'x-null': nullProto },
+      query: { a: throwingObj, b: nullProto, ok: '1' },
+    },
+    res: { status: 200, headers: {}, body: null as unknown },
+    state: {},
+  };
+  await cache.handler(ctx as never, async () => {
+    calls += 1;
+    ctx.res.body = 'cached-ok';
+    ctx.res.headers = { 'cache-control': 'public, max-age=60' };
+  });
+  assert.equal(calls, 1);
+  assert.equal(ctx.res.body, 'cached-ok');
+
+  // 2. auth OAuth defaultMapProfile: throwing/null-proto idCandidate yields empty string without throwing
+  const oauth = createOAuth2Client(
+    {
+      provider: 'adr394-mock',
+      clientId: 'cid-394',
+      redirectUri: 'https://app.example.com/cb',
+      authorizationEndpoint: 'https://idp.example.com/auth',
+      tokenEndpoint: 'https://idp.example.com/token',
+      userInfoEndpoint: 'https://idp.example.com/userinfo',
+    },
+    {
+      fetchFn: async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/token')) {
+          return new Response(
+            JSON.stringify({ access_token: 'tok-394', token_type: 'Bearer', expires_in: 3600 }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ sub: null, id: {}, email: 'u@example.com' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    }
+  );
+  const authReq = await oauth.createAuthorizationUrl();
+  const cbRes = await oauth.handleCallback({ code: 'code-394', state: authReq.state });
+  assert.equal(typeof cbRes.profile.providerAccountId, 'string');
+});
+
+test('ADR-396: S3 listAll reuses cached XML tag regexes and artifact storage handles unsafe __vwf_sessionId safely', async () => {
+  const xml =
+    '<ListBucketResult>' +
+    '<Contents><Key>a.txt.v1</Key><Size>12</Size><LastModified>2026-12-29T00:00:00.000Z</LastModified></Contents>' +
+    '<Contents><Key>b.txt.v1</Key><Size>34</Size><LastModified>2026-12-29T00:01:00.000Z</LastModified></Contents>' +
+    '<IsTruncated>false</IsTruncated>' +
+    '</ListBucketResult>';
+  const s3 = createS3ArtifactBackend({
+    bucket: 'adr396-bucket',
+    region: 'us-east-1',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'SECRETEXAMPLE',
+    fetch: async (_input, init) => {
+      if ((init?.method ?? 'GET') === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'x-amz-meta-owner-id': 'u1' } });
+      }
+      return new Response(xml, { status: 200, headers: { 'content-type': 'application/xml' } });
+    },
+  });
+  const first = await s3.listAll();
+  const second = await s3.listAll();
+  assert.deepEqual(first.map((i) => i.key), ['a.txt', 'b.txt']);
+  assert.deepEqual(second.map((i) => i.key), ['a.txt', 'b.txt']);
+
+  const { createArtifactBackendFromStorage } = await import('../../../src/valdevra/storage.ts');
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  const baseStorage = {
+    async put() {
+      throw new Error('unused');
+    },
+    async get() {
+      return null;
+    },
+    async head() {
+      return null;
+    },
+    async delete() {
+      return false;
+    },
+    async list() {
+      return {
+        objects: [
+          {
+            key: 'doc.txt.__v1',
+            ownerId: 'u1',
+            contentType: 'text/plain',
+            sizeBytes: 5,
+            sha256: 'abc',
+            customMetadata: { __vwf_sessionId: throwingObj as unknown as string },
+            createdAt: '2026-12-29T00:00:00.000Z',
+          },
+        ],
+        cursor: null,
+        truncated: false,
+      };
+    },
+  };
+  const backend = createArtifactBackendFromStorage(baseStorage as never);
+  const list = await backend.listAll();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].sessionId, undefined);
+});
+

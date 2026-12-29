@@ -20638,3 +20638,207 @@ test('ADR-375: complete audit hardens signals/view/i18n/adapters against null-pr
   assert.equal(report.violations.length, 2);
 });
 
+test('ADR-393: parseSearchParams handles null-prototype and throwing-toString inputs safely', () => {
+  const nullProto = Object.create(null) as unknown as string;
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  } as unknown as string;
+  assert.deepEqual(parseSearchParams(nullProto), {});
+  assert.deepEqual(parseSearchParams(throwingObj), {});
+  assert.deepEqual(parseSearchParams('?ok=1&q=hello+world'), { ok: '1', q: 'hello world' });
+});
+
+test('ADR-394: router cache tags/cacheControl and data action permissions reject non-string/throwing values safely', async () => {
+  const { createRouter, defineRoute, createRouteRequestHandler } = await import('../../../src/valdevra/router.ts');
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  const spoofPerm = {
+    toString() {
+      return 'admin:write';
+    },
+  };
+
+  // 1. router: throwing/null-proto tags, non-array dynamic tags, and throwing/control-char cacheControl
+  const router = createRouter([
+    defineRoute({
+      path: '/bad-cc',
+      meta: {
+        tags: ['valid-tag', nullProto as unknown as string, throwingObj as unknown as string, ''],
+        cacheControl: throwingObj as unknown as string,
+      },
+      cache: {
+        ttlMs: 1_000,
+        tags: (() => 'not-an-array') as unknown as () => string[],
+      },
+      loader: async () => ({ ok: true }),
+    }),
+    defineRoute({
+      path: '/ctrl-cc',
+      meta: {
+        cacheControl: 'public, max-age=60\r\nX-Inject: 1',
+      },
+      loader: async () => ({ ok: true }),
+    }),
+  ]);
+  const routeHandler = createRouteRequestHandler(router);
+  const res1 = await routeHandler(new Request('https://app.valdevra.test/bad-cc', { headers: { accept: 'application/json' } }));
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get('cache-control'), null);
+  const payload1 = (await res1.json()) as { meta?: { tags?: string[] } };
+  assert.deepEqual(payload1.meta?.tags, ['valid-tag']);
+
+  const res2 = await routeHandler(new Request('https://app.valdevra.test/ctrl-cc', { headers: { accept: 'application/json' } }));
+  assert.equal(res2.status, 200);
+  assert.equal(res2.headers.get('cache-control'), null);
+
+  // 2. data: requiredPermissions rejects throwing/spoofed non-string permissions with clean 403
+  const actionReg = createActionRegistry({
+    actions: [
+      defineAction({
+        id: 'admin-op',
+        csrf: false,
+        requiredPermissions: ['admin:write'],
+        handler: async () => ({ secret: true }),
+      }),
+    ],
+  });
+  const denied = await actionReg.execute('admin-op', {}, {
+    user: { id: 'u1', permissions: [throwingObj, spoofPerm] as unknown as string[] },
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.status, 403);
+  const allowed = await actionReg.execute('admin-op', {}, {
+    user: { id: 'u1', permissions: ['admin:write'] },
+  });
+  assert.equal(allowed.ok, true);
+});
+
+test('ADR-395: detectAppEnvironment guards unsafe/control-char values, seoA11y skips script/style, and scopeCss escapes regex tokens', () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  assert.equal(detectAppEnvironment({ NODE_ENV: nullProto as unknown as string }), 'development');
+  assert.equal(detectAppEnvironment({ NODE_ENV: throwingObj as unknown as string }), 'development');
+  assert.equal(detectAppEnvironment({ NODE_ENV: 'prod\r\n' }), 'development');
+  assert.equal(detectAppEnvironment({ VALDEVRA_ENV: 'prod\u0000' }), 'development');
+  assert.equal(detectAppEnvironment({ VALDEVRA_ENV: 'prod' }), 'production');
+
+  const a11y = auditAccessibilityHtml(
+    '<html lang="en"><head><title>Safe</title><style>.x{content:"<img src=a>"}</style></head><body><main><h1>Hi</h1><script>const s = "<img src=b>";</script></main></body></html>'
+  );
+  assert.equal(a11y.issues.some((i) => i.code === 'A11Y_IMG_ALT'), false);
+
+  const scoped = scopeCss(
+    '@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } } .card { animation: fade-in 1s; &:hover { color: red; } & .title { font-weight: 700; } }',
+    'Adr395Card',
+    { mode: 'attribute', minify: false }
+  );
+  assert.ok(scoped.css.includes(`@keyframes ${scoped.keyframesMap['fade-in']}`));
+  assert.ok(scoped.css.includes(`animation: ${scoped.keyframesMap['fade-in']} 1s`));
+  assert.ok(scoped.css.includes(':hover'));
+  assert.ok(scoped.css.includes('.title'));
+});
+
+test('ADR-396: parseFormData handles null-prototype and throwing-toString iterable entries safely', () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  const parsed = parseFormData(
+    [
+      [nullProto, 'ignored'],
+      [throwingObj, 'ignored'],
+      ['safeKey', throwingObj],
+      ['nullVal', nullProto],
+      ['ok', 'yes'],
+    ] as unknown as Iterable<[string, string]>
+  );
+  assert.equal((parsed.values as Record<string, unknown>).ok, 'yes');
+  assert.equal((parsed.values as Record<string, unknown>).safeKey, '');
+  assert.equal((parsed.values as Record<string, unknown>).nullVal, '');
+});
+
+test('ADR-397: testing matchers and spyOn format null-prototype and throwing-toString inputs safely', () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  assert.throws(() => expect(throwingObj).toBeGreaterThan(1), /Expected .* to be > 1/);
+  assert.throws(() => expect(nullProto).toBeLessThan(10), /Expected .* to be < 10/);
+  assert.throws(() => expect(throwingObj).toBeCloseTo(1.5), /Expected .* to be close to 1.5/);
+  assert.throws(() => expect(throwingObj).toMatch(/abc/), /Expected .* to match \/abc\//);
+  assert.throws(() => expect({}).toHaveProperty(throwingObj as unknown as string), /Expected object to have property/);
+  assert.throws(() => spyOn({}, throwingObj as unknown as never), /spyOn\(\) requires "" to be a method/);
+});
+
+test('ADR-398: hoisted compiler regexes, CSS module composes/token guards, and safe form coercion', () => {
+  const analysis1 = analyzeValdevraSource(
+    'a.ts',
+    `import { signal, computed } from 'valdevra';\nconst count = signal(0);\nconst doubled = computed(() => count() * 2);`
+  );
+  const analysis2 = analyzeValdevraSource(
+    'b.ts',
+    `import { effect, batch } from 'valdevra';\neffect(() => batch(() => {}));`
+  );
+  assert.equal(analysis1.imports.length, 1);
+  assert.ok(analysis1.reactivePrimitives.includes('signal'));
+  assert.ok(analysis1.reactivePrimitives.includes('computed'));
+  assert.equal(analysis2.imports.length, 1);
+  assert.ok(analysis2.reactivePrimitives.includes('effect'));
+  assert.ok(analysis2.reactivePrimitives.includes('batch'));
+
+  const cssMod = compileCssModule(
+    `.base { color: red; }\n.primary { composes: base; font-weight: 700; }`,
+    'Adr398.module.css'
+  );
+  assert.ok(cssMod.classes.primary.includes(cssMod.classes.base));
+  assert.deepEqual(cssMod.composedFrom.primary, ['base']);
+
+  const throwingObj = {
+    toString() {
+      throw new Error('boom');
+    },
+  };
+  const unsafeTokens = JSON.parse('{"__proto__":"red","accent":"#123456"}') as Record<string, string>;
+  const tokens = defineDesignTokens({
+    tokens: unsafeTokens,
+    themes: {
+      dark: JSON.parse('{"__proto__":"blue","accent":"#654321"}') as Record<string, string>,
+    },
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(tokens.cssVars, '__proto__'), false);
+  assert.equal(tokens.css.includes('__proto__'), false);
+  assert.equal(tokens.varRef(throwingObj as unknown as never, '#000'), 'var(--vwf-, #000)');
+  assert.equal(tokens.varRef('accent', throwingObj as unknown as never), 'var(--vwf-accent, )');
+
+  const form = createForm<{ items: Array<{ name: string }>; raw: unknown }>({
+    initialValues: { items: [{ name: 'a' }, { name: 'b' }], raw: 'ok' },
+    validateOn: 'input',
+  });
+  form.setError('items[0].name', 'first error');
+  form.setError('items[1].name', 'second error');
+  form.fieldArray('items').remove(0);
+  assert.equal(form.getError('items[0].name'), 'second error');
+  form.setValue('raw', Symbol('adr398'));
+  const fd = form.toFormData();
+  assert.equal(fd.get('raw'), 'Symbol(adr398)');
+  form.setFiles('items', [{ name: throwingObj, size: 12, type: throwingObj }] as unknown as never);
+  assert.equal(form.fileMetadata.peek().items?.[0]?.name, 'unnamed');
+  assert.equal(form.fileMetadata.peek().items?.[0]?.type, 'application/octet-stream');
+});
+
+
+

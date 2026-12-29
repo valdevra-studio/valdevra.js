@@ -1,6 +1,6 @@
 import type { AdapterTestCaseResult, TestRunnerAdapter } from './adapters.ts';
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { formatErrorMessage, own, sanitizeSafeTimeoutMs, setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, own, sanitizeSafeTimeoutMs, setOwn, toSafeString } from './runtimeInternals.ts';
 import {
   h,
   mountView,
@@ -276,7 +276,7 @@ export function serializeSnapshotValue(value: unknown, indent = 0, seen = new We
     }
   }
 
-  return String(value);
+  return toSafeString(value, '[Unserializable]');
 }
 
 function formatShort(value: unknown): string {
@@ -472,9 +472,12 @@ function matchObjectSubset(actual: unknown, subset: unknown, seen = new WeakSet<
 }
 
 function getPropertyByPath(root: unknown, path: string | readonly string[]): { found: boolean; value: unknown } {
+  if (!Array.isArray(path) && typeof path !== 'string') {
+    return { found: false, value: undefined };
+  }
   const segments = Array.isArray(path)
     ? [...path]
-    : String(path)
+    : path
         .replace(/\[(\d+)\]/g, '.$1')
         .split('.')
         .filter((s) => s.length > 0);
@@ -756,29 +759,29 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
     toBeGreaterThan(threshold: number) {
       verify(
         typeof actual === 'number' && actual > threshold,
-        `Expected ${String(actual)} to be > ${threshold}`,
-        `Expected ${String(actual)} not to be > ${threshold}`
+        `Expected ${formatShort(actual)} to be > ${threshold}`,
+        `Expected ${formatShort(actual)} not to be > ${threshold}`
       );
     },
     toBeGreaterThanOrEqual(threshold: number) {
       verify(
         typeof actual === 'number' && actual >= threshold,
-        `Expected ${String(actual)} to be >= ${threshold}`,
-        `Expected ${String(actual)} not to be >= ${threshold}`
+        `Expected ${formatShort(actual)} to be >= ${threshold}`,
+        `Expected ${formatShort(actual)} not to be >= ${threshold}`
       );
     },
     toBeLessThan(threshold: number) {
       verify(
         typeof actual === 'number' && actual < threshold,
-        `Expected ${String(actual)} to be < ${threshold}`,
-        `Expected ${String(actual)} not to be < ${threshold}`
+        `Expected ${formatShort(actual)} to be < ${threshold}`,
+        `Expected ${formatShort(actual)} not to be < ${threshold}`
       );
     },
     toBeLessThanOrEqual(threshold: number) {
       verify(
         typeof actual === 'number' && actual <= threshold,
-        `Expected ${String(actual)} to be <= ${threshold}`,
-        `Expected ${String(actual)} not to be <= ${threshold}`
+        `Expected ${formatShort(actual)} to be <= ${threshold}`,
+        `Expected ${formatShort(actual)} not to be <= ${threshold}`
       );
     },
     toBeCloseTo(expected: number, precision = 2) {
@@ -791,19 +794,18 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
         (expected === actual || Math.abs(expected - actual) < tolerance);
       verify(
         pass,
-        `Expected ${String(actual)} to be close to ${expected} (precision=${safePrecision})`,
-        `Expected ${String(actual)} not to be close to ${expected} (precision=${safePrecision})`
+        `Expected ${formatShort(actual)} to be close to ${expected} (precision=${safePrecision})`,
+        `Expected ${formatShort(actual)} not to be close to ${expected} (precision=${safePrecision})`
       );
     },
     toMatch(pattern: RegExp | string) {
-      const str = typeof actual === 'string' ? actual : String(actual);
       const ok =
         typeof actual === 'string' &&
-        (typeof pattern === 'string' ? str.includes(pattern) : stripGy(pattern).test(str));
+        (typeof pattern === 'string' ? actual.includes(pattern) : stripGy(pattern).test(actual));
       verify(
         ok,
-        `Expected ${formatShort(actual)} to match ${String(pattern)}`,
-        `Expected ${formatShort(actual)} not to match ${String(pattern)}`
+        `Expected ${formatShort(actual)} to match ${formatShort(pattern)}`,
+        `Expected ${formatShort(actual)} not to match ${formatShort(pattern)}`
       );
     },
     toContain(item: unknown) {
@@ -853,7 +855,7 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
       const hasExpected = arguments.length >= 2;
       const resolved = getPropertyByPath(actual, path);
       const ok = resolved.found && (!hasExpected || deepEqual(resolved.value, expectedValue, false));
-      const pathStr = Array.isArray(path) ? path.join('.') : String(path);
+      const pathStr = Array.isArray(path) ? path.join('.') : toSafeString(path);
       verify(
         ok,
         hasExpected
@@ -894,7 +896,7 @@ function buildSyncMatchers<T>(actual: T, negate: boolean, customMessage?: string
       verify(
         matched,
         threw
-          ? `Expected thrown error ${formatShort(caught)} to match ${String(expected)}`
+          ? `Expected thrown error ${formatShort(caught)} to match ${formatShort(expected)}`
           : 'Expected function to throw, but it completed without error',
         'Expected function not to throw matching error'
       );
@@ -1091,8 +1093,8 @@ function buildAsyncMatchers(
         const prefix = customMessage ? `${customMessage}: ` : '';
         throw new Error(
           negate
-            ? `${prefix}Expected rejected reason not to match ${String(expected)}`
-            : `${prefix}Expected rejected reason ${formatShort(settled.value)} to match ${String(expected)}`
+            ? `${prefix}Expected rejected reason not to match ${formatShort(expected)}`
+            : `${prefix}Expected rejected reason ${formatShort(settled.value)} to match ${formatShort(expected)}`
         );
       }
       return;
@@ -1257,8 +1259,12 @@ export function spyOn<
 ): TObject[TKey] extends (...args: infer TArgs) => infer TResult
   ? SpyFunction<TArgs, TResult>
   : SpyFunction<unknown[], unknown> {
-  if (!isRecord(target) || typeof target[methodName] !== 'function') {
-    throw new Error(`spyOn() requires "${String(methodName)}" to be a method on target`);
+  if (
+    !isRecord(target) ||
+    (typeof methodName !== 'string' && typeof methodName !== 'symbol') ||
+    typeof target[methodName] !== 'function'
+  ) {
+    throw new Error(`spyOn() requires "${toSafeString(methodName)}" to be a method on target`);
   }
 
   const hasOwn = own.call(target, methodName);

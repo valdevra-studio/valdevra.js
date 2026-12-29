@@ -23,6 +23,9 @@ export function safeDecodeUriSegment(raw: string): string | null {
   }
 }
 
+export const escapeRegExp = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export function isIsoExpired(expiresAt: string | null | undefined, nowMs = Date.now()): boolean {
   if (!expiresAt) return false;
   const expMs = Date.parse(expiresAt);
