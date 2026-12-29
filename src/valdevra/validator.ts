@@ -689,15 +689,8 @@ export class NumberSchema extends BaseSchema<number> {
     const next = this.clone();
     next.stepVal = step;
     next.checks.push((val) => {
-      if (!Number.isFinite(step) || step <= 0 || !Number.isFinite(val)) {
-        return { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' };
-      }
-      const ratio = val / step;
-      if (!Number.isFinite(ratio)) {
-        return { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' };
-      }
-      const rounded = Math.round(ratio);
-      return Math.abs(ratio - rounded) > 1e-9
+      const ratio = Number.isFinite(step) && step > 0 && Number.isFinite(val) ? val / step : NaN;
+      return !Number.isFinite(ratio) || Math.abs(ratio - Math.round(ratio)) > 1e-9
         ? { path: '', message: message ?? `Must be a multiple of ${step}`, code: 'not_multiple_of' }
         : null;
     });
@@ -933,8 +926,7 @@ export class ArraySchema<T> extends BaseSchema<T[]> {
     return this.min(1, message);
   }
 
-  _parse(input: unknown, path: string): SafeParseResult<T[]> {
-    if (!Array.isArray(input)) return errResult(path, 'Expected array', 'invalid_type');
+  private checkBounds(input: unknown[], path: string): ValidationIssue[] {
     const errors: ValidationIssue[] = [];
     if (this.minLen !== undefined && input.length < this.minLen) {
       errors.push({
@@ -950,38 +942,24 @@ export class ArraySchema<T> extends BaseSchema<T[]> {
         code: 'too_big',
       });
     }
+    return errors;
+  }
 
+  _parse(input: unknown, path: string): SafeParseResult<T[]> {
+    if (!Array.isArray(input)) return errResult(path, 'Expected array', 'invalid_type');
+    const errors = this.checkBounds(input, path);
     const result: T[] = [];
     for (let i = 0; i < input.length; i++) {
-      const itemPath = path ? `${path}[${i}]` : `[${i}]`;
-      const parsed = this.itemSchema.safeParse(input[i], itemPath);
-      if (!parsed.success) {
-        errors.push(...parsed.errors);
-      } else {
-        result.push(parsed.data);
-      }
+      const parsed = this.itemSchema.safeParse(input[i], path ? `${path}[${i}]` : `[${i}]`);
+      if (!parsed.success) errors.push(...parsed.errors);
+      else result.push(parsed.data);
     }
     return finalize(errors, result);
   }
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<T[]>> {
     if (!Array.isArray(input)) return errResult(path, 'Expected array', 'invalid_type');
-    const errors: ValidationIssue[] = [];
-    if (this.minLen !== undefined && input.length < this.minLen) {
-      errors.push({
-        path: path || 'root',
-        message: this.minMessage ?? `Array must contain at least ${this.minLen} items`,
-        code: 'too_small',
-      });
-    }
-    if (this.maxLen !== undefined && input.length > this.maxLen) {
-      errors.push({
-        path: path || 'root',
-        message: this.maxMessage ?? `Array must contain at most ${this.maxLen} items`,
-        code: 'too_big',
-      });
-    }
-
+    const errors = this.checkBounds(input, path);
     const parsedItems = await Promise.all(
       input.map((item, i) => this.itemSchema.safeParseAsync(item, path ? `${path}[${i}]` : `[${i}]`))
     );
@@ -1228,16 +1206,7 @@ export class UnionSchema<T extends readonly Schema<any>[]> extends BaseSchema<
         return parsed as SafeParseResult<T[number] extends Schema<infer U> ? U : never>;
       }
     }
-    return {
-      success: false,
-      errors: [
-        {
-          path: path || 'root',
-          message: `Value did not match any of the ${this.options.length} union variants`,
-          code: 'invalid_union',
-        },
-      ],
-    };
+    return errResult(path, `Value did not match any of the ${this.options.length} union variants`, 'invalid_union');
   }
   override async _parseAsync(
     input: unknown,
@@ -1249,16 +1218,7 @@ export class UnionSchema<T extends readonly Schema<any>[]> extends BaseSchema<
         return parsed as SafeParseResult<T[number] extends Schema<infer U> ? U : never>;
       }
     }
-    return {
-      success: false,
-      errors: [
-        {
-          path: path || 'root',
-          message: `Value did not match any of the ${this.options.length} union variants`,
-          code: 'invalid_union',
-        },
-      ],
-    };
+    return errResult(path, `Value did not match any of the ${this.options.length} union variants`, 'invalid_union');
   }
 }
 
@@ -1377,20 +1337,18 @@ export class TupleSchema<T extends readonly Schema<any>[]> extends BaseSchema<Tu
     };
   }
 
+  private checkLen(input: unknown[], path: string): ValidationIssue[] {
+    return input.length !== this.items.length
+      ? [{ path: path || 'root', message: `Expected tuple of length ${this.items.length}, received ${input.length}`, code: 'invalid_tuple_length' }]
+      : [];
+  }
+
   _parse(input: unknown, path: string): SafeParseResult<TupleOutput<T>> {
     if (!Array.isArray(input)) return errResult(path, 'Expected tuple array', 'invalid_type');
-    const errors: ValidationIssue[] = [];
-    if (input.length !== this.items.length) {
-      errors.push({
-        path: path || 'root',
-        message: `Expected tuple of length ${this.items.length}, received ${input.length}`,
-        code: 'invalid_tuple_length',
-      });
-    }
+    const errors = this.checkLen(input, path);
     const out: unknown[] = [];
     for (let i = 0; i < this.items.length; i++) {
-      const itemPath = path ? `${path}[${i}]` : `[${i}]`;
-      const parsed = this.items[i].safeParse(input[i], itemPath);
+      const parsed = this.items[i].safeParse(input[i], path ? `${path}[${i}]` : `[${i}]`);
       if (!parsed.success) errors.push(...parsed.errors);
       else out.push(parsed.data);
     }
@@ -1399,14 +1357,7 @@ export class TupleSchema<T extends readonly Schema<any>[]> extends BaseSchema<Tu
 
   override async _parseAsync(input: unknown, path: string): Promise<SafeParseResult<TupleOutput<T>>> {
     if (!Array.isArray(input)) return errResult(path, 'Expected tuple array', 'invalid_type');
-    const errors: ValidationIssue[] = [];
-    if (input.length !== this.items.length) {
-      errors.push({
-        path: path || 'root',
-        message: `Expected tuple of length ${this.items.length}, received ${input.length}`,
-        code: 'invalid_tuple_length',
-      });
-    }
+    const errors = this.checkLen(input, path);
     const parsedItems = await Promise.all(
       this.items.map((schema, i) => schema.safeParseAsync(input[i], path ? `${path}[${i}]` : `[${i}]`))
     );

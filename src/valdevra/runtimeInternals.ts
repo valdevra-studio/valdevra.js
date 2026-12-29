@@ -173,6 +173,9 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
+export const encodeBytesToBase64Url = (bytes: Uint8Array): string =>
+  encodeBytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+
 export function bytesToHex(bytes: Uint8Array): string {
   let hex = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -225,4 +228,18 @@ export function stripControlChars(value: unknown): string {
 
 export function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : toSafeString(error, 'Unknown error');
+}
+
+export function stringifyJsonStrict(
+  value: unknown,
+  label: string,
+  makeError: (msg: string) => Error = (msg) => new TypeError(msg)
+): string {
+  try {
+    const out = JSON.stringify(value);
+    if (typeof out === 'string') return out;
+  } catch (err) {
+    throw makeError(`${label}: ${formatErrorMessage(err)}`);
+  }
+  throw makeError(`${label}: non-JSON value`);
 }

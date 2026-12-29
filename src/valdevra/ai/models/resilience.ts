@@ -175,6 +175,61 @@ export async function assertNotModelRedirect(res: Response, providerName: string
   }
 }
 
+export function serializeModelRequestBody(payload: unknown, providerName: string): string {
+  try {
+    const serialized = JSON.stringify(payload);
+    if (typeof serialized !== 'string') {
+      throw new ValdevraAiError(
+        'INVALID_CONFIG',
+        `${providerName} request payload did not serialize to JSON`,
+        { retryable: false }
+      );
+    }
+    return serialized;
+  } catch (err) {
+    if (err instanceof ValdevraAiError) throw err;
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `${providerName} request payload could not be serialized to JSON: ${formatAiErrorMessage(err)}`,
+      { retryable: false, cause: err }
+    );
+  }
+}
+
+export function serializeModelToolPayload(
+  value: unknown,
+  providerName: string,
+  label: string
+): string {
+  try {
+    const serialized = JSON.stringify(value ?? null);
+    if (typeof serialized !== 'string') {
+      throw new ValdevraAiError(
+        'INVALID_CONFIG',
+        `${providerName} ${label} did not serialize to JSON`,
+        { retryable: false }
+      );
+    }
+    return serialized;
+  } catch (err) {
+    if (err instanceof ValdevraAiError) throw err;
+    throw new ValdevraAiError(
+      'INVALID_CONFIG',
+      `${providerName} ${label} could not be serialized to JSON: ${formatAiErrorMessage(err)}`,
+      { retryable: false, cause: err }
+    );
+  }
+}
+
+export function stringifySafeModelArgs(args: unknown): string {
+  try {
+    const serialized = JSON.stringify(args ?? {});
+    return typeof serialized === 'string' ? serialized : '{}';
+  } catch {
+    return '{}';
+  }
+}
+
 const MAX_ERROR_BODY_READ_BYTES = 65_536;
 
 export async function readHttpErrorDetail(res: Response): Promise<string> {
@@ -286,7 +341,25 @@ export async function readSafeModelJson<T = Record<string, unknown>>(
       );
     }
   } else if (typeof res.json === 'function') {
-    text = JSON.stringify(await res.json());
+    const jsonVal = await res.json();
+    try {
+      const serialized = JSON.stringify(jsonVal);
+      if (typeof serialized !== 'string') {
+        throw new ValdevraAiError(
+          'MODEL_ERROR',
+          `${providerName} JSON response did not serialize to valid JSON`,
+          { retryable: false }
+        );
+      }
+      text = serialized;
+    } catch (err) {
+      if (err instanceof ValdevraAiError) throw err;
+      throw new ValdevraAiError(
+        'MODEL_ERROR',
+        `Malformed ${providerName} JSON response: ${formatAiErrorMessage(err)}`,
+        { retryable: false, cause: err }
+      );
+    }
     if (utf8.encode(text).byteLength > safeMax) {
       throw new ValdevraAiError(
         'MODEL_ERROR',

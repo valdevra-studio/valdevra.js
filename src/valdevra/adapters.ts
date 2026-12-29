@@ -1,6 +1,6 @@
 import type { LogLevel } from './env.ts';
 import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { isPlainObject as isPlain, MAX_SAFE_TIMER_MS, readHeaderCI, toSafeString, utf8 } from './runtimeInternals.ts';
+import { isPlainObject as isPlain, MAX_SAFE_TIMER_MS, readHeaderCI, stringifyJsonStrict, toSafeString, utf8 } from './runtimeInternals.ts';
 import type { NamedMiddleware } from './middleware.ts';
 import { safeJsonParse } from './security.ts';
 import type { SafeParseResult, Schema, ValidationIssue } from './validator.ts';
@@ -291,7 +291,8 @@ function approxAdapterValueBytes(value: unknown): number {
   if (value instanceof Uint8Array) return value.byteLength + 16;
   if (value instanceof ArrayBuffer) return value.byteLength + 16;
   try {
-    return JSON.stringify(value).length * 2 + 32;
+    const serialized = JSON.stringify(value);
+    return typeof serialized === 'string' ? serialized.length * 2 + 32 : 8;
   } catch {
     return 128;
   }
@@ -576,7 +577,13 @@ export function adaptRedisLikeCache(
   }
 
   async function set<T = unknown>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-    const payload = JSON.stringify(value) ?? 'null';
+    const payload =
+      value === undefined
+        ? 'null'
+        : stringifyJsonStrict(
+            value,
+            `Redis serialize failed for "${key}"`
+          );
     const qk = qualify(key);
     if (ttlSeconds !== undefined && Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
       const ttl = Math.max(1, Math.min(MAX_SAFE_TIMER_MS, Math.ceil(ttlSeconds)));

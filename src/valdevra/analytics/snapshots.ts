@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 621,
-  workspaceTestsPassed: 621,
+  workspaceTestsCount: 623,
+  workspaceTestsPassed: 623,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-405',
-    adrCount: overrides.adrCount ?? 396,
+    latestAdr: overrides.latestAdr ?? 'ADR-407',
+    adrCount: overrides.adrCount ?? 398,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -84,7 +84,7 @@ export function captureAnalyticsSnapshot(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
   const label =
-    options.label ?? 'AI Protocol Serialization Guards (ADR-405)';
+    options.label ?? 'Core & AI Models Serialization Boundaries (ADR-406, ADR-407)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,

@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { bytesToHex, encodeBytesToBase64 as bytesToBase64, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt as clampInt, sanitizeFiniteNumber as clampFinite, setOwn, stripControlChars, toSafeString, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
+import { bytesToHex, encodeBytesToBase64 as bytesToBase64, encodeBytesToBase64Url as bytesToBase64Url, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt as clampInt, sanitizeFiniteNumber as clampFinite, setOwn, stripControlChars, toSafeString, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -20,9 +20,7 @@ function failSec(code: string, message: string, statusCode = 400): never {
 
 
 
-function bytesToBase64Url(bytes: Uint8Array): string {
-  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
+const finiteNow = (n: number): number => (Number.isFinite(n) ? n : Date.now());
 
 export function constantTimeEqual(a: string | Uint8Array, b: string | Uint8Array): boolean {
   const bytesA = typeof a === 'string' ? textEncoder.encode(a) : a;
@@ -284,13 +282,11 @@ export function buildSecurityHeaders(config: SecurityHeadersConfig = {}): Record
 }
 
 function decodePathFully(input: string): string {
+  const failNullByte = (): never => failSec('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
   let current = input;
-  const maxPasses = 8;
   let converged = false;
-  for (let i = 0; i < maxPasses; i++) {
-    if (/%00/i.test(current) || CONTROL_CHAR_RE.test(current)) {
-      failSec('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
-    }
+  for (let i = 0; i < 8; i++) {
+    if (/%00/i.test(current) || CONTROL_CHAR_RE.test(current)) failNullByte();
     try {
       const next = decodeURIComponent(current);
       if (next === current) {
@@ -302,12 +298,8 @@ function decodePathFully(input: string): string {
       failSec('PATH_MALFORMED_ENCODING', 'Malformed URL encoding in path');
     }
   }
-  if (!converged) {
-    failSec('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded');
-  }
-  if (CONTROL_CHAR_RE.test(current)) {
-    failSec('PATH_NULL_BYTE', 'Path contains control or null-byte characters');
-  }
+  if (!converged) failSec('PATH_MALFORMED_ENCODING', 'Max encoding depth exceeded');
+  if (CONTROL_CHAR_RE.test(current)) failNullByte();
   return current;
 }
 
@@ -393,19 +385,11 @@ export interface OutboundUrlValidationResult {
 }
 
 function parseIpv4Octets(host: string): [number, number, number, number] | null {
-  if (/^\d+$/.test(host)) {
-    const n = Number(host);
-    if (Number.isInteger(n) && n >= 0 && n <= 0xffffffff) {
-      return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-    }
-    return null;
-  }
-  if (/^0x[0-9a-f]+$/i.test(host)) {
-    const n = Number.parseInt(host, 16);
-    if (Number.isInteger(n) && n >= 0 && n <= 0xffffffff) {
-      return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-    }
-    return null;
+  if (/^(?:\d+|0x[0-9a-f]+)$/i.test(host)) {
+    const n = /^0x/i.test(host) ? Number.parseInt(host, 16) : Number(host);
+    return Number.isInteger(n) && n >= 0 && n <= 0xffffffff
+      ? [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]
+      : null;
   }
   const parts = host.split('.');
   if (parts.length < 2 || parts.length > 4) return null;
@@ -1536,7 +1520,7 @@ export function createCsrfTokenManager(options: CsrfTokenManagerOptions = {}) {
     cookieName: string;
     headerName: string;
   }> {
-    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const safeNow = finiteNow(nowMs);
     const nonce = randomTokenHex(16);
     const expiresAt = Math.floor(safeNow + ttlMs);
     const payload = `${nonce}.${expiresAt}.${encodeURIComponent(subject)}`;
@@ -1751,7 +1735,7 @@ export function createRateLimiter(options: SecurityRateLimiterOptions) {
   }
 
   function consume(key: string, cost = 1, nowMs = Date.now()): RateLimitDecision {
-    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const safeNow = finiteNow(nowMs);
     if (!Number.isFinite(cost)) {
       const existing = buckets.get(key);
       const resetAt = existing && safeNow < existing.resetAt ? existing.resetAt : safeNow + windowMs;
@@ -1809,7 +1793,7 @@ export function createRateLimiter(options: SecurityRateLimiterOptions) {
   }
 
   function peek(key: string, nowMs = Date.now()): RateLimitDecision {
-    const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const safeNow = finiteNow(nowMs);
     const entry = buckets.get(key);
     if (!entry || safeNow >= entry.resetAt) {
       return {

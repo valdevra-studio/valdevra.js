@@ -24,6 +24,8 @@ import {
   readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
+  serializeModelRequestBody,
+  serializeModelToolPayload,
   toFiniteTokenCount,
   type ApiKeySource,
   type FetchLike,
@@ -79,7 +81,10 @@ function mapOpenAiMessages(request: AiModelRequest): Array<Record<string, unknow
         out.push({
           role: 'tool',
           tool_call_id: tr.callId,
-          content: typeof tr.output === 'string' ? tr.output : JSON.stringify(tr.output ?? null),
+          content:
+            typeof tr.output === 'string'
+              ? tr.output
+              : serializeModelToolPayload(tr.output, 'openai', 'tool result output'),
         });
       }
       const nonToolParts = parts.filter((p) => p.type !== 'toolResult');
@@ -134,7 +139,7 @@ function mapOpenAiMessages(request: AiModelRequest): Array<Record<string, unknow
         type: 'function',
         function: {
           name: tc.name,
-          arguments: JSON.stringify(tc.args),
+          arguments: serializeModelToolPayload(tc.args ?? {}, 'openai', 'tool call arguments'),
         },
       }));
       if (record.content === '') record.content = null;
@@ -294,10 +299,12 @@ export function createOpenAiCompatibleModel(
       provider
     );
 
+    const body = serializeModelRequestBody(buildPayload(model, request, stream), provider);
+
     const res = await fetchFn(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(buildPayload(model, request, stream)),
+      body,
       signal: request.signal,
       redirect: 'manual',
     });

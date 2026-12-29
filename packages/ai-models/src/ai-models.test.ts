@@ -2190,3 +2190,145 @@ test('@valdevra/ai-models ADR-357: Ollama adapter rejects malformed options/requ
   assert.deepEqual((res.message.parts[1] as { args: Record<string, unknown> }).args, {});
   assert.equal((body as unknown as { tools: unknown[] }).tools.length, 1);
 });
+
+test('@valdevra/ai-models ADR-406: model adapters guard JSON serialization, avoid retrying INVALID_CONFIG, and harden readSafeModelJson fallback', async () => {
+  const { createOpenAiCompatibleModel } = await import('../../../src/valdevra/ai/models/openai.ts');
+  const { createAnthropicModel } = await import('../../../src/valdevra/ai/models/anthropic.ts');
+  const { createGeminiModel } = await import('../../../src/valdevra/ai/models/gemini.ts');
+  const { createOllamaModel } = await import('../../../src/valdevra/ai/models/ollama.ts');
+  const { readSafeModelJson, wrapResilientModel } = await import(
+    '../../../src/valdevra/ai/models/resilience.ts'
+  );
+  const { ValdevraAiError } = await import('../../../src/valdevra/ai/types.ts');
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+  let fetchCalls = 0;
+  const neverFetch: typeof fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('fetch should not be called for unserializable payloads');
+  };
+
+  const openai = createOpenAiCompatibleModel({
+    apiKey: 'test-key',
+    model: 'gpt-4o-mini',
+    fetch: neverFetch,
+  });
+  let retries = 0;
+  const resilientOpenAi = wrapResilientModel(openai, {
+    maxRetries: 3,
+    baseDelayMs: 1,
+    onRetry: () => {
+      retries += 1;
+    },
+  });
+  await assert.rejects(
+    () =>
+      resilientOpenAi.generate({
+        model: openai.id,
+        messages: [
+          {
+            role: 'tool',
+            parts: [{ type: 'toolResult', callId: 'c1', name: 't1', output: circular }],
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG' && err.retryable === false
+  );
+  await assert.rejects(
+    () =>
+      openai.generate({
+        model: openai.id,
+        messages: [
+          {
+            role: 'assistant',
+            parts: [{ type: 'toolCall', callId: 'c2', name: 't2', args: { n: 1n } as never }],
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG' && err.retryable === false
+  );
+  assert.equal(retries, 0);
+
+  const anthropic = createAnthropicModel({
+    apiKey: 'test-key',
+    model: 'claude-3-5-haiku-latest',
+    fetch: neverFetch,
+  });
+  await assert.rejects(
+    () =>
+      anthropic.generate({
+        model: anthropic.id,
+        messages: [
+          {
+            role: 'tool',
+            parts: [{ type: 'toolResult', callId: 'c1', name: 't1', output: circular }],
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG' && err.retryable === false
+  );
+
+  const gemini = createGeminiModel({
+    apiKey: 'test-key',
+    model: 'gemini-2.0-flash',
+    fetch: neverFetch,
+  });
+  await assert.rejects(
+    () =>
+      gemini.generate({
+        model: gemini.id,
+        messages: [
+          {
+            role: 'user',
+            parts: [{ type: 'text', text: 'hi' }],
+          },
+        ],
+        config: { seed: 42n as never },
+      }),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG' && err.retryable === false
+  );
+
+  const ollama = createOllamaModel({
+    model: 'llama3.2',
+    fetch: neverFetch,
+  });
+  await assert.rejects(
+    () =>
+      ollama.generate({
+        model: ollama.id,
+        messages: [
+          {
+            role: 'tool',
+            parts: [{ type: 'toolResult', callId: 'c1', name: 't1', output: { bad: 1n } }],
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'INVALID_CONFIG' && err.retryable === false
+  );
+  assert.equal(fetchCalls, 0);
+
+  await assert.rejects(
+    () =>
+      readSafeModelJson(
+        { json: async () => circular } as unknown as Response,
+        'mock-provider'
+      ),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'MODEL_ERROR' && err.retryable === false
+  );
+  await assert.rejects(
+    () =>
+      readSafeModelJson(
+        { json: async () => undefined } as unknown as Response,
+        'mock-provider'
+      ),
+    (err: unknown) =>
+      err instanceof ValdevraAiError && err.code === 'MODEL_ERROR' && err.retryable === false
+  );
+});

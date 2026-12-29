@@ -2874,37 +2874,7 @@ export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): s
   const ssePath = serializeInlineScriptJson(options.ssePath ?? '/__valdevra/hmr');
   const titleText = serializeInlineScriptJson(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
   const nonceAttr = safeNonceAttr(options.nonce);
-  return [
-    `<script data-valdevra-hmr="1"${nonceAttr}>`,
-    '(function(){',
-    'if(typeof EventSource==="undefined")return;',
-    `var ssePath=${ssePath},bannerTitle=${titleText},currentRev=null,overlayId="__valdevra_dev_overlay";`,
-    'function clearOverlay(){var el=document.getElementById(overlayId);if(el&&el.parentNode)el.parentNode.removeChild(el);}',
-    'function showOverlay(msg){',
-    'clearOverlay();',
-    'var box=document.createElement("aside");box.id=overlayId;',
-    'box.style.cssText="position:fixed;inset:16px auto auto 16px;right:16px;z-index:2147483647;background:#0f172a;color:#f8fafc;border:2px solid #ef4444;border-radius:10px;padding:14px 16px;font-family:monospace;font-size:13px;box-shadow:0 12px 32px rgba(0,0,0,0.45);";',
-    'var head=document.createElement("div");head.style.cssText="font-weight:700;color:#fca5a5;margin-bottom:6px;";head.textContent=bannerTitle;',
-    'var body=document.createElement("pre");body.style.cssText="margin:0;white-space:pre-wrap;word-break:break-word;color:#e2e8f0;";body.textContent=String(msg||"Build failed");',
-    'box.appendChild(head);box.appendChild(body);(document.body||document.documentElement).appendChild(box);}',
-    'function refreshStyles(rev){',
-    'var links=document.querySelectorAll("link[rel=stylesheet]");',
-    'for(var i=0;i<links.length;i++){',
-    'var href=links[i].getAttribute("href");',
-    'if(!href||/^data:/i.test(href))continue;',
-    'var h=href.indexOf("#"),hash=h>=0?href.slice(h):"",u=(h>=0?href.slice(0,h):href).replace(/[?&]v=[^&]*/g,"").replace(/^([^?]*)&/,"$1?");',
-    'links[i].setAttribute("href",u+(u.indexOf("?")<0?"?":"&")+"v="+encodeURIComponent(rev)+hash);}',
-    '  }',
-    'var es=new EventSource(ssePath);',
-    'es.addEventListener("connected",function(ev){try{var d=JSON.parse(ev.data);if(currentRev!==null&&d.revision!==currentRev){window.location.reload();return;}currentRev=d.revision;}catch{}});',
-    'es.addEventListener("css-update",function(ev){clearOverlay();try{var d=JSON.parse(ev.data);currentRev=d.revision;refreshStyles(d.revision);}catch{}});',
-    'es.addEventListener("reload",function(){clearOverlay();window.location.reload();});',
-    'es.addEventListener("error-overlay",function(ev){try{var d=JSON.parse(ev.data);showOverlay(d.message||"Compiler error");}catch{}});',
-    'es.addEventListener("overlay-clear",clearOverlay);',
-    'window.addEventListener("pagehide",function(){es.close();});',
-    '})();',
-    '</script>',
-  ].join('\n');
+  return `<script data-valdevra-hmr="1"${nonceAttr}>(function(){if(typeof EventSource==="undefined")return;var d=document,r=null,o="__valdevra_dev_overlay";function c(){var e=d.getElementById(o);e&&e.remove();}function m(k,s,x){var e=d.createElement(k);e.style.cssText=s;if(x!=null)e.textContent=x;return e;}function s(msg){c();var b=m("aside","position:fixed;inset:16px 16px auto;z-index:2147483647;background:#0f172a;color:#f8fafc;border:2px solid #ef4444;border-radius:10px;padding:14px 16px;font:13px monospace;box-shadow:0 12px 32px #0007");b.id=o;b.appendChild(m("div","font-weight:700;color:#fca5a5;margin-bottom:6px",${titleText}));b.appendChild(m("pre","margin:0;white-space:pre-wrap;word-break:break-word;color:#e2e8f0",String(msg||"Build failed")));(d.body||d.documentElement).appendChild(b);}function refreshStyles(rev){var l=document.querySelectorAll("link[rel=stylesheet]");for(var i=0;i<l.length;i++){var href=l[i].getAttribute("href");if(!href||/^data:/i.test(href))continue;var q=href.indexOf("#"),x=q>=0?href.slice(q):"",a=(q>=0?href.slice(0,q):href).replace(/[?&]v=[^&]*/g,"").replace(/^([^?]*)&/,"$1?");l[i].setAttribute("href",a+(a.indexOf("?")<0?"?":"&")+"v="+encodeURIComponent(rev)+x);}\n  }var es=new EventSource(${ssePath}),a=function(e,f){es.addEventListener(e,f);},rl=function(){c();location.reload();};function on(e,f){a(e,function(ev){try{f(JSON.parse(ev.data));}catch{}});}on("connected",function(p){if(r!==null&&p.revision!==r)rl();r=p.revision;});on("css-update",function(p){c();refreshStyles(r=p.revision);});on("error-overlay",function(p){s(p.message);});a("reload",rl);a("overlay-clear",c);window.addEventListener("pagehide",function(){es.close();});})();</script>`;
 }
 
 export function injectLiveReloadHtml(html: string, options: LiveReloadScriptOptions = {}): string {

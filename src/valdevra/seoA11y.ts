@@ -506,6 +506,11 @@ export function generateSitemapIndexXml(sitemaps: readonly SitemapIndexEntry[]):
   return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${itemsXml.join('\n')}\n</sitemapindex>`;
 }
 
+function readJsonLdRawText(html: string, innerStart: number): string | null {
+  const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(innerStart));
+  return closeMatch ? html.slice(innerStart, innerStart + closeMatch.index).trim() : null;
+}
+
 export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAuditReport {
   const issues: DiagnosticIssue[] = [];
   const pushIssue = (
@@ -660,8 +665,8 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
       ) {
         continue;
       }
-      const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(tok.innerStart));
-      if (!closeMatch) {
+      const rawJson = readJsonLdRawText(html, tok.innerStart);
+      if (rawJson === null) {
         pushIssue(
           'error',
           'SEO_INVALID_JSON_LD',
@@ -672,7 +677,6 @@ export function auditSeoMetadata(meta: SeoPageMetadata, html?: string): SeoAudit
         );
         continue;
       }
-      const rawJson = html.slice(tok.innerStart, tok.innerStart + closeMatch.index).trim();
       let validJsonLd = false;
       if (rawJson.length > 0) {
         try {
@@ -790,9 +794,8 @@ export function extractSeoMetadataFromHtml(html: string): SeoPageMetadata {
     }
 
     if (tok.tag === 'script' && str(tok.attrs.type) === 'application/ld+json') {
-      const closeMatch = /<\s*\/\s*script\s*>/i.exec(html.slice(tok.innerStart));
-      if (closeMatch && closeMatch.index > 0) {
-        const rawJson = html.slice(tok.innerStart, tok.innerStart + closeMatch.index).trim();
+      const rawJson = readJsonLdRawText(html, tok.innerStart);
+      if (rawJson) {
         try {
           const parsed = sanitizeJsonTree(JSON.parse(rawJson)) as unknown;
           for (const entry of Array.isArray(parsed) ? parsed : [parsed]) {

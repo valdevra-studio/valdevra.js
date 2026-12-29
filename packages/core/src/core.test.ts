@@ -20934,3 +20934,139 @@ test('ADR-399: security, data, router, telemetry, and viewInterop handle null-pr
   assert.equal(a11y.issues.some((i) => i.code === 'INPUT_MISSING_LABEL'), true);
 });
 
+test('ADR-407: integrations, adapters, router, and data guard JSON serialization boundaries', async () => {
+  const { createIntegrationRegistry, STANDARD_INTEGRATION_MANIFESTS, createEncryptedSecretStore } =
+    await import('../../../src/valdevra/integrations.ts');
+  const { ValdevraSecretError } = await import('../../../src/valdevra/governance.ts');
+  const { createMemoryCacheAdapter, adaptRedisLikeCache } = await import(
+    '../../../src/valdevra/adapters.ts'
+  );
+  const { createRemoteRouteClient } = await import('../../../src/valdevra/router.ts');
+  const { createActionRegistry, createActionHandler, createActionClient, defineAction, ValdevraDataError } =
+    await import('../../../src/valdevra/data.ts');
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+
+  // 1. integrations.ts rejects circular and function bodies BEFORE touching vault/fetch
+  let intFetchCalls = 0;
+  let secretLookups = 0;
+  const vault = createEncryptedSecretStore({ name: 'adr407-vault' });
+  const origGet = vault.getSecret.bind(vault);
+  vault.getSecret = async (...args) => {
+    secretLookups += 1;
+    return origGet(...args);
+  };
+  const registry = createIntegrationRegistry({
+    manifests: STANDARD_INTEGRATION_MANIFESTS,
+    secretStore: vault,
+  });
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/hook',
+        method: 'POST',
+        authType: 'bearer',
+        integrationId: 'openai',
+        allowedHosts: ['api.example.com'],
+        body: circular,
+        fetch: async () => {
+          intFetchCalls += 1;
+          return new Response('{}', { status: 200 });
+        },
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_BODY'
+  );
+  await assert.rejects(
+    () =>
+      registry.executeExternalApi({
+        url: 'https://api.example.com/hook',
+        method: 'POST',
+        allowedHosts: ['api.example.com'],
+        body: (() => 'fn') as unknown,
+        fetch: async () => {
+          intFetchCalls += 1;
+          return new Response('{}', { status: 200 });
+        },
+      }),
+    (err: unknown) => err instanceof ValdevraSecretError && err.code === 'INVALID_BODY'
+  );
+  assert.equal(secretLookups, 0);
+  assert.equal(intFetchCalls, 0);
+  await registry.cleanup();
+
+  // 2. adapters.ts handles function values in memory cache and rejects circular values cleanly in Redis adapter
+  const mem = createMemoryCacheAdapter({ maxEntries: 10, cloneValues: false });
+  await mem.set('fnKey', () => 1);
+  assert.equal(mem.getStats?.().entries, 1);
+
+  const redisCache = adaptRedisLikeCache({
+    get: async () => null,
+    set: async () => 'OK',
+    del: async () => 1,
+  });
+  await assert.rejects(
+    () => redisCache.set('circ', circular),
+    (err: unknown) =>
+      err instanceof TypeError &&
+      err.message.includes('Redis serialize failed for "circ"')
+  );
+
+  // 3. router.ts submitAction rejects unserializable payloads before calling fetch
+  let routerFetchCalls = 0;
+  const routeClient = createRemoteRouteClient({
+    baseUrl: 'http://127.0.0.1:9999',
+    fetch: async () => {
+      routerFetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  await assert.rejects(
+    () => routeClient.submitAction('/items', { bad: 1n }),
+    (err: unknown) =>
+      err instanceof TypeError && err.message.includes('Action payload')
+  );
+  assert.equal(routerFetchCalls, 0);
+
+  // 4. data.ts respondJson returns HTTP 500 JSON fallback on circular action output, and action client fails pre-fetch
+  const actionReg = createActionRegistry();
+  const badOutputAction = defineAction({
+    id: 'adr407:circular-output',
+    handler: () => circular,
+  });
+  actionReg.register(badOutputAction);
+  const actionHandler = createActionHandler(actionReg, {
+    requireCsrf: false,
+  });
+  const res = await actionHandler(
+    new Request('http://localhost/_valdevra/actions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        origin: 'http://localhost',
+        'x-valdevra-action': badOutputAction.id,
+      },
+      body: '{}',
+    })
+  );
+  assert.equal(res.status, 500);
+  const errBody = (await res.json()) as { ok: boolean; error: string; status: number; revalidatedTags: string[] };
+  assert.equal(errBody.ok, false);
+  assert.equal(errBody.status, 500);
+  assert.equal(errBody.error, 'Action serialize failed');
+  assert.deepEqual(errBody.revalidatedTags, []);
+
+  let actionFetchCalls = 0;
+  const actionClient = createActionClient({
+    fetch: async () => {
+      actionFetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  await assert.rejects(
+    () => actionClient.call(badOutputAction, { bad: 1n }),
+    (err: unknown) => err instanceof ValdevraDataError && err.code === 'ACTION_EXECUTION_ERROR' && err.status === 400
+  );
+  assert.equal(actionFetchCalls, 0);
+});

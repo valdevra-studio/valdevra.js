@@ -10,7 +10,7 @@ import {
   type SecretProvider,
 } from './governance.ts';
 import { CONTROL_CHAR_RE, HTTP_HEADER_TOKEN_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { formatErrorMessage, isContentLengthExceeded, isPlainObject, own, sanitizeShallowRecord, setOwn, toSafeIso, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
+import { formatErrorMessage, isContentLengthExceeded, isPlainObject, own, sanitizeFiniteInt, sanitizeShallowRecord, setOwn, stringifyJsonStrict, toSafeIso, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 import {
   createSafeFetch,
   safeJsonParse,
@@ -1553,6 +1553,26 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       setOwn(headers, lower, v);
     }
 
+    const rawMethod = req.method === undefined ? 'GET' : req.method;
+    if (typeof rawMethod !== 'string' || !rawMethod.trim()) {
+      throw new ValdevraSecretError('INVALID_METHOD', 'HTTP method must be a non-empty string');
+    }
+    const method = rawMethod.trim().toUpperCase();
+    let preparedBody: BodyInit | undefined;
+    let shouldSetJsonContentType = false;
+    if (req.body !== undefined && method !== 'GET' && method !== 'HEAD') {
+      if (typeof req.body === 'string') {
+        preparedBody = req.body;
+      } else {
+        preparedBody = stringifyJsonStrict(
+          req.body,
+          'Integration request body',
+          (m) => new ValdevraSecretError('INVALID_BODY', m)
+        );
+        shouldSetJsonContentType = true;
+      }
+    }
+
     const authType = req.authType ?? 'none';
     const integrationId = req.integrationId ?? 'api:external';
     const credKey = req.credentialKey ?? (authType === 'api-key' ? 'apiKey' : 'token');
@@ -1578,6 +1598,7 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
           headers.authorization = `Bearer ${secretValue}`;
           activeAuthHeader = 'authorization';
         } else if (authType === 'api-key') {
+          let appliedQuery = false;
           if (req.authQueryParam !== undefined) {
             if (typeof req.authQueryParam !== 'string' || CONTROL_CHAR_RE.test(req.authQueryParam)) {
               throw new ValdevraSecretError(
@@ -1594,12 +1615,10 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
                 );
               }
               parsedUrl.searchParams.set(cleanParam, secretValue);
-            } else {
-              const headerName = normalizeAuthHeaderName(req.authHeaderName, 'x-api-key');
-              setOwn(headers, headerName, secretValue);
-              activeAuthHeader = headerName;
+              appliedQuery = true;
             }
-          } else {
+          }
+          if (!appliedQuery) {
             const headerName = normalizeAuthHeaderName(req.authHeaderName, 'x-api-key');
             setOwn(headers, headerName, secretValue);
             activeAuthHeader = headerName;
@@ -1612,25 +1631,15 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
       }
     }
 
-    const rawMethod = req.method === undefined ? 'GET' : req.method;
-    if (typeof rawMethod !== 'string' || !rawMethod.trim()) {
-      throw new ValdevraSecretError('INVALID_METHOD', 'HTTP method must be a non-empty string');
-    }
-    const method = rawMethod.trim().toUpperCase();
     const init: RequestInit = { method, headers };
-    if (req.body !== undefined && method !== 'GET' && method !== 'HEAD') {
-      if (typeof req.body === 'string') {
-        init.body = req.body;
-      } else {
-        if (!own.call(headers, 'content-type')) headers['content-type'] = 'application/json';
-        init.body = JSON.stringify(req.body);
+    if (preparedBody !== undefined) {
+      if (shouldSetJsonContentType && !own.call(headers, 'content-type')) {
+        headers['content-type'] = 'application/json';
       }
+      init.body = preparedBody;
     }
 
-    const timeoutMs =
-      typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs)
-        ? Math.max(100, Math.min(30_000, Math.floor(req.timeoutMs)))
-        : 10_000;
+    const timeoutMs = sanitizeFiniteInt(req.timeoutMs, 10_000, 100, 30_000);
 
     const safeFetch = createSafeFetch({
       fetchImpl: req.fetch ?? globalThis.fetch,
@@ -1655,10 +1664,12 @@ export function createIntegrationRegistry(options: CreateIntegrationRegistryOpti
     try {
       const response = await safeFetch(parsedUrl.toString(), init);
       const durationMs = Number((performance.now() - started).toFixed(2));
-      const maxResponseBytes =
-        typeof req.maxResponseBytes === 'number' && Number.isFinite(req.maxResponseBytes)
-          ? Math.max(1024, Math.min(MAX_INTEGRATION_RESPONSE_BYTES, Math.floor(req.maxResponseBytes)))
-          : DEFAULT_MAX_INTEGRATION_RESPONSE_BYTES;
+      const maxResponseBytes = sanitizeFiniteInt(
+        req.maxResponseBytes,
+        DEFAULT_MAX_INTEGRATION_RESPONSE_BYTES,
+        1024,
+        MAX_INTEGRATION_RESPONSE_BYTES
+      );
       const rawText = await readBoundedResponseText(response, maxResponseBytes);
       const safeText = redact(rawText);
       const safeHeaders: Record<string, string> = {};

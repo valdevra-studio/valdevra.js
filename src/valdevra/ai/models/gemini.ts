@@ -24,6 +24,8 @@ import {
   readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
+  serializeModelRequestBody,
+  stringifySafeModelArgs,
   toFiniteTokenCount,
   type ApiKeySource,
   type FetchLike,
@@ -263,6 +265,8 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
       ? `${baseUrl}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`
       : `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
 
+    const body = serializeModelRequestBody(buildPayload(request), provider);
+
     const res = await fetchFn(endpoint, {
       method: 'POST',
       headers: sanitizeModelHeaders(
@@ -273,7 +277,7 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
         options.headers,
         provider
       ),
-      body: JSON.stringify(buildPayload(request)),
+      body,
       signal: request.signal,
       redirect: 'manual',
     });
@@ -401,7 +405,7 @@ export function createGeminiModel(options: GeminiModelOptions): AiModelAdapter {
                 index: idx,
                 callId,
                 name: p.name,
-                argsChunk: JSON.stringify(p.args),
+                argsChunk: stringifySafeModelArgs(p.args),
               },
             };
           }

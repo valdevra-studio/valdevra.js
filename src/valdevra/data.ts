@@ -9,6 +9,7 @@ import {
 import {
   B64_ALPHA,
   encodeBytesToBase64,
+  encodeBytesToBase64Url as toBase64UrlBytes,
   formatErrorMessage,
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
@@ -23,6 +24,7 @@ import {
   toSafeString,
   utf8 as UTF8_ENCODER,
   utf8Dec,
+  stringifyJsonStrict,
 } from './runtimeInternals.ts';
 import type { ServiceScope } from './di.ts';
 import {
@@ -1986,13 +1988,6 @@ export interface ActionCsrfManager {
   verifyToken(token: string, expectedSubject?: string): Promise<boolean>;
 }
 
-function toBase64UrlBytes(bytes: Uint8Array): string {
-  return encodeBytesToBase64(bytes)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-}
-
 function fromBase64UrlBytes(input: string): Uint8Array | null {
   if (typeof input !== 'string' || !/^[A-Za-z0-9_-]*$/.test(input) || input.length % 4 === 1) {
     return null;
@@ -2457,13 +2452,10 @@ function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): bool
 
 async function readLimitedText(request: Request, maxBodyBytes: number): Promise<string> {
   const safeLimit = sanitizeFiniteInt(maxBodyBytes, 1_048_576, 1);
-  if (isContentLengthExceeded(request.headers.get('content-length'), safeLimit)) {
-    throw new ValdevraDataError(
-      'PAYLOAD_TOO_LARGE',
-      `Action body exceeds maxBodyBytes (${safeLimit})`,
-      413
-    );
-  }
+  const throwTooLarge = (): never => {
+    throw new ValdevraDataError('PAYLOAD_TOO_LARGE', `Action body exceeds maxBodyBytes (${safeLimit})`, 413);
+  };
+  if (isContentLengthExceeded(request.headers.get('content-length'), safeLimit)) throwTooLarge();
   if (request.body && typeof request.body.getReader === 'function') {
     const reader = request.body.getReader();
     const decoder = new TextDecoder();
@@ -2477,11 +2469,7 @@ async function readLimitedText(request: Request, maxBodyBytes: number): Promise<
           totalBytes += value.byteLength;
           if (totalBytes > safeLimit) {
             await reader.cancel().catch(() => {});
-            throw new ValdevraDataError(
-              'PAYLOAD_TOO_LARGE',
-              `Action body exceeds maxBodyBytes (${safeLimit})`,
-              413
-            );
+            throwTooLarge();
           }
           text += decoder.decode(value, { stream: true });
         }
@@ -2493,13 +2481,7 @@ async function readLimitedText(request: Request, maxBodyBytes: number): Promise<
     }
   }
   const buf = await request.arrayBuffer();
-  if (buf.byteLength > safeLimit) {
-    throw new ValdevraDataError(
-      'PAYLOAD_TOO_LARGE',
-      `Action body exceeds maxBodyBytes (${safeLimit})`,
-      413
-    );
-  }
+  if (buf.byteLength > safeLimit) throwTooLarge();
   return utf8Dec.decode(buf);
 }
 
@@ -2537,8 +2519,26 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       };
       if (allow) headers.allow = allow;
       if (res.redirectTo) headers['x-valdevra-action-redirect'] = res.redirectTo;
-      return new Response(isWireAccept ? serializeWireData(res) : JSON.stringify(res), {
-        status: res.redirectTo ? 200 : res.status,
+      let payloadText: string;
+      let status = res.redirectTo ? 200 : res.status;
+      try {
+        payloadText = isWireAccept
+          ? serializeWireData(res)
+          : stringifyJsonStrict(res, 'Action response');
+      } catch {
+        status = 500;
+        const fallback: ActionExecutionResult<unknown> = {
+          ok: false,
+          actionId: res.actionId,
+          status: 500,
+          error: 'Action serialize failed',
+          revalidatedTags: [],
+        };
+        payloadText = isWireAccept ? serializeWireData(fallback) : JSON.stringify(fallback);
+        delete headers['x-valdevra-action-redirect'];
+      }
+      return new Response(payloadText, {
+        status,
         headers,
       });
     };
@@ -3080,7 +3080,11 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
         body = serializeWireData(input ?? {});
       } else {
         headers['content-type'] = JSON_CT;
-        body = JSON.stringify(input ?? {});
+        body = stringifyJsonStrict(
+          input ?? {},
+          'Action input',
+          (m) => new ValdevraDataError('ACTION_EXECUTION_ERROR', m, 400)
+        );
       }
 
       const response = await fetchFn(targetUrl, {

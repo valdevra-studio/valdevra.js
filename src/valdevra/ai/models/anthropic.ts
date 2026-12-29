@@ -24,6 +24,8 @@ import {
   readSafeModelJson,
   resolveApiKey,
   sanitizeModelHeaders,
+  serializeModelRequestBody,
+  serializeModelToolPayload,
   toFiniteTokenCount,
   type ApiKeySource,
   type FetchLike,
@@ -114,7 +116,10 @@ function mapMessagesToAnthropic(request: AiModelRequest): {
         blocks.push({
           type: 'tool_result',
           tool_use_id: part.callId,
-          content: typeof part.output === 'string' ? part.output : JSON.stringify(part.output ?? null),
+          content:
+            typeof part.output === 'string'
+              ? part.output
+              : serializeModelToolPayload(part.output, 'anthropic', 'tool result output'),
           ...(part.isError ? { is_error: true } : {}),
         });
       }
@@ -229,6 +234,10 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
 
   async function postMessages(request: AiModelRequest, stream: boolean): Promise<Response> {
     const apiKey = await resolveApiKey(options.apiKey, provider, true);
+    const body = serializeModelRequestBody(
+      buildPayload(model, defaultMaxTokens, request, stream),
+      provider
+    );
     const res = await fetchFn(`${baseUrl}/messages`, {
       method: 'POST',
       headers: sanitizeModelHeaders(
@@ -240,7 +249,7 @@ export function createAnthropicModel(options: AnthropicModelOptions): AiModelAda
         options.headers,
         provider
       ),
-      body: JSON.stringify(buildPayload(model, defaultMaxTokens, request, stream)),
+      body,
       signal: request.signal,
       redirect: 'manual',
     });

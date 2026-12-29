@@ -20,6 +20,9 @@ import {
   readHttpErrorDetail,
   readSafeModelJson,
   sanitizeModelHeaders,
+  serializeModelRequestBody,
+  serializeModelToolPayload,
+  stringifySafeModelArgs,
   toFiniteTokenCount,
   type FetchLike,
 } from './resilience.ts';
@@ -64,7 +67,10 @@ function mapOllamaMessages(request: AiModelRequest): Array<Record<string, unknow
       } else if (part.type === 'toolResult') {
         out.push({
           role: 'tool',
-          content: typeof part.output === 'string' ? part.output : JSON.stringify(part.output ?? null),
+          content:
+            typeof part.output === 'string'
+              ? part.output
+              : serializeModelToolPayload(part.output, 'ollama', 'tool result output'),
         });
       }
     }
@@ -160,6 +166,7 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
   const extraCaps = isPlainObject(options.capabilities) ? options.capabilities : {};
 
   async function postChat(request: AiModelRequest, stream: boolean): Promise<Response> {
+    const body = serializeModelRequestBody(buildPayload(model, request, stream), provider);
     const res = await fetchFn(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: sanitizeModelHeaders(
@@ -167,7 +174,7 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
         options.headers,
         provider
       ),
-      body: JSON.stringify(buildPayload(model, request, stream)),
+      body,
       signal: request.signal,
       redirect: 'manual',
     });
@@ -293,7 +300,7 @@ export function createOllamaModel(options: OllamaModelOptions): AiModelAdapter {
                 index: idx,
                 callId: part.callId,
                 name: part.name,
-                argsChunk: JSON.stringify(part.args),
+                argsChunk: stringifySafeModelArgs(part.args),
               },
             };
           }

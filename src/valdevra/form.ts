@@ -1998,69 +1998,58 @@ export function createForm<
       return Array.isArray(cur) ? [...(cur as TItem[])] : [];
     };
 
+    const nextKey = () => `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`;
+    const isValidIdx = (i: number, len: number) => Number.isInteger(i) && i >= 0 && i < len;
+    const commitArray = (
+      list: TItem[],
+      keys: string[],
+      remap?: (i: number) => number | null,
+      revalidate = false
+    ) => {
+      batch(() => {
+        arrayKeyMap.set(arrayPath, keys);
+        if (remap) remapArrayPathState(arrayPath, remap);
+        values.set(setFormPathValue(values.peek(), arrayPath, list));
+        if (revalidate) revalidateArrayOnMutation(arrayPath);
+      });
+    };
+
     const handle: FormFieldArray<TItem> = {
       name: arrayPath,
       fields: fieldsComputed,
       length: lengthComputed,
       append(item: TItem) {
         const list = getArray();
-        const keys = [...ensureArrayKeys(arrayPath, list.length), `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`];
+        const keys = [...ensureArrayKeys(arrayPath, list.length), nextKey()];
         list.push(cloneValue(item));
-        batch(() => {
-          arrayKeyMap.set(arrayPath, keys);
-          values.set(setFormPathValue(values.peek(), arrayPath, list));
-          revalidateArrayOnMutation(arrayPath);
-        });
+        commitArray(list, keys, undefined, true);
       },
       prepend(item: TItem) {
         const list = getArray();
-        const keys = [`${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`, ...ensureArrayKeys(arrayPath, list.length)];
+        const keys = [nextKey(), ...ensureArrayKeys(arrayPath, list.length)];
         list.unshift(cloneValue(item));
-        batch(() => {
-          arrayKeyMap.set(arrayPath, keys);
-          remapArrayPathState(arrayPath, (i) => i + 1);
-          values.set(setFormPathValue(values.peek(), arrayPath, list));
-          revalidateArrayOnMutation(arrayPath);
-        });
+        commitArray(list, keys, (i) => i + 1, true);
       },
       insert(index: number, item: TItem) {
         const list = getArray();
         const safeIdx = Number.isFinite(index) ? Math.floor(index) : list.length;
         const clamped = Math.max(0, Math.min(safeIdx, list.length));
         const keys = [...ensureArrayKeys(arrayPath, list.length)];
-        keys.splice(clamped, 0, `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`);
+        keys.splice(clamped, 0, nextKey());
         list.splice(clamped, 0, cloneValue(item));
-        batch(() => {
-          arrayKeyMap.set(arrayPath, keys);
-          remapArrayPathState(arrayPath, (i) => (i >= clamped ? i + 1 : i));
-          values.set(setFormPathValue(values.peek(), arrayPath, list));
-          revalidateArrayOnMutation(arrayPath);
-        });
+        commitArray(list, keys, (i) => (i >= clamped ? i + 1 : i), true);
       },
       remove(index: number) {
         const list = getArray();
-        if (!Number.isInteger(index) || index < 0 || index >= list.length) return;
+        if (!isValidIdx(index, list.length)) return;
         const keys = [...ensureArrayKeys(arrayPath, list.length)];
         keys.splice(index, 1);
         list.splice(index, 1);
-        batch(() => {
-          arrayKeyMap.set(arrayPath, keys);
-          remapArrayPathState(arrayPath, (i) => (i === index ? null : i > index ? i - 1 : i));
-          values.set(setFormPathValue(values.peek(), arrayPath, list));
-          revalidateArrayOnMutation(arrayPath);
-        });
+        commitArray(list, keys, (i) => (i === index ? null : i > index ? i - 1 : i), true);
       },
       move(fromIndex: number, toIndex: number) {
         const list = getArray();
-        if (
-          !Number.isInteger(fromIndex) ||
-          !Number.isInteger(toIndex) ||
-          fromIndex < 0 ||
-          fromIndex >= list.length ||
-          toIndex < 0 ||
-          toIndex >= list.length ||
-          fromIndex === toIndex
-        ) {
+        if (!isValidIdx(fromIndex, list.length) || !isValidIdx(toIndex, list.length) || fromIndex === toIndex) {
           return;
         }
         const keys = [...ensureArrayKeys(arrayPath, list.length)];
@@ -2068,42 +2057,26 @@ export function createForm<
         const [movedKey] = keys.splice(fromIndex, 1);
         list.splice(toIndex, 0, movedItem);
         keys.splice(toIndex, 0, movedKey);
-        batch(() => {
-          arrayKeyMap.set(arrayPath, keys);
-          remapArrayPathState(arrayPath, (i) => {
-            if (i === fromIndex) return toIndex;
-            if (fromIndex < toIndex && i > fromIndex && i <= toIndex) return i - 1;
-            if (fromIndex > toIndex && i >= toIndex && i < fromIndex) return i + 1;
-            return i;
-          });
-          values.set(setFormPathValue(values.peek(), arrayPath, list));
+        commitArray(list, keys, (i) => {
+          if (i === fromIndex) return toIndex;
+          if (fromIndex < toIndex && i > fromIndex && i <= toIndex) return i - 1;
+          if (fromIndex > toIndex && i >= toIndex && i < fromIndex) return i + 1;
+          return i;
         });
       },
       swap(indexA: number, indexB: number) {
         const list = getArray();
-        if (
-          !Number.isInteger(indexA) ||
-          !Number.isInteger(indexB) ||
-          indexA < 0 ||
-          indexA >= list.length ||
-          indexB < 0 ||
-          indexB >= list.length ||
-          indexA === indexB
-        ) {
+        if (!isValidIdx(indexA, list.length) || !isValidIdx(indexB, list.length) || indexA === indexB) {
           return;
         }
         const keys = [...ensureArrayKeys(arrayPath, list.length)];
         [list[indexA], list[indexB]] = [list[indexB], list[indexA]];
         [keys[indexA], keys[indexB]] = [keys[indexB], keys[indexA]];
-        batch(() => {
-          arrayKeyMap.set(arrayPath, keys);
-          remapArrayPathState(arrayPath, (i) => (i === indexA ? indexB : i === indexB ? indexA : i));
-          values.set(setFormPathValue(values.peek(), arrayPath, list));
-        });
+        commitArray(list, keys, (i) => (i === indexA ? indexB : i === indexB ? indexA : i));
       },
       replace(items: readonly TItem[]) {
         const nextList = items.map((item) => cloneValue(item));
-        const nextKeys = nextList.map(() => `${sanitizeDomId(arrayPath)}_item_${++arrayKeySeq}`);
+        const nextKeys = nextList.map(nextKey);
         batch(() => {
           arrayKeyMap.set(arrayPath, nextKeys);
           remapArrayPathState(arrayPath, () => null);

@@ -8,6 +8,7 @@ import {
   UNSAFE_KEYS as UNSAFE_ROUTER_KEYS,
 } from './htmlInternals.ts';
 import {
+  stringifyJsonStrict,
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
   own as hasOwnProp,
@@ -782,6 +783,9 @@ function normalizePath(raw: string): {
   };
 }
 
+const splitRoutePattern = (pattern: string): string[] =>
+  pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+
 function compilePattern(pattern: string): {
   segments: CompiledSegment[];
   score: number;
@@ -789,8 +793,7 @@ function compilePattern(pattern: string): {
   publicPath: string;
   groups: string[];
 } {
-  const rawParts =
-    pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  const rawParts = splitRoutePattern(pattern);
   const groups: string[] = [];
   const publicParts: string[] = [];
 
@@ -972,8 +975,7 @@ export function buildHref(
   query: QueryInput = {},
   options: { basePath?: string; sortQuery?: boolean } = {}
 ): string {
-  const parts =
-    pattern === '/' ? [] : pattern.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  const parts = splitRoutePattern(pattern);
   const resolvedParts: string[] = [];
   const own = (k: string) => (hasOwnProp.call(params, k) ? params[k] : undefined);
 
@@ -1971,6 +1973,22 @@ export function createRouter(
     };
   }
 
+  function validateMatchedRouteSchemas(matched: RouteMatch): void {
+    for (const seg of matched.matchedChain) {
+      for (const [schema, value, label] of [
+        [seg.paramsSchema, matched.params, 'params'],
+        [seg.querySchema, matched.query, 'query'],
+      ] as const) {
+        if (schema) {
+          const parsed = schema.safeParse(value);
+          if (!parsed.success) {
+            throw new Error(`Invalid route ${label}: ${parsed.errors.map((e) => e.message).join(', ')}`);
+          }
+        }
+      }
+    }
+  }
+
   async function resolveRequest(
     rawPath: string,
     reqOptions: ResolveRequestOptions = {}
@@ -2033,23 +2051,6 @@ export function createRouter(
       };
     }
 
-    try {
-      await hydrateChainLazy(matched);
-    } catch (err) {
-      const errObj = err instanceof Error ? err : new Error('Failed to load lazy route module');
-      const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-      return {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        data: null,
-        status: 'error',
-        error: errObj.message,
-        ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
-      };
-    }
-
     const failState = (status: 'error' | 'blocked', error: string, locals?: Record<string, unknown>): RouterState => {
       const s: RouterState = {
         path: pathname,
@@ -2063,6 +2064,19 @@ export function createRouter(
       if (locals) s.locals = locals;
       return s;
     };
+    const handleError = (err: unknown, fallback: string, locals?: Record<string, unknown>): RouterState => {
+      const errObj = err instanceof Error ? err : new Error(fallback);
+      const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
+      const s = failState('error', errObj.message, locals);
+      if (boundaryOut !== undefined) s.errorBoundaryResult = boundaryOut;
+      return s;
+    };
+
+    try {
+      await hydrateChainLazy(matched);
+    } catch (err) {
+      return handleError(err, 'Failed to load lazy route module');
+    }
     const followRedirect = async (target: string, redirectStatus: NonNullable<RouterState['redirectStatus']>, locals?: Record<string, unknown>): Promise<RouterState> => {
       const safe = assertSafeRedirect(target);
       if (!safe.ok) return failState('error', safe.error, locals);
@@ -2094,34 +2108,9 @@ export function createRouter(
     const locals: Record<string, unknown> = sanitizeShallowRouterRecord(reqOptions.locals);
 
     try {
-      for (const seg of matched.matchedChain) {
-        if (seg.paramsSchema) {
-          const parsed = seg.paramsSchema.safeParse(matched.params);
-          if (!parsed.success) {
-            throw new Error(`Invalid route params: ${parsed.errors.map((e) => e.message).join(', ')}`);
-          }
-        }
-        if (seg.querySchema) {
-          const parsed = seg.querySchema.safeParse(matched.query);
-          if (!parsed.success) {
-            throw new Error(`Invalid route query: ${parsed.errors.map((e) => e.message).join(', ')}`);
-          }
-        }
-      }
+      validateMatchedRouteSchemas(matched);
     } catch (err) {
-      const errObj = err instanceof Error ? err : new Error('Parameter validation failed');
-      const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-      return {
-        path: pathname,
-        params: matched.params,
-        query: matched.query,
-        searchParams: matched.searchParams,
-        locals,
-        data: null,
-        status: 'error',
-        error: errObj.message,
-        ...(boundaryOut !== undefined ? { errorBoundaryResult: boundaryOut } : {}),
-      };
+      return handleError(err, 'Parameter validation failed', locals);
     }
 
     const mwDecision = await runChainMiddleware(
@@ -2191,11 +2180,7 @@ export function createRouter(
         metaTitle: matched.mergedMeta.title,
       };
     } catch (err) {
-      const errObj = err instanceof Error ? err : new Error('Loader failed');
-      const boundaryOut = resolveErrorBoundary(matched, pathname, errObj);
-      const s = failState('error', errObj.message, locals);
-      if (boundaryOut !== undefined) s.errorBoundaryResult = boundaryOut;
-      return s;
+      return handleError(err, 'Loader failed', locals);
     }
     } finally {
       if (reqOptions.signal) {
@@ -2384,20 +2369,7 @@ export function createRouter(
 
     // Validate params & query schemas along matchedChain
     try {
-      for (const seg of matched.matchedChain) {
-        if (seg.paramsSchema) {
-          const parsed = seg.paramsSchema.safeParse(matched.params);
-          if (!parsed.success) {
-            throw new Error(`Invalid route params: ${parsed.errors.map((e) => e.message).join(', ')}`);
-          }
-        }
-        if (seg.querySchema) {
-          const parsed = seg.querySchema.safeParse(matched.query);
-          if (!parsed.success) {
-            throw new Error(`Invalid route query: ${parsed.errors.map((e) => e.message).join(', ')}`);
-          }
-        }
-      }
+      validateMatchedRouteSchemas(matched);
     } catch (err) {
       return handleNavError(err, 'Parameter validation failed', matched, { locals });
     }
@@ -3729,6 +3701,10 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
     reqOptions: { signal?: AbortSignal; headers?: Record<string, string>; method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE' } = {}
   ): Promise<RouteActionResult<TResult>> {
     const url = buildTargetUrl(rawPath);
+    const serializedBody = stringifyJsonStrict(
+      payload ?? {},
+      'Action payload'
+    );
     const res = await fetchImpl(url, {
       method: reqOptions.method ?? 'POST',
       signal: reqOptions.signal,
@@ -3740,7 +3716,7 @@ export function createRemoteRouteClient(options: CreateRemoteRouteClientOptions 
         ...(options.headers ?? {}),
         ...(reqOptions.headers ?? {}),
       },
-      body: JSON.stringify(payload ?? {}),
+      body: serializedBody,
     });
     await assertNoRedirect(res, 'action', url);
     return parseJson<RouteActionResult<TResult>>(res, 'action', url);
