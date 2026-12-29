@@ -18707,3 +18707,107 @@ test('ADR-409: cloudArtifacts guards readBoundedText res.json() fallback and pre
     );
   }
 });
+
+test('ADR-410: storage local disk metadata, allowedActors, and signed URL claims reject unserializable payloads cleanly without orphan blobs', async () => {
+  const os = await import('node:os');
+  const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'valdevra-adr410-'));
+  try {
+    const adapter = createLocalStorageAdapter({ rootDir: tmpDir });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const data = new TextEncoder().encode('adr410-payload');
+
+    // 1. put() rejects circular and BigInt customMetadata with VALIDATION_FAILED and writes zero orphan blobs
+    for (const badMeta of [{ circular }, { count: 9n }]) {
+      await assert.rejects(
+        async () =>
+          adapter.put({
+            key: 'orphan-put.txt',
+            data,
+            contentType: 'text/plain',
+            etag: 'W/"adr410"',
+            sha256: 'abc',
+            acl: 'private',
+            customMetadata: badMeta as unknown as Record<string, string | number | boolean>,
+          }),
+        (err: unknown) =>
+          err instanceof ValdevraStorageError &&
+          err.code === 'VALIDATION_FAILED' &&
+          /Storage metadata serialization failed/.test(err.message)
+      );
+      assert.equal(await adapter.head('orphan-put.txt'), null);
+      assert.equal(await adapter.get('orphan-put.txt'), null);
+    }
+
+    // 2. putStream() rejects circular and BigInt customMetadata with VALIDATION_FAILED and leaves zero orphan blobs
+    assert.ok(adapter.putStream);
+    for (const badMeta of [{ circular }, { count: 9n }]) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(data);
+          controller.close();
+        },
+      });
+      await assert.rejects(
+        async () =>
+          adapter.putStream!(stream, {
+            key: 'orphan-stream.txt',
+            contentType: 'text/plain',
+            acl: 'private',
+            customMetadata: badMeta as unknown as Record<string, string | number | boolean>,
+          }),
+        (err: unknown) =>
+          err instanceof ValdevraStorageError &&
+          err.code === 'VALIDATION_FAILED' &&
+          /Storage metadata serialization failed/.test(err.message)
+      );
+      assert.equal(await adapter.head('orphan-stream.txt'), null);
+      assert.equal(await adapter.get('orphan-stream.txt'), null);
+    }
+
+    // 3. updateMetadata() rejects unserializable patch while preserving existing valid metadata
+    assert.ok(adapter.updateMetadata);
+    await adapter.put({
+      key: 'valid.txt',
+      data,
+      contentType: 'text/plain',
+      etag: 'W/"valid"',
+      sha256: 'abc',
+      acl: 'private',
+      customMetadata: { ok: true },
+    });
+    await assert.rejects(
+      async () =>
+        adapter.updateMetadata!('valid.txt', {
+          customMetadata: { bad: 5n } as unknown as Record<string, string | number | boolean>,
+        }),
+      (err: unknown) =>
+        err instanceof ValdevraStorageError &&
+        err.code === 'VALIDATION_FAILED' &&
+        /Storage metadata serialization failed/.test(err.message)
+    );
+    const preserved = await adapter.head('valid.txt');
+    assert.equal(preserved?.customMetadata.ok, true);
+
+    // 4. createSignedUrl() rejects unserializable claims with VALIDATION_FAILED
+    const disk = createStorageDisk({
+      name: 'adr410-disk',
+      adapter,
+      signingSecret: 'adr410-signing-secret-1234567890',
+    });
+    await assert.rejects(
+      async () =>
+        disk.createSignedUrl({
+          key: 'valid.txt',
+          action: 'write',
+          allowedMimeTypes: [circular as unknown as string],
+        }),
+      (err: unknown) =>
+        err instanceof ValdevraStorageError &&
+        err.code === 'VALIDATION_FAILED' &&
+        /Signed URL claims serialization failed/.test(err.message)
+    );
+  } finally {
+    await fsPromises.rm(tmpDir, { recursive: true, force: true });
+  }
+});

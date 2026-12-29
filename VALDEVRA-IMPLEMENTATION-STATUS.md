@@ -1,9 +1,13 @@
 # Valdevra.js (`VWF`) Implementation Status & Master Roadmap
 
-Last verified: **2026-12-29** (`ADR-405`)
+Last verified: **2026-12-29** (`ADR-410`)
 Runtime baseline: **Node.js `v20.20.2`, `v22.24.0`, and current Linux container Node runtime** | **TypeScript `7.0.2`** | **0 external runtime deps across unified `valdevra` + 11 private internal workspaces**
 
 ## Release & Verification History
+
+### Local verification update — 2026-12-29 (`ADR-410`)
+
+On the current workspace (`ADR-410`, under **Master Engineering Directive V8.0**): (1) restored empty operational `NODE_ENV=` and `PORT=` entries in `.env.example` (zero third-party API keys), resolving the live `ADR-221` failure in `npm run test:workspaces`; (2) hardened `src/valdevra/storage.ts` using `stringifyJsonStrict()` from `src/valdevra/runtimeInternals.ts` to pre-serialize sidecar metadata before committing object blobs in `createLocalStorageAdapter().put()` and `.putStream()` (preventing orphaned files and raw `TypeError`s), guard `writeSidecarMetaAtomic()` / `updateMetadata()`, guard `allowedActors` metadata serialization in `createArtifactStorageAdapter()`, and guard signed URL claims serialization in `createStorageDisk().createSignedUrl()` with `ValdevraStorageError('VALIDATION_FAILED', ..., 400)` (zero `@valdevra/core` browser gzip impact); and (3) added an `ADR-410` regression test in `packages/server/src/server.test.ts` (`625 -> 626` total workspace tests) and synced analytics snapshot defaults (`ADR-410`, `401` ADRs, `626` workspace tests) and `VALDEVRA-IMPLEMENTATION-STATUS.md`.
 
 ### Local verification update — 2026-12-29 (`ADR-405`)
 
@@ -878,4 +882,4 @@ The CLI-generated Node starter now declares Node.js `>=22.18.0`, the first versi
 
 ## 3. Master Architecture Verification Summary
 
-All tracked roadmap and hardening phases through **`ADR-405`** (`396` ADR files in `VALDEVRA-DECISIONS/`, `178/178` rendering status rows in `docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md`, `67` native UI components + `12` rendering subsystem nodes, `21` `@valdevra/core/*` subpaths / `22` export keys, `37` `valdevra` export keys including `./package.json`) are implemented (`100%` baseline functional completeness; `89.3%` PRO Production Readiness across `38` domains: `30` `PRO-5`, `8` `PRO-4`) with `0` external runtime dependencies across unified public `valdevra` and all `11` private internal `@valdevra/*` workspaces (`1.1.2` prepared source release; `gitAvailable: false`; hosted Ubuntu CI, npm publish, `pnpm` / Yarn Modern PnP verification, live external providers, manual screen-reader/cross-browser sweeps, external soak tests, and GitHub Dependabot alert activation remain open).
+All tracked roadmap and hardening phases through **`ADR-410`** (`401` ADR files in `VALDEVRA-DECISIONS/`, `178/178` rendering status rows in `docs/rendering/RENDERING-IMPLEMENTATION-STATUS.md`, `67` native UI components + `12` rendering subsystem nodes, `21` `@valdevra/core/*` subpaths / `22` export keys, `37` `valdevra` export keys including `./package.json`) are implemented (`100%` baseline functional completeness; `89.3%` PRO Production Readiness across `38` domains: `30` `PRO-5`, `8` `PRO-4`) with `0` external runtime dependencies across unified public `valdevra` and all `11` private internal `@valdevra/*` workspaces (`1.1.2` prepared source release; `gitAvailable: false`; hosted Ubuntu CI, npm publish, `pnpm` / Yarn Modern PnP verification, live external providers, manual screen-reader/cross-browser sweeps, external soak tests, and GitHub Dependabot alert activation remain open).

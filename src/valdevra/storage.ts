@@ -16,6 +16,7 @@ import {
   isPlainObject as isPlainRecord,
   MAX_SAFE_TIMER_MS,
   setOwn as defineSafeProp,
+  stringifyJsonStrict,
   toSafeIso,
   toSafeString,
   utf8,
@@ -1138,12 +1139,20 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
   async function writeSidecarMetaAtomic(
     io: Awaited<ReturnType<typeof getIo>>,
     metaPath: string,
-    meta: StorageObjectMetadata
+    meta: StorageObjectMetadata,
+    preSerialized?: string
   ): Promise<void> {
+    const serialized =
+      preSerialized ??
+      stringifyJsonStrict(
+        meta,
+        'Storage metadata serialization failed',
+        (msg) => new ValdevraStorageError('VALIDATION_FAILED', msg, 400)
+      );
     await io.fs.mkdir(io.dirname(metaPath), { recursive: true });
     const tmpMetaPath = `${metaPath}.part.${randomTokenHex(6)}`;
     try {
-      await io.fs.writeFile(tmpMetaPath, JSON.stringify(meta));
+      await io.fs.writeFile(tmpMetaPath, serialized);
       await io.fs.rename(tmpMetaPath, metaPath);
     } catch (err) {
       await io.fs.unlink(tmpMetaPath).catch(() => undefined);
@@ -1199,12 +1208,17 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
         expiresAt: input.expiresAt ?? null,
       };
 
+      const serializedMeta = stringifyJsonStrict(
+        meta,
+        'Storage metadata serialization failed',
+        (msg) => new ValdevraStorageError('VALIDATION_FAILED', msg, 400)
+      );
       await io.fs.mkdir(io.dirname(dataPath), { recursive: true });
       const tmpDataPath = `${dataPath}.part.${randomTokenHex(6)}`;
       try {
         await io.fs.writeFile(tmpDataPath, input.data);
         await io.fs.rename(tmpDataPath, dataPath);
-        await writeSidecarMetaAtomic(io, metaPath, meta);
+        await writeSidecarMetaAtomic(io, metaPath, meta, serializedMeta);
       } catch (err) {
         await io.fs.unlink(tmpDataPath).catch(() => undefined);
         throw err;
@@ -1284,8 +1298,13 @@ export function createLocalStorageAdapter(options: LocalStorageAdapterOptions): 
           updatedAt: input.updatedAt ?? now,
           expiresAt: input.expiresAt ?? null,
         };
+        const serializedMeta = stringifyJsonStrict(
+          meta,
+          'Storage metadata serialization failed',
+          (msg) => new ValdevraStorageError('VALIDATION_FAILED', msg, 400)
+        );
         await io.fs.rename(tmpDataPath, dataPath);
-        await writeSidecarMetaAtomic(io, metaPath, meta);
+        await writeSidecarMetaAtomic(io, metaPath, meta, serializedMeta);
         return cloneMeta(meta);
       } catch (err) {
         if (handle) await handle.close().catch(() => undefined);
@@ -1613,7 +1632,11 @@ export function createArtifactStorageAdapter(
     out[META_ETAG_KEY] = input.etag;
     if (input.tenantId) out[META_TENANT_KEY] = input.tenantId;
     if (input.allowedActors && input.allowedActors.length > 0) {
-      out[META_ACTORS_KEY] = JSON.stringify(input.allowedActors);
+      out[META_ACTORS_KEY] = stringifyJsonStrict(
+        input.allowedActors,
+        'Storage allowedActors serialization failed',
+        (msg) => new ValdevraStorageError('VALIDATION_FAILED', msg, 400)
+      );
     }
     return out;
   }
@@ -2722,7 +2745,15 @@ export function createStorageDisk(options: StorageDiskOptions = {}): StorageDisk
       ...(input.singleUse ? { singleUse: true } : {}),
     };
 
-    const payloadB64 = toBase64Url(utf8.encode(JSON.stringify(claims)));
+    const payloadB64 = toBase64Url(
+      utf8.encode(
+        stringifyJsonStrict(
+          claims,
+          'Signed URL claims serialization failed',
+          (msg) => new ValdevraStorageError('VALIDATION_FAILED', msg, 400)
+        )
+      )
+    );
     const cryptoKey = await importSigningKey(secret);
     const sigBuf = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, utf8.encode(payloadB64));
     const token = `${payloadB64}.${toBase64Url(new Uint8Array(sigBuf))}`;
