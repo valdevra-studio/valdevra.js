@@ -10,7 +10,9 @@ VWF separates framework and AI agent responsibilities across five clean layers s
 
 The repository workspace currently targets `1.1.2`; that does not by itself mean the version is available from npm. The [release notes](./CHANGELOG.md) distinguish prepared source from published packages.
 
-## 1. Layer Breakdown (11 Modular Zero-Dep Packages)
+## 1. Layer Breakdown (`1` Public `valdevra` Package + `11` Private Internal Workspaces)
+
+External applications install the single unscoped public package **`valdevra`** (`37` exports including `./package.json` and the `valdevra` CLI binary, `0` external runtime dependencies, optional peers `react`, `react-dom`, `express`, `ws`). The `11` internal `@valdevra/*` workspaces below stay `"private": true` inside this repository to enforce strict acyclic boundaries:
 
 1. **Contract Layer (`@valdevra/types`)**
    - Pure TypeScript interfaces and status contracts (`VwfRuntimeContext`, `TableDefinition`, `TraceRecord`, `PolicyRule`, `StreamingIslandSlot`, `GeneratedScaffoldFile`, `AiModelAdapter`, `AiEvent`, `AiTool`, `AiAgent`).

@@ -77,28 +77,75 @@ export function bumpWorkspaceVersion(nextVersion, targetRootDir = rootDir) {
 
   const runtimePath = path.join(targetRootDir, 'src', 'valdevra', 'runtime.ts');
   if (fs.existsSync(runtimePath)) {
-    const runtimeSrc = fs
-      .readFileSync(runtimePath, 'utf8')
-      .replace(/export const VALDEVRA_SDK_VERSION = '[^']+';/, `export const VALDEVRA_SDK_VERSION = '${nextVersion}';`)
-      .replace(/export const VALDEVRA_RELEASE = '[^']+';/, `export const VALDEVRA_RELEASE = '${nextVersion}';`);
+    const runtimeBefore = fs.readFileSync(runtimePath, 'utf8');
+    const sdkRe = /export const VALDEVRA_SDK_VERSION = '[^']+';/;
+    const releaseRe = /export const VALDEVRA_RELEASE = '[^']+';/;
+    if (!sdkRe.test(runtimeBefore) || !releaseRe.test(runtimeBefore)) {
+      throw new Error('Could not locate VALDEVRA_SDK_VERSION / VALDEVRA_RELEASE in src/valdevra/runtime.ts.');
+    }
+    const runtimeSrc = runtimeBefore
+      .replace(sdkRe, `export const VALDEVRA_SDK_VERSION = '${nextVersion}';`)
+      .replace(releaseRe, `export const VALDEVRA_RELEASE = '${nextVersion}';`);
     fs.writeFileSync(runtimePath, runtimeSrc, 'utf8');
   }
 
   const codegenPath = path.join(targetRootDir, 'src', 'valdevra', 'codegen.ts');
   if (fs.existsSync(codegenPath)) {
-    const codegenSrc = fs
-      .readFileSync(codegenPath, 'utf8')
-      .replace(/const sdkVersion = spec\.sdkVersion \?\? '\^[^']+';/, `const sdkVersion = spec.sdkVersion ?? '${sdkRange}';`);
+    const codegenBefore = fs.readFileSync(codegenPath, 'utf8');
+    const escapedRe = /const sdkVersion = escapeSingleQuoted\(spec\.sdkVersion \?\? '\^[^']+'\);/;
+    const plainRe = /const sdkVersion = spec\.sdkVersion \?\? '\^[^']+';/;
+    let codegenSrc;
+    if (escapedRe.test(codegenBefore)) {
+      codegenSrc = codegenBefore.replace(
+        escapedRe,
+        `const sdkVersion = escapeSingleQuoted(spec.sdkVersion ?? '${sdkRange}');`
+      );
+    } else if (plainRe.test(codegenBefore)) {
+      codegenSrc = codegenBefore.replace(plainRe, `const sdkVersion = spec.sdkVersion ?? '${sdkRange}';`);
+    } else {
+      throw new Error('Could not locate default sdkVersion range in src/valdevra/codegen.ts.');
+    }
     fs.writeFileSync(codegenPath, codegenSrc, 'utf8');
   }
 
   return { nextVersion, sdkRange };
 }
 
+export function parseBumpArgs(argv) {
+  let rawArg = '';
+  let prereleaseTag = '';
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--pre') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Missing value after --pre.');
+      }
+      prereleaseTag = next.trim();
+      i += 1;
+    } else if (arg.startsWith('--pre=')) {
+      const val = arg.slice('--pre='.length).trim();
+      if (!val) throw new Error('Missing value after --pre=.');
+      prereleaseTag = val;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown flag: ${arg}`);
+    } else if (!rawArg) {
+      rawArg = arg.trim();
+    } else {
+      throw new Error(`Unexpected extra argument: ${arg}`);
+    }
+  }
+
+  if (rawArg && prereleaseTag && SEMVER_RE.test(rawArg)) {
+    throw new Error('Cannot combine --pre with an explicit SemVer; include the prerelease suffix directly.');
+  }
+
+  return { rawArg, prereleaseTag };
+}
+
 function main() {
-  const rawArg = process.argv[2]?.trim();
-  const preIdx = process.argv.indexOf('--pre');
-  const prereleaseTag = preIdx >= 0 ? (process.argv[preIdx + 1] ?? '') : '';
+  const { rawArg, prereleaseTag } = parseBumpArgs(process.argv.slice(2));
 
   if (!rawArg) {
     console.error('Usage: node scripts/bump-version.mjs <patch|minor|major|semver> [--pre <tag>]');

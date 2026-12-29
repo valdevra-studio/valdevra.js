@@ -239,16 +239,17 @@ test('diffAnalyticsSnapshots classifies ADDED, REMOVED, FIXED, NEWLY_VERIFIED, R
   assert.ok(diff.regressions.length >= 2);
 });
 
-test('analytics store records ADR-243 -> ADR-376 progression and notifies SSE listeners', async () => {
+test('analytics store records ADR-243 -> ADR-381 progression and notifies SSE listeners', async () => {
   const baseline = createBaselineAnalyticsSnapshot();
   assert.equal(baseline.repository.latestAdr, 'ADR-243');
   assert.equal(baseline.repository.releaseVersion, '1.1.1');
 
   const store = createAnalyticsSnapshotStore();
+  assert.ok(store.getLatest().label.includes(store.getLatest().repository.latestAdr));
   const initialDiff = store.getLatestDiff();
   assert.ok(initialDiff);
   assert.equal(initialDiff.previousSnapshotId, 'snap-0001-adr-243');
-  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-376');
+  assert.equal(initialDiff.currentSnapshotId, 'snap-0002-adr-381');
   assert.equal(initialDiff.regressions.length, 0);
   assert.ok(initialDiff.metricDeltas.proReadinessDelta > 0);
 
@@ -291,10 +292,10 @@ test('compareSnapshots handles missing IDs safely and store enforces 50-snapshot
   const store = createAnalyticsSnapshotStore();
   const svc = createAnalyticsDashboardService(store);
 
-  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-376'), null);
+  assert.equal(svc.compareSnapshots('missing-id', 'snap-0002-adr-381'), null);
   assert.equal(svc.compareSnapshots('snap-0001-adr-243', 'missing-id'), null);
 
-  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-376');
+  const pairDiff = svc.compareSnapshots('snap-0001-adr-243', 'snap-0002-adr-381');
   assert.ok(pairDiff);
   assert.equal(pairDiff.counts.NEWLY_VERIFIED, 3);
   assert.equal(pairDiff.regressions.length, 0);
@@ -358,13 +359,13 @@ test('verification evidence counts and ADR inventory align with measured workspa
   const unifiedPkg = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'packages/valdevra/package.json'), 'utf8')
   ) as { version: string };
-  assert.equal(repo.latestAdr, 'ADR-376');
+  assert.equal(repo.latestAdr, 'ADR-381');
   assert.equal(repo.releaseVersion, unifiedPkg.version);
   assert.equal(repo.adrCount, adrFiles.length);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsCount, 71);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.rootTestsPassed, 71);
   assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workflowTestsPassed, 9);
-  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workspaceTestsCount, 599);
+  assert.equal(DEFAULT_VERIFICATION_EVIDENCE.workspaceTestsCount, 603);
 });
 
 test('analytics overview exposes all 53 scored requirements with exact P0/P1/P2 open gate contracts', () => {

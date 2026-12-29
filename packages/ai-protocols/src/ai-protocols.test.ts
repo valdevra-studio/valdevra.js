@@ -2595,5 +2595,45 @@ test('ADR-371: MCP tool catch formats unstringifiable thrown errors safely', asy
   assert.equal(toolResult.content?.[0]?.text, 'Unknown error');
 });
 
-
+test('ADR-377: A2A approval_required formats undefined, null-prototype, and throwing toString reasons safely', async () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('no string');
+    },
+  };
+  for (const reason of [undefined, nullProto, throwingObj]) {
+    const runner = {
+      appName: 'adr377-a2a',
+      agent: createSimpleTextAgent({ name: 'adr377_agent', handler: () => 'ok' }),
+      async *runAsync() {
+        yield {
+          id: `ev-${Math.random()}`,
+          kind: 'approval_required',
+          actions: {
+            approvalRequest: {
+              requestId: 'req-377',
+              toolName: 'dangerTool',
+              callId: 'call-377',
+              reason,
+            },
+          },
+        } as never;
+      },
+    };
+    const server = createA2aServer({ runner: runner as never });
+    const res = await server.handleJsonRpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'message/send',
+      params: {
+        message: { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'run' }] },
+      },
+    });
+    const status = (res.result as { status: { state: string; message?: { parts?: Array<{ kind: string; text?: string }> } } }).status;
+    assert.equal(status.state, 'input-required');
+    const textPart = status.message?.parts?.find((p) => p.kind === 'text');
+    assert.equal(textPart?.text, 'Approval required before execution');
+  }
+});
 

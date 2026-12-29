@@ -1,5 +1,7 @@
 # Technical Decision Records (TDR)
 
+> Historical record (`TDR-001`–`TDR-063`). Earlier entries referencing individually published `@valdevra/*` packages predate `ADR-368`, which consolidated public distribution into the single unscoped `valdevra` package while keeping internal `@valdevra/*` workspaces `"private": true`.
+
 ## TDR-001: Zero-Dependency Portable Core & Strict Platform Separation
 
 - **Context**: Full-stack React apps run across Node.js servers, browser bundles, and Web Fetch edge workers. Mixing `node:*` APIs or `react-dom/server` into shared imports breaks browser bundling and lightweight server tests.

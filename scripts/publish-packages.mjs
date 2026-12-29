@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { execNpm } from './npm-cli.mjs';
 
@@ -25,10 +24,16 @@ export const PRIVATE_INTERNAL_WORKSPACES = [
 
 const DIST_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
+export function isPrereleaseVersion(version) {
+  const withoutBuild = String(version ?? '').split('+', 1)[0];
+  return withoutBuild.includes('-');
+}
+
 export function inferDistTag(version) {
-  const dashIdx = version.indexOf('-');
+  const withoutBuild = String(version ?? '').split('+', 1)[0];
+  const dashIdx = withoutBuild.indexOf('-');
   if (dashIdx === -1) return 'latest';
-  const pre = version.slice(dashIdx + 1).split('.')[0]?.trim();
+  const pre = withoutBuild.slice(dashIdx + 1).split('.')[0]?.trim();
   return pre || 'next';
 }
 
@@ -37,6 +42,14 @@ export function validateDistTag(tag) {
     throw new Error(`Invalid npm dist-tag "${String(tag)}". Expected alphanumeric identifier.`);
   }
   return tag;
+}
+
+export function assertDistTagSafeForVersion(version, tag, { allowPrereleaseLatest = false } = {}) {
+  if (isPrereleaseVersion(version) && tag === 'latest' && !allowPrereleaseLatest) {
+    throw new Error(
+      `Refusing to publish prerelease version "${version}" to dist-tag "latest". Use a prerelease tag (e.g. --tag ${inferDistTag(version)}) or pass --allow-prerelease-latest intentionally.`
+    );
+  }
 }
 
 export function isNpmVersionTrustedReady(version) {
@@ -123,15 +136,13 @@ export function validatePublishManifest(pkg, dirName) {
 }
 
 function readLocalNpmVersion() {
-  return execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--version'], {
-    encoding: 'utf8',
-    shell: process.platform === 'win32',
-  }).trim();
+  return execNpm(['--version'], { encoding: 'utf8' }).trim();
 }
 
 function parseArgs(argv) {
   let dryRun = false;
   let trusted = false;
+  let allowPrereleaseLatest = false;
   let explicitTag;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -140,6 +151,8 @@ function parseArgs(argv) {
       dryRun = true;
     } else if (arg === '--trusted') {
       trusted = true;
+    } else if (arg === '--allow-prerelease-latest') {
+      allowPrereleaseLatest = true;
     } else if (arg === '--tag') {
       const next = argv[i + 1];
       if (!next || next.startsWith('-')) {
@@ -156,11 +169,32 @@ function parseArgs(argv) {
     }
   }
 
-  return { dryRun, trusted, explicitTag };
+  return { dryRun, trusted, allowPrereleaseLatest, explicitTag };
+}
+
+function assertPublishFilesReady(pkgDir, pkg) {
+  for (const docFile of ['README.md', 'LICENSE']) {
+    const filePath = path.join(pkgDir, docFile);
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
+      throw new Error(`Package ${pkg.name} is missing required non-empty file "${docFile}".`);
+    }
+  }
+  if (pkg.bin?.valdevra) {
+    const binPath = path.join(pkgDir, pkg.bin.valdevra);
+    if (fs.existsSync(binPath)) {
+      const binSrc = fs.readFileSync(binPath, 'utf8');
+      if (binSrc.includes('\r\n')) {
+        throw new Error(`Package ${pkg.name} CLI binary "${pkg.bin.valdevra}" must use LF line endings (found CRLF).`);
+      }
+      if (!binSrc.startsWith('#!/usr/bin/env node\n')) {
+        throw new Error(`Package ${pkg.name} CLI binary "${pkg.bin.valdevra}" must start with "#!/usr/bin/env node".`);
+      }
+    }
+  }
 }
 
 function main() {
-  const { dryRun, trusted, explicitTag } = parseArgs(process.argv.slice(2));
+  const { dryRun, trusted, allowPrereleaseLatest, explicitTag } = parseArgs(process.argv.slice(2));
   const provenance = trusted || process.env.GITHUB_ACTIONS === 'true';
 
   if (trusted) {
@@ -188,9 +222,11 @@ function main() {
     const pkgDir = path.join(rootDir, 'packages', name);
     const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
     validatePublishManifest(pkg, name);
+    assertPublishFilesReady(pkgDir, pkg);
 
     const rawTag = explicitTag && explicitTag !== 'auto' ? explicitTag : inferDistTag(pkg.version);
     const tag = validateDistTag(rawTag);
+    assertDistTagSafeForVersion(pkg.version, tag, { allowPrereleaseLatest });
     const cmdArgs = ['publish', '--access', 'public', '--tag', tag];
     if (provenance) cmdArgs.push('--provenance');
     if (dryRun) cmdArgs.push('--dry-run');

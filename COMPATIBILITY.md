@@ -17,15 +17,17 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 | **Edge Web Fetch Standard** | `TESTED` | `Request -> Response` Web Standard API (`createFetchHandler`, MCP Fetch handler, A2A Fetch handler) |
 | **Node.js 20 LTS (`^20.19.0`)** | `TESTED` | Exact minimum `v20.19.0` and `v20.20.2`: complete `release:dry-run` |
 | **Node.js 22 LTS (`>=22.12.0`)** | `TESTED` | Exact minimum `v22.12.0`: complete `release:dry-run`; `v22.24.0`: full local CI command sequence |
+| **Bun (`1.4.5`)** | `TESTED` | All `12` workspace suites and isolated `valdevra` tarball (`37/37` exports, shared signal graph, `doctor`, `init`) verified locally |
 | **pnpm / npm / Yarn Workspaces** | `SUPPORTED` | `package.json` `"workspaces": ["packages/*"]`, universal semver peer ranges (`^1.1.2`, no `workspace:*`) |
 
 **Generated Node starter requirement:** CLI-generated Node projects declare `engines.node: >=22.18.0` because their `server.ts` and TypeScript test entry run directly with Node's native TypeScript stripping. This starter-specific minimum is higher than the framework repository's own build/test minimum. Scaffold, generated tests, and `/api/health` startup smoke passed locally on Node.js `v26.15.0`; the exact `22.18.0` starter floor has not been tested here.
 
-## 2. Package Boundary Guarantees (All 11 Packages)
+## 2. Package Boundary Guarantees (`1` Public + `11` Private Internal Workspaces)
 
 | Package | Runtime Dependencies | Peer Dependencies | Boundary Rule |
 | --- | --- | --- | --- |
-| `@valdevra/types` | None (`0`) | None (`0`) | Pure TypeScript declarations only |
+| **`valdevra`** *(public)* | None (`0`) | `express`, `react`, `react-dom`, `ws` (optional) | Sole public npm package (`37` exports including `./package.json` + `valdevra` CLI bin, `engines.node: >=20.11.0`, `0` `@valdevra/*` deps/peers) |
+| `@valdevra/types` *(private)* | None (`0`) | None (`0`) | Pure TypeScript declarations only |
 | `@valdevra/core` | None (`0`) | `@valdevra/types` (optional) | Zero `react`, `react-dom`, or `node:*` runtime imports; 21 shared-chunk ESM subpaths (`./signals`, `./validator`, `./view`, `./ui`, `./form`, `./compiler`, `./styles`, `./i18n`, `./seo`, `./security`, `./testing`, `./config`, `./integrations`, etc.) |
 | `@valdevra/ai-core` | None (`0`) | `@valdevra/core`, `@valdevra/types` (optional) | Portable contracts, tool registry, HITL approvals, `./contracts` & `./tools` |
 | `@valdevra/ai-models` | None (`0`) | `@valdevra/core`, `@valdevra/ai-core` | Web `fetch` provider adapters (`./openai`, `./anthropic`, `./gemini`, `./ollama`, `./router`) |
@@ -54,7 +56,7 @@ For a first portable server example, see [Getting Started](./docs/GETTING_STARTE
 
 - `npm run typecheck:strict` — Strict TypeScript check (`strict`, `strictNullChecks`, `noImplicitAny`) across all `12` workspaces (`valdevra` + `11` private internal packages).
 - `npm run check:declarations` — Emits `.d.ts` declaration files across all workspace modules.
-- `npm run test:workspaces` — Executes independent suites for all `12` `@valdevra/*` workspaces.
+- `npm run test:workspaces` — Executes independent suites for `valdevra` and all `11` private internal `@valdevra/*` workspaces.
 - `npm run test:compatibility` — Runs strict typecheck, `.d.ts` emit, browser bundle isolation checks across core, react, all 6 AI packages, and unified `valdevra` (`esbuild --platform=browser`), plus `src/valdevra/valdevra.test.ts`. Uses the existing `tsx` runtime until Node's native type stripping is enabled by default (Node 22.18+, 23.6+, or 24+).
 - `npm run pack:check` — Packs unified `valdevra` and all `11` internal workspace tarballs, verifies `tsconfig` (`NodeNext`, `skipLibCheck: false`), runs smoke scripts in Node & `tsx`, and tests CJS `createRequire` interop.
 - `npm run valdevra -- doctor` — Runs Node.js compatibility, AI platform package checks, AI static scan, and 15-check Universal Pro Audit.

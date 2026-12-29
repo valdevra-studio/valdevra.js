@@ -6,6 +6,8 @@ Built with externalized `@valdevra/core` and `@valdevra/server` peer dependencie
 
 ## Install & Run
 
+`@valdevra/cli` is a private internal workspace distributed through the unified public package [`valdevra`](../valdevra/README.md):
+
 ```bash
 # Run directly with npx via the public unified package
 npx valdevra create my-pro-app --target node

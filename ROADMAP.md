@@ -8,7 +8,7 @@ Every capability in this repository is tracked honestly against compiled code, a
 - **IMPLEMENTED**: Source code exists in the repository with strict TypeScript types.
 - **TESTED**: Verified via automated `node --test` / `tsx --test` assertions.
 - **VERIFIED**: Exercised end-to-end against strict TypeScript, packed npm tarballs, and live server/browser checks.
-- **RELEASED**: Included in the `@valdevra/*` `1.0.0` (`latest`) package set.
+- **RELEASED**: Included in the historical `1.0.0` (`latest`) package set; current `1.1.2` work targets the single unscoped public **`valdevra`** package (prepared, not yet published).
 
 Use the [Getting Started guide](./docs/GETTING_STARTED.md) for user setup steps. This roadmap is an implementation/evidence index, not a production-readiness certification; see [CAPABILITY_AUDIT.md](./docs/CAPABILITY_AUDIT.md) for validation gaps.
 

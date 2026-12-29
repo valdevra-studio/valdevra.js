@@ -54,6 +54,20 @@ export const health = defineEndpoint({
 npx valdevra create my-pro-app --target node
 ```
 
+## Runtime Support
+
+- **Node.js:** `>=20.11.0` for the `valdevra` package (`>=22.18.0` for CLI-generated Node starters using native TypeScript stripping)
+- **Bun:** `1.4.5` verified (`37/37` exports, shared signal graph, `doctor`, `init`, and `valdevra test`)
+- **Edge & Browsers:** Standard Web Fetch (`Request` / `Response`) and ES module bundlers (zero `node:*` imports in core/UI/AI subpaths)
+
+## Documentation
+
+- [Getting Started](https://github.com/valdevra/valdevra.js/blob/main/docs/GETTING_STARTED.md)
+- [Core SDK Reference](https://github.com/valdevra/valdevra.js/blob/main/docs/CORE_SDK.md)
+- [Compatibility Matrix](https://github.com/valdevra/valdevra.js/blob/main/COMPATIBILITY.md)
+- [Security Policy](https://github.com/valdevra/valdevra.js/blob/main/SECURITY.md)
+- [Publishing Guide](https://github.com/valdevra/valdevra.js/blob/main/docs/PUBLISHING.md)
+
 ## License
 
 MIT © Valdevra Web Framework Pro (VWF)

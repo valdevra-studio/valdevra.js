@@ -2427,7 +2427,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Full-stack TypeScript web framework + opt-in AI distributed as unified valdevra (11 private internal workspaces, 0 external runtime dependencies).',
     keyExports: ['createValdevraApp', 'defineConfig', 'defineModule', 'definePlugin'],
     cliCommands: ['valdevra create <name>', 'valdevra init [dir]', 'valdevra doctor'],
-    example: `import { createValdevraApp } from '@valdevra/core';\n\nconst app = createValdevraApp({ config: { appName: 'edge-service', target: 'edge' } });\nawait app.start();\n`,
+    example: `import { createValdevraApp } from 'valdevra';\n\nconst app = createValdevraApp({ config: { appName: 'edge-service', target: 'edge' } });\nawait app.start();\n`,
     docFile: 'README.md',
   },
   {
@@ -2453,7 +2453,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Topological module ordering, priority plugins, symbol-token DI container with captive-dependency checks, extension points, and health probes.',
     keyExports: ['createValdevraApp', 'defineModule', 'definePlugin', 'createToken', 'createContainer', 'createChildContainer'],
     cliCommands: ['valdevra generate module <name>', 'valdevra inspect modules', 'valdevra doctor'],
-    example: `import { createToken, defineModule } from '@valdevra/core';\n\nexport const ClockToken = createToken<() => number>('clock');\nexport const clockModule = defineModule({\n  id: 'clock',\n  version: '1.0.0',\n  onInit(ctx) {\n    ctx.container.registerValue(ClockToken, () => Date.now());\n  },\n});\n`,
+    example: `import { createToken, defineModule } from 'valdevra';\n\nexport const ClockToken = createToken<() => number>('clock');\nexport const clockModule = defineModule({\n  id: 'clock',\n  version: '1.0.0',\n  onInit(ctx) {\n    ctx.container.registerValue(ClockToken, () => Date.now());\n  },\n});\n`,
     docFile: 'docs/CORE_SDK.md',
   },
   {
@@ -2463,7 +2463,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Zero-glitch push-pull signals, lazy computeds, writableComputed, effectScope, O(1) createSelector, reactive Map/Set/Array proxies, and watch().',
     keyExports: ['signal', 'computed', 'writableComputed', 'effect', 'batch', 'effectScope', 'reactive', 'watch'],
     cliCommands: ['valdevra bench'],
-    example: `import { computed, signal, batch } from '@valdevra/core/signals';\n\nconst count = signal(2);\nconst doubled = computed(() => count.get() * 2);\nbatch(() => count.set(5));\n`,
+    example: `import { computed, signal, batch } from 'valdevra/signals';\n\nconst count = signal(2);\nconst doubled = computed(() => count.get() * 2);\nbatch(() => count.set(5));\n`,
   },
   {
     id: 'router',
@@ -2472,7 +2472,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Typed routes, dynamic params, nested layouts, middleware chains, SWR route cache, history binding, and Web Fetch dispatch.',
     keyExports: ['defineTypedRoute', 'createRouter', 'bindBrowserRouter', 'createRouteRequestHandler', 'createRemoteRouteClient'],
     cliCommands: ['valdevra generate route <name>', 'valdevra inspect routes'],
-    example: `import { createRouter, defineTypedRoute } from '@valdevra/core/router';\n\nconst homeRoute = defineTypedRoute({ path: '/projects/:id', loader: ({ params }) => ({ id: params.id }) });\nconst router = createRouter([homeRoute]);\n`,
+    example: `import { createRouter, defineTypedRoute } from 'valdevra/router';\n\nconst homeRoute = defineTypedRoute({ path: '/projects/:id', loader: ({ params }) => ({ id: params.id }) });\nconst router = createRouter([homeRoute]);\n`,
   },
   {
     id: 'data',
@@ -2481,7 +2481,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Parallel/deferred NDJSON data loaders, prototype-safe SafeWire ($vwf: 1) serialization, SWR data cache, and CSRF-protected server actions.',
     keyExports: ['defineDataLoader', 'deferData', 'serializeWireData', 'createDataClient', 'defineAction', 'createActionClient'],
     cliCommands: ['valdevra generate api <name>'],
-    example: `import { defineDataLoader, createDataClient } from '@valdevra/core/data';\n\nconst statusLoader = defineDataLoader({ id: 'status', run: () => ({ healthy: true }) });\nconst client = createDataClient();\n`,
+    example: `import { defineDataLoader, createDataClient } from 'valdevra/data';\n\nconst statusLoader = defineDataLoader({ id: 'status', run: () => ({ healthy: true }) });\nconst client = createDataClient();\n`,
   },
   {
     id: 'view',
@@ -2490,7 +2490,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Zero-React fine-grained DOM mountView(), keyed LIS <For>, slots, ErrorBoundary, islands hydration, and XSS-safe streaming SSR.',
     keyExports: ['defineComponent', 'h', 'Show', 'For', 'mountView', 'hydrateView', 'renderViewToString', 'renderViewToStream'],
     cliCommands: ['valdevra generate view <name>', 'valdevra generate component <name>'],
-    example: `import { defineComponent, h, renderViewToString } from '@valdevra/core/view';\n\nconst Badge = defineComponent<{ label: string }>((props) => h('span', null, props.label));\nconst { html } = renderViewToString(h(Badge, { label: 'Edge Ready' }));\n`,
+    example: `import { defineComponent, h, renderViewToString } from 'valdevra/view';\n\nconst Badge = defineComponent<{ label: string }>((props) => h('span', null, props.label));\nconst { html } = renderViewToString(h(Badge, { label: 'Edge Ready' }));\n`,
   },
   {
     id: 'form',
@@ -2499,7 +2499,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Signal-driven forms with async AbortController validation, field arrays, FormData round-tripping, drafts, and v.* runtime schemas.',
     keyExports: ['createForm', 'parseFormData', 'fromFormData', 'bindFormElement', 'v'],
     cliCommands: ['valdevra generate form <name>', 'valdevra generate schema <name>'],
-    example: `import { createForm } from '@valdevra/core/form';\nimport { v } from '@valdevra/core/validator';\n\nconst form = createForm({ id: 'login', schema: v.object({ email: v.string().email() }), initialValues: { email: '' } });\n`,
+    example: `import { createForm } from 'valdevra/form';\nimport { v } from 'valdevra/validator';\n\nconst form = createForm({ id: 'login', schema: v.object({ email: v.string().email() }), initialValues: { email: '' } });\n`,
   },
   {
     id: 'compiler',
@@ -2508,7 +2508,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Lexical JSX/directive scanner, compiler plugin hooks, shared chunk splitting, intra-chunk tree-shaking, VLQ source maps, and incremental watch.',
     keyExports: ['compileValdevraProject', 'compileValdevraDualTarget', 'createIncrementalCompiler', 'defineCompilerPlugin'],
     cliCommands: ['valdevra build --dual --tree-shake', 'valdevra dev --native --smoke', 'valdevra analyze'],
-    example: `import { compileValdevraProject } from '@valdevra/core/compiler';\n\nconst out = compileValdevraProject({ entry: 'src/main.ts', modules: [{ file: 'src/main.ts', source: 'export const ok = true;' }] });\n`,
+    example: `import { compileValdevraProject } from 'valdevra/compiler';\n\nconst out = compileValdevraProject({ entry: 'src/main.ts', modules: [{ file: 'src/main.ts', source: 'export const ok = true;' }] });\n`,
   },
   {
     id: 'styles',
@@ -2517,7 +2517,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'CSS nesting expansion, escape-safe selector scoping, CSS Modules composes, design tokens, and SRI Web Crypto asset manifests.',
     keyExports: ['scopeCss', 'compileCssModule', 'defineDesignTokens', 'buildAssetManifest', 'buildAssetManifestAsync'],
     cliCommands: ['valdevra build', 'valdevra analyze'],
-    example: `import { scopeCss, defineDesignTokens } from '@valdevra/core/styles';\n\nconst scoped = scopeCss('.card { &:hover { opacity: 0.9; } }', 'card.css');\n`,
+    example: `import { scopeCss, defineDesignTokens } from 'valdevra/styles';\n\nconst scoped = scopeCss('.card { &:hover { opacity: 0.9; } }', 'card.css');\n`,
   },
   {
     id: 'i18n',
@@ -2526,7 +2526,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Locale detection across path/query/cookie/header, Intl plurals, RTL direction tracking, hreflang alternates, and catalog completeness checks.',
     keyExports: ['createI18n', 'detectLocaleFromRequest', 'buildHreflangAlternates', 'localizePath'],
     cliCommands: ['valdevra generate i18n <name>'],
-    example: `import { createI18n } from '@valdevra/core/i18n';\n\nconst i18n = createI18n({ defaultLocale: 'en', supportedLocales: ['en', 'es'], messages: { en: { hello: 'Hi' }, es: { hello: 'Hola' } } });\n`,
+    example: `import { createI18n } from 'valdevra/i18n';\n\nconst i18n = createI18n({ defaultLocale: 'en', supportedLocales: ['en', 'es'], messages: { en: { hello: 'Hi' }, es: { hello: 'Hola' } } });\n`,
   },
   {
     id: 'seo',
@@ -2535,7 +2535,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Meta/OpenGraph builders, canonical normalization, XML sitemaps, quote-safe HTML accessibility audit, roving tabindex, and FocusTrap.',
     keyExports: ['mergePageMetadata', 'renderSeoHeadTags', 'auditSeoMetadata', 'auditAccessibilityHtml', 'createFocusTrap', 'generateSitemapXml'],
     cliCommands: ['valdevra audit a11y', 'valdevra audit seo'],
-    example: `import { auditAccessibilityHtml, mergePageMetadata } from '@valdevra/core/seo';\n\nconst report = auditAccessibilityHtml('<html lang="en"><head><title>App</title></head><body><main><h1>OK</h1></main></body></html>');\n`,
+    example: `import { auditAccessibilityHtml, mergePageMetadata } from 'valdevra/seo';\n\nconst report = auditAccessibilityHtml('<html lang="en"><head><title>App</title></head><body><main><h1>OK</h1></main></body></html>');\n`,
   },
   {
     id: 'security',
@@ -2544,7 +2544,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'HTML allowlist sanitization, DNS-rebinding SSRF safe fetch, Web Crypto CSRF & request signing, prototype guards, and security header builders.',
     keyExports: ['sanitizeHtmlSubset', 'sanitizeUrl', 'createSafeFetch', 'createCsrfTokenManager', 'buildSecurityHeaders', 'auditSecurityConfig'],
     cliCommands: ['valdevra audit security', 'valdevra lint'],
-    example: `import { buildSecurityHeaders, sanitizeHtmlSubset } from '@valdevra/core/security';\n\nconst clean = sanitizeHtmlSubset('<p onclick="x()">Safe</p>');\nconst headers = buildSecurityHeaders();\n`,
+    example: `import { buildSecurityHeaders, sanitizeHtmlSubset } from 'valdevra/security';\n\nconst clean = sanitizeHtmlSubset('<p onclick="x()">Safe</p>');\nconst headers = buildSecurityHeaders();\n`,
     docFile: 'SECURITY.md',
   },
   {
@@ -2554,7 +2554,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Edge Web Fetch + Express adapters, connection pools, parameterized SQL repositories, TOTP MFA, OAuth2/OIDC, WebSocket/SSE hub, jobs, GraphQL, and RSC.',
     keyExports: ['createFetchHandler', 'createRepository', 'createServerSessionStore', 'createJobQueue', 'createRealtimeHub', 'createGraphqlHandler'],
     cliCommands: ['valdevra migrate status', 'valdevra generate graphql <name>', 'valdevra generate rsc <name>'],
-    example: `import { createFetchHandler, defineEndpoint } from '@valdevra/server';\n\nconst handler = createFetchHandler({ endpoints: [defineEndpoint({ id: 'health', summary: 'Health check', method: 'GET', path: '/health', handler: () => ({ ok: true }) })] });\n`,
+    example: `import { createFetchHandler, defineEndpoint } from 'valdevra/server';\n\nconst handler = createFetchHandler({ endpoints: [defineEndpoint({ id: 'health', summary: 'Health check', method: 'GET', path: '/health', handler: () => ({ ok: true }) })] });\n`,
     docFile: 'packages/server/README.md',
   },
   {
@@ -2564,7 +2564,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
     summary: 'Expect assertions, spies, fake clocks, snapshot store, view test renderer, and server HTTP test client.',
     keyExports: ['expect', 'createTestSuite', 'createSpy', 'createFakeClock', 'renderTestView', 'createTestHttpClient'],
     cliCommands: ['valdevra test [dir]', 'valdevra typecheck [dir]'],
-    example: `import { expect, createFakeClock } from '@valdevra/core/testing';\n\nconst clock = createFakeClock();\nclock.tick(500);\nexpect(clock.now()).toBeGreaterThan(0);\n`,
+    example: `import { expect, createFakeClock } from 'valdevra/testing';\n\nconst clock = createFakeClock();\nclock.tick(500);\nexpect(clock.now()).toBeGreaterThan(0);\n`,
   },
   {
     id: 'deploy',
@@ -2590,7 +2590,7 @@ const VALDEVRA_DOCS_CATALOG: readonly ValdevraDocsTopic[] = [
 
 function collectLocalDocFiles(rootDir: string): string[] {
   const found: string[] = [];
-  const rootCandidates = ['README.md', 'ARCHITECTURE.md', 'COMPATIBILITY.md', 'SECURITY.md', 'CHANGELOG.md', 'ROADMAP.md'];
+  const rootCandidates = ['README.md', 'ARCHITECTURE.md', 'COMPATIBILITY.md', 'SECURITY.md', 'CHANGELOG.md', 'ROADMAP.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md'];
   for (const name of rootCandidates) {
     if (fs.existsSync(path.join(rootDir, name))) found.push(name);
   }
@@ -3106,21 +3106,31 @@ export async function runValdevraCli(
     const hasTsTests = testSourceFiles.some((f) => /\.[cm]?tsx?$/i.test(f));
     const supportsNativeTsStrip = nodeSupportsNativeTsStrip();
 
+    const isBunRuntime = Boolean((process.versions as Record<string, unknown>).bun);
     const nodeArgs: string[] = [];
-    let runner: 'node' | 'node+tsx' = 'node';
-    if (hasTsxTests || (hasTsTests && !supportsNativeTsStrip)) {
-      const tsxLoader = findRuntimeToolFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
-      if (tsxLoader) {
-        nodeArgs.push('--import', pathToFileURL(tsxLoader).href);
-        runner = 'node+tsx';
+    let runner: 'node' | 'node+tsx' | 'bun' = isBunRuntime ? 'bun' : 'node';
+    if (isBunRuntime) {
+      nodeArgs.push('test');
+      if (namePattern) nodeArgs.push('--test-name-pattern', namePattern);
+      if (concurrency !== undefined) nodeArgs.push('--concurrency', String(concurrency));
+      if (reporter === 'junit') nodeArgs.push('--reporter=junit');
+      if (timeoutMs !== undefined) nodeArgs.push('--timeout', String(timeoutMs));
+      if (parsed.values.only) nodeArgs.push('--only');
+    } else {
+      if (hasTsxTests || (hasTsTests && !supportsNativeTsStrip)) {
+        const tsxLoader = findRuntimeToolFile(targetDir, ['node_modules', 'tsx', 'dist', 'loader.mjs']);
+        if (tsxLoader) {
+          nodeArgs.push('--import', pathToFileURL(tsxLoader).href);
+          runner = 'node+tsx';
+        }
       }
+      nodeArgs.push('--test');
+      if (namePattern) nodeArgs.push(`--test-name-pattern=${namePattern}`);
+      if (concurrency !== undefined) nodeArgs.push(`--test-concurrency=${concurrency}`);
+      if (reporter) nodeArgs.push(`--test-reporter=${reporter}`);
+      if (timeoutMs !== undefined) nodeArgs.push(`--test-timeout=${timeoutMs}`);
+      if (parsed.values.only) nodeArgs.push('--test-only');
     }
-    nodeArgs.push('--test');
-    if (namePattern) nodeArgs.push(`--test-name-pattern=${namePattern}`);
-    if (concurrency !== undefined) nodeArgs.push(`--test-concurrency=${concurrency}`);
-    if (reporter) nodeArgs.push(`--test-reporter=${reporter}`);
-    if (timeoutMs !== undefined) nodeArgs.push(`--test-timeout=${timeoutMs}`);
-    if (parsed.values.only) nodeArgs.push('--test-only');
     for (const f of explicitFiles) {
       nodeArgs.push(f);
     }
@@ -6217,7 +6227,8 @@ export async function createValdevraDevServer(
 
     try {
       const watcher = fs.watch(rootDir, { recursive: true }, (_eventType, filename) => {
-        if (filename) queueFileChange(String(filename));
+        const safeName = filename ? toSafeString(filename) : '';
+        if (safeName) queueFileChange(safeName);
       });
       watchers.push(watcher);
     } catch {
@@ -6241,7 +6252,8 @@ export async function createValdevraDevServer(
       for (const dir of watchDirs) {
         try {
           const w = fs.watch(dir, (_ev, filename) => {
-            if (filename) queueFileChange(path.join(dir, String(filename)));
+            const safeName = filename ? toSafeString(filename) : '';
+            if (safeName) queueFileChange(path.join(dir, safeName));
           });
           watchers.push(w);
         } catch {

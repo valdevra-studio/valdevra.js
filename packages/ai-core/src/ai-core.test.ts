@@ -1180,5 +1180,40 @@ test('@valdevra/ai-core ADR-366: types, models, and agents guard malformed input
   );
 });
 
+test('ADR-377: assertPermission and extractToolJsonSchema handle null-prototype and throwing toString values safely', () => {
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  const throwingObj = {
+    toString() {
+      throw new Error('cannot stringify');
+    },
+  };
 
+  const auditLog = createAuditLog();
+  const inv = createInvocationContext({
+    agentName: 'adr377',
+    grantedPermissions: ['safe:read'],
+    auditLog,
+  });
+
+  assert.throws(
+    () => inv.assertPermission(nullProto as never),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'TOOL_PERMISSION_DENIED'
+  );
+  assert.throws(
+    () => inv.assertPermission(throwingObj as never),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'TOOL_PERMISSION_DENIED'
+  );
+  const deniedEntries = auditLog.query({ category: 'permission', outcome: 'denied' });
+  assert.equal(deniedEntries.length, 2);
+  assert.ok(deniedEntries.every((e) => (e.detail ?? '').includes('lacks required permission ""')));
+
+  assert.deepEqual(
+    extractToolJsonSchema({ _def: { typeName: nullProto } } as never),
+    { type: 'object', properties: {}, additionalProperties: true }
+  );
+  assert.deepEqual(
+    extractToolJsonSchema({ _def: { typeName: throwingObj } } as never),
+    { type: 'object', properties: {}, additionalProperties: true }
+  );
+});
 

@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 599,
-  workspaceTestsPassed: 599,
+  workspaceTestsCount: 603,
+  workspaceTestsPassed: 603,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-376',
-    adrCount: overrides.adrCount ?? 367,
+    latestAdr: overrides.latestAdr ?? 'ADR-381',
+    adrCount: overrides.adrCount ?? 372,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -84,7 +84,7 @@ export function captureAnalyticsSnapshot(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
   const label =
-    options.label ?? 'Server Modules toSafeString Hardening (ADR-376)';
+    options.label ?? 'Manual Publishing Guide & Release Script Hardening (ADR-381)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,
@@ -361,7 +361,6 @@ export function createAnalyticsSnapshotStore(
         createBaselineAnalyticsSnapshot(),
         captureAnalyticsSnapshot({
           sequence: 2,
-          label: 'Shared toSafeString Hardening (ADR-374)',
         }),
       ];
   const listeners = new Set<

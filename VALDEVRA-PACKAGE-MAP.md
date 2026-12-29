@@ -1,11 +1,11 @@
 # Valdevra.js (`VWF`) — Package Map
 
-**Last synchronized:** `2026-12-28` (`ADR-372`)  
+**Last synchronized:** `2026-12-29` (`ADR-381`)  
 Valdevra.js ships as **1 public unified package** (`valdevra`, `37` exports including `./package.json` + `valdevra` CLI binary) built from **11 private internal workspaces** (`12` workspaces total), all at version **`1.1.2`** (prepared workspace source release; not yet published to npm), with **`0` external runtime dependencies** and **`0` `workspace:` leaks** verified by `npm run pack:check`.
 
 | Package | Visibility | Exports | Optional / Peer Deps | Runtime Target |
 | --- | --- | ---: | --- | --- |
-| **`valdevra`** | **Public** (`npm`) | `37` (`.` + `35` subpaths + `./package.json` + `valdevra` bin) | `react`, `react-dom`, `express`, `ws` (optional peers) | Browser, Edge, Node.js (`^20.19.0 || >=22.12.0`) |
+| **`valdevra`** | **Public** (`npm`) | `37` (`.` + `35` subpaths + `./package.json` + `valdevra` bin) | `react`, `react-dom`, `express`, `ws` (optional peers) | Browser, Edge, Node.js (`>=20.11.0`; root repo Vite 8 requires `^20.19.0 \|\| >=22.12.0`) |
 | `@valdevra/types` | Private workspace | `1` | None | Pure `.d.ts` contracts |
 | `@valdevra/core` | Private workspace | `22` (`.` + `21` subpaths) | `@valdevra/types` (optional peer) | Browser, Edge, Node.js (`0` `node:*`, `0` `react`) |
 | `@valdevra/ai-core` | Private workspace | `3` | `@valdevra/core` (peer) | Browser, Edge, Node.js |

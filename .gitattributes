@@ -9,3 +9,4 @@
 *.md text eol=lf
 *.sh text eol=lf
 packages/cli/dist/bin.js text eol=lf
+packages/valdevra/dist/cli/bin.js text eol=lf

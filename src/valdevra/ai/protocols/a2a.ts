@@ -1,4 +1,4 @@
-import { isPlainObject, utf8 } from '../../runtimeInternals.ts';
+import { isPlainObject, toSafeString, utf8 } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { createInvocationContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -524,7 +524,10 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
           parts: [
             {
               kind: 'text',
-              text: String(pendingApproval.reason ?? 'Approval required before execution'),
+              text: toSafeString(
+                pendingApproval.reason ?? 'Approval required before execution',
+                'Approval required before execution'
+              ),
             },
             { kind: 'data', data: { approvalRequest: pendingApproval } },
           ],

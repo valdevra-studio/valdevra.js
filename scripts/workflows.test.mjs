@@ -1,16 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeNextVersion, updateInternalPeerRanges } from './bump-version.mjs';
+import { bumpWorkspaceVersion, computeNextVersion, parseBumpArgs, updateInternalPeerRanges } from './bump-version.mjs';
 import { updateChangelogForRelease } from './release-changelog.mjs';
 import {
   EXPECTED_PUBLIC_PACKAGE_NAME,
   EXPECTED_REPOSITORY_URL,
   PRIVATE_INTERNAL_WORKSPACES,
   PUBLISH_ORDER,
+  assertDistTagSafeForVersion,
+  inferDistTag,
   isNpmVersionTrustedReady,
+  isPrereleaseVersion,
   validateDistTag,
   validatePrivateInternalManifest,
   validatePublishManifest,
@@ -67,15 +71,26 @@ test('release version helpers compute SemVer bumps, prereleases, and update inte
     '@valdevra/types': '^1.1.0',
     react: '^18.0.0 || ^19.0.0',
   });
+  assert.deepEqual(parseBumpArgs(['minor', '--pre', 'next']), { rawArg: 'minor', prereleaseTag: 'next' });
+  assert.deepEqual(parseBumpArgs(['patch', '--pre=rc']), { rawArg: 'patch', prereleaseTag: 'rc' });
+  assert.throws(() => parseBumpArgs(['minor', '--pre']), /Missing value/);
+  assert.throws(() => parseBumpArgs(['minor', '--typo']), /Unknown flag/);
+  assert.throws(() => parseBumpArgs(['1.2.0', '--pre', 'next']), /explicit SemVer/);
+  assert.throws(() => parseBumpArgs(['patch', 'extra']), /extra argument/);
 });
 
-test('changelog helper prepends automated release entry idempotently', () => {
+test('changelog helper prepends automated or manual release entry idempotently and validates ISO dates', () => {
   const sample = '# Changelog\n\n## `1.1.2` — Previous\n\n- Old item\n';
   const updated = updateChangelogForRelease(sample, '1.1.3', '2026-12-25');
   assert.match(updated, /## `1\.1\.3` — Automated Release \(2026-12-25\)/);
   assert.ok(updated.indexOf('## `1.1.3`') < updated.indexOf('## `1.1.2`'));
   assert.equal(updateChangelogForRelease(updated, '1.1.3', '2026-12-26'), updated);
+  const manual = updateChangelogForRelease(sample, '1.1.3', '2026-12-25', { manual: true });
+  assert.match(manual, /## `1\.1\.3` — Manual Release \(2026-12-25\)/);
+  assert.match(manual, /prepared manually for `valdevra`/);
   assert.throws(() => updateChangelogForRelease(sample, 'not-a-semver'));
+  assert.throws(() => updateChangelogForRelease(sample, '1.1.3', '2026-02-31'), /Invalid calendar date/);
+  assert.throws(() => updateChangelogForRelease(sample, '1.1.3', 'not-a-date'), /Invalid release date/);
 });
 
 test('release workflow automates version bump, changelog, verification, tag, and GitHub Release safely', () => {
@@ -216,4 +231,63 @@ test('publish-packages helpers validate dist-tags, npm OIDC versions, private in
       'valdevra'
     )
   );
+});
+
+test('bumpWorkspaceVersion updates all manifests, runtime.ts, and escaped codegen.ts sdkVersion fail-closed', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'valdevra-bump-check-'));
+  try {
+    for (const dirName of [...PRIVATE_INTERNAL_WORKSPACES, 'valdevra']) {
+      const pkgDir = path.join(tmpDir, 'packages', dirName);
+      fs.mkdirSync(pkgDir, { recursive: true });
+      fs.copyFileSync(path.join(rootPath, 'packages', dirName, 'package.json'), path.join(pkgDir, 'package.json'));
+    }
+    fs.mkdirSync(path.join(tmpDir, 'src', 'valdevra'), { recursive: true });
+    fs.copyFileSync(path.join(rootPath, 'src', 'valdevra', 'runtime.ts'), path.join(tmpDir, 'src', 'valdevra', 'runtime.ts'));
+    fs.copyFileSync(path.join(rootPath, 'src', 'valdevra', 'codegen.ts'), path.join(tmpDir, 'src', 'valdevra', 'codegen.ts'));
+
+    const res = bumpWorkspaceVersion('2.0.0', tmpDir);
+    assert.deepEqual(res, { nextVersion: '2.0.0', sdkRange: '^2.0.0' });
+
+    const codegen = fs.readFileSync(path.join(tmpDir, 'src', 'valdevra', 'codegen.ts'), 'utf8');
+    assert.match(codegen, /const sdkVersion = escapeSingleQuoted\(spec\.sdkVersion \?\? '\^2\.0\.0'\);/);
+
+    const runtime = fs.readFileSync(path.join(tmpDir, 'src', 'valdevra', 'runtime.ts'), 'utf8');
+    assert.match(runtime, /export const VALDEVRA_SDK_VERSION = '2\.0\.0';/);
+    assert.match(runtime, /export const VALDEVRA_RELEASE = '2\.0\.0';/);
+
+    fs.writeFileSync(path.join(tmpDir, 'src', 'valdevra', 'codegen.ts'), '// broken\n', 'utf8');
+    assert.throws(() => bumpWorkspaceVersion('2.0.1', tmpDir), /default sdkVersion/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('.gitignore excludes local secrets, npm credentials, tarballs, and build outputs', () => {
+  const gitignore = fs.readFileSync(path.join(rootPath, '.gitignore'), 'utf8').split(/\r?\n/);
+  for (const required of ['.env*', '!.env.example', '.npmrc', '*.tgz', 'dist/', 'packages/*/dist/']) {
+    assert.ok(gitignore.includes(required), `Missing ${required} in .gitignore`);
+  }
+});
+
+test('dist-tag inference strips SemVer build metadata and blocks accidental prerelease latest publishes', () => {
+  assert.equal(isPrereleaseVersion('1.2.0'), false);
+  assert.equal(isPrereleaseVersion('1.2.0+build.1-foo'), false);
+  assert.equal(isPrereleaseVersion('1.2.0-next.0'), true);
+  assert.equal(isPrereleaseVersion('1.2.0-next+build.1'), true);
+
+  assert.equal(inferDistTag('1.2.0'), 'latest');
+  assert.equal(inferDistTag('1.2.0+build.1-foo'), 'latest');
+  assert.equal(inferDistTag('1.2.0-next.0'), 'next');
+  assert.equal(inferDistTag('1.2.0-next+build.1'), 'next');
+  assert.equal(validateDistTag(inferDistTag('1.2.0-next+build.1')), 'next');
+
+  assert.doesNotThrow(() => assertDistTagSafeForVersion('1.2.0', 'latest'));
+  assert.doesNotThrow(() => assertDistTagSafeForVersion('1.2.0-next.0', 'next'));
+  assert.throws(() => assertDistTagSafeForVersion('1.2.0-next.0', 'latest'), /prerelease/i);
+  assert.doesNotThrow(() =>
+    assertDistTagSafeForVersion('1.2.0-next.0', 'latest', { allowPrereleaseLatest: true })
+  );
+
+  const gitattributes = fs.readFileSync(path.join(rootPath, '.gitattributes'), 'utf8').split(/\r?\n/);
+  assert.ok(gitattributes.includes('packages/valdevra/dist/cli/bin.js text eol=lf'));
 });

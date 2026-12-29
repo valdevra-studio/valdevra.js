@@ -1,6 +1,6 @@
 import { createConsoleLoggerAdapter, type ValdevraLoggerAdapter } from '../adapters.ts';
 import { UNSAFE_KEYS } from '../htmlInternals.ts';
-import { isPlainObject, setOwn, setSafeOwn } from '../runtimeInternals.ts';
+import { isPlainObject, setOwn, setSafeOwn, toSafeString } from '../runtimeInternals.ts';
 import type {
   AuditLog,
   createCapabilityRegistry,
@@ -390,7 +390,7 @@ export function createInvocationContext(
             outcome: 'denied',
             actorId: ctx.actorId,
             resource: typeof permission === 'string' ? permission : '',
-            detail: `Agent "${agentName}" lacks required permission "${typeof permission === 'string' ? permission : String(permission)}"`,
+            detail: `Agent "${agentName}" lacks required permission "${typeof permission === 'string' ? permission : toSafeString(permission)}"`,
           });
           throw new ValdevraAiError(
             'TOOL_PERMISSION_DENIED',

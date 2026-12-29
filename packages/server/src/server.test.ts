@@ -14771,7 +14771,7 @@ test('ADR-312: generateTypeScriptClient enforces RFC 9110 header tokens and reus
   assert.ok(code.includes('private setOwn('));
   assert.equal((code.match(/Object\.defineProperty\(/g) ?? []).length, 1);
   assert.ok(code.includes("/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/"));
-  assert.ok(code.includes('this.setOwn(out, k, String(v));'));
+  assert.ok(code.includes('this.setOwn(out, k, headerVal);'));
   assert.ok(code.includes('this.setOwn(out, k, this.sanitizeJson(v, depth + 1, seen));'));
   const { transformSync } = await import('esbuild');
   const transpiled = transformSync(code.replace(/\bexport\s+/g, ''), {
@@ -17733,3 +17733,122 @@ test('ADR-376: server modules format null-prototype and unstringifiable values s
   assert.ok(signedWithBadHeader.signature.length > 0);
 });
 
+test('ADR-377: testHttp and RSC serialize null-prototype and throwing toString values safely', async () => {
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('no string');
+    },
+  };
+
+  let seenUrl = '';
+  const client = createTestHttpClient(async (req) => {
+    seenUrl = req.url;
+    return new Response('ok', { status: 200 });
+  });
+  const res = await client.get('/search', {
+    query: { a: nullProto as never, b: throwingObj as never, ok: 'yes' },
+  });
+  assert.equal(res.status, 200);
+  const parsed = new URL(seenUrl);
+  assert.equal(parsed.searchParams.get('a'), '');
+  assert.equal(parsed.searchParams.get('b'), '');
+  assert.equal(parsed.searchParams.get('ok'), 'yes');
+  assert.throws(
+    () => res.expectCookie(nullProto as never),
+    /Expected response Set-Cookie "" to be present/
+  );
+  assert.throws(
+    () => res.expectCookie(throwingObj as never),
+    /Expected response Set-Cookie "" to be present/
+  );
+
+  const { rscElement, renderRscFlightStream } = await import('../../../src/valdevra/rsc.ts');
+  const flight = renderRscFlightStream({
+    root: rscElement(nullProto as never, {
+      nested: rscElement(throwingObj as never, { label: 'safe' }),
+    }),
+  });
+  const reader = flight.stream.getReader();
+  const decoder = new TextDecoder();
+  let body = '';
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    body += decoder.decode(chunk.value, { stream: true });
+  }
+  assert.ok(body.includes('["$","",null'));
+  assert.ok(body.includes('"label":"safe"'));
+});
+
+test('ADR-378: OpenAPI generator and emitted client handle null-prototype, throwing toString, and non-string token safely', async () => {
+  const { generateOpenApiSpec, generateTypeScriptClient } = await import(
+    '../../../src/valdevra/openapi.ts'
+  );
+  const nullProto = Object.create(null);
+  const throwingObj = {
+    toString() {
+      throw new Error('no string');
+    },
+  };
+
+  const spec = generateOpenApiSpec({
+    title: 'ADR-378 API',
+    version: '1.0.0',
+    serverUrl: 'https://api.example.com',
+    endpoints: [
+      {
+        id: 'safeCheck',
+        method: 'GET',
+        path: '/safe',
+        statusCode: nullProto as never,
+        summary: throwingObj as never,
+        handler: async () => new Response('ok'),
+      },
+    ],
+  });
+  assert.ok(spec.paths['/safe']?.get);
+  const code = generateTypeScriptClient(
+    {
+      ...spec,
+      openapi: throwingObj as never,
+      info: { title: nullProto as never, version: throwingObj as never },
+    } as never,
+    [
+      {
+        id: 'headCheck',
+        method: 'HEAD' as never,
+        path: '/head',
+        summary: nullProto as never,
+        handler: async () => new Response(null, { status: 204 }),
+      },
+    ]
+  );
+  assert.ok(code.includes('private toSafeString('));
+
+  const { transformSync } = await import('esbuild');
+  const transpiled = transformSync(code.replace(/\bexport\s+/g, ''), {
+    loader: 'ts',
+    target: 'es2022',
+  }).code;
+  const ClientCtor = new Function(`${transpiled}; return ValdevraApiClient;`)() as new (
+    baseUrl?: unknown,
+    token?: unknown
+  ) => {
+    headers: (extra?: Record<string, unknown>) => Record<string, string>;
+    serializeQuery: (query?: Record<string, unknown>) => string;
+  };
+
+  const client = new ClientCtor(nullProto);
+  assert.deepEqual(
+    client.headers({ 'x-null': nullProto, 'x-throw': throwingObj, 'x-num': 3 }),
+    { 'x-null': '', 'x-throw': '', 'x-num': '3' }
+  );
+  assert.equal(
+    client.serializeQuery({ a: nullProto, b: throwingObj, ok: '1' }),
+    '?a=&b=&ok=1'
+  );
+
+  const badTokenClient = new ClientCtor('https://api.example.com', throwingObj);
+  assert.throws(() => badTokenClient.headers(), /Invalid authorization token/);
+});

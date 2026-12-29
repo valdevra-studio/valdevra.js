@@ -3,7 +3,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_RSC_KEYS,
 } from './htmlInternals.ts';
-import { fnv1aHex, isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, setOwn as setProp, utf8, utf8Dec } from './runtimeInternals.ts';
+import { fnv1aHex, isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, setOwn as setProp, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -415,7 +415,7 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
               } else if (isClientRef(value.type)) {
                 serializedType = ensureModuleRef(value.type);
               } else {
-                serializedType = String(value.type);
+                serializedType = toSafeString(value.type);
               }
 
               const safeElementProps =

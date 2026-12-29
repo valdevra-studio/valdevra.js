@@ -116,4 +116,4 @@ npm run docs:check
 npm run release:dry-run
 ```
 
-`release:dry-run` builds and verifies the packages and Studio application; it does not publish to npm. CI and the package-publishing workflow also run `bun audit`. See [Contributing](../CONTRIBUTING.md), the [Compatibility Matrix](../COMPATIBILITY.md), and the [Core SDK specification](CORE_SDK.md) for additional requirements.
+`release:dry-run` builds and verifies the packages and Studio application; it does not publish to npm. CI and the package-publishing workflow also run `bun audit`. See [Contributing](../CONTRIBUTING.md), the [Publishing guide](PUBLISHING.md), the [Compatibility Matrix](../COMPATIBILITY.md), and the [Core SDK specification](CORE_SDK.md) for additional requirements.

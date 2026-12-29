@@ -25,8 +25,8 @@ This is a repository/source-and-test evidence checkpoint, not a third-party cert
 
 | # | Category | Implementation and behavior evidence | Status | Remaining validation |
 |---:|---|---|---|---|
-| 1 | Project foundation and governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/workflows/`, `VALDEVRA-DECISIONS/` (`ADR-013`–`ADR-235`); `workflows:check` (`6/6`) | `TESTED` | Enable GitHub Dependabot vulnerability alerts & automated security fixes (admin action) |
-| 2 | Monorepo and package infrastructure | 11 zero-external-dep `@valdevra/*` workspaces (`1.1.2`), `scripts/{build-packages,verify-pack,check-declarations,bump-version}.mjs`, `test:compatibility`, `pack:check` | `TESTED` | Publish `1.1.2` to npm when authorized; run hosted Ubuntu CI matrix |
+| 1 | Project foundation and governance | `package.json`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `.github/workflows/`, `VALDEVRA-DECISIONS/` (`ADR-013`–`ADR-381`); `workflows:check` (`12/12`) | `TESTED` | Enable GitHub Dependabot vulnerability alerts & automated security fixes (admin action) |
+| 2 | Monorepo and package infrastructure | `1` public unified `valdevra` package (`37` exports, `1.1.2`) + `11` private internal zero-external-dep `@valdevra/*` workspaces, `scripts/{build-packages,verify-pack,check-declarations,bump-version}.mjs`, `test:compatibility`, `pack:check` | `TESTED` | Publish `1.1.2` to npm when authorized; run hosted Ubuntu CI matrix |
 | 3 | Core SDK | `src/valdevra/{runtime,di,governance,integrations}.ts`, `packages/core` (`21` granular subpaths); `valdevra.test.ts` Pro Core SDK and cleanup-failure tests | `TESTED` | Hosted matrix and external application integration |
 | 4 | Native runtime engine | `src/valdevra/runtime.ts`; runtime engine, lifecycle, startup rollback, `strictDi`, restartability, and request-scope tests | `TESTED` | Cross-platform hosted lifecycle run |
 | 5 | Component system | `src/valdevra/view.ts`; `packages/core/src/core.test.ts` Phases 13 and 37 | `TESTED` | Browser assistive-technology and real-app hydration coverage |

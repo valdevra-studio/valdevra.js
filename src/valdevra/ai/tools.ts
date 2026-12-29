@@ -10,7 +10,7 @@ import {
   type createCapabilityRegistry,
 } from '../governance.ts';
 import { UNSAFE_KEYS } from '../htmlInternals.ts';
-import { isPlainObject, setOwn } from '../runtimeInternals.ts';
+import { isPlainObject, setOwn, toSafeString } from '../runtimeInternals.ts';
 import type { JsonSchemaNode, Schema } from '../validator.ts';
 import type { AiInvocationContext } from './context.ts';
 import type { AiModelToolDeclaration } from './models.ts';
@@ -99,7 +99,7 @@ function inspectZodDefToJsonSchema(schema: unknown, depth = 0): JsonSchemaNode |
   const def = (schema as { _def?: Record<string, unknown> })._def;
   if (!def || typeof def !== 'object' || Array.isArray(def)) return null;
 
-  const typeName = String(def.typeName ?? def.type ?? '');
+  const typeName = toSafeString(def.typeName ?? def.type ?? '');
   switch (typeName) {
     case 'ZodString':
     case 'string':

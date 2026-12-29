@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_OPENAPI_KEYS } from './htmlInternals.ts';
-import { isPlainObject, own, setOwn } from './runtimeInternals.ts';
+import { isPlainObject, own, setOwn, toSafeString } from './runtimeInternals.ts';
 import type { EndpointDefinition, EndpointSchema } from './ssr.ts';
 import type { JsonSchemaNode } from './validator.ts';
 
@@ -114,7 +114,8 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
     const headerParams = extractStructuredParams('header', ep.headersSchema);
     const allParams = [...pathParams, ...queryParams, ...headerParams];
 
-    const primaryStatus = String(ep.statusCode ?? (ep.method === 'POST' ? 201 : 200));
+    const fallbackStatus = ep.method === 'POST' ? '201' : '200';
+    const primaryStatus = toSafeString(ep.statusCode ?? fallbackStatus, fallbackStatus);
     const responseJson = extractSchemaJson(ep.responseSchema);
     const methodAllowsBody =
       methodLower !== 'get' &&
@@ -316,7 +317,7 @@ function jsonSchemaToTsType(
 }
 
 function escapeJsDoc(text: string): string {
-  return String(text ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\*\//g, '*\\/');
+  return toSafeString(text ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\*\//g, '*\\/');
 }
 
 const RESERVED_CLIENT_METHODS = new Set([
@@ -428,7 +429,7 @@ export function generateTypeScriptClient(
     ];
     args.push(`options?: { ${optionFields.join('; ')} }`);
 
-    const isNoContent = ep.statusCode === 204 || ep.statusCode === 205 || String(ep.method).toUpperCase() === 'HEAD';
+    const isNoContent = ep.statusCode === 204 || ep.statusCode === 205 || methodLower === 'head';
     const resType = isNoContent
       ? 'void'
       : ep.responseSchema
@@ -470,9 +471,9 @@ export function generateTypeScriptClient(
   }`;
   });
 
-  const safeTitle = String(spec.info.title ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
-  const safeVersion = String(spec.info.version ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
-  const safeOpenApi = String(spec.openapi ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const safeTitle = toSafeString(spec.info.title ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const safeVersion = toSafeString(spec.info.version ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  const safeOpenApi = toSafeString(spec.openapi ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
 
   return `// Auto-generated typed client for ${safeTitle} (${safeVersion})
 // OpenAPI ${safeOpenApi}
@@ -493,14 +494,22 @@ export class ValdevraApiClient {
   private readonly normalizedBaseUrl: string;
 
   constructor(
-    private readonly baseUrl = ${JSON.stringify((Array.isArray(spec.servers) ? spec.servers[0]?.url : undefined) ?? '')},
+    private readonly baseUrl = ${JSON.stringify((Array.isArray(spec.servers) && typeof spec.servers[0]?.url === 'string' ? spec.servers[0].url : ''))},
     private readonly token?: string
   ) {
-    const rawBase = String(this.baseUrl ?? '');
+    const rawBase = this.toSafeString(this.baseUrl ?? '');
     if (/[\\u0000-\\u001f\\u007f]/.test(rawBase)) {
       throw new Error('Invalid baseUrl containing control characters');
     }
     this.normalizedBaseUrl = rawBase.replace(/\\/+$/, '');
+  }
+
+  private toSafeString(value: unknown): string {
+    try {
+      return String(value);
+    } catch {
+      return '';
+    }
   }
 
   private setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
@@ -509,16 +518,19 @@ export class ValdevraApiClient {
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const out: Record<string, string> = {};
-    if (this.token) {
-      if (/[\\u0000-\\u001f\\u007f]/.test(this.token)) throw new Error('Invalid authorization token');
+    if (this.token !== undefined && this.token !== null && this.token !== '') {
+      if (typeof this.token !== 'string' || /[\\u0000-\\u001f\\u007f]/.test(this.token)) {
+        throw new Error('Invalid authorization token');
+      }
       out.authorization = \`Bearer \${this.token}\`;
     }
     if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return out;
     for (const [k, v] of Object.entries(extra)) {
       if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (!/^[!#$%&'*+\\-.^_\`|~0-9A-Za-z]+$/.test(k)) continue;
-      if (/[\\u0000-\\u001f\\u007f]/.test(String(v))) continue;
-      this.setOwn(out, k, String(v));
+      const headerVal = this.toSafeString(v);
+      if (/[\\u0000-\\u001f\\u007f]/.test(headerVal)) continue;
+      this.setOwn(out, k, headerVal);
     }
     return out;
   }
@@ -529,7 +541,7 @@ export class ValdevraApiClient {
     for (const [k, v] of Object.entries(query)) {
       if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (v === undefined || v === null) continue;
-      sp.set(k, String(v));
+      sp.set(k, this.toSafeString(v));
     }
     const encoded = sp.toString();
     return encoded ? \`?\${encoded}\` : '';

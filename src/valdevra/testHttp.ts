@@ -4,7 +4,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
 } from './htmlInternals.ts';
-import { isPlainObject, own, setOwn, setSafeOwn as setSafeTestHttpProp, utf8Dec } from './runtimeInternals.ts';
+import { isPlainObject, own, setOwn, setSafeOwn as setSafeTestHttpProp, toSafeString, utf8Dec } from './runtimeInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -340,7 +340,7 @@ export function createTestHttpClient(
     if (isPlainObject(safeOptions.query)) {
       for (const [k, v] of Object.entries(safeOptions.query)) {
         if (v !== undefined && !UNSAFE_TEST_HTTP_KEYS.has(k)) {
-          url.searchParams.set(k, String(v));
+          url.searchParams.set(k, toSafeString(v));
         }
       }
     }
@@ -483,7 +483,7 @@ export function createTestHttpClient(
       },
       expectCookie(name: string, expected?: string | RegExp) {
         if (typeof name !== 'string' || !name || !own.call(parsedCookies, name)) {
-          throw new Error(`Expected response Set-Cookie "${String(name)}" to be present`);
+          throw new Error(`Expected response Set-Cookie "${toSafeString(name)}" to be present`);
         }
         const actual = parsedCookies[name]!;
         if (typeof expected === 'string' && actual !== expected) {

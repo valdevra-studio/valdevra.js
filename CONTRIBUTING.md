@@ -15,7 +15,7 @@ bun install --frozen-lockfile
 1. **Strict TypeScript Mandatory**: All framework source files and workspace packages must pass `npm run typecheck:strict` and `npm run lint` with `strict: true`, `strictNullChecks: true`, and `noImplicitAny: true`.
 2. **Runtime Boundary Separation**:
    - Keep `@valdevra/core` free of `react`, `react-dom`, and `node:*` imports.
-   - Keep pure Node.js modules (`src/valdevra/*.ts`) free of JSX. Use `tsx` for TypeScript tests and the development server; the root project follows Vite 8's Node.js `^20.19.0 || >=22.12.0` engine range, while published workspace packages declare `>=20.11.0`.
+   - Keep pure Node.js modules (`src/valdevra/*.ts`) free of JSX. Use `tsx` for TypeScript tests and the development server; the root project follows Vite 8's Node.js `^20.19.0 || >=22.12.0` engine range, while the published `valdevra` package declares `>=20.11.0`.
    - Place React components and hooks in `.tsx` modules (`src/valdevra/react.tsx` and `packages/react`). Keep `react-dom/server` isolated in `@valdevra/react/server`.
 3. **Zero Empty Placeholders**: Every package, module, and endpoint must provide working implementation, typed contracts, and automated tests.
 4. **Security by Design**: Never interpolate untrusted inputs into SQL or HTML, never store plaintext API keys, fail closed on `authRequired` endpoints without verifiers, and verify both positive and negative paths in tests.
@@ -37,4 +37,4 @@ bun install --frozen-lockfile
 4. Review the final diff for leaked secrets, generated artifacts, undocumented breaking changes, and inaccurate verification claims. Do not claim hosted, browser, or provider validation unless it actually ran.
 5. Ensure `ROADMAP.md`, `COMPATIBILITY.md`, and `CHANGELOG.md` remain accurate. For the Studio server, `npm run build` creates the Node-compatible server bundle and Vite assets; use `npm start` to run that production build.
 
-See the [Getting Started guide](./docs/GETTING_STARTED.md) for package selection and the portable Fetch API entry point, and [Publishing via npm Trusted Publishing](./docs/PUBLISHING.md) for release steps across the `@valdevra` npm organization and `valdevra` GitHub organization.
+See the [Getting Started guide](./docs/GETTING_STARTED.md) for package selection and the portable Fetch API entry point, and [Publishing `valdevra` to npm and GitHub](./docs/PUBLISHING.md) for manual and automated release steps for the unscoped `valdevra` package and `valdevra` GitHub organization.

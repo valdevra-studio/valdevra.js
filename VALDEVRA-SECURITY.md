@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Security Posture
 
-**Last synchronized:** `2026-12-25` (`ADR-250`)  
+**Last synchronized:** `2026-12-29` (`ADR-381`)  
 Reporting policy lives in [SECURITY.md](./SECURITY.md).
 
 ## Defense-in-Depth Controls
@@ -9,7 +9,7 @@ Reporting policy lives in [SECURITY.md](./SECURITY.md).
 - **Input & URL hardening:** Untrimmed ASCII control-char rejection, strict `http(s)://` authority checks, credentialed-URL (`user:pass@`) rejection, backslash/protocol-relative blocking, and fail-closed JSON depth caps (`RangeError` past depth `24`/`32`).
 - **Browser & transport security:** HTML5-aware `sanitizeHtmlSubset()` and streaming `<template>` close neutralization, CSP nonces, `securityHeaders()`, CSRF `Origin`/`Referer`/`trustProxy` checks, cookie hardening, and `\u2028`/`\u2029` escaping in RSC Flight `E`-frames and inline script JSON.
 - **Server & identity security:** DNS-rebinding SSRF checks (`validateOutboundUrlAsync()`), rate limiting, magic-byte upload validation, PBKDF2/TOTP/OTT/JWKS/OAuth2 PKCE, HMAC-SHA256 audit chains, and zero hardcoded backend API keys (`ADR-221`).
-- **Static & workflow checks:** `valdevra audit security --strict` (`100/100`), `workflows:check` (`6/6`), read-only CI permissions, and `bun audit`.
+- **Static & workflow checks:** `valdevra audit security --strict` (`100/100`), `workflows:check` (`12/12`), read-only CI permissions, and `bun audit`.
 
 ## Open Security Actions
 
