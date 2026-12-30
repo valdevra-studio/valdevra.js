@@ -1578,9 +1578,10 @@ export function createArtifactStorageAdapter(
         ? String(art.metadata[META_ETAG_KEY])
         : formatWeakOrStrongEtag(art.digestSha256 || `${art.key}:${art.version}`);
     let allowedActors: string[] | undefined;
-    if (typeof art.metadata?.[META_ACTORS_KEY] === 'string') {
+    const rawActors = art.metadata?.[META_ACTORS_KEY];
+    if (typeof rawActors === 'string') {
       try {
-        const parsed = JSON.parse(String(art.metadata[META_ACTORS_KEY]));
+        const parsed = JSON.parse(rawActors);
         if (Array.isArray(parsed)) {
           allowedActors = parsed.filter(
             (actor): actor is string => typeof actor === 'string' && actor.length > 0 && !CONTROL_CHAR_RE.test(actor)

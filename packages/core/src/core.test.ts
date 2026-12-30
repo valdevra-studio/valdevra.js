@@ -21070,3 +21070,50 @@ test('ADR-407: integrations, adapters, router, and data guard JSON serialization
   );
   assert.equal(actionFetchCalls, 0);
 });
+
+test('ADR-411: createAuditLog().record() keeps sequence numbers contiguous and chain valid when metadata serialization fails', () => {
+  const audit = createAuditLog({ maxEvents: 10 });
+  const first = audit.record({
+    category: 'permission',
+    action: 'policy.check',
+    outcome: 'allowed',
+    resource: '/api/items',
+    metadata: { step: 1 },
+  });
+  assert.equal(first.seq, 1);
+
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+
+  for (const badMeta of [
+    circular,
+    { count: 1n },
+  ] as Array<Record<string, string | number | boolean>>) {
+    assert.throws(
+      () =>
+        audit.record({
+          category: 'permission',
+          action: 'policy.bad',
+          outcome: 'denied',
+          resource: '/api/items',
+          metadata: badMeta,
+        }),
+      TypeError
+    );
+  }
+
+  assert.equal(audit.getChainStatus().totalRecorded, 1);
+  assert.equal(audit.getChainStatus().retainedCount, 1);
+
+  const second = audit.record({
+    category: 'permission',
+    action: 'policy.check',
+    outcome: 'allowed',
+    resource: '/api/items',
+    metadata: { step: 2 },
+  });
+  assert.equal(second.seq, 2);
+  assert.equal(audit.getChainStatus().totalRecorded, 2);
+  assert.equal(audit.verifyIntegrity().valid, true);
+});
+

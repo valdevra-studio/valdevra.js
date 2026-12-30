@@ -195,12 +195,13 @@ export function createAuditLog(options: { maxEvents?: number; signingSecret?: st
   }
 
   function record(input: AuditEventInput): AuditEventRecord {
-    const nextSeq = ++seq;
+    const nextSeq = seq + 1;
     const timestamp = new Date().toISOString();
     const cleanInput = sanitizeEventInput(input);
 
     const previousHash = lastHash;
     const hash = computeAuditEventHash(nextSeq, timestamp, cleanInput, previousHash);
+    seq = nextSeq;
     lastHash = hash;
 
     const entry: AuditEventRecord = {

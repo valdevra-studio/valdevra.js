@@ -18811,3 +18811,46 @@ test('ADR-410: storage local disk metadata, allowedActors, and signed URL claims
     await fsPromises.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ADR-411: GraphQL defineGraphqlSchema().printSdl() rejects unserializable or non-JSON argument defaultValues', () => {
+  const circular: Record<string, unknown> = {};
+  circular.self = circular;
+
+  const badDefaults: unknown[] = [() => 'x', Symbol('bad'), circular, 1n];
+  for (const bad of badDefaults) {
+    const schema = defineGraphqlSchema({
+      query: {
+        ping: {
+          type: 'String',
+          args: {
+            tag: { type: 'String', defaultValue: bad },
+          },
+          resolve: () => 'pong',
+        },
+      },
+    });
+    assert.throws(
+      () => schema.printSdl(),
+      (err: unknown) =>
+        err instanceof TypeError &&
+        /GraphQL argument "tag" defaultValue/.test(err.message)
+    );
+  }
+
+  const validSchema = defineGraphqlSchema({
+    query: {
+      ping: {
+        type: 'String',
+        args: {
+          tag: { type: 'String', defaultValue: 'ok' },
+          limit: { type: 'Int', defaultValue: 10 },
+        },
+        resolve: () => 'pong',
+      },
+    },
+  });
+  const sdl = validSchema.printSdl();
+  assert.match(sdl, /tag: String = "ok"/);
+  assert.match(sdl, /limit: Int = 10/);
+});
+

@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_GRAPHQL_KEYS } from './htmlInternals.ts';
-import { formatErrorMessage, isContentLengthExceeded, isPlainObject, own, setSafeOwn as setSafeGraphqlField, utf8, utf8Dec } from './runtimeInternals.ts';
+import { formatErrorMessage, isContentLengthExceeded, isPlainObject, own, setSafeOwn as setSafeGraphqlField, stringifyJsonStrict, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { TableDefinition } from './repository.ts';
 
@@ -355,7 +355,7 @@ export function defineGraphqlSchema<TContext = any>(
       .filter((entry): entry is [string, GraphqlArgumentSpec] => isPlainObject(entry[1]))
       .map(([argName, spec]) =>
         spec.defaultValue !== undefined
-          ? `${argName}: ${spec.type} = ${JSON.stringify(spec.defaultValue)}`
+          ? `${argName}: ${spec.type} = ${stringifyJsonStrict(spec.defaultValue, `GraphQL argument "${argName}" defaultValue`)}`
           : `${argName}: ${spec.type}`
       );
     return parts.length > 0 ? `(${parts.join(', ')})` : '';
