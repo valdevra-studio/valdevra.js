@@ -1820,5 +1820,41 @@ test('@valdevra/ai-agents ADR-360: runner and orchestration agents guard malform
   assert.equal(loopEvents.length, 1);
 });
 
+test('@valdevra/ai-agents ADR-415: runner and parallel orchestration handle minimal { aborted } signal stubs safely', async () => {
+  const { createInvocationContext } = await import('../../ai-core/src/index.ts');
+  const a1 = createSimpleTextAgent({
+    name: 'a1',
+    handler: () => 'alpha',
+  });
+  const a2 = createSimpleTextAgent({
+    name: 'a2',
+    handler: () => 'beta',
+  });
+  const par = createParallelAgent({ name: 'par', subAgents: [a1, a2] });
+  const runner = createRunner({ appName: 'adr415', agent: par });
+
+  const res = await runner.run({
+    userId: 'u1',
+    message: 'go',
+    runConfig: { signal: { aborted: false } as unknown as AbortSignal },
+  });
+  assert.ok(res.events.some((e) => e.author === 'a1'));
+  assert.ok(res.events.some((e) => e.author === 'a2'));
+
+  const baseInv = createInvocationContext({ agentName: 'par' });
+  await assert.rejects(
+    async () => {
+      for await (const _ev of par.runAsync({
+        ...baseInv,
+        signal: { aborted: true } as unknown as AbortSignal,
+      })) {
+        // consumes stream until cancellation
+      }
+    },
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'CANCELLED'
+  );
+});
+
+
 
 

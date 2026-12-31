@@ -2721,5 +2721,99 @@ test('ADR-396: validateProtocolUrl strips control chars and handles non-string u
   );
 });
 
+test('@valdevra/ai-protocols ADR-415: MCP, A2A, and combineAbortSignals handle minimal signal stubs and A2A stream cancel detaches listeners', async () => {
+  const { ValdevraAiError } = await import('../../ai-core/src/index.ts');
+
+  // 1. combineAbortSignals handles minimal { aborted } stubs cleanly
+  const combinedStub = combineAbortSignals({ aborted: false } as unknown as AbortSignal, 5000);
+  assert.equal(combinedStub.signal.aborted, false);
+  combinedStub.dispose();
+
+  const combinedAborted = combineAbortSignals({ aborted: true, reason: 'stopped' } as unknown as AbortSignal);
+  assert.equal(combinedAborted.signal.aborted, true);
+  assert.equal(combinedAborted.signal.reason, 'stopped');
+  combinedAborted.dispose();
+
+  // 2. MCP tool call with timeoutMs executes cleanly against an InvocationContext carrying a minimal signal stub
+  const mcpServer = createMcpServer({
+    name: 'adr415-mcp',
+    tools: [
+      defineTool({
+        name: 'fast_ping',
+        description: 'Ping with timeout',
+        timeoutMs: 2000,
+        parametersJsonSchema: { type: 'object', properties: {} },
+        execute: async () => ({ pong: true }),
+      }),
+    ],
+  });
+  const mcpRes = await mcpServer.handleJsonRpc({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'fast_ping', arguments: {} },
+  });
+  assert.equal((mcpRes?.result as { isError?: boolean })?.isError, false);
+
+  // 3. A2A handleStreamJsonRpc tolerates minimal { aborted } externalSignal stub
+  const a2aServer = createA2aServer({
+    agent: createSimpleTextAgent({
+      name: 'a2a-stub-agent',
+      handler: () => 'streamed ok',
+    }),
+  });
+  const streamChunks = [];
+  for await (const chunk of a2aServer.handleStreamJsonRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'rpc-1',
+      method: 'message/stream',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'hello' }] } },
+    },
+    undefined,
+    { aborted: false } as unknown as AbortSignal
+  )) {
+    streamChunks.push(chunk);
+  }
+  assert.ok(streamChunks.length >= 1);
+
+  // 4. A2A SSE fetch handler detaches request.signal listener immediately on stream cancel()
+  let addCount = 0;
+  let removeCount = 0;
+  const ctrl = new AbortController();
+  const trackedSignal = {
+    get aborted() {
+      return ctrl.signal.aborted;
+    },
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject, opts?: AddEventListenerOptions) {
+      addCount += 1;
+      ctrl.signal.addEventListener(type, listener, opts);
+    },
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+      removeCount += 1;
+      ctrl.signal.removeEventListener(type, listener);
+    },
+  };
+  const fetchHandler = a2aServer.createFetchHandler({ rpcPath: '/a2a' });
+  const req = new Request('https://example.com/a2a', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'rpc-2',
+      method: 'message/stream',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'cancel me' }] } },
+    }),
+  });
+  Object.defineProperty(req, 'signal', { value: trackedSignal });
+  const res = await fetchHandler(req);
+  assert.equal(res.status, 200);
+  await res.body?.cancel();
+  assert.equal(addCount, 1);
+  assert.equal(removeCount, 1);
+  void ValdevraAiError;
+});
+
+
 
 

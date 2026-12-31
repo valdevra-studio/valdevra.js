@@ -2332,3 +2332,44 @@ test('@valdevra/ai-models ADR-406: model adapters guard JSON serialization, avoi
       err instanceof ValdevraAiError && err.code === 'MODEL_ERROR' && err.retryable === false
   );
 });
+
+test('@valdevra/ai-models ADR-415: wrapResilientModel retry sleep handles minimal { aborted } signal stubs safely', async () => {
+  let calls = 0;
+  const baseAdapter = {
+    id: 'flaky-mock',
+    provider: 'mock',
+    capabilities: { streaming: false, toolCalling: false, structuredOutput: false, vision: false },
+    async generate() {
+      calls += 1;
+      if (calls === 1) {
+        throw new ValdevraAiError('MODEL_ERROR', 'transient error', { retryable: true });
+      }
+      return {
+        model: 'flaky-mock',
+        provider: 'mock',
+        message: createTextMessage('assistant', 'recovered'),
+        finishReason: 'stop' as const,
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      };
+    },
+  };
+  const resilient = wrapResilientModel(baseAdapter, { maxRetries: 1, baseDelayMs: 5, maxDelayMs: 10 });
+  const ok = await resilient.generate({
+    model: 'flaky-mock',
+    messages: [createTextMessage('user', 'hi')],
+    signal: { aborted: false } as unknown as AbortSignal,
+  });
+  assert.equal(calls, 2);
+  assert.equal(ok.message.parts[0]?.type === 'text' ? ok.message.parts[0].text : '', 'recovered');
+
+  await assert.rejects(
+    () =>
+      resilient.generate({
+        model: 'flaky-mock',
+        messages: [createTextMessage('user', 'hi')],
+        signal: { aborted: true } as unknown as AbortSignal,
+      }),
+    (err: unknown) => err instanceof ValdevraAiError && err.code === 'CANCELLED'
+  );
+});
+

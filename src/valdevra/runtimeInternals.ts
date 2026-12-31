@@ -253,5 +253,5 @@ export function bindAbortSignal(signal: unknown, onAbort: () => void): (() => vo
   }
   if (typeof sig.addEventListener !== 'function') return undefined;
   sig.addEventListener('abort', onAbort, { once: true });
-  return () => sig.removeEventListener('abort', onAbort);
+  return () => sig.removeEventListener?.('abort', onAbort);
 }

@@ -1,4 +1,4 @@
-import { isPlainObject, setOwn } from '../../runtimeInternals.ts';
+import { bindAbortSignal, isPlainObject, setOwn } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { toCallbackContext, type AiCallbackContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -38,16 +38,14 @@ function deduplicateAgentsByName(agents: readonly AiAgent[]): AiAgent[] {
 }
 
 function mergeSignal(
-  parent: AbortSignal,
+  parent: AbortSignal | undefined,
   controller: AbortController
 ): () => void {
-  if (parent.aborted) {
-    controller.abort(parent.reason);
-    return () => {};
-  }
-  const onAbort = () => controller.abort(parent.reason);
-  parent.addEventListener('abort', onAbort, { once: true });
-  return () => parent.removeEventListener('abort', onAbort);
+  return (
+    bindAbortSignal(parent, () =>
+      controller.abort((parent as AbortSignal | undefined)?.reason)
+    ) ?? (() => {})
+  );
 }
 
 function sanitizePositiveInt(

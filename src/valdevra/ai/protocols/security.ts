@@ -5,6 +5,7 @@ import {
   UNSAFE_KEYS as DANGEROUS_KEYS,
 } from '../../htmlInternals.ts';
 import {
+  bindAbortSignal,
   isContentLengthExceeded,
   isPlainObject,
   sanitizeSafeTimeoutMs,
@@ -480,14 +481,9 @@ export function combineAbortSignals(
 
   const safeExternal =
     external && typeof external === 'object' && 'aborted' in external ? external : undefined;
-  const onExternal = () => controller.abort(safeExternal?.reason);
-  if (safeExternal) {
-    if (safeExternal.aborted) {
-      controller.abort(safeExternal.reason);
-    } else if (typeof safeExternal.addEventListener === 'function') {
-      safeExternal.addEventListener('abort', onExternal, { once: true });
-    }
-  }
+  const unbindExternal = bindAbortSignal(safeExternal, () =>
+    controller.abort(safeExternal?.reason)
+  );
   if (!controller.signal.aborted && timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
     const safeTimeoutMs = sanitizeSafeTimeoutMs(timeoutMs, 1, 1);
     timer = setTimeout(() => {
@@ -499,9 +495,7 @@ export function combineAbortSignals(
     signal: controller.signal,
     dispose() {
       if (timer !== undefined) clearTimeout(timer);
-      if (safeExternal && typeof safeExternal.removeEventListener === 'function') {
-        safeExternal.removeEventListener('abort', onExternal);
-      }
+      unbindExternal?.();
     },
   };
 }

@@ -19079,14 +19079,15 @@ test('ADR-414: streaming, SSE, RSC, realtime, repository pools/health/retries, a
   assert.equal(await new Response(rscAborted.stream).text(), '');
 
   const hub = createRealtimeHub();
-  const subOk = hub.createSseSubscription('room-adr414', { signal: { aborted: false } as unknown as AbortSignal });
+  const subOk = await hub.createSseSubscription('room-adr414', { signal: { aborted: false } as unknown as AbortSignal });
   assert.equal(subOk.ok, true);
   if (subOk.ok) subOk.close();
-  const subAborted = hub.createSseSubscription('room-adr414', { signal: { aborted: true } as unknown as AbortSignal });
+  const subAborted = await hub.createSseSubscription('room-adr414', { signal: { aborted: true } as unknown as AbortSignal });
   assert.equal(subAborted.ok, true);
   if (subAborted.ok) {
     assert.equal(await new Response(subAborted.stream).text(), '');
   }
+  hub.close();
 
   // 3. repository acquire/retry/checkDatabaseHealth handle minimal signal stubs and remove abort listeners
   let removedListeners = 0;
@@ -19186,5 +19187,54 @@ test('ADR-414: streaming, SSE, RSC, realtime, repository pools/health/retries, a
       RangeError
     );
   }
+});
+
+test('ADR-416: createTestHttpClient guards pipeline unserializable JSON responses and non-JSON request payloads', async () => {
+  const pipe = createPipeline().use(async (ctx, next) => {
+    await next();
+    ctx.res.headers['content-length'] = '999';
+    ctx.res.headers['etag'] = '"stale"';
+  });
+
+  const client = createTestHttpClient({
+    pipeline: pipe,
+    finalHandler: (ctx) => {
+      if (ctx.req.path === '/bigint') {
+        ctx.res.status = 200;
+        ctx.res.body = { count: 42n };
+        return;
+      }
+      if (ctx.req.path === '/fn') {
+        ctx.res.status = 200;
+        ctx.res.body = () => 'unserializable';
+        return;
+      }
+      ctx.res.status = 200;
+      ctx.res.body = { ok: true };
+    },
+  });
+
+  const bigintRes = await client.get('/bigint');
+  assert.equal(bigintRes.status, 500);
+  assert.equal(bigintRes.headers['content-length'], undefined);
+  assert.equal(bigintRes.headers['etag'], undefined);
+  assert.deepEqual(await bigintRes.json(), { ok: false, error: 'Response serialization failed' });
+
+  const fnRes = await client.get('/fn');
+  assert.equal(fnRes.status, 500);
+  assert.deepEqual(await fnRes.json(), { ok: false, error: 'Response serialization failed' });
+
+  await assert.rejects(
+    () => client.post('/ok', { json: () => 'bad' }),
+    (err: unknown) => err instanceof TypeError && /TestHttp request JSON body/.test(err.message)
+  );
+  await assert.rejects(
+    () => client.post('/ok', { json: { count: 1n } }),
+    (err: unknown) => err instanceof TypeError && /TestHttp request JSON body/.test(err.message)
+  );
+
+  const okRes = await client.get('/ok');
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(await okRes.json(), { ok: true });
 });
 

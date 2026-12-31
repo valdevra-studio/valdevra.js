@@ -1,6 +1,6 @@
 # Valdevra.js (`VWF`) — Package Map
 
-**Last synchronized:** `2026-12-29` (`ADR-405`)  
+**Last synchronized:** `2026-12-31` (`ADR-416`)  
 Valdevra.js ships as **1 public unified package** (`valdevra`, `37` exports including `./package.json` + `valdevra` CLI binary) built from **11 private internal workspaces** (`12` workspaces total), all at version **`1.1.2`** (prepared workspace source release; not yet published to npm), with **`0` external runtime dependencies** and **`0` `workspace:` leaks** verified by `npm run pack:check`.
 
 | Package | Visibility | Exports | Optional / Peer Deps | Runtime Target |

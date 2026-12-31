@@ -21272,3 +21272,34 @@ test('ADR-414: createScopedStateManager guards options/TTL/keys cleanly and i18n
   );
 });
 
+test('ADR-416: compileValdevraProject, createLiveReloadScript, and createSnapshotStore guard malformed inputs and serialization boundaries', () => {
+  assert.throws(() => compileValdevraProject(null as never), /plain object/);
+  assert.throws(() => compileValdevraProject({ entry: 'a.ts', modules: 'bad' as never }), /modules must be an array/);
+
+  const circularDefine: Record<string, unknown> = { FLAG: 'enabled' };
+  circularDefine.self = circularDefine;
+  const projectRes = compileValdevraProject({
+    entry: 'src/main.ts',
+    modules: [
+      null as never,
+      { file: 'src/main.ts', source: 'export const v = FLAG;' },
+    ],
+    plugins: [null as never],
+    define: circularDefine as never,
+  });
+  assert.equal(projectRes.manifest.diagnostics.length, 0);
+  assert.ok(projectRes.assets.length >= 1);
+
+  const script = createLiveReloadScript({
+    ssePath: Symbol('sse') as unknown as string,
+    bannerTitle: { toString() { throw new Error('boom'); } } as unknown as string,
+  });
+  assert.ok(script.includes('data-valdevra-hmr="1"'));
+  assert.ok(script.includes('/__valdevra/hmr'));
+
+  const snapStore = createSnapshotStore();
+  assert.throws(() => snapStore.set('s1', 123 as never), /serialized value must be a string/);
+  snapStore.set('s1', '"ok"');
+  assert.equal(snapStore.get('s1'), '"ok"');
+});
+
