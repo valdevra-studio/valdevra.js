@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_RT_KEYS } from './htmlInternals.ts';
-import { isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, setOwn, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
+import { bindAbortSignal, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, setOwn, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 import { createSseStream } from './streaming.ts';
 import { v } from './validator.ts';
 
@@ -1462,8 +1462,10 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
       retryMs: normalizeRealtimePositiveInt(safeSubOptions.retryMs, 2000, 100),
     });
 
+    let unbindAbort: (() => void) | undefined;
     const cleanup = () => {
-      safeSubOptions.signal?.removeEventListener('abort', cleanup);
+      unbindAbort?.();
+      unbindAbort = undefined;
       room.sseSubscribers.delete(subId);
       sse.close();
     };
@@ -1479,9 +1481,7 @@ export function createRealtimeHub(options: RealtimeHubOptions = {}) {
       };
     }
 
-    if (safeSubOptions.signal) {
-      safeSubOptions.signal.addEventListener('abort', cleanup, { once: true });
-    }
+    unbindAbort = bindAbortSignal(safeSubOptions.signal, cleanup);
 
     room.sseSubscribers.set(subId, {
       id: subId,

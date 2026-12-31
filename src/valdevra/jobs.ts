@@ -812,16 +812,17 @@ export function createScheduler(options: SchedulerOptions = {}) {
       throw new TypeError('Scheduled task handler must be a function');
     }
     const isCron = typeof cronOrMs === 'string';
-    if (isCron) {
-      matchesCronExpression(cronOrMs, new Date());
+    const cleanCron = isCron ? cronOrMs.trim() : null;
+    if (cleanCron !== null) {
+      matchesCronExpression(cleanCron, new Date());
     } else if (typeof cronOrMs !== 'number' || !Number.isFinite(cronOrMs) || cronOrMs <= 0) {
       throw new Error(`Invalid scheduler intervalMs: ${toSafeString(cronOrMs)}`);
     }
     const intervalMs = isCron ? null : Math.max(10, Math.floor(cronOrMs));
     tasks.set(cleanName, {
       name: cleanName,
-      scheduleLabel: isCron ? cronOrMs : `every ${intervalMs}ms`,
-      cronExpr: isCron ? cronOrMs : null,
+      scheduleLabel: cleanCron !== null ? cleanCron : `every ${intervalMs}ms`,
+      cronExpr: cleanCron,
       intervalMs,
       lastBucketKey: null,
       lastRunAt: null,

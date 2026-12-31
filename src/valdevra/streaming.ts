@@ -10,7 +10,7 @@ import {
   scanTagEnd,
   UNSAFE_KEYS as UNSAFE_SSE_HEADER_KEYS,
 } from './htmlInternals.ts';
-import { formatErrorMessage, MAX_SAFE_TIMER_MS, utf8 } from './runtimeInternals.ts';
+import { bindAbortSignal, formatErrorMessage, isPlainObject, MAX_SAFE_TIMER_MS, toSafeString, utf8 } from './runtimeInternals.ts';
 
 
 export interface PreloadAsset {
@@ -283,19 +283,25 @@ export interface RenderStreamingSsrOptions {
 
 
 export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
-  const islands = Array.isArray(options.islands) ? options.islands : [];
-  const { linkHeader, headTagsHtml } = buildPreloadLinks(
-    Array.isArray(options.preload) ? options.preload : [],
-    { nonce: options.nonce }
+  const safeOptions = isPlainObject(options) ? options : ({} as RenderStreamingSsrOptions);
+  const rawIslands = Array.isArray(safeOptions.islands) ? safeOptions.islands : [];
+  const islands = rawIslands.filter(
+    (s): s is StreamingIslandSlot => Boolean(s && typeof s === 'object' && typeof s.id === 'string')
   );
-  const maxChunkTraces = normalizePositiveStreamInt(options.maxChunkTraces, 512);
+  const { linkHeader, headTagsHtml } = buildPreloadLinks(
+    Array.isArray(safeOptions.preload) ? safeOptions.preload : [],
+    { nonce: safeOptions.nonce }
+  );
+  const maxChunkTraces = normalizePositiveStreamInt(safeOptions.maxChunkTraces, 512);
   const timeoutMs =
-    options.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(options.timeoutMs)))
+    safeOptions.timeoutMs !== undefined && Number.isFinite(safeOptions.timeoutMs) && safeOptions.timeoutMs > 0
+      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(safeOptions.timeoutMs)))
       : undefined;
   const chunkTraces: StreamChunkTrace[] = [];
   const startMs = performance.now();
-  let cancelled = Boolean(options.signal?.aborted);
+  const signalObj =
+    safeOptions.signal && typeof safeOptions.signal === 'object' ? safeOptions.signal : undefined;
+  let cancelled = Boolean(signalObj?.aborted);
   let closed = false;
   const cleanupCallbacks = new Set<() => void>();
 
@@ -346,26 +352,22 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         }
       };
 
-      if (options.signal) {
-        const onAbort = () => {
+      if (signalObj) {
+        const unbindAbort = bindAbortSignal(signalObj, () => {
           cancelled = true;
           closeStream();
-        };
-        if (options.signal.aborted) {
-          cancelled = true;
-          closeStream();
-          return;
-        }
-        options.signal.addEventListener('abort', onAbort, { once: true });
-        cleanupCallbacks.add(() => options.signal?.removeEventListener('abort', onAbort));
+        });
+        if (unbindAbort) cleanupCallbacks.add(unbindAbort);
+        if (cancelled || closed) return;
       }
 
-      const safeTitle = escapeHtml(options.title);
-      let resolvedShell = options.shellHtml;
+      const safeTitle = escapeHtml(toSafeString(safeOptions.title ?? ''));
+      let resolvedShell = typeof safeOptions.shellHtml === 'string' ? safeOptions.shellHtml : '';
 
       for (const slot of islands) {
         const marker = `<!--island:${slot.id}-->`;
-        const placeholderHtml = `<div id="v-slot-${escapeHtml(slot.id)}" data-streaming="pending">${slot.fallbackHtml}</div>`;
+        const fallbackHtml = typeof slot.fallbackHtml === 'string' ? slot.fallbackHtml : '';
+        const placeholderHtml = `<div id="v-slot-${escapeHtml(slot.id)}" data-streaming="pending">${fallbackHtml}</div>`;
         if (resolvedShell.includes(marker)) {
           resolvedShell = resolvedShell.replace(marker, () => placeholderHtml);
         } else {
@@ -373,8 +375,9 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         }
       }
 
-      const rawLang = typeof options.lang === 'string' ? options.lang : '';
+      const rawLang = typeof safeOptions.lang === 'string' ? safeOptions.lang : '';
       const safeLang = escapeHtml((!CONTROL_CHAR_RE.test(rawLang) && rawLang.trim()) || 'en');
+      const customHeadTags = typeof safeOptions.headTags === 'string' ? safeOptions.headTags : '';
       const shellDoc = `<!doctype html>
 <html lang="${safeLang}">
   <head>
@@ -382,7 +385,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeTitle}</title>
     ${headTagsHtml}
-    ${options.headTags ?? ''}
+    ${customHeadTags}
   </head>
   <body>
     <div id="valdevra-stream-root">${resolvedShell}</div>`;
@@ -392,7 +395,7 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
         return;
       }
 
-      const scriptNonceAttr = safeNonceAttr(options.nonce);
+      const scriptNonceAttr = safeNonceAttr(safeOptions.nonce);
 
       if (islands.length > 0 && !cancelled && !closed) {
         let abortSlotTimer: (() => void) | undefined;
@@ -421,7 +424,10 @@ export function renderStreamingSsr(options: RenderStreamingSsrOptions) {
             const safeContentIdJson = serializeIslandJson(`v-chunk-${slot.id}`, 'slot chunk id');
 
             try {
-              const slotPromise = slot.resolve();
+              if (typeof slot.resolve !== 'function') {
+                throw new TypeError(`Streaming island "${slot.id}" resolver is not a function`);
+              }
+              const slotPromise = Promise.resolve(slot.resolve());
               if (timeoutPromise) {
                 slotPromise.catch(() => {
                   // Prevent unhandled rejection if slot rejects after timeout wins the race
@@ -569,23 +575,33 @@ export function formatSseFrame(payload: SseEventPayload): string {
 }
 
 export function createSseStream(options: CreateSseStreamOptions = {}) {
-  const maxQueueSize = normalizePositiveStreamInt(options.maxQueueSize, 1024);
+  const safeStreamOptions = (isPlainObject(options) ? options : {}) as CreateSseStreamOptions;
+  const signalObj =
+    safeStreamOptions.signal && typeof safeStreamOptions.signal === 'object'
+      ? (safeStreamOptions.signal as AbortSignal)
+      : undefined;
+  const maxQueueSize = normalizePositiveStreamInt(safeStreamOptions.maxQueueSize, 1024);
   const retryMs =
-    options.retryMs !== undefined && Number.isFinite(options.retryMs) && options.retryMs >= 0
+    safeStreamOptions.retryMs !== undefined &&
+    Number.isFinite(safeStreamOptions.retryMs) &&
+    safeStreamOptions.retryMs >= 0
       ? (() => {
-          const n = Math.floor(options.retryMs);
+          const n = Math.floor(safeStreamOptions.retryMs);
           return Number.isSafeInteger(n) ? n : undefined;
         })()
       : undefined;
   const heartbeatMs =
-    options.heartbeatMs !== undefined && Number.isFinite(options.heartbeatMs) && options.heartbeatMs > 0
-      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(options.heartbeatMs)))
+    safeStreamOptions.heartbeatMs !== undefined &&
+    Number.isFinite(safeStreamOptions.heartbeatMs) &&
+    safeStreamOptions.heartbeatMs > 0
+      ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(safeStreamOptions.heartbeatMs)))
       : undefined;
 
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
   let closed = false;
   let waitingForPull = false;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let unbindAbort: (() => void) | undefined;
   const queue: Uint8Array[] = [];
 
   const cleanup = () => {
@@ -593,9 +609,8 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
     }
-    if (options.signal) {
-      options.signal.removeEventListener('abort', abortClose);
-    }
+    unbindAbort?.();
+    unbindAbort = undefined;
   };
 
   const enqueueBytes = (bytes: Uint8Array) => {
@@ -651,13 +666,7 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     close();
   };
 
-  if (options.signal) {
-    if (options.signal.aborted) {
-      closed = true;
-    } else {
-      options.signal.addEventListener('abort', abortClose, { once: true });
-    }
-  }
+  unbindAbort = bindAbortSignal(signalObj, abortClose);
 
   const stream = new ReadableStream<Uint8Array>(
     {
@@ -742,18 +751,23 @@ export function createSseStream(options: CreateSseStreamOptions = {}) {
     },
     close,
     toResponse(init: { status?: number; headers?: Record<string, string> } = {}): Response {
-      const safeInit = init && typeof init === 'object' && !Array.isArray(init) ? init : {};
-      const safeHeaders =
-        safeInit.headers && typeof safeInit.headers === 'object' && !Array.isArray(safeInit.headers)
-          ? safeInit.headers
-          : {};
+      const safeInit = isPlainObject(init) ? init : {};
+      const rawStatus = safeInit.status;
+      const status = rawStatus === undefined ? 200 : rawStatus;
+      if (
+        typeof status !== 'number' ||
+        !Number.isInteger(status) ||
+        (status !== 101 && (status < 200 || status > 599))
+      ) {
+        throw new RangeError(`Invalid SSE response status code: ${toSafeString(rawStatus, 'invalid')}`);
+      }
+      const safeHeaders = isPlainObject(safeInit.headers) ? safeInit.headers : {};
       const mergedHeaders = new Headers(headers);
       for (const [k, v] of Object.entries(safeHeaders)) {
         if (UNSAFE_SSE_HEADER_KEYS.has(k.toLowerCase())) continue;
-        assertSafeHttpHeaderEntry(k, v);
-        mergedHeaders.set(k, v);
+        assertSafeHttpHeaderEntry(k, v as string);
+        mergedHeaders.set(k, v as string);
       }
-      const status = safeInit.status ?? 200;
       if (status === 101 || status === 204 || status === 205 || status === 304) {
         abortClose();
         mergedHeaders.delete('content-length');

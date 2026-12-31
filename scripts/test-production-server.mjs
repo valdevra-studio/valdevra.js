@@ -640,7 +640,7 @@ try {
   }
 
   const analyticsCompareRes = await fetch(
-    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-411`,
+    `http://127.0.0.1:${port}/api/valdevra/analytics/snapshots?from=snap-0001-adr-243&to=snap-0002-adr-414`,
     { signal: AbortSignal.timeout(2_000) }
   );
   if (analyticsCompareRes.status !== 200) {

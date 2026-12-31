@@ -152,6 +152,8 @@ export function createTenantRegistry(
     }
 
     const safeQuotas = isPlainRecord(input.quotas) ? (input.quotas as TenantQuotaConfig) : {};
+    const normalizeQuota = (val: unknown, fallback: number): number =>
+      typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.floor(val) : fallback;
     const record: TenantRecord = {
       id,
       slug,
@@ -163,9 +165,9 @@ export function createTenantRegistry(
         ? input.allowedRegions.filter((r): r is string => typeof r === 'string')
         : ['eu-west', 'us-east'],
       quotas: {
-        maxRequestsPerMinute: safeQuotas.maxRequestsPerMinute ?? 600,
-        maxStorageBytes: safeQuotas.maxStorageBytes ?? 50 * 1024 * 1024,
-        maxMembers: safeQuotas.maxMembers ?? 25,
+        maxRequestsPerMinute: normalizeQuota(safeQuotas.maxRequestsPerMinute, 600),
+        maxStorageBytes: normalizeQuota(safeQuotas.maxStorageBytes, 50 * 1024 * 1024),
+        maxMembers: normalizeQuota(safeQuotas.maxMembers, 25),
       },
       metadata: sanitizeTenantMetadata(input.metadata),
       createdAt: new Date().toISOString(),
@@ -324,7 +326,11 @@ export function resolveTenantFromRequest(
     throw new ValdevraTenantError('INVALID_TENANT', 'Tenant header name contains invalid control characters', 400);
   }
   const headerName = rawHeaderName.toLowerCase();
-  const pathPrefix = typeof options.pathPrefix === 'string' ? options.pathPrefix : '/t/';
+  const rawPathPrefix = options.pathPrefix;
+  if (rawPathPrefix !== undefined && (typeof rawPathPrefix !== 'string' || CONTROL_CHAR_RE.test(rawPathPrefix))) {
+    throw new ValdevraTenantError('INVALID_TENANT', 'Tenant pathPrefix contains invalid control characters', 400);
+  }
+  const pathPrefix = typeof rawPathPrefix === 'string' && rawPathPrefix.trim() ? rawPathPrefix : '/t/';
   const queryParam = options.queryParam ?? 'tenant';
   if (typeof queryParam !== 'string' || CONTROL_CHAR_RE.test(queryParam)) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Tenant query parameter name contains invalid control characters', 400);
@@ -525,8 +531,8 @@ export function scopeWhereByTenant<TRecord extends Record<string, unknown>>(
   if (!cleanTenant || CONTROL_CHAR_RE.test(tenantId)) {
     throw new ValdevraTenantError('INVALID_TENANT', 'Cannot scope repository query without a non-empty tenantId', 400);
   }
-  if (UNSAFE_TENANT_KEYS.has(tenantField)) {
-    throw new ValdevraTenantError('INVALID_TENANT', `Unsafe tenant field "${tenantField}"`, 400);
+  if (typeof tenantField !== 'string' || !tenantField.trim() || UNSAFE_TENANT_KEYS.has(tenantField)) {
+    throw new ValdevraTenantError('INVALID_TENANT', `Unsafe tenant field "${toSafeString(tenantField)}"`, 400);
   }
   const scoped: Record<string, unknown> = {};
   if (where && typeof where === 'object' && !Array.isArray(where)) {

@@ -3,7 +3,7 @@ import {
   HTTP_HIER_RE,
   UNSAFE_KEYS as UNSAFE_RSC_KEYS,
 } from './htmlInternals.ts';
-import { fnv1aHex, isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, setOwn as setProp, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
+import { bindAbortSignal, fnv1aHex, isContentLengthExceeded, MAX_SAFE_TIMER_MS, own, setOwn as setProp, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -195,17 +195,15 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
   let cancelled = false;
   let closed = false;
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-  let abortListener: (() => void) | undefined;
+  let unbindAbort: (() => void) | undefined;
 
   const cleanup = () => {
     if (timeoutTimer !== undefined) {
       clearTimeout(timeoutTimer);
       timeoutTimer = undefined;
     }
-    if (abortListener && options.signal) {
-      options.signal.removeEventListener('abort', abortListener);
-      abortListener = undefined;
-    }
+    unbindAbort?.();
+    unbindAbort = undefined;
   };
 
   const stream = new ReadableStream<Uint8Array>({
@@ -300,18 +298,16 @@ export function renderRscFlightStream<TContext = Record<string, unknown>>(option
         closeStream();
       };
 
-      if (options.signal) {
-        abortListener = () => {
-          const reason =
-            options.signal?.reason instanceof Error
-              ? options.signal.reason.message
-              : typeof options.signal?.reason === 'string' && options.signal.reason
-                ? options.signal.reason
-                : 'RSC stream aborted by signal';
-          abortWithError(reason);
-        };
-        options.signal.addEventListener('abort', abortListener, { once: true });
-      }
+      unbindAbort = bindAbortSignal(options.signal, () => {
+        const reason =
+          options.signal?.reason instanceof Error
+            ? options.signal.reason.message
+            : typeof options.signal?.reason === 'string' && options.signal.reason
+              ? options.signal.reason
+              : 'RSC stream aborted by signal';
+        abortWithError(reason);
+      });
+      if (cancelled || closed) return;
 
       if (timeoutMs !== undefined) {
         timeoutTimer = setTimeout(() => {
