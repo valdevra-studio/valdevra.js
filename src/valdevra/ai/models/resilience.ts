@@ -6,7 +6,6 @@ import {
   UNSAFE_KEYS,
 } from '../../htmlInternals.ts';
 import {
-  bindAbortSignal,
   isContentLengthExceeded,
   isPlainObject,
   sanitizeSafeTimeoutMs,
@@ -425,26 +424,19 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
   const safeMs = sanitizeSafeTimeoutMs(ms, 1, 1);
   return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let unbindAbort: (() => void) | undefined;
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      if (timer !== undefined) clearTimeout(timer);
-      unbindAbort?.();
-      unbindAbort = undefined;
+    if (signal?.aborted) {
       reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));
-    };
-    unbindAbort = bindAbortSignal(signal, onAbort);
-    if (settled) return;
-    timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      unbindAbort?.();
-      unbindAbort = undefined;
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
       resolve();
     }, safeMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new ValdevraAiError('CANCELLED', 'Retry wait cancelled'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 

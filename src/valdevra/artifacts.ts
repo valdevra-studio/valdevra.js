@@ -4,7 +4,7 @@ import {
   toBase64Url as toBase64UrlBytes,
 } from './cryptoInternals.ts';
 import { CONTROL_CHAR_RE, HTTP_HIER_RE, UNSAFE_KEYS as UNSAFE_META_KEYS } from './htmlInternals.ts';
-import { bytesToHex, isIsoExpired, isPlainObject as isPlainRecord, setOwn, toSafeIso, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
+import { isIsoExpired, isPlainObject as isPlainRecord, setOwn, toSafeIso, toSafeString, utf8, utf8Dec } from './runtimeInternals.ts';
 
 export interface ArtifactRecordMetadata {
   key: string;
@@ -44,7 +44,12 @@ export class ValdevraArtifactError extends Error {
 async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const digest = await globalThis.crypto.subtle.digest('SHA-256', buf);
-  return bytesToHex(new Uint8Array(digest));
+  const arr = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < arr.length; i++) {
+    hex += arr[i].toString(16).padStart(2, '0');
+  }
+  return hex;
 }
 
 function toMetaOnly(record: StoredArtifact): ArtifactRecordMetadata {
@@ -262,12 +267,6 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     if (typeof input.data !== 'string' && !(input.data instanceof Uint8Array)) {
       throw new ValdevraArtifactError('INVALID_DATA', 'Artifact data must be a string or Uint8Array');
     }
-    if (typeof input.contentType === 'string' && CONTROL_CHAR_RE.test(input.contentType)) {
-      throw new ValdevraArtifactError('INVALID_ARTIFACT', 'Artifact contentType contains invalid control characters');
-    }
-    if (typeof input.sessionId === 'string' && CONTROL_CHAR_RE.test(input.sessionId)) {
-      throw new ValdevraArtifactError('INVALID_ARTIFACT', 'Artifact sessionId contains invalid control characters');
-    }
 
     const bytes =
       typeof input.data === 'string' ? utf8.encode(input.data) : input.data;
@@ -301,15 +300,14 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
       }
     }
 
-    const cleanSessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
     const record: StoredArtifact = {
       key,
       version: nextVersion,
       ownerId: input.ownerId.trim(),
-      ...(cleanSessionId ? { sessionId: cleanSessionId } : {}),
+      ...(typeof input.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
       contentType:
         typeof input.contentType === 'string' && input.contentType.trim()
-          ? input.contentType.trim()
+          ? input.contentType
           : 'application/octet-stream',
       sizeBytes: bytes.byteLength,
       digestSha256,
@@ -345,7 +343,7 @@ export function createArtifactStore(options: ArtifactStoreOptions = {}) {
     if (actorId !== undefined && found.ownerId !== actorId) {
       throw new ValdevraArtifactError(
         'FORBIDDEN',
-        `Actor "${toSafeString(actorId)}" does not own artifact "${safeKey}"`
+        `Actor "${actorId}" does not own artifact "${safeKey}"`
       );
     }
     return found;

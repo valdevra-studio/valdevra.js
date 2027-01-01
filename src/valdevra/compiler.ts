@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeScriptAttr, escapeJsonForScript, safeNonceAttr, UNSAFE_KEYS } from './htmlInternals.ts';
-import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, escapeRegExp, fnv1aHex, isPlainObject, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
+import { B64_ALPHA as VLQ_BASE64, encodeBytesToBase64, escapeRegExp, fnv1aHex, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
 export type CompilerTarget = 'client' | 'server' | 'edge';
 
 const STATIC_IMPORT_BODY_RE =
@@ -244,35 +244,12 @@ export interface CompilerCache {
   getStats(): { hits: number; misses: number; entries: number };
 }
 
-const utf8Bytes = (text: string): number => utf8.encode(text).length;
-const estGzip = (bytes: number): number => Math.max(24, Math.round(bytes * 0.42));
-const isCompilerPlugin = (p: unknown): p is CompilerPlugin =>
-  isPlainObject(p) && typeof p.name === 'string';
-function runPluginsTransform(
-  plugins: CompilerPlugin[],
-  post: boolean,
-  code: string,
-  file: string,
-  target: CompilerTarget
-): string {
-  for (const p of plugins) {
-    if ((p.enforce === 'post') === post && p.transform) {
-      const r = p.transform(code, file, target);
-      if (typeof r === 'string') code = r;
-      else if (r && typeof r.code === 'string') code = r.code;
-    }
-  }
-  return code;
+function utf8Bytes(text: string): number {
+  return utf8.encode(text).length;
 }
-function pushMapArr(m: Map<string, string[]>, k: string, v: string): void {
-  const a = m.get(k);
-  if (a) a.push(v);
-  else m.set(k, [v]);
-}
-function addMapSet(m: Map<string, Set<string>>, k: string, v: string): void {
-  const s = m.get(k);
-  if (s) s.add(v);
-  else m.set(k, new Set([v]));
+
+function encodeUtf8Base64(text: string): string {
+  return encodeBytesToBase64(utf8.encode(text));
 }
 
 
@@ -1820,10 +1797,19 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
   const diagnostics: CompilerDiagnostic[] = [];
 
   // Run pre-plugins & regular plugins transform hooks
-  const plugins = (Array.isArray(options.plugins) ? options.plugins : [])
-    .filter(isCompilerPlugin)
-    .sort((a, b) => (a.enforce === 'pre' ? -1 : a.enforce === 'post' ? 1 : 0) - (b.enforce === 'pre' ? -1 : b.enforce === 'post' ? 1 : 0));
-  let initialSource = runPluginsTransform(plugins, false, options.source, options.file, target);
+  let initialSource = options.source;
+  const plugins = [...(options.plugins ?? [])].sort((a, b) => {
+    const rank = (p: CompilerPlugin) => (p.enforce === 'pre' ? -1 : p.enforce === 'post' ? 1 : 0);
+    return rank(a) - rank(b);
+  });
+
+  for (const plugin of plugins) {
+    if (plugin.enforce !== 'post' && plugin.transform) {
+      const res = plugin.transform(initialSource, options.file, target);
+      if (typeof res === 'string') initialSource = res;
+      else if (res && typeof res.code === 'string') initialSource = res.code;
+    }
+  }
 
   const analysis = analyzeValdevraSource(options.file, initialSource, { aliases: options.aliases });
   diagnostics.push(...analysis.diagnostics);
@@ -1882,7 +1868,14 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
     hoistedIdentifiers = hoisted.hoistedIdentifiers;
   }
 
-  code = runPluginsTransform(plugins, true, code, options.file, target);
+  // Post-transform plugin hooks
+  for (const plugin of plugins) {
+    if (plugin.enforce === 'post' && plugin.transform) {
+      const res = plugin.transform(code, options.file, target);
+      if (typeof res === 'string') code = res;
+      else if (res && typeof res.code === 'string') code = res.code;
+    }
+  }
 
   // Pass 5: Minify / compact when requested (string/regex/comment safe)
   if (options.minify) {
@@ -1905,12 +1898,14 @@ export function compileValdevraSource(options: CompileSourceOptions): CompileSou
     : null;
 
   if (options.inlineSourceMapComment && sourceMap) {
-    code = `${code}\n//# sourceMappingURL=data:application/json;base64,${encodeBytesToBase64(utf8.encode(JSON.stringify(sourceMap)))}`;
+    const jsonMap = JSON.stringify(sourceMap);
+    const b64 = encodeUtf8Base64(jsonMap);
+    code = `${code}\n//# sourceMappingURL=data:application/json;base64,${b64}`;
   }
 
   const rawBytes = utf8Bytes(options.source);
   const compiledBytes = utf8Bytes(code);
-  const gzipEstimateBytes = estGzip(compiledBytes);
+  const gzipEstimateBytes = Math.max(24, Math.round(compiledBytes * 0.42));
   const savingsPct =
     rawBytes > 0 ? Number((((rawBytes - compiledBytes) / rawBytes) * 100).toFixed(1)) : 0;
 
@@ -1984,9 +1979,9 @@ function resolveModulePath(
   aliases?: Record<string, string>,
   plugins?: CompilerPlugin[]
 ): { resolved: string | null; isLocalLike: boolean } {
-  if (Array.isArray(plugins)) {
+  if (plugins) {
     for (const plugin of plugins) {
-      if (isPlainObject(plugin) && plugin.resolveId) {
+      if (plugin.resolveId) {
         const pluginHit = plugin.resolveId(specifier, fromFile);
         if (pluginHit && byFile.has(pluginHit)) {
           return { resolved: pluginHit, isLocalLike: true };
@@ -2118,27 +2113,11 @@ export function detectCircularModuleDependencies(edges: Map<string, string[]>): 
   return cycles;
 }
 
-function fingerprintCompilerRecord(rec: unknown): string {
-  if (!isPlainObject(rec)) return 'none';
-  try {
-    return fnv1aHex(JSON.stringify(rec) ?? 'null');
-  } catch {
-    return fnv1aHex(Object.keys(rec).sort().map((k) => `${k}=${toSafeString(rec[k])}`).join('\n'));
-  }
-}
-
 export function compileValdevraProject(options: CompileProjectOptions): CompileProjectResult {
-  if (!isPlainObject(options)) throw new TypeError('options must be a plain object');
-  if (!Array.isArray(options.modules)) throw new TypeError('modules must be an array');
   const start = performance.now();
   const target: CompilerTarget = options.target ?? 'client';
   const cache = options.cache ?? createCompilerCache();
-  const validModules = options.modules.filter(
-    (m): m is ProjectModuleInput =>
-      isPlainObject(m) && typeof m.file === 'string' && typeof m.source === 'string'
-  );
-  const validPlugins = Array.isArray(options.plugins) ? options.plugins.filter(isCompilerPlugin) : [];
-  const byFile = new Map(validModules.map((m) => [m.file, m]));
+  const byFile = new Map(options.modules.map((m) => [m.file, m]));
 
   const compiledByFile = new Map<string, CompileSourceResult>();
   const staticEdges = new Map<string, string[]>();
@@ -2146,14 +2125,16 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
   const styleTargets = new Map<string, { cssModule: boolean; importedBy: Set<string>; chunkIds: Set<string> }>();
   const allDiagnostics: CompilerDiagnostic[] = [];
 
-  const pluginFingerprint = validPlugins.map((p) => p.name).join(',') || 'noplug';
+  const defineFingerprint = options.define ? fnv1aHex(JSON.stringify(options.define)) : 'nodef';
+  const aliasFingerprint = options.aliases ? fnv1aHex(JSON.stringify(options.aliases)) : 'noalias';
+  const pluginFingerprint = options.plugins?.map((p) => p.name).join(',') || 'noplug';
   const optionsSignature = `${target}:${options.minify ? 'min' : 'dev'}:${
     options.sourceMaps !== false ? 'map' : 'nomap'
   }:${options.hoistStatic !== false ? 1 : 0}${options.foldConstants !== false ? 1 : 0}:${
     options.eliminateDeadBranches ?? 'auto'
-  }:${options.dropConsole ? 'nocons' : 'cons'}:${fingerprintCompilerRecord(options.define)}:${fingerprintCompilerRecord(options.aliases)}:${pluginFingerprint}`;
+  }:${options.dropConsole ? 'nocons' : 'cons'}:${defineFingerprint}:${aliasFingerprint}:${pluginFingerprint}`;
 
-  for (const mod of validModules) {
+  for (const mod of options.modules) {
     const cacheKey = `${optionsSignature}:${mod.file}:${fnv1aHex(mod.source)}`;
     let compiled = cache.get(cacheKey);
     if (!compiled) {
@@ -2169,7 +2150,7 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
         dropConsole: options.dropConsole,
         define: options.define,
         aliases: options.aliases,
-        plugins: validPlugins,
+        plugins: options.plugins,
       });
       cache.set(cacheKey, compiled);
     }
@@ -2185,7 +2166,7 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
         imp.specifier,
         byFile,
         options.aliases,
-        validPlugins
+        options.plugins
       );
 
       if (/\.css$/i.test(imp.specifier)) {
@@ -2257,7 +2238,7 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
   if (byFile.has(options.entry)) {
     walkStatic(options.entry);
   }
-  for (const mod of validModules) {
+  for (const mod of options.modules) {
     if (mod.sideEffects && !staticReachable.has(mod.file)) {
       walkStatic(mod.file);
     }
@@ -2302,10 +2283,15 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
         imp.specifier,
         byFile,
         options.aliases,
-        validPlugins
+        options.plugins
       );
       if (!resolved) continue;
-      for (const b of imp.bindings) addMapSet(usedBindingsByTarget, resolved, b);
+      let set = usedBindingsByTarget.get(resolved);
+      if (!set) {
+        set = new Set<string>();
+        usedBindingsByTarget.set(resolved, set);
+      }
+      for (const b of imp.bindings) set.add(b);
     }
   }
 
@@ -2314,13 +2300,19 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     if (modFile === options.entry) continue;
     const comp = compiledByFile.get(modFile);
     if (!comp) continue;
-    const used = usedBindingsByTarget.get(modFile);
-    if (used?.has('*')) continue;
+    const used = usedBindingsByTarget.get(modFile) ?? new Set<string>();
+    const hasWildcardConsumer = used.has('*');
+    if (hasWildcardConsumer) continue;
     for (const exp of comp.analysis.exports) {
       if (exp.kind === 'type' || exp.name === 'default') continue;
-      if (!used?.has(exp.name)) {
+      if (!used.has(exp.name)) {
         deadExports.push({ file: modFile, exportName: exp.name });
-        addMapSet(deadExportMapByFile, modFile, exp.name);
+        let fSet = deadExportMapByFile.get(modFile);
+        if (!fSet) {
+          fSet = new Set<string>();
+          deadExportMapByFile.set(modFile, fSet);
+        }
+        fSet.add(exp.name);
       }
     }
   }
@@ -2355,7 +2347,13 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
   if (splitShared && asyncSubgraphs.size >= minSharedRefs) {
     for (const [asyncRoot, mods] of asyncSubgraphs.entries()) {
       for (const m of mods) {
-        if (m !== asyncRoot) addMapSet(asyncOwnersByModule, m, asyncRoot);
+        if (m === asyncRoot) continue;
+        let owners = asyncOwnersByModule.get(m);
+        if (!owners) {
+          owners = new Set<string>();
+          asyncOwnersByModule.set(m, owners);
+        }
+        owners.add(asyncRoot);
       }
     }
   }
@@ -2394,7 +2392,7 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     for (const f of ordered) {
       for (const s of compiledByFile.get(f)?.analysis.styleImports ?? []) {
         const resolvedStyle =
-          resolveModulePath(f, s, byFile, options.aliases, validPlugins).resolved ??
+          resolveModulePath(f, s, byFile, options.aliases, options.plugins).resolved ??
           normalizeModuleSpecifier(f, s);
         styleSet.add(resolvedStyle);
         const stEntry = styleTargets.get(resolvedStyle);
@@ -2403,7 +2401,6 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     }
 
     const preliminaryHash = fnv1aHex(combinedCode);
-    const preBytes = utf8Bytes(combinedCode);
     const chunkMetaBase: Omit<CompiledChunkAsset, 'code' | 'sourceMap'> = {
       id: cleanId,
       fileName: `chunks/${cleanId}.${preliminaryHash}.js`,
@@ -2414,20 +2411,22 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
       preload,
       styleImports: Array.from(styleSet),
       rawBytes: ordered.reduce((sum, f) => sum + (compiledByFile.get(f)?.metrics.rawBytes ?? 0), 0),
-      compiledBytes: preBytes,
-      gzipEstimateBytes: estGzip(preBytes),
+      compiledBytes: utf8Bytes(combinedCode),
+      gzipEstimateBytes: Math.max(24, Math.round(utf8Bytes(combinedCode) * 0.42)),
     };
 
-    for (const plugin of validPlugins) {
-      if (plugin.transformChunk) {
-        const updated = plugin.transformChunk(combinedCode, chunkMetaBase);
-        if (typeof updated === 'string') combinedCode = updated;
+    if (options.plugins) {
+      for (const plugin of options.plugins) {
+        if (plugin.transformChunk) {
+          const updated = plugin.transformChunk(combinedCode, chunkMetaBase);
+          if (typeof updated === 'string') combinedCode = updated;
+        }
       }
     }
 
     const hash = fnv1aHex(combinedCode);
     const compiledBytes = utf8Bytes(combinedCode);
-    const gzipEstimateBytes = estGzip(compiledBytes);
+    const gzipEstimateBytes = Math.max(24, Math.round(compiledBytes * 0.42));
     const firstComp = compiledByFile.get(ordered[0] ?? options.entry);
     const chunkMap =
       options.sourceMaps !== false
@@ -2468,7 +2467,12 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     const sharedAsset = makeAsset(label, 'shared', grp.modules);
     sharedChunks.push(sharedAsset);
     for (const ownerRoot of grp.owners) {
-      pushMapArr(sharedFileNamesByOwner, ownerRoot, sharedAsset.fileName);
+      let arr = sharedFileNamesByOwner.get(ownerRoot);
+      if (!arr) {
+        arr = [];
+        sharedFileNamesByOwner.set(ownerRoot, arr);
+      }
+      arr.push(sharedAsset.fileName);
     }
   }
 
@@ -2493,22 +2497,17 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     islandOrAsyncChunks.push(asset);
   }
 
-  const collectDynDeps = (mods: string[], excludeFile?: string, seen?: string[]): string[] => {
-    const out: string[] = [];
-    for (const modFile of mods) {
+  // Link nested dynamic imports between async chunks
+  for (const asset of islandOrAsyncChunks) {
+    const nestedAsyncFiles: string[] = [];
+    for (const modFile of asset.modules) {
       for (const dyn of dynamicEdges.get(modFile) ?? []) {
-        const t = asyncAssetByRoot.get(dyn);
-        if (t && t.fileName !== excludeFile && !seen?.includes(t.fileName) && !out.includes(t.fileName)) {
-          out.push(t.fileName);
+        const targetAsset = asyncAssetByRoot.get(dyn);
+        if (targetAsset && targetAsset.fileName !== asset.fileName && !asset.imports.includes(targetAsset.fileName)) {
+          nestedAsyncFiles.push(targetAsset.fileName);
         }
       }
     }
-    return out;
-  };
-
-  // Link nested dynamic imports between async chunks
-  for (const asset of islandOrAsyncChunks) {
-    const nestedAsyncFiles = collectDynDeps(asset.modules, asset.fileName, asset.imports);
     if (nestedAsyncFiles.length > 0) {
       asset.imports = [...asset.imports, ...nestedAsyncFiles];
       asset.preload = [...asset.preload, ...nestedAsyncFiles.map((f) => `/${f}`)];
@@ -2517,17 +2516,25 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
 
   // 3. Emit entry chunk
   const entryModules = Array.from(staticReachable);
-  const directEntryAsyncDeps = collectDynDeps(entryModules);
+  const directEntryAsyncDeps: string[] = [];
+  for (const modFile of entryModules) {
+    for (const dyn of dynamicEdges.get(modFile) ?? []) {
+      const targetAsset = asyncAssetByRoot.get(dyn);
+      if (targetAsset && !directEntryAsyncDeps.includes(targetAsset.fileName)) {
+        directEntryAsyncDeps.push(targetAsset.fileName);
+      }
+    }
+  }
   const entryPreload = [...sharedChunks, ...islandOrAsyncChunks].map((c) => `/${c.fileName}`);
   const entryAsset = makeAsset('main', 'entry', entryModules, directEntryAsyncDeps, entryPreload);
 
   const assets: CompiledChunkAsset[] = [entryAsset, ...sharedChunks, ...islandOrAsyncChunks];
 
-  const eliminatedModules = validModules
+  const eliminatedModules = options.modules
     .filter((m) => !allReachable.has(m.file))
     .map((m) => m.file);
 
-  const totalRawBytes = validModules.reduce((s, m) => s + utf8Bytes(m.source), 0);
+  const totalRawBytes = options.modules.reduce((s, m) => s + utf8Bytes(m.source), 0);
   const activeCompiledBytes = assets.reduce((s, c) => s + c.compiledBytes, 0);
   const activeGzipBytes = assets.reduce((s, c) => s + c.gzipEstimateBytes, 0);
   const savingsBytes = Math.max(0, totalRawBytes - activeCompiledBytes);
@@ -2560,7 +2567,7 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     styleAssets,
     preloadLinks,
     dceReport: {
-      totalModules: validModules.length,
+      totalModules: options.modules.length,
       reachableModules: allReachable.size,
       eliminatedModules,
       deadExports,
@@ -2576,9 +2583,11 @@ export function compileValdevraProject(options: CompileProjectOptions): CompileP
     diagnostics: allDiagnostics,
   };
 
-  for (const plugin of validPlugins) {
-    if (plugin.generateBundle) {
-      plugin.generateBundle(manifest, assets);
+  if (options.plugins) {
+    for (const plugin of options.plugins) {
+      if (plugin.generateBundle) {
+        plugin.generateBundle(manifest, assets);
+      }
     }
   }
 
@@ -2696,7 +2705,13 @@ export function createIncrementalCompiler(
       for (const imp of analysis.imports) {
         if (imp.typeOnly) continue;
         const { resolved } = resolveModulePath(file, imp.specifier, byFile, options.aliases, options.plugins);
-        if (resolved) addMapSet(reverseDeps, resolved, file);
+        if (!resolved) continue;
+        let deps = reverseDeps.get(resolved);
+        if (!deps) {
+          deps = new Set<string>();
+          reverseDeps.set(resolved, deps);
+        }
+        deps.add(file);
       }
     }
   }
@@ -2851,25 +2866,26 @@ export interface LiveReloadScriptOptions {
   nonce?: string;
 }
 
-const nonEmptyStr = (v: unknown, fb: string): string => (typeof v === 'string' && v ? v : fb);
+function serializeInlineScriptJson(value: unknown): string {
+  return escapeJsonForScript(JSON.stringify(value));
+}
 
 export function createLiveReloadScript(options: LiveReloadScriptOptions = {}): string {
-  const o = isPlainObject(options) ? options : {};
-  const ssePath = escapeJsonForScript(JSON.stringify(nonEmptyStr(o.ssePath, '/__valdevra/hmr')));
-  const titleText = escapeJsonForScript(
-    JSON.stringify(nonEmptyStr(o.bannerTitle, 'Valdevra Compiler Diagnostic'))
-  );
-  const nonceAttr = safeNonceAttr(typeof o.nonce === 'string' ? o.nonce : undefined);
+  const ssePath = serializeInlineScriptJson(options.ssePath ?? '/__valdevra/hmr');
+  const titleText = serializeInlineScriptJson(options.bannerTitle ?? 'Valdevra Compiler Diagnostic');
+  const nonceAttr = safeNonceAttr(options.nonce);
   return `<script data-valdevra-hmr="1"${nonceAttr}>(function(){if(typeof EventSource==="undefined")return;var d=document,r=null,o="__valdevra_dev_overlay";function c(){var e=d.getElementById(o);e&&e.remove();}function m(k,s,x){var e=d.createElement(k);e.style.cssText=s;if(x!=null)e.textContent=x;return e;}function s(msg){c();var b=m("aside","position:fixed;inset:16px 16px auto;z-index:2147483647;background:#0f172a;color:#f8fafc;border:2px solid #ef4444;border-radius:10px;padding:14px 16px;font:13px monospace;box-shadow:0 12px 32px #0007");b.id=o;b.appendChild(m("div","font-weight:700;color:#fca5a5;margin-bottom:6px",${titleText}));b.appendChild(m("pre","margin:0;white-space:pre-wrap;word-break:break-word;color:#e2e8f0",String(msg||"Build failed")));(d.body||d.documentElement).appendChild(b);}function refreshStyles(rev){var l=document.querySelectorAll("link[rel=stylesheet]");for(var i=0;i<l.length;i++){var href=l[i].getAttribute("href");if(!href||/^data:/i.test(href))continue;var q=href.indexOf("#"),x=q>=0?href.slice(q):"",a=(q>=0?href.slice(0,q):href).replace(/[?&]v=[^&]*/g,"").replace(/^([^?]*)&/,"$1?");l[i].setAttribute("href",a+(a.indexOf("?")<0?"?":"&")+"v="+encodeURIComponent(rev)+x);}\n  }var es=new EventSource(${ssePath}),a=function(e,f){es.addEventListener(e,f);},rl=function(){c();location.reload();};function on(e,f){a(e,function(ev){try{f(JSON.parse(ev.data));}catch{}});}on("connected",function(p){if(r!==null&&p.revision!==r)rl();r=p.revision;});on("css-update",function(p){c();refreshStyles(r=p.revision);});on("error-overlay",function(p){s(p.message);});a("reload",rl);a("overlay-clear",c);window.addEventListener("pagehide",function(){es.close();});})();</script>`;
 }
 
 export function injectLiveReloadHtml(html: string, options: LiveReloadScriptOptions = {}): string {
   if (html.includes('data-valdevra-hmr=')) return html;
-  const s = createLiveReloadScript(options);
-  return /<\/body>/i.test(html)
-    ? html.replace(/<\/body>/i, (m) => `${s}\n${m}`)
-    : /<\/head>/i.test(html)
-      ? html.replace(/<\/head>/i, (m) => `${s}\n${m}`)
-      : `${html}\n${s}`;
+  const script = createLiveReloadScript(options);
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, (match) => `${script}\n${match}`);
+  }
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, (match) => `${script}\n${match}`);
+  }
+  return `${html}\n${script}`;
 }
 

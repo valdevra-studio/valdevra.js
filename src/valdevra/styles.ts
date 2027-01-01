@@ -232,7 +232,6 @@ const LAYER_ORDER: Record<StyleLayerKind, number> = {
   override: 4,
 };
 
-
 function fnv1aHex(bytesOrText: string | Uint8Array): string {
   return fnv1aRawHex(typeof bytesOrText === 'string' ? textEnc.encode(bytesOrText) : bytesOrText);
 }

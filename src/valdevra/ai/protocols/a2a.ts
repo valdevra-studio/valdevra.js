@@ -1,4 +1,4 @@
-import { bindAbortSignal, isPlainObject, toSafeString, utf8 } from '../../runtimeInternals.ts';
+import { isPlainObject, toSafeString, utf8 } from '../../runtimeInternals.ts';
 import { BaseAgent, type AiAgent, type AiAgentPlugin, type AiGuardrail } from '../agents.ts';
 import { createInvocationContext, type AiInvocationContext } from '../context.ts';
 import { createAiEvent, extractEventText, type AiEvent } from '../events.ts';
@@ -401,7 +401,14 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
     }
 
     const controller = new AbortController();
-    const unbindExternalAbort = bindAbortSignal(externalSignal, () => controller.abort());
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
     activeControllers.set(taskId, controller);
 
     const userMsg: A2aMessage = {
@@ -600,7 +607,9 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
         } satisfies A2aStreamStatusEvent,
       };
     } finally {
-      unbindExternalAbort?.();
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
       activeControllers.delete(taskId);
     }
   }
@@ -808,13 +817,12 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
 
       if (rpcMethod === 'message/stream') {
         const streamAbort = new AbortController();
-        let unbindReqAbort: (() => void) | undefined = bindAbortSignal(request.signal, () =>
-          streamAbort.abort()
-        );
-        const cleanupStreamAbort = () => {
-          unbindReqAbort?.();
-          unbindReqAbort = undefined;
-        };
+        const onReqAbort = () => streamAbort.abort();
+        if (request.signal?.aborted) {
+          streamAbort.abort();
+        } else if (typeof request.signal?.addEventListener === 'function') {
+          request.signal.addEventListener('abort', onReqAbort, { once: true });
+        }
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
             try {
@@ -840,7 +848,9 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
                 controller.enqueue(utf8.encode(`data: ${serializedChunk}\n\n`));
               }
             } finally {
-              cleanupStreamAbort();
+              if (typeof request.signal?.removeEventListener === 'function') {
+                request.signal.removeEventListener('abort', onReqAbort);
+              }
               try {
                 controller.close();
               } catch {
@@ -850,7 +860,6 @@ export function createA2aServer(config: A2aServerConfig): A2aServer {
           },
           cancel() {
             streamAbort.abort();
-            cleanupStreamAbort();
           },
         });
         return new Response(stream, {

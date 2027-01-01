@@ -243,15 +243,3 @@ export function stringifyJsonStrict(
   }
   throw makeError(`${label}: non-JSON value`);
 }
-
-export function bindAbortSignal(signal: unknown, onAbort: () => void): (() => void) | undefined {
-  if (!signal || typeof signal !== 'object') return undefined;
-  const sig = signal as AbortSignal;
-  if (sig.aborted) {
-    onAbort();
-    return undefined;
-  }
-  if (typeof sig.addEventListener !== 'function') return undefined;
-  sig.addEventListener('abort', onAbort, { once: true });
-  return () => sig.removeEventListener?.('abort', onAbort);
-}

@@ -581,9 +581,6 @@ export function createSnapshotStore(options: SnapshotStoreOptions = {}): Snapsho
       if (typeof name !== 'string' || !name.trim()) {
         throw new Error('Snapshot name must not be empty');
       }
-      if (typeof serialized !== 'string') {
-        throw new TypeError('Snapshot serialized value must be a string');
-      }
       snapshots.set(name, serialized);
     },
     delete: (name) => snapshots.delete(name),

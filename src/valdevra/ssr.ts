@@ -7,7 +7,7 @@ import {
   safeNonceAttr,
 } from './htmlInternals.ts';
 import { ValdevraValidationError, type Schema } from './validator.ts';
-import { fnv1a, formatErrorMessage, setSafeOwn as setSafeStringProp, toSafeString, utf8 } from './runtimeInternals.ts';
+import { fnv1a, formatErrorMessage, setSafeOwn as setSafeStringProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -546,15 +546,7 @@ export function mountEndpoints(
           ...(verifiedUser ? { user: verifiedUser } : {}),
         });
 
-        const fallbackStatus = ep.method === 'POST' ? 201 : 200;
-        const rawStatus = ep.statusCode;
-        const statusCode =
-          typeof rawStatus === 'number' &&
-          Number.isFinite(rawStatus) &&
-          Math.floor(rawStatus) >= 100 &&
-          Math.floor(rawStatus) <= 599
-            ? Math.floor(rawStatus)
-            : fallbackStatus;
+        const statusCode = ep.statusCode ?? (ep.method === 'POST' ? 201 : 200);
         if (statusCode === 101 || statusCode === 204 || statusCode === 205 || statusCode === 304) {
           const target = res.status(statusCode);
           if (typeof target?.end === 'function') {
@@ -717,19 +709,8 @@ export function createRenderCache(options: RenderCacheOptions = {}) {
       headers.delete('transfer-encoding');
       return new Response(null, { status: 304, headers });
     }
-    const rawStatus = safeOut.status;
-    const status =
-      rawStatus === undefined
-        ? 200
-        : typeof rawStatus === 'number' &&
-            Number.isFinite(rawStatus) &&
-            Math.floor(rawStatus) >= 200 &&
-            Math.floor(rawStatus) <= 599
-          ? Math.floor(rawStatus)
-          : (() => {
-              throw new RangeError(`Invalid render cache response status code: ${toSafeString(rawStatus)}`);
-            })();
-    const isNullBodyStatus = status === 204 || status === 205 || status === 304;
+    const status = safeOut.status ?? 200;
+    const isNullBodyStatus = status === 101 || status === 204 || status === 205 || status === 304;
     if (method === 'HEAD' || isNullBodyStatus) {
       headers.delete('content-length');
       headers.delete('transfer-encoding');

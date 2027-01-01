@@ -1,6 +1,6 @@
 import { createConsoleLoggerAdapter, type ValdevraLoggerAdapter } from '../adapters.ts';
 import { UNSAFE_KEYS } from '../htmlInternals.ts';
-import { bindAbortSignal, isPlainObject, setOwn, setSafeOwn, toSafeString } from '../runtimeInternals.ts';
+import { isPlainObject, setOwn, setSafeOwn, toSafeString } from '../runtimeInternals.ts';
 import type {
   AuditLog,
   createCapabilityRegistry,
@@ -292,9 +292,15 @@ export function createInvocationContext(
   const appName =
     typeof options.appName === 'string' && options.appName.trim() ? options.appName : 'valdevra-ai';
   const controller = new AbortController();
-  bindAbortSignal(options.signal, () =>
-    controller.abort((options.signal as AbortSignal | undefined)?.reason)
-  );
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', () => controller.abort(options.signal?.reason), {
+        once: true,
+      });
+    }
+  }
 
   const state = createScopedAiStateAccessor({
     stateManager: options.stateManager,

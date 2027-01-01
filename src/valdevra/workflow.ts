@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS } from './htmlInternals.ts';
-import { bindAbortSignal, formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
+import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS, sanitizeFiniteInt, setOwn } from './runtimeInternals.ts';
 
 export type WorkflowStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -113,20 +113,6 @@ export function createMemoryCheckpointStore<
 
 
 
-function cloneWorkflowState<TState extends Record<string, unknown>>(initialState: TState): TState {
-  if (!isPlainRecord(initialState)) {
-    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'Workflow initialState must be a plain object');
-  }
-  try {
-    return structuredClone(initialState);
-  } catch (err) {
-    throw new ValdevraWorkflowError(
-      'INVALID_WORKFLOW',
-      `Workflow initialState must be structured-cloneable: ${formatErrorMessage(err)}`
-    );
-  }
-}
-
 function clampWorkflowTimerMs(ms: number): number {
   return Number.isFinite(ms) ? Math.min(MAX_SAFE_TIMER_MS, Math.max(1, Math.floor(ms))) : MAX_SAFE_TIMER_MS;
 }
@@ -144,11 +130,10 @@ async function runWithTimeoutAndAbort<T>(
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let unbindAbort: (() => void) | undefined;
 
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer);
-      unbindAbort?.();
+      signal.removeEventListener('abort', onAbort);
     };
 
     const onAbort = () => {
@@ -158,8 +143,7 @@ async function runWithTimeoutAndAbort<T>(
       reject(new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Step "${stepId}" aborted`, stepId));
     };
 
-    unbindAbort = bindAbortSignal(signal, onAbort);
-    if (settled) return;
+    signal.addEventListener('abort', onAbort, { once: true });
 
     if (timeoutMs !== undefined && timeoutMs > 0) {
       const safeTimeout = clampWorkflowTimerMs(timeoutMs);
@@ -207,7 +191,16 @@ function assignSafeStatePatch<TState extends Record<string, unknown>>(
 }
 
 function linkAbortSignal(source: AbortSignal | undefined, controller: AbortController): () => void {
-  return bindAbortSignal(source, () => controller.abort()) ?? (() => {});
+  if (!source) return () => {};
+  if (source.aborted) {
+    controller.abort();
+    return () => {};
+  }
+  const onAbort = () => controller.abort();
+  source.addEventListener('abort', onAbort, { once: true });
+  return () => {
+    source.removeEventListener('abort', onAbort);
+  };
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal, stepId: string): Promise<void> {
@@ -215,22 +208,15 @@ function sleepWithAbort(ms: number, signal: AbortSignal, stepId: string): Promis
     return Promise.reject(new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Step "${stepId}" aborted`, stepId));
   }
   return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let unbindAbort: (() => void) | undefined;
     const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      if (timer !== undefined) clearTimeout(timer);
+      clearTimeout(timer);
       reject(new ValdevraWorkflowError('WORKFLOW_CANCELLED', `Step "${stepId}" aborted`, stepId));
     };
-    timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      unbindAbort?.();
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
       resolve();
     }, clampWorkflowTimerMs(ms));
-    unbindAbort = bindAbortSignal(signal, onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -368,7 +354,7 @@ export async function runSequential<TState extends Record<string, unknown>>(
     typeof safeOptions.runId === 'string' && safeOptions.runId.trim()
       ? safeOptions.runId
       : `wf_seq_${Date.now().toString(36)}`;
-  const state = cloneWorkflowState(initialState);
+  const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
   const controller = new AbortController();
   const unlinkSignal = linkAbortSignal(safeOptions.signal, controller);
@@ -437,7 +423,7 @@ export async function runParallel<TState extends Record<string, unknown>>(
       : `wf_par_${Date.now().toString(36)}`;
   const concurrency = normalizePositiveInt(safeOptions.concurrency, Math.max(1, steps.length));
   const failFast = safeOptions.failFast ?? true;
-  const state = cloneWorkflowState(initialState);
+  const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
   const controller = new AbortController();
   const unlinkSignal = linkAbortSignal(safeOptions.signal, controller);
@@ -533,7 +519,7 @@ export async function runLoop<TState extends Record<string, unknown>>(
     typeof options.runId === 'string' && options.runId.trim()
       ? options.runId
       : `wf_loop_${Date.now().toString(36)}`;
-  const state = cloneWorkflowState(initialState);
+  const state = structuredClone(initialState);
   const events: WorkflowEventRecord[] = [];
   const controller = new AbortController();
   const unlinkSignal = linkAbortSignal(options.signal, controller);
@@ -601,7 +587,6 @@ export async function runBranch<TState extends Record<string, unknown>>(
   if (!Array.isArray(branches)) {
     throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'runBranch branches must be an array');
   }
-  const clonedBaseState = cloneWorkflowState(initialState);
   const safeOptions = isPlainRecord(options)
     ? (options as { fallback?: WorkflowStepDefinition<TState>; runId?: string; signal?: AbortSignal })
     : {};
@@ -615,7 +600,7 @@ export async function runBranch<TState extends Record<string, unknown>>(
     status: 'cancelled',
     completedStepIds: [],
     skippedStepIds: [],
-    state: cloneWorkflowState(clonedBaseState),
+    state: structuredClone(initialState),
     events: [
       {
         seq: 1,
@@ -661,7 +646,7 @@ export async function runBranch<TState extends Record<string, unknown>>(
       status: 'failed',
       completedStepIds: [],
       skippedStepIds: [],
-      state: cloneWorkflowState(clonedBaseState),
+      state: structuredClone(initialState),
       events: [
         {
           seq: 1,
@@ -685,9 +670,6 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
 }) {
   if (!isPlainRecord(options)) {
     throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'createWorkflowEngine requires an options object');
-  }
-  if (typeof options.name !== 'string' || !options.name.trim()) {
-    throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'createWorkflowEngine requires a non-empty name');
   }
   if (!Array.isArray(options.steps)) {
     throw new ValdevraWorkflowError('INVALID_WORKFLOW', 'createWorkflowEngine requires a steps array');
@@ -844,7 +826,7 @@ export function createWorkflowEngine<TState extends Record<string, unknown>>(opt
           : `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       return executeGraph(
         runId,
-        cloneWorkflowState(initialState),
+        structuredClone(initialState),
         new Set<string>(),
         [],
         [],

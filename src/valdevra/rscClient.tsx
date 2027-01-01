@@ -6,7 +6,7 @@ import {
   UNSAFE_CSS_RE as UNSAFE_FLIGHT_CSS_RE,
   UNSAFE_KEYS as UNSAFE_FLIGHT_KEYS,
 } from './htmlInternals.ts';
-import { bindAbortSignal, isPlainObject as isPlainRecord, own, setOwn, utf8 } from './runtimeInternals.ts';
+import { isPlainObject as isPlainRecord, own, setOwn, utf8 } from './runtimeInternals.ts';
 
 // ---------------------------------------------------------------------------
 // Valdevra React Server Components — Browser-Safe Flight Wire Client
@@ -342,12 +342,12 @@ export async function consumeRscFlightStream(
   let buffer = '';
   let state = createEmptyDecodedRscPayload();
   let frameCount = 0;
-  let aborted = false;
+  let aborted = Boolean(options.signal?.aborted);
   const onAbort = () => {
     aborted = true;
     void reader.cancel().catch(() => undefined);
   };
-  const unbindAbort = bindAbortSignal(options.signal, onAbort);
+  options.signal?.addEventListener('abort', onAbort, { once: true });
 
   const exceedsBufferLimit = (text: string): boolean =>
     text.length > maxBufferBytes ||
@@ -404,7 +404,7 @@ export async function consumeRscFlightStream(
     }
     return state;
   } finally {
-    unbindAbort?.();
+    options.signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
 }

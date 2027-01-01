@@ -8,7 +8,6 @@ import {
   UNSAFE_KEYS as UNSAFE_ROUTER_KEYS,
 } from './htmlInternals.ts';
 import {
-  bindAbortSignal,
   stringifyJsonStrict,
   isContentLengthExceeded,
   MAX_SAFE_TIMER_MS,
@@ -1668,15 +1667,20 @@ export function createRouter(
         const waitMs = sanitizeSafeTimeoutMs(rawWait, MAX_SAFE_TIMER_MS, 0);
         if (waitMs > 0) {
           await new Promise<void>((resolve) => {
-            let unbind: (() => void) | undefined;
+            let onAbort: (() => void) | undefined;
             const timer = setTimeout(() => {
-              unbind?.();
+              if (ctx.signal && onAbort) {
+                ctx.signal.removeEventListener('abort', onAbort);
+              }
               resolve();
             }, waitMs);
-            unbind = bindAbortSignal(ctx.signal, () => {
-              clearTimeout(timer);
-              resolve();
-            });
+            if (ctx.signal) {
+              onAbort = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+              ctx.signal.addEventListener('abort', onAbort, { once: true });
+            }
           });
         }
       }
@@ -1862,7 +1866,13 @@ export function createRouter(
       return existing;
     }
     const internalAc = new AbortController();
+    const onCallerAbort = () => {
+      // Only abort shared task if no external callers wait? Keep safe: do not kill shared load for prefetch+nav races unless nobody wants it
+    };
+    abortSignal.addEventListener('abort', onCallerAbort, { once: true });
+
     const promise = executeChainLoaders(matched, pathname, internalAc.signal, locals, request).finally(() => {
+      abortSignal.removeEventListener('abort', onCallerAbort);
       if (inflightLoads.get(dedupeKey) === promise) {
         inflightLoads.delete(dedupeKey);
       }
@@ -1986,19 +1996,22 @@ export function createRouter(
     const cleanRaw = stripInboundPath(rawPath);
     const { pathname, query, searchParams } = normalizePath(cleanRaw);
     const visited = reqOptions._visitedRedirects ?? new Set<string>();
-    if (reqOptions.signal?.aborted) {
-      return {
-        path: pathname,
-        params: {},
-        query,
-        searchParams,
-        data: null,
-        status: 'cancelled',
-        error: 'Request aborted',
-      };
-    }
     const ac = new AbortController();
-    const unbindAbort = bindAbortSignal(reqOptions.signal, () => ac.abort());
+    const onAbort = () => ac.abort();
+    if (reqOptions.signal) {
+      if (reqOptions.signal.aborted) {
+        return {
+          path: pathname,
+          params: {},
+          query,
+          searchParams,
+          data: null,
+          status: 'cancelled',
+          error: 'Request aborted',
+        };
+      }
+      reqOptions.signal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
 
     const matched = match(cleanRaw);
@@ -2170,7 +2183,9 @@ export function createRouter(
       return handleError(err, 'Loader failed', locals);
     }
     } finally {
-      unbindAbort?.();
+      if (reqOptions.signal) {
+        reqOptions.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -2605,11 +2620,14 @@ export function createRouter(
       };
     }
 
-    if (actOptions.signal?.aborted) {
-      return { ok: false, path: pathname, status: 499, error: 'Action aborted' };
-    }
     const ac = new AbortController();
-    const unbindAbort = bindAbortSignal(actOptions.signal, () => ac.abort());
+    const onAbort = () => ac.abort();
+    if (actOptions.signal) {
+      if (actOptions.signal.aborted) {
+        return { ok: false, path: pathname, status: 499, error: 'Action aborted' };
+      }
+      actOptions.signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     try {
       const locals: Record<string, unknown> = sanitizeShallowRouterRecord(actOptions.locals);
@@ -2736,7 +2754,9 @@ export function createRouter(
         };
       }
     } finally {
-      unbindAbort?.();
+      if (actOptions.signal) {
+        actOptions.signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 

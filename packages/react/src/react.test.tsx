@@ -1518,27 +1518,4 @@ test('ADR-303: callRscAction rejects invalid HTTP header token names without thr
   assert.match(result.error ?? '', /Invalid RSC action header name/i);
 });
 
-test('@valdevra/react ADR-414: consumeRscFlightStream supports minimal AbortSignal stubs lacking addEventListener/removeEventListener', async () => {
-  const encoder = new TextEncoder();
-  const makeStream = () =>
-    new ReadableStream<Uint8Array>({
-      start(c) {
-        c.enqueue(encoder.encode('0:{"ok":true}\n'));
-        c.close();
-      },
-    });
-
-  const nonAborted = await consumeRscFlightStream(makeStream(), undefined, {
-    signal: { aborted: false } as unknown as AbortSignal,
-  });
-  assert.deepEqual(nonAborted.root, { ok: true });
-
-  const preAborted = await consumeRscFlightStream(makeStream(), undefined, {
-    signal: { aborted: true } as unknown as AbortSignal,
-  });
-  assert.equal(preAborted.root, null);
-  assert.equal(preAborted.frames.length, 0);
-});
-
-
 

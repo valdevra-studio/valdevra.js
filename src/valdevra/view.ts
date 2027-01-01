@@ -1,7 +1,7 @@
 import { batch, effect, signal } from './signals.ts';
 import { BAD_HTTP_RE, CONTROL_CHAR_RE, CSS_PROP_NAME_RE, escapeHtmlAttr, escapeHtmlText, escapeJsonForScript, hasHttpUserinfo, HTML_COMMENT_RE, safeNonceAttr, scanTagEnd, UNSAFE_CSS_RE, UNSAFE_KEYS as UNSAFE_PROP_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
 import { sanitizeHtmlSubset } from './security.ts';
-import { bindAbortSignal, formatErrorMessage, MAX_SAFE_TIMER_MS, own, sanitizeFiniteInt, sanitizeFiniteNumber, sanitizeSafeTimeoutMs, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
+import { formatErrorMessage, MAX_SAFE_TIMER_MS, own, sanitizeFiniteInt, sanitizeFiniteNumber, sanitizeSafeTimeoutMs, setOwn, toSafeString, utf8 } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 
 // ---------------------------------------------------------------------------
@@ -1291,7 +1291,7 @@ export function renderViewToStream(
             if (isStopped()) return;
             let timedOut = false;
             let timerId: ReturnType<typeof setTimeout> | undefined;
-            let unbindAbort: (() => void) | undefined;
+            let onAbort: (() => void) | undefined;
             let wakeCancel: (() => void) | undefined;
             try {
               const racers: Array<Promise<unknown>> = [
@@ -1315,7 +1315,12 @@ export function renderViewToStream(
               if (options.signal) {
                 racers.push(
                   new Promise<void>((resolve) => {
-                    unbindAbort = bindAbortSignal(options.signal, resolve);
+                    if (options.signal?.aborted) {
+                      resolve();
+                      return;
+                    }
+                    onAbort = () => resolve();
+                    options.signal?.addEventListener('abort', onAbort, { once: true });
                   })
                 );
               }
@@ -1323,7 +1328,9 @@ export function renderViewToStream(
             } finally {
               if (wakeCancel) cancelWaiters.delete(wakeCancel);
               if (timerId !== undefined) clearTimeout(timerId);
-              unbindAbort?.();
+              if (onAbort && options.signal) {
+                options.signal.removeEventListener('abort', onAbort);
+              }
             }
             if (isStopped()) return;
 

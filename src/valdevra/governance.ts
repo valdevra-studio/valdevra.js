@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE } from './htmlInternals.ts';
-import { bindAbortSignal, bytesToHex, fnv1aHex, formatErrorMessage, own, sanitizeFiniteInt, sanitizeFiniteNumber, sanitizeSafeTimeoutMs, sanitizeShallowRecord, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
+import { bytesToHex, fnv1aHex, formatErrorMessage, own, sanitizeFiniteInt, sanitizeFiniteNumber, sanitizeSafeTimeoutMs, sanitizeShallowRecord, setOwn as setSafeProp, utf8 } from './runtimeInternals.ts';
 import {
   adaptSchema,
   type StandardSchemaV1,
@@ -1008,14 +1008,17 @@ export function createCapabilityRegistry(options: {
     const invocationId = `cap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const controller = new AbortController();
     const externalSignal = invokeOpts.signal;
-    if (externalSignal?.aborted) {
-      throw new ValdevraCapabilityError(
-        'CAPABILITY_CANCELLED',
-        `Capability "${cleanId}" cancelled before start`,
-        cleanId
-      );
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        throw new ValdevraCapabilityError(
+          'CAPABILITY_CANCELLED',
+          `Capability "${cleanId}" cancelled before start`,
+          cleanId
+        );
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
-    const unbindExternalAbort = bindAbortSignal(externalSignal, () => controller.abort());
 
     const progressEvents: CapabilityProgressEvent[] = [];
     const ctx: CapabilityExecutionContext = {
@@ -1168,7 +1171,7 @@ export function createCapabilityRegistry(options: {
       throw err;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
-      unbindExternalAbort?.();
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       record.active = Math.max(0, record.active - 1);
       totalActive = Math.max(0, totalActive - 1);
       if (def.cleanup) {

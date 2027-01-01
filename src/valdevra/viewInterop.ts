@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr as escapeHintAttr, hasHttpUserinfo, isSafeIntegrity, safeNonceAttr, UNSAFE_KEYS as UNSAFE_ATTR_KEYS } from './htmlInternals.ts';
-import { bindAbortSignal, formatErrorMessage, own, toSafeString } from './runtimeInternals.ts';
+import { formatErrorMessage, own, toSafeString } from './runtimeInternals.ts';
 import { batch, signal, type Signal } from './signals.ts';
 import {
   ErrorBoundary,
@@ -150,7 +150,14 @@ export function runViewTransition<T = void>(
     }
   };
 
-  const unbindAbort = bindAbortSignal(options.signal, skipTransition);
+  let abortListener: (() => void) | undefined;
+  if (options.signal) {
+    abortListener = () => skipTransition();
+    options.signal.addEventListener('abort', abortListener, { once: true });
+    if (options.signal.aborted) {
+      skipTransition();
+    }
+  }
 
   const rawFinished = transitionObj?.finished ?? Promise.resolve();
   const finished = rawFinished
@@ -163,7 +170,9 @@ export function runViewTransition<T = void>(
       throw err;
     })
     .finally(() => {
-      unbindAbort?.();
+      if (options.signal && abortListener) {
+        options.signal.removeEventListener('abort', abortListener);
+      }
     });
 
   return { supported: true, finished, skipTransition };

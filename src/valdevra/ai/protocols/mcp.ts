@@ -1,6 +1,6 @@
 import type { JsonSchemaNode } from '../../validator.ts';
 import { CONTROL_CHAR_RE, UNSAFE_KEYS as UNSAFE_PROMPT_KEYS } from '../../htmlInternals.ts';
-import { bindAbortSignal, isPlainObject, sanitizeSafeTimeoutMs, setOwn, toSafeString } from '../../runtimeInternals.ts';
+import { isPlainObject, sanitizeSafeTimeoutMs, setOwn, toSafeString } from '../../runtimeInternals.ts';
 import { createInvocationContext, type AiSecretManagerRef } from '../context.ts';
 import { parseSseStream } from '../models/sse.ts';
 import {
@@ -433,25 +433,17 @@ export function createMcpServer(config: McpServerConfig): McpServer {
               return await new Promise<unknown>((resolve, reject) => {
                 let settled = false;
                 let timer: ReturnType<typeof setTimeout> | undefined;
-                let unbindAbort: (() => void) | undefined;
-                const cleanup = () => {
-                  if (timer !== undefined) clearTimeout(timer);
-                  unbindAbort?.();
-                  unbindAbort = undefined;
-                };
                 const onAbort = () => {
                   if (settled) return;
                   settled = true;
-                  cleanup();
+                  if (timer !== undefined) clearTimeout(timer);
                   reject(new ValdevraAiError('CANCELLED', `MCP tool "${name}" execution cancelled`));
                 };
-                unbindAbort = bindAbortSignal(invocation.signal, onAbort);
-                if (settled) return;
                 if (hasTimeout) {
                   timer = setTimeout(() => {
                     if (settled) return;
                     settled = true;
-                    cleanup();
+                    invocation.signal.removeEventListener('abort', onAbort);
                     reject(
                       new ValdevraAiError(
                         'TIMEOUT',
@@ -461,17 +453,20 @@ export function createMcpServer(config: McpServerConfig): McpServer {
                     );
                   }, safeTimeoutMs);
                 }
+                invocation.signal.addEventListener('abort', onAbort, { once: true });
                 runPromise.then(
                   (res) => {
                     if (settled) return;
                     settled = true;
-                    cleanup();
+                    clearTimeout(timer);
+                    invocation.signal.removeEventListener('abort', onAbort);
                     resolve(res);
                   },
                   (err) => {
                     if (settled) return;
                     settled = true;
-                    cleanup();
+                    clearTimeout(timer);
+                    invocation.signal.removeEventListener('abort', onAbort);
                     reject(err);
                   }
                 );

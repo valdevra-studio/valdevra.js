@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, UNSAFE_KEYS } from './htmlInternals.ts';
-import { own as hasOwn, sanitizeFiniteInt, stripControlChars, toSafeString } from './runtimeInternals.ts';
+import { own as hasOwn, sanitizeFiniteInt, toSafeString } from './runtimeInternals.ts';
 import { computed, signal, type ComputedSignal, type Signal } from './signals.ts';
 
 // ---------------------------------------------------------------------------
@@ -391,22 +391,16 @@ export function serializeLocaleCookie(
     secure?: boolean;
   } = {}
 ): string {
-  const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
-  const rawName = typeof safeOpts.cookieName === 'string' ? safeOpts.cookieName : 'vwf_locale';
-  const name = rawName.replace(/[^a-zA-Z0-9_-]/g, '') || 'vwf_locale';
-  const rawPath = safeOpts.path === undefined ? '/' : safeOpts.path;
-  if (typeof rawPath !== 'string' || CONTROL_CHAR_RE.test(rawPath) || rawPath.includes(';')) {
-    throw new Error(
-      `Invalid locale cookie path containing control or delimiter characters: "${stripControlChars(rawPath)}"`
-    );
+  const name = (options.cookieName ?? 'vwf_locale').replace(/[^a-zA-Z0-9_-]/g, '') || 'vwf_locale';
+  const rawPath = options.path ?? '/';
+  if (CONTROL_CHAR_RE.test(rawPath) || rawPath.includes(';')) {
+    throw new Error(`Invalid locale cookie path containing control or delimiter characters: "${rawPath}"`);
   }
-  const sameSite = safeOpts.sameSite ?? 'Lax';
+  const sameSite = options.sameSite ?? 'Lax';
   if (sameSite !== 'Lax' && sameSite !== 'Strict' && sameSite !== 'None') {
-    throw new Error(
-      `Invalid locale cookie SameSite attribute: "${stripControlChars(sameSite)}"`
-    );
+    throw new Error(`Invalid locale cookie SameSite attribute: "${toSafeString(sameSite)}"`);
   }
-  const maxAgeSeconds = sanitizeFiniteInt(safeOpts.maxAgeSeconds, 60 * 60 * 24 * 365, 0);
+  const maxAgeSeconds = sanitizeFiniteInt(options.maxAgeSeconds, 60 * 60 * 24 * 365, 0);
   const value = encodeURIComponent(normalizeLocale(locale));
   const parts = [
     `${name}=${value}`,
@@ -414,7 +408,7 @@ export function serializeLocaleCookie(
     `Max-Age=${maxAgeSeconds}`,
     `SameSite=${sameSite}`,
   ];
-  if (safeOpts.secure !== false) {
+  if (options.secure !== false) {
     parts.push('Secure');
   }
   return parts.join('; ');
@@ -639,9 +633,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
       overrideLocale
     );
     if (resolvedLeaf === undefined) {
-      throw new Error(
-        `Missing i18n translation key "${stripControlChars(key)}" for locale "${activeLocale}".`
-      );
+      throw new Error(`Missing i18n translation key "${key}" for locale "${activeLocale}".`);
     }
     const template = selectPluralTemplate(resolvedLeaf, resolvedInLocale, params?.count);
     return interpolateTemplate(template, params);
@@ -729,7 +721,7 @@ export function createI18n<TCatalog extends TranslationCatalogs = TranslationCat
         // Fall through to unified RangeError
       }
     }
-    throw new RangeError(`Invalid ISO 4217 currency code "${stripControlChars(currency)}"`);
+    throw new RangeError(`Invalid ISO 4217 currency code "${currency}"`);
   };
 
   const formatDate: I18nInstance<TCatalog>['formatDate'] = (

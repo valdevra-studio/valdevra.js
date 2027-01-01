@@ -1,5 +1,5 @@
 import type { AuditLog } from '../../governance.ts';
-import { bindAbortSignal, isPlainObject, sanitizeFiniteInt, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
+import { isPlainObject, sanitizeFiniteInt, sanitizeSafeTimeoutMs } from '../../runtimeInternals.ts';
 import {
   sortPluginsByPriority,
   type AiAgent,
@@ -176,9 +176,15 @@ function combineSignals(
 ): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const unbindExternal = bindAbortSignal(external, () =>
-    controller.abort((external as AbortSignal | undefined)?.reason)
-  );
+
+  const onExternalAbort = () => controller.abort(external?.reason);
+  if (external) {
+    if (external.aborted) {
+      controller.abort(external.reason);
+    } else {
+      external.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   if (!controller.signal.aborted && typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
     const safeDelayMs = sanitizeSafeTimeoutMs(timeoutMs, 1, 1);
     timer = setTimeout(() => {
@@ -190,7 +196,7 @@ function combineSignals(
     signal: controller.signal,
     dispose() {
       if (timer !== undefined) clearTimeout(timer);
-      unbindExternal?.();
+      external?.removeEventListener('abort', onExternalAbort);
     },
   };
 }

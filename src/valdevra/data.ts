@@ -8,12 +8,10 @@ import {
 } from './htmlInternals.ts';
 import {
   B64_ALPHA,
-  bindAbortSignal,
   encodeBytesToBase64,
   encodeBytesToBase64Url as toBase64UrlBytes,
   formatErrorMessage,
   isContentLengthExceeded,
-  isPlainObject,
   MAX_SAFE_TIMER_MS,
   own,
   safeDecodeUriSegment,
@@ -23,10 +21,10 @@ import {
   sanitizeSafeTimeoutMs,
   sanitizeShallowRecord as sanitizeObjectKeys,
   setOwn as defineSafeProp,
-  stringifyJsonStrict,
   toSafeString,
   utf8 as UTF8_ENCODER,
   utf8Dec,
+  stringifyJsonStrict,
 } from './runtimeInternals.ts';
 import type { ServiceScope } from './di.ts';
 import {
@@ -94,49 +92,16 @@ export class ValdevraDataError extends Error {
 
 
 
-const safeProp = (target: object, key: string, value: unknown): void => {
-  if (!UNSAFE_OBJECT_KEYS.has(key)) defineSafeProp(target, key, value);
-};
-
-const byteLen = (s: string): number => UTF8_ENCODER.encode(s).byteLength;
-
-const mergeTags = (...lists: Array<readonly unknown[] | undefined>): string[] => {
-  const out = new Set<string>();
-  for (const list of lists) {
-    if (!list) continue;
-    for (const t of list) {
-      const clean = toSafeString(t).trim();
-      if (clean) out.add(clean);
-    }
-  }
-  return Array.from(out);
-};
-
 function issuesToFieldErrors(issues: readonly ValidationIssue[]): Record<string, string> {
   const fieldErrors: Record<string, string> = {};
   for (const issue of issues) {
     const key = issue.path && issue.path.trim() ? issue.path.trim() : '_form';
-    if (!own.call(fieldErrors, key)) {
-      safeProp(fieldErrors, key, issue.message);
+    if (!UNSAFE_OBJECT_KEYS.has(key) && !own.call(fieldErrors, key)) {
+      defineSafeProp(fieldErrors, key, issue.message);
     }
   }
   return fieldErrors;
 }
-
-function createLinkedAbort(signal: unknown): { controller: AbortController; unbind?: () => void } {
-  const controller = new AbortController();
-  const unbind = bindAbortSignal(signal, () =>
-    controller.abort((signal as AbortSignal)?.reason ?? new Error('Aborted'))
-  );
-  return { controller, unbind };
-}
-
-const wireEncErr = (msg: string, status = 400): never => {
-  throw new ValdevraDataError('WIRE_ENCODE_ERROR', msg, status);
-};
-
-const streamErr = (msg: string, status = 500): ValdevraDataError =>
-  new ValdevraDataError('STREAM_PROTOCOL_ERROR', msg, status);
 
 function parseNdjsonFrame(line: string): DeferredStreamChunkFrame {
   try {
@@ -146,7 +111,7 @@ function parseNdjsonFrame(line: string): DeferredStreamChunkFrame {
     }
     return parsed as DeferredStreamChunkFrame;
   } catch {
-    throw streamErr('Malformed deferred stream NDJSON frame', 400);
+    throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Malformed deferred stream NDJSON frame', 400);
   }
 }
 
@@ -167,31 +132,15 @@ function decodeBodyPayload(rawText: string, contentType: string): unknown {
   return parsed;
 }
 
-function parseReqUrl(req: Request, headers?: Record<string, string>): URL | Response {
-  try {
-    return new URL(req.url, 'http://valdevra.local');
-  } catch {
-    return errJson('Invalid request URL', 400, headers);
-  }
-}
-
-function decodePathId(pathname: string, basePath: string): string | null | undefined {
-  if (!pathname.startsWith(`${basePath}/`)) return undefined;
-  return safeDecodeUriSegment(pathname.slice(basePath.length + 1));
-}
-
 const JSON_CT = 'application/json; charset=utf-8';
 const WIRE_MIME = 'application/vnd.valdevra.wire+json';
 const WIRE_CT = `${WIRE_MIME}; charset=utf-8`;
-const NO_STORE = { 'cache-control': 'no-store' };
 function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': JSON_CT, ...extraHeaders },
   });
 }
-const errJson = (error: string, status = 400, extraHeaders?: Record<string, string>): Response =>
-  jsonResponse({ ok: false, error }, status, extraHeaders);
 
 function decodeBase64ToBytes(input: string): Uint8Array {
   if (typeof atob === 'function') {
@@ -247,7 +196,11 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
 
   function reserveSlot(): number {
     if (pool.length >= maxNodes) {
-      wireEncErr(`Wire payload exceeds maxNodes limit (${maxNodes})`, 413);
+      throw new ValdevraDataError(
+        'WIRE_ENCODE_ERROR',
+        `Wire payload exceeds maxNodes limit (${maxNodes})`,
+        413
+      );
     }
     const idx = pool.length;
     pool.push(null);
@@ -262,7 +215,11 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
 
   function encode(val: unknown, depth: number): number {
     if (depth > maxDepth) {
-      wireEncErr(`Wire payload exceeds maxDepth limit (${maxDepth})`);
+      throw new ValdevraDataError(
+        'WIRE_ENCODE_ERROR',
+        `Wire payload exceeds maxDepth limit (${maxDepth})`,
+        400
+      );
     }
 
     if (val === undefined) return push(['$U']);
@@ -277,7 +234,11 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
     if (typeof val === 'bigint') return push(['$BigInt', val.toString(10)]);
     if (typeof val === 'function' || typeof val === 'symbol') {
       if (strict) {
-        wireEncErr(`Cannot cross server/client boundary with ${typeof val} value`);
+        throw new ValdevraDataError(
+          'WIRE_ENCODE_ERROR',
+          `Cannot cross server/client boundary with ${typeof val} value`,
+          400
+        );
       }
       return push(['$U']);
     }
@@ -320,11 +281,19 @@ export function serializeWireData(value: unknown, options: SerializeWireOptions 
       const entries: Array<[string, number]> = [];
       for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
         if (UNSAFE_OBJECT_KEYS.has(k)) {
-          wireEncErr(`Rejected unsafe property key "${k}" during wire serialization`);
+          throw new ValdevraDataError(
+            'WIRE_ENCODE_ERROR',
+            `Rejected unsafe property key "${k}" during wire serialization`,
+            400
+          );
         }
         if (typeof v === 'function' || typeof v === 'symbol') {
           if (strict) {
-            wireEncErr(`Cannot serialize ${typeof v} property "${k}" across trust boundary`);
+            throw new ValdevraDataError(
+              'WIRE_ENCODE_ERROR',
+              `Cannot serialize ${typeof v} property "${k}" across trust boundary`,
+              400
+            );
           }
           continue;
         }
@@ -419,13 +388,6 @@ export function deserializeWireData<T = unknown>(
 
     const [tag, val, extra] = raw as unknown[];
     const asArr = (): unknown[] => (Array.isArray(val) ? val : []);
-    const trySet = (label: string, fn: () => unknown) => {
-      try {
-        return set(fn());
-      } catch {
-        return fail(label);
-      }
-    };
     switch (tag) {
       case '$U':
         return set(undefined);
@@ -438,29 +400,37 @@ export function deserializeWireData<T = unknown>(
       case '$-Inf':
         return set(-Infinity);
       case '$BigInt':
-        return trySet('BigInt value', () => {
+        try {
           if (typeof val !== 'string' || val.length > 1024) throw 0;
-          return BigInt(val);
-        });
+          return set(BigInt(val));
+        } catch {
+          return fail('BigInt value');
+        }
       case '$Date':
         if (val !== null && typeof val !== 'string') return fail('Date value');
         return set(val === null ? new Date(NaN) : new Date(val));
       case '$URL':
-        return trySet('URL value', () => {
+        try {
           if (typeof val !== 'string' || CONTROL_CHAR_RE.test(val) || BAD_HTTP_RE.test(val.trim())) throw 0;
-          return new URL(val);
-        });
+          return set(new URL(val));
+        } catch {
+          return fail('URL value');
+        }
       case '$RegExp':
-        return trySet('RegExp value', () => {
+        try {
           const fl = extra === undefined ? '' : extra;
           if (typeof val !== 'string' || val.length > 2048 || typeof fl !== 'string' || !/^[dgimsuvy]*$/.test(fl)) throw 0;
-          return new RegExp(val, fl);
-        });
+          return set(new RegExp(val, fl));
+        } catch {
+          return fail('RegExp value');
+        }
       case '$Bytes':
-        return trySet('Bytes base64 payload', () => {
+        try {
           if (typeof val !== 'string') throw 0;
-          return decodeBase64ToBytes(val);
-        });
+          return set(decodeBase64ToBytes(val));
+        } catch {
+          return fail('Bytes base64 payload');
+        }
       case '$Arr': {
         const out = set<unknown[]>([]);
         for (const itemIdx of asArr() as number[]) out.push(decodeIndex(itemIdx, depth + 1));
@@ -570,10 +540,14 @@ export async function loadParallel<
   tasks: TTasks,
   options: ParallelLoadOptions = {}
 ): Promise<{ [K in keyof TTasks]: Awaited<ReturnType<TTasks[K]>> }> {
-  if (options.signal?.aborted) {
-    throw new ValdevraDataError('LOADER_ABORTED', 'Parallel load aborted', 499);
+  const controller = new AbortController();
+  const abortOnOuter = () => controller.abort(options.signal?.reason ?? new Error('Aborted'));
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new ValdevraDataError('LOADER_ABORTED', 'Parallel load aborted', 499);
+    }
+    options.signal.addEventListener('abort', abortOnOuter, { once: true });
   }
-  const { controller, unbind } = createLinkedAbort(options.signal);
 
   const abortOnError = options.abortRemainingOnError ?? true;
   const entries = Object.entries(tasks) as Array<
@@ -595,10 +569,14 @@ export async function loadParallel<
       })
     );
     const out = {} as { [K in keyof TTasks]: Awaited<ReturnType<TTasks[K]>> };
-    for (const [k, v] of resolvedEntries) safeProp(out, String(k), v);
+    for (const [k, v] of resolvedEntries) {
+      if (!UNSAFE_OBJECT_KEYS.has(String(k))) defineSafeProp(out, String(k), v);
+    }
     return out;
   } finally {
-    unbind?.();
+    if (options.signal) {
+      options.signal.removeEventListener('abort', abortOnOuter);
+    }
   }
 }
 
@@ -608,10 +586,14 @@ export async function loadSequential<TInitial = Record<string, never>>(
   >,
   options: { signal?: AbortSignal; initial?: TInitial } = {}
 ): Promise<Record<string, unknown>> {
-  if (options.signal?.aborted) {
-    throw new ValdevraDataError('LOADER_ABORTED', 'Sequential load aborted', 499);
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(options.signal?.reason ?? new Error('Aborted'));
+  if (options.signal) {
+    if (options.signal.aborted) {
+      throw new ValdevraDataError('LOADER_ABORTED', 'Sequential load aborted', 499);
+    }
+    options.signal.addEventListener('abort', onAbort, { once: true });
   }
-  const { controller, unbind } = createLinkedAbort(options.signal);
 
   const acc = sanitizeObjectKeys(options.initial);
   try {
@@ -621,12 +603,16 @@ export async function loadSequential<TInitial = Record<string, never>>(
       }
       const patch = await step(acc, { signal: controller.signal });
       if (patch && typeof patch === 'object') {
-        for (const [k, v] of Object.entries(patch)) safeProp(acc, k, v);
+        for (const [k, v] of Object.entries(patch)) {
+          if (!UNSAFE_OBJECT_KEYS.has(k)) defineSafeProp(acc, k, v);
+        }
       }
     }
     return acc;
   } finally {
-    unbind?.();
+    if (options.signal) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
   }
 }
 
@@ -674,45 +660,31 @@ export interface StreamDeferredDataOptions {
 }
 
 
-async function pumpUtf8Stream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  tooLarge: () => Error,
-  onChunk: (decoded: string, chunkBytes: number) => boolean,
-  shouldStop?: () => boolean
-): Promise<string> {
-  const decoder = new TextDecoder();
-  try {
-    while (!shouldStop?.()) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!onChunk(decoder.decode(value, { stream: true }), value ? value.byteLength : 0)) {
-        await reader.cancel().catch(() => {});
-        throw tooLarge();
-      }
-    }
-    return decoder.decode();
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 async function consumeNdjsonStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   maxBufferBytes: number,
   onLine: (line: string) => void,
   shouldStop?: () => boolean
 ): Promise<void> {
+  const decoder = new TextDecoder();
   let buf = '';
   let bufBytes = 0;
   const tooLarge = () =>
-    streamErr(`Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`, 413);
-  const flushTail = await pumpUtf8Stream(
-    reader,
-    tooLarge,
-    (decoded, len) => {
-      bufBytes += len;
-      buf += decoded;
-      if (bufBytes > maxBufferBytes) return false;
+    new ValdevraDataError(
+      'STREAM_PROTOCOL_ERROR',
+      `Deferred stream buffer exceeds limit (${maxBufferBytes} bytes)`,
+      413
+    );
+  try {
+    while (!shouldStop?.()) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bufBytes += value ? value.byteLength : 0;
+      buf += decoder.decode(value, { stream: true });
+      if (bufBytes > maxBufferBytes) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
       let nl = buf.indexOf('\n');
       while (nl !== -1) {
         const line = buf.slice(0, nl).trim();
@@ -720,16 +692,16 @@ async function consumeNdjsonStream(
         if (line) onLine(line);
         nl = buf.indexOf('\n');
       }
-      bufBytes = buf ? byteLen(buf) : 0;
-      return true;
-    },
-    shouldStop
-  );
-  buf += flushTail;
-  if (bufBytes > maxBufferBytes || byteLen(buf) > maxBufferBytes) {
-    throw tooLarge();
+      bufBytes = buf ? UTF8_ENCODER.encode(buf).byteLength : 0;
+    }
+    buf += decoder.decode();
+    if (bufBytes > maxBufferBytes || UTF8_ENCODER.encode(buf).byteLength > maxBufferBytes) {
+      throw tooLarge();
+    }
+    if (buf.trim()) onLine(buf.trim());
+  } finally {
+    reader.releaseLock();
   }
-  if (buf.trim()) onLine(buf.trim());
 }
 
 export function streamDeferredData<
@@ -739,9 +711,8 @@ export function streamDeferredData<
   envelope: DeferredDataEnvelope<TCritical, TDeferred>,
   options: StreamDeferredDataOptions = {}
 ) {
-  const safeOptions = (isPlainObject(options) ? options : {}) as StreamDeferredDataOptions;
   const encoder = UTF8_ENCODER;
-  const exposeErrors = safeOptions.exposeErrors ?? false;
+  const exposeErrors = options.exposeErrors ?? false;
   let aborted = false;
   let closeController: (() => void) | null = null;
 
@@ -767,32 +738,16 @@ export function streamDeferredData<
       };
       closeController = onAbort;
 
-      const unbind = bindAbortSignal(safeOptions.signal, onAbort);
-      if (aborted) return;
-
-      const deferredEntries =
-        envelope?.deferred && typeof envelope.deferred === 'object'
-          ? Object.entries(envelope.deferred)
-          : [];
-
-      try {
-        let criticalWire: string;
-        try {
-          criticalWire = serializeWireData(envelope?.critical);
-        } catch (err) {
-          for (const [, p] of deferredEntries) {
-            if (p && typeof (p as Promise<unknown>).catch === 'function') {
-              (p as Promise<unknown>).catch(() => {});
-            }
-          }
-          const msg = exposeErrors && err instanceof Error ? err.message : 'Critical data serialization failed';
-          sendFrame({ type: 'critical', ok: false, error: msg });
-          sendFrame({ type: 'done', completedKeys: [], failedKeys: [] });
-          closeSafe();
+      if (options.signal) {
+        if (options.signal.aborted) {
+          onAbort();
           return;
         }
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
 
-        if (!sendFrame({ type: 'critical', ok: true, wire: criticalWire })) {
+      try {
+        if (!sendFrame({ type: 'critical', ok: true, wire: serializeWireData(envelope.critical) })) {
           return;
         }
 
@@ -800,7 +755,7 @@ export function streamDeferredData<
         const failedKeys: string[] = [];
 
         await Promise.all(
-          deferredEntries.map(async ([key, promise]) => {
+          Object.entries(envelope.deferred).map(async ([key, promise]) => {
             try {
               const resolved = await promise;
               if (aborted) return;
@@ -822,7 +777,7 @@ export function streamDeferredData<
           closeSafe();
         }
       } finally {
-        unbind?.();
+        if (options.signal) options.signal.removeEventListener('abort', onAbort);
       }
     },
     cancel() {
@@ -882,14 +837,13 @@ export async function consumeDeferredStream<
     maxBufferBytes?: number;
   } = {}
 ): Promise<ConsumedDeferredStream<TCritical, TDeferred>> {
-  const safeOpts = isPlainObject(options) ? options : {};
-  const maxBufferBytes = sanitizeFiniteInt(safeOpts.maxBufferBytes, 2_097_152, 1024);
+  const maxBufferBytes = sanitizeFiniteInt(options.maxBufferBytes, 2_097_152, 1024);
   const stream =
     typeof Response !== 'undefined' && source instanceof Response
       ? source.body
       : (source as ReadableStream<Uint8Array>);
   if (!stream) {
-    throw streamErr('Missing readable response body');
+    throw new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Missing readable response body', 500);
   }
 
   const reader = stream.getReader();
@@ -921,8 +875,13 @@ export async function consumeDeferredStream<
     void reader.cancel().catch(() => {});
   };
 
-  const unbind = bindAbortSignal(safeOpts.signal, abort);
-  const onChunk = typeof safeOpts.onChunk === 'function' ? safeOpts.onChunk : undefined;
+  if (options.signal) {
+    if (options.signal.aborted) {
+      abort();
+    } else {
+      options.signal.addEventListener('abort', abort, { once: true });
+    }
+  }
 
   const done = (async () => {
     const completedKeys: string[] = [];
@@ -933,11 +892,6 @@ export async function consumeDeferredStream<
         const frame = parseNdjsonFrame(line);
         if (frame.type === 'critical') {
           if (!criticalResolved) {
-            if (frame.ok === false) {
-              criticalResolved = true;
-              rejectCritical(streamErr(frame.error ?? 'Critical data chunk failed'));
-              return;
-            }
             criticalValue = frame.wire ? deserializeWireData<TCritical>(frame.wire) : (undefined as TCritical);
             criticalResolved = true;
             resolveCritical(criticalValue);
@@ -946,25 +900,44 @@ export async function consumeDeferredStream<
         }
         if (frame.type === 'chunk' && frame.key && !UNSAFE_OBJECT_KEYS.has(frame.key)) {
           const slot = ensureSlot(frame.key);
-          const nextState: DeferredSlotState<unknown> = frame.ok
-            ? { status: 'resolved', data: frame.wire ? deserializeWireData(frame.wire) : undefined, error: null }
-            : { status: 'error', data: undefined, error: new Error(frame.error ?? `Deferred chunk "${frame.key}" failed`) };
-          slot.set(nextState);
-          (frame.ok ? completedKeys : failedKeys).push(frame.key);
-          onChunk?.(frame.key, nextState);
+          if (frame.ok) {
+            const val = frame.wire ? deserializeWireData(frame.wire) : undefined;
+            const nextState: DeferredSlotState<unknown> = {
+              status: 'resolved',
+              data: val,
+              error: null,
+            };
+            slot.set(nextState);
+            completedKeys.push(frame.key);
+            options.onChunk?.(frame.key, nextState);
+          } else {
+            const err = new Error(frame.error ?? `Deferred chunk "${frame.key}" failed`);
+            const nextState: DeferredSlotState<unknown> = {
+              status: 'error',
+              data: undefined,
+              error: err,
+            };
+            slot.set(nextState);
+            failedKeys.push(frame.key);
+            options.onChunk?.(frame.key, nextState);
+          }
         }
       };
 
       await consumeNdjsonStream(reader, maxBufferBytes, handleLine, () => aborted);
       if (!criticalResolved) {
-        rejectCritical(streamErr('Stream ended before critical chunk'));
+        rejectCritical(
+          new ValdevraDataError('STREAM_PROTOCOL_ERROR', 'Stream ended before critical chunk', 500)
+        );
       }
       return { completedKeys, failedKeys };
     } catch (err) {
       if (!criticalResolved) rejectCritical(err);
       throw err;
     } finally {
-      unbind?.();
+      if (options.signal) {
+        options.signal.removeEventListener('abort', abort);
+      }
     }
   })();
 
@@ -1163,15 +1136,20 @@ async function runWithRetry<T>(
       const waitMs = sanitizeSafeTimeoutMs(rawWait, MAX_SAFE_TIMER_MS, 0);
       if (waitMs > 0) {
         await new Promise<void>((resolve) => {
-          let unbind: (() => void) | undefined;
+          let onAbort: (() => void) | undefined;
           const timer = setTimeout(() => {
-            unbind?.();
+            if (signalObj && onAbort) {
+              signalObj.removeEventListener('abort', onAbort);
+            }
             resolve();
           }, waitMs);
-          unbind = bindAbortSignal(signalObj, () => {
-            clearTimeout(timer);
-            resolve();
-          });
+          if (signalObj) {
+            onAbort = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+            signalObj.addEventListener('abort', onAbort, { once: true });
+          }
         });
       }
     }
@@ -1294,10 +1272,14 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       validatedInput = parsed.data;
     }
 
-    if (opts.signal?.aborted) {
-      throw new ValdevraDataError('LOADER_ABORTED', `Loader "${loader.id}" aborted`, 499);
+    const controller = new AbortController();
+    const onOuterAbort = () => controller.abort(opts.signal?.reason ?? new Error('Aborted'));
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        throw new ValdevraDataError('LOADER_ABORTED', `Loader "${loader.id}" aborted`, 499);
+      }
+      opts.signal.addEventListener('abort', onOuterAbort, { once: true });
     }
-    const { controller, unbind } = createLinkedAbort(opts.signal);
 
     const startClearEpoch = clearEpoch;
     const startKeyEpoch = keyEpochs.get(cacheKey) ?? 0;
@@ -1326,8 +1308,10 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
           0
         );
         const dynamicTags =
-          typeof loader.tags === 'function' ? loader.tags(validatedInput, result) : loader.tags;
-        const mergedTags = mergeTags(opts.tags, dynamicTags);
+          typeof loader.tags === 'function' ? loader.tags(validatedInput, result) : loader.tags ?? [];
+        const mergedTags = Array.from(
+          new Set([...(opts.tags ?? []), ...dynamicTags].map((t) => toSafeString(t).trim()).filter(Boolean))
+        );
 
         const ts = now();
         if (ttlMs > 0 || swrMs > 0) {
@@ -1345,7 +1329,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       }
       return result;
     } finally {
-      unbind?.();
+      if (opts.signal) {
+        opts.signal.removeEventListener('abort', onOuterAbort);
+      }
     }
   }
 
@@ -1434,9 +1420,6 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
 
     let activeAbort: AbortController | null = null;
     let disposed = false;
-    const stopAbort = () => {
-      if (activeAbort && !activeAbort.signal.aborted) activeAbort.abort();
-    };
 
     const snapshot = (): DataQuerySnapshot<TOutput> => ({
       key: cacheKey,
@@ -1454,29 +1437,22 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       const snap = snapshot();
       for (const l of listeners) l(snap);
     };
-    const applyData = (
-      value: TOutput,
-      status: DataQueryStatus,
-      stale: boolean,
-      ts: number | null
-    ) => {
-      batch(() => {
-        dataSig.set(value);
-        errorSig.set(null);
-        statusSig.set(status);
-        staleSig.set(stale);
-        updatedAtSig.set(ts);
-        fetchingSig.set(false);
-      });
-      emitSnap();
-    };
 
     const handleEntry = {
       loader,
       input: effectiveInput,
       opts,
       setFromCache: (value: unknown, stale: boolean, ts: number | null, status: DataQueryStatus = 'success') => {
-        if (!disposed) applyData(value as TOutput, status, stale, ts);
+        if (disposed) return;
+        batch(() => {
+          dataSig.set(value as TOutput);
+          errorSig.set(null);
+          statusSig.set(status);
+          staleSig.set(stale);
+          updatedAtSig.set(ts);
+          fetchingSig.set(false);
+        });
+        emitSnap();
       },
       triggerRefetch: () => refetch({ force: true }),
     };
@@ -1492,7 +1468,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       if (disposed) {
         return dataSig.peek() as TOutput;
       }
-      stopAbort();
+      if (activeAbort && !activeAbort.signal.aborted) {
+        activeAbort.abort();
+      }
       activeAbort = new AbortController();
       const callSignal = activeAbort.signal;
 
@@ -1516,7 +1494,15 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
           signal: callSignal,
         });
         if (!disposed && !callSignal.aborted && isFreshEpoch(cacheKey, startClearEpoch, startKeyEpoch)) {
-          applyData(res.data, 'success', res.source === 'swr', now());
+          batch(() => {
+            dataSig.set(res.data);
+            errorSig.set(null);
+            statusSig.set('success');
+            fetchingSig.set(false);
+            staleSig.set(res.source === 'swr');
+            updatedAtSig.set(now());
+          });
+          emitSnap();
         }
         return res.data;
       } catch (err) {
@@ -1535,7 +1521,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
 
     function mutate(updater: TOutput | ((prev: TOutput | undefined) => TOutput)): void {
       if (disposed) return;
-      stopAbort();
+      if (activeAbort && !activeAbort.signal.aborted) activeAbort.abort();
       const next =
         typeof updater === 'function'
           ? (updater as (prev: TOutput | undefined) => TOutput)(dataSig.peek())
@@ -1563,7 +1549,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       refetch,
       mutate,
       abort() {
-        stopAbort();
+        if (activeAbort && !activeAbort.signal.aborted) {
+          activeAbort.abort();
+        }
         batch(() => {
           fetchingSig.set(false);
           if (statusSig.peek() === 'loading') {
@@ -1574,7 +1562,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
       },
       dispose() {
         disposed = true;
-        stopAbort();
+        if (activeAbort && !activeAbort.signal.aborted) {
+          activeAbort.abort();
+        }
         const set = activeHandles.get(cacheKey);
         if (set) {
           set.delete(handleEntry);
@@ -1619,8 +1609,14 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
     const loaderTags =
       typeof keyOrLoader !== 'string' && Array.isArray(keyOrLoader.tags)
         ? keyOrLoader.tags
-        : undefined;
-    const mergedTags = mergeTags(prev?.tags, loaderTags, setOpts.tags);
+        : [];
+    const mergedTags = Array.from(
+      new Set([
+        ...(prev?.tags ?? []),
+        ...loaderTags,
+        ...(setOpts.tags ?? []),
+      ].map((t) => t.trim()).filter(Boolean))
+    );
     fenceKey(key);
     writeRecord({
       key,
@@ -1684,20 +1680,12 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
     };
   }
 
-  const refetchSet = (
-    set: Set<{ triggerRefetch: () => Promise<unknown> }> | undefined,
-    out: Promise<unknown>[] = []
-  ) => {
-    if (set) for (const h of set) out.push(h.triggerRefetch().catch(() => {}));
-    return out;
-  };
-
   async function invalidateKey(key: string): Promise<boolean> {
     fenceKey(key);
     const removed = removeRecord(key);
     const handles = activeHandles.get(key);
     if (handles && handles.size > 0) {
-      await Promise.all(refetchSet(handles));
+      await Promise.all(Array.from(handles).map((h) => h.triggerRefetch().catch(() => {})));
     }
     return removed;
   }
@@ -1719,7 +1707,12 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
 
     const refetchTasks: Promise<unknown>[] = [];
     for (const k of affectedKeys) {
-      refetchSet(activeHandles.get(k), refetchTasks);
+      const handles = activeHandles.get(k);
+      if (handles) {
+        for (const h of handles) {
+          refetchTasks.push(h.triggerRefetch().catch(() => {}));
+        }
+      }
     }
     if (refetchTasks.length > 0) {
       await Promise.all(refetchTasks);
@@ -1728,7 +1721,7 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
   }
 
   async function invalidateTags(tags: readonly string[]): Promise<number> {
-    const unique = mergeTags(tags);
+    const unique = Array.from(new Set(tags.map((t) => t.trim()).filter(Boolean)));
     const counts = await Promise.all(unique.map((t) => invalidateTag(t)));
     return counts.reduce((sum, n) => sum + n, 0);
   }
@@ -1736,7 +1729,9 @@ export function createDataClient(options: CreateDataClientOptions = {}): DataCli
   async function revalidateAll(): Promise<number> {
     const tasks: Promise<unknown>[] = [];
     for (const set of activeHandles.values()) {
-      refetchSet(set, tasks);
+      for (const h of set) {
+        tasks.push(h.triggerRefetch().catch(() => {}));
+      }
     }
     await Promise.all(tasks);
     return tasks.length;
@@ -2159,32 +2154,28 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
       rawInput: TInput,
       execOpts: ExecuteActionInput<TContext> = {}
     ): Promise<ActionExecutionResult<TOutput>> {
-      const failAction = (
-        actionId: string,
-        status: number,
-        error: string,
-        extra?: Partial<ActionExecutionResult<TOutput>>
-      ): ActionExecutionResult<TOutput> => ({
-        ok: false,
-        actionId,
-        status,
-        error,
-        revalidatedTags: [],
-        ...extra,
-      });
-
       const action = actions.get(id.trim());
       if (!action) {
-        return failAction(id, 404, `Unknown server action "${id}"`);
+        return {
+          ok: false,
+          actionId: id,
+          status: 404,
+          error: `Unknown server action "${id}"`,
+          revalidatedTags: [],
+        };
       }
 
       const headers: Record<string, string> = {};
       if (execOpts.request) {
-        execOpts.request.headers.forEach((v, k) => safeProp(headers, k.toLowerCase(), v));
+        execOpts.request.headers.forEach((v, k) => {
+          const lower = k.toLowerCase();
+          if (!UNSAFE_OBJECT_KEYS.has(lower)) defineSafeProp(headers, lower, v);
+        });
       }
       if (execOpts.headers) {
         for (const [k, v] of Object.entries(execOpts.headers)) {
-          safeProp(headers, k.toLowerCase(), v);
+          const lower = k.toLowerCase();
+          if (!UNSAFE_OBJECT_KEYS.has(lower)) defineSafeProp(headers, lower, v);
         }
       }
 
@@ -2201,7 +2192,13 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
         }
 
         if ((action.authRequired || (action.requiredPermissions?.length ?? 0) > 0) && !user) {
-          return failAction(action.id, 401, `Authentication required for action "${action.id}"`);
+          return {
+            ok: false,
+            actionId: action.id,
+            status: 401,
+            error: `Authentication required for action "${action.id}"`,
+            revalidatedTags: [],
+          };
         }
 
         if (action.requiredPermissions && action.requiredPermissions.length > 0) {
@@ -2213,7 +2210,13 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
           );
           const missing = action.requiredPermissions.filter((p) => !granted.has(p));
           if (missing.length > 0) {
-            return failAction(action.id, 403, `Missing required permissions: ${missing.join(', ')}`);
+            return {
+              ok: false,
+              actionId: action.id,
+              status: 403,
+              error: `Missing required permissions: ${missing.join(', ')}`,
+              revalidatedTags: [],
+            };
           }
         }
 
@@ -2226,10 +2229,20 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
         } as TContext;
 
         const tagSet = new Set<string>(action.tags ?? []);
-        if (execOpts.signal?.aborted) {
-          return failAction(action.id, 499, `Action "${action.id}" aborted`);
+        const controller = new AbortController();
+        const onOuterAbort = () => controller.abort(execOpts.signal?.reason ?? new Error('Aborted'));
+        if (execOpts.signal) {
+          if (execOpts.signal.aborted) {
+            return {
+              ok: false,
+              actionId: action.id,
+              status: 499,
+              error: `Action "${action.id}" aborted`,
+              revalidatedTags: [],
+            };
+          }
+          execOpts.signal.addEventListener('abort', onOuterAbort, { once: true });
         }
-        const { controller, unbind } = createLinkedAbort(execOpts.signal);
 
         const ctx: ActionContext<TContext> = {
           actionId: action.id,
@@ -2271,7 +2284,13 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
           if (action.authorize) {
             const allowed = await action.authorize(ctx);
             if (!allowed) {
-              return failAction(action.id, 403, `Action "${action.id}" is forbidden`);
+              return {
+                ok: false,
+                actionId: action.id,
+                status: 403,
+                error: `Action "${action.id}" is forbidden`,
+                revalidatedTags: [],
+              };
             }
           }
 
@@ -2279,10 +2298,15 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
           if (action.inputSchema) {
             const parsedIn = await adaptSchema(action.inputSchema).safeParseAsync(rawInput);
             if (!parsedIn.success) {
-              return failAction(action.id, 400, `Validation failed for action "${action.id}"`, {
+              return {
+                ok: false,
+                actionId: action.id,
+                status: 400,
+                error: `Validation failed for action "${action.id}"`,
                 issues: parsedIn.errors,
                 fieldErrors: issuesToFieldErrors(parsedIn.errors),
-              });
+                revalidatedTags: [],
+              };
             }
             validatedInput = parsedIn.data;
           }
@@ -2295,7 +2319,13 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
                 allowedOrigins: options.allowedRedirectOrigins,
               });
               if (!safe) {
-                return failAction(action.id, 400, `Unsafe redirect target blocked: "${rawResult.redirectTo}"`);
+                return {
+                  ok: false,
+                  actionId: action.id,
+                  status: 400,
+                  error: `Unsafe redirect target blocked: "${rawResult.redirectTo}"`,
+                  revalidatedTags: [],
+                };
               }
             }
             if (rawResult.revalidatedTags) {
@@ -2321,12 +2351,14 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
           if (action.outputSchema) {
             const parsedOut = await adaptSchema(action.outputSchema).safeParseAsync(rawResult);
             if (!parsedOut.success) {
-              return failAction(
-                action.id,
-                500,
-                `Server action "${action.id}" output schema violation`,
-                { issues: parsedOut.errors }
-              );
+              return {
+                ok: false,
+                actionId: action.id,
+                status: 500,
+                error: `Server action "${action.id}" output schema violation`,
+                issues: parsedOut.errors,
+                revalidatedTags: [],
+              };
             }
             validatedOut = parsedOut.data as TOutput;
           }
@@ -2339,20 +2371,32 @@ export function createActionRegistry<TContext = Record<string, unknown>>(
             revalidatedTags: Array.from(tagSet),
           };
         } finally {
-          unbind?.();
+          if (execOpts.signal) {
+            execOpts.signal.removeEventListener('abort', onOuterAbort);
+          }
         }
       } catch (err) {
         if (err instanceof ValdevraDataError) {
-          return failAction(action.id, err.status, err.message, {
+          return {
+            ok: false,
+            actionId: action.id,
+            status: err.status,
+            error: err.message,
             issues: err.issues,
             fieldErrors: err.fieldErrors,
-          });
+            revalidatedTags: [],
+          };
         }
-        return failAction(
-          action.id,
-          500,
-          options.exposeErrors && err instanceof Error ? err.message : 'Server action execution failed'
-        );
+        return {
+          ok: false,
+          actionId: action.id,
+          status: 500,
+          error:
+            options.exposeErrors && err instanceof Error
+              ? err.message
+              : 'Server action execution failed',
+          revalidatedTags: [],
+        };
       } finally {
         if (scope) {
           await scope.dispose();
@@ -2408,22 +2452,36 @@ function isSameOriginUrl(rawHeader: string | null, expectedOrigin: string): bool
 
 async function readLimitedText(request: Request, maxBodyBytes: number): Promise<string> {
   const safeLimit = sanitizeFiniteInt(maxBodyBytes, 1_048_576, 1);
-  const tooLarge = () =>
-    new ValdevraDataError('PAYLOAD_TOO_LARGE', `Action body exceeds maxBodyBytes (${safeLimit})`, 413);
-  if (isContentLengthExceeded(request.headers.get('content-length'), safeLimit)) throw tooLarge();
+  const throwTooLarge = (): never => {
+    throw new ValdevraDataError('PAYLOAD_TOO_LARGE', `Action body exceeds maxBodyBytes (${safeLimit})`, 413);
+  };
+  if (isContentLengthExceeded(request.headers.get('content-length'), safeLimit)) throwTooLarge();
   if (request.body && typeof request.body.getReader === 'function') {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
     let totalBytes = 0;
     let text = '';
-    const flushTail = await pumpUtf8Stream(request.body.getReader(), tooLarge, (decoded, len) => {
-      totalBytes += len;
-      if (totalBytes > safeLimit) return false;
-      text += decoded;
-      return true;
-    });
-    return text + flushTail;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > safeLimit) {
+            await reader.cancel().catch(() => {});
+            throwTooLarge();
+          }
+          text += decoder.decode(value, { stream: true });
+        }
+      }
+      text += decoder.decode();
+      return text;
+    } finally {
+      reader.releaseLock();
+    }
   }
   const buf = await request.arrayBuffer();
-  if (buf.byteLength > safeLimit) throw tooLarge();
+  if (buf.byteLength > safeLimit) throwTooLarge();
   return utf8Dec.decode(buf);
 }
 
@@ -2437,9 +2495,12 @@ export function createActionHandler<TContext = Record<string, unknown>>(
   const requireCsrf = options.requireCsrf ?? true;
 
   return async (request: Request): Promise<Response> => {
-    const parsedUrl = parseReqUrl(request, NO_STORE);
-    if (parsedUrl instanceof Response) return parsedUrl;
-    const url = parsedUrl;
+    let url: URL;
+    try {
+      url = new URL(request.url, 'http://valdevra.local');
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid request URL' }, 400, { 'cache-control': 'no-store' });
+    }
     const method = request.method.toUpperCase();
     const accept = (request.headers.get('accept') ?? '').toLowerCase();
     const isWireAccept = accept.includes(WIRE_MIME);
@@ -2453,7 +2514,7 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       allow?: string
     ): Response => {
       const headers: Record<string, string> = {
-        ...NO_STORE,
+        'cache-control': 'no-store',
         'content-type': isWireAccept ? WIRE_CT : JSON_CT,
       };
       if (allow) headers.allow = allow;
@@ -2486,42 +2547,30 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       return method === 'HEAD'
         ? new Response(null, {
             status: 200,
-            headers: { 'content-type': JSON_CT, ...NO_STORE },
+            headers: { 'content-type': JSON_CT, 'cache-control': 'no-store' },
           })
-        : jsonResponse({ actions: registry.listManifest() }, 200, NO_STORE);
+        : jsonResponse({ actions: registry.listManifest() }, 200, { 'cache-control': 'no-store' });
     }
 
     if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') {
-      return errJson(`Method ${method} not allowed`, 405, {
+      return jsonResponse({ ok: false, error: `Method ${method} not allowed` }, 405, {
         allow: 'GET, HEAD, POST, PUT, PATCH, DELETE',
       });
     }
 
     let actionId = request.headers.get('x-valdevra-action') ?? url.searchParams.get('action') ?? '';
-    if (!actionId) {
-      const decodedId = decodePathId(url.pathname, basePath);
+    if (!actionId && url.pathname.startsWith(`${basePath}/`)) {
+      const decodedId = safeDecodeUriSegment(url.pathname.slice(basePath.length + 1));
       if (decodedId === null) {
-        return errJson('Malformed action ID', 400, NO_STORE);
+        return jsonResponse({ ok: false, error: 'Malformed action ID' }, 400, { 'cache-control': 'no-store' });
       }
-      if (decodedId) actionId = decodedId;
+      actionId = decodedId;
     }
 
     let rawInput: unknown = {};
     let extractedCsrf = request.headers.get('x-valdevra-csrf') ?? '';
     let formDataObj: FormData | undefined;
     const contentType = (request.headers.get('content-type') ?? '').toLowerCase();
-
-    const failRes = (status: number, error: string, targetId = actionId, allow?: string) =>
-      respondJson({ ok: false, actionId: targetId, status, error, revalidatedTags: [] }, allow);
-    const collectField = (obj: Record<string, unknown>, k: string, v: unknown) => {
-      if (k === '__valdevra_action' && typeof v === 'string' && !actionId) {
-        actionId = v;
-      } else if ((k === '__valdevra_csrf' || k === '_csrf') && typeof v === 'string' && !extractedCsrf) {
-        extractedCsrf = v;
-      } else {
-        appendFormValue(obj, k, v);
-      }
-    };
 
     try {
       if (contentType.includes('multipart/form-data')) {
@@ -2532,18 +2581,37 @@ export function createActionHandler<TContext = Record<string, unknown>>(
         const obj: Record<string, unknown> = {};
         let totalSize = 0;
         for (const [k, v] of formDataObj.entries()) {
-          totalSize += byteLen(k) + (typeof v === 'string' ? byteLen(v) : v.size);
+          totalSize +=
+            UTF8_ENCODER.encode(k).byteLength +
+            (typeof v === 'string' ? UTF8_ENCODER.encode(v).byteLength : v.size);
           if (totalSize > maxBodyBytes) {
             throw new ValdevraDataError('PAYLOAD_TOO_LARGE', 'Multipart payload exceeds limit', 413);
           }
-          collectField(obj, k, v);
+          if (k === '__valdevra_action' && typeof v === 'string' && !actionId) {
+            actionId = v;
+            continue;
+          }
+          if ((k === '__valdevra_csrf' || k === '_csrf') && typeof v === 'string' && !extractedCsrf) {
+            extractedCsrf = v;
+            continue;
+          }
+          appendFormValue(obj, k, v);
         }
         rawInput = obj;
       } else if (contentType.includes('application/x-www-form-urlencoded')) {
         const rawText = await readLimitedText(request, maxBodyBytes);
+        const params = new URLSearchParams(rawText);
         const obj: Record<string, unknown> = {};
-        for (const [k, v] of new URLSearchParams(rawText).entries()) {
-          collectField(obj, k, v);
+        for (const [k, v] of params.entries()) {
+          if (k === '__valdevra_action' && !actionId) {
+            actionId = v;
+            continue;
+          }
+          if ((k === '__valdevra_csrf' || k === '_csrf') && !extractedCsrf) {
+            extractedCsrf = v;
+            continue;
+          }
+          appendFormValue(obj, k, v);
         }
         rawInput = obj;
       } else if (
@@ -2573,19 +2641,46 @@ export function createActionHandler<TContext = Record<string, unknown>>(
       }
     } catch (err) {
       if (err instanceof ValdevraDataError) {
-        return failRes(err.status, err.message);
+        return respondJson({
+          ok: false,
+          actionId,
+          status: err.status,
+          error: err.message,
+          revalidatedTags: [],
+        });
       }
-      return failRes(400, 'Malformed action request payload');
+      return respondJson({
+        ok: false,
+        actionId,
+        status: 400,
+        error: 'Malformed action request payload',
+        revalidatedTags: [],
+      });
     }
 
     const actionDef = registry.get(actionId);
     if (!actionDef) {
-      return failRes(404, `Unknown server action "${actionId}"`);
+      return respondJson({
+        ok: false,
+        actionId,
+        status: 404,
+        error: `Unknown server action "${actionId}"`,
+        revalidatedTags: [],
+      });
     }
 
     if ((actionDef.method ?? 'POST') !== method) {
       const allowedMethod = actionDef.method ?? 'POST';
-      return failRes(405, `Action "${actionDef.id}" requires ${allowedMethod}`, actionDef.id, allowedMethod);
+      return respondJson(
+        {
+          ok: false,
+          actionId: actionDef.id,
+          status: 405,
+          error: `Action "${actionDef.id}" requires ${allowedMethod}`,
+          revalidatedTags: [],
+        },
+        allowedMethod
+      );
     }
 
     if (requireCsrf && actionDef.csrf !== false) {
@@ -2620,7 +2715,13 @@ export function createActionHandler<TContext = Record<string, unknown>>(
         : !originOk;
 
       if (csrfFailed) {
-        return failRes(403, 'CSRF verification failed for server action', actionDef.id);
+        return respondJson({
+          ok: false,
+          actionId: actionDef.id,
+          status: 403,
+          error: 'CSRF verification failed for server action',
+          revalidatedTags: [],
+        });
       }
     }
 
@@ -2679,38 +2780,37 @@ export function createDataLoaderHandler(
   loaders: readonly DataLoaderDefinition<any, any>[] | Record<string, DataLoaderDefinition<any, any>>,
   options: CreateDataLoaderHandlerOptions = {}
 ): (request: Request) => Promise<Response> {
-  const safeOpts = (isPlainObject(options) ? options : {}) as CreateDataLoaderHandlerOptions;
   const map = new Map<string, DataLoaderDefinition<any, any>>();
-  const entries = Array.isArray(loaders)
-    ? loaders
-    : isPlainObject(loaders)
-    ? Object.values(loaders)
-    : [];
-  for (const l of entries) {
-    if (l && typeof l.id === 'string') map.set(l.id, l);
+  if (Array.isArray(loaders)) {
+    for (const l of loaders) map.set(l.id, l);
+  } else {
+    for (const l of Object.values(loaders)) map.set(l.id, l);
   }
-  const basePath = (typeof safeOpts.basePath === 'string' ? safeOpts.basePath : '/_valdevra/data').replace(/\/+$/, '');
+  const basePath = (options.basePath ?? '/_valdevra/data').replace(/\/+$/, '');
 
   return async (request: Request): Promise<Response> => {
-    const parsedUrl = parseReqUrl(request);
-    if (parsedUrl instanceof Response) return parsedUrl;
-    const url = parsedUrl;
+    let url: URL;
+    try {
+      url = new URL(request.url, 'http://valdevra.local');
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid request URL' }, 400);
+    }
     const method = request.method.toUpperCase();
     if (method !== 'GET' && method !== 'POST') {
-      return errJson('Method not allowed', 405, { allow: 'GET, POST' });
+      return jsonResponse({ ok: false, error: 'Method not allowed' }, 405, { allow: 'GET, POST' });
     }
 
     let loaderId = url.searchParams.get('loader') ?? '';
-    if (!loaderId) {
-      const decodedId = decodePathId(url.pathname, basePath);
+    if (!loaderId && url.pathname.startsWith(`${basePath}/`)) {
+      const decodedId = safeDecodeUriSegment(url.pathname.slice(basePath.length + 1));
       if (decodedId === null) {
-        return errJson('Malformed loader ID');
+        return jsonResponse({ ok: false, error: 'Malformed loader ID' }, 400);
       }
-      if (decodedId) loaderId = decodedId;
+      loaderId = decodedId;
     }
     const loader = map.get(loaderId);
     if (!loader) {
-      return errJson(`Unknown data loader "${loaderId}"`, 404);
+      return jsonResponse({ ok: false, error: `Unknown data loader "${loaderId}"` }, 404);
     }
 
     let rawInput: unknown = {};
@@ -2720,12 +2820,14 @@ export function createDataLoaderHandler(
         try {
           rawInput = sanitizeJsonTree(JSON.parse(inputJson));
         } catch {
-          return errJson('Invalid JSON input query parameter');
+          return jsonResponse({ ok: false, error: 'Invalid JSON input query parameter' }, 400);
         }
       } else {
         const qObj: Record<string, string> = {};
         url.searchParams.forEach((v, k) => {
-          if (k !== 'loader' && k !== 'stream') safeProp(qObj, k, v);
+          if (k !== 'loader' && k !== 'stream' && !UNSAFE_OBJECT_KEYS.has(k)) {
+            defineSafeProp(qObj, k, v);
+          }
         });
         rawInput = Object.keys(qObj).length > 0 ? qObj : undefined;
       }
@@ -2736,7 +2838,10 @@ export function createDataLoaderHandler(
         rawInput = text.trim() ? decodeBodyPayload(text, ct) : undefined;
       } catch (err) {
         const isDataErr = err instanceof ValdevraDataError;
-        return errJson(isDataErr ? err.message : 'Invalid JSON loader input', isDataErr ? err.status : 400);
+        return jsonResponse(
+          { ok: false, error: isDataErr ? err.message : 'Invalid JSON loader input' },
+          isDataErr ? err.status : 400
+        );
       }
     }
 
@@ -2762,15 +2867,15 @@ export function createDataLoaderHandler(
         input: rawInput,
         signal: request.signal,
         request,
-        scope: safeOpts.scope,
-        container: resolveScopeContainer(safeOpts.scope),
+        scope: options.scope,
+        container: resolveScopeContainer(options.scope),
         locals: {},
       });
 
       if (isDeferredDataEnvelope(output)) {
         const streamed = streamDeferredData(output, {
           signal: request.signal,
-          exposeErrors: safeOpts.exposeErrors,
+          exposeErrors: options.exposeErrors,
         });
         return new Response(streamed.stream, {
           status: 200,
@@ -2784,18 +2889,18 @@ export function createDataLoaderHandler(
           status: 200,
           headers: {
             'content-type': WIRE_CT,
-            ...NO_STORE,
+            'cache-control': 'no-store',
           },
         });
       }
-      return jsonResponse({ ok: true, loaderId: loader.id, data: output }, 200, NO_STORE);
+      return jsonResponse({ ok: true, loaderId: loader.id, data: output }, 200, { 'cache-control': 'no-store' });
     } catch (err) {
       return jsonResponse(
         {
           ok: false,
           loaderId: loader.id,
           error:
-            safeOpts.exposeErrors && err instanceof Error
+            options.exposeErrors && err instanceof Error
               ? err.message
               : 'Data loader execution failed',
         },
@@ -2892,15 +2997,13 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
     ((input: string, init?: RequestInit) => globalThis.fetch(input, init));
   let defaultCsrf = options.csrfToken;
 
-  const toPath = (id: string) => `${basePath}/${encodeURIComponent(id)}`;
-
   function resolveRef(
     target: ActionClientTarget<any, any>
   ): { id: string; path: string; method: string } {
     if (typeof target === 'string') {
       return {
         id: target,
-        path: toPath(target),
+        path: `${basePath}/${encodeURIComponent(target)}`,
         method: 'POST',
       };
     }
@@ -2915,7 +3018,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       }
       return {
         id,
-        path: target.path ?? toPath(id),
+        path: target.path ?? `${basePath}/${encodeURIComponent(id)}`,
         method: target.method ?? 'POST',
       };
     }
@@ -2924,7 +3027,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
     }
     return {
       id: target.id,
-      path: toPath(target.id),
+      path: `${basePath}/${encodeURIComponent(target.id)}`,
       method: target.method ?? 'POST',
     };
   }
@@ -3085,24 +3188,30 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       const snap = snapshot();
       for (const l of listeners) l(snap);
     };
-    const clearErrors = () => {
-      errorSig.set(null);
-      fieldErrorsSig.set({});
-      issuesSig.set([]);
-    };
 
     async function run(
       input: TInput,
       runOpts: ActionCallOptions = {}
     ): Promise<ActionExecutionResult<TOutput>> {
       const mergedOpts: ActionCallOptions = { ...defaults, ...runOpts };
-      const { controller, unbind } = createLinkedAbort(mergedOpts.signal);
+      const controller = new AbortController();
       activeAborts.add(controller);
+
+      const onOuter = () => controller.abort(mergedOpts.signal?.reason ?? new Error('Aborted'));
+      if (mergedOpts.signal) {
+        if (mergedOpts.signal.aborted) {
+          controller.abort();
+        } else {
+          mergedOpts.signal.addEventListener('abort', onOuter, { once: true });
+        }
+      }
 
       batch(() => {
         pendingCountSig.set((n) => n + 1);
         statusSig.set('pending');
-        clearErrors();
+        errorSig.set(null);
+        fieldErrorsSig.set({});
+        issuesSig.set([]);
       });
       emitSnap();
 
@@ -3119,7 +3228,9 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
           if (res.ok) {
             dataSig.set(res.data);
             statusSig.set(nextPending > 0 ? 'pending' : 'success');
-            clearErrors();
+            errorSig.set(null);
+            fieldErrorsSig.set({});
+            issuesSig.set([]);
           } else {
             statusSig.set(nextPending > 0 ? 'pending' : 'error');
             errorSig.set(res.error ?? 'Action failed');
@@ -3148,16 +3259,12 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
           revalidatedTags: [],
         };
       } finally {
-        unbind?.();
+        if (mergedOpts.signal) {
+          mergedOpts.signal.removeEventListener('abort', onOuter);
+        }
         activeAborts.delete(controller);
       }
     }
-
-    const abortAll = () => {
-      for (const ac of activeAborts) {
-        if (!ac.signal.aborted) ac.abort();
-      }
-    };
 
     return {
       actionId: ref.id,
@@ -3169,16 +3276,24 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
       fieldErrors: fieldErrorsSig,
       issues: issuesSig,
       run,
-      abort: abortAll,
+      abort() {
+        for (const ac of activeAborts) {
+          if (!ac.signal.aborted) ac.abort();
+        }
+      },
       reset() {
         resetEpoch += 1;
-        abortAll();
+        for (const ac of activeAborts) {
+          if (!ac.signal.aborted) ac.abort();
+        }
         activeAborts.clear();
         batch(() => {
           statusSig.set('idle');
           pendingCountSig.set(0);
           dataSig.set(undefined);
-          clearErrors();
+          errorSig.set(null);
+          fieldErrorsSig.set({});
+          issuesSig.set([]);
         });
         emitSnap();
       },
@@ -3205,7 +3320,7 @@ export function createActionClient(options: CreateActionClientOptions = {}): Act
           {
             $$typeof: 'valdevra.action.ref',
             id,
-            path: path.startsWith('/') ? path : toPath(id),
+            path: path.startsWith('/') ? path : `${basePath}/${encodeURIComponent(id)}`,
             method: 'POST',
           },
           body as TBody
