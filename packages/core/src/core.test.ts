@@ -21117,3 +21117,189 @@ test('ADR-411: createAuditLog().record() keeps sequence numbers contiguous and c
   assert.equal(audit.verifyIntegrity().valid, true);
 });
 
+test('ADR-412: store buildCacheKey distinguishes bigint/RegExp/Set/Map and data streamDeferredData emits typed critical error frames', async () => {
+  // 1. buildCacheKey prevents collisions across bigint/number, RegExp, Set, and Map parts + handles null options
+  assert.notEqual(buildCacheKey([10]), buildCacheKey([10n]));
+  assert.notEqual(buildCacheKey([{ id: 10 }]), buildCacheKey([{ id: 10n }]));
+  assert.notEqual(buildCacheKey([/foo/i]), buildCacheKey([/bar/i]));
+  assert.notEqual(buildCacheKey([new Set([1, 2])]), buildCacheKey([new Set([2, 3])]));
+  assert.notEqual(buildCacheKey([new Map([['a', 1]])]), buildCacheKey([new Map([['a', 2]])]));
+  assert.equal(buildCacheKey(['k', 1, true], null as unknown as { namespace?: string }), 'k:1:true');
+
+  // 2. streamDeferredData catches critical serialization errors (without unhandled rejection) and consumeDeferredStream rejects cleanly
+  const unserializableCritical = deferData(
+    { fn: () => 'cannot-cross-wire' },
+    { later: Promise.reject(new Error('should-not-unhandled-reject')) }
+  );
+  const errStream = streamDeferredData(unserializableCritical, { exposeErrors: true });
+  await assert.rejects(
+    () => consumeDeferredStream(errStream.stream),
+    (err: unknown) =>
+      err instanceof ValdevraDataError &&
+      err.code === 'STREAM_PROTOCOL_ERROR' &&
+      /Cannot serialize function/.test(err.message)
+  );
+});
+
+test('ADR-413: view, viewInterop, governance, and router handle minimal signal stubs and deduped loads cleanly', async () => {
+  // 1. renderViewToStream handles minimal signal stubs lacking addEventListener
+  let releasePending!: () => void;
+  let resolved = false;
+  const pendingGate = new Promise<void>((resolve) => {
+    releasePending = () => {
+      resolved = true;
+      resolve();
+    };
+  });
+  const AsyncChild = defineComponent(() => {
+    if (!resolved) throw pendingGate;
+    return h('span', null, 'ready-after-stub');
+  });
+  const stream = renderViewToStream(
+    h(Suspense, {
+      fallback: h('span', null, 'loading'),
+      children: h(AsyncChild, null),
+    }),
+    { signal: { aborted: false } as unknown as AbortSignal }
+  );
+  const reader = stream.getReader();
+  const first = await reader.read();
+  assert.equal(first.done, false);
+  releasePending();
+  const chunks = [new TextDecoder().decode(first.value)];
+  while (true) {
+    const next = await reader.read();
+    if (next.done) break;
+    chunks.push(new TextDecoder().decode(next.value));
+  }
+  assert.ok(chunks.join('').includes('ready-after-stub'));
+
+  // 2. runViewTransition handles minimal { aborted } stubs lacking addEventListener (upfront and mid-transition)
+  let skippedCount = 0;
+  const stubSignal = { aborted: false };
+  const fakeDoc = {
+    startViewTransition(cb: () => Promise<void> | void) {
+      stubSignal.aborted = true;
+      return {
+        finished: Promise.resolve(cb()),
+        skipTransition() {
+          skippedCount += 1;
+        },
+      };
+    },
+  } as unknown as Document;
+  const preAborted = runViewTransition(() => 'should-skip', {
+    document: fakeDoc,
+    signal: { aborted: true } as unknown as AbortSignal,
+  });
+  assert.equal(preAborted.supported, false);
+  assert.equal(await preAborted.finished, undefined);
+  assert.equal(
+    await runViewTransition(() => 'ok-mid-stub', {
+      document: fakeDoc,
+      signal: stubSignal as unknown as AbortSignal,
+    }).finished,
+    'ok-mid-stub'
+  );
+  assert.equal(skippedCount, 1);
+
+  // 3. createCapabilityRegistry().invoke() handles minimal signal stubs lacking addEventListener
+  const caps = createCapabilityRegistry();
+  caps.register(
+    defineCapability({
+      id: 'cap:adr413',
+      execute: (_input, ctx) => ({ aborted: ctx.signal.aborted }),
+    })
+  );
+  const capOk = await caps.invoke('cap:adr413', {}, { signal: { aborted: false } as unknown as AbortSignal });
+  assert.deepEqual(capOk.output, { aborted: false });
+  await assert.rejects(
+    () => caps.invoke('cap:adr413', {}, { signal: { aborted: true } as unknown as AbortSignal }),
+    { code: 'CAPABILITY_CANCELLED' }
+  );
+
+  // 4. createRouter() dedupes concurrent prefetch + navigate cleanly without dead abort listeners
+  let loadCalls = 0;
+  const router = createRouter([
+    {
+      path: '/adr413',
+      loader: async () => {
+        loadCalls += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        return { ok: true };
+      },
+    },
+  ]);
+  const [prefetched, navigated] = await Promise.all([
+    router.prefetch('/adr413'),
+    router.navigate('/adr413'),
+  ]);
+  assert.equal(prefetched.cached, true);
+  assert.equal(navigated.status, 'matched');
+  assert.equal(loadCalls, 1);
+});
+
+test('ADR-414: createScopedStateManager guards options/TTL/keys cleanly and i18n sanitizes error messages and cookie options', () => {
+  const scoped = createScopedStateManager(null as unknown as { maxHistory?: number });
+  scoped.set('request', 'r1', 'safe', { label: 'ready' }, 1e308);
+  assert.deepEqual(scoped.get('request', 'r1', 'safe'), { label: 'ready' });
+  scoped.set('request', 'r1', 123 as unknown as string, 'ignored');
+  assert.equal(scoped.get('request', 'r1', 123 as unknown as string), undefined);
+  assert.throws(() => scoped.set('request', 'r1', 'badFn', () => 'nope'));
+  assert.deepEqual(scoped.snapshotScope('request', 'r1'), { safe: { label: 'ready' } });
+
+  assert.throws(
+    () => serializeLocaleCookie('en', { path: '/ok\r\nSet-Cookie: evil=1' }),
+    (err: unknown) => err instanceof Error && !/[\r\n]/.test(err.message)
+  );
+  assert.throws(
+    () => serializeLocaleCookie('en', { path: 123 as unknown as string }),
+    (err: unknown) => err instanceof Error && /Invalid locale cookie path/.test(err.message)
+  );
+  assert.match(serializeLocaleCookie('en', { cookieName: 42 as unknown as string }), /^vwf_locale=en;/);
+
+  const i18n = createI18n({
+    defaultLocale: 'en',
+    messages: { en: { hello: 'Hello' } },
+  });
+  assert.throws(
+    () => i18n.tStrict('missing\r\nkey'),
+    (err: unknown) => err instanceof Error && !/[\r\n]/.test(err.message)
+  );
+  assert.throws(
+    () => i18n.formatCurrency(10, 'U\r\nSD'),
+    (err: unknown) => err instanceof RangeError && !/[\r\n]/.test(err.message)
+  );
+});
+
+test('ADR-416: compileValdevraProject, createLiveReloadScript, and createSnapshotStore guard malformed inputs and serialization boundaries', () => {
+  assert.throws(() => compileValdevraProject(null as never), /plain object/);
+  assert.throws(() => compileValdevraProject({ entry: 'a.ts', modules: 'bad' as never }), /modules must be an array/);
+
+  const circularDefine: Record<string, unknown> = { FLAG: 'enabled' };
+  circularDefine.self = circularDefine;
+  const projectRes = compileValdevraProject({
+    entry: 'src/main.ts',
+    modules: [
+      null as never,
+      { file: 'src/main.ts', source: 'export const v = FLAG;' },
+    ],
+    plugins: [null as never],
+    define: circularDefine as never,
+  });
+  assert.equal(projectRes.manifest.diagnostics.length, 0);
+  assert.ok(projectRes.assets.length >= 1);
+
+  const script = createLiveReloadScript({
+    ssePath: Symbol('sse') as unknown as string,
+    bannerTitle: { toString() { throw new Error('boom'); } } as unknown as string,
+  });
+  assert.ok(script.includes('data-valdevra-hmr="1"'));
+  assert.ok(script.includes('/__valdevra/hmr'));
+
+  const snapStore = createSnapshotStore();
+  assert.throws(() => snapStore.set('s1', 123 as never), /serialized value must be a string/);
+  snapStore.set('s1', '"ok"');
+  assert.equal(snapStore.get('s1'), '"ok"');
+});
+

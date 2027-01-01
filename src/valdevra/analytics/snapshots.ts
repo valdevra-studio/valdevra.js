@@ -43,8 +43,8 @@ export const DEFAULT_VERIFICATION_EVIDENCE: VerificationEvidenceSummary = Object
   declarationsPassed: true,
   rootTestsCount: 71,
   rootTestsPassed: 71,
-  workspaceTestsCount: 628,
-  workspaceTestsPassed: 628,
+  workspaceTestsCount: 641,
+  workspaceTestsPassed: 641,
   compatibilityTestsCount: 53,
   compatibilityTestsPassed: 53,
   docsTestsPassed: 8,
@@ -69,8 +69,8 @@ export function resolveHonestRepositoryMetadata(
     parentSha: gitAvailable ? (overrides.parentSha ?? 'unavailable') : 'unavailable',
     gitAvailable,
     releaseVersion: overrides.releaseVersion ?? VALDEVRA_RELEASE,
-    latestAdr: overrides.latestAdr ?? 'ADR-411',
-    adrCount: overrides.adrCount ?? 402,
+    latestAdr: overrides.latestAdr ?? 'ADR-416',
+    adrCount: overrides.adrCount ?? 407,
     nodeVersion:
       overrides.nodeVersion ??
       (typeof process !== 'undefined' && process.version ? process.version : 'browser'),
@@ -84,7 +84,7 @@ export function captureAnalyticsSnapshot(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const sequence = options.sequence ?? 2;
   const label =
-    options.label ?? 'Audit Sequence Atomicity, GraphQL SDL & Env Parity (ADR-411)';
+    options.label ?? 'Compiler Project, testHttp, and Snapshot Serialization Boundary Parity (ADR-416)';
   const repository = resolveHonestRepositoryMetadata({
     ...options.repository,
     auditTimestamp: options.repository?.auditTimestamp ?? timestamp,

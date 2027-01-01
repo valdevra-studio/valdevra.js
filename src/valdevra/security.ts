@@ -1,5 +1,5 @@
 import { CONTROL_CHAR_RE, escapeHtmlAttr, escapeHtmlText, hasHttpUserinfo, HTML_COMMENT_RE, HTTP_HIER_RE, scanTagEnd, UNSAFE_KEYS as DEFAULT_FORBIDDEN_OBJECT_KEYS, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { bytesToHex, encodeBytesToBase64 as bytesToBase64, encodeBytesToBase64Url as bytesToBase64Url, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt as clampInt, sanitizeFiniteNumber as clampFinite, setOwn, stripControlChars, toSafeString, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
+import { bindAbortSignal, bytesToHex, encodeBytesToBase64 as bytesToBase64, encodeBytesToBase64Url as bytesToBase64Url, MAX_SAFE_TIMER_MS as MAX_TIMEOUT_MS, own as hasOwn, randomHex, sanitizeFiniteInt as clampInt, sanitizeFiniteNumber as clampFinite, setOwn, stripControlChars, toSafeString, utf8 as textEncoder, utf8Dec as textDecoder } from './runtimeInternals.ts';
 
 export class ValdevraSecurityError extends Error {
   readonly code: string;
@@ -758,16 +758,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         const safeTimeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(options.timeoutMs)));
         timeoutId = setTimeout(() => controller.abort(), safeTimeoutMs);
       }
-      const callerSignal = currentInit.signal;
-      let onCallerAbort: (() => void) | undefined;
-      if (callerSignal) {
-        if (callerSignal.aborted) {
-          controller.abort();
-        } else {
-          onCallerAbort = () => controller.abort();
-          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
-        }
-      }
+      const unbindCaller = bindAbortSignal(currentInit.signal, () => controller.abort());
 
       let response: Response;
       try {
@@ -778,9 +769,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
         });
       } finally {
         if (timeoutId !== undefined) clearTimeout(timeoutId);
-        if (callerSignal && onCallerAbort) {
-          callerSignal.removeEventListener('abort', onCallerAbort);
-        }
+        unbindCaller?.();
       }
 
       if (response.status >= 300 && response.status < 400) {

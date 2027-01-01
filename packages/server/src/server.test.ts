@@ -18854,3 +18854,387 @@ test('ADR-411: GraphQL defineGraphqlSchema().printSdl() rejects unserializable o
   assert.match(sdl, /limit: Int = 10/);
 });
 
+test('ADR-412: streaming.ts guards malformed renderStreamingSsr options/slots and validates createSseStream().toResponse() status codes', async () => {
+  // 1. renderStreamingSsr survives missing shellHtml, non-plain headTags, dummy signal objects, and non-callable slot resolvers
+  const streamed = renderStreamingSsr({
+    title: 'Safe <Title>',
+    shellHtml: undefined as unknown as string,
+    headTags: null as unknown as string,
+    signal: { aborted: false } as unknown as AbortSignal,
+    islands: [
+      null as unknown as never,
+      {
+        id: 'broken-slot',
+        fallbackHtml: '<span>loading</span>',
+        resolve: 'not-a-fn' as unknown as () => Promise<{ html: string }>,
+      },
+    ],
+  });
+  const html = await streamed.collectText();
+  assert.match(html, /<title>Safe &lt;Title&gt;<\/title>/);
+  assert.match(html, /data-island-error="true" data-island-id="broken-slot"/);
+
+  // 2. createSseStream().toResponse() validates HTTP status before mutating stream state
+  const sse = createSseStream();
+  for (const badStatus of [Number.NaN, Number.POSITIVE_INFINITY, 99, 600, 200.5]) {
+    assert.throws(
+      () => sse.toResponse({ status: badStatus }),
+      (err: unknown) => err instanceof RangeError && /Invalid SSE response status code/.test(err.message)
+    );
+  }
+  assert.equal(sse.isClosed(), false);
+  const okRes = sse.toResponse({ status: 200 });
+  assert.equal(okRes.status, 200);
+  sse.close();
+});
+
+test('ADR-413: workflow, artifacts, tenancy, openapi, and jobs enforce boundary guards and minimal signal safety', async () => {
+  // 1. workflow.ts validates createWorkflowEngine name, rejects uncloneable/non-object initialState as ValdevraWorkflowError, and supports stub signals
+  assert.throws(
+    () => createWorkflowEngine({ name: '   ', steps: [] }),
+    (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'INVALID_WORKFLOW'
+  );
+  for (const badState of [null, 'bad', () => 'fn'] as unknown as Array<Record<string, unknown>>) {
+    await assert.rejects(
+      () => runSequential([], badState),
+      (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'INVALID_WORKFLOW'
+    );
+    await assert.rejects(
+      () => runParallel([], badState),
+      (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'INVALID_WORKFLOW'
+    );
+    await assert.rejects(
+      () =>
+        runLoop(
+          {
+            name: 'bad-state-loop',
+            step: { id: 's', run: () => {} },
+            until: () => true,
+          },
+          badState
+        ),
+      (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'INVALID_WORKFLOW'
+    );
+    await assert.rejects(
+      () => runBranch([], badState),
+      (err: unknown) => err instanceof ValdevraWorkflowError && err.code === 'INVALID_WORKFLOW'
+    );
+  }
+  const stubWorkflowRes = await runSequential(
+    [defineWorkflowStep<{ count: number }>({ id: 'inc', run: (ctx) => ({ count: ctx.state.count + 1 }) })],
+    { count: 1 },
+    { signal: { aborted: false } as unknown as AbortSignal }
+  );
+  assert.equal(stubWorkflowRes.status, 'completed');
+  assert.equal(stubWorkflowRes.state.count, 2);
+
+  // 2. artifacts.ts rejects control chars in contentType/sessionId and handles Symbol actorId safely in load()
+  const store = createArtifactStore();
+  await assert.rejects(
+    () =>
+      store.save({
+        key: 'a.txt',
+        ownerId: 'alice',
+        contentType: 'text/plain\r\nX-Injected: 1',
+        data: 'hello',
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_ARTIFACT'
+  );
+  await assert.rejects(
+    () =>
+      store.save({
+        key: 'b.txt',
+        ownerId: 'alice',
+        sessionId: 'sess\n1',
+        data: 'hello',
+      }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'INVALID_ARTIFACT'
+  );
+  const saved = await store.save({
+    key: 'c.txt',
+    ownerId: 'alice',
+    contentType: ' text/plain ',
+    sessionId: ' sess-1 ',
+    data: 'hello',
+  });
+  assert.equal(saved.contentType, 'text/plain');
+  assert.equal(saved.sessionId, 'sess-1');
+  await assert.rejects(
+    () => store.load('c.txt', { actorId: Symbol('bob') as unknown as string }),
+    (err: unknown) => err instanceof ValdevraArtifactError && err.code === 'FORBIDDEN'
+  );
+
+  // 3. tenancy.ts normalizes invalid quotas while preserving 0, validates pathPrefix, and guards non-string tenantField
+  const reg = createTenantRegistry();
+  const tenant = reg.registerTenant({
+    slug: 'adr413-t',
+    name: 'ADR 413',
+    quotas: {
+      maxRequestsPerMinute: Number.NaN,
+      maxStorageBytes: 0,
+      maxMembers: -5,
+    },
+  });
+  assert.equal(tenant.quotas.maxRequestsPerMinute, 600);
+  assert.equal(tenant.quotas.maxStorageBytes, 0);
+  assert.equal(tenant.quotas.maxMembers, 25);
+  assert.throws(
+    () =>
+      resolveTenantFromRequest(
+        { path: '/t/adr413-t', headers: {}, query: {} },
+        { registry: reg, pathPrefix: '/bad\r\n' }
+      ),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+  const resolvedDefaultPrefix = resolveTenantFromRequest(
+    { path: '/t/adr413-t/home', headers: {}, query: {} },
+    { registry: reg, strategies: ['path'], pathPrefix: '   ' }
+  );
+  assert.equal(resolvedDefaultPrefix?.tenant.slug, 'adr413-t');
+  assert.throws(
+    () => scopeWhereByTenant('adr413-t', {}, Symbol('bad') as unknown as 'tenantId'),
+    (err: unknown) => err instanceof ValdevraTenantError && err.code === 'INVALID_TENANT'
+  );
+
+  // 4. openapi.ts sanitizes blank endpoint IDs, invalid status codes, and supports 205 Reset Content
+  const spec = generateOpenApiSpec({
+    title: 'ADR-413 OpenAPI',
+    version: '1.0.0',
+    endpoints: [
+      {
+        id: '   ',
+        method: 'GET',
+        path: '/nan-status',
+        statusCode: Number.NaN as unknown as number,
+        summary: undefined as unknown as string,
+        responseSchema: v.object({ ok: v.boolean() }),
+        tags: ['public', 123 as unknown as string],
+        handler: async () => new Response('ok'),
+      },
+      {
+        id: 'resetEp',
+        method: 'POST',
+        path: '/reset',
+        statusCode: 205,
+        summary: 'Reset',
+        handler: async () => new Response(null, { status: 205 }),
+      },
+    ],
+  });
+  assert.equal((spec.paths['/nan-status']?.get as Record<string, unknown>).operationId, 'endpoint0');
+  assert.ok(((spec.paths['/nan-status']?.get as Record<string, unknown>).responses as Record<string, unknown>)['200']);
+  assert.deepEqual((spec.paths['/nan-status']?.get as Record<string, unknown>).tags, ['public']);
+  assert.ok(spec.components.schemas?.endpoint0Response);
+  assert.deepEqual(
+    ((spec.paths['/reset']?.post as Record<string, unknown>).responses as Record<string, unknown>)['205'],
+    { description: 'Reset Content' }
+  );
+
+  // 5. jobs.ts trims cron expressions in createScheduler().schedule()
+  const sched = createScheduler();
+  sched.schedule('  clean-cron  ', '  */5 * * * *  ', () => {});
+  const tasks = sched.listTasks();
+  assert.equal(tasks[0]?.name, 'clean-cron');
+  assert.equal(tasks[0]?.schedule, '*/5 * * * *');
+  sched.stop();
+});
+
+test('ADR-414: streaming, SSE, RSC, realtime, repository pools/health/retries, and SSR endpoints harden minimal signals and HTTP status bounds', async () => {
+  // 1. renderStreamingSsr & createSseStream handle minimal { aborted } signal stubs safely
+  const streamRes = renderStreamingSsr({
+    title: 'ADR-414 Stream',
+    shellHtml: '<div>hi</div>',
+    signal: { aborted: false } as unknown as AbortSignal,
+  });
+  const streamHtml = await new Response(streamRes.stream).text();
+  assert.ok(streamHtml.includes('ADR-414 Stream'));
+
+  const preAbortedStream = renderStreamingSsr({
+    title: 'Aborted Stream',
+    shellHtml: '<div>skip</div>',
+    signal: { aborted: true } as unknown as AbortSignal,
+  });
+  assert.equal(await new Response(preAbortedStream.stream).text(), '');
+
+  const sseStub = createSseStream({ signal: { aborted: false } as unknown as AbortSignal });
+  sseStub.send({ event: 'ping', data: { ok: true } });
+  sseStub.close();
+  assert.match(await sseStub.toResponse().text(), /event: ping/);
+
+  const sseAborted = createSseStream({ signal: { aborted: true } as unknown as AbortSignal });
+  assert.equal(sseAborted.isClosed(), true);
+  assert.equal(await sseAborted.toResponse().text(), '');
+
+  // 2. renderRscFlightStream & subscribeSse handle minimal { aborted } signal stubs
+  const rscOk = renderRscFlightStream({
+    root: rscElement('div', { children: 'ok' }),
+    signal: { aborted: false } as unknown as AbortSignal,
+  });
+  assert.ok((await new Response(rscOk.stream).text()).includes('"ok"'));
+
+  const rscAborted = renderRscFlightStream({
+    root: rscElement('div', { children: 'skip' }),
+    signal: { aborted: true } as unknown as AbortSignal,
+  });
+  assert.equal(await new Response(rscAborted.stream).text(), '');
+
+  const hub = createRealtimeHub();
+  const subOk = await hub.createSseSubscription('room-adr414', { signal: { aborted: false } as unknown as AbortSignal });
+  assert.equal(subOk.ok, true);
+  if (subOk.ok) subOk.close();
+  const subAborted = await hub.createSseSubscription('room-adr414', { signal: { aborted: true } as unknown as AbortSignal });
+  assert.equal(subAborted.ok, true);
+  if (subAborted.ok) {
+    assert.equal(await new Response(subAborted.stream).text(), '');
+  }
+  hub.close();
+
+  // 3. repository acquire/retry/checkDatabaseHealth handle minimal signal stubs and remove abort listeners
+  let removedListeners = 0;
+  let addedListeners = 0;
+  const trackedController = new AbortController();
+  const origAdd = trackedController.signal.addEventListener.bind(trackedController.signal);
+  const origRemove = trackedController.signal.removeEventListener.bind(trackedController.signal);
+  const trackedSignal = {
+    get aborted() {
+      return trackedController.signal.aborted;
+    },
+    addEventListener(type: string, listener: EventListenerOrEventListenerObject, opts?: AddEventListenerOptions) {
+      addedListeners += 1;
+      origAdd(type, listener, opts);
+    },
+    removeEventListener(type: string, listener: EventListenerOrEventListenerObject) {
+      removedListeners += 1;
+      origRemove(type, listener);
+    },
+  } as unknown as AbortSignal;
+
+  const mockDriver: DatabaseDriverAdapter = {
+    dialect: 'sqlite',
+    async query<Row extends Record<string, unknown>>() {
+      return { rows: [{ ok: 1 }] as unknown as Row[], rowCount: 1 };
+    },
+    async execute() {
+      return { affectedRows: 1 };
+    },
+    async transaction<T>(fn: (tx: DatabaseDriverAdapter) => Promise<T>): Promise<T> {
+      return fn(mockDriver);
+    },
+  };
+  const health = await checkDatabaseHealth(mockDriver, { signal: trackedSignal, timeoutMs: 2000 });
+  assert.equal(health.status, 'healthy');
+  assert.equal(addedListeners, 1);
+  assert.equal(removedListeners, 1);
+
+  const healthStub = await checkDatabaseHealth(mockDriver, {
+    signal: { aborted: true } as unknown as AbortSignal,
+  });
+  assert.equal(healthStub.status, 'unhealthy');
+
+  let attempts = 0;
+  const retryVal = await withDatabaseRetry(
+    () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('ECONNRESET transient');
+      return 'recovered';
+    },
+    { maxAttempts: 2, baseDelayMs: 5, signal: { aborted: false } as unknown as AbortSignal }
+  );
+  assert.equal(retryVal, 'recovered');
+
+  const pool = createConnectionPool({ dialect: 'sqlite', createConnection: () => mockDriver }, { max: 1 });
+  const c1 = await pool.acquire({ signal: { aborted: false } as unknown as AbortSignal });
+  c1.release();
+  await pool.drain();
+
+  // 4. ssr.ts mountEndpoints normalizes invalid statusCode and createRenderCache().toResponse guards status bounds
+  const registered: Array<{ method: string; path: string; fn: (req: any, res: any) => Promise<void> }> = [];
+  const fakeApp = {
+    get: (p: string, fn: (req: any, res: any) => Promise<void>) => registered.push({ method: 'GET', path: p, fn }),
+    post: (p: string, fn: (req: any, res: any) => Promise<void>) => registered.push({ method: 'POST', path: p, fn }),
+    put: () => {},
+    patch: () => {},
+    delete: () => {},
+  };
+  mountEndpoints(fakeApp, [
+    defineEndpoint({
+      id: 'bad-status',
+      method: 'POST',
+      path: '/bad-status',
+      summary: 'Bad status fallback',
+      statusCode: Number.NaN,
+      handler: () => ({ ok: true }),
+    }),
+  ]);
+  let sentStatus = 0;
+  await registered[0]!.fn(
+    { headers: {}, query: {}, params: {} },
+    {
+      status(code: number) {
+        sentStatus = code;
+        return this;
+      },
+      json() {},
+    }
+  );
+  assert.equal(sentStatus, 201);
+
+  const renderCache = createRenderCache();
+  const cachedHtml = await renderCache.getOrRenderHtml('k1', () => '<p>ok</p>');
+  for (const badStatus of [Number.NaN, 101, 700, Symbol('bad') as unknown as number]) {
+    assert.throws(
+      () => renderCache.toResponse(new Request('https://example.test/'), cachedHtml, { status: badStatus }),
+      RangeError
+    );
+  }
+});
+
+test('ADR-416: createTestHttpClient guards pipeline unserializable JSON responses and non-JSON request payloads', async () => {
+  const pipe = createPipeline().use(async (ctx, next) => {
+    await next();
+    ctx.res.headers['content-length'] = '999';
+    ctx.res.headers['etag'] = '"stale"';
+  });
+
+  const client = createTestHttpClient({
+    pipeline: pipe,
+    finalHandler: (ctx) => {
+      if (ctx.req.path === '/bigint') {
+        ctx.res.status = 200;
+        ctx.res.body = { count: 42n };
+        return;
+      }
+      if (ctx.req.path === '/fn') {
+        ctx.res.status = 200;
+        ctx.res.body = () => 'unserializable';
+        return;
+      }
+      ctx.res.status = 200;
+      ctx.res.body = { ok: true };
+    },
+  });
+
+  const bigintRes = await client.get('/bigint');
+  assert.equal(bigintRes.status, 500);
+  assert.equal(bigintRes.headers['content-length'], undefined);
+  assert.equal(bigintRes.headers['etag'], undefined);
+  assert.deepEqual(await bigintRes.json(), { ok: false, error: 'Response serialization failed' });
+
+  const fnRes = await client.get('/fn');
+  assert.equal(fnRes.status, 500);
+  assert.deepEqual(await fnRes.json(), { ok: false, error: 'Response serialization failed' });
+
+  await assert.rejects(
+    () => client.post('/ok', { json: () => 'bad' }),
+    (err: unknown) => err instanceof TypeError && /TestHttp request JSON body/.test(err.message)
+  );
+  await assert.rejects(
+    () => client.post('/ok', { json: { count: 1n } }),
+    (err: unknown) => err instanceof TypeError && /TestHttp request JSON body/.test(err.message)
+  );
+
+  const okRes = await client.get('/ok');
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(await okRes.json(), { ok: true });
+});
+

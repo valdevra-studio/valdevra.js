@@ -96,7 +96,8 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
   const componentSchemas: Record<string, unknown> = {};
   const endpoints = Array.isArray(options.endpoints) ? options.endpoints : [];
 
-  for (const ep of endpoints) {
+  for (let epIndex = 0; epIndex < endpoints.length; epIndex++) {
+    const ep = endpoints[epIndex];
     if (!isPlainObject(ep) || typeof ep.path !== 'string' || typeof ep.method !== 'string') {
       continue;
     }
@@ -109,13 +110,17 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
       setSafeOpenApiProp(paths, openApiPath, {});
     }
 
+    const safeId = typeof ep.id === 'string' && ep.id.trim() ? ep.id.trim() : `endpoint${epIndex}`;
     const pathParams = extractPathParams(ep.path);
     const queryParams = extractStructuredParams('query', ep.querySchema);
     const headerParams = extractStructuredParams('header', ep.headersSchema);
     const allParams = [...pathParams, ...queryParams, ...headerParams];
 
-    const fallbackStatus = ep.method === 'POST' ? '201' : '200';
-    const primaryStatus = toSafeString(ep.statusCode ?? fallbackStatus, fallbackStatus);
+    const fallbackStatus = methodLower === 'post' ? '201' : '200';
+    const primaryStatus =
+      typeof ep.statusCode === 'number' && Number.isInteger(ep.statusCode) && ep.statusCode >= 100 && ep.statusCode <= 599
+        ? String(ep.statusCode)
+        : fallbackStatus;
     const responseJson = extractSchemaJson(ep.responseSchema);
     const methodAllowsBody =
       methodLower !== 'get' &&
@@ -125,16 +130,16 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
     const requestJson = methodAllowsBody ? extractSchemaJson(ep.requestSchema) : null;
 
     if (responseJson) {
-      setSafeOpenApiProp(componentSchemas, `${ep.id}Response`, responseJson);
+      setSafeOpenApiProp(componentSchemas, `${safeId}Response`, responseJson);
     }
     if (requestJson) {
-      setSafeOpenApiProp(componentSchemas, `${ep.id}Request`, requestJson);
+      setSafeOpenApiProp(componentSchemas, `${safeId}Request`, requestJson);
     }
 
     const responses: Record<string, unknown> = {
       [primaryStatus]:
-        primaryStatus === '204'
-          ? { description: 'No Content' }
+        primaryStatus === '204' || primaryStatus === '205'
+          ? { description: primaryStatus === '205' ? 'Reset Content' : 'No Content' }
           : {
               description: 'Successful response',
               content: {
@@ -168,11 +173,15 @@ export function generateOpenApiSpec(options: GenerateOpenApiOptions): OpenApiSpe
       responses['403'] = { description: 'Forbidden' };
     }
 
+    const safeSummary = typeof ep.summary === 'string' ? ep.summary : toSafeString(ep.summary ?? '', '');
+    const safeTags = Array.isArray(ep.tags)
+      ? ep.tags.filter((t): t is string => typeof t === 'string')
+      : ['default'];
     const operation: Record<string, unknown> = {
-      operationId: ep.id,
-      summary: ep.summary,
-      ...(ep.description ? { description: ep.description } : {}),
-      tags: ep.tags ?? ['default'],
+      operationId: safeId,
+      summary: safeSummary,
+      ...(typeof ep.description === 'string' && ep.description ? { description: ep.description } : {}),
+      tags: safeTags,
       ...(ep.deprecated ? { deprecated: true } : {}),
       ...(allParams.length > 0 ? { parameters: allParams } : {}),
       ...(ep.authRequired ? { security: [{ bearerAuth: [] }] } : {}),

@@ -4,7 +4,7 @@ import {
   HTTP_HEADER_TOKEN_RE,
   UNSAFE_KEYS as UNSAFE_TEST_HTTP_KEYS,
 } from './htmlInternals.ts';
-import { isPlainObject, own, setOwn, setSafeOwn as setSafeTestHttpProp, toSafeString, utf8Dec } from './runtimeInternals.ts';
+import { isPlainObject, own, setOwn, setSafeOwn as setSafeTestHttpProp, stringifyJsonStrict, toSafeString, utf8Dec } from './runtimeInternals.ts';
 import type { MiddlewareContext, PipelineResult, ValdevraRequest } from './middleware.ts';
 
 export type TestHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -306,10 +306,30 @@ function buildFetchFromPipeline(
       if (typeof resBody === 'string' || resBody instanceof Uint8Array) {
         serialized = resBody as BodyInit;
       } else {
+        let jsonOut: string | undefined;
+        try {
+          jsonOut = JSON.stringify(resBody);
+        } catch {
+          jsonOut = undefined;
+        }
+        if (typeof jsonOut !== 'string') {
+          outHeaders.delete('content-length');
+          outHeaders.delete('content-encoding');
+          outHeaders.delete('transfer-encoding');
+          outHeaders.delete('etag');
+          outHeaders.set('content-type', 'application/json; charset=utf-8');
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Response serialization failed' }),
+            {
+              status: 500,
+              headers: outHeaders,
+            }
+          );
+        }
         if (!outHeaders.has('content-type')) {
           outHeaders.set('content-type', 'application/json; charset=utf-8');
         }
-        serialized = JSON.stringify(resBody);
+        serialized = jsonOut;
       }
     }
 
@@ -406,7 +426,7 @@ export function createTestHttpClient(
 
     let body: BodyInit | undefined = safeOptions.body;
     if (safeOptions.json !== undefined) {
-      body = JSON.stringify(safeOptions.json);
+      body = stringifyJsonStrict(safeOptions.json, 'TestHttp request JSON body');
       if (!headers.has('content-type')) {
         headers.set('content-type', 'application/json');
       }

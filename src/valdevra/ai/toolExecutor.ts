@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_DELTA_KEYS } from '../htmlInternals.ts';
-import { isPlainObject, sanitizeSafeTimeoutMs, setOwn } from '../runtimeInternals.ts';
+import { bindAbortSignal, isPlainObject, sanitizeSafeTimeoutMs, setOwn } from '../runtimeInternals.ts';
 import { v } from '../validator.ts';
 import type { AiAgent, AiAgentPlugin, AiGuardrail } from './agents.ts';
 import { sortPluginsByPriority } from './agents.ts';
@@ -224,7 +224,7 @@ function createAbortRace<T>(
   timeoutMs: number | undefined,
   toolName: string
 ): Promise<T> {
-  if (signal.aborted) {
+  if (signal?.aborted) {
     return Promise.reject(
       new ValdevraAiError('CANCELLED', `Tool "${toolName}" cancelled before execution`)
     );
@@ -233,22 +233,24 @@ function createAbortRace<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
 
-  const onParentAbort = () => controller.abort();
-  signal.addEventListener('abort', onParentAbort, { once: true });
-
   const safeTimeoutMs =
     timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
       ? sanitizeSafeTimeoutMs(timeoutMs, 1, 1)
       : undefined;
 
   return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let unbindParent: (() => void) | undefined;
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer);
-      signal.removeEventListener('abort', onParentAbort);
+      unbindParent?.();
+      unbindParent = undefined;
       controller.signal.removeEventListener('abort', onAbort);
     };
 
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(
         new ValdevraAiError(
@@ -262,6 +264,8 @@ function createAbortRace<T>(
     };
 
     controller.signal.addEventListener('abort', onAbort, { once: true });
+    unbindParent = bindAbortSignal(signal, () => controller.abort());
+    if (settled) return;
     if (safeTimeoutMs !== undefined) {
       timer = setTimeout(() => {
         timedOut = true;
@@ -271,10 +275,14 @@ function createAbortRace<T>(
 
     work.then(
       (res) => {
+        if (settled) return;
+        settled = true;
         cleanup();
         resolve(res);
       },
       (err) => {
+        if (settled) return;
+        settled = true;
         cleanup();
         reject(err);
       }

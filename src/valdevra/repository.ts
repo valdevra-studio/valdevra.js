@@ -1,5 +1,5 @@
 import { UNSAFE_KEYS as UNSAFE_IDENTIFIER_NAMES } from './htmlInternals.ts';
-import { formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn, toSafeString } from './runtimeInternals.ts';
+import { bindAbortSignal, formatErrorMessage, isPlainObject as isPlainRecord, MAX_SAFE_TIMER_MS as MAX_SAFE_DB_TIMER_MS, own, setOwn, toSafeString } from './runtimeInternals.ts';
 import type { Schema } from './validator.ts';
 import type { DatabaseDriverAdapter, DatabaseQueryResult } from './adapters.ts';
 
@@ -2191,6 +2191,7 @@ export function createConnectionPool(
     );
     const leasedEntry = await new Promise<PoolEntry>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let unbindAbort: (() => void) | undefined;
       const waiter: AcquireWaiter = {
         resolve: (entry) => {
           waiter.settled = true;
@@ -2206,9 +2207,8 @@ export function createConnectionPool(
             clearTimeout(timer);
             timer = null;
           }
-          if (acquireOpts.signal) {
-            acquireOpts.signal.removeEventListener('abort', onAbort);
-          }
+          unbindAbort?.();
+          unbindAbort = undefined;
         },
       };
 
@@ -2220,9 +2220,8 @@ export function createConnectionPool(
         waiter.reject(new ValdevraDatabaseError('POOL_TIMEOUT', 'Connection acquisition aborted'));
       };
 
-      if (acquireOpts.signal) {
-        acquireOpts.signal.addEventListener('abort', onAbort, { once: true });
-      }
+      unbindAbort = bindAbortSignal(acquireOpts.signal, onAbort);
+      if (waiter.settled) return;
 
       timer = setTimeout(() => {
         if (waiter.settled) return;
@@ -2485,19 +2484,29 @@ function defaultDelay(ms: number, signal?: AbortSignal): Promise<void> {
   const safeMs = normalizeRepoInt(ms, 0, 0, MAX_SAFE_DB_TIMER_MS);
   if (safeMs <= 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new ValdevraDatabaseError('RETRY_EXHAUSTED', 'Database retry aborted'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, safeMs);
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unbindAbort: (() => void) | undefined;
     const onAbort = () => {
-      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unbindAbort?.();
+      unbindAbort = undefined;
       reject(new ValdevraDatabaseError('RETRY_EXHAUSTED', 'Database retry aborted'));
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    unbindAbort = bindAbortSignal(signal, onAbort);
+    if (settled) return;
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unbindAbort?.();
+      unbindAbort = undefined;
+      resolve();
+    }, safeMs);
   });
 }
 
@@ -3541,7 +3550,7 @@ export async function checkDatabaseHealth(
   };
 
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let onAbort: (() => void) | null = null;
+  let unbindAbort: (() => void) | undefined;
   const runProbe = async (): Promise<void> => {
     if (options.signal?.aborted) {
       throw new ValdevraDatabaseError('HEALTH_CHECK_FAILED', 'Health check aborted');
@@ -3554,20 +3563,25 @@ export async function checkDatabaseHealth(
   };
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    if (options.signal?.aborted) {
-      reject(new ValdevraDatabaseError('HEALTH_CHECK_FAILED', 'Health check aborted'));
-      return;
-    }
-    onAbort = () => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
       }
+      unbindAbort?.();
+      unbindAbort = undefined;
       reject(new ValdevraDatabaseError('HEALTH_CHECK_FAILED', 'Health check aborted'));
     };
-    options.signal?.addEventListener('abort', onAbort, { once: true });
+    unbindAbort = bindAbortSignal(options.signal, onAbort);
+    if (settled) return;
     timer = setTimeout(() => {
-      if (onAbort) options.signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      unbindAbort?.();
+      unbindAbort = undefined;
       reject(new ValdevraDatabaseError('HEALTH_CHECK_FAILED', `Database health probe timed out after ${timeoutMs}ms`));
     }, timeoutMs);
   });
@@ -3615,10 +3629,8 @@ export async function checkDatabaseHealth(
       clearTimeout(timer);
       timer = null;
     }
-    if (onAbort) {
-      options.signal?.removeEventListener('abort', onAbort);
-      onAbort = null;
-    }
+    unbindAbort?.();
+    unbindAbort = undefined;
   }
 }
 

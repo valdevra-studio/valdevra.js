@@ -3,6 +3,7 @@ import { UNSAFE_KEYS as UNSAFE_STORE_KEYS } from './htmlInternals.ts';
 import {
   fnv1a,
   formatErrorMessage,
+  isPlainObject,
   own as hasOwn,
   sanitizeFiniteInt,
   sanitizeFiniteNumber,
@@ -11,6 +12,7 @@ import {
   setOwn,
   setSafeOwn as safeDefineStoreProp,
   toSafeIso,
+  toSafeString,
 } from './runtimeInternals.ts';
 import { signal, type Signal } from './signals.ts';
 
@@ -54,6 +56,75 @@ const safeClockMs = (v: unknown): number =>
 const sanitizeStorePatch = <T extends Record<string, unknown>>(raw: unknown): Partial<T> =>
   sanitizeShallowRecord(raw) as Partial<T>;
 const cacheMiss = (): TagCacheGetResult<never> => ({ hit: false, stale: false, tags: [] });
+const resolveClockMs = (nowMs: unknown, getNow: () => number): number =>
+  safeClockMs(typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : getNow());
+const resolveTtlWindow = (now: number, ttlMs: number, swrMs: number): [number | null, number | null] => {
+  const expiresAt = ttlMs > 0 ? addFinite(now, ttlMs) : null;
+  const swrUntil = expiresAt !== null && swrMs > 0 ? addFinite(expiresAt, swrMs) : null;
+  return [expiresAt, swrUntil];
+};
+const normalizeTags = (tags?: readonly string[]): string[] =>
+  Array.from(new Set((tags ?? []).map((t) => t.trim()).filter(Boolean)));
+const countNs = (namespaces: Record<string, number>, ns: string): void => {
+  if (!UNSAFE_STORE_KEYS.has(ns)) {
+    const cur = hasOwn.call(namespaces, ns) ? namespaces[ns] : 0;
+    safeDefineStoreProp(namespaces, ns, cur + 1);
+  }
+};
+async function flushPending(set: Set<Promise<void>>): Promise<void> {
+  while (set.size > 0) await Promise.all([...set]);
+}
+function trackInflight<T>(
+  inflight: Map<string, Promise<unknown>>,
+  key: string,
+  run: () => Promise<T>
+): Promise<T> {
+  let promise: Promise<T>;
+  promise = Promise.resolve()
+    .then(run)
+    .then(
+      (val) => {
+        if (inflight.get(key) === promise) inflight.delete(key);
+        return val;
+      },
+      (err) => {
+        if (inflight.get(key) === promise) inflight.delete(key);
+        throw err;
+      }
+    );
+  inflight.set(key, promise);
+  return promise;
+}
+async function runSwrGetOrSet<T>(
+  inflight: Map<string, Promise<unknown>>,
+  pending: Set<Promise<void>>,
+  fullKey: string,
+  cached: TagCacheGetResult<T>,
+  fetcher: () => Promise<T>,
+  onSuccess: (val: T, isBg: boolean) => Promise<T> | T,
+  onBgError: () => void
+): Promise<{ value: T; source: 'hit' | 'swr' | 'miss' | 'deduped' }> {
+  const refresh = (isBg: boolean) => {
+    const existing = inflight.get(fullKey) as Promise<T> | undefined;
+    if (existing) return { promise: existing, deduped: true };
+    const promise = trackInflight(inflight, fullKey, async () =>
+      onSuccess(await fetcher(), isBg)
+    ).catch((err) => {
+      if (isBg) onBgError();
+      throw err;
+    });
+    return { promise, deduped: false };
+  };
+  if (cached.hit && !cached.stale) return { value: cached.value as T, source: 'hit' };
+  if (cached.hit && cached.stale) {
+    const bg = refresh(true).promise.then(() => undefined, () => undefined);
+    pending.add(bg);
+    void bg.finally(() => pending.delete(bg));
+    return { value: cached.value as T, source: 'swr' };
+  }
+  const { promise, deduped } = refresh(false);
+  return { value: await promise, source: deduped ? 'deduped' : 'miss' };
+}
 
 function createEpochFence(inflight: Map<string, Promise<unknown>>) {
   let g = 0;
@@ -245,22 +316,13 @@ export function createQueryClient() {
 
     misses += 1;
     const epoch = fence.snap(key);
-    let promise: Promise<T>;
-    promise = fetcher()
-      .then((data) => {
-        if (fence.ok(epoch, key)) {
-          cache.set(key, { data, updatedAt: Date.now(), staleTimeMs, hits: 0 });
-        }
-        if (inflight.get(key) === promise) inflight.delete(key);
-        return data;
-      })
-      .catch((err) => {
-        if (inflight.get(key) === promise) inflight.delete(key);
-        throw err;
-      });
-
-    inflight.set(key, promise);
-    const data = await promise;
+    const data = await trackInflight(inflight, key, async () => {
+      const val = await fetcher();
+      if (fence.ok(epoch, key)) {
+        cache.set(key, { data: val, updatedAt: Date.now(), staleTimeMs, hits: 0 });
+      }
+      return val;
+    });
     return { data, source: 'network' };
   }
 
@@ -321,7 +383,8 @@ interface ScopedStateCell {
 }
 
 export function createScopedStateManager(options: { maxHistory?: number } = {}) {
-  const maxHistory = sanitizeFiniteInt(options.maxHistory, 200, 10);
+  const safeOptions = isPlainObject(options) ? options : {};
+  const maxHistory = sanitizeFiniteInt(safeOptions.maxHistory, 200, 10);
   const entries = new Map<string, ScopedStateCell>();
   const history: ScopedStateChangeEvent[] = [];
   let seq = 0;
@@ -348,16 +411,19 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
     value: T,
     ttlSeconds?: number
   ): void {
-    if (UNSAFE_STORE_KEYS.has(key)) return;
-    const expiresAt =
+    if (typeof key !== 'string' || UNSAFE_STORE_KEYS.has(key)) return;
+    const ttlMs =
       typeof ttlSeconds === 'number' && Number.isFinite(ttlSeconds) && ttlSeconds > 0
-        ? Date.now() + ttlSeconds * 1000
-        : null;
-    entries.set(composeKey(scope, scopeId, key), { value: structuredClone(value), expiresAt });
+        ? ttlSeconds * 1000
+        : 0;
+    const expiresAt = ttlMs > 0 ? addFinite(Date.now(), ttlMs) : null;
+    const cloned = structuredClone(value);
+    entries.set(composeKey(scope, scopeId, key), { value: cloned, expiresAt });
     recordEvent(scope, scopeId, key, 'set');
   }
 
   function get<T = unknown>(scope: StateScopeType, scopeId: string, key: string): T | undefined {
+    if (typeof key !== 'string' || UNSAFE_STORE_KEYS.has(key)) return undefined;
     const k = composeKey(scope, scopeId, key);
     const cell = entries.get(k);
     if (!cell) return undefined;
@@ -369,6 +435,7 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
   }
 
   function del(scope: StateScopeType, scopeId: string, key: string): boolean {
+    if (typeof key !== 'string' || UNSAFE_STORE_KEYS.has(key)) return false;
     const removed = entries.delete(composeKey(scope, scopeId, key));
     if (removed) recordEvent(scope, scopeId, key, 'delete');
     return removed;
@@ -398,8 +465,7 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
         continue;
       }
       const fieldKey = k.slice(prefix.length);
-      if (UNSAFE_STORE_KEYS.has(fieldKey)) continue;
-      setOwn(out, fieldKey, structuredClone(cell.value));
+      safeDefineStoreProp(out, fieldKey, structuredClone(cell.value));
     }
     return out;
   }
@@ -417,11 +483,15 @@ export function createScopedStateManager(options: { maxHistory?: number } = {}) 
 export type CacheKeyPart =
   | string
   | number
+  | bigint
   | boolean
   | null
   | undefined
   | Date
+  | RegExp
   | Uint8Array
+  | ReadonlySet<unknown>
+  | ReadonlyMap<unknown, unknown>
   | ReadonlyArray<unknown>
   | { readonly [key: string]: unknown };
 
@@ -432,52 +502,50 @@ function canonicalSerializePart(part: unknown, seen = new WeakSet<object>(), dep
   if (typeof part === 'string' || typeof part === 'number' || typeof part === 'boolean') {
     return JSON.stringify(part);
   }
-  if (part instanceof Date) {
-    return `Date(${Number.isFinite(part.getTime()) ? part.toISOString() : 'invalid'})`;
-  }
-  if (part instanceof Uint8Array) {
-    return `Bytes(${part.byteLength}:${fnv1a(part).toString(16)})`;
-  }
-  if (Array.isArray(part)) {
-    if (seen.has(part)) return '[Circular]';
-    seen.add(part);
-    try {
-      return `[${part.map((item) => canonicalSerializePart(item, seen, depth + 1)).join(',')}]`;
-    } finally {
-      seen.delete(part);
-    }
-  }
+  if (typeof part === 'bigint') return `BigInt(${part.toString(10)})`;
+  if (typeof part === 'symbol') return `Symbol(${toSafeString(part.description ?? '')})`;
   if (typeof part === 'object') {
+    if (part instanceof Date) {
+      return `Date(${Number.isFinite(part.getTime()) ? part.toISOString() : 'invalid'})`;
+    }
+    if (part instanceof RegExp) return `RegExp(${part.source}/${part.flags})`;
+    if (part instanceof Uint8Array) return `Bytes(${part.byteLength}:${fnv1a(part).toString(16)})`;
     if (seen.has(part)) return '[Circular]';
     seen.add(part);
+    const enc = (v: unknown) => canonicalSerializePart(v, seen, depth + 1);
     try {
+      if (part instanceof Set) return `Set(${Array.from(part, enc).sort().join(',')})`;
+      if (part instanceof Map) {
+        return `Map(${Array.from(part.entries(), ([k, v]) => `${enc(k)}=>${enc(v)}`).sort().join(',')})`;
+      }
+      if (Array.isArray(part)) return `[${part.map(enc).join(',')}]`;
       const entries = Object.entries(part as Record<string, unknown>)
         .filter(([, v]) => v !== undefined)
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      return `{${entries
-        .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerializePart(v, seen, depth + 1)}`)
-        .join(',')}}`;
+      return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${enc(v)}`).join(',')}}`;
     } finally {
       seen.delete(part);
     }
   }
-  return String(part);
+  return toSafeString(part, '[Unserializable]');
 }
 
 export function buildCacheKey(
   parts: ReadonlyArray<CacheKeyPart>,
   options: { namespace?: string; version?: string; separator?: string } = {}
 ): string {
-  const sep = options.separator ?? ':';
-  const encodedParts = parts.map((part) => {
+  const safeParts = Array.isArray(parts) ? parts : [parts];
+  const safeOpts = isPlainObject(options) ? options : {};
+  const sep = typeof safeOpts.separator === 'string' ? safeOpts.separator : ':';
+  const encodedParts = safeParts.map((part) => {
     if (typeof part === 'string') return part;
     if (typeof part === 'number' || typeof part === 'boolean') return String(part);
-    if (part === null || part === undefined) return '';
+    if (part == null) return '';
     return canonicalSerializePart(part);
   });
   const prefix: string[] = [];
-  if (options.namespace) prefix.push(options.namespace);
-  if (options.version) prefix.push(`v${options.version}`);
+  if (typeof safeOpts.namespace === 'string' && safeOpts.namespace) prefix.push(safeOpts.namespace);
+  if (typeof safeOpts.version === 'string' && safeOpts.version) prefix.push(`v${safeOpts.version}`);
   return [...prefix, ...encodedParts].join(sep);
 }
 
@@ -699,9 +767,8 @@ export function createTagCache(options: TagCacheOptions = {}) {
     const now = safeClockMs(getNow());
     const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
     const swrMs = sanitizeFiniteNumber(setOpts.swrMs, 0, 0);
-    const expiresAt = ttlMs > 0 ? addFinite(now, ttlMs) : null;
-    const swrUntil = expiresAt !== null && swrMs > 0 ? addFinite(expiresAt, swrMs) : null;
-    const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+    const [expiresAt, swrUntil] = resolveTtlWindow(now, ttlMs, swrMs);
+    const tags = normalizeTags(setOpts.tags);
     const storedValue = cloneOnWrite ? safeCloneCacheValue(value) : value;
     const approxBytes =
       fullKey.length * 2 +
@@ -776,9 +843,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
       return cacheMiss();
     }
 
-    const now = safeClockMs(
-      typeof getOpts.nowMs === 'number' && Number.isFinite(getOpts.nowMs) ? getOpts.nowMs : getNow()
-    );
+    const now = resolveClockMs(getOpts.nowMs, getNow);
     const expired = rec.expiresAt !== null && now >= rec.expiresAt;
     if (expired) {
       const withinSwr = Boolean(getOpts.allowStale && rec.swrUntil !== null && now < rec.swrUntil);
@@ -820,51 +885,24 @@ export function createTagCache(options: TagCacheOptions = {}) {
       namespace,
       allowStale: sanitizeFiniteNumber(opts.swrMs, 0, 0) > 0,
     });
-
-    const refresh = (isBackground: boolean) => {
-      const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
-      if (existingFlight) return { promise: existingFlight, deduped: true };
-      const epoch = fence.snap(fullKey);
-      let promise: Promise<T>;
-      promise = fetcher()
-        .then((val) => {
-          if (fence.ok(epoch, fullKey)) {
-            writeEntry(key, val, opts);
-            if (isBackground) revalidations += 1;
-          }
-          if (inflight.get(fullKey) === promise) {
-            inflight.delete(fullKey);
-          }
-          return cloneOnRead ? safeCloneCacheValue(val) : val;
-        })
-        .catch((err) => {
-          if (isBackground) revalidationErrors += 1;
-          if (inflight.get(fullKey) === promise) {
-            inflight.delete(fullKey);
-          }
-          throw err;
-        });
-      inflight.set(fullKey, promise);
-      return { promise, deduped: false };
-    };
-
-    if (cached.hit && !cached.stale) {
-      return { value: cached.value as T, source: 'hit' };
-    }
-    if (cached.hit && cached.stale) {
-      // Trigger background revalidation without blocking caller
-      const bg = refresh(true).promise.then(
-        () => undefined,
-        () => undefined
-      );
-      pendingRevalidations.add(bg);
-      void bg.finally(() => pendingRevalidations.delete(bg));
-      return { value: cached.value as T, source: 'swr' };
-    }
-
-    const { promise, deduped } = refresh(false);
-    const value = await promise;
-    return { value, source: deduped ? 'deduped' : 'miss' };
+    const epoch = fence.snap(fullKey);
+    return runSwrGetOrSet(
+      inflight,
+      pendingRevalidations,
+      fullKey,
+      cached,
+      fetcher,
+      (val, isBg) => {
+        if (fence.ok(epoch, fullKey)) {
+          writeEntry(key, val, opts);
+          if (isBg) revalidations += 1;
+        }
+        return cloneOnRead ? safeCloneCacheValue(val) : val;
+      },
+      () => {
+        revalidationErrors += 1;
+      }
+    );
   }
 
   function invalidateTag(tag: string): number {
@@ -903,11 +941,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
     totalBytes = 0;
   }
 
-  async function waitForRevalidations(): Promise<void> {
-    while (pendingRevalidations.size > 0) {
-      await Promise.all([...pendingRevalidations]);
-    }
-  }
+  const waitForRevalidations = () => flushPending(pendingRevalidations);
 
   function getStats(): TagCacheStats {
     const totalLookups = hits + misses;
@@ -936,12 +970,7 @@ export function createTagCache(options: TagCacheOptions = {}) {
     const namespaces: Record<string, number> = {};
     const inspectedEntries: CacheInspectEntry[] = [];
     for (const rec of entries.values()) {
-      if (!UNSAFE_STORE_KEYS.has(rec.namespace)) {
-        const cur = hasOwn.call(namespaces, rec.namespace)
-          ? namespaces[rec.namespace]
-          : 0;
-        safeDefineStoreProp(namespaces, rec.namespace, cur + 1);
-      }
+      countNs(namespaces, rec.namespace);
       if (inspectedEntries.length < safeLimit) {
         inspectedEntries.push({
           key: rec.fullKey,
@@ -1136,9 +1165,8 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     const ttlMs = sanitizeFiniteNumber(setOpts.ttlMs, defaultTtlMs, 0);
     const swrMs = sanitizeFiniteNumber(setOpts.swrMs, defaultSwrMs, 0);
     const now = safeClockMs(getNow());
-    const expiresAt = ttlMs > 0 ? addFinite(now, ttlMs) : null;
-    const swrUntil = expiresAt !== null && swrMs > 0 ? addFinite(expiresAt, swrMs) : null;
-    const tags = Array.from(new Set((setOpts.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+    const [expiresAt, swrUntil] = resolveTtlWindow(now, ttlMs, swrMs);
+    const tags = normalizeTags(setOpts.tags);
 
     const verKeys = [nsVerKey(namespace), ...tags.map(tagVerKey)];
     const versions = await readVersionNumbers(verKeys);
@@ -1184,13 +1212,17 @@ export function createDistributedCache(options: DistributedCacheOptions) {
       return cacheMiss();
     }
 
+    const staleMiss = async () => {
+      await adapter.del(fullKey);
+      misses += 1;
+      return cacheMiss();
+    };
+
     const verKeys = [nsVerKey(namespace), ...env.tags.map(tagVerKey)];
     const currentVersions = await readVersionNumbers(verKeys);
     const currentNsVer = currentVersions[0] ?? 0;
     if (currentNsVer !== env.nsVersion) {
-      await adapter.del(fullKey);
-      misses += 1;
-      return cacheMiss();
+      return staleMiss();
     }
     for (let i = 0; i < env.tags.length; i++) {
       const tag = env.tags[i];
@@ -1201,22 +1233,16 @@ export function createDistributedCache(options: DistributedCacheOptions) {
           ? env.tagVersions[tag]
           : 0;
       if ((currentVersions[i + 1] ?? 0) !== (storedVer ?? 0)) {
-        await adapter.del(fullKey);
-        misses += 1;
-        return cacheMiss();
+        return staleMiss();
       }
     }
 
-    const now = safeClockMs(
-      typeof getOpts.nowMs === 'number' && Number.isFinite(getOpts.nowMs) ? getOpts.nowMs : getNow()
-    );
+    const now = resolveClockMs(getOpts.nowMs, getNow);
     const expired = env.expiresAt !== null && now >= env.expiresAt;
     if (expired) {
       const withinSwr = Boolean(getOpts.allowStale && env.swrUntil !== null && now < env.swrUntil);
       if (!withinSwr) {
-        await adapter.del(fullKey);
-        misses += 1;
-        return cacheMiss();
+        return staleMiss();
       }
       hits += 1;
       staleHits += 1;
@@ -1239,45 +1265,23 @@ export function createDistributedCache(options: DistributedCacheOptions) {
       namespace,
       allowStale: sanitizeFiniteNumber(opts.swrMs, defaultSwrMs, 0) > 0,
     });
-
-    const refresh = (isBackground: boolean) => {
-      const existingFlight = inflight.get(fullKey) as Promise<T> | undefined;
-      if (existingFlight) return { promise: existingFlight, deduped: true };
-      let promise: Promise<T>;
-      promise = fetcher()
-        .then(async (val) => {
-          if (fence.ok(epoch, fullKey, namespace)) {
-            await writeEnvelope(key, val, opts);
-            if (isBackground) revalidations += 1;
-          }
-          if (inflight.get(fullKey) === promise) inflight.delete(fullKey);
-          return val;
-        })
-        .catch((err) => {
-          if (isBackground) revalidationErrors += 1;
-          if (inflight.get(fullKey) === promise) inflight.delete(fullKey);
-          throw err;
-        });
-      inflight.set(fullKey, promise);
-      return { promise, deduped: false };
-    };
-
-    if (cached.hit && !cached.stale) {
-      return { value: cached.value as T, source: 'hit' };
-    }
-    if (cached.hit && cached.stale) {
-      const bg = refresh(true).promise.then(
-        () => undefined,
-        () => undefined
-      );
-      pendingRevalidations.add(bg);
-      void bg.finally(() => pendingRevalidations.delete(bg));
-      return { value: cached.value as T, source: 'swr' };
-    }
-
-    const { promise, deduped } = refresh(false);
-    const value = await promise;
-    return { value, source: deduped ? 'deduped' : 'miss' };
+    return runSwrGetOrSet(
+      inflight,
+      pendingRevalidations,
+      fullKey,
+      cached,
+      fetcher,
+      async (val, isBg) => {
+        if (fence.ok(epoch, fullKey, namespace)) {
+          await writeEnvelope(key, val, opts);
+          if (isBg) revalidations += 1;
+        }
+        return val;
+      },
+      () => {
+        revalidationErrors += 1;
+      }
+    );
   }
 
   async function del(key: string, namespace = defaultNamespace): Promise<boolean> {
@@ -1320,11 +1324,7 @@ export function createDistributedCache(options: DistributedCacheOptions) {
     }
   }
 
-  async function waitForRevalidations(): Promise<void> {
-    while (pendingRevalidations.size > 0) {
-      await Promise.all([...pendingRevalidations]);
-    }
-  }
+  const waitForRevalidations = () => flushPending(pendingRevalidations);
 
   function getStats(): DistributedCacheStats {
     return {
@@ -1345,14 +1345,10 @@ export function createDistributedCache(options: DistributedCacheOptions) {
   async function inspect(): Promise<CacheInspectReport> {
     const adapterKeys =
       typeof adapter.keys === 'function' ? await adapter.keys('entry:*') : [];
+    const parseNs = (k: string) => (k.startsWith('entry:') ? k.slice(6) : k).split(':')[0] || 'default';
     const namespaces: Record<string, number> = {};
     for (const k of adapterKeys) {
-      const rest = k.startsWith('entry:') ? k.slice(6) : k;
-      const ns = rest.split(':')[0] || 'default';
-      if (!UNSAFE_STORE_KEYS.has(ns)) {
-        const cur = hasOwn.call(namespaces, ns) ? namespaces[ns] : 0;
-        safeDefineStoreProp(namespaces, ns, cur + 1);
-      }
+      countNs(namespaces, parseNs(k));
     }
     return {
       kind: 'distributed',
@@ -1362,19 +1358,15 @@ export function createDistributedCache(options: DistributedCacheOptions) {
       },
       namespaces,
       topTags: [],
-      entries: adapterKeys.slice(0, 50).map((k) => {
-        const rest = k.startsWith('entry:') ? k.slice(6) : k;
-        const ns = rest.split(':')[0] || 'default';
-        return {
-          key: k,
-          namespace: ns,
-          tags: [],
-          approxBytes: 0,
-          ageMs: 0,
-          expiresAt: null,
-          stale: false,
-        };
-      }),
+      entries: adapterKeys.slice(0, 50).map((k) => ({
+        key: k,
+        namespace: parseNs(k),
+        tags: [],
+        approxBytes: 0,
+        ageMs: 0,
+        expiresAt: null,
+        stale: false,
+      })),
     };
   }
 
@@ -1545,21 +1537,13 @@ export function createTieredCache(options: TieredCacheOptions) {
       return { value, source: 'deduped' };
     }
 
-    let task: Promise<T>;
-    task = fetcher()
-      .then(async (val) => {
-        if (fence.ok(epoch, flightKey, namespace)) {
-          await writeBoth(key, val, { ...opts, namespace });
-        }
-        if (inflight.get(flightKey) === task) inflight.delete(flightKey);
-        return val;
-      })
-      .catch((err) => {
-        if (inflight.get(flightKey) === task) inflight.delete(flightKey);
-        throw err;
-      });
-    inflight.set(flightKey, task);
-    const value = await task;
+    const value = await trackInflight(inflight, flightKey, async () => {
+      const val = await fetcher();
+      if (fence.ok(epoch, flightKey, namespace)) {
+        await writeBoth(key, val, { ...opts, namespace });
+      }
+      return val;
+    });
     return { value, source: 'miss' };
   }
 
@@ -1723,20 +1707,12 @@ export function createRequestCache(options: RequestCacheOptions = {}) {
     }
     misses += 1;
     const epoch = fence.snap(key);
-    let promise: Promise<T>;
-    promise = Promise.resolve()
-      .then(() => loader())
-      .then((val) => {
-        if (fence.ok(epoch, key)) writeInternal(key, val);
-        if (inflight.get(key) === promise) inflight.delete(key);
-        return deliver(val);
-      })
-      .catch((err) => {
-        if (inflight.get(key) === promise) inflight.delete(key);
-        throw err;
-      });
-    inflight.set(key, promise);
-    return { value: await promise, source: 'miss' };
+    const value = await trackInflight(inflight, key, async () => {
+      const val = await loader();
+      if (fence.ok(epoch, key)) writeInternal(key, val);
+      return deliver(val);
+    });
+    return { value, source: 'miss' };
   }
 
   function clear(): void {
@@ -1797,6 +1773,7 @@ export async function checkCacheHealth(
   const maxEntryRatio = sanitizeFiniteNumber(options.maxEntryRatio, 0.95, 0.01);
 
   const start = performance.now();
+  const latency = () => Number((performance.now() - start).toFixed(2));
   const provider =
     'provider' in target && typeof target.provider === 'string'
       ? target.provider
@@ -1805,6 +1782,14 @@ export async function checkCacheHealth(
       : 'l1' in target
       ? 'tiered'
       : 'custom';
+  const unhealthy = (detail: string): CacheHealthReport => ({
+    name,
+    provider,
+    status: 'unhealthy',
+    ok: false,
+    latencyMs: latency(),
+    detail,
+  });
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1821,14 +1806,7 @@ export async function checkCacheHealth(
     ]);
 
     if (!alive) {
-      return {
-        name,
-        provider,
-        status: 'unhealthy',
-        ok: false,
-        latencyMs: Number((performance.now() - start).toFixed(2)),
-        detail: 'Cache backend ping returned false',
-      };
+      return unhealthy('Cache backend ping returned false');
     }
 
     const stats =
@@ -1843,47 +1821,29 @@ export async function checkCacheHealth(
       typeof stats.maxMemoryBytes === 'number' ? stats.maxMemoryBytes : undefined;
     const hitRate = typeof stats.hitRate === 'number' ? stats.hitRate : undefined;
 
-    let status: CacheHealthStatus = 'healthy';
-    let detail = 'Cache nominal';
-
-    if (
-      memoryBytes !== undefined &&
-      maxMemoryBytes !== undefined &&
-      maxMemoryBytes > 0 &&
-      memoryBytes / maxMemoryBytes >= maxMemoryRatio
-    ) {
-      status = 'degraded';
-      detail = `Memory saturation ${(memoryBytes / maxMemoryBytes * 100).toFixed(1)}%`;
-    } else if (
-      entries !== undefined &&
-      maxEntries !== undefined &&
-      maxEntries > 0 &&
-      entries / maxEntries >= maxEntryRatio
-    ) {
-      status = 'degraded';
-      detail = `Entry saturation ${(entries / maxEntries * 100).toFixed(1)}%`;
-    }
+    const sat = (cur: number | undefined, max: number | undefined, thr: number, label: string) =>
+      cur !== undefined && max !== undefined && max > 0 && cur / max >= thr
+        ? `${label} saturation ${(cur / max * 100).toFixed(1)}%`
+        : undefined;
+    const memSat = sat(memoryBytes, maxMemoryBytes, maxMemoryRatio, 'Memory');
+    const entSat = memSat ? undefined : sat(entries, maxEntries, maxEntryRatio, 'Entry');
+    const satMsg = memSat ?? entSat;
+    const status: CacheHealthStatus = satMsg ? 'degraded' : 'healthy';
+    const detail = satMsg ?? 'Cache nominal';
 
     return {
       name,
       provider,
       status,
       ok: true,
-      latencyMs: Number((performance.now() - start).toFixed(2)),
+      latencyMs: latency(),
       ...(entries !== undefined ? { entries } : {}),
       ...(memoryBytes !== undefined ? { memoryBytes } : {}),
       ...(hitRate !== undefined ? { hitRate } : {}),
       detail,
     };
   } catch (err) {
-    return {
-      name,
-      provider,
-      status: 'unhealthy',
-      ok: false,
-      latencyMs: Number((performance.now() - start).toFixed(2)),
-      detail: formatErrorMessage(err),
-    };
+    return unhealthy(formatErrorMessage(err));
   } finally {
     if (timer) clearTimeout(timer);
   }

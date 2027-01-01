@@ -447,12 +447,7 @@ export function buildZipArchive(files: Array<{ path: string; content: string }>)
     const cv = new DataView(centralHeader.buffer);
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, dataBytes.length, true);
-    cv.setUint32(24, dataBytes.length, true);
-    cv.setUint16(28, nameBytes.length, true);
+    centralHeader.set(localHeader.subarray(4, 28), 6);
     cv.setUint32(42, offset, true);
     centralHeader.set(nameBytes, 46);
 
@@ -469,17 +464,11 @@ export function buildZipArchive(files: Array<{ path: string; content: string }>)
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
 
-  const totalLength = offset + centralSize + endRecord.length;
-  const archive = new Uint8Array(totalLength);
+  const archive = new Uint8Array(offset + centralSize + endRecord.length);
   let cursor = 0;
-  for (const part of localParts) {
+  for (const part of localParts.concat(centralParts, [endRecord])) {
     archive.set(part, cursor);
     cursor += part.length;
   }
-  for (const part of centralParts) {
-    archive.set(part, cursor);
-    cursor += part.length;
-  }
-  archive.set(endRecord, cursor);
   return archive;
 }

@@ -3,7 +3,7 @@
 // Portable across Browser, Edge Workers, and Node.js (0 node:* imports)
 // ---------------------------------------------------------------------------
 import { BAD_HTTP_RE, CONTROL_CHAR_RE, escapeHtmlAttr as escapeXmlAndHtml, escapeJsonForScript, hasHttpUserinfo, HTTP_HIER_RE, safeNonceAttr, VOID_HTML_TAGS } from './htmlInternals.ts';
-import { formatErrorMessage, own as hasOwn, sanitizeJsonTree, stripControlChars } from './runtimeInternals.ts';
+import { own as hasOwn, sanitizeJsonTree, stringifyJsonStrict, stripControlChars } from './runtimeInternals.ts';
 
 export interface SeoAlternateLink {
   hreflang: string;
@@ -186,20 +186,10 @@ export function buildJsonLdScript(
   schemaObject: Record<string, unknown>,
   options: { nonce?: string } = {}
 ): string {
-  let serialized: string | undefined;
-  try {
-    serialized = JSON.stringify(schemaObject);
-  } catch (err) {
-    throw new TypeError(
-      `Failed to serialize JSON-LD payload: ${formatErrorMessage(err)}`
-    );
-  }
-  if (serialized === undefined) {
-    throw new TypeError('Failed to serialize JSON-LD payload: value is undefined.');
-  }
-  const safeJson = escapeJsonForScript(serialized);
-  const nonceAttr = safeNonceAttr(options.nonce);
-  return `<script type="application/ld+json"${nonceAttr}>${safeJson}</script>`;
+  const safeJson = escapeJsonForScript(
+    stringifyJsonStrict(schemaObject, 'Failed to serialize JSON-LD payload')
+  );
+  return `<script type="application/ld+json"${safeNonceAttr(options.nonce)}>${safeJson}</script>`;
 }
 
 export function renderSeoHeadTags(
@@ -304,6 +294,15 @@ export function renderSeoHeadTags(
   return lines.join('\n');
 }
 
+function sitemapBaseTags(loc: string, lastmod: string | undefined, label: string): string[] {
+  if (!isSafeAbsoluteHttpUrl(loc)) {
+    throw new Error(`Invalid ${label} URL "${loc}": must use http:// or https://.`);
+  }
+  const parts = [`    <loc>${escapeXmlAndHtml(loc)}</loc>`];
+  if (lastmod) parts.push(`    <lastmod>${escapeXmlAndHtml(lastmod)}</lastmod>`);
+  return parts;
+}
+
 export function generateSitemapXml(entries: readonly SitemapEntry[]): string {
   const hasAlternates = entries.some((e) => e.alternates && e.alternates.length > 0);
   const urlsetOpen = hasAlternates
@@ -312,13 +311,7 @@ export function generateSitemapXml(entries: readonly SitemapEntry[]): string {
 
   const urlsXml: string[] = [];
   for (const entry of entries) {
-    if (!isSafeAbsoluteHttpUrl(entry.loc)) {
-      throw new Error(`Invalid sitemap URL "${entry.loc}": must use http:// or https://.`);
-    }
-    const parts = [`    <loc>${escapeXmlAndHtml(entry.loc)}</loc>`];
-    if (entry.lastmod) {
-      parts.push(`    <lastmod>${escapeXmlAndHtml(entry.lastmod)}</lastmod>`);
-    }
+    const parts = sitemapBaseTags(entry.loc, entry.lastmod, 'sitemap');
     if (entry.changefreq) {
       parts.push(`    <changefreq>${entry.changefreq}</changefreq>`);
     }
@@ -494,13 +487,7 @@ export function createProductJsonLd(
 export function generateSitemapIndexXml(sitemaps: readonly SitemapIndexEntry[]): string {
   const itemsXml: string[] = [];
   for (const entry of sitemaps) {
-    if (!isSafeAbsoluteHttpUrl(entry.loc)) {
-      throw new Error(`Invalid sitemap index URL "${entry.loc}": must use http:// or https://.`);
-    }
-    const parts = [`    <loc>${escapeXmlAndHtml(entry.loc)}</loc>`];
-    if (entry.lastmod) {
-      parts.push(`    <lastmod>${escapeXmlAndHtml(entry.lastmod)}</lastmod>`);
-    }
+    const parts = sitemapBaseTags(entry.loc, entry.lastmod, 'sitemap index');
     itemsXml.push(`  <sitemap>\n${parts.join('\n')}\n  </sitemap>`);
   }
   return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${itemsXml.join('\n')}\n</sitemapindex>`;
